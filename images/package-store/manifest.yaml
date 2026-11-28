@@ -548,6 +548,9 @@ python:
               # available. Naming it also puts it under the load check, so a
               # resolver change in pybedtools surfaces at build rather than as a
               # failed analysis.
+            - name: seedmatch
+              version: ">=0.1,<0.2"
+              reason: "The siRNA seed-match analysis of SeedMatchR, in Python, with the R results on the core paths."
 
             # Immune / flow / mass-spec
             - scirpy # Also the TCR/BCR repertoire track. immunarch is NOT the
