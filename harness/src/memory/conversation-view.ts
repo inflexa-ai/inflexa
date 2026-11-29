@@ -8,7 +8,15 @@
 import type { ModelMessage } from "ai";
 import { presentAt, presentLast } from "../lib/present.js";
 
-import { compactionExchangeOf, compactionMarkerOf, isSyntheticUserMessage, requestInputTokensOf, turnStartOf } from "./ai-sdk-message-storage.js";
+import {
+    compactionExchangeOf,
+    compactionMarkerOf,
+    inboxItemOf,
+    isSyntheticUserMessage,
+    messageAuthorOf,
+    requestInputTokensOf,
+    turnStartOf,
+} from "./ai-sdk-message-storage.js";
 
 /**
  * A genuine user message: a `user` message that a human actually sent. Two kinds
@@ -29,17 +37,17 @@ import { compactionExchangeOf, compactionMarkerOf, isSyntheticUserMessage, reque
  *   accepted consequence of the exclusion, not a defect — the alternative, letting
  *   it open a turn, is the exact failure the marker exists to prevent.
  *
- * A thread from before the turn-start mark has only this boundary. {@link turnStarts} reads it there.
+ * A thread from before the turn-start marker has only this boundary. {@link turnStarts} reads it there.
  */
 export function isGenuineUserStart(message: ModelMessage): boolean {
     return message.role === "user" && !isSyntheticUserMessage(message);
 }
 
 /**
- * Which messages (oldest-first) start a turn. A row with the turn-start mark starts a turn: the opening of a user
- * turn, or the first item of a wake turn. A genuine user row with no mark starts a turn only when no marked row comes
- * before it, which is a thread stored before the mark existed. After the first marked row, a genuine user row with no
- * mark is a message that a turn took after its opening.
+ * Which messages (oldest-first) start a turn. A row with the turn-start marker starts a turn: the opening of a user
+ * turn, or the first item of a wake turn. A genuine user row with no marker starts a turn only when no marked row comes
+ * before it, which is a thread stored before the marker existed. After the first marked row, a genuine user row with no
+ * marker is a message that a turn took after its opening.
  *
  * `TURN_START_SQL` in `thread-history.ts` is the twin of this rule over the stored rows.
  */
@@ -50,8 +58,16 @@ export function turnStarts(messages: readonly ModelMessage[]): boolean[] {
             marked = true;
             return true;
         }
-        return !marked && isGenuineUserStart(message);
+        return !marked && isGenuineUserStart(message) && !isLaterMessage(message);
     });
+}
+
+/**
+ * A user message that a turn took after its opening. It carries the key of its inbox item or its own author, thus it is
+ * never the start of a turn, also in a view that a summary cut before the opening of its turn.
+ */
+function isLaterMessage(message: ModelMessage): boolean {
+    return inboxItemOf(message) !== undefined || messageAuthorOf(message) !== undefined;
 }
 
 /**

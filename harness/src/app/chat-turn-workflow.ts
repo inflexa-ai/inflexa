@@ -31,7 +31,13 @@ import { createThreadHistory } from "../memory/thread-history.js";
 import { createThreadStore, type ThreadType } from "../memory/thread-store.js";
 import { createWorkingMemory } from "../memory/working-memory.js";
 import type { PromptCachePolicy } from "../providers/types.js";
-import { claimThreadForTurn, closeOpenTurnRecords, releaseThreadOfTurn } from "../state/active-turns.js";
+import { closeOpenTurnRecords, releaseThreadOfTurn } from "../state/active-turns.js";
+import { claimThreadForUser, releaseThread, releaseThreadWith } from "../inbox/claim.js";
+import { createInboxHub, type InboxHub } from "../inbox/hub.js";
+import { putItem } from "../inbox/items.js";
+import { defaultKindRegistry, type KindRegistry } from "../inbox/kinds.js";
+import { sendSignal, type SignalListener } from "../inbox/signals.js";
+import { createTurnInbox } from "./turn-inbox.js";
 import { clearPausesOfWork } from "../state/paused-work.js";
 import { workPause } from "../workflows/pause.js";
 import type { AskReply } from "../tools/approval/contract.js";
@@ -68,6 +74,8 @@ export type ChatTurnInput = {
     readonly author?: string;
     readonly startedAtMs: number;
     readonly promptCache?: PromptCachePolicy;
+    /** The inbox item of the user message. Absent in the input of a turn that started before the inbox. */
+    readonly openingItemId?: string;
 };
 
 /** How a turn workflow ended. */
@@ -109,11 +117,15 @@ export type OpenChatTurnRequest = {
 export type ChatTurnStart =
     | { readonly kind: "started"; readonly turnId: string; readonly agent: TurnAgent }
     | ChatTurnRefusal
-    | { readonly kind: "turn_in_progress" };
+    /** A turn runs on the thread. The message is in the inbox of the thread, and that turn takes it at its next boundary. */
+    | { readonly kind: "queued"; readonly turnId: string; readonly itemId: string };
 
 /** The chat turns of a runtime, as a host uses them. */
 export type ChatTurns = {
-    /** Open a turn and start its workflow. A refusal comes back before the turn writes a row. */
+    /**
+     * Open a turn and start its workflow. A refusal comes back before the turn writes a row. A thread with a turn that
+     * runs gets the message through its inbox, and the open gives `queued`.
+     */
     open(session: ChatTurnSession, request: OpenChatTurnRequest): Promise<ChatTurnStart>;
     /** The frames of a turn from its start, live, until the turn ends. A second read gives the same frames. */
     read(turnId: string): AsyncGenerator<ChatFrame>;
@@ -136,7 +148,14 @@ export type ChatTurnWorkflowDeps = RunChatTurnDeps & {
     readonly pauseRetryDelaysMs?: readonly number[];
     /** How long a turn waits for the answer of an ask. Absent: {@link DEFAULT_ASK_WAIT_SECONDS}. */
     readonly askWaitSeconds?: number;
+    /** The listener of the signals from other processes. Absent: a message reaches only a turn of this process at once. */
+    readonly signals?: () => SignalListener;
+    /** The kinds of the inbox. Absent: the kinds of the harness. */
+    readonly inboxKinds?: KindRegistry;
 };
+
+/** The patch of the turn body that takes the inbox. A turn that started before it replays with no take. */
+const THREAD_INBOX_PATCH = "thread-inbox";
 
 const ACTIVE_STATUSES: ReadonlySet<string> = new Set(["PENDING", "ENQUEUED"]);
 
@@ -152,14 +171,19 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): ChatTurns {
     // The live credential of each turn that this process opened, and the stop of each turn that this process runs.
     const controls = new Map<string, AbortController>();
     turnCredentials.setHostCredential(deps.credentialFor);
+    const hub = createInboxHub();
+    const kinds = deps.inboxKinds ?? defaultKindRegistry();
 
     const workflow = DBOS.registerWorkflow(
         async (input: ChatTurnInput): Promise<ChatTurnEnd> => {
             const controller = new AbortController();
             controls.set(input.turnId, controller);
+            // A message from an open in another process reaches the turn through the listener of this process.
+            const unsubscribe = await deps.signals?.().subscribe(signalTargetOfTurn(input.turnId), () => hub.notify(input.turnId));
             try {
-                return await withRootTurn(input.turnId, () => runTurnWorkflow(deps, input, controller.signal));
+                return await withRootTurn(input.turnId, () => runTurnWorkflow({ ...deps, hub, kinds }, input, controller.signal));
             } finally {
+                unsubscribe?.();
                 controls.delete(input.turnId);
                 turnCredentials.drop(input.turnId);
             }
@@ -187,10 +211,27 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): ChatTurns {
             if (agent.isErr()) return { kind: "agent_unresolved", threadType };
 
             const turnId = randomUUID();
-            const claim = await claimThreadForTurn(deps.pool, request.threadId, turnId, session.identity.user, stillRuns);
+            const itemId = randomUUID();
+            const userText = userTextOf(sanitizedUserMessage(request.userInput));
+            // The message goes into the inbox before the claim. Thus a turn that releases the thread at the same time
+            // finds the message, or the claim finds a free thread.
+            const item = kinds.itemOf("user.message", {
+                threadId: request.threadId,
+                source: "user",
+                payload: request.author === undefined ? { messageId: itemId, text: userText } : { messageId: itemId, text: userText, author: request.author },
+            });
+            const put = await putItem(deps.pool, item);
+            if (put.isErr()) return { kind: "prepare_failed", cause: put.error };
+            const claim = await claimThreadForUser(deps.pool, { threadId: request.threadId, turnId, userId: session.identity.user, stillRuns });
             if (claim.isErr()) return { kind: "prepare_failed", cause: claim.error };
             if (claim.value.kind === "no_thread") return { kind: "not_found" };
-            if (claim.value.kind === "held") return { kind: "turn_in_progress" };
+            if (claim.value.kind === "held") {
+                const holder = claim.value.turnId;
+                hub.notify(holder);
+                const sent = await sendSignal(deps.pool, { target: signalTargetOfTurn(holder), kind: "message", payload: { itemId } });
+                if (sent.isErr()) logger.warn("the signal of a queued message did not land", { turnId: holder, op: sent.error.op });
+                return { kind: "queued", turnId: holder, itemId };
+            }
 
             turnCredentials.put(turnId, session.auth);
             const input: ChatTurnInput = {
@@ -198,17 +239,18 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): ChatTurns {
                 analysisId: request.analysisId,
                 threadId: request.threadId,
                 threadType,
-                userText: userTextOf(sanitizedUserMessage(request.userInput)),
+                userText,
                 userId: session.identity.user,
                 author: request.author,
                 startedAtMs,
                 promptCache: request.promptCache,
+                openingItemId: itemId,
             };
             try {
                 await DBOS.startWorkflow(workflow, { workflowID: turnId })(input);
             } catch (cause) {
                 turnCredentials.drop(turnId);
-                await releaseThreadOfTurn(deps.pool, request.threadId, turnId).unwrapOr(undefined);
+                await releaseThread(deps.pool, request.threadId, turnId, "always").unwrapOr(undefined);
                 return { kind: "prepare_failed", cause };
             }
             return { kind: "started", turnId, agent: agent.value };
@@ -256,7 +298,14 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): ChatTurns {
     };
 }
 
-async function runTurnWorkflow(deps: ChatTurnWorkflowDeps, input: ChatTurnInput, signal: AbortSignal): Promise<ChatTurnEnd> {
+/** The target of the signals of a turn: a message for it from an open in another process. */
+function signalTargetOfTurn(turnId: string): string {
+    return `turn:${turnId}`;
+}
+
+type TurnWorkflowDeps = ChatTurnWorkflowDeps & { readonly hub: InboxHub; readonly kinds: KindRegistry };
+
+async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, signal: AbortSignal): Promise<ChatTurnEnd> {
     const turnAgent = deps.agents.forThread(input.threadType);
     if (turnAgent.isErr()) throw new Error(`No agent is registered for the thread type "${input.threadType}".`);
     // The tools of the turn come from the catalog of the moment. A recovery builds them again from the catalog of
@@ -297,7 +346,29 @@ async function runTurnWorkflow(deps: ChatTurnWorkflowDeps, input: ChatTurnInput,
         messageIds: { user: stepUuid(`${input.turnId}:user`), assistant: (index) => stepUuid(`${input.turnId}:assistant:${index}`) },
     });
     const writer = createTurnStreamWriter(rootSource, (frame) => recorder.observe(frame));
-    await writer.write({ type: "message-start", messageId: recorder.userMessageId(), role: "user", text: userText, ...author, source: rootSource });
+    await writer.write({
+        type: "message-start",
+        messageId: recorder.userMessageId(),
+        role: "user",
+        text: userText,
+        ...author,
+        origin: "user",
+        source: rootSource,
+    });
+    const inboxOn = await DBOS.patch(THREAD_INBOX_PATCH);
+    const inbox = inboxOn
+        ? createTurnInbox({
+              pool: deps.pool,
+              threadId: input.threadId,
+              turnId: input.turnId,
+              openingItemId: input.openingItemId,
+              registry: deps.kinds,
+              recorder,
+              writer,
+              rootSource,
+              hub: deps.hub,
+          })
+        : undefined;
     await writer.write({ type: "message-start", messageId: recorder.assistantMessageId(), role: "assistant", source: rootSource });
 
     const transport: TurnTransport = {
@@ -310,7 +381,9 @@ async function runTurnWorkflow(deps: ChatTurnWorkflowDeps, input: ChatTurnInput,
         durably: (name, write) => DBOS.runStep(write, { name }),
         groupKey: (index) => `${input.turnId}:${index}`,
         announce: (messageId) => writer.write({ type: "message-start", messageId, role: "assistant", source: rootSource }),
-        modelMiddleware: [credentialGuard(() => turnCredentials.of(input.turnId))],
+        modelMiddleware: [credentialGuard(() => turnCredentials.of(input.turnId)), ...(inbox === undefined ? [] : [inbox.preempt])],
+        inboxFor: inbox === undefined ? undefined : (run) => inbox.forRun(run),
+        release: inbox === undefined ? undefined : (client, mode) => releaseThreadWith(client, input.threadId, input.turnId, mode),
         approve:
             deps.askGateway === undefined
                 ? undefined
@@ -371,7 +444,14 @@ async function runTurnWorkflow(deps: ChatTurnWorkflowDeps, input: ChatTurnInput,
     await closeDurableStream(CHAT_STREAM_KEY, outcome.status === "done" ? "stop" : outcome.status === "aborted" ? "aborted" : "error");
     // A sub-agent that a stop canceled in its pause leaves its row, thus the end of the turn clears each row of the turn.
     await DBOS.runStep(async () => unwrapOrThrow(await clearPausesOfWork(deps.pool, input.turnId)), { name: "chat-turn.clear-pauses" });
-    await DBOS.runStep(async () => unwrapOrThrow(await releaseThreadOfTurn(deps.pool, input.threadId, input.turnId)), { name: "chat-turn.release" });
+    // The close released the thread already. A turn whose close did not land releases it here.
+    await DBOS.runStep(
+        async () =>
+            inboxOn
+                ? void unwrapOrThrow(await releaseThread(deps.pool, input.threadId, input.turnId, "always"))
+                : unwrapOrThrow(await releaseThreadOfTurn(deps.pool, input.threadId, input.turnId)),
+        { name: "chat-turn.release" },
+    );
     return chatTurnEndOf(ran);
 }
 

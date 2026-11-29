@@ -190,12 +190,11 @@ export function isSyntheticRecordMessage(message: ModelMessage): boolean {
 export const TURN_START_KEY = "turnStart";
 
 const TURN_ORIGINS = ["user", "notification"] as const;
-const TurnOriginSchema = z.enum(TURN_ORIGINS);
 
 /** What started a turn: a message of a person, or an item of the inbox. */
 export type TurnOrigin = (typeof TURN_ORIGINS)[number];
 
-/** A copy of `message` that opens a turn of `origin`. The mark keeps each other namespace and key. */
+/** A copy of `message` that opens a turn of `origin`. The marker keeps each other namespace and key. */
 export function withTurnStart(message: ModelMessage, origin: TurnOrigin): ModelMessage {
     const existingOptions = message.providerOptions ?? {};
     return {
@@ -204,10 +203,13 @@ export function withTurnStart(message: ModelMessage, origin: TurnOrigin): ModelM
     };
 }
 
-/** The origin of the turn that `message` opens, or `undefined` for a row that carries no turn-start mark. */
-export function turnStartOf(message: ModelMessage): TurnOrigin | undefined {
-    const parsed = TurnOriginSchema.safeParse(message.providerOptions?.[HARNESS_PROVIDER_NAMESPACE]?.[TURN_START_KEY]);
-    return parsed.success ? parsed.data : undefined;
+/**
+ * The origin of the turn that `message` opens, or `undefined` for a row that carries no turn-start marker. An origin
+ * that this build does not know still opens a turn, because the stored column of the boundary reads holds it too.
+ */
+export function turnStartOf(message: ModelMessage): string | undefined {
+    const origin = message.providerOptions?.[HARNESS_PROVIDER_NAMESPACE]?.[TURN_START_KEY];
+    return typeof origin === "string" ? origin : undefined;
 }
 
 /** The {@link HARNESS_PROVIDER_NAMESPACE} key that holds the item of the inbox that a row renders: its kind, its id, and its display. */
@@ -216,32 +218,32 @@ export const INBOX_ITEM_KEY = "inboxItem";
 /** The {@link HARNESS_PROVIDER_NAMESPACE} key that holds who sent a user message that a turn took after its opening. */
 export const MESSAGE_AUTHOR_KEY = "author";
 
-const InboxItemMarkSchema = z.object({ kind: z.string(), id: z.string(), title: z.string(), detail: z.string().optional() });
+const InboxItemMarkererSchema = z.object({ kind: z.string(), id: z.string(), title: z.string(), detail: z.string().optional() });
 
 /** The item of the inbox that a row renders, with the display descriptor of its kind. */
-export type InboxItemMark = z.infer<typeof InboxItemMarkSchema>;
+export type InboxItemMarker = z.infer<typeof InboxItemMarkererSchema>;
 
 /**
  * The message of one item of the inbox. A message of a person is a genuine user message with its author. Each other
- * item is a synthetic user message, thus it opens no turn unless it carries the turn-start mark.
+ * item is a synthetic user message, thus it opens no turn unless it carries the turn-start marker.
  */
 export function inboxItemMessage(item: {
-    readonly mark: InboxItemMark;
+    readonly marker: InboxItemMarker;
     readonly text: string;
     readonly synthetic: boolean;
     readonly author?: string;
 }): ModelMessage {
-    const mark: Record<string, JSONValue> = { kind: item.mark.kind, id: item.mark.id, title: item.mark.title };
-    if (item.mark.detail !== undefined) mark.detail = item.mark.detail;
-    const harness: Record<string, JSONValue> = { [INBOX_ITEM_KEY]: mark };
+    const marker: Record<string, JSONValue> = { kind: item.marker.kind, id: item.marker.id, title: item.marker.title };
+    if (item.marker.detail !== undefined) marker.detail = item.marker.detail;
+    const harness: Record<string, JSONValue> = { [INBOX_ITEM_KEY]: marker };
     if (item.synthetic) harness[SYNTHETIC_MESSAGE_KEY] = true;
     if (item.author !== undefined) harness[MESSAGE_AUTHOR_KEY] = item.author;
     return { role: "user", content: item.text, providerOptions: { [HARNESS_PROVIDER_NAMESPACE]: harness } };
 }
 
 /** The item of the inbox that `message` renders, or `undefined` for a row of no item. */
-export function inboxItemOf(message: ModelMessage): InboxItemMark | undefined {
-    const parsed = InboxItemMarkSchema.safeParse(message.providerOptions?.[HARNESS_PROVIDER_NAMESPACE]?.[INBOX_ITEM_KEY]);
+export function inboxItemOf(message: ModelMessage): InboxItemMarker | undefined {
+    const parsed = InboxItemMarkererSchema.safeParse(message.providerOptions?.[HARNESS_PROVIDER_NAMESPACE]?.[INBOX_ITEM_KEY]);
     return parsed.success ? parsed.data : undefined;
 }
 

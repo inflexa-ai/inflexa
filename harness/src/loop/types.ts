@@ -5,7 +5,7 @@
 
 import type { ModelMessage } from "ai";
 
-import type { ToolCallDetail, ToolCallValue, ToolOutcome } from "../contracts/chat-events.js";
+import type { ToolCallDetail, ToolCallValue, ToolOutcome, TurnOriginOfFrame } from "../contracts/chat-events.js";
 import type { ChatStreamEvent, ProviderOptions } from "../providers/types.js";
 import type { Tool } from "../tools/define-tool.js";
 import type { CompactionRules } from "./compaction.js";
@@ -117,6 +117,8 @@ export type EmitEvent =
           readonly result?: ToolCallValue;
           /** The error text of a call with the outcome `error`. */
           readonly error?: ToolCallValue;
+          /** The id of the background call of a call with the outcome `backgrounded`. */
+          readonly backgroundCallId?: string;
       }
     | {
           /** The display recorder of a chat turn emits it, not the loop. See `MessageStartEvent`. */
@@ -126,12 +128,14 @@ export type EmitEvent =
           readonly role: "user";
           readonly text: string;
           readonly author?: string;
+          readonly origin?: TurnOriginOfFrame;
       }
     | {
           readonly type: "message-start";
           readonly source: EventSource;
           readonly messageId: string;
           readonly role: "assistant";
+          readonly origin?: TurnOriginOfFrame;
       };
 
 /**

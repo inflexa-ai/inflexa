@@ -127,6 +127,8 @@ function toolStatus(outcome: ToolCallOutcome | undefined): ToolBlockProps["statu
         case "error":
         case "denied":
             return outcome;
+        case "backgrounded":
+            return "running";
         case "incomplete":
         case undefined:
             return "running";

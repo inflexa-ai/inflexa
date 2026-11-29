@@ -1,6 +1,6 @@
 /**
- * The turn boundaries of a stored thread with the turn-start mark: a turn that holds a later user message, a wake
- * turn, and a thread stored before the mark existed. The paging, the token window, and the retract read the same rule.
+ * The turn boundaries of a stored thread with the turn-start marker: a turn that holds a later user message, a wake
+ * turn, and a thread stored before the marker existed. The paging, the token window, and the retract read the same rule.
  */
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
@@ -8,9 +8,18 @@ import type { ModelMessage } from "ai";
 import type { Pool } from "pg";
 
 import { withSchema } from "../../__tests__/setup/postgres.js";
-import { dropMarkerMessage, inboxItemMessage, inboxItemOf, isSyntheticUserMessage, turnStartOf, withTurnStart } from "../ai-sdk-message-storage.js";
+import {
+    dropMarkerMessage,
+    inboxItemMessage,
+    summaryMarkerMessage,
+    inboxItemOf,
+    isSyntheticUserMessage,
+    turnStartOf,
+    withTurnStart,
+} from "../ai-sdk-message-storage.js";
 import { storedMessagesToChat } from "../conversation-display-replay.js";
 import { createConversationDisplayRecorder } from "../conversation-display-recorder.js";
+import { turnStarts } from "../conversation-view.js";
 import { createThreadHistory, type ConversationTurn, type ThreadHistory } from "../thread-history.js";
 
 let pool: Pool;
@@ -31,10 +40,10 @@ const assistant = (text: string): ModelMessage => ({ role: "assistant", content:
 const group = (...modelMessages: ModelMessage[]): ConversationTurn => ({ modelMessages, displayMessages: [] });
 
 const laterMessage = (id: string, text: string, author: string): ModelMessage =>
-    inboxItemMessage({ mark: { kind: "user.message", id, title: text }, text, synthetic: false, author });
+    inboxItemMessage({ marker: { kind: "user.message", id, title: text }, text, synthetic: false, author });
 const doneItem = (id: string): ModelMessage =>
     inboxItemMessage({
-        mark: { kind: "call.done", id, title: "lookup finished", detail: "1284 variants" },
+        marker: { kind: "call.done", id, title: "lookup finished", detail: "1284 variants" },
         text: "This is a system notification, not a message of the user.\n[call c-1 done] lookup finished.",
         synthetic: true,
     });
@@ -75,12 +84,12 @@ async function seedWakeTurn(threadId: string): Promise<void> {
     )._unsafeUnwrap();
 }
 
-/** A thread from before the mark: three genuine user rows with no mark. */
+/** A thread from before the marker: three genuine user rows with no marker. */
 async function seedOldThread(threadId: string): Promise<void> {
     for (const n of [1, 2, 3]) (await history.appendTurn(threadId, group(user(`u${n}`), assistant(`a${n}`))))._unsafeUnwrap();
 }
 
-describe("the turn boundaries with the turn-start mark", () => {
+describe("the turn boundaries with the turn-start marker", () => {
     it("pages a later user message inside its turn, and retracts the turn whole", async () => {
         await seedTwoUserRows("t-new");
         expect(await turnsOfPage("t-new")).toEqual([
@@ -93,14 +102,38 @@ describe("the turn boundaries with the turn-start mark", () => {
         expect((await history.loadAll("t-new"))._unsafeUnwrap()).toEqual([]);
     });
 
-    it("keeps whole turns in the token window, with the later user message in its turn", async () => {
+    it("keeps whole turns in the token window on each of the three threads", async () => {
+        const keep = (threadId: string, keptTurns: number) =>
+            history.appendTurn(threadId, group(dropMarkerMessage({ kind: "drop", id: `d-${threadId}`, tokensBefore: 1_000, durationMs: 1, keptTurns })));
         await seedTwoUserRows("t-window");
+        (await keep("t-window", 2))._unsafeUnwrap();
+        await seedWakeTurn("t-window-wake");
+        (await keep("t-window-wake", 1))._unsafeUnwrap();
+        await seedOldThread("t-window-old");
+        (await keep("t-window-old", 2))._unsafeUnwrap();
+
+        expect((await history.loadRecent("t-window"))._unsafeUnwrap().map(textOf)).toEqual(["u1", "a1", "u2", "a2", "u3", "a3"]);
+        expect((await history.loadRecent("t-window-wake"))._unsafeUnwrap().map(textOf)).toEqual([
+            textOf(doneItem("done:c1")),
+            "the lookup found 1284 variants",
+        ]);
+        expect((await history.loadRecent("t-window-old"))._unsafeUnwrap().map(textOf)).toEqual(["u2", "a2", "u3", "a3"]);
+    });
+
+    it("reads a later user message as no turn start in a view that a summary cut before its opening", async () => {
+        const summary = summaryMarkerMessage("the summary", { kind: "summary", id: "s1", tokensBefore: 1_000, durationMs: 1 });
         (
-            await history.appendTurn("t-window", group(dropMarkerMessage({ kind: "drop", id: "d1", tokensBefore: 1_000, durationMs: 1, keptTurns: 2 })))
+            await history.writeTurn("t-summary", {
+                opening: group(withTurnStart(user("u1"), "user")),
+                rounds: [group(assistant("a1")), group(summary), group(laterMessage("m2", "u2", "bob"), assistant("a2"))],
+                close: { status: "done" },
+            })
         )._unsafeUnwrap();
 
-        const view = (await history.loadRecent("t-window"))._unsafeUnwrap();
-        expect(view.map(textOf)).toEqual(["u1", "a1", "u2", "a2", "u3", "a3"]);
+        const view = (await history.loadRecent("t-summary"))._unsafeUnwrap();
+        expect(view.map(textOf)).toEqual(["[Conversation Summary]\nthe summary", "u2", "a2"]);
+        expect(turnStarts(view)).toEqual([false, false, false]);
+        expect(await turnsOfPage("t-summary")).toHaveLength(1);
     });
 
     it("reads a wake turn as its own turn, and retracts only the wake turn", async () => {
@@ -114,7 +147,7 @@ describe("the turn boundaries with the turn-start mark", () => {
         expect(await turnsOfPage("t-wake")).toEqual([["u1", "a1"]]);
     });
 
-    it("keeps the boundaries of a thread stored before the mark", async () => {
+    it("keeps the boundaries of a thread stored before the marker", async () => {
         await seedOldThread("t-old");
         expect(await turnsOfPage("t-old")).toEqual([
             ["u1", "a1"],
@@ -145,12 +178,22 @@ describe("the rows of a later user message and of an item", () => {
         const recorder = createConversationDisplayRecorder({ userText: "u1", agentId: "agent", sink: () => undefined });
         const opening: ConversationTurn = { modelMessages: [withTurnStart(user("u1"), "user")], displayMessages: recorder.takeOpening(), author: "ann" };
         const first = [assistant("a1")];
-        const second = [laterMessage("m2", "u2", "bob"), doneItem("done:c1"), assistant("a2")];
+        const firstDisplay = recorder.takeRound(first);
+        const firstAssistant = recorder.assistantMessageId();
+        const taken = [laterMessage("m2", "u2", "bob"), doneItem("done:c1")];
+        const starts = recorder.takeLater(taken);
+        expect(starts.map((event) => (event.type === "message-start" ? [event.role, event.messageId] : [event.type]))).toEqual([
+            ["user", "m2"],
+            ["assistant", recorder.assistantMessageId()],
+        ]);
+        expect(recorder.assistantMessageId()).not.toBe(firstAssistant);
+        expect(recorder.takeLater(taken)).toEqual([]);
+        const second = [...taken, assistant("a2")];
         (
             await history.writeTurn("t-rows", {
                 opening,
                 rounds: [
-                    { modelMessages: first, displayMessages: recorder.takeRound(first) },
+                    { modelMessages: first, displayMessages: firstDisplay },
                     { modelMessages: second, displayMessages: recorder.takeRound(second) },
                 ],
                 close: { status: "done" },

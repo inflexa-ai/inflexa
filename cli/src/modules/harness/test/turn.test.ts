@@ -235,12 +235,14 @@ describe("runChatTurn gives each refusal of the open", () => {
         });
     });
 
-    test("a thread with a turn that runs is turn_in_progress, and the engine opens no turn of its own", async () => {
+    test("a thread with a turn that runs takes the message as queued, and the engine opens no turn of its own", async () => {
         const opened: string[] = [];
 
-        const outcome = await runWith(fakeChatTurns({ start: { kind: "turn_in_progress" } }), { onOpened: (turnId) => opened.push(turnId) });
+        const outcome = await runWith(fakeChatTurns({ start: { kind: "queued", turnId: "turn-running", itemId: "item-1" } }), {
+            onOpened: (turnId) => opened.push(turnId),
+        });
 
-        expect(outcome).toEqual({ kind: "turn_in_progress" });
+        expect(outcome).toEqual({ kind: "queued", turnId: "turn-running" });
         expect(opened).toEqual([]);
     });
 });

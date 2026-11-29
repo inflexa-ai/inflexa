@@ -21,6 +21,7 @@ import { createConversationAgent, type ConversationAgentDeps } from "../agents/c
 import { createReportSessionAgent } from "../agents/report-session-agent.js";
 import { approvePlan, type ApprovePlanInput, type ApprovePlanRefusal, type PlanApproval } from "../app/approve-plan.js";
 import { registerChatTurns, type ChatTurns } from "../app/chat-turn-workflow.js";
+import { createSignalListener, type SignalListener } from "../inbox/signals.js";
 import { createWork, type WorkSurface } from "../app/work.js";
 import { createRunCanceler, type RunCanceler } from "../execution/run-canceler.js";
 import { createReportSessionRuntime, type ReportSessionRuntime } from "../app/report-session-runtime.js";
@@ -365,6 +366,8 @@ export type CoreRuntime = {
     readonly runCanceler: RunCanceler;
     /** Close the connection of each MCP server. The shutdown of the boot calls it. */
     readonly closeMcpConnections: () => Promise<void>;
+    /** Close the listener of the signals across processes, when a turn opened it. The shutdown of the boot calls it. */
+    readonly closeSignals: () => Promise<void>;
     /** The last start failure of each MCP server, by name, for a host that shows the state of each server. */
     readonly mcpServerFailures: () => ReadonlyMap<string, McpServerFailure>;
     /**
@@ -563,7 +566,10 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         report: reportAgent,
     };
     const agentResolver = createThreadAgentResolver(agents);
+    // The listener holds one connection of the pool, thus it opens at the first turn of the process and not at the assembly.
+    let signalListener: SignalListener | undefined;
     const chatTurns = registerChatTurns({
+        signals: () => (signalListener ??= createSignalListener(conversation.pool, { logger: conversation.logger })),
         pool: conversation.pool,
         logger: conversation.logger,
         provenance: deps.provenance,
@@ -589,6 +595,9 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         agents: agentResolver,
         runCanceler,
         closeMcpConnections: () => mcp.close(),
+        closeSignals: async () => {
+            await signalListener?.close();
+        },
         mcpServerFailures: () => mcp.failures(),
         askGateway,
         chatTurns,

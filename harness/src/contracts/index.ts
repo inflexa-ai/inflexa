@@ -68,6 +68,7 @@ export type {
     FinishEvent,
     ChatErrorEvent,
     MessageStartEvent,
+    TurnOriginOfFrame,
     ChatEvent,
     ChatFrame,
     ChatPartFrame,
