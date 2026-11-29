@@ -22,7 +22,11 @@ export const SIGNAL_CHANNEL = "cortex_signals";
 
 export type Signal = { readonly seq: number; readonly target: string; readonly kind: string; readonly payload: z.infer<ReturnType<typeof z.json>> };
 
-/** Send one signal, inside the transaction of the caller when it has one. The NOTIFY goes out at the commit. */
+/**
+ * Send one signal, inside the transaction of the caller when it has one. The NOTIFY goes out at the commit. A read
+ * finds a row that commits out of order only within the lookback after its insert, thus a transaction of the caller
+ * must commit within that lookback. Send after the commit of a long transaction.
+ */
 export function sendSignal(
     client: TransactionQuerier,
     signal: { readonly target: string; readonly kind: string; readonly payload?: unknown },
@@ -145,6 +149,10 @@ export function createSignalListener(pool: Pool, options: SignalListenerOptions 
             let next: PoolClient | undefined;
             try {
                 next = await pool.connect();
+                if (stopped()) {
+                    next.release();
+                    return;
+                }
                 const connection = next;
                 connection.on("notification", (message) => {
                     if (message.channel === SIGNAL_CHANNEL && message.payload !== undefined && subscriptions.has(message.payload)) {

@@ -50,6 +50,8 @@ Why: the spike's first version used one `UPDATE ... AND NOT EXISTS`. Under `READ
 
 The release moves out of its own step into the transaction of the close.
 
+A claim commits before its workflow starts. In that gap the status of the workflow is unknown. Thus a claim holds the thread for a start grace, and a second claim treats the holder as alive until the grace ends. After the grace, a holder with no workflow status is dead, and the thread is free.
+
 ### D3. Delivery at the step boundary through `prepareStep`
 
 The loop reads the inbox before each model request, inside a durable operation keyed by the step, and adds the items after the tool results. After the final text, the loop reads again. A new item gives one more request, and an empty inbox ends the series.
@@ -150,3 +152,4 @@ Why: a rollup of a turn cannot include calls that end after the turn, and a canc
 - The cap is 20 wake turns for each thread for each hour. A host can set it.
 - The lease of a background call is 60 s, renewed each 20 s.
 - The coalesce window before the first take of a wake turn is 300 ms.
+- The start grace of a claim is 10 s.
