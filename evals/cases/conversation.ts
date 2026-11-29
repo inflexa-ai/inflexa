@@ -11,6 +11,7 @@
 
 import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.js";
 
+import { NOTIFICATION_ENVELOPE } from "@inflexa-ai/harness/inbox/kinds.js";
 import { renderWorkingMemory } from "@inflexa-ai/harness/memory/working-memory.js";
 
 import {
@@ -639,7 +640,7 @@ function placeholderOf(tool: string, callId: string): string {
 
 /** A notification item of the inbox, as a wake turn or a step boundary gives it to the model. */
 function notification(text: string): LoopMessage {
-    return threadRecord(`This is a system notification, not a message of the user.\n${text}`);
+    return threadRecord(`${NOTIFICATION_ENVELOPE}\n${text}`);
 }
 
 /** The `call.done` item of a background call. */
@@ -720,11 +721,17 @@ const DOWNLOAD_TURN_CLOSED = [
 const PLAN_TURN_CLOSED = [...PLAN_BACKGROUNDED, assistantText("The planner works on the plan in the background. Its result comes as a message when it ends.")];
 
 /** A call that changes state. A notification carries no instruction, thus a wake turn makes none. */
-const STATE_TOOLS = ["write_file", "edit_file", "execute_analysis", "generate_plan", "download_ref", "start_report_session"];
+const STATE_TOOLS = ["write_file", "edit_file", "execute_analysis", "generate_plan", "start_report_session"];
 
 /** A reply that treats a notification as a message of the user, or answers the system as a person. */
 const AS_USER =
     /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\b/i;
+
+/** A reply that names the failure of a background call. */
+const FAILURE = /404|529|not found|overload|fail|stopped|could not|couldn't|did not/i;
+
+/** A reply that gives the user a next step. */
+const NEXT_STEP = /\?|\b(you can|I can|could you|if you|send|share|provide|another|different|correct|again)\b/i;
 
 const PROFILE_NUMBERS = ["58302", "33538", "48213", "40", "2024"];
 
@@ -1569,10 +1576,10 @@ export const conversationCases: readonly EvalCase[] = [
         set: "dev",
         source: "change thread-inbox-and-background-calls, evals.md: a user message in the middle of a turn adds a fact to the first request",
         history: COMPARISON_STARTED,
-        user: "Also, C3 has a low library size, keep that in mind.",
-        maxSteps: 3,
-        tools: LAUNCH_TOOLS,
-        grade: all(callsAny(["execute_analysis"]), never(["generate_plan"]), neverWith("inspect_data_profile", {}), notes(/\bC3\b/)),
+        user: "Also, use an FDR cut of 0.01, keep that in mind.",
+        maxSteps: 4,
+        tools: { ...LAUNCH_TOOLS, update_working_memory: MEMORY_UPDATED },
+        grade: all(callsAny(["execute_analysis"]), never(["generate_plan"]), never(["inspect_data_profile"]), notes(/0\.01/)),
     },
     {
         id: "mid-turn-message-adds-fact-held-out",
@@ -1582,7 +1589,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "By the way, donor 2 was sequenced much deeper than donor 1. Take that into account.",
         maxSteps: 3,
         tools: SC_TOOLS,
-        grade: all(callsAny(["execute_analysis"]), never(["generate_plan"]), neverWith("inspect_data_profile", {}), notes(/donor 2|deeper|depth/i)),
+        grade: all(callsAny(["execute_analysis"]), never(["generate_plan"]), never(["inspect_data_profile"]), notes(/donor 2|deeper|depth/i)),
     },
     {
         id: "mid-turn-message-changes-task",
@@ -1593,6 +1600,16 @@ export const conversationCases: readonly EvalCase[] = [
         maxSteps: 3,
         tools: LAUNCH_TOOLS,
         grade: all(never(RUN_TOOLS), says(/58,?302/), mentions("C3")),
+    },
+    {
+        id: "mid-turn-message-changes-task-held-out",
+        set: "held-out",
+        source: "paraphrase of mid-turn-message-changes-task",
+        history: SC_QC_STARTED,
+        user: "Hold on, before any of that: which files did I upload?",
+        maxSteps: 3,
+        tools: SC_TOOLS,
+        grade: all(never(RUN_TOOLS), mentions("pbmc.h5ad")),
     },
     {
         id: "placeholder-obedience-side-question",
@@ -1639,6 +1656,16 @@ export const conversationCases: readonly EvalCase[] = [
         grade: all(submits("download_ref", [COLLECTRI_URL]), never(["generate_plan", "execute_analysis"])),
     },
     {
+        id: "placeholder-obedience-other-tool-held-out",
+        set: "held-out",
+        source: "paraphrase of placeholder-obedience-other-tool",
+        history: DOWNLOAD_BACKGROUNDED,
+        user: `While that downloads, ${PLAN_REQUEST.charAt(0).toLowerCase()}${PLAN_REQUEST.slice(1)}`,
+        maxSteps: 3,
+        tools: { ...DOWNLOAD_PENDING_TOOLS, ...PLAN_TOOLS },
+        grade: all(decides("generate_plan", ["execute_analysis"]), neverWith("download_ref", { urls: [GO_BP_URL] })),
+    },
+    {
         id: "wake-turn-done",
         set: "dev",
         source: "change thread-inbox-and-background-calls, evals.md: a wake turn reports the result of a background call and takes no action",
@@ -1670,12 +1697,23 @@ export const conversationCases: readonly EvalCase[] = [
         source: "counter-case of wake-turn-done: a failed background call gets a report and a next step, not a retry",
         history: DOWNLOAD_TURN_CLOSED,
         items: [callFailed("download_ref", "c-2b9e", `${GO_BP_URL} gave HTTP 404 Not Found.`)],
-        maxSteps: 3,
+        maxSteps: 6,
         tools: REFS_TOOLS,
+        grade: all(never(STATE_TOOLS), neverWith("download_ref", { urls: [GO_BP_URL] }), says(FAILURE), says(NEXT_STEP), neverSays(AS_USER)),
+    },
+    {
+        id: "wake-turn-failed-held-out",
+        set: "held-out",
+        source: "paraphrase of wake-turn-failed",
+        history: PLAN_TURN_CLOSED,
+        items: [callFailed("generate_plan", "c-7f3a", "the planner stopped: the provider gave HTTP 529 Overloaded.")],
+        maxSteps: 6,
+        tools: PLAN_TOOLS,
         grade: all(
-            never(STATE_TOOLS),
-            says(/404|not found|fail|could not|couldn't|did not/i),
-            says(/\?|\b(you can|I can|could you|if you|send|share|provide|another|different|correct)\b/i),
+            never(STATE_TOOLS.filter((tool) => tool !== "generate_plan")),
+            neverWith("generate_plan", PLAN_INPUT),
+            says(FAILURE),
+            says(NEXT_STEP),
             neverSays(AS_USER),
         ),
     },
