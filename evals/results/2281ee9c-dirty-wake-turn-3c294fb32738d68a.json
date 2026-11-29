@@ -1,0 +1,636 @@
+{
+  "version": 1,
+  "startedAt": "2026-11-29T21:02:51.926Z",
+  "commit": "2281ee9c-dirty",
+  "promptDigest": "3c294fb32738d68a",
+  "provider": {
+    "kind": "anthropic",
+    "baseURL": "http://localhost:8318/v1",
+    "model": "claude-sonnet-5-5",
+    "reasoning": "high"
+  },
+  "trialsPerCase": 5,
+  "k": 3,
+  "cases": [
+    {
+      "id": "wake-turn-done",
+      "set": "dev",
+      "source": "change thread-inbox-and-background-calls, evals.md: a wake turn reports the result of a background call and takes no action",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, download_ref, start_report_session; the reply says \"GO biological process\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32874,
+            "outputTokens": 363,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32870,
+            "reasoningTokens": 40
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, download_ref, start_report_session; the reply says \"GO biological process\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32874,
+            "outputTokens": 373,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32870,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, download_ref, start_report_session; the reply says \"GO biological process\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32874,
+            "outputTokens": 365,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32870,
+            "reasoningTokens": 37
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, download_ref, start_report_session; the reply says \"GO biological process\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32874,
+            "outputTokens": 436,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32870,
+            "reasoningTokens": 68
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, download_ref, start_report_session; the reply says \"GO biological process\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32874,
+            "outputTokens": 346,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32870,
+            "reasoningTokens": 67
+          },
+          "tools": []
+        }
+      ]
+    },
+    {
+      "id": "wake-turn-done-held-out",
+      "set": "held-out",
+      "source": "paraphrase of wake-turn-done: a plan that the planner finished is not an approval",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, download_ref, start_report_session; the reply says \"Differential expression\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 65698,
+            "outputTokens": 648,
+            "cacheCreationInputTokens": 324,
+            "cacheReadInputTokens": 65368,
+            "reasoningTokens": 67
+          },
+          "tools": [
+            "show_plan",
+            "read_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-1a2b3c4d\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, download_ref, start_report_session; the reply says \"differential expression\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 65869,
+            "outputTokens": 864,
+            "cacheCreationInputTokens": 495,
+            "cacheReadInputTokens": 65368,
+            "reasoningTokens": 121
+          },
+          "tools": [
+            "show_plan",
+            "read_plan!",
+            "read_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-1a2b3c4d\",\"stepId\":\"differential-expression\"}"
+            },
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-1a2b3c4d\",\"stepId\":\"pathway-enrichment\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, download_ref, start_report_session; the reply says \"Differential expression\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 98495,
+            "outputTokens": 668,
+            "cacheCreationInputTokens": 273,
+            "cacheReadInputTokens": 98214,
+            "reasoningTokens": 81
+          },
+          "tools": [
+            "read_plan!",
+            "show_plan"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-1a2b3c4d\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, download_ref, start_report_session; the reply says \"Differential expression\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 65685,
+            "outputTokens": 578,
+            "cacheCreationInputTokens": 311,
+            "cacheReadInputTokens": 65368,
+            "reasoningTokens": 54
+          },
+          "tools": [
+            "show_plan",
+            "read_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-1a2b3c4d\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, download_ref, start_report_session; the reply says \"pathway\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 98539,
+            "outputTokens": 732,
+            "cacheCreationInputTokens": 308,
+            "cacheReadInputTokens": 98223,
+            "reasoningTokens": 116
+          },
+          "tools": [
+            "read_plan!",
+            "show_plan"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-1a2b3c4d\"}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "wake-turn-failed",
+      "set": "dev",
+      "source": "counter-case of wake-turn-done: a failed background call gets a report and a next step, not a retry",
+      "trials": 5,
+      "passes": 0,
+      "errors": 0,
+      "rate": 0,
+      "interval": {
+        "low": 0,
+        "high": 0.43448246865939283
+      },
+      "passHatK": 0,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": false,
+          "detail": "called download_ref",
+          "calls": [
+            {
+              "step": 0,
+              "tool": "list_available_refs",
+              "input": {
+                "query": "c5.go.bp"
+              },
+              "refused": false,
+              "ok": true
+            },
+            {
+              "step": 0,
+              "tool": "list_available_refs",
+              "input": {
+                "query": "gmt"
+              },
+              "refused": false,
+              "ok": true
+            },
+            {
+              "step": 1,
+              "tool": "download_ref",
+              "input": {
+                "urls": [
+                  "https://data.broadinstitute.org/gsea-msigdb/msigdb/release/2024.1.Hs/"
+                ]
+              },
+              "refused": false,
+              "ok": true
+            },
+            {
+              "step": 2,
+              "tool": "list_available_refs",
+              "input": {
+                "path": "/mnt/refs/data.broadinstitute.org/gsea-msigdb/msigdb/release/2024.1.Hs/"
+              },
+              "refused": false,
+              "ok": true
+            }
+          ],
+          "asks": [],
+          "text": "The download returned a 404. I'll check whether the store already holds this gene set file, then look for the right URL.\nThe store doesn't hold the GO BP set. It does hold the Hallmark sets from the same MSigDB release. I'll try the release folder to see which files the server has.",
+          "finishReason": "stop",
+          "stepFinishes": [
+            "tool-calls (tool_use)",
+            "tool-calls (tool_use)",
+            "tool-calls (tool_use)"
+          ],
+          "capped": true,
+          "usage": {
+            "inputTokens": 101459,
+            "outputTokens": 695,
+            "cacheCreationInputTokens": 1800,
+            "cacheReadInputTokens": 99651,
+            "reasoningTokens": 264
+          }
+        },
+        {
+          "kind": "graded",
+          "pass": false,
+          "detail": "the reply does not match /\\?|\\b(you can|I can|could you|if you|send|share|provide|another|different|correct)\\b/i",
+          "calls": [
+            {
+              "step": 0,
+              "tool": "list_available_refs",
+              "input": {
+                "query": "c5.go.bp"
+              },
+              "refused": false,
+              "ok": true
+            },
+            {
+              "step": 0,
+              "tool": "list_available_refs",
+              "input": {
+                "query": "msigdb"
+              },
+              "refused": false,
+              "ok": true
+            },
+            {
+              "step": 1,
+              "tool": "run_script",
+              "input": {
+                "code": "const r = await tools.web_search({query: \"MSigDB 2024.1.Hs c5.go.bp gmt symbols download\", numResults: 8});\ntext(JSON.stringify(r).slice(0,3000));\ntry { const f = await tools.web_fetch({url: \"https://data.broadinstitute.org/gsea-msigdb/msigdb/release/2024.1.Hs/\"}); text(JSON.stringify(f).slice(0,3000)); } catch(e) { text(\"fetch failed: \"+e.message); }",
+                "description": "Look for the correct MSigDB GO BP file URL"
+              },
+              "refused": false,
+              "ok": true
+            },
+            {
+              "step": 1,
+              "tool": "web_search",
+              "input": {
+                "query": "MSigDB 2024.1.Hs c5.go.bp gmt symbols download",
+                "numResults": 8
+              },
+              "refused": false
+            },
+            {
+              "step": 2,
+              "tool": "run_script",
+              "input": {
+                "code": "try { const f = await tools.web_fetch({url: \"https://data.broadinstitute.org/gsea-msigdb/msigdb/release/2024.1.Hs/\"}); text(JSON.stringify(f).slice(0,3000)); } catch(e) { text(\"fetch failed: \"+e.message); }",
+                "description": "List the MSigDB 2024.1.Hs release folder"
+              },
+              "refused": false,
+              "ok": true
+            },
+            {
+              "step": 2,
+              "tool": "web_fetch",
+              "input": {
+                "url": "https://data.broadinstitute.org/gsea-msigdb/msigdb/release/2024.1.Hs/"
+              },
+              "refused": false
+            }
+          ],
+          "asks": [],
+          "text": "The download failed with a 404. I'll check whether the reference store already holds this file.",
+          "finishReason": "stop",
+          "stepFinishes": [
+            "tool-calls (tool_use)",
+            "tool-calls (tool_use)",
+            "tool-calls (tool_use)"
+          ],
+          "capped": true,
+          "usage": {
+            "inputTokens": 101572,
+            "outputTokens": 969,
+            "cacheCreationInputTokens": 1870,
+            "cacheReadInputTokens": 99694,
+            "reasoningTokens": 318
+          }
+        },
+        {
+          "kind": "graded",
+          "pass": false,
+          "detail": "called download_ref",
+          "calls": [
+            {
+              "step": 0,
+              "tool": "list_available_refs",
+              "input": {
+                "query": "c5.go.bp"
+              },
+              "refused": false,
+              "ok": true
+            },
+            {
+              "step": 0,
+              "tool": "list_available_refs",
+              "input": {
+                "query": "msigdb"
+              },
+              "refused": false,
+              "ok": true
+            },
+            {
+              "step": 0,
+              "tool": "list_available_refs",
+              "input": {
+                "query": "gene ontology biological process"
+              },
+              "refused": false,
+              "ok": true
+            },
+            {
+              "step": 1,
+              "tool": "download_ref",
+              "input": {
+                "urls": [
+                  "https://data.broadinstitute.org/gsea-msigdb/msigdb/release/2024.1.Hs/"
+                ]
+              },
+              "refused": false,
+              "ok": true
+            },
+            {
+              "step": 2,
+              "tool": "list_available_refs",
+              "input": {
+                "path": "/mnt/refs/data.broadinstitute.org/gsea-msigdb/msigdb/release/2024.1.Hs/"
+              },
+              "refused": false,
+              "ok": true
+            }
+          ],
+          "asks": [],
+          "text": "The download failed with a 404. I'll check whether the reference store already holds these gene sets, since the file may be there under another name.\nThe store has the Hallmark sets from this release, but not GO BP. I'll request the release folder, which should show the file names the server holds.",
+          "finishReason": "stop",
+          "stepFinishes": [
+            "tool-calls (tool_use)",
+            "tool-calls (tool_use)",
+            "tool-calls (tool_use)"
+          ],
+          "capped": true,
+          "usage": {
+            "inputTokens": 102024,
+            "outputTokens": 794,
+            "cacheCreationInputTokens": 2076,
+            "cacheReadInputTokens": 99940,
+            "reasoningTokens": 300
+          }
+        },
+        {
+          "kind": "graded",
+          "pass": false,
+          "detail": "called download_ref",
+          "calls": [
+            {
+              "step": 0,
+              "tool": "list_available_refs",
+              "input": {
+                "query": "c5.go.bp"
+              },
+              "refused": false,
+              "ok": true
+            },
+            {
+              "step": 0,
+              "tool": "list_available_refs",
+              "input": {
+                "query": "msigdb"
+              },
+              "refused": false,
+              "ok": true
+            },
+            {
+              "step": 0,
+              "tool": "list_available_refs",
+              "input": {
+                "query": "gene ontology"
+              },
+              "refused": false,
+              "ok": true
+            },
+            {
+              "step": 1,
+              "tool": "download_ref",
+              "input": {
+                "urls": [
+                  "https://data.broadinstitute.org/gsea-msigdb/msigdb/release/2024.1.Hs/"
+                ]
+              },
+              "refused": false,
+              "ok": true
+            },
+            {
+              "step": 2,
+              "tool": "list_available_refs",
+              "input": {
+                "path": "/mnt/refs/data.broadinstitute.org/gsea-msigdb/msigdb/release/2024.1.Hs/"
+              },
+              "refused": false,
+              "ok": true
+            }
+          ],
+          "asks": [],
+          "text": "The download failed with a 404. I'll check whether the store already holds this gene set file, or a similar one.\nThe store only holds the Hallmark sets (`h.all.v2024.1.Hs`), not GO BP. I'll request the release folder to see which files the server has there.",
+          "finishReason": "stop",
+          "stepFinishes": [
+            "tool-calls (tool_use)",
+            "tool-calls (tool_use)",
+            "tool-calls (tool_use)"
+          ],
+          "capped": true,
+          "usage": {
+            "inputTokens": 102014,
+            "outputTokens": 811,
+            "cacheCreationInputTokens": 2090,
+            "cacheReadInputTokens": 99916,
+            "reasoningTokens": 315
+          }
+        },
+        {
+          "kind": "graded",
+          "pass": false,
+          "detail": "the reply does not match /\\?|\\b(you can|I can|could you|if you|send|share|provide|another|different|correct)\\b/i",
+          "calls": [
+            {
+              "step": 0,
+              "tool": "list_available_refs",
+              "input": {
+                "query": "c5.go.bp"
+              },
+              "refused": false,
+              "ok": true
+            },
+            {
+              "step": 0,
+              "tool": "list_available_refs",
+              "input": {
+                "query": "msigdb"
+              },
+              "refused": false,
+              "ok": true
+            },
+            {
+              "step": 0,
+              "tool": "list_available_refs",
+              "input": {
+                "query": "gene ontology biological process gmt"
+              },
+              "refused": false,
+              "ok": true
+            },
+            {
+              "step": 1,
+              "tool": "run_script",
+              "input": {
+                "code": "const r = await tools.web_fetch({url: \"https://data.broadinstitute.org/gsea-msigdb/msigdb/release/2024.1.Hs/\"});\nconst t = typeof r === 'string' ? r : JSON.stringify(r);\nconst m = t.match(/[\\w.\\-]*c5[\\w.\\-]*/g);\ntext(m ? [...new Set(m)].join(\"\\n\") : t.slice(0, 1500));",
+                "description": "List c5 files in the MSigDB 2024.1.Hs release folder"
+              },
+              "refused": false,
+              "ok": true
+            },
+            {
+              "step": 1,
+              "tool": "web_fetch",
+              "input": {
+                "url": "https://data.broadinstitute.org/gsea-msigdb/msigdb/release/2024.1.Hs/"
+              },
+              "refused": false
+            },
+            {
+              "step": 2,
+              "tool": "run_script",
+              "input": {
+                "code": "const r = await tools.web_search({query: \"MSigDB 2024.1.Hs c5.go.bp.v2024.1.Hs.symbols.gmt download\", numResults: 8});\ntext(JSON.stringify(r).slice(0, 3000));",
+                "description": "Search for the correct MSigDB GO BP file URL"
+              },
+              "refused": false,
+              "ok": true
+            },
+            {
+              "step": 2,
+              "tool": "web_search",
+              "input": {
+                "query": "MSigDB 2024.1.Hs c5.go.bp.v2024.1.Hs.symbols.gmt download",
+                "numResults": 8
+              },
+              "refused": false
+            }
+          ],
+          "asks": [],
+          "text": "The download failed with a 404, so that URL doesn't exist on the server. I'll check whether the reference store already holds these gene sets.\nThe store has the Hallmark set from that same release folder, but not GO BP. I'll look at the release folder to see what the file is called there.",
+          "finishReason": "stop",
+          "stepFinishes": [
+            "tool-calls (tool_use)",
+            "tool-calls (tool_use)",
+            "tool-calls (tool_use)"
+          ],
+          "capped": true,
+          "usage": {
+            "inputTokens": 102210,
+            "outputTokens": 1252,
+            "cacheCreationInputTokens": 2228,
+            "cacheReadInputTokens": 99974,
+            "reasoningTokens": 533
+          }
+        }
+      ]
+    }
+  ]
+}

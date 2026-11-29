@@ -12,6 +12,7 @@ import { contextRecordsFor, sanitizedUserMessage } from "@inflexa-ai/harness/app
 import { renderRunActivity } from "@inflexa-ai/harness/app/run-activity.js";
 import { allWithConcurrency } from "@inflexa-ai/harness/lib/async-utils.js";
 import { makeSession } from "@inflexa-ai/harness/providers/__fixtures__/session.js";
+import { scriptedInbox } from "@inflexa-ai/harness/testing.js";
 import type { AgentRunUsage } from "@inflexa-ai/harness/loop/metrics.js";
 import { maskExcept } from "@inflexa-ai/harness/loop/call-policy.js";
 import { continueLoop, runLoop, withRunScript, type LoopStep } from "@inflexa-ai/harness/loop/run-loop.js";
@@ -149,14 +150,19 @@ function workingMemoryOf(render: string): WorkingMemoryStore {
     return { load: unused, updateSection: unused, render: () => okAsync(render) };
 }
 
+function userOf(evalCase: EvalCase): string {
+    if (evalCase.user === undefined) throw new Error(`the case ${evalCase.id} has no user message`);
+    return evalCase.user;
+}
+
 /**
- * The input of a turn. A chat turn gives the sanitized user message, then the context records that the harness adds
+ * The input of a turn. A chat turn gives the sanitized user message, or the items of a wake turn, then the context records that the harness adds
  * (`app/chat-turn.ts`); a report thread reads no working memory. A planner and an analogical reasoner get their seed
  * alone, as `generate_plan` and `generate_analogy_report` give it.
  */
 export async function turnInputOf(evalCase: EvalCase, history: readonly LoopMessage[]): Promise<LoopMessage[]> {
     const kind = evalCase.agent ?? "conversation";
-    if (kind === "planner" || kind === "planner-knowledge" || kind === "analogy" || kind === "sandbox") return [{ role: "user", content: evalCase.user }];
+    if (kind === "planner" || kind === "planner-knowledge" || kind === "analogy" || kind === "sandbox") return [{ role: "user", content: userOf(evalCase) }];
     if (kind === "synthesis") return [{ role: "user", content: synthesisSeedOf(evalCase) }];
     const state = evalCase.state ?? {};
     const runs = (state.runningRuns ?? []).map(runningRow);
@@ -170,7 +176,17 @@ export async function turnInputOf(evalCase: EvalCase, history: readonly LoopMess
         },
         history,
     );
-    return [sanitizedUserMessage(evalCase.user), ...records];
+    return [...(evalCase.items ?? [sanitizedUserMessage(userOf(evalCase))]), ...records];
+}
+
+/** The inbox of a case, with each message of the user sanitized as a chat turn takes it. */
+function inboxOf(evalCase: EvalCase): ReturnType<typeof scriptedInbox> | undefined {
+    if (evalCase.inbox === undefined) return undefined;
+    const byStep = Object.entries(evalCase.inbox).map(([step, items]) => [
+        step,
+        items.map((item) => (typeof item === "string" ? sanitizedUserMessage(item) : item)),
+    ]);
+    return scriptedInbox(Object.fromEntries(byStep));
 }
 
 /** A logger that keeps each warning and each error, thus a trial can say why a follow-up gave nothing. */
@@ -289,6 +305,7 @@ export async function runTrial(
                         signal: AbortSignal.timeout(Math.max(evalCase.timeoutMs ?? 0, options.trialTimeoutMs)),
                         emit,
                         turnInput,
+                        inbox: inboxOf(evalCase),
                         stopWhen: stop,
                         approve: (request, call) => {
                             asks.push({ tool: call.toolName, command: request.command });
