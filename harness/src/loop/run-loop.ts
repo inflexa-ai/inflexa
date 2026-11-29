@@ -146,6 +146,15 @@ export type ApprovalDecision = { readonly kind: "approved" } | { readonly kind: 
 /** The reason of a call that asks for approval in a loop where no surface can answer. */
 const NO_APPROVER_REASON = "This action needs the approval of the user, and no one can answer here. Thus it did not run.";
 
+/**
+ * The messages that reached the run while it ran, for example a message of the user during a tool call. `step` is the
+ * index of the request that the messages go into, counted from 0 over the requests of the run. A take for a step that
+ * gave messages before does not happen again in the run, thus a live take keys its own record by the step.
+ */
+export type LoopInbox = {
+    take(boundary: { readonly step: number }): Promise<readonly LoopMessage[]>;
+};
+
 export type LoopOptions = {
     readonly provider: ChatProvider;
     readonly signal: AbortSignal;
@@ -237,6 +246,11 @@ export type LoopOptions = {
      * A chat turn pins its thread to the model here.
      */
     readonly onModelChange?: (modelId: string) => Promise<void>;
+    /**
+     * The loop takes the inbox before each request and one more time after a final text. The messages go after the
+     * results of the tool calls. A final text with taken messages gets one more request. A follow-up takes nothing.
+     */
+    readonly inbox?: LoopInbox;
 };
 
 /** The harness request after a reply that a failed request cut. The model reads its partial reply, and continues it. */
@@ -322,7 +336,7 @@ export async function continueLoop(
 ): Promise<FollowUpResult> {
     const accountingAgentId = request.accountingAgentId;
     const runSession = accountingAgentId === undefined ? session : forSubAgent(session, accountingAgentId);
-    const { onRound: _onRound, compaction: _compaction, turnInput: _turnInput, stopWhen: _stopWhen, capWhen: _capWhen, ...followUp } = opts;
+    const { onRound: _onRound, compaction: _compaction, turnInput: _turnInput, stopWhen: _stopWhen, capWhen: _capWhen, inbox: _inbox, ...followUp } = opts;
     const open = openConversation(agent, conversation, runSession, { ...followUp, stopWhen: request.stopWhen }, accountingAgentId ?? agent.id);
     const result = await open.guard(() =>
         open.run({
@@ -735,6 +749,20 @@ function openConversation(
         }
     };
 
+    // The highest step that the inbox gave messages for. The take after a final text and the take before the next
+    // request have the same step, thus the second one takes nothing.
+    let takenStep = -1;
+    /** Take the inbox for the next request. True when it gave messages. */
+    const takeInbox = async (): Promise<boolean> => {
+        const step = steps.length;
+        if (opts.inbox === undefined || step <= takenStep) return false;
+        const taken = await opts.inbox.take({ step });
+        if (taken.length === 0) return false;
+        takenStep = step;
+        messages.push(...taken);
+        return true;
+    };
+
     const compactOverBudget = async (): Promise<void> => {
         if (policy === undefined || compactionStopped) return;
         const tokens = lastRequestInputTokens(messages);
@@ -770,8 +798,18 @@ function openConversation(
             const beforeRequest = async (): Promise<void> => {
                 await giveRound();
                 if (spec.checksBudget === true) await compactOverBudget();
+                await takeInbox();
             };
-            return end(await series(mainTarget(beforeRequest), spec));
+            let current = spec;
+            for (;;) {
+                const before = steps.length;
+                const ended = await series(mainTarget(beforeRequest), current);
+                const left = current.maxRequests - (steps.length - before);
+                if (ended.kind !== "reply" || opts.inbox === undefined || left <= 0 || opts.signal.aborted) return end(ended);
+                answerUnansweredToolCalls(messages, initial.length);
+                if (!(await takeInbox())) return end(ended);
+                current = { ...current, maxRequests: left, requestText: undefined };
+            }
         },
 
         // A throw keeps the open round, and the not-run results keep that stored round valid on the wire.
