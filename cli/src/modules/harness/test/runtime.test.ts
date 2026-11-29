@@ -205,6 +205,7 @@ function recordingSeams(calls: string[]): BootSeams {
                     work: {
                         list: () => Promise.resolve([]),
                         listByAnalyses: () => Promise.resolve([]),
+                        threadsWaitingForPerson: () => Promise.resolve([]),
                         stop: () => Promise.resolve({ kind: "not_found" }),
                         resume: () => Promise.resolve({ kind: "not_found" }),
                         hold: () => Promise.resolve({ kind: "not_found" }),
@@ -248,6 +249,7 @@ function recordingSeams(calls: string[]): BootSeams {
                     // The offline boot opens no MCP connection, thus there is nothing to close.
                     closeMcpConnections: () => Promise.resolve(),
                     closeSignals: () => Promise.resolve(),
+                    backgroundCalls: { sweep: () => Promise.resolve(0), drain: () => Promise.resolve() },
                     mcpServerFailures: () => new Map(),
                 },
                 shutdown: async () => {},

@@ -680,8 +680,11 @@ export type ModelRefusal =
 
 export type ModelRefusalPart = { type: "data-model-refusal" } & ModelRefusal;
 
-/** The kind of a durable work, and of the work that a pause belongs to. A sub-agent belongs to its turn, and a sandbox step to its run. */
-export type WorkKind = "turn" | "run" | "profile";
+/**
+ * The kind of a durable work, and of the work that a pause belongs to. A sub-agent belongs to its turn, and a sandbox
+ * step to its run. A `call` is a background call: a tool call that continues after its turn stopped waiting for it.
+ */
+export type WorkKind = "turn" | "run" | "profile" | "call";
 
 /**
  * What waits in a pause. A sub-agent names its agent id, and a sandbox step names its step id. `synthesis` and `run`

@@ -170,6 +170,7 @@ export function createUpdateWorkingMemoryTool(
 
     return defineTool({
         id: "update_working_memory",
+        inline: true,
         description:
             "Maintain the analysis's working memory — the durable interpretive layer that survives " +
             "context-window eviction. It is re-injected IN FULL on every turn, so every entry is re-read " +

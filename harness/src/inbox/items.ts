@@ -142,3 +142,10 @@ export function takeItems(pool: Querier, threadId: string, key: TakeKey): Result
         return rows.map(itemOf).sort(byTakeOrder);
     });
 }
+
+/** Withdraw an item that is still `new`, for example the message of an open that failed after its put. */
+export function withdrawItem(pool: Querier, itemId: string): ResultAsync<void, DbError> {
+    return tryMutation("inbox.withdraw", () =>
+        pool.query("UPDATE cortex_inbox_items SET state = 'withdrawn' WHERE item_id = $1 AND state = 'new'", [itemId]),
+    ).map(() => undefined);
+}

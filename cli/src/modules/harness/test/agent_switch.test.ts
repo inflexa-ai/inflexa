@@ -401,6 +401,8 @@ describe("agent switch — busy schedules, then lands at settlement", () => {
             maxIterations: 1,
         };
         const chatTurns: ChatTurns = {
+            stopCall: () => Promise.resolve({ kind: "not_found" }),
+            readCall: async function* () {},
             open: () => Promise.resolve({ kind: "started", turnId: "turn-1", agent: fixedTurnAgent(conversationAgent) }),
             async *read() {
                 for (let i = 0; i < chunks.length; i++) {

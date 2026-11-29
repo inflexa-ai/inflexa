@@ -151,6 +151,7 @@ export function createExecuteCommandTool(
     return defineTool({
         id: "execute_command",
         ownStep: true,
+        inline: true,
         description:
             "Run a command in the sandbox and return its stdout/stderr/exit code. " +
             "A command runs only on the sandbox that `acquire_sandbox` granted, thus acquire it before the first command. " +

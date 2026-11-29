@@ -39,6 +39,8 @@
  * once shutdown starts, exiting takes precedence (see `runShutdownSequence`).
  */
 
+import { setTimeout as sleep } from "node:timers/promises";
+
 import type { Pool } from "pg";
 
 import type { Querier } from "../state/db.js";
@@ -50,6 +52,10 @@ import { assertConnectionBudget, type ConnectionBudgetConfig } from "./connectio
 import { launchDbos, shutdownDbos, type DbosConfig } from "./dbos.js";
 import { markDraining } from "./lifecycle.js";
 import { runShutdownSequence } from "./shutdown.js";
+import { DEFAULT_CALL_LEASE_MS } from "../background/call-rows.js";
+
+/** The drain period of the background calls at shutdown, when the host sets none. Kubernetes gives 30 s of grace by default. */
+const DEFAULT_BACKGROUND_DRAIN_MS = 20_000;
 
 const noop = (): void => {};
 const noopAsync = (): Promise<void> => Promise.resolve();
@@ -75,6 +81,13 @@ export type BootHarnessDeps = {
     readonly initTelemetry?: () => void;
     /** Shutdown-time telemetry flush. Default no-op; pass `shutdownOtel` to match. */
     readonly shutdownTelemetry?: () => Promise<void>;
+    /**
+     * How long the shutdown waits for the background calls of this process. The sweep of the next start marks the
+     * rest `interrupted`. It must fit the grace period of the process manager. Absent: 20 s.
+     */
+    readonly backgroundDrainMs?: number;
+    /** The interval of the sweep of the background calls whose lease expired. Absent: the lease of a call. */
+    readonly backgroundSweepMs?: number;
     /** HTTP drain at shutdown. Default no-op — a library host owns no server. */
     readonly closeHttpServer?: () => Promise<void>;
     /** Logger flush at shutdown. Default no-op. */
@@ -120,6 +133,19 @@ export async function bootHarness(deps: BootHarnessDeps): Promise<BootedHarness>
         (error) => bootLog.warn("the repair of the orphaned runs failed", bootLog.errorFields(error)),
     );
 
+    // A call of an earlier incarnation of this executor has no process. A call of a process that never comes back
+    // loses its lease, and the timer finds it.
+    const interrupted = await runtime.backgroundCalls.sweep();
+    if (interrupted > 0) bootLog.warn("interrupted the background calls of an earlier process", { calls: interrupted });
+    const sweeps = new AbortController();
+    const swept = (): boolean => sweeps.signal.aborted;
+    void (async () => {
+        while (!swept()) {
+            await sleep(deps.backgroundSweepMs ?? DEFAULT_CALL_LEASE_MS, undefined, { signal: sweeps.signal, ref: false }).catch(() => undefined);
+            if (!swept()) await runtime.backgroundCalls.sweep();
+        }
+    })();
+
     bootLog.info("harness booted", { executorId: deps.dbos.executorId });
 
     const shutdown = (signal: string): Promise<void> =>
@@ -130,6 +156,8 @@ export async function bootHarness(deps: BootHarnessDeps): Promise<BootedHarness>
             closeHttpServer: deps.closeHttpServer ?? noopAsync,
             shutdownDbos: () => shutdownDbos({ logger }),
             closePool: async () => {
+                sweeps.abort();
+                await runtime.backgroundCalls.drain(deps.backgroundDrainMs ?? DEFAULT_BACKGROUND_DRAIN_MS);
                 await runtime.closeMcpConnections();
                 await runtime.closeSignals();
                 await pool.end();

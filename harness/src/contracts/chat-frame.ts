@@ -129,6 +129,7 @@ export function toChatFrame(event: EmitEvent | ChatStreamEvent | ChatDataPart, f
                 source: toSource(event.source),
             };
             if (event.author !== undefined) userStart.author = event.author;
+            if (event.kind !== undefined) userStart.kind = event.kind;
             if (event.origin !== undefined) userStart.origin = event.origin;
             return userStart;
         }
@@ -207,6 +208,16 @@ export function applyChatFrame(messages: ChatMessage[], frame: ChatFrame, assist
         const origin = frame.origin === undefined ? {} : { origin: frame.origin };
         if (frame.role === "assistant") return { messages, terminal: null, assistantId: frame.messageId, ...origin };
         if (messages.some((message) => message.id === frame.messageId)) return { messages, terminal: null, assistantId, ...origin };
+        if (frame.kind !== undefined) {
+            // A notification that the turn took: the same message that the stored display gives.
+            const notice: ChatMessage = {
+                id: frame.messageId,
+                role: "system",
+                parts: [{ type: "text", text: frame.text }],
+                notification: { kind: frame.kind, itemId: frame.messageId },
+            };
+            return { messages: [...messages, notice], terminal: null, assistantId, ...origin };
+        }
         const user: ChatMessage = { id: frame.messageId, role: "user", parts: [{ type: "text", text: frame.text }] };
         if (frame.author !== undefined) user.author = frame.author;
         return { messages: [...messages, user], terminal: null, assistantId, ...origin };

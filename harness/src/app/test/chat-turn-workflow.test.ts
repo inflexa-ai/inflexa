@@ -39,6 +39,8 @@ import { defineTool } from "../../tools/define-tool.js";
 import { queryPausesOfWork } from "../../state/paused-work.js";
 import { workPause } from "../../workflows/pause.js";
 import { registerChatTurns } from "../chat-turn-workflow.js";
+import { sweepInterrupted } from "../../background/call-rows.js";
+import { defaultKindRegistry } from "../../inbox/kinds.js";
 import { createLocalRunAuthorizer } from "../../auth/local-run-authorizer.js";
 import { createWork, type Work } from "../work.js";
 
@@ -146,18 +148,70 @@ const childPark = defineTool({
 let gateRunning = false;
 let openGate: () => void = () => undefined;
 
-/** A tool that runs until the test opens its gate. */
+/** A tool that runs until the test opens its gate. It is inline, thus a message waits for its end. */
 const gateTool = defineTool({
     id: "gate",
     description: "Waits for the test.",
     inputSchema: z.object({}),
     view: "none",
     describeCall: "none",
+    inline: true,
     execute: async () => {
         gateRunning = true;
         await new Promise<void>((resolve) => (openGate = resolve));
         gateRunning = false;
         return ok({ opened: true });
+    },
+});
+
+const probe: { signal?: AbortSignal } = {};
+const probedSignal = (): AbortSignal | undefined => probe.signal;
+
+/** A tool that keeps the signal of its call, thus a test can read it after the call. */
+const signalProbe = defineTool({
+    id: "signal_probe",
+    description: "Keeps its signal.",
+    inputSchema: z.object({}),
+    view: "none",
+    describeCall: "none",
+    execute: (_input, ctx) => {
+        probe.signal = ctx.signal;
+        return Promise.resolve(ok({ kept: true }));
+    },
+});
+
+const lookupGates = new Map<string, () => void>();
+const lookupStarted = new Set<string>();
+const lookupAborted = new Set<string>();
+let lookupRuns = 0;
+
+/** A promotable tool: it shows one file card before its gate opens and one after, and it obeys its signal. */
+const slowLookup = defineTool({
+    id: "slow_lookup",
+    description: "A slow lookup.",
+    inputSchema: z.object({ gene: z.string() }),
+    view: "none",
+    describeCall: "none",
+    execute: async (input, ctx) => {
+        lookupRuns += 1;
+        lookupStarted.add(ctx.invocationId);
+        await ctx.emit({
+            type: "data-file-reference",
+            source: ctx.session.provenance,
+            data: { id: `${ctx.invocationId}-before`, files: [{ path: "before.tsv" }] },
+        });
+        const opened = new Promise<"open">((resolve) => lookupGates.set(ctx.invocationId, () => resolve("open")));
+        const stopped = new Promise<"stopped">((resolve) => ctx.signal.addEventListener("abort", () => resolve("stopped"), { once: true }));
+        if ((await Promise.race([opened, stopped])) === "stopped") {
+            lookupAborted.add(ctx.invocationId);
+            return err({ error: "stopped", retryable: false });
+        }
+        await ctx.emit({
+            type: "data-file-reference",
+            source: ctx.session.provenance,
+            data: { id: `${ctx.invocationId}-after`, files: [{ path: "after.tsv" }] },
+        });
+        return ok({ gene: input.gene, variants: 1284 });
     },
 });
 
@@ -232,7 +286,7 @@ const agent = {
     id: "conversation-agent",
     systemPrompt: "Test.",
     model: "scripted-model",
-    tools: [echo, crashAfter, guarded, research, pausingResearch, gateTool],
+    tools: [echo, crashAfter, guarded, research, pausingResearch, gateTool, signalProbe, slowLookup],
     maxIterations: 6,
 };
 
@@ -1203,6 +1257,40 @@ describe("the inbox of a chat turn workflow", () => {
         expect(shapeOf(await transcriptOf(threadId))).toEqual(shapeOf(foldFrames(frames)));
     });
 
+    it("preempts a request with no abort of a tool call or of the turn", async () => {
+        probe.signal = undefined;
+        let waitingSecond = false;
+        const controlled = controlledModel([
+            async function* () {
+                await Promise.resolve();
+                yield { type: "stream-start", warnings: [] };
+                yield { type: "tool-call", toolCallId: "p1", toolName: "signal_probe", input: "{}" };
+                yield { ...FINISH_PART, finishReason: { unified: "tool-calls", raw: "tool_use" } };
+            },
+            async function* (call) {
+                yield { type: "stream-start", warnings: [] };
+                waitingSecond = true;
+                await new Promise<void>((resolve) => call.abortSignal?.addEventListener("abort", () => resolve(), { once: true }));
+            },
+            () => textParts("Answered after the preempt."),
+        ]);
+        provider = controlled.provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+
+        const turnId = await startTurn(threadId, "first question");
+        await waitUntil(() => waitingSecond);
+        expect((await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "a fact for the request" })).kind).toBe("queued");
+        expect(await DBOS.retrieveWorkflow(turnId).getResult()).toMatchObject({ status: "done" });
+
+        expect(controlled.calls).toHaveLength(3);
+        expect(controlled.calls[1]?.abortSignal?.aborted).toBe(true);
+        expect(probedSignal()?.aborted).toBe(false);
+        expect(controlled.calls[2]?.abortSignal?.aborted).toBe(false);
+        expect(promptTexts(controlled.calls[2]).at(-1)).toBe("user:a fact for the request");
+        const steps = (await DBOS.listWorkflowSteps(turnId)) ?? [];
+        expect(steps.filter((step) => step.name === "conversation-agent.model")).toHaveLength(2);
+    });
+
     it("preempts a request before its first token, records one model call, and a replay sends no request", async () => {
         let waitingFirst = false;
         parkedWrite = false;
@@ -1247,6 +1335,200 @@ describe("the inbox of a chat turn workflow", () => {
         expect(later).toBeGreaterThan(0);
         expect(later).toBeLessThan(frames.findIndex((frame) => frame.type === "text-delta"));
         expect(shapeOf(foldFrames(frames))).toEqual(shapeOf(stored));
+    });
+});
+
+type CallRowState = { call_id: string; short_id: string; state: string; incarnation: string };
+async function callRows(threadId: string): Promise<CallRowState[]> {
+    const { rows } = await rig.pool.query<CallRowState>(
+        "SELECT call_id, short_id, state, incarnation FROM cortex_background_calls WHERE thread_id = $1 ORDER BY call_id",
+        [threadId],
+    );
+    return rows;
+}
+
+type ItemRow = { item_id: string; kind: string; wake: boolean; state: string; payload: Record<string, unknown> };
+async function itemsOf(threadId: string, kind: string): Promise<ItemRow[]> {
+    const { rows } = await rig.pool.query<ItemRow>(
+        "SELECT item_id, kind, wake, state, payload FROM cortex_inbox_items WHERE thread_id = $1 AND kind = $2 ORDER BY item_id",
+        [threadId, kind],
+    );
+    return rows;
+}
+
+async function partsOf(callId: string): Promise<{ seq: number; durable: boolean; id: unknown }[]> {
+    const { rows } = await rig.pool.query<{ seq: number; durable: boolean; frame: Record<string, unknown> }>(
+        "SELECT seq, durable, frame FROM cortex_call_parts WHERE call_id = $1 ORDER BY seq",
+        [callId],
+    );
+    return rows.map((row) => ({ seq: row.seq, durable: row.durable, id: row.frame.id }));
+}
+
+describe("the background calls of a chat turn workflow", () => {
+    it("promotes the running calls of a reply in the same step, and the work continues after the turn", async () => {
+        lookupRuns = 0;
+        const scripted = scriptedModel([
+            callTools(toolCall("l1", "slow_lookup", { gene: "BRCA1" }), toolCall("l2", "slow_lookup", { gene: "TP53" })),
+            reply([text("Both lookups run in the background.")]),
+        ]);
+        provider = scripted.provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        const turnId = await startTurn(threadId, "look up the genes");
+        // The calls of one reply can reach the call lock in either order.
+        await waitUntil(() => lookupStarted.has("l1") || lookupStarted.has("l2"));
+        expect((await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "and how long does it take?" })).kind).toBe("queued");
+        const frames = await readAll(turnId);
+        expect(await DBOS.retrieveWorkflow(turnId).getResult()).toMatchObject({ status: "done" });
+
+        const rows = await callRows(threadId);
+        expect(rows.map((row) => [row.call_id, row.state])).toEqual([
+            [`${turnId}:l1`, "running"],
+            [`${turnId}:l2`, "running"],
+        ]);
+        const prompt = promptTexts(scripted.calls[1]);
+        expect(prompt.slice(-3).map((line) => line.split(":")[0])).toEqual(["assistant", "tool", "user"]);
+        expect(prompt.at(-2)).toBe("tool:tool-resulttool-result");
+        expect(JSON.stringify(scripted.calls[1]?.prompt)).toContain(`continues in the background as the call ${rows[0]?.short_id ?? "none"}`);
+        expect(frames.flatMap((frame) => (frame.type === "tool-finished" ? [[frame.outcome, frame.backgroundCallId]] : []))).toEqual([
+            ["backgrounded", `${turnId}:l1`],
+            ["backgrounded", `${turnId}:l2`],
+        ]);
+        // The card of the call before the promote is in the stream of the turn one time, and no part after it is.
+        const cards = frames.flatMap((frame) => (frame.type === "data-file-reference" ? [frame.id] : []));
+        expect(cards.filter((id) => typeof id === "string" && id.endsWith("-before")).sort()).toEqual(["l1-before", "l2-before"]);
+        expect(cards.filter((id) => typeof id === "string" && id.endsWith("-after"))).toEqual([]);
+
+        lookupGates.get("l1")?.();
+        lookupGates.get("l2")?.();
+        await waitUntilAsync(async () => (await itemsOf(threadId, "call.done")).length === 2);
+        expect(lookupRuns).toBe(2);
+        expect((await callRows(threadId)).map((row) => row.state)).toEqual(["done", "done"]);
+        const done = await itemsOf(threadId, "call.done");
+        expect(done.map((item) => [item.item_id, item.wake, item.state])).toEqual([
+            [`call.done:${turnId}:l1`, true, "new"],
+            [`call.done:${turnId}:l2`, true, "new"],
+        ]);
+        expect(done[0]?.payload).toMatchObject({ tool: "slow_lookup", summary: JSON.stringify({ gene: "BRCA1", variants: 1284 }) });
+        expect(await partsOf(`${turnId}:l1`)).toEqual([{ seq: 0, durable: true, id: "l1-after" }]);
+
+        // The display of the thread puts the kept part after the card, and the card takes the state of the row.
+        const stored = await transcriptOf(threadId);
+        const assistant = stored.find((message) => message.role === "assistant");
+        const order = (assistant?.parts ?? []).map((part) =>
+            part.type === "tool-call"
+                ? `card:${part.toolCallId}:${part.backgroundState ?? ""}`
+                : part.type === "data-file-reference"
+                  ? `file:${typeof part.id === "string" ? part.id : ""}`
+                  : part.type,
+        );
+        for (const call of ["l1", "l2"]) expect(order[order.indexOf(`card:${call}:done`) + 1]).toBe(`file:${call}-after`);
+        expect(order.filter((entry) => entry.startsWith("file:")).sort()).toEqual(["file:l1-after", "file:l1-before", "file:l2-after", "file:l2-before"]);
+
+        // The next turn of a person takes the end of each call with its message.
+        provider = scriptedModel([reply([text("BRCA1 and TP53 have 1284 variants each.")])]).provider;
+        const next = await startTurn(threadId, "so?");
+        await DBOS.retrieveWorkflow(next).getResult();
+        expect((await itemsOf(threadId, "call.done")).map((item) => item.state)).toEqual(["taken", "taken"]);
+    });
+
+    it("reads the channel of a call live, and stops a call through the work surface while a turn stop keeps it", async () => {
+        provider = scriptedModel([callTools(toolCall("s1", "slow_lookup", { gene: "MYC" })), reply([text("It runs in the background.")])]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+
+        const turnId = await startTurn(threadId, "look up MYC");
+        await waitUntil(() => lookupStarted.has("s1"));
+        expect((await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "meanwhile, a question" })).kind).toBe("queued");
+        await turns.stop(turnId);
+        await DBOS.retrieveWorkflow(turnId).getResult();
+        const callId = `${turnId}:s1`;
+        expect((await callRows(threadId)).map((row) => row.state)).toEqual(["running"]);
+
+        const listed = (await work.list(ANALYSIS)).find((item) => item.workId === callId);
+        expect(listed).toMatchObject({ kind: "call", threadId, call: { tool: "slow_lookup", turnId } });
+        expect((await work.list(ANALYSIS)).some((item) => item.workId === turnId)).toBe(false);
+
+        const read = (async () => {
+            const got: ChatFrame[] = [];
+            for await (const frame of turns.readCall(callId)) got.push(frame);
+            return got;
+        })();
+        expect(await work.stop(sessionWithSecret(), callId)).toMatchObject({ kind: "stopped", work: { kind: "call" } });
+        await waitUntilAsync(async () => (await itemsOf(threadId, "call.canceled")).length === 1);
+        expect(lookupAborted.has("s1")).toBe(true);
+        expect((await callRows(threadId)).map((row) => row.state)).toEqual(["canceled"]);
+        expect((await itemsOf(threadId, "call.canceled")).map((item) => [item.wake, item.payload.reason])).toEqual([[false, "user"]]);
+        expect(await read).toEqual([]);
+        expect(await turns.stopCall(callId)).toEqual({ kind: "ended", state: "canceled" });
+    });
+
+    it("gives the live frames of a call to a reader of its channel", async () => {
+        provider = scriptedModel([callTools(toolCall("r1", "slow_lookup", { gene: "EGFR" })), reply([text("It runs.")])]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+
+        const turnId = await startTurn(threadId, "look up EGFR");
+        await waitUntil(() => lookupStarted.has("r1"));
+        await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "and one more thing" });
+        await DBOS.retrieveWorkflow(turnId).getResult();
+        const callId = `${turnId}:r1`;
+        const read = (async () => {
+            const got: ChatFrame[] = [];
+            for await (const frame of turns.readCall(callId)) got.push(frame);
+            return got;
+        })();
+        lookupGates.get("r1")?.();
+        const frames = await read;
+        expect(frames.map((frame) => (frame.type === "data-file-reference" ? frame.id : frame.type))).toEqual(["r1-after"]);
+    });
+
+    it("marks the call of a dead process as interrupted, the turn replays its placeholder, and the late end writes nothing", async () => {
+        lookupRuns = 0;
+        parkedWrite = false;
+        const scripted = scriptedModel([
+            callTools(toolCall("i1", "slow_lookup", { gene: "KRAS" })),
+            () => {
+                // The next write of the turn is the round of the promote, and the host stops before it lands.
+                parkNextWrite = true;
+                return reply([text("It runs in the background.")]);
+            },
+            // The item of the sweep keeps the thread at the close, and the turn reads it.
+            reply([text("The lookup stopped with the restart.")]),
+        ]);
+        provider = scripted.provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+
+        const turnId = await startTurn(threadId, "look up KRAS");
+        await waitUntil(() => lookupStarted.has("i1"));
+        await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "and a side question" });
+        const ended = DBOS.retrieveWorkflow(turnId)
+            .getResult()
+            .catch(() => undefined);
+        await waitUntil(() => parkedWrite);
+        // The process starts again: a sweep of a new incarnation of the same executor finds the call.
+        const swept = await sweepInterrupted(rig.pool, { executorId: DBOS.executorID, incarnation: "a-later-incarnation" }, (call) =>
+            defaultKindRegistry().itemOf("call.interrupted", {
+                threadId: call.threadId,
+                source: `call:${call.callId}`,
+                payload: { callId: call.callId, shortId: call.shortId, tool: call.tool },
+            }),
+        );
+        expect(
+            swept
+                ._unsafeUnwrap()
+                .filter((call) => call.threadId === threadId)
+                .map((call) => call.callId),
+        ).toEqual([`${turnId}:i1`]);
+        const handle = await recoverAtCrashPoint(turnId, () => parkedWrite, { ended });
+        await handle.getResult();
+
+        expect(lookupRuns).toBe(1);
+        expect(scripted.calls).toHaveLength(3);
+        expect(promptTexts(scripted.calls[1]).filter((line) => line.startsWith("tool:"))).toHaveLength(1);
+        expect(JSON.stringify(scripted.calls[2]?.prompt)).toContain("interrupted]");
+        expect((await itemsOf(threadId, "call.interrupted")).map((item) => [item.wake, item.state])).toEqual([[false, "taken"]]);
+        lookupGates.get("i1")?.();
+        await Bun.sleep(200);
+        expect((await callRows(threadId)).map((row) => row.state)).toEqual(["interrupted"]);
+        expect(await itemsOf(threadId, "call.done")).toEqual([]);
     });
 });
 
@@ -1486,6 +1768,7 @@ const work = createWork({
         return rig.pool;
     },
     ...WORK_DEPS,
+    stopCall: (callId) => turns.stopCall(callId),
 });
 
 /** A retryable failure of the model service. */

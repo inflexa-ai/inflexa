@@ -9,6 +9,7 @@ import { okAsync, ResultAsync } from "neverthrow";
 import { z } from "zod";
 
 import { tryMutation, tryQuery, withTransaction, type Connectable, type DbError, type TransactionQuerier } from "../lib/db-result.js";
+import type { Querier } from "../state/db.js";
 
 /** The outcome of a claim of a person: the thread is the turn's, a turn that still runs holds it, or no live thread exists. */
 export type ThreadClaim =
@@ -186,4 +187,21 @@ export function releaseThread(
     mode: "if-empty" | "always" = "if-empty",
 ): ResultAsync<ReleaseOutcome, DbError> {
     return withTransaction(pool, "inbox.releaseThread", (client) => releaseThreadWith(client, threadId, turnId, mode));
+}
+
+const WaitingRowSchema = z.object({ thread_id: z.string(), since: z.date() });
+
+/** The threads of an analysis whose wake waits for a person, because the host gave no credential for the thread. */
+export function queryThreadsWaitingForPerson(pool: Querier, analysisId: string): ResultAsync<{ readonly threadId: string; readonly since: string }[], DbError> {
+    return tryQuery("inbox.waitingForPerson", async () => {
+        const { rows } = await pool.query(
+            `SELECT thread_id, waits_for_person_since AS since FROM cortex_analysis_threads
+              WHERE analysis_id = $1 AND waits_for_person_since IS NOT NULL AND deleted_at IS NULL ORDER BY thread_id`,
+            [analysisId],
+        );
+        return rows.map((row) => {
+            const parsed = WaitingRowSchema.parse(row);
+            return { threadId: parsed.thread_id, since: parsed.since.toISOString() };
+        });
+    });
 }

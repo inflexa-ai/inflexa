@@ -51,6 +51,11 @@ export type ToolCallPart = {
     error?: ToolCallValue;
     /** The id of the background call of a call with the outcome `backgrounded`. */
     backgroundCallId?: string;
+    /**
+     * The state of the background call of a call with the outcome `backgrounded`, as the display read finds its row.
+     * The stored card keeps the outcome of the promote, thus the state comes from the row.
+     */
+    backgroundState?: "running" | "done" | "failed" | "canceled" | "interrupted";
 };
 
 /** The discriminated union of every part the chat path can carry. */

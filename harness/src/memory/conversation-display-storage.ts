@@ -131,6 +131,7 @@ const ToolCallDisplaySchema = z.object({
     result: ToolCallValueSchema.optional(),
     error: ToolCallValueSchema.optional(),
     backgroundCallId: z.string().optional(),
+    backgroundState: z.enum(["running", "done", "failed", "canceled", "interrupted"]).optional(),
 });
 
 /**

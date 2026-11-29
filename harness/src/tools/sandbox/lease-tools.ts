@@ -42,6 +42,7 @@ export function sandboxWaitActivity(size: { readonly cpu: number; readonly memor
 export function createAcquireSandboxTool(lease: BoundLease): Tool<z.infer<typeof AcquireSandboxInputSchema>, AcquireSandboxResult> {
     return defineTool({
         id: ACQUIRE_SANDBOX_TOOL_ID,
+        inline: true,
         description:
             "Get a sandbox of the given size for `execute_command`, and wait until it is ready. The call can wait for free " +
             "capacity. The result gives the granted size, which can be smaller than the request. A call with a different " +
@@ -74,6 +75,7 @@ export function createAcquireSandboxTool(lease: BoundLease): Tool<z.infer<typeof
 export function createReleaseSandboxTool(lease: BoundLease): Tool<z.infer<typeof ReleaseSandboxInputSchema>, ReleaseSandboxResult> {
     return defineTool({
         id: RELEASE_SANDBOX_TOOL_ID,
+        inline: true,
         description:
             "Release your sandbox when your commands are done and you work only with files or research. The files stay. " +
             "A later `execute_command` needs `acquire_sandbox` again.",

@@ -251,6 +251,8 @@ export type TurnTransport = {
     readonly approve?: LoopOptions["approve"];
     /** The pause of the turn. A turn workflow gives it. Absent: each failure of a request fails the turn. */
     readonly pause?: LoopOptions["pause"];
+    /** The background calls of the turn. Absent: each call of the turn runs to its end inside the turn. */
+    readonly background?: LoopOptions["background"];
     /** The inbox of each run of the loop of the turn. Absent: the turn takes no message after its opening. */
     readonly inboxFor?: (run: number) => LoopInbox;
     /**
@@ -412,6 +414,7 @@ export async function runOpenTurn(
                 onRound: storeRound,
                 onModelChange: pinModel,
                 inbox: transport.inboxFor?.(runIndex),
+                background: transport.background,
             });
             addChatUsage(runsUsage, run.finish.turnUsage);
             const finish: AgentFinish = { ...run.finish, turnUsage: hasReportedUsage(runsUsage) ? { ...runsUsage } : undefined };
@@ -445,7 +448,9 @@ export async function runOpenTurn(
     const durationMs = Date.now() - params.startedAtMs;
     const turnUsage = outcome.status === "failed" ? undefined : outcome.finish?.turnUsage;
     if (!closed) {
-        // A stop or a failure releases the thread also when items wait. They stay `new` for the next turn.
+        // A stop or a failure releases the thread also when items wait.
+        // TODO(thread-inbox 7.2): the waiting items, a user message included, must then claim the thread for a wake
+        // turn `notify-<itemId>`, not stay `new` on a free thread.
         await flush(
             {
                 status: outcome.status,

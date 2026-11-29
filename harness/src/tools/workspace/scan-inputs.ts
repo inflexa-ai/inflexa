@@ -54,6 +54,7 @@ export function createScanInputsTool(deps: ScanInputsDeps): Tool<z.infer<typeof 
         id: "scan_inputs",
         concurrent: true,
         ownStep: true,
+        inline: true,
         description:
             "Scan a directory of input files and report what is OBSERVABLE about it: per-format counts, " +
             "the shapes its filenames form (sets of files whose names differ only at marked positions), " +

@@ -236,6 +236,7 @@ export function createEditFileTool(deps: EditFileDeps): Tool<z.infer<typeof Edit
     return defineTool({
         id: "edit_file",
         ownStep: true,
+        inline: true,
         description:
             "Edit a file in your working directory by replacing specific text. " +
             "Read the file first to get the exact text. When replace_all is false " +

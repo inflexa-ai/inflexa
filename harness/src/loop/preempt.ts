@@ -56,30 +56,38 @@ export function preemptMiddleware(options: PreemptOptions): LanguageModelMiddlew
             // The wait starts before the request, thus a message during the open of the request is not missed.
             const preempted = options.wait(stopWaiting.signal).then(() => "preempt" as const);
             const outer = params.abortSignal;
-            // A message that came after the boundary and before this step goes into the first request.
-            let taken = await options.take(stepKey);
-            if (taken.length > 0) await options.announce(taken);
             const attempt = new AbortController();
-            const first = model.doStream({
-                ...params,
-                prompt: [...params.prompt, ...taken.flatMap(promptMessageOf)],
-                abortSignal: outer === undefined ? attempt.signal : AbortSignal.any([outer, attempt.signal]),
-            });
-            // The open of a request can wait for its first output part, thus the race starts before the open ends.
             const head: LanguageModelV4StreamPart[] = [];
-            let opened = await Promise.race([first, preempted]);
-            let reader = opened === "preempt" ? undefined : opened.stream.getReader();
-            while (opened !== "preempt" && reader !== undefined) {
-                const next = await Promise.race([reader.read(), preempted]);
-                if (next === "preempt") {
-                    opened = "preempt";
-                    break;
+            let taken: readonly ModelMessage[];
+            let first: ReturnType<typeof model.doStream>;
+            let opened: Awaited<ReturnType<typeof model.doStream>> | "preempt";
+            let reader: ReadableStreamDefaultReader<LanguageModelV4StreamPart> | undefined;
+            try {
+                // A message that came after the boundary and before this step goes into the first request.
+                taken = await options.take(stepKey);
+                if (taken.length > 0) await options.announce(taken);
+                first = model.doStream({
+                    ...params,
+                    prompt: [...params.prompt, ...taken.flatMap(promptMessageOf)],
+                    abortSignal: outer === undefined ? attempt.signal : AbortSignal.any([outer, attempt.signal]),
+                });
+                // The open of a request can wait for its first output part, thus the race starts before the open ends.
+                opened = await Promise.race([first, preempted]);
+                reader = opened === "preempt" ? undefined : opened.stream.getReader();
+                while (opened !== "preempt" && reader !== undefined) {
+                    const next = await Promise.race([reader.read(), preempted]);
+                    if (next === "preempt") {
+                        opened = "preempt";
+                        break;
+                    }
+                    if (next.done) break;
+                    head.push(next.value);
+                    if (isOutput(next.value)) break;
                 }
-                if (next.done) break;
-                head.push(next.value);
-                if (isOutput(next.value)) break;
+            } finally {
+                // The wait ends with the race, also when the request throws before its first part.
+                stopWaiting.abort();
             }
-            stopWaiting.abort();
             if (opened === "preempt") {
                 attempt.abort(new DOMException("A message of the user preempted the request.", "AbortError"));
                 const cut = reader;

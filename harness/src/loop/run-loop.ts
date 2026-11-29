@@ -74,6 +74,7 @@ import {
     ToolCallOutputSchema,
     viewInputValue,
     type ToolCallOutput,
+    type ToolRunContext,
 } from "./tool-adapter.js";
 import { computeDetail, type ToolCallDetail } from "./tool-detail.js";
 import { READ_TOOL_OUTPUT_TOOL_ID, type ToolOutputStore } from "./tool-output.js";
@@ -257,6 +258,8 @@ export type LoopOptions = {
      * results of the tool calls. A final text with taken messages gets one more request. A follow-up takes nothing.
      */
     readonly inbox?: LoopInbox;
+    /** The background calls of the turn. A message of the user moves each running call of a promotable tool there. */
+    readonly background?: ToolRunContext["background"];
 };
 
 /** The harness request after a reply that a failed request cut. The model reads its partial reply, and continues it. */
@@ -342,7 +345,16 @@ export async function continueLoop(
 ): Promise<FollowUpResult> {
     const accountingAgentId = request.accountingAgentId;
     const runSession = accountingAgentId === undefined ? session : forSubAgent(session, accountingAgentId);
-    const { onRound: _onRound, compaction: _compaction, turnInput: _turnInput, stopWhen: _stopWhen, capWhen: _capWhen, inbox: _inbox, ...followUp } = opts;
+    const {
+        onRound: _onRound,
+        compaction: _compaction,
+        turnInput: _turnInput,
+        stopWhen: _stopWhen,
+        capWhen: _capWhen,
+        inbox: _inbox,
+        background: _background,
+        ...followUp
+    } = opts;
     const open = openConversation(agent, conversation, runSession, { ...followUp, stopWhen: request.stopWhen }, accountingAgentId ?? agent.id);
     const result = await open.guard(() =>
         open.run({
@@ -961,6 +973,7 @@ async function runSeries(
         log,
         writer: opts.toolWriter,
         fail: failRun,
+        background: opts.background,
     });
 
     const toolsById = new Map(agent.tools.map((tool) => [tool.id, tool]));
@@ -1324,6 +1337,11 @@ function withoutReasoningBeforeFallback<T extends { readonly type: string; reado
     return parts.filter((part, index) => index >= boundary || (part.type !== "reasoning" && part.type !== "reasoning-file"));
 }
 
+/** The custom part that carries the messages of a preempt. The loop puts the messages before the reply, and the reply keeps no copy. */
+function isPreemptPart(part: { readonly type: string; readonly kind?: string }): boolean {
+    return part.type === "custom" && part.kind === PREEMPT_PART_KIND;
+}
+
 /**
  * The messages of one step as the transcript records them. The request after
  * them sends them as they are recorded, thus the record is the prefix of the
@@ -1336,11 +1354,6 @@ function withoutReasoningBeforeFallback<T extends { readonly type: string; reado
  *   outcome of each call from its result.
  * - The approval parts go: they describe the approval, and the wire drops them.
  */
-/** The custom part that carries the messages of a preempt. The loop puts the messages before the reply, and the reply keeps no copy. */
-function isPreemptPart(part: { readonly type: string; readonly kind?: string }): boolean {
-    return part.type === "custom" && part.kind === PREEMPT_PART_KIND;
-}
-
 function recordedMessagesOf(step: StepResult<ToolSet>, loopStep: LoopStep): LoopMessage[] {
     const refused = new Set(loopStep.calls.filter((call) => call.refused).map((call) => call.toolCallId));
     const inputTokens = step.usage.inputTokens;

@@ -4,6 +4,7 @@
  * item through the registry and never branches on a kind, thus a new kind needs only a new entry.
  */
 
+import { CALL_KINDS } from "../background/kinds.js";
 import type { InboxItem, InboxItemInput, ItemPayload } from "./items.js";
 
 /** The first line of each notification. The model must not read a notification as a message of the user. */
@@ -110,5 +111,5 @@ export const userMessageKind: KindEntry = {
 
 /** The kinds that the harness defines. */
 export function defaultKindRegistry(): KindRegistry {
-    return createKindRegistry({ "user.message": userMessageKind });
+    return createKindRegistry({ "user.message": userMessageKind, ...CALL_KINDS });
 }

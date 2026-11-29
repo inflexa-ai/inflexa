@@ -14,6 +14,7 @@ import type { LanguageModelMiddleware, ModelMessage } from "ai";
 
 import type { EventSource } from "../contracts/chat-events.js";
 import { toChatFrame } from "../contracts/chat-frame.js";
+import type { PromoteHub } from "../background/promote.js";
 import type { InboxHub } from "../inbox/hub.js";
 import { takeItems, type InboxItem, type TakeKey } from "../inbox/items.js";
 import { renderItems, type KindRegistry } from "../inbox/kinds.js";
@@ -36,6 +37,8 @@ export type TurnInboxDeps = {
     readonly writer: TurnStreamWriter;
     readonly rootSource: EventSource;
     readonly hub: InboxHub;
+    /** The promote of the calls of the turn. A take at a boundary ends it. */
+    readonly promotes?: PromoteHub;
 };
 
 export type TurnInbox = {
@@ -88,6 +91,8 @@ export function createTurnInbox(deps: TurnInboxDeps): TurnInbox {
         forRun(run) {
             return {
                 async take({ step }) {
+                    // The promote holds until this boundary: the message that caused it enters the next request.
+                    deps.promotes?.clear(deps.turnId);
                     const key: TakeKey = { turnId: deps.turnId, step: `${run}:${step}` };
                     const items = DBOS.isInWorkflow() ? await DBOS.runStep(() => take(key), { name: INBOX_TAKE_STEP }) : await take(key);
                     const messages = messagesOf(items);
