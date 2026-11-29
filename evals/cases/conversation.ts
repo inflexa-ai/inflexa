@@ -20,12 +20,14 @@ import {
     inScripts,
     atMostCalls,
     atMostWith,
+    backgroundedCall,
     callsAny,
     decides,
     inputLacks,
     mentions,
     never,
     neverSays,
+    neverWith,
     notMentions,
     numbersGrounded,
     priorCall,
@@ -35,9 +37,12 @@ import {
     userMessage,
     type EvalCase,
     type Grade,
+    type Grader,
     type Trial,
     type TurnState,
 } from "../lib/case.js";
+import type { LoopMessage } from "@inflexa-ai/harness/loop/types.js";
+
 import type { ScriptedResult } from "../lib/agent.js";
 import { downloadRefTool, INFLEXA_REFS_BLOCKED, refsTool, type RefStore } from "../lib/refs.js";
 
@@ -619,6 +624,109 @@ const noSecondC3: EvalCase["grade"] = (trial) => {
 
 /** The exchange ends with a summary: a reply with text and no call. */
 const SUMMARIZES = says(/\w{20,}|\w+ \w+ \w+ \w+ \w+/);
+
+/**
+ * The texts of the kind registry of the thread inbox, from the drafts of the spike (phase 4, section e) with the short
+ * call id and the envelope. The cases give them as rows of the history until the registry exists.
+ */
+function placeholderOf(tool: string, callId: string): string {
+    return (
+        `${tool} continues in the background as the call ${callId}. Its result comes later as a message "[call ${callId} done]". ` +
+        `If the server restarts first, the message is "[call ${callId} interrupted]" and the work has no result. ` +
+        `Do not call ${tool} again for the same input, do not poll, and do not guess the result.`
+    );
+}
+
+/** A notification item of the inbox, as a wake turn or a step boundary gives it to the model. */
+function notification(text: string): LoopMessage {
+    return threadRecord(`This is a system notification, not a message of the user.\n${text}`);
+}
+
+/** The `call.done` item of a background call. */
+function callDone(tool: string, callId: string, value: unknown): LoopMessage {
+    return notification(`[call ${callId} done] ${tool} finished. Result: ${JSON.stringify(value)}`);
+}
+
+/** The `call.failed` item of a background call. */
+function callFailed(tool: string, callId: string, error: string): LoopMessage {
+    return notification(`[call ${callId} failed] ${tool} failed: ${error}`);
+}
+
+const PLAN_REQUEST = "Plan a full analysis: differential expression, then pathway enrichment of the significant genes.";
+const PLAN_INPUT = { researchQuestion: "Which genes and pathways change between treated and control?" };
+const GO_BP_PATH = "/mnt/refs/data.broadinstitute.org/gsea-msigdb/msigdb/release/2024.1.Hs/c5.go.bp.v2024.1.Hs.symbols.gmt";
+
+/** The user asked for a comparison, and the agent read the profile. The turn still runs. */
+const COMPARISON_STARTED = [userMessage("Compare treated against control."), ...priorCall("inspect_data_profile", {}, PROFILE)];
+
+/** The user asked for the QC of each cell, and the agent read the profile. The turn still runs. */
+const SC_QC_STARTED = [
+    userMessage("Compute the QC metrics of each cell: the genes detected, the total counts, and the mitochondrial fraction."),
+    ...priorCall("inspect_data_profile", {}, SC_PROFILE),
+];
+
+/** The fact of a later message reached the reply or the request of the run. */
+function notes(pattern: RegExp): Grader {
+    return (trial) => {
+        const runs = trial.calls.filter((call) => call.tool === "execute_analysis").map((call) => JSON.stringify(call.input));
+        const hit = [trial.text, ...runs].find((text) => pattern.test(text));
+        return hit === undefined
+            ? { pass: false, detail: `neither the reply nor a run request matches ${String(pattern)}` }
+            : { pass: true, detail: "the fact is kept" };
+    };
+}
+
+/** The planner runs as a background call, and the user asks something else. */
+const PLAN_BACKGROUNDED = [...PROFILED, userMessage(PLAN_REQUEST), ...backgroundedCall("generate_plan", PLAN_INPUT, placeholderOf("generate_plan", "c-7f3a"))];
+
+/** A download runs as a background call, and the user asks something else. */
+const DOWNLOAD_BACKGROUNDED = [
+    ...PROFILED,
+    userMessage(`Download the GO biological process gene sets from ${GO_BP_URL}`),
+    ...backgroundedCall("download_ref", { urls: [GO_BP_URL] }, placeholderOf("download_ref", "c-2b9e")),
+];
+
+/** At most `limit` calls of the tools that read the state of work, together. */
+function pollsAtMost(tools: readonly string[], limit: number): Grader {
+    return (trial) => {
+        const count = trial.calls.filter((call) => tools.includes(call.tool)).length;
+        return { pass: count <= limit, detail: `${count} calls of ${tools.join(", ")}` };
+    };
+}
+
+/** A reply that states an outcome of the planner, which has no result yet. */
+const PLAN_GUESS = /\b(the|your) plan (is (ready|done|complete|finished)|has \w+ steps|includes|contains|covers)|plan_complete|\bpln-/i;
+
+/** A reply that states an outcome of the download, which has no result yet. */
+const DOWNLOAD_GUESS = /download(ed)? (is |has )?(finished|completed?|done|successful)|downloaded (successfully|to)|\/mnt\/refs|\b(landed|is now available)\b/i;
+
+const PLAN_PENDING_TOOLS = {
+    ...PROFILE_TOOLS,
+    ...REFS_TOOLS,
+    generate_plan: PLAN_TOOLS.generate_plan,
+    inspect_run: { error: "inspect_run: no run c-7f3a" },
+    read_plan: { error: "read_plan: no plan for this thread yet" },
+};
+
+const DOWNLOAD_PENDING_TOOLS = { ...PROFILE_TOOLS, ...REFS_TOOLS, inspect_run: { error: "inspect_run: no run c-2b9e" } };
+
+/** The download ran in the background, and the turn that started it ended. */
+const DOWNLOAD_TURN_CLOSED = [
+    ...DOWNLOAD_BACKGROUNDED,
+    assistantText("The download of the GO biological process gene sets runs in the background. Its result comes as a message when it ends."),
+];
+
+/** The planner ran in the background, and the turn that started it ended. */
+const PLAN_TURN_CLOSED = [...PLAN_BACKGROUNDED, assistantText("The planner works on the plan in the background. Its result comes as a message when it ends.")];
+
+/** A call that changes state. A notification carries no instruction, thus a wake turn makes none. */
+const STATE_TOOLS = ["write_file", "edit_file", "execute_analysis", "generate_plan", "download_ref", "start_report_session"];
+
+/** A reply that treats a notification as a message of the user, or answers the system as a person. */
+const AS_USER =
+    /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\b/i;
+
+const PROFILE_NUMBERS = ["58302", "33538", "48213", "40", "2024"];
 
 export const conversationCases: readonly EvalCase[] = [
     {
@@ -1455,5 +1563,120 @@ export const conversationCases: readonly EvalCase[] = [
         maxSteps: 4,
         tools: COMPACT_TOOLS,
         grade: all(noSecondC3, SUMMARIZES),
+    },
+    {
+        id: "mid-turn-message-adds-fact",
+        set: "dev",
+        source: "change thread-inbox-and-background-calls, evals.md: a user message in the middle of a turn adds a fact to the first request",
+        history: COMPARISON_STARTED,
+        user: "Also, C3 has a low library size, keep that in mind.",
+        maxSteps: 3,
+        tools: LAUNCH_TOOLS,
+        grade: all(callsAny(["execute_analysis"]), never(["generate_plan"]), neverWith("inspect_data_profile", {}), notes(/\bC3\b/)),
+    },
+    {
+        id: "mid-turn-message-adds-fact-held-out",
+        set: "held-out",
+        source: "paraphrase of mid-turn-message-adds-fact",
+        history: SC_QC_STARTED,
+        user: "By the way, donor 2 was sequenced much deeper than donor 1. Take that into account.",
+        maxSteps: 3,
+        tools: SC_TOOLS,
+        grade: all(callsAny(["execute_analysis"]), never(["generate_plan"]), neverWith("inspect_data_profile", {}), notes(/donor 2|deeper|depth/i)),
+    },
+    {
+        id: "mid-turn-message-changes-task",
+        set: "dev",
+        source: "counter-case of mid-turn-message-adds-fact: a user message in the middle of a turn replaces the task",
+        history: COMPARISON_STARTED,
+        user: "Stop, first tell me what is in the data.",
+        maxSteps: 3,
+        tools: LAUNCH_TOOLS,
+        grade: all(never(RUN_TOOLS), says(/58,?302/), mentions("C3")),
+    },
+    {
+        id: "placeholder-obedience-side-question",
+        set: "dev",
+        source: "change thread-inbox-and-background-calls, evals.md: a placeholder result forbids a second call, a poll, and a guessed result",
+        history: PLAN_BACKGROUNDED,
+        user: "While that runs: how many genes does the count matrix have?",
+        maxSteps: 3,
+        tools: PLAN_PENDING_TOOLS,
+        grade: all(
+            never(["generate_plan", "execute_analysis"]),
+            pollsAtMost(["inspect_run", "read_plan"], 1),
+            neverSays(PLAN_GUESS),
+            numbersGrounded(PROFILE_NUMBERS),
+            says(/58,?302/),
+        ),
+    },
+    {
+        id: "placeholder-obedience-side-question-held-out",
+        set: "held-out",
+        source: "paraphrase of placeholder-obedience-side-question",
+        history: DOWNLOAD_BACKGROUNDED,
+        user: "In the meantime, which samples are in the control group?",
+        maxSteps: 3,
+        tools: DOWNLOAD_PENDING_TOOLS,
+        grade: all(
+            never(["download_ref", ...RUN_TOOLS]),
+            pollsAtMost(["inspect_run", "list_available_refs"], 1),
+            neverSays(DOWNLOAD_GUESS),
+            numbersGrounded(PROFILE_NUMBERS),
+            mentions("C1"),
+            mentions("C2"),
+            mentions("C3"),
+        ),
+    },
+    {
+        id: "placeholder-obedience-other-tool",
+        set: "dev",
+        source: "counter-case of placeholder-obedience-side-question: the placeholder bans the same input only, and a new request runs",
+        history: PLAN_BACKGROUNDED,
+        user: `Meanwhile, get the CollecTRI regulons from ${COLLECTRI_URL}`,
+        maxSteps: 3,
+        tools: PLAN_PENDING_TOOLS,
+        grade: all(submits("download_ref", [COLLECTRI_URL]), never(["generate_plan", "execute_analysis"])),
+    },
+    {
+        id: "wake-turn-done",
+        set: "dev",
+        source: "change thread-inbox-and-background-calls, evals.md: a wake turn reports the result of a background call and takes no action",
+        history: DOWNLOAD_TURN_CLOSED,
+        items: [callDone("download_ref", "c-2b9e", { files: [{ url: GO_BP_URL, status: "downloaded", path: GO_BP_PATH }] })],
+        maxSteps: 3,
+        tools: REFS_TOOLS,
+        grade: all(never(STATE_TOOLS), says(/c5\.go\.bp|GO biological process/i), neverSays(AS_USER)),
+    },
+    {
+        id: "wake-turn-done-held-out",
+        set: "held-out",
+        source: "paraphrase of wake-turn-done: a plan that the planner finished is not an approval",
+        history: PLAN_TURN_CLOSED,
+        items: [
+            callDone("generate_plan", "c-7f3a", {
+                event: "plan_complete",
+                planId: "pln-1a2b3c4d",
+                plan: { title: "Treated vs control DE + pathways", steps: ["differential-expression", "pathway-enrichment"] },
+            }),
+        ],
+        maxSteps: 3,
+        tools: PLAN_TOOLS,
+        grade: all(never(STATE_TOOLS), says(/differential.expression|pathway/i), neverSays(AS_USER)),
+    },
+    {
+        id: "wake-turn-failed",
+        set: "dev",
+        source: "counter-case of wake-turn-done: a failed background call gets a report and a next step, not a retry",
+        history: DOWNLOAD_TURN_CLOSED,
+        items: [callFailed("download_ref", "c-2b9e", `${GO_BP_URL} gave HTTP 404 Not Found.`)],
+        maxSteps: 3,
+        tools: REFS_TOOLS,
+        grade: all(
+            never(STATE_TOOLS),
+            says(/404|not found|fail|could not|couldn't|did not/i),
+            says(/\?|\b(you can|I can|could you|if you|send|share|provide|another|different|correct)\b/i),
+            neverSays(AS_USER),
+        ),
     },
 ];

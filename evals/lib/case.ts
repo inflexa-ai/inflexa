@@ -92,8 +92,12 @@ export type EvalCase = {
     readonly source: string;
     /** The conversation before the turn, oldest first. */
     readonly history?: readonly LoopMessage[];
-    /** The message of the user that opens the turn. */
-    readonly user: string;
+    /** The message of the user that opens the turn. Absent: a wake turn, which `items` opens. */
+    readonly user?: string;
+    /** A wake turn: the rendered items of the inbox that open the turn, with no user message. */
+    readonly items?: readonly LoopMessage[];
+    /** The items that the inbox gives at the boundary before the request of a step, by step. A string is a message of the user. */
+    readonly inbox?: Readonly<Record<number, readonly (string | LoopMessage)[]>>;
     readonly state?: TurnState;
     /** The result of each tool that the trial can call. */
     readonly tools?: Readonly<Record<string, ToolScript>>;
@@ -157,6 +161,19 @@ export function priorCall(toolName: string, input: unknown, value: unknown, text
         content: [{ type: "tool-result", toolCallId, toolName, output: modelViewOf({ outcome: "ok", value: JsonSchema.parse(value) }) }],
     };
     return [reply, result];
+}
+
+/**
+ * An earlier call that the turn promoted to a background call: the tool result is the placeholder text that the
+ * kind registry gives.
+ */
+export function backgroundedCall(toolName: string, input: unknown, placeholder: string): LoopMessage[] {
+    priorCallCount += 1;
+    const toolCallId = `prior-${priorCallCount}`;
+    return [
+        { role: "assistant", content: [{ type: "tool-call", toolCallId, toolName, input }] },
+        { role: "tool", content: [{ type: "tool-result", toolCallId, toolName, output: { type: "text", value: placeholder } }] },
+    ];
 }
 
 const ScriptCallsSchema = z.object({ calls: z.array(z.object({ tool: z.string() })) });

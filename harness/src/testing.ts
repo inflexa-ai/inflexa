@@ -2,7 +2,8 @@
  * The test kit of the harness: a scripted model for a test of an agent, a chat
  * turn, or a tool that runs a sub-agent. It is a `ChatProvider` over the mock
  * model of the AI SDK. Each request takes the next entry of the script, and the
- * kit records each request that the model got. `inProcessChatTurns` gives the
+ * kit records each request that the model got. `scriptedInbox` puts items at
+ * given step boundaries of a loop, with no database. `inProcessChatTurns` gives the
  * chat turns of a runtime with no DBOS engine, over the turn in process. An
  * embedder imports it from `@inflexa-ai/harness/testing`.
  */
@@ -10,6 +11,8 @@
 import type { LanguageModelV4CallOptions, LanguageModelV4StreamPart, SharedV4ProviderMetadata } from "@ai-sdk/provider";
 import { convertArrayToReadableStream, MockLanguageModelV4 } from "ai/test";
 
+import type { LoopInbox } from "./loop/run-loop.js";
+import type { LoopMessage } from "./loop/types.js";
 import { createAiSdkProvider } from "./providers/ai-sdk.js";
 import type { ResolveRequestHeaders } from "./providers/request-headers.js";
 
@@ -165,6 +168,21 @@ export function scriptedModel(
         resolveRequestHeaders: options.resolveRequestHeaders,
     });
     return { provider, calls };
+}
+
+/**
+ * An inbox that gives the items of a step at the boundary before the request of that step. A string is a message of
+ * the user. Each step gives its items one time, as the durable read of a turn does.
+ */
+export function scriptedInbox(byStep: Readonly<Record<number, readonly (string | LoopMessage)[]>>): LoopInbox {
+    const pending = new Map(Object.entries(byStep).map(([step, items]) => [Number(step), items]));
+    return {
+        take: ({ step }) => {
+            const items = pending.get(step) ?? [];
+            pending.delete(step);
+            return Promise.resolve(items.map((item): LoopMessage => (typeof item === "string" ? { role: "user", content: item } : item)));
+        },
+    };
 }
 
 export { startMcpOAuthFixture } from "./mcp/oauth-fixture.js";

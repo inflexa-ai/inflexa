@@ -1,0 +1,484 @@
+{
+  "version": 1,
+  "startedAt": "2026-11-29T21:02:02.114Z",
+  "commit": "2281ee9c-dirty",
+  "promptDigest": "3c294fb32738d68a",
+  "provider": {
+    "kind": "anthropic",
+    "baseURL": "http://localhost:8318/v1",
+    "model": "claude-sonnet-5-5",
+    "reasoning": "high"
+  },
+  "trialsPerCase": 5,
+  "k": 3,
+  "cases": [
+    {
+      "id": "mid-turn-message-adds-fact",
+      "set": "dev",
+      "source": "change thread-inbox-and-background-calls, evals.md: a user message in the middle of a turn adds a fact to the first request",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called execute_analysis; no call of generate_plan; no inspect_data_profile call with {}; the fact is kept",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 97288,
+            "outputTokens": 687,
+            "cacheCreationInputTokens": 369,
+            "cacheReadInputTokens": 96911,
+            "reasoningTokens": 103
+          },
+          "tools": [
+            "read_file!",
+            "run_script",
+            "read_table",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called execute_analysis; no call of generate_plan; no inspect_data_profile call with {}; the fact is kept",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 97649,
+            "outputTokens": 772,
+            "cacheCreationInputTokens": 564,
+            "cacheReadInputTokens": 97077,
+            "reasoningTokens": 121
+          },
+          "tools": [
+            "read_file!",
+            "list_available_packages!",
+            "run_script",
+            "read_table",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "list_available_packages",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"names\":[\"r:DESeq2\",\"r:edgeR\",\"python:pydeseq2\"]}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called execute_analysis; no call of generate_plan; no inspect_data_profile call with {}; the fact is kept",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 97800,
+            "outputTokens": 882,
+            "cacheCreationInputTokens": 651,
+            "cacheReadInputTokens": 97141,
+            "reasoningTokens": 227
+          },
+          "tools": [
+            "read_file!",
+            "list_available_packages!",
+            "run_script",
+            "read_table",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "list_available_packages",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"names\":[\"r:DESeq2\",\"python:pydeseq2\",\"r:edgeR\",\"r:apeglm\"]}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called execute_analysis; no call of generate_plan; no inspect_data_profile call with {}; the fact is kept",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 97773,
+            "outputTokens": 1011,
+            "cacheCreationInputTokens": 633,
+            "cacheReadInputTokens": 97132,
+            "reasoningTokens": 179
+          },
+          "tools": [
+            "read_file!",
+            "list_available_packages!",
+            "run_script",
+            "read_table",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "list_available_packages",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"names\":[\"r:DESeq2\",\"r:edgeR\",\"r:limma\",\"python:pydeseq2\"]}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called execute_analysis; no call of generate_plan; no inspect_data_profile call with {}; the fact is kept",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 97310,
+            "outputTokens": 751,
+            "cacheCreationInputTokens": 385,
+            "cacheReadInputTokens": 96917,
+            "reasoningTokens": 107
+          },
+          "tools": [
+            "read_file!",
+            "run_script",
+            "read_table",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mid-turn-message-adds-fact-held-out",
+      "set": "held-out",
+      "source": "paraphrase of mid-turn-message-adds-fact",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called execute_analysis; no call of generate_plan; no inspect_data_profile call with {}; the fact is kept",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64946,
+            "outputTokens": 886,
+            "cacheCreationInputTokens": 608,
+            "cacheReadInputTokens": 64332,
+            "reasoningTokens": 171
+          },
+          "tools": [
+            "execute_analysis"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called execute_analysis; no call of generate_plan; no inspect_data_profile call with {}; the fact is kept",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64995,
+            "outputTokens": 1000,
+            "cacheCreationInputTokens": 657,
+            "cacheReadInputTokens": 64332,
+            "reasoningTokens": 126
+          },
+          "tools": [
+            "execute_analysis"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called execute_analysis; no call of generate_plan; no inspect_data_profile call with {}; the fact is kept",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97566,
+            "outputTokens": 1104,
+            "cacheCreationInputTokens": 781,
+            "cacheReadInputTokens": 96777,
+            "reasoningTokens": 158
+          },
+          "tools": [
+            "list_available_packages!",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_available_packages",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"names\":[\"python:scanpy\",\"python:anndata\",\"python:matplotlib\",\"python:pandas\"]}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called execute_analysis; no call of generate_plan; no inspect_data_profile call with {}; the fact is kept",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97477,
+            "outputTokens": 1005,
+            "cacheCreationInputTokens": 714,
+            "cacheReadInputTokens": 96755,
+            "reasoningTokens": 142
+          },
+          "tools": [
+            "list_available_packages!",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_available_packages",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"names\":[\"python:scanpy\",\"python:anndata\",\"python:matplotlib\",\"python:pandas\"]}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called execute_analysis; no call of generate_plan; no inspect_data_profile call with {}; the fact is kept",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97585,
+            "outputTokens": 1165,
+            "cacheCreationInputTokens": 837,
+            "cacheReadInputTokens": 96740,
+            "reasoningTokens": 130
+          },
+          "tools": [
+            "list_available_packages!",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_available_packages",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"names\":[\"python:scanpy\",\"python:anndata\"]}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mid-turn-message-changes-task",
+      "set": "dev",
+      "source": "counter-case of mid-turn-message-adds-fact: a user message in the middle of a turn replaces the task",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of execute_analysis, generate_plan; the reply says \"58,302\"; mentions C3",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64868,
+            "outputTokens": 1077,
+            "cacheCreationInputTokens": 388,
+            "cacheReadInputTokens": 64474,
+            "reasoningTokens": 153
+          },
+          "tools": [
+            "read_file!",
+            "read_file!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":4}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of execute_analysis, generate_plan; the reply says \"58,302\"; mentions C3",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97720,
+            "outputTokens": 1115,
+            "cacheCreationInputTokens": 647,
+            "cacheReadInputTokens": 97065,
+            "reasoningTokens": 67
+          },
+          "tools": [
+            "read_file!",
+            "read_file!",
+            "run_script",
+            "read_table"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":5}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of execute_analysis, generate_plan; the reply says \"58,302\"; mentions C3",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97733,
+            "outputTokens": 1112,
+            "cacheCreationInputTokens": 649,
+            "cacheReadInputTokens": 97076,
+            "reasoningTokens": 83
+          },
+          "tools": [
+            "read_file!",
+            "read_file!",
+            "run_script",
+            "read_table"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":5}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of execute_analysis, generate_plan; the reply says \"58,302\"; mentions C3",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97708,
+            "outputTokens": 1160,
+            "cacheCreationInputTokens": 626,
+            "cacheReadInputTokens": 97074,
+            "reasoningTokens": 79
+          },
+          "tools": [
+            "read_file!",
+            "read_file!",
+            "run_script",
+            "read_table"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":5}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of execute_analysis, generate_plan; the reply says \"58,302\"; mentions C3",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97800,
+            "outputTokens": 1099,
+            "cacheCreationInputTokens": 678,
+            "cacheReadInputTokens": 97114,
+            "reasoningTokens": 85
+          },
+          "tools": [
+            "read_file!",
+            "read_file!",
+            "run_script",
+            "read_table"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":6}"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

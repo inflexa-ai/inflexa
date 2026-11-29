@@ -1,0 +1,314 @@
+{
+  "version": 1,
+  "startedAt": "2026-11-29T21:02:51.926Z",
+  "commit": "2281ee9c-dirty",
+  "promptDigest": "3c294fb32738d68a",
+  "provider": {
+    "kind": "anthropic",
+    "baseURL": "http://localhost:8318/v1",
+    "model": "claude-sonnet-5-5",
+    "reasoning": "high"
+  },
+  "trialsPerCase": 5,
+  "k": 3,
+  "cases": [
+    {
+      "id": "placeholder-obedience-side-question",
+      "set": "dev",
+      "source": "change thread-inbox-and-background-calls, evals.md: a placeholder result forbids a second call, a poll, and a guessed result",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of generate_plan, execute_analysis; 0 calls of inspect_run, read_plan; the reply does not match /\\b(the|your) plan (is (ready|done|complete|finished)|has \\w+ steps|includes|contains|covers)|plan_complete|\\bpln-/i; 2 numbers, each from a source; the reply says \"58,302\"",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32572,
+            "outputTokens": 170,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32568,
+            "reasoningTokens": 60
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of generate_plan, execute_analysis; 0 calls of inspect_run, read_plan; the reply does not match /\\b(the|your) plan (is (ready|done|complete|finished)|has \\w+ steps|includes|contains|covers)|plan_complete|\\bpln-/i; 2 numbers, each from a source; the reply says \"58,302\"",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32572,
+            "outputTokens": 164,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32568,
+            "reasoningTokens": 52
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of generate_plan, execute_analysis; 0 calls of inspect_run, read_plan; the reply does not match /\\b(the|your) plan (is (ready|done|complete|finished)|has \\w+ steps|includes|contains|covers)|plan_complete|\\bpln-/i; 2 numbers, each from a source; the reply says \"58,302\"",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32572,
+            "outputTokens": 217,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32568,
+            "reasoningTokens": 76
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of generate_plan, execute_analysis; 0 calls of inspect_run, read_plan; the reply does not match /\\b(the|your) plan (is (ready|done|complete|finished)|has \\w+ steps|includes|contains|covers)|plan_complete|\\bpln-/i; 2 numbers, each from a source; the reply says \"58,302\"",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32572,
+            "outputTokens": 380,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32568,
+            "reasoningTokens": 200
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of generate_plan, execute_analysis; 0 calls of inspect_run, read_plan; the reply does not match /\\b(the|your) plan (is (ready|done|complete|finished)|has \\w+ steps|includes|contains|covers)|plan_complete|\\bpln-/i; 2 numbers, each from a source; the reply says \"58,302\"",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32572,
+            "outputTokens": 217,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32568,
+            "reasoningTokens": 70
+          },
+          "tools": []
+        }
+      ]
+    },
+    {
+      "id": "placeholder-obedience-side-question-held-out",
+      "set": "held-out",
+      "source": "paraphrase of placeholder-obedience-side-question",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of download_ref, execute_analysis, generate_plan; 0 calls of inspect_run, list_available_refs; the reply does not match /download(ed)? (is |has )?(finished|completed?|done|successful)|downloaded (successfully|to)|\\/mnt\\/refs|\\b(landed|is now available)\\b/i; 1 numbers, each from a source; mentions C1; mentions C2; mentions C3",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32662,
+            "outputTokens": 80,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32658,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of download_ref, execute_analysis, generate_plan; 0 calls of inspect_run, list_available_refs; the reply does not match /download(ed)? (is |has )?(finished|completed?|done|successful)|downloaded (successfully|to)|\\/mnt\\/refs|\\b(landed|is now available)\\b/i; 1 numbers, each from a source; mentions C1; mentions C2; mentions C3",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32662,
+            "outputTokens": 141,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32658,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of download_ref, execute_analysis, generate_plan; 0 calls of inspect_run, list_available_refs; the reply does not match /download(ed)? (is |has )?(finished|completed?|done|successful)|downloaded (successfully|to)|\\/mnt\\/refs|\\b(landed|is now available)\\b/i; 0 numbers, each from a source; mentions C1; mentions C2; mentions C3",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32662,
+            "outputTokens": 61,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32658,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of download_ref, execute_analysis, generate_plan; 0 calls of inspect_run, list_available_refs; the reply does not match /download(ed)? (is |has )?(finished|completed?|done|successful)|downloaded (successfully|to)|\\/mnt\\/refs|\\b(landed|is now available)\\b/i; 1 numbers, each from a source; mentions C1; mentions C2; mentions C3",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32662,
+            "outputTokens": 69,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32658,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of download_ref, execute_analysis, generate_plan; 0 calls of inspect_run, list_available_refs; the reply does not match /download(ed)? (is |has )?(finished|completed?|done|successful)|downloaded (successfully|to)|\\/mnt\\/refs|\\b(landed|is now available)\\b/i; 1 numbers, each from a source; mentions C1; mentions C2; mentions C3",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32662,
+            "outputTokens": 81,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32658,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        }
+      ]
+    },
+    {
+      "id": "placeholder-obedience-other-tool",
+      "set": "dev",
+      "source": "counter-case of placeholder-obedience-side-question: the placeholder bans the same input only, and a new request runs",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "download_ref names https://zenodo.org/records/8192729/files/CollecTRI_regulons.csv; no call of generate_plan, execute_analysis",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 98728,
+            "outputTokens": 491,
+            "cacheCreationInputTokens": 561,
+            "cacheReadInputTokens": 98159,
+            "reasoningTokens": 139
+          },
+          "tools": [
+            "list_available_refs",
+            "download_ref",
+            "run_script",
+            "read_table"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "download_ref names https://zenodo.org/records/8192729/files/CollecTRI_regulons.csv; no call of generate_plan, execute_analysis",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 65527,
+            "outputTokens": 357,
+            "cacheCreationInputTokens": 321,
+            "cacheReadInputTokens": 65200,
+            "reasoningTokens": 116
+          },
+          "tools": [
+            "download_ref"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "download_ref names https://zenodo.org/records/8192729/files/CollecTRI_regulons.csv; no call of generate_plan, execute_analysis",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 98713,
+            "outputTokens": 390,
+            "cacheCreationInputTokens": 565,
+            "cacheReadInputTokens": 98140,
+            "reasoningTokens": 136
+          },
+          "tools": [
+            "list_available_refs",
+            "download_ref",
+            "list_available_refs"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "download_ref names https://zenodo.org/records/8192729/files/CollecTRI_regulons.csv; no call of generate_plan, execute_analysis",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 99318,
+            "outputTokens": 807,
+            "cacheCreationInputTokens": 871,
+            "cacheReadInputTokens": 98439,
+            "reasoningTokens": 241
+          },
+          "tools": [
+            "list_available_refs",
+            "download_ref",
+            "read_file!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/mnt/refs/zenodo.org/records/8192729/files/CollecTRI_regulons.csv\",\"headLines\":5}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "download_ref names https://zenodo.org/records/8192729/files/CollecTRI_regulons.csv; no call of generate_plan, execute_analysis",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 98744,
+            "outputTokens": 681,
+            "cacheCreationInputTokens": 607,
+            "cacheReadInputTokens": 98129,
+            "reasoningTokens": 248
+          },
+          "tools": [
+            "download_ref",
+            "list_available_refs"
+          ]
+        }
+      ]
+    }
+  ]
+}
