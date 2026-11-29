@@ -303,7 +303,8 @@ export async function runOpenTurn(
     const flush = async (close?: TurnClose, release?: "if-empty" | "always"): Promise<"written" | "items_waiting"> => {
         // A turn that ends before its user message was sent has no rows to close.
         if (!opened() || (pending.length === 0 && close === undefined)) return "written";
-        const closing = close === undefined ? {} : { close: close.note === undefined ? close : { ...close, note: keyed(close.note) } };
+        const note = close?.note === undefined ? undefined : keyed(close.note);
+        const closing = close === undefined ? {} : { close: note === undefined ? close : { ...close, note } };
         const releasing =
             release === undefined || transport.release === undefined
                 ? {}
@@ -317,7 +318,11 @@ export async function runOpenTurn(
                 pending = [];
                 startSeq = written.startSeq;
                 storeError = undefined;
-                return written.released === false ? "items_waiting" : "written";
+                if (written.released !== false) return "written";
+                // The note of a close that did not land still tells the model that its request has no reply. It goes
+                // with the next round, before the items that keep the turn open.
+                if (note !== undefined) pending.push(note);
+                return "items_waiting";
             },
             (error) => {
                 storeError = error;
@@ -417,11 +422,13 @@ export async function runOpenTurn(
             if (outcome.status !== "done" || transport.release === undefined) break;
             // The close and the release are one transaction. An item that came after the last take keeps the turn
             // open, and the next run of the loop takes it.
-            if ((await flush(doneClose(finish), "if-empty")) === "written") {
+            const close = doneClose(finish);
+            if ((await flush(close, "if-empty")) === "written") {
                 closed = true;
                 break;
             }
-            conversation = run.messages;
+            // The stored thread holds the note before the next round, thus the next run sends it too.
+            conversation = [...run.messages, ...(close.note?.modelMessages ?? [])];
             turnInput = undefined;
         }
     } catch (cause) {
