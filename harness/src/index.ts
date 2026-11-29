@@ -409,7 +409,7 @@ export type {
 // outcome) into a thread through `appendTurn`, and needs a message the model reads but that is not
 // user input — which is exactly what the marker denotes. The constructor is exported rather than
 // the marker key so a host can never hand-assemble a message that the turn-boundary predicates
-// (`isGenuineUserStart` and its SQL twin) would then fail to recognise; `isSyntheticUserMessage`
+// (`turnStarts` and its SQL twin) would then fail to recognise; `isSyntheticUserMessage`
 // lets a host renderer tell such a message apart from a genuine user turn on the way back out.
 // `syntheticRecordMessage` is the one a HOST reaches for: equally non-turn-opening, but rendered —
 // it displays as a `system` message rather than being dropped as loop machinery, so an appended run

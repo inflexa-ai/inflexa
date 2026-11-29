@@ -8,12 +8,11 @@
 import type { ModelMessage } from "ai";
 import { presentAt, presentLast } from "../lib/present.js";
 
-import { compactionExchangeOf, compactionMarkerOf, isSyntheticUserMessage, requestInputTokensOf } from "./ai-sdk-message-storage.js";
+import { compactionExchangeOf, compactionMarkerOf, isSyntheticUserMessage, requestInputTokensOf, turnStartOf } from "./ai-sdk-message-storage.js";
 
 /**
- * A turn starts on a `user` message that a human actually sent. Two kinds of
- * message carry the `user` role without opening a turn, and both are excluded
- * here:
+ * A genuine user message: a `user` message that a human actually sent. Two kinds
+ * of message carry the `user` role and are not one, and both are excluded here:
  *
  * - a tool result, which in AI SDK terms is a `tool`-role message, so a mid-turn
  *   tool continuation never matches in the first place;
@@ -30,22 +29,45 @@ import { compactionExchangeOf, compactionMarkerOf, isSyntheticUserMessage, reque
  *   accepted consequence of the exclusion, not a defect — the alternative, letting
  *   it open a turn, is the exact failure the marker exists to prevent.
  *
- * `GENUINE_USER_START_SQL` in `thread-history.ts` is the twin of this predicate over stored
- * envelopes; the two are built from the same constants so they cannot drift.
+ * A thread from before the turn-start mark has only this boundary. {@link turnStarts} reads it there.
  */
 export function isGenuineUserStart(message: ModelMessage): boolean {
     return message.role === "user" && !isSyntheticUserMessage(message);
 }
 
 /**
- * Group rows (oldest-first) into turns at genuine-user-start boundaries.
- * Generic over the row shape so the view rule and the display read
- * (`loadAll`) share it, each supplying its own start predicate.
+ * Which messages (oldest-first) start a turn. A row with the turn-start mark starts a turn: the opening of a user
+ * turn, or the first item of a wake turn. A genuine user row with no mark starts a turn only when no marked row comes
+ * before it, which is a thread stored before the mark existed. After the first marked row, a genuine user row with no
+ * mark is a message that a turn took after its opening.
+ *
+ * `TURN_START_SQL` in `thread-history.ts` is the twin of this rule over the stored rows.
  */
-export function groupTurns<T>(rows: readonly T[], isStart: (row: T) => boolean): T[][] {
+export function turnStarts(messages: readonly ModelMessage[]): boolean[] {
+    let marked = false;
+    return messages.map((message) => {
+        if (turnStartOf(message) !== undefined) {
+            marked = true;
+            return true;
+        }
+        return !marked && isGenuineUserStart(message);
+    });
+}
+
+/**
+ * Group rows (oldest-first) into turns at the turn starts. Generic over the row shape so the view rule and the
+ * display read (`loadAll`) share it.
+ */
+export function groupTurnsOf<T>(rows: readonly T[], messageOf: (row: T) => ModelMessage): T[][] {
+    const starts = turnStarts(rows.map(messageOf));
+    return groupTurns(rows, (_row, index) => starts[index] === true);
+}
+
+/** Group rows (oldest-first) into turns at the rows that `isStart` names. */
+export function groupTurns<T>(rows: readonly T[], isStart: (row: T, index: number) => boolean): T[][] {
     const turns: T[][] = [];
-    for (const row of rows) {
-        if (turns.length === 0 || isStart(row)) {
+    for (const [index, row] of rows.entries()) {
+        if (turns.length === 0 || isStart(row, index)) {
             turns.push([row]);
         } else {
             presentLast(turns, "the open turn").push(row);
@@ -80,10 +102,6 @@ function isCompactionMessage(message: ModelMessage): boolean {
     return compactionMarkerOf(message) !== undefined || compactionExchangeOf(message) !== undefined;
 }
 
-function startsTurn(entry: ViewEntry): boolean {
-    return isGenuineUserStart(entry.message);
-}
-
 function withoutReasoningEntries(entries: readonly ViewEntry[]): ViewEntry[] {
     return entries.flatMap((entry) => {
         const message = withoutReasoning(entry.message);
@@ -92,13 +110,15 @@ function withoutReasoningEntries(entries: readonly ViewEntry[]): ViewEntry[] {
 }
 
 function viewParts(messages: readonly ModelMessage[], options: ConversationViewOptions): ViewParts {
+    const starts = turnStarts(messages);
+    const startsTurn = (entry: ViewEntry): boolean => starts[entry.source] === true;
     // The head ends at a marker or an exchange message too, thus the stored rows and a view that
     // starts with the seed and a summary give the same head.
     let headEnd = 0;
     if (options.keepFirstTurn === true) {
         while (headEnd < messages.length) {
             const message = presentAt(messages, headEnd, "the head message");
-            if (isCompactionMessage(message) || (headEnd > 0 && isGenuineUserStart(message))) break;
+            if (isCompactionMessage(message) || (headEnd > 0 && starts[headEnd] === true)) break;
             headEnd++;
         }
     }

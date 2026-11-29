@@ -22,9 +22,9 @@ Read `evals.md` of this change first. Each case is a history case of the convers
 
 ## 3. The turn-start marker and the stored turn
 
-- [ ] 3.1 Add the turn-start key with the origin to the harness `providerOptions` namespace, and write it on the first row of each turn. Done when: the storage test shows the key on the first row only.
-- [ ] 3.2 Change the turn-boundary predicate and its SQL twin to the marker. Keep the fallback for a user row that no marked row precedes in its turn. Done when: the paging test, the token-window test, and the `retractLastTurn` tests pass on three threads. The threads: a new thread with two user rows, a wake turn, and an old thread with no marker.
-- [ ] 3.3 Store each later user message of a turn as a user row of its round, with its author and display projection. Store each rendered item as a synthetic row with its kind and id. Done when: the round storage test shows the rows. The display read shows the item as a notification.
+- [x] 3.1 Add the turn-start key with the origin to the harness `providerOptions` namespace, and write it on the first row of each turn. Done when: the storage test shows the key on the first row only.
+- [x] 3.2 Change the turn-boundary predicate and its SQL twin to the marker. Keep the fallback for a user row that no marked row precedes in its turn. Done when: the paging test, the token-window test, and the `retractLastTurn` tests pass on three threads. The threads: a new thread with two user rows, a wake turn, and an old thread with no marker.
+- [x] 3.3 Store each later user message of a turn as a user row of its round, with its author and display projection. Store each rendered item as a synthetic row with its kind and id. Done when: the round storage test shows the rows. The display read shows the item as a notification.
 
 ## 4. Delivery and preempt in the loop
 

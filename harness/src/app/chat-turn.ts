@@ -18,7 +18,7 @@ import { rulesForContextWindow, type CompactionPolicy } from "../loop/compaction
 import { finalText, runLoop, type AgentFinish, type AgentRound, type LoopOptions } from "../loop/run-loop.js";
 import { isTurnCredentialMissing } from "../loop/turn-credentials.js";
 import type { AgentDefinition, EmitFn } from "../loop/types.js";
-import { compactionExchangeOf, syntheticUserMessage } from "../memory/ai-sdk-message-storage.js";
+import { compactionExchangeOf, syntheticUserMessage, withTurnStart } from "../memory/ai-sdk-message-storage.js";
 import type { ConversationDisplayRecorder } from "../memory/conversation-display-recorder.js";
 import { deriveThreadTitle } from "../memory/derive-thread-title.js";
 import { conversationRecordTurn, createThreadHistory, type ConversationTurn, type TurnClose } from "../memory/thread-history.js";
@@ -275,6 +275,7 @@ export async function runOpenTurn(
     const session: RequestSession = { ...params.session, provenance: { agentId: agent.id, callPath: [agent.id] } };
     const history = createThreadHistory(deps.pool, deps.logger);
     const { recorder } = transport;
+    const userMessage = withTurnStart(prepared.userMessage, "user");
     let groupIndex = 0;
     /** The group with its key in the turn, when the transport keys its writes. */
     const keyed = (group: ConversationTurn): ConversationTurn => {
@@ -311,7 +312,7 @@ export async function runOpenTurn(
     };
 
     const storeRound = async (round: AgentRound): Promise<void> => {
-        if (!opened() && round.messages[0] !== prepared.userMessage) {
+        if (!opened() && round.messages[0] !== userMessage) {
             // A turn-start compaction comes before the user message, thus its rows land before the turn opens. A later
             // write cannot keep that order, thus a failed write is not tried again, and the next turn compacts again.
             const group = keyed({ modelMessages: round.messages, displayMessages: recorder.takeRound(round.messages) });
@@ -370,7 +371,7 @@ export async function runOpenTurn(
             usageRecorder: deps.usageRecorder,
             toolOutputStore: createToolOutputStore(deps.pool),
             promptCache: params.promptCache ?? CONVERSATION_PROMPT_CACHE,
-            turnInput: [prepared.userMessage, ...prepared.contextRecords],
+            turnInput: [userMessage, ...prepared.contextRecords],
             compaction,
             logger: deps.logger,
             approve: transport.approve,
