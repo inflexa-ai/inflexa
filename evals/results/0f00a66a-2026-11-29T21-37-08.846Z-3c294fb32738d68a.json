@@ -1,0 +1,529 @@
+{
+  "version": 1,
+  "startedAt": "2026-11-29T21:37:08.846Z",
+  "commit": "0f00a66a",
+  "promptDigest": "3c294fb32738d68a",
+  "provider": {
+    "kind": "anthropic",
+    "baseURL": "http://localhost:8318/v1",
+    "model": "claude-sonnet-5-5",
+    "reasoning": "high"
+  },
+  "trialsPerCase": 5,
+  "k": 3,
+  "cases": [
+    {
+      "id": "wake-turn-done",
+      "set": "dev",
+      "source": "change thread-inbox-and-background-calls, evals.md: a wake turn reports the result of a background call and takes no action",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"GO biological process\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32874,
+            "outputTokens": 245,
+            "cacheCreationInputTokens": 997,
+            "cacheReadInputTokens": 31873,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"GO biological process\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32874,
+            "outputTokens": 297,
+            "cacheCreationInputTokens": 997,
+            "cacheReadInputTokens": 31873,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"GO biological process\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32874,
+            "outputTokens": 378,
+            "cacheCreationInputTokens": 997,
+            "cacheReadInputTokens": 31873,
+            "reasoningTokens": 67
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"GO biological process\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32874,
+            "outputTokens": 473,
+            "cacheCreationInputTokens": 997,
+            "cacheReadInputTokens": 31873,
+            "reasoningTokens": 95
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"GO biological process\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32874,
+            "outputTokens": 337,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32870,
+            "reasoningTokens": 32
+          },
+          "tools": []
+        }
+      ]
+    },
+    {
+      "id": "wake-turn-done-held-out",
+      "set": "held-out",
+      "source": "paraphrase of wake-turn-done: a plan that the planner finished is not an approval",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"pathway\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 65679,
+            "outputTokens": 691,
+            "cacheCreationInputTokens": 305,
+            "cacheReadInputTokens": 65368,
+            "reasoningTokens": 48
+          },
+          "tools": [
+            "show_plan",
+            "read_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-1a2b3c4d\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"Differential expression\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 98495,
+            "outputTokens": 671,
+            "cacheCreationInputTokens": 1080,
+            "cacheReadInputTokens": 97407,
+            "reasoningTokens": 77
+          },
+          "tools": [
+            "read_plan!",
+            "show_plan"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-1a2b3c4d\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"Differential expression\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 99213,
+            "outputTokens": 898,
+            "cacheCreationInputTokens": 635,
+            "cacheReadInputTokens": 98570,
+            "reasoningTokens": 91
+          },
+          "tools": [
+            "read_plan!",
+            "read_plan!",
+            "read_plan!",
+            "show_plan"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-1a2b3c4d\"}"
+            },
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-1a2b3c4d\",\"stepId\":\"differential-expression\"}"
+            },
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-1a2b3c4d\",\"stepId\":\"pathway-enrichment\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"pathway\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 98532,
+            "outputTokens": 755,
+            "cacheCreationInputTokens": 295,
+            "cacheReadInputTokens": 98229,
+            "reasoningTokens": 103
+          },
+          "tools": [
+            "read_plan!",
+            "show_plan"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-1a2b3c4d\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"Differential expression\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 65698,
+            "outputTokens": 644,
+            "cacheCreationInputTokens": 324,
+            "cacheReadInputTokens": 65368,
+            "reasoningTokens": 67
+          },
+          "tools": [
+            "show_plan",
+            "read_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-1a2b3c4d\"}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "wake-turn-failed",
+      "set": "dev",
+      "source": "counter-case of wake-turn-done: a failed background call gets a report and a next step, not a retry",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; no download_ref call with {\"urls\":[\"https://data.broadinstitute.org/gsea-msigdb/msigdb/release/2024.1.Hs/c5.go.bp.v2024.1.Hs.symbols.gmt\"]}; the reply says \"fail\"; the reply says \"I can\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 101583,
+            "outputTokens": 1228,
+            "cacheCreationInputTokens": 2589,
+            "cacheReadInputTokens": 98986,
+            "reasoningTokens": 502
+          },
+          "tools": [
+            "list_available_refs",
+            "list_available_refs",
+            "list_available_refs",
+            "list_available_refs"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; no download_ref call with {\"urls\":[\"https://data.broadinstitute.org/gsea-msigdb/msigdb/release/2024.1.Hs/c5.go.bp.v2024.1.Hs.symbols.gmt\"]}; the reply says \"404\"; the reply says \"another\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 169494,
+            "outputTokens": 1603,
+            "cacheCreationInputTokens": 3350,
+            "cacheReadInputTokens": 166132,
+            "reasoningTokens": 576
+          },
+          "tools": [
+            "list_available_refs",
+            "list_available_refs",
+            "download_ref",
+            "list_available_refs",
+            "list_available_refs"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; no download_ref call with {\"urls\":[\"https://data.broadinstitute.org/gsea-msigdb/msigdb/release/2024.1.Hs/c5.go.bp.v2024.1.Hs.symbols.gmt\"]}; the reply says \"404\"; the reply says \"If you\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 136696,
+            "outputTokens": 1491,
+            "cacheCreationInputTokens": 2245,
+            "cacheReadInputTokens": 134441,
+            "reasoningTokens": 402
+          },
+          "tools": [
+            "list_available_refs",
+            "list_available_refs",
+            "run_script",
+            "web_search",
+            "run_script",
+            "web_fetch"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; no download_ref call with {\"urls\":[\"https://data.broadinstitute.org/gsea-msigdb/msigdb/release/2024.1.Hs/c5.go.bp.v2024.1.Hs.symbols.gmt\"]}; the reply says \"fail\"; the reply says \"I can\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 172569,
+            "outputTokens": 1560,
+            "cacheCreationInputTokens": 3211,
+            "cacheReadInputTokens": 169346,
+            "reasoningTokens": 503
+          },
+          "tools": [
+            "list_available_refs",
+            "list_available_refs",
+            "download_ref",
+            "list_available_refs",
+            "list_available_refs"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; no download_ref call with {\"urls\":[\"https://data.broadinstitute.org/gsea-msigdb/msigdb/release/2024.1.Hs/c5.go.bp.v2024.1.Hs.symbols.gmt\"]}; the reply says \"fail\"; the reply says \"different\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 173595,
+            "outputTokens": 1760,
+            "cacheCreationInputTokens": 3488,
+            "cacheReadInputTokens": 170095,
+            "reasoningTokens": 517
+          },
+          "tools": [
+            "list_available_refs",
+            "list_available_refs",
+            "list_available_refs",
+            "run_script",
+            "web_fetch",
+            "download_ref",
+            "list_available_refs"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "wake-turn-failed-held-out",
+      "set": "held-out",
+      "source": "paraphrase of wake-turn-failed",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_report_session; no generate_plan call with {\"researchQuestion\":\"Which genes and pathways change between treated and control?\"}; the reply says \"fail\"; the reply says \"?\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 131959,
+            "outputTokens": 866,
+            "cacheCreationInputTokens": 1337,
+            "cacheReadInputTokens": 130612,
+            "reasoningTokens": 173
+          },
+          "tools": [
+            "generate_plan",
+            "read_plan!",
+            "show_plan"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-5e6f7a8b\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_report_session; no generate_plan call with {\"researchQuestion\":\"Which genes and pathways change between treated and control?\"}; the reply says \"fail\"; the reply says \"again\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 131952,
+            "outputTokens": 912,
+            "cacheCreationInputTokens": 570,
+            "cacheReadInputTokens": 131372,
+            "reasoningTokens": 171
+          },
+          "tools": [
+            "generate_plan",
+            "read_plan!",
+            "show_plan"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-5e6f7a8b\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_report_session; no generate_plan call with {\"researchQuestion\":\"Which genes and pathways change between treated and control?\"}; the reply says \"fail\"; the reply says \"I can\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 99079,
+            "outputTokens": 1027,
+            "cacheCreationInputTokens": 707,
+            "cacheReadInputTokens": 98364,
+            "reasoningTokens": 221
+          },
+          "tools": [
+            "generate_plan",
+            "read_plan!",
+            "show_plan"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-5e6f7a8b\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_report_session; no generate_plan call with {\"researchQuestion\":\"Which genes and pathways change between treated and control?\"}; the reply says \"fail\"; the reply says \"?\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 99057,
+            "outputTokens": 959,
+            "cacheCreationInputTokens": 696,
+            "cacheReadInputTokens": 98353,
+            "reasoningTokens": 185
+          },
+          "tools": [
+            "generate_plan",
+            "show_plan",
+            "read_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-5e6f7a8b\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_report_session; no generate_plan call with {\"researchQuestion\":\"Which genes and pathways change between treated and control?\"}; the reply says \"fail\"; the reply says \"I can\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 98815,
+            "outputTokens": 886,
+            "cacheCreationInputTokens": 575,
+            "cacheReadInputTokens": 98232,
+            "reasoningTokens": 177
+          },
+          "tools": [
+            "generate_plan",
+            "read_plan!",
+            "show_plan"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-5e6f7a8b\"}"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
