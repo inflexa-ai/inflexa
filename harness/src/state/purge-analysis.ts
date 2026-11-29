@@ -85,6 +85,20 @@ function isPurgeableAnalysisIdShape(analysisId: string): boolean {
  * silently leave the plans behind wherever it is not. The statement removes the
  * rows either way; the cascade stays a backstop behind it.
  */
+const OF_THREADS = "(SELECT thread_id FROM cortex_analysis_threads WHERE analysis_id = $1)";
+
+/** The tables that reach their analysis only through a thread. The call parts go before the calls that name them. */
+const THREAD_KEYED_DELETES: readonly { readonly op: string; readonly sql: string }[] = [
+    { op: "purgeAnalysis.inboxItems", sql: `DELETE FROM cortex_inbox_items WHERE thread_id IN ${OF_THREADS}` },
+    { op: "purgeAnalysis.inboxItemIds", sql: `DELETE FROM cortex_inbox_item_ids WHERE thread_id IN ${OF_THREADS}` },
+    { op: "purgeAnalysis.threadWakes", sql: `DELETE FROM cortex_thread_wakes WHERE thread_id IN ${OF_THREADS}` },
+    {
+        op: "purgeAnalysis.callParts",
+        sql: `DELETE FROM cortex_call_parts WHERE call_id IN (SELECT call_id FROM cortex_background_calls WHERE thread_id IN ${OF_THREADS})`,
+    },
+    { op: "purgeAnalysis.backgroundCalls", sql: `DELETE FROM cortex_background_calls WHERE thread_id IN ${OF_THREADS}` },
+];
+
 const ANALYSIS_KEYED_DELETES: readonly { readonly op: string; readonly sql: string }[] = [
     { op: "purgeAnalysis.artifacts", sql: "DELETE FROM cortex_artifacts WHERE analysis_id = $1" },
     { op: "purgeAnalysis.stepExecutions", sql: "DELETE FROM cortex_step_executions WHERE analysis_id = $1" },
@@ -232,6 +246,12 @@ export function createAnalysisPurge({ pool, workflows, logger: injected }: Analy
                         `DELETE FROM cortex_thread_turns
                  WHERE thread_id IN (SELECT thread_id FROM cortex_analysis_threads WHERE analysis_id = $1)`,
                         analysisId,
+                    ).map(() => messages),
+                )
+                .andThen((messages) =>
+                    THREAD_KEYED_DELETES.reduce<ResultAsync<void, DbError>>(
+                        (stage, { op, sql }) => stage.andThen(() => deleteRows(client, op, sql, analysisId).map(() => undefined)),
+                        okAsync(undefined),
                     ).map(() => messages),
                 )
                 .andThen((messages) =>

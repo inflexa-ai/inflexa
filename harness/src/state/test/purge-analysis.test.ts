@@ -638,6 +638,49 @@ describe("createAnalysisPurge", () => {
         expect(rows[0]?.n).toBe(0);
     });
 
+    it("removes the inbox, the wake records, and the background calls of each thread", async () => {
+        const doomed = await seedAnalysis(`purge-inbox-${run}`, { vectorIndex: false });
+        const bystander = await seedAnalysis(`purge-inbox-survivor-${run}`, { vectorIndex: false });
+        const seed = async (threadId: string): Promise<void> => {
+            await rig.pool.query({
+                text: `INSERT INTO cortex_inbox_items (item_id, thread_id, kind, source, wake, priority, payload) VALUES ($1 || ':i', $1, 'call.done', 'call', true, 1, '{}')`,
+                values: [threadId],
+            });
+            await rig.pool.query({ text: "INSERT INTO cortex_inbox_item_ids (item_id, thread_id) VALUES ($1 || ':i', $1)", values: [threadId] });
+            await rig.pool.query({ text: "INSERT INTO cortex_thread_wakes (thread_id, turn_id) VALUES ($1, 'notify')", values: [threadId] });
+            await rig.pool.query({
+                text: `INSERT INTO cortex_background_calls (call_id, short_id, thread_id, turn_id, tool_call_id, tool, class, state, executor_id, incarnation, lease_expires_at)
+                       VALUES ($1 || ':c', 'c-1', $1, 'turn', 'tc', 'lookup', 'memory', 'done', 'host', 'inc', NOW())`,
+                values: [threadId],
+            });
+            await rig.pool.query({
+                text: "INSERT INTO cortex_call_parts (call_id, seq, frame, durable) VALUES ($1 || ':c', 0, '{}', true)",
+                values: [threadId],
+            });
+        };
+        const counts = async (threadIds: readonly string[]): Promise<number[]> => {
+            const out: number[] = [];
+            for (const sql of [
+                "SELECT COUNT(*)::int AS n FROM cortex_inbox_items WHERE thread_id = ANY($1)",
+                "SELECT COUNT(*)::int AS n FROM cortex_inbox_item_ids WHERE thread_id = ANY($1)",
+                "SELECT COUNT(*)::int AS n FROM cortex_thread_wakes WHERE thread_id = ANY($1)",
+                "SELECT COUNT(*)::int AS n FROM cortex_background_calls WHERE thread_id = ANY($1)",
+                "SELECT COUNT(*)::int AS n FROM cortex_call_parts WHERE call_id IN (SELECT call_id FROM cortex_background_calls WHERE thread_id = ANY($1)) OR call_id = ANY(SELECT t || ':c' FROM unnest($1::text[]) AS t)",
+            ]) {
+                const { rows } = await rig.pool.query<{ n: number }>({ text: sql, values: [threadIds] });
+                out.push(rows[0]?.n ?? 0);
+            }
+            return out;
+        };
+        for (const threadId of [...doomed.threadIds, ...bystander.threadIds]) await seed(threadId);
+
+        (await purge.purgeAnalysis(doomed.analysisId))._unsafeUnwrap();
+
+        expect(await counts(doomed.threadIds)).toEqual([0, 0, 0, 0, 0]);
+        const kept = bystander.threadIds.length;
+        expect(await counts(bystander.threadIds)).toEqual([kept, kept, kept, kept, kept]);
+    });
+
     it("removes the analysis's plans on a schema that has no cascade to fall back on", async () => {
         // A schema of its own, with the plans-to-state foreign key removed, so the
         // plan row is reachable only by the purge's own statement. This is the shape
