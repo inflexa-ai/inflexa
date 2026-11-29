@@ -150,25 +150,40 @@ function wakesOfTheHour(client: TransactionQuerier, threadId: string): ResultAsy
  * Release the thread inside the transaction of the caller, when the turn holds it and the inbox has no new item.
  * `items_waiting` tells the turn to take its inbox again. A thread that the turn does not hold gives `released`.
  */
-export function releaseThreadWith(client: TransactionQuerier, threadId: string, turnId: string): ResultAsync<ReleaseOutcome, DbError> {
+export function releaseThreadWith(
+    client: TransactionQuerier,
+    threadId: string,
+    turnId: string,
+    mode: "if-empty" | "always" = "if-empty",
+): ResultAsync<ReleaseOutcome, DbError> {
     return lockHolder(client, threadId, () => Promise.resolve(true)).andThen((holder): ResultAsync<ReleaseOutcome, DbError> => {
         if (holder.kind !== "held" || holder.turnId !== turnId) return okAsync("released");
+        if (mode === "always") return clearHolder(client, threadId);
         return tryQuery("inbox.waiting", async () => {
             const { rows } = await client.query("SELECT 1 FROM cortex_inbox_items WHERE thread_id = $1 AND state = 'new' LIMIT 1", [threadId]);
             return rows.length > 0;
         }).andThen((waiting): ResultAsync<ReleaseOutcome, DbError> => {
             if (waiting) return okAsync("items_waiting");
-            return tryMutation("inbox.release", () =>
-                client.query(
-                    "UPDATE cortex_analysis_threads SET active_turn_id = NULL, active_turn_user_id = NULL, active_turn_claimed_at = NULL WHERE thread_id = $1",
-                    [threadId],
-                ),
-            ).map((): ReleaseOutcome => "released");
+            return clearHolder(client, threadId);
         });
     });
 }
 
+function clearHolder(client: TransactionQuerier, threadId: string): ResultAsync<ReleaseOutcome, DbError> {
+    return tryMutation("inbox.release", () =>
+        client.query(
+            "UPDATE cortex_analysis_threads SET active_turn_id = NULL, active_turn_user_id = NULL, active_turn_claimed_at = NULL WHERE thread_id = $1",
+            [threadId],
+        ),
+    ).map((): ReleaseOutcome => "released");
+}
+
 /** Release the thread in its own transaction. */
-export function releaseThread(pool: Connectable, threadId: string, turnId: string): ResultAsync<ReleaseOutcome, DbError> {
-    return withTransaction(pool, "inbox.releaseThread", (client) => releaseThreadWith(client, threadId, turnId));
+export function releaseThread(
+    pool: Connectable,
+    threadId: string,
+    turnId: string,
+    mode: "if-empty" | "always" = "if-empty",
+): ResultAsync<ReleaseOutcome, DbError> {
+    return withTransaction(pool, "inbox.releaseThread", (client) => releaseThreadWith(client, threadId, turnId, mode));
 }

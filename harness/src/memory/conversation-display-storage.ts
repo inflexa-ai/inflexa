@@ -130,6 +130,7 @@ const ToolCallDisplaySchema = z.object({
     input: ToolCallValueSchema.optional(),
     result: ToolCallValueSchema.optional(),
     error: ToolCallValueSchema.optional(),
+    backgroundCallId: z.string().optional(),
 });
 
 /**

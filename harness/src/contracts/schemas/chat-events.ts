@@ -30,10 +30,10 @@ export const IterationEventSchema = z.object({
 });
 
 /** Mirrors the `ToolOutcome` union — three states, never a boolean. */
-export const ToolOutcomeSchema = z.enum(["ok", "error", "denied"]);
+export const ToolOutcomeSchema = z.enum(["ok", "error", "denied", "backgrounded"]);
 
 /** Mirrors `ToolCallOutcome` — the live three plus the record-only `incomplete`. */
-export const ToolCallOutcomeSchema = z.enum(["ok", "error", "denied", "incomplete"]);
+export const ToolCallOutcomeSchema = z.enum(["ok", "error", "denied", "backgrounded", "incomplete"]);
 
 /** The most named leaves that a `fields` value holds. */
 export const TOOL_CALL_FIELDS_MAX = 4;
@@ -87,6 +87,7 @@ export const ToolFinishedEventSchema = z.object({
     input: ToolCallValueSchema.optional(),
     result: ToolCallValueSchema.optional(),
     error: ToolCallValueSchema.optional(),
+    backgroundCallId: z.string().optional(),
     source: EventSourceSchema,
 });
 
@@ -112,12 +113,14 @@ export const MessageStartEventSchema = z.discriminatedUnion("role", [
         role: z.literal("user"),
         text: z.string(),
         author: z.string().optional(),
+        origin: z.enum(["user", "notification"]).optional(),
         source: EventSourceSchema,
     }),
     z.object({
         type: z.literal("message-start"),
         messageId: z.uuid(),
         role: z.literal("assistant"),
+        origin: z.enum(["user", "notification"]).optional(),
         source: EventSourceSchema,
     }),
 ]);

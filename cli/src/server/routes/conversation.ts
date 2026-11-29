@@ -572,8 +572,8 @@ function refusalOf(c: Context, outcome: TurnOutcome): Response {
             return threadNotFound(c);
         case "agent_unresolved":
             return apiError(c, "internal_error", `No agent is registered for "${outcome.threadType}" threads in this build.`);
-        case "turn_in_progress":
-            return apiError(c, "conflict", "A turn runs on this thread. Wait for its end, or stop it, then send the message again.");
+        case "queued":
+            return apiError(c, "conflict", "A turn runs on this thread. The message joined that turn.");
         case "ok":
         case "filtered":
         case "aborted":
@@ -655,7 +655,7 @@ async function endingOf(outcome: TurnOutcome, opts: TurnOpts): Promise<{ ending:
         case "prepare_failed":
         case "thread_gone":
         case "agent_unresolved":
-        case "turn_in_progress":
+        case "queued":
             // A refusal that arrives after the turn opened is not possible, because the engine gives each
             // refusal before `onOpened`. A fake turn of a test can still give one, thus it ends as a failure.
             return {

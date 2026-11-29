@@ -53,7 +53,7 @@ export type TextSupersededEvent = {
  * the same distinction. One field rather than two booleans, because two would
  * admit the impossible "not an error, but denied".
  */
-export type ToolOutcome = "ok" | "error" | "denied";
+export type ToolOutcome = "ok" | "error" | "denied" | "backgrounded";
 
 /**
  * How a RECORDED call ended — the three live outcomes plus `incomplete`.
@@ -155,6 +155,8 @@ export type ToolFinishedEvent = {
     result?: ToolCallValue;
     /** The error text of a call with the outcome `error`. */
     error?: ToolCallValue;
+    /** The id of the background call of a call with the outcome `backgrounded`. */
+    backgroundCallId?: string;
     source: EventSource;
 };
 
@@ -202,6 +204,9 @@ export type ChatErrorEvent = {
  * with its first round, and a reader of the stream before that round has no other source of it. It carries its
  * author for the same reason.
  */
+/** What started a turn: a message of a person, or an item of the inbox. The first frame of a turn carries it. */
+export type TurnOriginOfFrame = "user" | "notification";
+
 export type MessageStartEvent =
     | {
           type: "message-start";
@@ -210,12 +215,16 @@ export type MessageStartEvent =
           text: string;
           /** Who sent the message, the value that the turn stores on the user row. Absent when the open of the turn names none. */
           author?: string;
+          /** The origin of the turn, on the first frame of the turn only. */
+          origin?: TurnOriginOfFrame;
           source: EventSource;
       }
     | {
           type: "message-start";
           messageId: string;
           role: "assistant";
+          /** The origin of the turn, on the first frame of the turn only. */
+          origin?: TurnOriginOfFrame;
           source: EventSource;
       };
 

@@ -40,6 +40,8 @@ import { storedMessagesToChat } from "./conversation-display-replay.js";
 import { conversationView, groupTurnsOf, isGenuineUserStart } from "./conversation-view.js";
 import {
     HARNESS_PROVIDER_NAMESPACE,
+    INBOX_ITEM_KEY,
+    MESSAGE_AUTHOR_KEY,
     SYNTHETIC_MESSAGE_KEY,
     envelopeMessage,
     messageAuthorOf,
@@ -192,13 +194,22 @@ export type TurnClose = {
  * One write of a chat turn. The opening adds the turn record, and a later write names the turn by
  * `startSeq`. The `never` members make a write with both keys fail to compile.
  */
-export type TurnWrite =
+export type TurnWrite = (
     | { readonly opening: ConversationTurn; readonly startSeq?: never; readonly rounds: readonly ConversationTurn[]; readonly close?: TurnClose }
-    | { readonly startSeq: number; readonly opening?: never; readonly rounds: readonly ConversationTurn[]; readonly close?: TurnClose };
+    | { readonly startSeq: number; readonly opening?: never; readonly rounds: readonly ConversationTurn[]; readonly close?: TurnClose }
+) & {
+    /**
+     * The release of the thread, in the transaction of the close. `items_waiting` keeps the turn open: the write stores
+     * the groups, and it stores no close and no note. The turn then takes the items.
+     */
+    readonly release?: (client: TransactionQuerier) => ResultAsync<"released" | "items_waiting", DbError>;
+};
 
 export type TurnWriteResult = {
     /** The `seq` of the user row that opens the turn, which keys its turn record. */
     readonly startSeq: number;
+    /** False when a release of the write found items in the inbox, thus the write stored no close. */
+    readonly released?: boolean;
 };
 
 /** The turn record of a chat turn, as the display read gives it. */
@@ -364,7 +375,7 @@ export type ThreadHistory = {
 
 /**
  * {@link isGenuineUserStart} (`conversation-view.ts`) expressed over a stored
- * `message_envelope` — the boundary of a thread stored before the turn-start mark.
+ * `message_envelope` — the boundary of a thread stored before the turn-start marker.
  *
  * Interpolating here, and only here, is safe: both interpolated values are
  * module constants shared with the TypeScript predicate, never caller input, so
@@ -376,19 +387,23 @@ export type ThreadHistory = {
 const GENUINE_USER_START_SQL = `message_envelope->'message'->>'role' = 'user'
                          AND message_envelope->'message'->'providerOptions'->'${HARNESS_PROVIDER_NAMESPACE}'->>'${SYNTHETIC_MESSAGE_KEY}' IS DISTINCT FROM 'true'`;
 
-/** No row with the turn-start mark comes before the row, thus a genuine user row is the start of an older turn. */
+/** The row is no later user message of a turn: it carries neither the key of an inbox item nor its own author. */
+const NOT_LATER_MESSAGE_SQL = `message_envelope->'message'->'providerOptions'->'${HARNESS_PROVIDER_NAMESPACE}'->'${INBOX_ITEM_KEY}' IS NULL
+                         AND message_envelope->'message'->'providerOptions'->'${HARNESS_PROVIDER_NAMESPACE}'->'${MESSAGE_AUTHOR_KEY}' IS NULL`;
+
+/** No row with the turn-start marker comes before the row, thus a genuine user row is the start of an older turn. */
 const NO_MARKED_ROW_BEFORE_SQL = `NOT EXISTS (SELECT 1 FROM messages marked
                           WHERE marked.thread_id = messages.thread_id AND marked.turn_origin IS NOT NULL AND marked.seq < messages.seq)`;
 
 /**
- * {@link turnStarts} (`conversation-view.ts`) over the stored rows: a row with the turn-start mark, or a genuine user
- * row that no marked row precedes. `turn_origin` holds the mark of the envelope, and the partial index on it finds a
+ * {@link turnStarts} (`conversation-view.ts`) over the stored rows: a row with the turn-start marker, or a genuine user
+ * row that no marked row precedes. `turn_origin` holds the marker of the envelope, and the partial index on it finds a
  * marked row in one probe. Each statement names the table `messages` with no alias, thus the fragment can qualify it.
  */
-const TURN_START_SQL = `(messages.turn_origin IS NOT NULL OR (${GENUINE_USER_START_SQL} AND ${NO_MARKED_ROW_BEFORE_SQL}))`;
+const TURN_START_SQL = `(messages.turn_origin IS NOT NULL OR (${GENUINE_USER_START_SQL} AND ${NOT_LATER_MESSAGE_SQL} AND ${NO_MARKED_ROW_BEFORE_SQL}))`;
 
 /** {@link TURN_START_SQL} for a turn that a person opened. A wake turn is no new work of a person. */
-const USER_TURN_START_SQL = `(messages.turn_origin = 'user' OR (${GENUINE_USER_START_SQL} AND ${NO_MARKED_ROW_BEFORE_SQL}))`;
+const USER_TURN_START_SQL = `(messages.turn_origin = 'user' OR (${GENUINE_USER_START_SQL} AND ${NOT_LATER_MESSAGE_SQL} AND ${NO_MARKED_ROW_BEFORE_SQL}))`;
 
 /**
  * Serialize a message's storage envelope, dropping NUL from every string it
@@ -816,19 +831,26 @@ export function createThreadHistory(pool: ThreadHistoryPool, logger?: Logger): T
     }
 
     function writeTurn(threadId: string, write: TurnWrite): ResultAsync<TurnWriteResult, DbError> {
-        const { close } = write;
-        const groups = [...(write.opening === undefined ? [] : [write.opening]), ...write.rounds, ...(close?.note === undefined ? [] : [close.note])];
+        const opened = [...(write.opening === undefined ? [] : [write.opening]), ...write.rounds];
         return withTransaction(pool, "thread-history.writeTurn", (client) =>
             lockThread(client, threadId, "thread-history.writeTurn")
                 // One transaction stores each group of a write, thus a stored first group means a stored write.
-                .andThen(() => storedGroupSeq(client, threadId, groups[0]?.key, "thread-history.writeTurn"))
+                .andThen(() => storedGroupSeq(client, threadId, (opened[0] ?? write.close?.note)?.key, "thread-history.writeTurn"))
                 .andThen((storedSeq) => {
-                    if (storedSeq === undefined) return writeGroups(client);
-                    return okAsync({ startSeq: write.opening === undefined ? write.startSeq : storedSeq });
+                    if (storedSeq !== undefined) return okAsync({ startSeq: write.opening === undefined ? write.startSeq : storedSeq });
+                    if (write.close === undefined || write.release === undefined) return writeGroups(client, write.close);
+                    return write
+                        .release(client)
+                        .andThen((released) =>
+                            released === "released"
+                                ? writeGroups(client, write.close)
+                                : writeGroups(client, undefined).map((result) => ({ ...result, released: false })),
+                        );
                 }),
         );
 
-        function writeGroups(client: TransactionQuerier): ResultAsync<TurnWriteResult, DbError> {
+        function writeGroups(client: TransactionQuerier, close: TurnClose | undefined): ResultAsync<TurnWriteResult, DbError> {
+            const groups = [...opened, ...(close?.note === undefined ? [] : [close.note])];
             return nextSeq(client, threadId, "thread-history.writeTurn").andThen((firstSeq) => {
                 const startSeq = write.opening === undefined ? write.startSeq : firstSeq;
                 const steps: (() => ResultAsync<void, DbError>)[] = [];

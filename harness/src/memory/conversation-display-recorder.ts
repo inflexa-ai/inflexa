@@ -31,8 +31,17 @@ export type ConversationDisplayRecorder = {
     userMessageId(): string;
     /** The user message of the turn. */
     takeOpening(): ConversationUIMessage[];
-    /** The assistant message of one round, when the recorder got parts after the last take, and the divider of a marker of the round. */
+    /**
+     * The messages of one round, in the order of the turn: each assistant message that got parts after the last take,
+     * each later message of the turn, and the divider of a marker of the round.
+     */
     takeRound(messages: readonly ModelMessage[]): ConversationUIMessage[];
+    /**
+     * Put the messages that a turn took after its opening into the display, and start the next assistant message.
+     * Gives the frames that announce them: a `message-start` for each user message, then the `message-start` of the
+     * next assistant message. A message that the recorder got before gives nothing, thus a replay can call it again.
+     */
+    takeLater(messages: readonly ModelMessage[]): EmitEvent[];
     /** The `data-pause` parts of the open round, in one assistant message with the id of the round, or none. The round stays open. */
     openRoundPauses(): ConversationUIMessage[];
     /** The whole turn in one projection. `runChatTurn` stores each round with `takeOpening` and `takeRound` instead. */
@@ -125,7 +134,6 @@ function compactionDivider(marker: CompactionMarker): ConversationUIMessage {
     return { id: marker.id, role: "system", parts: [part] };
 }
 
-/** The text of a user message, in the order of its text parts. */
 function userText(message: ModelMessage): string {
     if (typeof message.content === "string") return message.content;
     if (message.role !== "user") return "";
@@ -133,29 +141,41 @@ function userText(message: ModelMessage): string {
 }
 
 /**
- * The display of a row that renders an item of the inbox: a message of a person as a user message, and each other
- * item as a `system` notification with the display descriptor of its kind. Each one has the id of its item.
+ * The message of the display of a row that renders an item of the inbox: a message of a person as a user message, and
+ * each other item as a `system` notification with the display descriptor of its kind. Each one has the id of its item.
  */
-function inboxDisplayOf(message: ModelMessage): ConversationUIMessage[] {
+function inboxMessageOf(message: ModelMessage): ChatMessage | undefined {
     const item = inboxItemOf(message);
-    if (item === undefined) return [];
+    if (item === undefined) return undefined;
     if (!isSyntheticUserMessage(message)) {
+        const shown: ChatMessage = { id: item.id, role: "user", parts: [{ type: "text", text: userText(message) }] };
         const author = messageAuthorOf(message);
-        const shown: ConversationUIMessage = { id: item.id, role: "user", parts: [{ type: "text", text: userText(message), state: "done" }] };
-        if (author !== undefined) shown.metadata = { author };
-        return [shown];
+        if (author !== undefined) shown.author = author;
+        return shown;
     }
     const text = item.detail === undefined ? item.title : `${item.title}\n${item.detail}`;
-    return [{ id: item.id, role: "system", parts: [{ type: "text", text, state: "done" }], metadata: { notification: { kind: item.kind, itemId: item.id } } }];
+    return { id: item.id, role: "system", parts: [{ type: "text", text }], notification: { kind: item.kind, itemId: item.id } };
+}
+
+/** The stored form of one message of a round, with the facts of the message that the display keeps. */
+function storedMessageOf(message: ChatMessage): ConversationUIMessage | undefined {
+    const parts = displayParts(message.parts);
+    if (parts.length === 0) return undefined;
+    const stored: ConversationUIMessage = { id: message.id, role: message.role, parts: jsonCopy(parts) };
+    if (message.author !== undefined) stored.metadata = { author: message.author };
+    if (message.notification !== undefined) stored.metadata = { notification: { ...message.notification } };
+    return stored;
 }
 
 /**
  * Record the display of a turn through the same translation path as a live surface: each event becomes a
  * frame (`toChatFrame`), and the frames build the messages of the round (`applyChatFrame`). Only a part that
- * the conversation keeps enters the record.
+ * the conversation keeps enters the record. A message that the turn takes after its opening enters through
+ * `takeLater`, which gives the frames that announce it. Thus the record and the live stream split the turn at the
+ * same place, also for a notification, which has no frame of its own.
  */
 export function createConversationDisplayRecorder(options: ConversationDisplayRecorderOptions): ConversationDisplayRecorder {
-    // One id for each message of the turn, thus the rounds of a turn replay as one assistant message.
+    // One id for each assistant message of the turn, thus the rounds of one reply replay as one assistant message.
     const userMessageId = options.messageIds?.user ?? randomUUID();
     let assistantIndex = 0;
     const assistantIdAt = (index: number): string => options.messageIds?.assistant(index) ?? randomUUID();
@@ -248,32 +268,55 @@ export function createConversationDisplayRecorder(options: ConversationDisplayRe
         return [{ id: userMessageId, role: "user", parts: [{ type: "text", text: options.userText, state: "done" }] }];
     }
 
-    // A divider or an item of the inbox splits the turn into two assistant messages of the replay, and two messages
-    // must not share an id.
+    // A divider or a later message splits the turn into two assistant messages of the replay, and two messages must not
+    // share an id.
     function nextAssistant(): void {
         assistantIndex += 1;
         assistantMessageId = assistantIdAt(assistantIndex);
     }
 
+    // The items that the display holds, by id. A take that a replay gives again finds them here.
+    const takenItems = new Set<string>();
+
+    function takeLater(messages: readonly ModelMessage[]): EmitEvent[] {
+        const shown = messages.flatMap((message) => {
+            const later = inboxMessageOf(message);
+            return later === undefined || takenItems.has(later.id) ? [] : [later];
+        });
+        if (shown.length === 0) return [];
+        for (const message of shown) takenItems.add(message.id);
+        round = [...round, ...shown];
+        nextAssistant();
+        announcedAssistantId = assistantMessageId;
+        const starts: EmitEvent[] = shown.flatMap((message): EmitEvent[] => {
+            if (message.role !== "user") return [];
+            const text = message.parts.map((part) => (part.type === "text" ? part.text : "")).join("");
+            const start: Extract<EmitEvent, { type: "message-start"; role: "user" }> = {
+                type: "message-start",
+                messageId: message.id,
+                role: "user",
+                text,
+                source: rootSource,
+            };
+            return [message.author === undefined ? start : { ...start, author: message.author }];
+        });
+        return [...starts, assistantMessageStart(assistantMessageId)];
+    }
+
     function takeRound(messages: readonly ModelMessage[]): ConversationUIMessage[] {
-        if (!hasText()) appendText(assistantText(messages));
-        const parts = displayParts(roundParts());
+        // A round that streamed no text, for example a replay, takes the text from its messages. It goes to the first
+        // assistant message of the round, because a later message of the turn comes after that reply.
+        const replies = round.filter((message) => message.role === "assistant");
+        if (!replies.some((message) => message.parts.some((part) => part.type === "text" && part.text.length > 0))) {
+            const text = assistantText(messages);
+            if (text.length > 0) round = applyChatFrame(round, { type: "text-delta", text, source: rootSource }, replies[0]?.id ?? assistantMessageId).messages;
+        }
+        // The `message-start` of the opening reaches the record too, and the opening has its own take.
+        const taken = round.flatMap((message) => (message.id === userMessageId ? [] : (storedMessageOf(message) ?? [])));
         round = [];
-        // A take before a request puts its items at the start of the next round, and the take after a final text puts
-        // them at the end of the round. The parts of the round come from the requests between the two.
-        const firstReply = messages.findIndex((message) => inboxItemOf(message) === undefined);
-        const leading = (firstReply === -1 ? messages : messages.slice(0, firstReply)).flatMap(inboxDisplayOf);
-        const trailing = firstReply === -1 ? [] : messages.slice(firstReply).flatMap(inboxDisplayOf);
-        const taken: ConversationUIMessage[] = [...leading];
-        if (leading.length > 0) nextAssistant();
-        if (parts.length > 0) taken.push({ id: assistantMessageId, role: "assistant", parts: jsonCopy(parts) });
         const marker = messages.map(compactionMarkerOf).find((found) => found !== undefined);
         if (marker !== undefined) {
             taken.push(compactionDivider(marker));
-            nextAssistant();
-        }
-        if (trailing.length > 0) {
-            taken.push(...trailing);
             nextAssistant();
         }
         return taken;
@@ -304,5 +347,15 @@ export function createConversationDisplayRecorder(options: ConversationDisplayRe
         return messages;
     }
 
-    return { emit, observe, assistantMessageId: () => assistantMessageId, userMessageId: () => userMessageId, takeOpening, takeRound, openRoundPauses, finish };
+    return {
+        emit,
+        observe,
+        assistantMessageId: () => assistantMessageId,
+        userMessageId: () => userMessageId,
+        takeOpening,
+        takeRound,
+        takeLater,
+        openRoundPauses,
+        finish,
+    };
 }

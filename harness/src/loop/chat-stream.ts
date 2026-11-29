@@ -73,6 +73,11 @@ export type TurnStreamWriter = {
     readonly toolWriter: UIMessageStreamWriter;
     /** Write one frame from the body of the workflow. */
     write(frame: ChatFrame): Promise<void>;
+    /**
+     * Write one frame from a step as a transient chunk, and wait for the write. The record of the step does not hold the
+     * frame, thus a replay of the step does not write it again.
+     */
+    writeFromStep(frame: ChatFrame): Promise<void>;
     /** Wait for each write in flight. A failed write fails the call. */
     settle(): Promise<void>;
 };
@@ -174,10 +179,16 @@ export function createTurnStreamWriter(rootSource: EventSource, observe: (frame:
         await write(frame);
     };
 
+    const writeFromStep = async (frame: ChatFrame): Promise<void> => {
+        observe(frame);
+        await chained(() => writeDurableStream(CHAT_STREAM_KEY, [chunkOfFrame(frame, true)]));
+    };
+
     return {
         emit,
         toolWriter: writer,
         write,
+        writeFromStep,
         async settle() {
             while (pending.length > 0) await Promise.all(pending.splice(0));
         },

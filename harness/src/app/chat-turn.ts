@@ -9,15 +9,17 @@ import type { LanguageModelMiddleware, ModelMessage, UIMessageStreamWriter } fro
 import type { RequestSession } from "../auth/types.js";
 import type { UsageRecorder } from "../billing/usage-recorder.js";
 import type { TokenUsageRollup } from "../contracts/usage.js";
-import { type Connectable, type DbError } from "../lib/db-result.js";
+import { type Connectable, type DbError, type TransactionQuerier } from "../lib/db-result.js";
+import { okAsync, type ResultAsync } from "neverthrow";
 import { presentFirst } from "../lib/present.js";
 import { errorNameOf } from "../lib/thrown.js";
 import type { Querier } from "../state/db.js";
 import { unwrapOrThrow } from "../lib/result.js";
 import { rulesForContextWindow, type CompactionPolicy } from "../loop/compaction.js";
-import { finalText, runLoop, type AgentFinish, type AgentRound, type LoopOptions } from "../loop/run-loop.js";
+import { finalText, runLoop, type AgentFinish, type AgentRound, type LoopInbox, type LoopOptions } from "../loop/run-loop.js";
+import { addChatUsage, hasReportedUsage, type AgentRunUsage } from "../loop/metrics.js";
 import { isTurnCredentialMissing } from "../loop/turn-credentials.js";
-import type { AgentDefinition, EmitFn } from "../loop/types.js";
+import type { AgentDefinition, EmitFn, LoopMessage } from "../loop/types.js";
 import { compactionExchangeOf, syntheticUserMessage, withTurnStart } from "../memory/ai-sdk-message-storage.js";
 import type { ConversationDisplayRecorder } from "../memory/conversation-display-recorder.js";
 import { deriveThreadTitle } from "../memory/derive-thread-title.js";
@@ -249,6 +251,13 @@ export type TurnTransport = {
     readonly approve?: LoopOptions["approve"];
     /** The pause of the turn. A turn workflow gives it. Absent: each failure of a request fails the turn. */
     readonly pause?: LoopOptions["pause"];
+    /** The inbox of each run of the loop of the turn. Absent: the turn takes no message after its opening. */
+    readonly inboxFor?: (run: number) => LoopInbox;
+    /**
+     * The release of the thread in the transaction of the close. `if-empty` keeps the thread when items wait, and
+     * `always` releases it. Absent: the host releases the thread after the turn.
+     */
+    readonly release?: (client: TransactionQuerier, mode: "if-empty" | "always") => ResultAsync<"released" | "items_waiting", DbError>;
 };
 
 /** The values of a turn that its run reads. */
@@ -289,24 +298,31 @@ export async function runOpenTurn(
     let storeError: DbError | undefined;
     const opened = (): boolean => startSeq !== undefined || pending.length > 0;
 
-    // A store fault never stops the turn: the error rides the result.
-    const flush = async (close?: TurnClose): Promise<void> => {
+    // A store fault never stops the turn: the error rides the result. A close with a release gives `items_waiting` when
+    // the inbox holds items, and the write then stores no close.
+    const flush = async (close?: TurnClose, release?: "if-empty" | "always"): Promise<"written" | "items_waiting"> => {
         // A turn that ends before its user message was sent has no rows to close.
-        if (!opened() || (pending.length === 0 && close === undefined)) return;
+        if (!opened() || (pending.length === 0 && close === undefined)) return "written";
         const closing = close === undefined ? {} : { close: close.note === undefined ? close : { ...close, note: keyed(close.note) } };
+        const releasing =
+            release === undefined || transport.release === undefined
+                ? {}
+                : { release: (client: TransactionQuerier) => transport.release?.(client, release) ?? okAsync<"released", DbError>("released") };
         const write =
             startSeq === undefined
-                ? { opening: presentFirst(pending, "the pending turn"), rounds: pending.slice(1), ...closing }
-                : { startSeq, rounds: pending, ...closing };
-        (await transport.durably("chat-turn.write", async () => await history.writeTurn(turn.threadId, write))).match(
+                ? { opening: presentFirst(pending, "the pending turn"), rounds: pending.slice(1), ...closing, ...releasing }
+                : { startSeq, rounds: pending, ...closing, ...releasing };
+        return (await transport.durably("chat-turn.write", async () => await history.writeTurn(turn.threadId, write))).match(
             (written) => {
                 pending = [];
                 startSeq = written.startSeq;
                 storeError = undefined;
+                return written.released === false ? "items_waiting" : "written";
             },
             (error) => {
                 storeError = error;
                 logger.warn("chat turn write failed", { threadId: turn.threadId, op: error.op, ...logger.errorFields(error.cause) });
+                return "written";
             },
         );
     };
@@ -359,30 +375,55 @@ export async function runOpenTurn(
     const compaction = compactionPolicy(deps, provider, turn.analysisId, prepared.threadType, agent);
     let outcome: ChatTurnOutcome;
     let fallbackText: string | undefined;
+    // The usage of each run of the loop of the turn. A turn runs its loop again when items wait at its close.
+    const runsUsage: AgentRunUsage = {};
+    let closed = false;
+    const doneClose = (finish: AgentFinish): TurnClose => ({
+        status: "done",
+        note: finish.reason === "content-filter" ? declineNote(recorder) : undefined,
+        turnUsage: hasReportedUsage(runsUsage) ? { ...runsUsage } : undefined,
+        turnDurationMs: Date.now() - params.startedAtMs,
+    });
     try {
-        const run = await runLoop(agent, prepared.history, session, {
-            provider,
-            signal: transport.signal,
-            emit: transport.emit,
-            onText: transport.onText,
-            chatStream: transport.chatStream,
-            toolWriter: transport.toolWriter,
-            modelMiddleware: transport.modelMiddleware,
-            usageRecorder: deps.usageRecorder,
-            toolOutputStore: createToolOutputStore(deps.pool),
-            promptCache: params.promptCache ?? CONVERSATION_PROMPT_CACHE,
-            turnInput: [userMessage, ...prepared.contextRecords],
-            compaction,
-            logger: deps.logger,
-            approve: transport.approve,
-            pause: transport.pause,
-            onRound: storeRound,
-            onModelChange: pinModel,
-        });
-        outcome = run.finish.reason === "aborted" ? { status: "aborted", finish: run.finish } : { status: "done", finish: run.finish };
-        // An abort can end the run inside an exchange, and the text of an exchange is a summary, and no reply.
-        // The history ends on the reply of the last turn, thus only the messages of this run can give the text.
-        fallbackText = finalText(run.messages.slice(prepared.history.length).filter((message) => compactionExchangeOf(message) === undefined));
+        let conversation: readonly LoopMessage[] = prepared.history;
+        let turnInput: readonly LoopMessage[] | undefined = [userMessage, ...prepared.contextRecords];
+        for (let runIndex = 0; ; runIndex++) {
+            const run = await runLoop(agent, conversation, session, {
+                provider,
+                signal: transport.signal,
+                emit: transport.emit,
+                onText: transport.onText,
+                chatStream: transport.chatStream,
+                toolWriter: transport.toolWriter,
+                modelMiddleware: transport.modelMiddleware,
+                usageRecorder: deps.usageRecorder,
+                toolOutputStore: createToolOutputStore(deps.pool),
+                promptCache: params.promptCache ?? CONVERSATION_PROMPT_CACHE,
+                turnInput,
+                compaction,
+                logger: deps.logger,
+                approve: transport.approve,
+                pause: transport.pause,
+                onRound: storeRound,
+                onModelChange: pinModel,
+                inbox: transport.inboxFor?.(runIndex),
+            });
+            addChatUsage(runsUsage, run.finish.turnUsage);
+            const finish: AgentFinish = { ...run.finish, turnUsage: hasReportedUsage(runsUsage) ? { ...runsUsage } : undefined };
+            outcome = finish.reason === "aborted" ? { status: "aborted", finish } : { status: "done", finish };
+            // An abort can end the run inside an exchange, and the text of an exchange is a summary, and no reply.
+            // The history ends on the reply of the last turn, thus only the messages of this turn can give the text.
+            fallbackText = finalText(run.messages.slice(prepared.history.length).filter((message) => compactionExchangeOf(message) === undefined));
+            if (outcome.status !== "done" || transport.release === undefined) break;
+            // The close and the release are one transaction. An item that came after the last take keeps the turn
+            // open, and the next run of the loop takes it.
+            if ((await flush(doneClose(finish), "if-empty")) === "written") {
+                closed = true;
+                break;
+            }
+            conversation = run.messages;
+            turnInput = undefined;
+        }
     } catch (cause) {
         // A canceled workflow writes nothing more: its recovery, or the stop of its host, closes the turn.
         if (isWorkflowCancellation(cause)) throw cause;
@@ -396,13 +437,19 @@ export async function runOpenTurn(
 
     const durationMs = Date.now() - params.startedAtMs;
     const turnUsage = outcome.status === "failed" ? undefined : outcome.finish?.turnUsage;
-    await flush({
-        status: outcome.status,
-        reason: outcome.status === "failed" ? outcome.reason : undefined,
-        note: closingNoteOf(outcome, recorder),
-        turnUsage,
-        turnDurationMs: durationMs,
-    });
+    if (!closed) {
+        // A stop or a failure releases the thread also when items wait. They stay `new` for the next turn.
+        await flush(
+            {
+                status: outcome.status,
+                reason: outcome.status === "failed" ? outcome.reason : undefined,
+                note: closingNoteOf(outcome, recorder),
+                turnUsage,
+                turnDurationMs: durationMs,
+            },
+            "always",
+        );
+    }
 
     const storeErrorField = storeError === undefined ? undefined : { storeError };
     return {

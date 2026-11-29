@@ -12,6 +12,7 @@ import type {
     IterationEvent,
     MessageStartEvent,
     TextSupersededEvent,
+    TurnOriginOfFrame,
 } from "./chat-events.js";
 import type { KnownChatPart } from "./chat-parts.js";
 import type { ChatMessage, MessagePart, TextPart, ToolCallPart } from "./message.js";
@@ -25,6 +26,13 @@ export type TurnTerminal = null | "finish" | { error: ChatErrorEvent };
 export type ApplyFrameResult = {
     messages: ChatMessage[];
     terminal: TurnTerminal;
+    /**
+     * The id of the assistant message that the next frames go to. An assistant `message-start` names it. A later user
+     * message closes the assistant message before it, and the next assistant `message-start` opens the next one.
+     */
+    assistantId: string;
+    /** The origin of the turn, when the frame is the first frame of the turn and carries it. */
+    origin?: TurnOriginOfFrame;
 };
 
 export type ChatPartCheck = { readonly ok: true; readonly frame: ChatPartFrame } | { readonly ok: false; readonly error: string };
@@ -95,6 +103,7 @@ export function toChatFrame(event: EmitEvent | ChatStreamEvent | ChatDataPart, f
                 input: event.input,
                 result: event.result,
                 error: event.error,
+                backgroundCallId: event.backgroundCallId,
                 source: toSource(event.source),
             };
 
@@ -103,7 +112,14 @@ export function toChatFrame(event: EmitEvent | ChatStreamEvent | ChatDataPart, f
 
         case "message-start": {
             if (event.role === "assistant") {
-                return { type: "message-start", messageId: event.messageId, role: "assistant", source: toSource(event.source) };
+                const assistantStart: MessageStartEvent = {
+                    type: "message-start",
+                    messageId: event.messageId,
+                    role: "assistant",
+                    source: toSource(event.source),
+                };
+                if (event.origin !== undefined) assistantStart.origin = event.origin;
+                return assistantStart;
             }
             const userStart: MessageStartEvent = {
                 type: "message-start",
@@ -113,6 +129,7 @@ export function toChatFrame(event: EmitEvent | ChatStreamEvent | ChatDataPart, f
                 source: toSource(event.source),
             };
             if (event.author !== undefined) userStart.author = event.author;
+            if (event.origin !== undefined) userStart.origin = event.origin;
             return userStart;
         }
 
@@ -175,27 +192,30 @@ export function upsertPart(parts: readonly MessagePart[], part: MessagePart): Me
 
 /** Apply one frame to the messages of a live turn, with no change to the input. A frame of a sub-agent changes nothing. */
 export function applyChatFrame(messages: ChatMessage[], frame: ChatFrame, assistantId: string): ApplyFrameResult {
-    if (!isRootFrame(frame)) return { messages, terminal: null };
+    if (!isRootFrame(frame)) return { messages, terminal: null, assistantId };
     if (frame.type === "finish") {
         return {
             messages: frame.turnUsage === undefined ? messages : stampUsage(messages, assistantId, frame.turnUsage),
             terminal: "finish",
+            assistantId,
         };
     }
     if (frame.type === "error") {
-        return { messages, terminal: { error: frame } };
+        return { messages, terminal: { error: frame }, assistantId };
     }
     if (frame.type === "message-start") {
-        if (frame.role === "assistant" || messages.some((message) => message.id === frame.messageId)) return { messages, terminal: null };
+        const origin = frame.origin === undefined ? {} : { origin: frame.origin };
+        if (frame.role === "assistant") return { messages, terminal: null, assistantId: frame.messageId, ...origin };
+        if (messages.some((message) => message.id === frame.messageId)) return { messages, terminal: null, assistantId, ...origin };
         const user: ChatMessage = { id: frame.messageId, role: "user", parts: [{ type: "text", text: frame.text }] };
         if (frame.author !== undefined) user.author = frame.author;
-        return { messages: [...messages, user], terminal: null };
+        return { messages: [...messages, user], terminal: null, assistantId, ...origin };
     }
-    if (frame.type === "iteration") return { messages, terminal: null };
+    if (frame.type === "iteration") return { messages, terminal: null, assistantId };
 
     const partFrame = frame;
     const next = updateAssistant(messages, assistantId, (parts) => applyPartFrame(parts, partFrame));
-    return { messages: next, terminal: null };
+    return { messages: next, terminal: null, assistantId };
 }
 
 function applyPartFrame(parts: MessagePart[], frame: Exclude<ChatFrame, FinishEvent | ChatErrorEvent | IterationEvent | MessageStartEvent>): MessagePart[] {
@@ -227,6 +247,7 @@ function applyPartFrame(parts: MessagePart[], frame: Exclude<ChatFrame, FinishEv
             if (frame.input !== undefined) finished.input = frame.input;
             if (frame.result !== undefined) finished.result = frame.result;
             if (frame.error !== undefined) finished.error = frame.error;
+            if (frame.backgroundCallId !== undefined) finished.backgroundCallId = frame.backgroundCallId;
             const started = parts.some((p) => p.type === "tool-call" && p.toolCallId === frame.toolUseId);
             if (!started) {
                 // The stored transcript keeps a call whose start never arrived, thus a live view keeps it too.

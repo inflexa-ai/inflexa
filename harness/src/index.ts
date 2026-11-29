@@ -462,6 +462,7 @@ export type {
     FinishEvent,
     ChatErrorEvent,
     MessageStartEvent,
+    TurnOriginOfFrame,
 } from "./contracts/chat-events.js";
 export { toChatFrame, applyChatFrame, checkChatPart, isKnownPartFrame } from "./contracts/chat-frame.js";
 export { createSubAgentActivityTracker, SUBAGENT_ACTIVITY_MAX_ENTRIES } from "./contracts/subagent-activity.js";

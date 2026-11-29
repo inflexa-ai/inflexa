@@ -231,10 +231,12 @@ const ASSISTANT_ID = "asst-1";
 function applyMany(start: ChatMessage[], frames: Parameters<typeof applyChatFrame>[1][]) {
     let messages = start;
     let terminal: ReturnType<typeof applyChatFrame>["terminal"] = null;
+    let assistantId = ASSISTANT_ID;
     for (const f of frames) {
-        const result = applyChatFrame(messages, f, ASSISTANT_ID);
+        const result = applyChatFrame(messages, f, assistantId);
         messages = result.messages;
         terminal = result.terminal;
+        assistantId = result.assistantId;
     }
     return { messages, terminal };
 }
@@ -472,8 +474,45 @@ describe("applyChatFrame", () => {
             { type: "message-start", messageId: "0b9d4f6e-3c1a-4f7e-9a51-2d8c6b7e1f30", role: "assistant", source: SOURCE },
             ASSISTANT_ID,
         );
-        expect(result).toEqual({ messages: start, terminal: null });
+        expect(result).toEqual({ messages: start, terminal: null, assistantId: "0b9d4f6e-3c1a-4f7e-9a51-2d8c6b7e1f30" });
         expect(result.messages).toBe(start);
+    });
+
+    test("a mid-turn user message closes the reply before it, and the next assistant message-start opens a new one", () => {
+        const second = "5c0e1f2a-7b3d-4c8e-9f10-6a2b3c4d5e6f";
+        const later = "7d1e2f3a-8b4c-4d9e-8f21-7b3c4d5e6f70";
+        const { messages, terminal } = applyMany(
+            [],
+            [
+                { type: "message-start", messageId: ASSISTANT_ID, role: "assistant", source: SOURCE },
+                { type: "tool-started", toolUseId: "c1", name: "lookup", source: SOURCE },
+                { type: "message-start", messageId: later, role: "user", text: "Also the batch effect.", author: "bob", source: SOURCE },
+                { type: "message-start", messageId: second, role: "assistant", source: SOURCE },
+                { type: "text-delta", text: "Both answered.", source: SOURCE },
+            ],
+        );
+        expect(terminal).toBeNull();
+        expect(messages.map((message) => [message.id, message.role])).toEqual([
+            [ASSISTANT_ID, "assistant"],
+            [later, "user"],
+            [second, "assistant"],
+        ]);
+        expect(presentAt(messages, 0).parts.some((part) => part.type === "text")).toBe(false);
+        expect(presentAt(messages, 1)).toMatchObject({ author: "bob", parts: [{ type: "text", text: "Also the batch effect." }] });
+        expect(presentAt(messages, 2).parts).toEqual([{ type: "text", text: "Both answered." }]);
+    });
+
+    test("a backgrounded call carries the id of its background call", () => {
+        const { messages } = applyMany(
+            [],
+            [
+                { type: "tool-started", toolUseId: "c1", name: "lookup", source: SOURCE },
+                { type: "tool-finished", toolUseId: "c1", name: "lookup", outcome: "backgrounded", backgroundCallId: "call-1", source: SOURCE },
+            ],
+        );
+        expect(presentAt(messages, 0).parts).toEqual([
+            { type: "tool-call", toolCallId: "c1", toolName: "lookup", outcome: "backgrounded", backgroundCallId: "call-1" },
+        ]);
     });
 
     test("keeps the source of a data part frame out of the part", () => {

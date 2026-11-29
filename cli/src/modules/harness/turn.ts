@@ -77,7 +77,8 @@ export type TurnOutcome =
     | { readonly kind: "prepare_failed"; readonly cause: unknown }
     | { readonly kind: "thread_gone" }
     | { readonly kind: "agent_unresolved"; readonly threadType: ThreadType }
-    | { readonly kind: "turn_in_progress" };
+    /** A turn runs on the thread, and the harness gave the message to that turn. */
+    | { readonly kind: "queued"; readonly turnId: string };
 
 /** The values of one chat turn. */
 export type RunChatTurnArgs = {
@@ -164,8 +165,8 @@ export async function runChatTurn(args: RunChatTurnArgs, seams: ChatTurnSeams = 
             case "agent_unresolved":
                 getLogger("harness").error({ threadType: started.threadType }, "chat turn agent unresolved");
                 return { kind: "agent_unresolved", threadType: started.threadType };
-            case "turn_in_progress":
-                return { kind: "turn_in_progress" };
+            case "queued":
+                return { kind: "queued", turnId: started.turnId };
             case "started":
                 break;
             default: {

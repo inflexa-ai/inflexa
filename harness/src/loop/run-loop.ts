@@ -80,6 +80,7 @@ import { READ_TOOL_OUTPUT_TOOL_ID, type ToolOutputStore } from "./tool-output.js
 import { textToolValue } from "./tool-value.js";
 import type { ToolCallValue } from "../contracts/chat-events.js";
 import type { AgentDefinition, EmitFn, EventSource, LoopMessage } from "./types.js";
+import { PREEMPT_PART_KIND, preemptedMessagesOf } from "./preempt.js";
 
 export type AgentFinish = {
     /**
@@ -153,6 +154,11 @@ const NO_APPROVER_REASON = "This action needs the approval of the user, and no o
  */
 export type LoopInbox = {
     take(boundary: { readonly step: number }): Promise<readonly LoopMessage[]>;
+    /**
+     * Receives the messages that a preempt took inside the step of a model call, before the parts of the request
+     * that holds them. A replay of the step gives them again.
+     */
+    adopt?(messages: readonly LoopMessage[]): void | Promise<void>;
 };
 
 export type LoopOptions = {
@@ -1102,6 +1108,13 @@ async function runSeries(
                     if (chunk.providerExecuted !== true)
                         open.calls.push({ type: "tool-call", toolCallId: chunk.toolCallId, toolName: chunk.toolName, input: chunk.input });
                     return;
+                case "custom": {
+                    const preempted = preemptedMessagesOf(chunk);
+                    if (preempted === undefined) return;
+                    open.preempted.push(...preempted);
+                    await opts.inbox?.adopt?.(preempted);
+                    return;
+                }
                 case "tool-result": {
                     const output = ToolCallOutputSchema.safeParse(chunk.output);
                     if (output.success)
@@ -1116,6 +1129,7 @@ async function runSeries(
             failure ??= error;
         },
         onStepEnd: async (step) => {
+            const { preempted } = open;
             open = openStep();
             const loopStep = loopStepOf(step, deniedByTheUser);
             const retryModel = retryModelOf(step, loopStep, route);
@@ -1123,6 +1137,7 @@ async function runSeries(
                 // The SDK runs no tool of a declined reply, thus the series ends here. The text of the reply stays as an
                 // interrupted reply, because the display of the round takes its text from the recorded messages.
                 const kept = declinedReplyOf(step);
+                messages.push(...preempted);
                 if (kept !== undefined) messages.push(kept);
                 declined = { model: retryModel, continued: kept !== undefined, rawFinishReason: loopStep.rawFinishReason };
                 const declinedStep: LoopStep = { ...loopStep, calls: [] };
@@ -1133,7 +1148,7 @@ async function runSeries(
                 await opts.emit({ type: "iteration", source, index: seriesSteps.length - 1, final: false });
                 return;
             }
-            messages.push(...recordedMessagesOf(step, loopStep));
+            messages.push(...preempted, ...recordedMessagesOf(step, loopStep));
             foldCallRecords(agent.tools, loopStep.calls, log);
             seriesSteps.push(loopStep);
             target.steps.push(loopStep);
@@ -1162,6 +1177,8 @@ async function runSeries(
     // writes its round. The series ends after that work, thus the run never writes a round beside it.
     await preparing?.catch(() => undefined);
 
+    // The messages that a preempt took are taken in the inbox, thus a request that did not complete keeps them too.
+    messages.push(...open.preempted);
     const callerAborted = opts.signal.aborted;
     if (fatal !== undefined && !(callerAborted && errorNameOf(fatal) === "AbortError")) {
         messages.push(...openStepMessages(open));
@@ -1215,10 +1232,12 @@ type OpenStep = {
     text: string;
     readonly calls: ToolCallPart[];
     readonly results: ToolResultPart[];
+    /** The messages that a preempt took for the request of the step. They go before its reply. */
+    readonly preempted: LoopMessage[];
 };
 
 function openStep(): OpenStep {
-    return { text: "", calls: [], results: [] };
+    return { text: "", calls: [], results: [], preempted: [] };
 }
 
 /** The reply of a cut step and the results of its calls that completed. A step with no text and no call gives nothing. */
@@ -1317,6 +1336,11 @@ function withoutReasoningBeforeFallback<T extends { readonly type: string; reado
  *   outcome of each call from its result.
  * - The approval parts go: they describe the approval, and the wire drops them.
  */
+/** The custom part that carries the messages of a preempt. The loop puts the messages before the reply, and the reply keeps no copy. */
+function isPreemptPart(part: { readonly type: string; readonly kind?: string }): boolean {
+    return part.type === "custom" && part.kind === PREEMPT_PART_KIND;
+}
+
 function recordedMessagesOf(step: StepResult<ToolSet>, loopStep: LoopStep): LoopMessage[] {
     const refused = new Set(loopStep.calls.filter((call) => call.refused).map((call) => call.toolCallId));
     const inputTokens = step.usage.inputTokens;
@@ -1326,7 +1350,7 @@ function recordedMessagesOf(step: StepResult<ToolSet>, loopStep: LoopStep): Loop
             const content =
                 typeof message.content === "string"
                     ? message.content
-                    : withoutReasoningBeforeFallback(message.content.filter((part) => part.type !== "tool-approval-request"));
+                    : withoutReasoningBeforeFallback(message.content.filter((part) => part.type !== "tool-approval-request" && !isPreemptPart(part)));
             if (content.length === 0) continue;
             const assistant: AssistantModelMessage = { ...message, content };
             recorded.push(inputTokens === undefined ? assistant : withRequestInputTokens(assistant, inputTokens));

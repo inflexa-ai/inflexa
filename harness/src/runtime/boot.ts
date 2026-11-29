@@ -131,6 +131,7 @@ export async function bootHarness(deps: BootHarnessDeps): Promise<BootedHarness>
             shutdownDbos: () => shutdownDbos({ logger }),
             closePool: async () => {
                 await runtime.closeMcpConnections();
+                await runtime.closeSignals();
                 await pool.end();
             },
             flushLogger: deps.flushLogger ?? noopAsync,

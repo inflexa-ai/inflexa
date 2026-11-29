@@ -143,6 +143,24 @@ const childPark = defineTool({
     },
 });
 
+let gateRunning = false;
+let openGate: () => void = () => undefined;
+
+/** A tool that runs until the test opens its gate. */
+const gateTool = defineTool({
+    id: "gate",
+    description: "Waits for the test.",
+    inputSchema: z.object({}),
+    view: "none",
+    describeCall: "none",
+    execute: async () => {
+        gateRunning = true;
+        await new Promise<void>((resolve) => (openGate = resolve));
+        gateRunning = false;
+        return ok({ opened: true });
+    },
+});
+
 const RESEARCHER = "test-researcher";
 const researcherAgent = { id: RESEARCHER, systemPrompt: "Research.", model: "scripted-model", tools: [childPark], maxIterations: 4 };
 
@@ -214,7 +232,7 @@ const agent = {
     id: "conversation-agent",
     systemPrompt: "Test.",
     model: "scripted-model",
-    tools: [echo, crashAfter, guarded, research, pausingResearch],
+    tools: [echo, crashAfter, guarded, research, pausingResearch, gateTool],
     maxIterations: 6,
 };
 
@@ -976,7 +994,7 @@ describe("a chat turn as a workflow", () => {
         await DBOS.retrieveWorkflow(turnId).getResult();
     });
 
-    it("refuses a second turn on a thread with a turn that runs, and a stop closes the first turn as aborted", async () => {
+    it("queues a second message on a thread with a turn that runs, and a stop closes the first turn as aborted", async () => {
         let hung = false;
         provider = scriptedModel([hanging(() => (hung = true))]).provider;
         const threadId = `thread-${rig.nextWorkflowId()}`;
@@ -987,9 +1005,248 @@ describe("a chat turn as a workflow", () => {
         await turns.stop(first);
         await DBOS.retrieveWorkflow(first).getResult();
 
-        expect(second.kind).toBe("turn_in_progress");
+        expect(second).toMatchObject({ kind: "queued", turnId: first });
         expect(await turnRecords(threadId)).toEqual([{ status: "aborted", reason: null }]);
         expect((await readAll(first)).at(-1)?.type).toBe("finish");
+    });
+});
+
+/** A model whose request n streams the parts that the handler n gives. */
+function controlledModel(handlers: readonly ((call: LanguageModelV4CallOptions) => AsyncGenerator<LanguageModelV4StreamPart>)[]): {
+    readonly provider: ChatProvider;
+    readonly calls: LanguageModelV4CallOptions[];
+} {
+    const calls: LanguageModelV4CallOptions[] = [];
+    const model = new MockLanguageModelV4({
+        doStream: (call) => {
+            const handler = handlers[calls.length];
+            calls.push(call);
+            if (handler === undefined) throw new Error(`the model has no handler ${calls.length - 1}`);
+            const parts = handler(call);
+            return Promise.resolve({
+                stream: new ReadableStream<LanguageModelV4StreamPart>({
+                    async pull(controller) {
+                        const next = await parts.next();
+                        if (next.done) controller.close();
+                        else controller.enqueue(next.value);
+                    },
+                    cancel: async () => {
+                        await parts.return(undefined);
+                    },
+                }),
+            });
+        },
+    });
+    return { provider: createAiSdkProvider({ model, maxRetries: 0 }), calls };
+}
+
+const FINISH_PART: LanguageModelV4StreamPart = {
+    type: "finish",
+    finishReason: { unified: "stop", raw: "stop" },
+    usage: {
+        inputTokens: { total: 1, noCache: undefined, cacheRead: undefined, cacheWrite: undefined },
+        outputTokens: { total: 1, text: undefined, reasoning: undefined },
+    },
+};
+
+async function* textParts(value: string): AsyncGenerator<LanguageModelV4StreamPart> {
+    await Promise.resolve();
+    yield { type: "stream-start", warnings: [] };
+    yield { type: "text-start", id: "t" };
+    yield { type: "text-delta", id: "t", delta: value };
+    yield { type: "text-end", id: "t" };
+    yield FINISH_PART;
+}
+
+/** The texts of the messages of a request after its system prompt, with the type of each part that is no text. */
+function promptTexts(call: LanguageModelV4CallOptions | undefined): string[] {
+    return (call?.prompt ?? []).flatMap((message) =>
+        message.role === "system" ? [] : [`${message.role}:${message.content.map((part) => (part.type === "text" ? part.text : part.type)).join("")}`],
+    );
+}
+
+/** The fold of the frames of a turn, as a client folds them: each assistant `message-start` names the next message. */
+function foldFrames(frames: readonly ChatFrame[]): ChatMessage[] {
+    let messages: ChatMessage[] = [];
+    let assistantId = "assistant-before-start";
+    for (const frame of frames) {
+        const applied = applyChatFrame(messages, frame, assistantId);
+        messages = applied.messages;
+        assistantId = applied.assistantId;
+    }
+    return messages;
+}
+
+const shapeOf = (messages: readonly ChatMessage[]): string[][] => messages.map((message) => [message.role, partOrderOf(message).join("|")]);
+
+describe("the inbox of a chat turn workflow", () => {
+    it("queues a message during a tool call, and the next request holds it after the tool result", async () => {
+        const scripted = scriptedModel([callTools(toolCall("g1", "gate", {})), reply([text("Both answered.")])]);
+        provider = scripted.provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+
+        const turnId = await startTurn(threadId, "compare the groups");
+        await waitUntil(() => gateRunning);
+        const queued = await turns.open(
+            { ...sessionWithSecret(), identity: { user: "user-2" } },
+            {
+                analysisId: ANALYSIS,
+                threadId,
+                userInput: "also the batch effect",
+                author: "bob",
+            },
+        );
+        expect(queued).toMatchObject({ kind: "queued", turnId });
+        if (queued.kind !== "queued") throw new Error("the message was not queued");
+        openGate();
+        const frames = await readAll(turnId);
+
+        expect(promptTexts(scripted.calls[1]).slice(-2)).toEqual(["tool:tool-result", "user:also the batch effect"]);
+        expect(frames[0]).toMatchObject({ type: "message-start", role: "user", origin: "user" });
+        const later = frames.findIndex((frame) => frame.type === "message-start" && frame.role === "user" && frame.messageId === queued.itemId);
+        const answer = frames.findIndex((frame) => frame.type === "text-delta");
+        expect(later).toBeGreaterThan(0);
+        expect(later).toBeLessThan(answer);
+        expect(frames[later]).toMatchObject({ author: "bob", text: "also the batch effect" });
+        expect(await turnRecords(threadId)).toEqual([{ status: "done", reason: null }]);
+
+        const live = foldFrames(frames);
+        expect(shapeOf(live)).toEqual([
+            ["user", "compare the groups"],
+            ["assistant", "tool-call"],
+            ["user", "also the batch effect"],
+            ["assistant", "Both answered."],
+        ]);
+        const stored = await transcriptOf(threadId);
+        expect(shapeOf(stored)).toEqual(shapeOf(live));
+        expect(stored.map((message) => message.id).slice(1)).toEqual(live.map((message) => message.id).slice(1));
+        expect(stored[2]?.author).toBe("bob");
+        const { rows } = await rig.pool.query<{ state: string }>("SELECT state FROM cortex_inbox_items WHERE thread_id = $1", [threadId]);
+        expect(rows.map((row) => row.state)).toEqual(["taken", "taken"]);
+        expect(await DBOS.retrieveWorkflow(turnId).getResult()).toMatchObject({ status: "done" });
+    });
+
+    it("replays the same takes after a crash, and a message of the crash gets one more run of the loop", async () => {
+        parkedWrite = false;
+        const scripted = scriptedModel([
+            callTools(toolCall("g1", "gate", {})),
+            () => {
+                // The next write of the turn is the round of this reply, and the host stops before it lands.
+                parkNextWrite = true;
+                return reply([text("Both answered.")]);
+            },
+            reply([text("The third one too.")]),
+        ]);
+        provider = scripted.provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+
+        const turnId = await startTurn(threadId, "compare the groups");
+        await waitUntil(() => gateRunning);
+        expect((await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "also the batch effect" })).kind).toBe("queued");
+        openGate();
+        const ended = DBOS.retrieveWorkflow(turnId)
+            .getResult()
+            .catch(() => undefined);
+        await waitUntil(() => parkedWrite);
+        expect((await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "and a third question" })).kind).toBe("queued");
+        const handle = await recoverAtCrashPoint(turnId, () => parkedWrite, { ended });
+        await handle.getResult();
+
+        expect(scripted.calls).toHaveLength(3);
+        expect(promptTexts(scripted.calls[1]).slice(-2)).toEqual(["tool:tool-result", "user:also the batch effect"]);
+        expect(promptTexts(scripted.calls[2]).slice(-2)).toEqual(["assistant:Both answered.", "user:and a third question"]);
+        expect(await turnRecords(threadId)).toEqual([{ status: "done", reason: null }]);
+        const stored = await transcriptOf(threadId);
+        expect(shapeOf(stored)).toEqual([
+            ["user", "compare the groups"],
+            ["assistant", "tool-call"],
+            ["user", "also the batch effect"],
+            ["assistant", "Both answered."],
+            ["user", "and a third question"],
+            ["assistant", "The third one too."],
+        ]);
+        expect(shapeOf(foldFrames(await readAll(turnId)))).toEqual(shapeOf(stored));
+        const { rows } = await rig.pool.query<{ active_turn_id: string | null }>("SELECT active_turn_id FROM cortex_analysis_threads WHERE thread_id = $1", [
+            threadId,
+        ]);
+        expect(rows[0]?.active_turn_id).toBeNull();
+    });
+
+    it("sends one more request for a message that arrives after the first token of the final text", async () => {
+        let streamedFirst = false;
+        let finishFirst: () => void = () => undefined;
+        const controlled = controlledModel([
+            async function* () {
+                yield { type: "stream-start", warnings: [] };
+                yield { type: "text-start", id: "t" };
+                yield { type: "text-delta", id: "t", delta: "First answer. " };
+                streamedFirst = true;
+                await new Promise<void>((resolve) => (finishFirst = resolve));
+                yield { type: "text-end", id: "t" };
+                yield FINISH_PART;
+            },
+            () => textParts("Second answer."),
+        ]);
+        provider = controlled.provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+
+        const turnId = await startTurn(threadId, "first question");
+        await waitUntil(() => streamedFirst);
+        expect((await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "second question" })).kind).toBe("queued");
+        finishFirst();
+        const frames = await readAll(turnId);
+
+        expect(controlled.calls).toHaveLength(2);
+        expect(promptTexts(controlled.calls[1]).slice(-2)).toEqual(["assistant:First answer. ", "user:second question"]);
+        expect(textOf(frames)).toBe("First answer. Second answer.");
+        expect(await turnRecords(threadId)).toEqual([{ status: "done", reason: null }]);
+        expect(shapeOf(await transcriptOf(threadId))).toEqual(shapeOf(foldFrames(frames)));
+    });
+
+    it("preempts a request before its first token, records one model call, and a replay sends no request", async () => {
+        let waitingFirst = false;
+        parkedWrite = false;
+        const controlled = controlledModel([
+            async function* (call) {
+                yield { type: "stream-start", warnings: [] };
+                waitingFirst = true;
+                await new Promise<void>((resolve) => call.abortSignal?.addEventListener("abort", () => resolve(), { once: true }));
+            },
+            async function* () {
+                // The next write of the turn is its close, and the host stops before it lands.
+                parkNextWrite = true;
+                yield* textParts("Both are covered.");
+            },
+        ]);
+        provider = controlled.provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+
+        const turnId = await startTurn(threadId, "first question");
+        await waitUntil(() => waitingFirst);
+        const queued = await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "and the second one" });
+        if (queued.kind !== "queued") throw new Error(`the message was not queued: ${queued.kind}`);
+        const ended = DBOS.retrieveWorkflow(turnId)
+            .getResult()
+            .catch(() => undefined);
+        const handle = await recoverAtCrashPoint(turnId, () => parkedWrite, { ended });
+        await handle.getResult();
+
+        expect(controlled.calls).toHaveLength(2);
+        expect(promptTexts(controlled.calls[1]).at(-1)).toBe("user:and the second one");
+        const steps = (await DBOS.listWorkflowSteps(turnId)) ?? [];
+        expect(steps.filter((step) => step.name === "conversation-agent.model")).toHaveLength(1);
+        expect((await DBOS.getWorkflowStatus(turnId))?.status).toBe("SUCCESS");
+        const stored = await transcriptOf(threadId);
+        expect(shapeOf(stored)).toEqual([
+            ["user", "first question"],
+            ["user", "and the second one"],
+            ["assistant", "Both are covered."],
+        ]);
+        const frames = await readAll(turnId);
+        const later = frames.findIndex((frame) => frame.type === "message-start" && frame.role === "user" && frame.messageId === queued.itemId);
+        expect(later).toBeGreaterThan(0);
+        expect(later).toBeLessThan(frames.findIndex((frame) => frame.type === "text-delta"));
+        expect(shapeOf(foldFrames(frames))).toEqual(shapeOf(stored));
     });
 });
 

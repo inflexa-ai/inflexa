@@ -49,6 +49,8 @@ export type ToolCallPart = {
     result?: ToolCallValue;
     /** The shown error of a call with the outcome `error`. Absent when the tool declares no error view, for each other outcome, and in a row stored without one. */
     error?: ToolCallValue;
+    /** The id of the background call of a call with the outcome `backgrounded`. */
+    backgroundCallId?: string;
 };
 
 /** The discriminated union of every part the chat path can carry. */

@@ -763,14 +763,14 @@ describe("POST {A}/chat", () => {
         expect(await prepare.json()).toEqual({ error: "internal_error", message: "The server failed to handle the request." });
     });
 
-    test("409 `conflict` for a thread with a turn that runs, and the registry holds no turn", async () => {
-        const response = await routesWith({ runTurn: () => Promise.resolve({ kind: "turn_in_progress" }) }).request(
+    test("409 `conflict` for a thread with a turn that runs, which took the message, and the registry holds no turn", async () => {
+        const response = await routesWith({ runTurn: () => Promise.resolve({ kind: "queued", turnId: "turn-running" }) }).request(
             `/${A}/chat`,
             json("POST", { threadId: T, message: "hi" }),
         );
 
         expect(response.status).toBe(409);
-        expect(await response.json()).toMatchObject({ error: "conflict" });
+        expect(await response.json()).toEqual({ error: "conflict", message: "A turn runs on this thread. The message joined that turn." });
         expect(hasRunningTurn(A)).toBe(false);
     });
 
