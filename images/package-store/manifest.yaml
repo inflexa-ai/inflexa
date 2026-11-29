@@ -448,7 +448,10 @@ python:
               # as rjags above needing `jags` there). Pinning back to <1.0 would
               # re-embed the browser but strands us on an unmaintained release.
             - nbformat
-            - Pillow
+            # Floor Pillow at 13: no 12.x release carries the fixes of the security advisories
+            # that 13.0.0 closes, and the committed lock keeps a locked version until this
+            # entry changes, so the floor is what moves the store off 12.x.
+            - "Pillow>=13"
 
             # ML / statistics
             - scikit-learn
