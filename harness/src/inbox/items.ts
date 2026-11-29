@@ -1,7 +1,8 @@
 /**
  * The items of the inbox of a thread. A user message and a notification are both items. A put with the id of an
  * earlier put makes no row. A put with the coalesce key of an untaken item adds to the count of that item. A take marks
- * each new item of the thread as taken by a turn at one step, thus a second take with the same key gives the same items.
+ * each new item of the thread as taken by a turn at one step. A second take with the same key gives the same items and
+ * each item that arrived since. The record of the durable step of the take gives a replay the same items.
  */
 
 import type { ResultAsync } from "neverthrow";
@@ -126,7 +127,10 @@ export function putItem(pool: Connectable, item: InboxItemInput): ResultAsync<Pu
 /** The turn and the step of a take. The same key gives the same items again. */
 export type TakeKey = { readonly turnId: string; readonly step: string };
 
-/** Take each new item of the thread for the turn at one step, in the order of the priority, then of the arrival. */
+/**
+ * Take each new item of the thread for the turn at one step, in the order of the priority, then of the arrival. A take
+ * with the key of an earlier take also gives the items of that take.
+ */
 export function takeItems(pool: Querier, threadId: string, key: TakeKey): ResultAsync<InboxItem[], DbError> {
     return tryMutation("inbox.take", async () => {
         const { rows } = await pool.query(
@@ -135,14 +139,6 @@ export function takeItems(pool: Querier, threadId: string, key: TakeKey): Result
               RETURNING ${ITEM_COLUMNS}`,
             [threadId, key.turnId, key.step],
         );
-        return rows.map(itemOf).sort(byTakeOrder);
-    });
-}
-
-/** The new items of a thread, in the order of a take. */
-export function newItems(pool: Querier, threadId: string): ResultAsync<InboxItem[], DbError> {
-    return tryMutation("inbox.new", async () => {
-        const { rows } = await pool.query(`SELECT ${ITEM_COLUMNS} FROM cortex_inbox_items WHERE thread_id = $1 AND state = 'new'`, [threadId]);
         return rows.map(itemOf).sort(byTakeOrder);
     });
 }

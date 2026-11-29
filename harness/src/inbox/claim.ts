@@ -5,7 +5,7 @@
  * the read sees each item that committed before the lock, and no item stays `new` on a free thread with no turn.
  */
 
-import { okAsync, type ResultAsync } from "neverthrow";
+import { okAsync, ResultAsync } from "neverthrow";
 import { z } from "zod";
 
 import { tryMutation, tryQuery, withTransaction, type Connectable, type DbError, type TransactionQuerier } from "../lib/db-result.js";
@@ -36,29 +36,30 @@ export function wakeTurnIdOf(itemId: string): string {
 export type StillRuns = (turnId: string) => Promise<boolean>;
 
 /**
- * A claim commits before its turn workflow starts. In that gap the engine knows no turn of the id, and `stillRuns`
- * gives false. Thus a holder that claimed within this window holds the thread, whatever `stillRuns` gives. A host that
- * fails to start the turn releases the thread itself.
+ * A claim commits before its turn workflow starts, and in that gap the status of the workflow is unknown. Thus a
+ * holder that claimed within this window holds the thread, whatever `stillRuns` gives. A host that fails to start the
+ * turn releases the thread itself.
  */
-export const CLAIM_START_GRACE_SECONDS = 60;
+export const CLAIM_START_GRACE_SECONDS = 10;
 
 const HolderRowSchema = z.object({ active_turn_id: z.string().nullable(), recent: z.boolean().nullable() });
 
 type Holder = { readonly kind: "no_thread" } | { readonly kind: "held"; readonly turnId: string } | { readonly kind: "free" };
 
 function lockHolder(client: TransactionQuerier, threadId: string, stillRuns: StillRuns): ResultAsync<Holder, DbError> {
-    return tryQuery("inbox.lockThread", async (): Promise<Holder> => {
+    return tryQuery("inbox.lockThread", async () => {
         const { rows } = await client.query(
             `SELECT active_turn_id, active_turn_claimed_at > clock_timestamp() - make_interval(secs => $2) AS recent
                FROM cortex_analysis_threads WHERE thread_id = $1 AND deleted_at IS NULL FOR UPDATE`,
             [threadId, CLAIM_START_GRACE_SECONDS],
         );
-        const row = rows[0];
-        if (row === undefined) return { kind: "no_thread" };
-        const parsed = HolderRowSchema.parse(row);
-        const holder = parsed.active_turn_id;
-        if (holder !== null && (parsed.recent === true || (await stillRuns(holder)))) return { kind: "held", turnId: holder };
-        return { kind: "free" };
+        return rows[0] === undefined ? undefined : HolderRowSchema.parse(rows[0]);
+    }).andThen((row): ResultAsync<Holder, DbError> => {
+        if (row === undefined) return okAsync({ kind: "no_thread" });
+        const holder = row.active_turn_id;
+        if (holder === null) return okAsync({ kind: "free" });
+        if (row.recent === true) return okAsync({ kind: "held", turnId: holder });
+        return ResultAsync.fromSafePromise(stillRuns(holder)).map((runs): Holder => (runs ? { kind: "held", turnId: holder } : { kind: "free" }));
     });
 }
 

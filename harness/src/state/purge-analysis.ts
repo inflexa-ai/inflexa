@@ -71,20 +71,6 @@ function isPurgeableAnalysisIdShape(analysisId: string): boolean {
     return Array.from(analysisId).every((char) => (char >= "a" && char <= "z") || (char >= "0" && char <= "9") || char === "_" || char === "-");
 }
 
-/**
- * The analysis-keyed deletes that follow the thread/message pair, in the order
- * they run.
- *
- * `cortex_plans` carries its own statement, immediately ahead of the
- * `cortex_analysis_state` row it hangs off. The foreign key between the two
- * cascades, so on a schema that has the key the statement is redundant — but the
- * table is provisioned with `CREATE TABLE IF NOT EXISTS`, which adds no
- * constraint to a table that already exists, so a database whose `cortex_plans`
- * predates the key never acquires one. Resting on the cascade alone would make
- * the completeness of a purge contingent on a constraint being present, and would
- * silently leave the plans behind wherever it is not. The statement removes the
- * rows either way; the cascade stays a backstop behind it.
- */
 const OF_THREADS = "(SELECT thread_id FROM cortex_analysis_threads WHERE analysis_id = $1)";
 
 /** The tables that reach their analysis only through a thread. The call parts go before the calls that name them. */
@@ -99,6 +85,20 @@ const THREAD_KEYED_DELETES: readonly { readonly op: string; readonly sql: string
     { op: "purgeAnalysis.backgroundCalls", sql: `DELETE FROM cortex_background_calls WHERE thread_id IN ${OF_THREADS}` },
 ];
 
+/**
+ * The analysis-keyed deletes that follow the thread/message pair, in the order
+ * they run.
+ *
+ * `cortex_plans` carries its own statement, immediately ahead of the
+ * `cortex_analysis_state` row it hangs off. The foreign key between the two
+ * cascades, so on a schema that has the key the statement is redundant — but the
+ * table is provisioned with `CREATE TABLE IF NOT EXISTS`, which adds no
+ * constraint to a table that already exists, so a database whose `cortex_plans`
+ * predates the key never acquires one. Resting on the cascade alone would make
+ * the completeness of a purge contingent on a constraint being present, and would
+ * silently leave the plans behind wherever it is not. The statement removes the
+ * rows either way; the cascade stays a backstop behind it.
+ */
 const ANALYSIS_KEYED_DELETES: readonly { readonly op: string; readonly sql: string }[] = [
     { op: "purgeAnalysis.artifacts", sql: "DELETE FROM cortex_artifacts WHERE analysis_id = $1" },
     { op: "purgeAnalysis.stepExecutions", sql: "DELETE FROM cortex_step_executions WHERE analysis_id = $1" },
