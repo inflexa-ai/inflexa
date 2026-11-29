@@ -109,10 +109,12 @@ export const ChatErrorEventSchema = z.object({
 export const MessageStartEventSchema = z.discriminatedUnion("role", [
     z.object({
         type: z.literal("message-start"),
-        messageId: z.uuid(),
+        // The id of a later message of a turn is the id of its inbox item, and an item id is not always a UUID.
+        messageId: z.string().min(1),
         role: z.literal("user"),
         text: z.string(),
         author: z.string().optional(),
+        kind: z.string().optional(),
         origin: z.enum(["user", "notification"]).optional(),
         source: EventSourceSchema,
     }),

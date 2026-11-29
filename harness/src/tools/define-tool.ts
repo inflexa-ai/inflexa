@@ -222,8 +222,15 @@ export type Tool<Input = unknown, Output = unknown> = {
     readonly concurrent?: boolean;
     /** See {@link ToolDefinition.resultCap}. Absent when the tool takes the cap of the loop. */
     readonly resultCap?: number;
+    /** See {@link ToolDefinition.inline}. */
+    readonly inline?: boolean;
+    /** See {@link ToolDefinition.summarize}. Absent when the tool takes the cut model view of its output. */
+    summarize?(output: Output): BackgroundSummary;
     execute(input: Input, ctx: ToolContext): Promise<Result<Output, ToolError>>;
 };
+
+/** The text of the notification of a background call that ended, and the reference to its full output. */
+export type BackgroundSummary = { readonly text: string; readonly ref?: string };
 
 export type ToolDefinition<Schema extends z.ZodType<z.output<Schema>>, Output, OutputSchema extends z.ZodType = z.ZodType> = {
     readonly id: string;
@@ -356,6 +363,18 @@ export type ToolDefinition<Schema extends z.ZodType<z.output<Schema>>, Output, O
      * `TOOL_RESULT_CAP`.
      */
     readonly resultCap?: number;
+    /**
+     * A call of the tool never moves to the background: it runs to its end inside its turn, also when a message of the
+     * user arrives. Each other call can move. A call that needs the identity of its step must be inline, because the
+     * work of a background call runs outside its step. A tool that starts a workflow cannot be inline, because its
+     * child continues on its own.
+     */
+    readonly inline?: boolean;
+    /**
+     * The text of the notification of a background call of the tool that ended, and the reference to its full output.
+     * Absent: the notification holds the model view of the output, cut to the cap of a tool result.
+     */
+    readonly summarize?: (output: Output) => BackgroundSummary;
     execute(input: z.infer<Schema>, ctx: ToolContext): Promise<Result<Output, ToolError>>;
 };
 
@@ -379,6 +398,15 @@ export function defineTool<Schema extends z.ZodType<z.output<Schema>>, Output ex
                 `Union-shaped inputs (z.discriminatedUnion) emit "oneOf" with no ` +
                 `top-level "type" — model the input as a flat object with a ` +
                 `discriminator field instead.`,
+        );
+    }
+
+    if (def.startsWorkflow === true && def.inline === true) {
+        throw new Error(`defineTool("${def.id}"): a tool that starts a workflow cannot be inline, because its child continues on its own.`);
+    }
+    if (def.ownStep === true && def.inline !== true) {
+        throw new Error(
+            `defineTool("${def.id}"): a tool that must be its own step must declare inline: true, because a background call runs outside its step.`,
         );
     }
 
@@ -409,6 +437,8 @@ export function defineTool<Schema extends z.ZodType<z.output<Schema>>, Output ex
     if (def.ownStep === true) packaged = { ...packaged, ownStep: true };
     if (def.concurrent === true) packaged = { ...packaged, concurrent: true };
     if (def.resultCap !== undefined) packaged = { ...packaged, resultCap: def.resultCap };
+    if (def.inline === true) packaged = { ...packaged, inline: true };
+    if (typeof def.summarize === "function") packaged.summarize = def.summarize.bind(def);
     if (def.startsWorkflow === true) return { ...packaged, startsWorkflow: true };
     return packaged;
 }

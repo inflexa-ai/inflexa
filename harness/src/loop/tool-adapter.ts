@@ -15,6 +15,7 @@
  * reads the call record.
  */
 
+import { DBOS } from "@dbos-inc/dbos-sdk";
 import { durableTools } from "@dbos-inc/vercel-ai";
 import { jsonSchema, tool as aiTool, type ToolSet, type UIMessageStreamWriter } from "ai";
 import type { ToolResultOutput } from "@ai-sdk/provider-utils";
@@ -33,6 +34,7 @@ import { hintForZodIssue, repairToolInput } from "../lib/zod-issues.js";
 import { classifyProviderError } from "../providers/errors.js";
 import type { ProviderCapabilities } from "../providers/types.js";
 import { isWorkflowCancellation } from "../runtime/dbos.js";
+import type { Backgrounded, BackgroundCalls, TurnOfCall, WorkEnd } from "../background/promote.js";
 import {
     isToolError,
     readToolCallRecord,
@@ -67,6 +69,8 @@ type Json = z.infer<typeof JsonSchema>;
  *   and `images` are the pictures that the wire of the run carries.
  * - `error`: the text that the model reads, already cut when it is long.
  * - `denied`: the user rejected the approval that the tool asked for.
+ * - `backgrounded`: a message of the user moved the call to the background. `text` is the placeholder, and the end of
+ *   the call comes as an item of the inbox.
  */
 export const ToolCallOutputSchema = z.discriminatedUnion("outcome", [
     z.object({
@@ -78,6 +82,7 @@ export const ToolCallOutputSchema = z.discriminatedUnion("outcome", [
     }),
     z.object({ outcome: z.literal("error"), text: z.string() }),
     z.object({ outcome: z.literal("denied"), reason: z.string() }),
+    z.object({ outcome: z.literal("backgrounded"), callId: z.string(), shortId: z.string(), text: z.string() }),
 ]);
 
 export type ToolCallOutput = z.infer<typeof ToolCallOutputSchema>;
@@ -100,6 +105,8 @@ export type ToolRunContext = {
      * transient is checkpointed with the step, and a replay of the step gives it again.
      */
     readonly writer?: UIMessageStreamWriter;
+    /** The background calls of the turn of the run. Absent: no call of the run moves to the background. */
+    readonly background?: { readonly calls: BackgroundCalls; readonly turn: TurnOfCall };
 };
 
 /**
@@ -238,6 +245,8 @@ export function modelViewOf(output: ToolCallOutput): ToolResultOutput {
             return { type: "error-text", value: output.text };
         case "denied":
             return { type: "execution-denied", reason: output.reason };
+        case "backgrounded":
+            return { type: "text", value: output.text };
     }
 }
 
@@ -298,14 +307,41 @@ async function runToolCall(
     };
     // The duration of a call starts when the call gets its turn.
     let startedAt = performance.now();
-    const settle = (): Promise<SettledCall> => {
+    const background = run.background;
+    // A call can move to the background only inside its step, because the step records its placeholder.
+    const promotable = background !== undefined && tool.inline !== true && tool.startsWorkflow !== true && DBOS.isInStep();
+    const settle = (): Promise<SettledCall | Backgrounded> => {
         startedAt = performance.now();
-        return settleCall(tool, input, ctx, run, showsValues);
+        if (!promotable) return settleCall(tool, input, ctx, run, showsValues);
+        return background.calls.settle({
+            turn: background.turn,
+            tool: tool.id,
+            toolCallId,
+            ctx,
+            work: (workCtx) => settleCall(tool, input, workCtx, run, showsValues),
+            endOf: (settled) => endOfCall(settled.output, tool, toolCallId, run),
+        });
     };
     // A concurrent call settles before its first `await`, thus a call that starts a workflow starts its child in order.
     const settling = tool.concurrent === true ? settle() : callLock.run(settle);
     // One wait reads the two, thus a failed emit leaves no rejection of the call unread.
-    const [, settled] = await Promise.all([started, settling]);
+    const [, done] = await Promise.all([started, settling]);
+    if ("kind" in done) {
+        const placeholder: ToolCallOutput = { outcome: "backgrounded", callId: done.callId, shortId: done.shortId, text: done.text };
+        await run.emit({
+            type: "tool-finished",
+            source: run.source,
+            toolUseId: toolCallId,
+            name: tool.id,
+            outcome: "backgrounded",
+            ...detailField(detail),
+            durationMs: Math.round(performance.now() - startedAt),
+            input: shownInput,
+            backgroundCallId: done.callId,
+        });
+        return placeholder;
+    }
+    const settled = done;
     // The values come from the output before the cut for the model, thus a host shows the start and the end of the whole text.
     const shownError = showsValues && settled.output.outcome === "error" ? viewErrorValue(tool, settled.output.text) : undefined;
     const output = await cutLongOutput(settled.output, tool, toolCallId, run);
@@ -462,7 +498,7 @@ function errorOutput(text: string): ToolCallOutput {
  * same bytes.
  */
 async function cutLongOutput(output: ToolCallOutput, tool: Tool, toolCallId: string, run: ToolRunContext): Promise<ToolCallOutput> {
-    if (output.outcome === "denied") return output;
+    if (output.outcome === "denied" || output.outcome === "backgrounded") return output;
     const text = output.outcome === "ok" ? JSON.stringify(output.value ?? null) : output.text;
     const cap = tool.resultCap ?? TOOL_RESULT_CAP;
     if (text.length <= cap) return output;
@@ -496,6 +532,28 @@ async function cutLongOutput(output: ToolCallOutput, tool: Tool, toolCallId: str
     if (output.record !== undefined) cut.record = output.record;
     if (output.images !== undefined) cut.images = output.images;
     return cut;
+}
+
+/**
+ * How the end of a background call reads. An ok output gives the summary that the tool declares, else the model view
+ * of the output, cut to the cap of the tool, with the reference of the kept text.
+ */
+async function endOfCall(output: ToolCallOutput, tool: Tool, toolCallId: string, run: ToolRunContext): Promise<WorkEnd> {
+    switch (output.outcome) {
+        case "ok": {
+            if (tool.summarize !== undefined) return { outcome: "ok", summary: tool.summarize(output.value) };
+            const cut = await cutLongOutput(output, tool, toolCallId, run);
+            if (cut.outcome !== "ok" || cut.excerpt === undefined) return { outcome: "ok", summary: { text: JSON.stringify(output.value ?? null) } };
+            const ref = run.store === undefined ? undefined : toolOutputRef(recordKeyFor(run.session, run.invocationId, toolCallId));
+            return { outcome: "ok", summary: { text: cut.excerpt, ref } };
+        }
+        case "error":
+            return { outcome: "error", error: output.text };
+        case "denied":
+            return { outcome: "error", error: output.reason };
+        case "backgrounded":
+            return { outcome: "error", error: "The call moved to the background two times." };
+    }
 }
 
 /**

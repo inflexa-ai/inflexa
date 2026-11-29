@@ -218,10 +218,10 @@ export const INBOX_ITEM_KEY = "inboxItem";
 /** The {@link HARNESS_PROVIDER_NAMESPACE} key that holds who sent a user message that a turn took after its opening. */
 export const MESSAGE_AUTHOR_KEY = "author";
 
-const InboxItemMarkererSchema = z.object({ kind: z.string(), id: z.string(), title: z.string(), detail: z.string().optional() });
+const InboxItemMarkerSchema = z.object({ kind: z.string(), id: z.string(), title: z.string(), detail: z.string().optional() });
 
 /** The item of the inbox that a row renders, with the display descriptor of its kind. */
-export type InboxItemMarker = z.infer<typeof InboxItemMarkererSchema>;
+export type InboxItemMarker = z.infer<typeof InboxItemMarkerSchema>;
 
 /**
  * The message of one item of the inbox. A message of a person is a genuine user message with its author. Each other
@@ -243,7 +243,7 @@ export function inboxItemMessage(item: {
 
 /** The item of the inbox that `message` renders, or `undefined` for a row of no item. */
 export function inboxItemOf(message: ModelMessage): InboxItemMarker | undefined {
-    const parsed = InboxItemMarkererSchema.safeParse(message.providerOptions?.[HARNESS_PROVIDER_NAMESPACE]?.[INBOX_ITEM_KEY]);
+    const parsed = InboxItemMarkerSchema.safeParse(message.providerOptions?.[HARNESS_PROVIDER_NAMESPACE]?.[INBOX_ITEM_KEY]);
     return parsed.success ? parsed.data : undefined;
 }
 

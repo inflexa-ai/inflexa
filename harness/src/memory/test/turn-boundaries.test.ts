@@ -184,6 +184,7 @@ describe("the rows of a later user message and of an item", () => {
         const starts = recorder.takeLater(taken);
         expect(starts.map((event) => (event.type === "message-start" ? [event.role, event.messageId] : [event.type]))).toEqual([
             ["user", "m2"],
+            ["user", "done:c1"],
             ["assistant", recorder.assistantMessageId()],
         ]);
         expect(recorder.assistantMessageId()).not.toBe(firstAssistant);

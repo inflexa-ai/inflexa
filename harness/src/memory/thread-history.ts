@@ -37,6 +37,10 @@ import { hasReportedUsage } from "../loop/metrics.js";
 import { countTokens } from "./count-tokens.js";
 import { recordMessageIds, waitForMessageIdBackfill } from "./message-ids.js";
 import { storedMessagesToChat } from "./conversation-display-replay.js";
+import { keptCallParts } from "../background/call-parts.js";
+import { readCalls } from "../background/call-rows.js";
+import { checkChatPart } from "../contracts/chat-frame.js";
+import { unwrapOrThrow } from "../lib/result.js";
 import { conversationView, groupTurnsOf, isGenuineUserStart } from "./conversation-view.js";
 import {
     HARNESS_PROVIDER_NAMESPACE,
@@ -957,8 +961,47 @@ export function createThreadHistory(pool: ThreadHistoryPool, logger?: Logger): T
     }
 
     async function toTurns(threadId: string, rows: readonly StoredRow[]): Promise<StoredMessage[][]> {
-        const stored = await Promise.all(rows.map((row) => toStoredMessage(threadId, row)));
+        const stored = await withBackgroundCalls(await Promise.all(rows.map((row) => toStoredMessage(threadId, row))));
         return groupTurnsOf(stored, (row) => row.message);
+    }
+
+    /**
+     * The display of the background calls of the rows: the card of each call takes the state of its row, and each
+     * kept part of the call comes after its card. One read of the rows and one read of the parts serve the page.
+     */
+    async function withBackgroundCalls(stored: readonly StoredMessage[]): Promise<StoredMessage[]> {
+        const callIds = new Set<string>();
+        for (const row of stored) {
+            for (const message of row.displayEnvelope?.messages ?? []) {
+                for (const part of message.parts)
+                    if (part.type === "data-tool-call" && part.data.backgroundCallId !== undefined) callIds.add(part.data.backgroundCallId);
+            }
+        }
+        if (callIds.size === 0) return [...stored];
+        const ids = [...callIds];
+        const states = new Map(unwrapOrThrow(await readCalls(pool, ids)).map((call) => [call.callId, call.state]));
+        const kept = new Map<string, ConversationUIMessage["parts"]>();
+        for (const part of unwrapOrThrow(await keptCallParts(pool, ids))) {
+            const checked = checkChatPart(part.frame);
+            if (!checked.ok) continue;
+            const { source: _source, ...shown } = checked.frame;
+            if (!isStoredSourcePart(shown)) continue;
+            kept.set(part.callId, [...(kept.get(part.callId) ?? []), conversationDisplayPart(shown)]);
+        }
+        return stored.map((row) => {
+            if (row.displayEnvelope === undefined) return row;
+            const messages = row.displayEnvelope.messages.map((message) => ({
+                ...message,
+                parts: message.parts.flatMap((part) => {
+                    if (part.type !== "data-tool-call" || part.data.backgroundCallId === undefined) return [part];
+                    const callId = part.data.backgroundCallId;
+                    const state = states.get(callId);
+                    const card = state === undefined ? part : { ...part, data: { ...part.data, backgroundState: state } };
+                    return [card, ...(kept.get(callId) ?? [])];
+                }),
+            }));
+            return { ...row, displayEnvelope: { ...row.displayEnvelope, messages } };
+        });
     }
 
     async function readTurns(threadId: string): Promise<StoredMessage[][]> {

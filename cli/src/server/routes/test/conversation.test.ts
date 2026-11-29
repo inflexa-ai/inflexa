@@ -147,6 +147,8 @@ function readyBoot(
         read: () => streamOf(frames),
         stop,
         outcome: () => Promise.resolve(null),
+        stopCall: () => Promise.resolve({ kind: "not_found" }),
+        readCall: async function* () {},
     };
     const runtime: Handle = { pool: standInPool, chatTurns, askGateway: gateway };
     const state: ServerBootState = {

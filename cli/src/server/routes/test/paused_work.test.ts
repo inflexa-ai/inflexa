@@ -77,6 +77,7 @@ function fakePausedWork(
             return Promise.resolve(analysisId === undefined ? items : items.filter((work) => work.analysisId === analysisId));
         },
         listByAnalyses: () => Promise.resolve([]),
+        threadsWaitingForPerson: () => Promise.resolve([]),
         stop: () => Promise.resolve({ kind: "not_found" }),
         resume: (session, workId) => {
             resumed.push({ session, workId });
@@ -205,6 +206,7 @@ describe("GET {A}/paused-work", () => {
         const failing: WorkSurface = {
             list: () => Promise.reject(new Error("relation cortex_paused_work does not exist")),
             listByAnalyses: () => Promise.resolve([]),
+            threadsWaitingForPerson: () => Promise.resolve([]),
             stop: () => Promise.resolve({ kind: "not_found" }),
             resume: () => Promise.resolve({ kind: "not_found" }),
             hold: () => Promise.resolve({ kind: "not_found" }),
@@ -305,6 +307,7 @@ describe("GET /api/v1/paused-work", () => {
         const failing: WorkSurface = {
             list: () => Promise.reject(new Error("relation cortex_paused_work does not exist")),
             listByAnalyses: () => Promise.resolve([]),
+            threadsWaitingForPerson: () => Promise.resolve([]),
             stop: () => Promise.resolve({ kind: "not_found" }),
             resume: () => Promise.resolve({ kind: "not_found" }),
             hold: () => Promise.resolve({ kind: "not_found" }),
@@ -344,6 +347,7 @@ describe("POST {A}/paused-work/:workId/resume", () => {
         const refusing: WorkSurface = {
             list: () => Promise.resolve([PAUSED_RUN]),
             listByAnalyses: () => Promise.resolve([]),
+            threadsWaitingForPerson: () => Promise.resolve([]),
             stop: () => Promise.resolve({ kind: "not_found" }),
             resume: () => Promise.resolve({ kind: "refused", reason: "only the subject can renew" }),
             hold: () => Promise.resolve({ kind: "not_found" }),

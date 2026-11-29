@@ -502,6 +502,39 @@ describe("applyChatFrame", () => {
         expect(presentAt(messages, 2).parts).toEqual([{ type: "text", text: "Both answered." }]);
     });
 
+    test("a notification that a turn took becomes a system message, as the stored display gives it", () => {
+        const second = "5c0e1f2a-7b3d-4c8e-9f10-6a2b3c4d5e6f";
+        const { messages } = applyMany(
+            [],
+            [
+                { type: "message-start", messageId: ASSISTANT_ID, role: "assistant", source: SOURCE },
+                { type: "text-delta", text: "Working on it.", source: SOURCE },
+                {
+                    type: "message-start",
+                    messageId: "call.done:t1:c1",
+                    role: "user",
+                    text: "lookup finished",
+                    author: "system",
+                    kind: "call.done",
+                    source: SOURCE,
+                },
+                { type: "message-start", messageId: second, role: "assistant", source: SOURCE },
+                { type: "text-delta", text: "The lookup found 1284 variants.", source: SOURCE },
+            ],
+        );
+        expect(messages.map((message) => [message.id, message.role])).toEqual([
+            [ASSISTANT_ID, "assistant"],
+            ["call.done:t1:c1", "system"],
+            [second, "assistant"],
+        ]);
+        expect(presentAt(messages, 1)).toEqual({
+            id: "call.done:t1:c1",
+            role: "system",
+            parts: [{ type: "text", text: "lookup finished" }],
+            notification: { kind: "call.done", itemId: "call.done:t1:c1" },
+        });
+    });
+
     test("a backgrounded call carries the id of its background call", () => {
         const { messages } = applyMany(
             [],

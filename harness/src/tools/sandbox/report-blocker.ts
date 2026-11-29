@@ -60,6 +60,7 @@ export type ReportBlockerDeps = {
 export function createReportBlockerToolFor(deps: ReportBlockerDeps): Tool<z.infer<typeof ReportBlockerInputSchema>, BlockerResult> {
     return defineTool({
         id: REPORT_BLOCKER_TOOL_ID,
+        inline: true,
         description: `Terminal. ${deps.blockedWhen} Pass a clear reason. Stop immediately after calling — take no further actions.`,
         inputSchema: ReportBlockerInputSchema,
         view: "none",

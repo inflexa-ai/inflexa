@@ -500,7 +500,7 @@ export const PausePartSchema = z.object({
     type: z.literal("data-pause"),
     id: z.string(),
     workId: z.string(),
-    workKind: z.enum(["turn", "run", "profile"]),
+    workKind: z.enum(["turn", "run", "profile", "call"]),
     waiter: PauseWaiterSchema.optional(),
     state: z.enum(["retrying", "paused", "running"]),
     cause: PauseCauseSchema,

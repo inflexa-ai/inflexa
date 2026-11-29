@@ -1,7 +1,28 @@
 /**
  * The rows of the background calls. A row of the class `memory` belongs to one incarnation of one process, and a
- * lease that the work renews keeps it live.
+ * lease that the work renews keeps it live. The end of a call writes its terminal state and its inbox item in one
+ * transaction, thus a crash leaves both or neither.
  */
+
+import { createHash, randomUUID } from "node:crypto";
+
+import { errAsync, okAsync, type ResultAsync } from "neverthrow";
+import { z } from "zod";
+
+import { putItemWith, type InboxItemInput } from "../inbox/items.js";
+import { tryMutation, tryQuery, withTransaction, type Connectable, type DbError } from "../lib/db-result.js";
+import type { Querier } from "../state/db.js";
+
+/** The process: its DBOS executor, and the incarnation of this run of the process. A restart gets a new incarnation. */
+export type ProcessIdentity = { readonly executorId: string; readonly incarnation: string };
+
+/** The incarnation of this process. A row of an earlier incarnation of the same executor has no process. */
+export const PROCESS_INCARNATION = randomUUID();
+
+/** The lease of a live in-memory call, when the host sets none. The work renews it each third of the lease. */
+export const DEFAULT_CALL_LEASE_MS = 60_000;
+
+export type CallState = "running" | "done" | "failed" | "canceled" | "interrupted";
 
 /**
  * The sweep: a live in-memory call with no process becomes `interrupted`. A call has no process when it is of this
@@ -12,3 +33,199 @@ export const SWEEP_INTERRUPTED_SQL = `UPDATE cortex_background_calls SET state =
   WHERE state = 'running' AND class = 'memory'
     AND ((executor_id = $1 AND incarnation <> $2) OR lease_expires_at < clock_timestamp())
   RETURNING call_id, short_id, thread_id, tool`;
+
+/** The short id of a call in the texts of the model. A longer form serves a thread where the short form is taken. */
+export function shortIdOf(callId: string, length = 4): string {
+    return `c-${createHash("sha256").update(callId).digest("hex").slice(0, length)}`;
+}
+
+export type NewCall = {
+    readonly callId: string;
+    readonly threadId: string;
+    readonly turnId: string;
+    readonly toolCallId: string;
+    readonly tool: string;
+    readonly identity: ProcessIdentity;
+    readonly leaseMs: number;
+    readonly deadlineAt?: Date;
+};
+
+const ShortRowSchema = z.object({ short_id: z.string() });
+
+/**
+ * Write the row of a promoted call, before its placeholder returns. A step that runs again after a crash takes the row
+ * of the call for its own incarnation. Gives the short id of the call.
+ */
+export function insertCall(pool: Querier, call: NewCall): ResultAsync<string, DbError> {
+    const attempt = (length: number): ResultAsync<string | undefined, DbError> =>
+        tryMutation("background.insertCall", async () => {
+            const { rows } = await pool.query(
+                `INSERT INTO cortex_background_calls (call_id, short_id, thread_id, turn_id, tool_call_id, tool, class, state, executor_id, incarnation,
+                     lease_expires_at, deadline_at)
+                 VALUES ($1, $2, $3, $4, $5, $6, 'memory', 'running', $7, $8, clock_timestamp() + make_interval(secs => $9::float8 / 1000), $10)
+                 ON CONFLICT (call_id) DO UPDATE SET state = 'running', executor_id = EXCLUDED.executor_id, incarnation = EXCLUDED.incarnation,
+                     lease_expires_at = EXCLUDED.lease_expires_at, ended_reason = NULL, ended_at = NULL
+                 RETURNING short_id`,
+                [
+                    call.callId,
+                    shortIdOf(call.callId, length),
+                    call.threadId,
+                    call.turnId,
+                    call.toolCallId,
+                    call.tool,
+                    call.identity.executorId,
+                    call.identity.incarnation,
+                    call.leaseMs,
+                    call.deadlineAt ?? null,
+                ],
+            );
+            return ShortRowSchema.parse(rows[0]).short_id;
+        }).orElse((error) =>
+            error.type === "constraint_violation" && error.constraint === "idx_cortex_background_calls_short"
+                ? okAsync<string | undefined, DbError>(undefined)
+                : errAsync(error),
+        );
+    return attempt(4).andThen((shortId) => (shortId === undefined ? attempt(12).map((long) => long ?? call.callId) : okAsync(shortId)));
+}
+
+/** Renew the lease of a live call of this incarnation. False when no such row is live: a sweep or a stop ended it. */
+export function renewLease(pool: Querier, callId: string, incarnation: string, leaseMs: number): ResultAsync<boolean, DbError> {
+    return tryMutation("background.renewLease", () =>
+        pool.query(
+            `UPDATE cortex_background_calls SET lease_expires_at = clock_timestamp() + make_interval(secs => $3::float8 / 1000)
+              WHERE call_id = $1 AND state = 'running' AND incarnation = $2`,
+            [callId, incarnation, leaseMs],
+        ),
+    ).map((result) => (result.rowCount ?? 0) > 0);
+}
+
+export type CallEnd = {
+    readonly callId: string;
+    readonly incarnation: string;
+    readonly state: Exclude<CallState, "running">;
+    readonly reason?: string;
+    readonly usage?: Readonly<Record<string, number>>;
+    readonly item: InboxItemInput;
+};
+
+/**
+ * End a live call of the incarnation, and put its item, in one transaction. False when the incarnation holds no live
+ * row: a sweep, a stop, or a later incarnation got there first, thus the late end writes nothing.
+ */
+export function endCall(pool: Connectable, end: CallEnd): ResultAsync<boolean, DbError> {
+    return withTransaction(pool, "background.endCall", (client) =>
+        tryMutation("background.endCall.row", () =>
+            client.query(
+                `UPDATE cortex_background_calls SET state = $2, ended_reason = $3, usage = $4::jsonb, ended_at = clock_timestamp()
+                  WHERE call_id = $1 AND state = 'running' AND incarnation = $5`,
+                [end.callId, end.state, end.reason ?? null, end.usage === undefined ? null : JSON.stringify(end.usage), end.incarnation],
+            ),
+        ).andThen((result) => ((result.rowCount ?? 0) === 0 ? okAsync(false) : putItemWith(client, end.item).map(() => true))),
+    );
+}
+
+const SweptRowSchema = z.object({ call_id: z.string(), short_id: z.string(), thread_id: z.string(), tool: z.string() });
+
+export type SweptCall = { readonly callId: string; readonly shortId: string; readonly threadId: string; readonly tool: string };
+
+/**
+ * Mark each call with no process as `interrupted`, and put its item, in one transaction. The item does not wake the
+ * thread: the next turn of the thread reads it.
+ */
+export function sweepInterrupted(pool: Connectable, identity: ProcessIdentity, itemOf: (call: SweptCall) => InboxItemInput): ResultAsync<SweptCall[], DbError> {
+    return withTransaction(pool, "background.sweep", (client) =>
+        tryMutation("background.sweep.rows", async () => {
+            const { rows } = await client.query(SWEEP_INTERRUPTED_SQL, [identity.executorId, identity.incarnation]);
+            return rows.map((row): SweptCall => {
+                const parsed = SweptRowSchema.parse(row);
+                return { callId: parsed.call_id, shortId: parsed.short_id, threadId: parsed.thread_id, tool: parsed.tool };
+            });
+        }).andThen((swept) =>
+            swept
+                .reduce<ResultAsync<void, DbError>>(
+                    (chain, call) => chain.andThen(() => putItemWith(client, itemOf(call)).map(() => undefined)),
+                    okAsync(undefined),
+                )
+                .map(() => swept),
+        ),
+    );
+}
+
+const CallRowSchema = z.object({
+    call_id: z.string(),
+    short_id: z.string(),
+    thread_id: z.string(),
+    turn_id: z.string(),
+    tool_call_id: z.string(),
+    tool: z.string(),
+    state: z.enum(["running", "done", "failed", "canceled", "interrupted"]),
+    incarnation: z.string(),
+    executor_id: z.string(),
+    lease_live: z.boolean(),
+    started_at: z.date(),
+});
+
+export type CallRow = {
+    readonly callId: string;
+    readonly shortId: string;
+    readonly threadId: string;
+    readonly turnId: string;
+    readonly toolCallId: string;
+    readonly tool: string;
+    readonly state: CallState;
+    readonly incarnation: string;
+    readonly executorId: string;
+    readonly leaseLive: boolean;
+    readonly startedAt: Date;
+};
+
+const CALL_COLUMNS = `cortex_background_calls.call_id, short_id, cortex_background_calls.thread_id, turn_id, tool_call_id, tool,
+    cortex_background_calls.state, incarnation, executor_id, lease_expires_at > clock_timestamp() AS lease_live, started_at`;
+
+function callRowOf(row: unknown): CallRow {
+    const parsed = CallRowSchema.parse(row);
+    return {
+        callId: parsed.call_id,
+        shortId: parsed.short_id,
+        threadId: parsed.thread_id,
+        turnId: parsed.turn_id,
+        toolCallId: parsed.tool_call_id,
+        tool: parsed.tool,
+        state: parsed.state,
+        incarnation: parsed.incarnation,
+        executorId: parsed.executor_id,
+        leaseLive: parsed.lease_live,
+        startedAt: parsed.started_at,
+    };
+}
+
+export function readCall(pool: Querier, callId: string): ResultAsync<CallRow | null, DbError> {
+    return tryQuery("background.readCall", async () => {
+        const { rows } = await pool.query(`SELECT ${CALL_COLUMNS} FROM cortex_background_calls WHERE call_id = $1`, [callId]);
+        return rows[0] === undefined ? null : callRowOf(rows[0]);
+    });
+}
+
+/** The calls of a set of ids. A display read gives the ids of the cards that it holds. */
+export function readCalls(pool: Querier, callIds: readonly string[]): ResultAsync<CallRow[], DbError> {
+    if (callIds.length === 0) return okAsync([]);
+    return tryQuery("background.readCalls", async () => {
+        const { rows } = await pool.query(`SELECT ${CALL_COLUMNS} FROM cortex_background_calls WHERE call_id = ANY($1::text[])`, [callIds]);
+        return rows.map(callRowOf);
+    });
+}
+
+/** The live calls of the threads of an analysis, oldest first. The partial index on the live calls serves it. */
+/** The live calls of the threads of an analysis, or of each analysis, oldest first. The partial index on the live calls serves it. */
+export function runningCallsOfAnalysis(pool: Querier, analysisId?: string): ResultAsync<(CallRow & { readonly analysisId: string })[], DbError> {
+    return tryQuery("background.runningCalls", async () => {
+        const { rows } = await pool.query(
+            `SELECT ${CALL_COLUMNS}, threads.analysis_id FROM cortex_background_calls
+               JOIN cortex_analysis_threads threads ON threads.thread_id = cortex_background_calls.thread_id
+              WHERE cortex_background_calls.state = 'running' AND ($1::text IS NULL OR threads.analysis_id = $1)
+              ORDER BY cortex_background_calls.started_at, cortex_background_calls.call_id`,
+            [analysisId ?? null],
+        );
+        return rows.map((row) => ({ ...callRowOf(row), analysisId: z.object({ analysis_id: z.string() }).parse(row).analysis_id }));
+    });
+}

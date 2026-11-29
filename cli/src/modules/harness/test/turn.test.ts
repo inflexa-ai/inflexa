@@ -77,6 +77,8 @@ function fakeChatTurns(
             stops.push(turnId);
             return Promise.resolve();
         },
+        stopCall: () => Promise.resolve({ kind: "not_found" }),
+        readCall: async function* () {},
         answer: () => Promise.resolve("not_found"),
         outcome: () => Promise.resolve(opts.end === undefined ? ended({ status: "done", finishReason: "stop" }) : opts.end),
     };

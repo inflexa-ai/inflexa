@@ -2575,6 +2575,8 @@ export function pausedWorkLabel(work: PausedWork, runs: RunsSnapshot): string {
         }
         case "profile":
             return "Data profile";
+        case "call":
+            return "Background call";
         default: {
             const exhaustive: never = work.kind;
             throw new Error(`unhandled paused work kind: ${JSON.stringify(exhaustive)}`);

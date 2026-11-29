@@ -17,6 +17,8 @@ import { passGate } from "../lib/hooks.js";
 import type { Logger } from "../lib/logger.js";
 import { unwrapOrThrow } from "../lib/result.js";
 import { turnCredentials } from "../loop/turn-credentials.js";
+import { runningCallsOfAnalysis } from "../background/call-rows.js";
+import { queryThreadsWaitingForPerson } from "../inbox/claim.js";
 import { queryTurns } from "../state/active-turns.js";
 import { queryWorkByAnalyses, type WorkByAnalysesInput } from "../state/active-work.js";
 import { queryRunningProfiles } from "../state/data-profile.js";
@@ -56,7 +58,12 @@ export type Work = {
     readonly userId: string | null;
     /** Each waiting workflow of the work. Empty for a work that runs. */
     readonly waiting: readonly PausedWorkflow[];
+    /** The facts of a background call: its tool, the turn that promoted it, and its start. Present for the kind `call` only. */
+    readonly call?: { readonly tool: string; readonly turnId: string; readonly startedAt: string };
 };
+
+/** A thread whose inbox holds an item that waits for a person, because the host gives no credential for the thread. */
+export type ThreadWaitingForPerson = { readonly threadId: string; readonly since: string };
 
 export type WorkStop = { readonly kind: "stopped"; readonly work: Work } | { readonly kind: "not_found" };
 
@@ -107,6 +114,8 @@ export type WorkSurface = {
      * resume. Work of a different analysis than the session gives `not_found`.
      */
     hold(session: ChatTurnSession, workId: string): Promise<WorkHold>;
+    /** The threads of an analysis whose inbox waits for a person: an item could not start a turn with no credential. */
+    threadsWaitingForPerson(analysisId: string): Promise<ThreadWaitingForPerson[]>;
 };
 
 export type WorkDeps = {
@@ -118,6 +127,8 @@ export type WorkDeps = {
     readonly runCanceler: RunCanceler;
     /** The stop of the profile workflow of an analysis. */
     readonly stopProfile: (analysisId: string, workflowId: string) => Promise<void>;
+    /** The stop of a background call. Absent: a background call is not in the list. */
+    readonly stopCall?: (callId: string) => Promise<unknown>;
 };
 
 /** The workflow statuses that can still wait. */
@@ -176,11 +187,12 @@ export function createWork(deps: WorkDeps): WorkSurface {
     const logger = (deps.logger ?? createNoopLogger()).named("harness.work");
 
     async function list(analysisId?: string): Promise<Work[]> {
-        const [records, turns, runs, profiles] = await Promise.all([
+        const [records, turns, runs, profiles, calls] = await Promise.all([
             (async () => unwrapOrThrow(await queryPauses(deps.pool, analysisId)))(),
             (async () => unwrapOrThrow(await queryTurns(deps.pool, analysisId)))(),
             (async () => unwrapOrThrow(await queryActiveRunsByAnalysis(deps.pool, analysisId)))(),
             (async () => unwrapOrThrow(await queryRunningProfiles(deps.pool, analysisId)))(),
+            (async () => (deps.stopCall === undefined ? [] : unwrapOrThrow(await runningCallsOfAnalysis(deps.pool, analysisId))))(),
         ]);
         const active = await activeWorkflows([
             ...records.map((record) => record.workflowId),
@@ -212,6 +224,18 @@ export function createWork(deps: WorkDeps): WorkSurface {
             if (active.has(profile.workflowId)) add(profile.workflowId, "profile", profile.analysisId, undefined, profile.userId);
         }
         for (const record of records) if (active.has(record.workflowId)) add(record.workId, record.workKind, record.analysisId, record.threadId, record.userId);
+        for (const call of calls) {
+            if (work.has(call.callId)) continue;
+            work.set(call.callId, {
+                workId: call.callId,
+                kind: "call",
+                analysisId: call.analysisId,
+                threadId: call.threadId,
+                userId: null,
+                waiting: [],
+                call: { tool: call.tool, turnId: call.turnId, startedAt: call.startedAt.toISOString() },
+            });
+        }
         return [...work.values()];
     }
 
@@ -288,6 +312,9 @@ export function createWork(deps: WorkDeps): WorkSurface {
                 case "profile":
                     await deps.stopProfile(work.analysisId, workId);
                     break;
+                case "call":
+                    await deps.stopCall?.(workId);
+                    break;
                 default: {
                     const exhaustive: never = work.kind;
                     throw new Error(`unknown work kind: ${String(exhaustive)}`);
@@ -315,6 +342,10 @@ export function createWork(deps: WorkDeps): WorkSurface {
             await Promise.all(records.map((record) => DBOS.send(record.workflowId, RESUME_MESSAGE, record.topic, record.topic)));
             logger.info("work resumed", { workId, workflows: records.length });
             return { kind: "resumed", workflows: records.length };
+        },
+
+        async threadsWaitingForPerson(analysisId) {
+            return unwrapOrThrow(await queryThreadsWaitingForPerson(deps.pool, analysisId));
         },
 
         async hold(session, workId) {

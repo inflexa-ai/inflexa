@@ -195,5 +195,8 @@ export function inProcessChatTurns(deps: RunChatTurnDeps): ChatTurns {
         },
         answer: () => Promise.resolve("not_found"),
         outcome: (turnId) => turns.get(turnId)?.end ?? Promise.resolve(null),
+        // A turn in the process of a test moves no call to the background.
+        stopCall: () => Promise.resolve({ kind: "not_found" }),
+        readCall: async function* () {},
     };
 }

@@ -278,6 +278,8 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
                 return { kind: "step", stepId: input.session.runFrame.stepId };
             case "turn":
                 throw new Error("A chat turn holds no sandbox lease.");
+            case "call":
+                throw new Error("A background call holds no sandbox lease, because each sandbox tool is inline.");
             default: {
                 const exhaustive: never = kind;
                 throw new Error(`Unknown work kind: ${String(exhaustive)}`);

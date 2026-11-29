@@ -574,8 +574,8 @@ describe("the chat turns of the composition", () => {
             for (const name of ["chat-turn", "sub-agent.planner", "sub-agent.analogical-reasoner"]) {
                 expect(registered).toContain(name);
             }
-            expect(Object.keys(runtime.chatTurns).sort()).toEqual(["answer", "open", "outcome", "read", "stop"]);
-            expect(Object.keys(runtime.work).sort()).toEqual(["hold", "list", "listByAnalyses", "resume", "stop"]);
+            expect(Object.keys(runtime.chatTurns).sort()).toEqual(["answer", "open", "outcome", "read", "readCall", "stop", "stopCall"]);
+            expect(Object.keys(runtime.work).sort()).toEqual(["hold", "list", "listByAnalyses", "resume", "stop", "threadsWaitingForPerson"]);
         } finally {
             Reflect.set(dbos.DBOS, "registerWorkflow", register);
         }

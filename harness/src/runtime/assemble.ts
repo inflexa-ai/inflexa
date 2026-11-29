@@ -368,6 +368,11 @@ export type CoreRuntime = {
     readonly closeMcpConnections: () => Promise<void>;
     /** Close the listener of the signals across processes, when a turn opened it. The shutdown of the boot calls it. */
     readonly closeSignals: () => Promise<void>;
+    /**
+     * The background calls of this process. The boot sweeps the calls with no process after the launch and on a timer,
+     * and its shutdown waits for the calls of this process up to the drain period.
+     */
+    readonly backgroundCalls: { readonly sweep: () => Promise<number>; readonly drain: (timeoutMs: number) => Promise<void> };
     /** The last start failure of each MCP server, by name, for a host that shows the state of each server. */
     readonly mcpServerFailures: () => ReadonlyMap<string, McpServerFailure>;
     /**
@@ -568,7 +573,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
     const agentResolver = createThreadAgentResolver(agents);
     // The listener holds one connection of the pool, thus it opens at the first turn of the process and not at the assembly.
     let signalListener: SignalListener | undefined;
-    const chatTurns = registerChatTurns({
+    const { background: callsOfProcess, ...chatTurns } = registerChatTurns({
         signals: () => (signalListener ??= createSignalListener(conversation.pool, { logger: conversation.logger })),
         pool: conversation.pool,
         logger: conversation.logger,
@@ -595,6 +600,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         agents: agentResolver,
         runCanceler,
         closeMcpConnections: () => mcp.close(),
+        backgroundCalls: { sweep: () => callsOfProcess.sweep(), drain: (timeoutMs) => callsOfProcess.drain(timeoutMs) },
         closeSignals: async () => {
             await signalListener?.close();
         },
@@ -606,6 +612,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
             runAuthorizer: conversation.runAuthorizer,
             logger: conversation.logger,
             stopTurn: (turnId) => chatTurns.stop(turnId),
+            stopCall: (callId) => chatTurns.stopCall(callId),
             runCanceler,
             stopProfile: async (analysisId, workflowId) => {
                 await stopDataProfile(

@@ -273,6 +273,7 @@ export function createRunTemplateTool(deps: RunTemplateDeps): Tool<z.infer<typeo
     return defineTool({
         id: RUN_TEMPLATE_TOOL_ID,
         ownStep: true,
+        inline: true,
         description:
             "Render the template of this step with your slot values, write the script into your working directory, and run it in the sandbox. " +
             "The briefing names the template, its slots, and the values the plan binds. A run needs the sandbox, thus acquire it first. " +

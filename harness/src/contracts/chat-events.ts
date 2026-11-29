@@ -213,8 +213,13 @@ export type MessageStartEvent =
           messageId: string;
           role: "user";
           text: string;
-          /** Who sent the message, the value that the turn stores on the user row. Absent when the open of the turn names none. */
+          /**
+           * Who sent the message, the value that the turn stores on the user row. Absent when the open of the turn names
+           * none. A notification that a turn takes after its opening names `system`.
+           */
           author?: string;
+          /** The kind of the inbox item of a notification. Absent for a message of a person. */
+          kind?: string;
           /** The origin of the turn, on the first frame of the turn only. */
           origin?: TurnOriginOfFrame;
           source: EventSource;

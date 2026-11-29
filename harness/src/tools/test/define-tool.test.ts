@@ -406,3 +406,54 @@ describe("defineTool", () => {
         });
     });
 });
+
+describe("the background class of a tool", () => {
+    const base = { description: "A tool.", inputSchema: z.object({}), describeCall: "none" as const, view: "none" as const };
+
+    it("packages a tool with no declaration as promotable, and an inline tool as inline", () => {
+        const promotable = defineTool({ ...base, id: "lookup", execute: () => Promise.resolve(ok({ done: true })) });
+        const inline = defineTool({ ...base, id: "acquire", inline: true, execute: () => Promise.resolve(ok({ done: true })) });
+
+        expect("inline" in promotable).toBe(false);
+        expect(inline.inline).toBe(true);
+    });
+
+    it("refuses an inline tool that starts a workflow, and names the tool", () => {
+        expect(() =>
+            defineTool({ ...base, id: "planner", startsWorkflow: true, concurrent: true, inline: true, execute: () => Promise.resolve(ok({ done: true })) }),
+        ).toThrow('defineTool("planner"): a tool that starts a workflow cannot be inline');
+    });
+
+    it("refuses a tool that must be its own step and is not inline", () => {
+        expect(() => defineTool({ ...base, id: "exec", ownStep: true, execute: () => Promise.resolve(ok({ done: true })) })).toThrow(
+            'defineTool("exec"): a tool that must be its own step must declare inline: true',
+        );
+    });
+
+    it("keeps the summary of a background result that the tool declares", () => {
+        const tool = defineTool({
+            ...base,
+            id: "list_files",
+            summarize: (output: { readonly files: readonly string[] }) => ({ text: `${output.files.length} files`, ref: "to_files" }),
+            execute: () => Promise.resolve(ok({ files: ["a", "b", "c"] })),
+        });
+
+        expect(tool.summarize?.({ files: ["a", "b", "c"] })).toEqual({ text: "3 files", ref: "to_files" });
+    });
+
+    it("makes each tool that runs a sandbox exec, or that needs the id of its step, inline or a workflow tool", async () => {
+        const root = new URL("..", import.meta.url).pathname;
+        const glob = new Bun.Glob("**/*.ts");
+        const offenders: string[] = [];
+        const checked: string[] = [];
+        for await (const path of glob.scan({ cwd: root })) {
+            if (path.includes("/test/") || path.includes("__fixtures__") || path === "workspace/run-exec.ts") continue;
+            const source = await Bun.file(`${root}${path}`).text();
+            if (!(source.includes("runSandboxExec(") || source.includes("stepExecId(")) || !source.includes("defineTool(")) continue;
+            checked.push(path);
+            if (!source.includes("inline: true") && !source.includes("startsWorkflow: true")) offenders.push(path);
+        }
+        expect(offenders).toEqual([]);
+        expect(checked).toContain("workspace/execute-command.ts");
+    });
+});

@@ -128,6 +128,7 @@ export type EmitEvent =
           readonly role: "user";
           readonly text: string;
           readonly author?: string;
+          readonly kind?: string;
           readonly origin?: TurnOriginOfFrame;
       }
     | {

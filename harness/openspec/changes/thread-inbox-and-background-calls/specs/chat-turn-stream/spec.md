@@ -6,7 +6,7 @@
 
 The turn MUST write the `message-start` of the user message before the first frame of the reply. The frame MUST carry the sanitized user text, which is the text that the model gets. When the open of the turn names an author, the frame MUST also carry that author. The turn stores the same author on its user row. The turn stores the user message only with its first round, thus the stream is the only source of it before that round.
 
-A user message that the turn takes at a later boundary MUST get its own `message-start` frame. The frame comes before the frames of the request that holds it. The frame carries the id of the item, its text, and its author. A turn with the origin `notification` writes no user `message-start` for its opening.
+A user message that the turn takes at a later boundary MUST get its own `message-start` frame. A notification item that the turn takes at a later boundary MUST get the same frame, with the author system and the kind of the item. The frame comes before the frames of the request that holds it. The frame carries the id of the item, its text, and its author. A turn with the origin `notification` writes no user `message-start` for its opening.
 
 The fold of the frames MUST give the user message with the id of the stream and its text. When the frame carries an author, the folded message MUST carry it too. A frame of a turn with no author MUST carry no author key.
 

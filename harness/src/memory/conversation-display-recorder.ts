@@ -134,6 +134,9 @@ function compactionDivider(marker: CompactionMarker): ConversationUIMessage {
     return { id: marker.id, role: "system", parts: [part] };
 }
 
+/** The author of the frame of a notification that a turn took after its opening. */
+const NOTIFICATION_AUTHOR = "system";
+
 function userText(message: ModelMessage): string {
     if (typeof message.content === "string") return message.content;
     if (message.role !== "user") return "";
@@ -171,8 +174,8 @@ function storedMessageOf(message: ChatMessage): ConversationUIMessage | undefine
  * Record the display of a turn through the same translation path as a live surface: each event becomes a
  * frame (`toChatFrame`), and the frames build the messages of the round (`applyChatFrame`). Only a part that
  * the conversation keeps enters the record. A message that the turn takes after its opening enters through
- * `takeLater`, which gives the frames that announce it. Thus the record and the live stream split the turn at the
- * same place, also for a notification, which has no frame of its own.
+ * `takeLater`, which gives the frames that announce it: a user message and a notification each get a `message-start`.
+ * Thus the record and the live stream hold the same messages, and they split the turn at the same place.
  */
 export function createConversationDisplayRecorder(options: ConversationDisplayRecorderOptions): ConversationDisplayRecorder {
     // One id for each assistant message of the turn, thus the rounds of one reply replay as one assistant message.
@@ -288,8 +291,7 @@ export function createConversationDisplayRecorder(options: ConversationDisplayRe
         round = [...round, ...shown];
         nextAssistant();
         announcedAssistantId = assistantMessageId;
-        const starts: EmitEvent[] = shown.flatMap((message): EmitEvent[] => {
-            if (message.role !== "user") return [];
+        const starts = shown.map((message): EmitEvent => {
             const text = message.parts.map((part) => (part.type === "text" ? part.text : "")).join("");
             const start: Extract<EmitEvent, { type: "message-start"; role: "user" }> = {
                 type: "message-start",
@@ -298,7 +300,8 @@ export function createConversationDisplayRecorder(options: ConversationDisplayRe
                 text,
                 source: rootSource,
             };
-            return [message.author === undefined ? start : { ...start, author: message.author }];
+            if (message.notification !== undefined) return { ...start, author: NOTIFICATION_AUTHOR, kind: message.notification.kind };
+            return message.author === undefined ? start : { ...start, author: message.author };
         });
         return [...starts, assistantMessageStart(assistantMessageId)];
     }
