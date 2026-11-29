@@ -46,10 +46,10 @@ Read `evals.md` of this change first. Each case is a history case of the convers
 
 ## 6. Promoted sub-agents
 
-- [ ] 6.1 Promote a `startsWorkflow` call: the placeholder, and the child that continues. The child writes `call.done` with its usage at its end. The reader of the turn stops its merge of the child at the promote. Done when: the test shows the planner that ends after its turn, the item with the usage, and a turn read that ends with the turn (spike `job-ownership.test.ts:326`, `data-parts.test.ts` item c).
-- [ ] 6.2 Change `chatTurns.stop`: cancel the turn without `cancelChildren`, then cancel by id each child that the call table does not list. Done when: the test shows an analogy child `CANCELLED` and a promoted planner that continues (spike `job-ownership.test.ts:273`).
-- [ ] 6.3 Replace `DBOS.getResult` in `sub-agent.ts` with one `recv` on a topic of the call. Then a result arrives at once, and the promote race is one durable operation. Done when: the sub-agent test shows the result in under 100 ms and a replay that takes the same branch (spike `background-call.test.ts:137,172`).
-- [ ] 6.4 Move the usage of a promoted child out of the turn rollup and into the ledger rows of each call. The thread total is the sum of the rows. Done when: the usage test shows a stopped child with its completed rows and a thread total with no double count (spike `usage-ledger.test.ts:161`).
+- [x] 6.1 Promote a `startsWorkflow` call: the placeholder, and the child that continues. The child writes `call.done` with its usage at its end. The reader of the turn stops its merge of the child at the promote. Done when: the test shows the planner that ends after its turn, the item with the usage, and a turn read that ends with the turn (spike `job-ownership.test.ts:326`, `data-parts.test.ts` item c).
+- [x] 6.2 Change `chatTurns.stop`: cancel the turn without `cancelChildren`, then cancel by id each child that the call table does not list. Done when: the test shows an analogy child `CANCELLED` and a promoted planner that continues (spike `job-ownership.test.ts:273`).
+- [x] 6.3 Replace `DBOS.getResult` in `sub-agent.ts` with one `recv` on a topic of the call. Then a result arrives at once, and the promote race is one durable operation. Done when: the sub-agent test shows the result in under 100 ms and a replay that takes the same branch (spike `background-call.test.ts:137,172`).
+- [x] 6.4 Move the usage of a promoted child out of the turn rollup and into the ledger rows of each call. The thread total is the sum of the rows. Done when: the usage test shows a stopped child with its completed rows and a thread total with no double count (spike `usage-ledger.test.ts:161`).
 
 ## 7. Credentials and the wake
 

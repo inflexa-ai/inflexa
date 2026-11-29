@@ -153,3 +153,4 @@ Why: a rollup of a turn cannot include calls that end after the turn, and a canc
 - The lease of a background call is 60 s, renewed each 20 s.
 - The coalesce window before the first take of a wake turn is 300 ms.
 - The start grace of a claim is 10 s.
+- The display shows at most 200 kept parts of each background call.

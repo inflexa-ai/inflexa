@@ -34,7 +34,7 @@ import { hintForZodIssue, repairToolInput } from "../lib/zod-issues.js";
 import { classifyProviderError } from "../providers/errors.js";
 import type { ProviderCapabilities } from "../providers/types.js";
 import { isWorkflowCancellation } from "../runtime/dbos.js";
-import type { Backgrounded, BackgroundCalls, TurnOfCall, WorkEnd } from "../background/promote.js";
+import { BackgroundedCallSignal, type Backgrounded, type BackgroundCalls, type TurnOfCall, type WorkEnd } from "../background/promote.js";
 import {
     isToolError,
     readToolCallRecord,
@@ -304,6 +304,10 @@ async function runToolCall(
         emit: run.emit,
         callLock,
         turnUsage: run.turnUsage,
+        background:
+            run.background === undefined || tool.startsWorkflow !== true
+                ? undefined
+                : run.background.calls.forChild({ turn: run.background.turn, tool: tool.id, toolCallId }),
     };
     // The duration of a call starts when the call gets its turn.
     let startedAt = performance.now();
@@ -319,7 +323,10 @@ async function runToolCall(
             toolCallId,
             ctx,
             work: (workCtx) => settleCall(tool, input, workCtx, run, showsValues),
-            endOf: (settled) => endOfCall(settled.output, tool, toolCallId, run),
+            endOf: (settled) =>
+                "kind" in settled
+                    ? Promise.resolve({ outcome: "error" as const, error: "The call moved to the background two times." })
+                    : endOfCall(settled.output, tool, toolCallId, run),
         });
     };
     // A concurrent call settles before its first `await`, thus a call that starts a workflow starts its child in order.
@@ -368,7 +375,7 @@ type SettledCall = {
     readonly result?: ToolCallValue;
 };
 
-async function settleCall(tool: Tool, input: unknown, ctx: ToolContext, run: ToolRunContext, showsValues: boolean): Promise<SettledCall> {
+async function settleCall(tool: Tool, input: unknown, ctx: ToolContext, run: ToolRunContext, showsValues: boolean): Promise<SettledCall | Backgrounded> {
     const parsed = tool.inputSchema.safeParse(input);
     let data: unknown;
     if (parsed.success) {
@@ -403,6 +410,8 @@ async function settleCall(tool: Tool, input: unknown, ctx: ToolContext, run: Too
         };
     } catch (err) {
         if (isFatalToolError(err)) throw err;
+        // The child of the call continues in the background, and the model reads the placeholder.
+        if (err instanceof BackgroundedCallSignal) return err.backgrounded;
         logToolFailure(tool, ctx.invocationId, err, run.log);
         return { output: errorOutput(toolErrorContent(err)) };
     }

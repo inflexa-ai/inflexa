@@ -135,7 +135,7 @@ A host MUST be able to stop a background call by its id. The stop MUST abort the
 
 ### Requirement: The parts of a call after the promote go to the channel of the call
 
-A data part that a promoted call emits after the promote MUST go to a channel of the call. A host MUST be able to read the channel of a call live. A part that the display keeps MUST persist with the call. The display read of the thread MUST place it after the tool card of the call, with the id of the call.
+A data part that a promoted call emits after the promote MUST go to a channel of the call. A host MUST be able to read the channel of a call live. A part that the display keeps MUST persist with the call. The display read of the thread MUST place it after the tool card of its call, and the card MUST carry the id of the call.
 
 #### Scenario: A reader follows a promoted call
 
@@ -147,7 +147,7 @@ A data part that a promoted call emits after the promote MUST go to a channel of
 
 - **GIVEN** a promoted call that emitted a kept part after its turn ended
 - **WHEN** the display of the thread is read
-- **THEN** the part comes after the tool card of the call, and it carries the id of the call
+- **THEN** the part comes after the tool card of its call, and the card carries the id of the call
 
 ### Requirement: A promoted sub-agent continues as its child workflow
 

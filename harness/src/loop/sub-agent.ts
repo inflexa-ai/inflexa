@@ -28,7 +28,20 @@ import { DATA_PROFILE_RUN_LITERAL } from "../contracts/data-profile.js";
 import { createSubAgentActivityTracker } from "../contracts/subagent-activity.js";
 import type { ToolContext } from "../tools/define-tool.js";
 import { createCallLock } from "./call-lock.js";
-import { CHAT_STREAM_KEY, createTurnStreamWriter, SUB_AGENT_STREAM_PART } from "./chat-stream.js";
+import { CHAT_STREAM_KEY, createTurnStreamWriter, SUB_AGENT_DETACHED_PART, SUB_AGENT_STREAM_PART } from "./chat-stream.js";
+import {
+    BackgroundedCallSignal,
+    callTopicOf,
+    runOutside,
+    type BackgroundCalls,
+    type ChildCall,
+    type ChildCallMessage,
+    type ChildPromotion,
+    type WorkEnd,
+} from "../background/promote.js";
+import { placeholderText } from "../background/kinds.js";
+import { errorMessageOf } from "../lib/thrown.js";
+import { isWorkflowCancellation } from "../runtime/dbos.js";
 import { addChatUsage, type AgentRunUsage } from "./metrics.js";
 import type { LoopOptions } from "./run-loop.js";
 import { credentialGuard, currentRootTurn, liveAuth, turnCredentials, withRootTurn } from "./turn-credentials.js";
@@ -70,6 +83,8 @@ type SubAgentInput<P> = {
     /** The mandate of a run session, which can go into a workflow input. A chat turn gives none. */
     readonly auth?: AuthContext;
     readonly rootTurnId?: string;
+    /** The call of the child in a turn whose calls can move to the background. */
+    readonly call?: ChildCall;
 };
 
 type ChildEnd<R> = {
@@ -125,6 +140,22 @@ export function inProcessSubAgent<P, R>(_name: string, body: SubAgentBody<P, R>)
  * Register a sub-agent as a child workflow, and give the function that its tool calls. Call it one time for each
  * process, before DBOS launches, because DBOS finds the workflow of a recovery by its registered name.
  */
+/**
+ * The background calls of the process, for the end of a promoted child. The chat turns of the runtime set them before
+ * DBOS launches, the same as the host credential of the turns.
+ */
+let childCalls: BackgroundCalls | undefined;
+
+export function setSubAgentCalls(calls: BackgroundCalls | undefined): void {
+    childCalls = calls;
+}
+
+/**
+ * The longest wait of a call for its child. The call makes one `recv` only: a second wait after a timeout would take
+ * its function ids in an order that the timing decides.
+ */
+const CHILD_WAIT_SECONDS = 7 * 24 * 3600;
+
 export function registerSubAgent<P, R>(name: string, body: SubAgentBody<P, R>, pauses?: SubAgentPauses): SubAgent<P, R> {
     const workflow = DBOS.registerWorkflow(
         async (input: SubAgentInput<P>): Promise<ChildEnd<R>> => {
@@ -179,10 +210,33 @@ export function registerSubAgent<P, R>(name: string, body: SubAgentBody<P, R>, p
                     durably: (stepName, step) => DBOS.runStep(step, { name: stepName }),
                     patched: (patchName) => DBOS.patch(patchName),
                 });
-            const result = input.rootTurnId === undefined ? await run() : await withRootTurn(input.rootTurnId, run);
+            const call = input.call;
+            const childId = DBOS.workflowID ?? "";
+            /** Tell the call how the child ended: the parent waits for the result, or the inbox gets the item of the call. */
+            const report = async (end: WorkEnd, message: ChildCallMessage<ChildEnd<R>>): Promise<void> => {
+                const calls = childCalls;
+                if (call === undefined || calls === undefined) return;
+                const branch = await DBOS.runStep(() => calls.endChild({ call, childWorkflowId: childId, usage: turnUsage, ...end }), {
+                    name: "sub-agent.end",
+                });
+                if (branch === "direct") await DBOS.send(call.parentId, message, call.topic, `end:${call.callId}`);
+                else if (branch === "promoted-wake") await calls.wake(call.threadId);
+            };
+            let result: R;
+            try {
+                result = input.rootTurnId === undefined ? await run() : await withRootTurn(input.rootTurnId, run);
+            } catch (err) {
+                if (!isWorkflowCancellation(err)) {
+                    const error = errorMessageOf(err) ?? "The sub-agent stopped on an error.";
+                    await report({ outcome: "error", error }, { kind: "failed", error });
+                }
+                throw err;
+            }
             await writer.settle();
             await closeDurableStream(CHAT_STREAM_KEY, "stop");
-            return { result, turnUsage, activity };
+            const end: ChildEnd<R> = { result, turnUsage, activity };
+            await report({ outcome: "ok", summary: { text: JSON.stringify(result ?? null) } }, { kind: "done", end });
+            return end;
         },
         { name: `sub-agent.${name}` },
     );
@@ -205,6 +259,14 @@ export function registerSubAgent<P, R>(name: string, body: SubAgentBody<P, R>, p
             auth: session.runFrame === undefined ? undefined : auth,
             rootTurnId: currentRootTurn(),
         };
+        const promotion = ctx.background;
+        // A call in a turn whose calls can move to the background waits on the topic of the call. Each other call waits
+        // for the result of its child, as a workflow that started before the inbox recorded it.
+        if (promotion === undefined || childCalls === undefined) return waitForResult(childId, input, ctx);
+        return waitForMessage(childId, parentId, input, ctx, promotion);
+    };
+
+    async function waitForResult(childId: string, input: SubAgentInput<P>, ctx: ToolContext): Promise<R> {
         // The start and the wait take their function ids before the first await, thus the parallel calls of one
         // reply keep their order on a replay, and each call finds its own child.
         const started = DBOS.startWorkflow(workflow, { workflowID: childId })(input);
@@ -219,9 +281,7 @@ export function registerSubAgent<P, R>(name: string, body: SubAgentBody<P, R>, p
             // One wait reads the three, thus a cancel that ends the start or the name leaves no rejection unread.
             const [, end] = await Promise.all([started, ended, named]);
             if (end === null) throw new Error(`The sub-agent ${name} gave no result.`);
-            if (ctx.turnUsage !== undefined) addChatUsage(ctx.turnUsage, end.turnUsage);
-            if (end.activity !== undefined) await ctx.emit({ type: end.activity.type, data: end.activity });
-            return end.result;
+            return await takeEnd(end, ctx);
         } catch (err) {
             // A stop of the turn cancels the child, and the turn reads the stop, not the cancel of the child.
             if (ctx.signal.aborted) throw ctx.signal.reason ?? new DOMException("The turn was stopped.", "AbortError");
@@ -229,5 +289,78 @@ export function registerSubAgent<P, R>(name: string, body: SubAgentBody<P, R>, p
         } finally {
             ctx.signal.removeEventListener("abort", stop);
         }
-    };
+    }
+
+    async function takeEnd(end: ChildEnd<R>, ctx: ToolContext): Promise<R> {
+        if (ctx.turnUsage !== undefined) addChatUsage(ctx.turnUsage, end.turnUsage);
+        if (end.activity !== undefined) await ctx.emit({ type: end.activity.type, data: end.activity });
+        return end.result;
+    }
+
+    async function waitForMessage(childId: string, parentId: string, input: SubAgentInput<P>, ctx: ToolContext, promotion: ChildPromotion): Promise<R> {
+        const topic = callTopicOf(ctx.invocationId);
+        const call: ChildCall = {
+            callId: `${parentId}:${ctx.invocationId}`,
+            parentId,
+            topic,
+            threadId: promotion.turn.threadId,
+            turnId: promotion.turn.turnId,
+            toolCallId: ctx.invocationId,
+            tool: promotion.tool,
+        };
+        // The start and the wait take their function ids before the first await, thus the parallel calls of one
+        // reply keep their order on a replay. The one `recv` takes the first message of the topic: the end of the
+        // child, the promote of the turn, or the stop. It records the message in the same transaction, thus a replay
+        // takes the same branch.
+        const started = DBOS.startWorkflow(workflow, { workflowID: childId })({ ...input, call });
+        const received = DBOS.recv<ChildCallMessage<ChildEnd<R>>>(topic, CHILD_WAIT_SECONDS);
+        const named = ctx.emit({ type: SUB_AGENT_STREAM_PART, data: { workflowId: childId } });
+        const stop = (): void => {
+            // A failed cancel leaves the child to run to its end, and its end then gives the message.
+            started.then(() => DBOS.cancelWorkflow(childId, { cancelChildren: true })).catch(() => undefined);
+            const message: ChildCallMessage<never> = { kind: "stopped" };
+            void runOutside(() => DBOS.send(parentId, message, topic, `stop:${childId}`)).catch(() => undefined);
+        };
+        ctx.signal.addEventListener("abort", stop, { once: true });
+        const stopWaiting = new AbortController();
+        void promotion
+            .whenPromoted(stopWaiting.signal)
+            .then(() => (stopWaiting.signal.aborted ? undefined : promotion.promote(call, childId)))
+            .catch(() => undefined);
+        try {
+            // One wait reads the three, thus a cancel that ends the start or the name leaves no rejection unread.
+            const [, message] = await Promise.all([started, received, named]);
+            stopWaiting.abort();
+            if (message === null) throw new Error(`The sub-agent ${name} gave no result in its time.`);
+            switch (message.kind) {
+                case "done":
+                    return await takeEnd(message.end, ctx);
+                case "failed":
+                    throw new Error(message.error);
+                case "stopped":
+                    throw ctx.signal.reason ?? new DOMException("The turn was stopped.", "AbortError");
+                case "promote":
+                    // The child continues, and its end puts the item of the call. The read of the turn stops its merge here.
+                    await ctx.emit({ type: SUB_AGENT_DETACHED_PART, data: { workflowId: childId } });
+                    throw new BackgroundedCallSignal({
+                        kind: "backgrounded",
+                        callId: call.callId,
+                        shortId: message.shortId,
+                        text: placeholderText(promotion.tool, message.shortId),
+                    });
+                default: {
+                    const exhaustive: never = message;
+                    throw new Error(`unknown message of a call: ${JSON.stringify(exhaustive)}`);
+                }
+            }
+        } catch (err) {
+            // A stop of the turn cancels the child, and the turn reads the stop, not the cancel of the child.
+            if (ctx.signal.aborted && !(err instanceof BackgroundedCallSignal))
+                throw ctx.signal.reason ?? new DOMException("The turn was stopped.", "AbortError");
+            throw err;
+        } finally {
+            stopWaiting.abort();
+            ctx.signal.removeEventListener("abort", stop);
+        }
+    }
 }

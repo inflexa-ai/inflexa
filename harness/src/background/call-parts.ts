@@ -48,13 +48,19 @@ export function readCallParts(pool: Querier, callId: string, afterSeq: number, l
     });
 }
 
-/** The kept parts of a set of calls, in the order of each call. */
+/** The kept parts of one call that the display shows at most. A later part of a call that holds more is not shown. */
+export const KEPT_CALL_PARTS_MAX = 200;
+
+/** The kept parts of a set of calls, in the order of each call, at most {@link KEPT_CALL_PARTS_MAX} of each call. */
 export function keptCallParts(pool: Querier, callIds: readonly string[]): ResultAsync<CallPart[], DbError> {
     return tryQuery("background.keptCallParts", async () => {
         if (callIds.length === 0) return [];
         const { rows } = await pool.query(
-            "SELECT call_id, seq, frame FROM cortex_call_parts WHERE call_id = ANY($1::text[]) AND durable ORDER BY call_id, seq",
-            [callIds],
+            `SELECT call_id, seq, frame FROM (
+                 SELECT call_id, seq, frame, row_number() OVER (PARTITION BY call_id ORDER BY seq) AS n
+                   FROM cortex_call_parts WHERE call_id = ANY($1::text[]) AND durable
+             ) kept WHERE n <= $2 ORDER BY call_id, seq`,
+            [callIds, KEPT_CALL_PARTS_MAX],
         );
         return rows.map((row) => {
             const parsed = PartRowSchema.parse(row);

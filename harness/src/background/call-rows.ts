@@ -163,6 +163,8 @@ const CallRowSchema = z.object({
     executor_id: z.string(),
     lease_live: z.boolean(),
     started_at: z.date(),
+    class: z.enum(["memory", "child"]),
+    child_workflow_id: z.string().nullable(),
 });
 
 export type CallRow = {
@@ -177,10 +179,13 @@ export type CallRow = {
     readonly executorId: string;
     readonly leaseLive: boolean;
     readonly startedAt: Date;
+    readonly class: "memory" | "child";
+    /** The child workflow of a promoted sub-agent. */
+    readonly childWorkflowId?: string;
 };
 
 const CALL_COLUMNS = `cortex_background_calls.call_id, short_id, cortex_background_calls.thread_id, turn_id, tool_call_id, tool,
-    cortex_background_calls.state, incarnation, executor_id, lease_expires_at > clock_timestamp() AS lease_live, started_at`;
+    cortex_background_calls.state, incarnation, executor_id, lease_expires_at > clock_timestamp() AS lease_live, started_at, class, child_workflow_id`;
 
 function callRowOf(row: unknown): CallRow {
     const parsed = CallRowSchema.parse(row);
@@ -196,6 +201,8 @@ function callRowOf(row: unknown): CallRow {
         executorId: parsed.executor_id,
         leaseLive: parsed.lease_live,
         startedAt: parsed.started_at,
+        class: parsed.class,
+        childWorkflowId: parsed.child_workflow_id ?? undefined,
     };
 }
 
@@ -215,7 +222,6 @@ export function readCalls(pool: Querier, callIds: readonly string[]): ResultAsyn
     });
 }
 
-/** The live calls of the threads of an analysis, oldest first. The partial index on the live calls serves it. */
 /** The live calls of the threads of an analysis, or of each analysis, oldest first. The partial index on the live calls serves it. */
 export function runningCallsOfAnalysis(pool: Querier, analysisId?: string): ResultAsync<(CallRow & { readonly analysisId: string })[], DbError> {
     return tryQuery("background.runningCalls", async () => {
@@ -227,5 +233,101 @@ export function runningCallsOfAnalysis(pool: Querier, analysisId?: string): Resu
             [analysisId ?? null],
         );
         return rows.map((row) => ({ ...callRowOf(row), analysisId: z.object({ analysis_id: z.string() }).parse(row).analysis_id }));
+    });
+}
+
+/** The incarnation of the row of a promoted child: DBOS recovers a child, thus no process owns its row. */
+export const CHILD_INCARNATION = "child";
+
+/**
+ * Write the row of a promoted child, before its parent gets the promote. Gives the short id, or `undefined` when the
+ * child already ended and gave its result to the parent: then no promote happens.
+ */
+export function insertChildCall(
+    pool: Querier,
+    call: Omit<NewCall, "identity" | "leaseMs"> & { readonly childWorkflowId: string; readonly executorId: string },
+): ResultAsync<string | undefined, DbError> {
+    return tryMutation("background.insertChildCall", async () => {
+        const { rows } = await pool.query(
+            `INSERT INTO cortex_background_calls (call_id, short_id, thread_id, turn_id, tool_call_id, tool, class, state, executor_id, incarnation,
+                 lease_expires_at, child_workflow_id)
+             VALUES ($1, $2, $3, $4, $5, $6, 'child', 'running', $7, $8, 'infinity', $9)
+             ON CONFLICT DO NOTHING
+             RETURNING short_id`,
+            [
+                call.callId,
+                shortIdOf(call.callId),
+                call.threadId,
+                call.turnId,
+                call.toolCallId,
+                call.tool,
+                call.executorId,
+                CHILD_INCARNATION,
+                call.childWorkflowId,
+            ],
+        );
+        return rows[0] === undefined ? undefined : ShortRowSchema.parse(rows[0]).short_id;
+    });
+}
+
+/**
+ * The end of a child of a call, in one transaction. A child whose call has no row gives its result to its parent, and
+ * its row of the state `done` keeps a later promote away: `direct`. A child whose call has a live row was promoted: its
+ * row ends, and its item goes into the inbox: `promoted`.
+ */
+export function endChildCall(
+    pool: Connectable,
+    end: {
+        readonly call: Omit<NewCall, "identity" | "leaseMs"> & { readonly childWorkflowId: string; readonly executorId: string };
+        readonly state: "done" | "failed";
+        readonly usage?: Readonly<Record<string, number>>;
+        readonly item: InboxItemInput;
+    },
+): ResultAsync<"direct" | "promoted", DbError> {
+    const { call } = end;
+    return withTransaction(pool, "background.endChildCall", (client) =>
+        tryMutation("background.endChildCall.claim", () =>
+            client.query(
+                `INSERT INTO cortex_background_calls (call_id, short_id, thread_id, turn_id, tool_call_id, tool, class, state, executor_id, incarnation,
+                     lease_expires_at, child_workflow_id, ended_at)
+                 VALUES ($1, $2, $3, $4, $5, $6, 'child', $7, $8, $9, clock_timestamp(), $10, clock_timestamp())
+                 ON CONFLICT DO NOTHING`,
+                [
+                    call.callId,
+                    shortIdOf(call.callId),
+                    call.threadId,
+                    call.turnId,
+                    call.toolCallId,
+                    call.tool,
+                    end.state,
+                    call.executorId,
+                    CHILD_INCARNATION,
+                    call.childWorkflowId,
+                ],
+            ),
+        ).andThen((claimed): ResultAsync<"direct" | "promoted", DbError> => {
+            if ((claimed.rowCount ?? 0) > 0) return okAsync("direct");
+            return tryMutation("background.endChildCall.row", () =>
+                client.query(
+                    `UPDATE cortex_background_calls SET state = $2, usage = $3::jsonb, ended_at = clock_timestamp()
+                      WHERE call_id = $1 AND state = 'running' AND class = 'child'`,
+                    [call.callId, end.state, end.usage === undefined ? null : JSON.stringify(end.usage)],
+                ),
+            ).andThen((ended) =>
+                (ended.rowCount ?? 0) === 0 ? okAsync<"promoted", DbError>("promoted") : putItemWith(client, end.item).map((): "promoted" => "promoted"),
+            );
+        }),
+    );
+}
+
+/** The child workflows of a set whose calls moved to the background and still run. */
+export function promotedChildrenOf(pool: Querier, childWorkflowIds: readonly string[]): ResultAsync<string[], DbError> {
+    if (childWorkflowIds.length === 0) return okAsync([]);
+    return tryQuery("background.promotedChildren", async () => {
+        const { rows } = await pool.query<{ child_workflow_id: string }>(
+            "SELECT child_workflow_id FROM cortex_background_calls WHERE class = 'child' AND state = 'running' AND child_workflow_id = ANY($1::text[])",
+            [childWorkflowIds],
+        );
+        return rows.map((row) => row.child_workflow_id);
     });
 }

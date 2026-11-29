@@ -75,7 +75,11 @@ export function createTurnInbox(deps: TurnInboxDeps): TurnInbox {
 
     const preempt = preemptMiddleware({
         wait: (signal) => deps.hub.wait(deps.turnId, signal),
-        take: async (stepKey) => messagesOf(await take({ turnId: deps.turnId, step: `preempt:${stepKey}` })),
+        take: async (stepKey) => {
+            // The message that caused the promote enters this request, thus the promote ends here too.
+            deps.promotes?.clear(deps.turnId);
+            return messagesOf(await take({ turnId: deps.turnId, step: `preempt:${stepKey}` }));
+        },
         announce: async (messages) => {
             // The step writes the frames to the stream before the request that holds the messages. The record of the step
             // holds the messages, and `adopt` gives them to the recorder on a replay.

@@ -40,8 +40,9 @@ import { defaultKindRegistry, type KindRegistry } from "../inbox/kinds.js";
 import { sendSignal, type SignalListener } from "../inbox/signals.js";
 import { createTurnInbox } from "./turn-inbox.js";
 import { readCallParts } from "../background/call-parts.js";
-import { endCall, PROCESS_INCARNATION, readCall as readCallRow, type CallState } from "../background/call-rows.js";
+import { endCall, PROCESS_INCARNATION, promotedChildrenOf, readCall as readCallRow, type CallState } from "../background/call-rows.js";
 import { createBackgroundCalls, signalTargetOfCall, type BackgroundCalls } from "../background/promote.js";
+import { setSubAgentCalls } from "../loop/sub-agent.js";
 import { checkChatPart } from "../contracts/chat-frame.js";
 import { ChatEventSchema } from "../contracts/schemas/chat-events.js";
 import { clearPausesOfWork } from "../state/paused-work.js";
@@ -209,6 +210,7 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
         deadlineMs: deps.backgroundDeadlineMs,
         logger: deps.logger,
     });
+    setSubAgentCalls(background);
     // A message of the user reaches the turn: the request before its first token starts again, and each running call
     // that can move goes to the background.
     const messageFor = (turnId: string): void => {
@@ -227,6 +229,7 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
                 return await withRootTurn(input.turnId, () => runTurnWorkflow({ ...deps, hub, kinds, background }, input, controller.signal));
             } finally {
                 unsubscribe?.();
+                background.promotes.clear(input.turnId);
                 controls.delete(input.turnId);
                 turnCredentials.drop(input.turnId);
             }
@@ -326,7 +329,21 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             // closes its records.
             const status = await DBOS.getWorkflowStatus(turnId);
             if (status === null || !ACTIVE_STATUSES.has(status.status)) return;
-            await DBOS.cancelWorkflow(turnId, { cancelChildren: true });
+            // A promoted child continues after the stop of its turn, thus the cancel of the turn spares its children, and
+            // each child that the call table does not name gets its own cancel.
+            await DBOS.cancelWorkflow(turnId);
+            const children = await DBOS.listWorkflows({ workflow_id_prefix: `${turnId}-`, status: "PENDING", loadInput: false, loadOutput: false });
+            const promoted = new Set(
+                unwrapOrThrow(
+                    await promotedChildrenOf(
+                        deps.pool,
+                        children.map((child) => child.workflowID),
+                    ),
+                ),
+            );
+            await Promise.all(
+                children.filter((child) => !promoted.has(child.workflowID)).map((child) => DBOS.cancelWorkflow(child.workflowID, { cancelChildren: true })),
+            );
             const cleared = await clearPausesOfWork(deps.pool, turnId);
             if (cleared.isErr()) logger.warn("the pauses of a canceled turn did not clear", { turnId, op: cleared.error.op });
             const input = StoredTurnInputSchema.safeParse(status.input);
@@ -341,6 +358,17 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             const row = unwrapOrThrow(await readCallRow(deps.pool, callId));
             if (row === null) return { kind: "not_found" };
             if (row.state !== "running") return { kind: "ended", state: row.state };
+            const canceledItem = kinds.itemOf("call.canceled", {
+                threadId: row.threadId,
+                source: `call:${callId}`,
+                payload: { callId, shortId: row.shortId, tool: row.tool, reason: "user" },
+            });
+            if (row.class === "child") {
+                // DBOS runs the child, thus the stop cancels it and ends its row here. The canceled child writes nothing.
+                if (row.childWorkflowId !== undefined) await DBOS.cancelWorkflow(row.childWorkflowId, { cancelChildren: true });
+                unwrapOrThrow(await endCall(deps.pool, { callId, incarnation: row.incarnation, state: "canceled", reason: "user", item: canceledItem }));
+                return { kind: "stopped" };
+            }
             if (background.stopHere(callId)) return { kind: "stopped" };
             if (row.leaseLive) {
                 // A different process runs the call, and its listener gives it the stop.
@@ -348,12 +376,7 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
                 return { kind: "stopped" };
             }
             // No process holds the call, thus the stop ends its row here.
-            const item = kinds.itemOf("call.canceled", {
-                threadId: row.threadId,
-                source: `call:${callId}`,
-                payload: { callId, shortId: row.shortId, tool: row.tool, reason: "user" },
-            });
-            unwrapOrThrow(await endCall(deps.pool, { callId, incarnation: row.incarnation, state: "canceled", reason: "user", item }));
+            unwrapOrThrow(await endCall(deps.pool, { callId, incarnation: row.incarnation, state: "canceled", reason: "user", item: canceledItem }));
             return { kind: "stopped" };
         },
 
