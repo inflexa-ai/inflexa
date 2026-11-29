@@ -8,7 +8,14 @@ import type { ChatMessage, MessagePart } from "../contracts/message.js";
 import { PART_REGISTRY, type ChatPartType } from "../contracts/part-registry.js";
 import { createSubAgentActivityTracker } from "../contracts/subagent-activity.js";
 import type { EmitEvent, EmitFn } from "../loop/types.js";
-import { compactionExchangeOf, compactionMarkerOf, type CompactionMarker } from "./ai-sdk-message-storage.js";
+import {
+    compactionExchangeOf,
+    compactionMarkerOf,
+    inboxItemOf,
+    isSyntheticUserMessage,
+    messageAuthorOf,
+    type CompactionMarker,
+} from "./ai-sdk-message-storage.js";
 import { conversationDisplayPart, isStoredSourcePart, type ConversationUIData, type ConversationUIMessage } from "./conversation-display-storage.js";
 
 export type ConversationDisplayRecorder = {
@@ -118,6 +125,30 @@ function compactionDivider(marker: CompactionMarker): ConversationUIMessage {
     return { id: marker.id, role: "system", parts: [part] };
 }
 
+/** The text of a user message, in the order of its text parts. */
+function userText(message: ModelMessage): string {
+    if (typeof message.content === "string") return message.content;
+    if (message.role !== "user") return "";
+    return message.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+}
+
+/**
+ * The display of a row that renders an item of the inbox: a message of a person as a user message, and each other
+ * item as a `system` notification with the display descriptor of its kind. Each one has the id of its item.
+ */
+function inboxDisplayOf(message: ModelMessage): ConversationUIMessage[] {
+    const item = inboxItemOf(message);
+    if (item === undefined) return [];
+    if (!isSyntheticUserMessage(message)) {
+        const author = messageAuthorOf(message);
+        const shown: ConversationUIMessage = { id: item.id, role: "user", parts: [{ type: "text", text: userText(message), state: "done" }] };
+        if (author !== undefined) shown.metadata = { author };
+        return [shown];
+    }
+    const text = item.detail === undefined ? item.title : `${item.title}\n${item.detail}`;
+    return [{ id: item.id, role: "system", parts: [{ type: "text", text, state: "done" }], metadata: { notification: { kind: item.kind, itemId: item.id } } }];
+}
+
 /**
  * Record the display of a turn through the same translation path as a live surface: each event becomes a
  * frame (`toChatFrame`), and the frames build the messages of the round (`applyChatFrame`). Only a part that
@@ -217,17 +248,33 @@ export function createConversationDisplayRecorder(options: ConversationDisplayRe
         return [{ id: userMessageId, role: "user", parts: [{ type: "text", text: options.userText, state: "done" }] }];
     }
 
+    // A divider or an item of the inbox splits the turn into two assistant messages of the replay, and two messages
+    // must not share an id.
+    function nextAssistant(): void {
+        assistantIndex += 1;
+        assistantMessageId = assistantIdAt(assistantIndex);
+    }
+
     function takeRound(messages: readonly ModelMessage[]): ConversationUIMessage[] {
         if (!hasText()) appendText(assistantText(messages));
         const parts = displayParts(roundParts());
-        const taken: ConversationUIMessage[] = parts.length === 0 ? [] : [{ id: assistantMessageId, role: "assistant", parts: jsonCopy(parts) }];
         round = [];
+        // A take before a request puts its items at the start of the next round, and the take after a final text puts
+        // them at the end of the round. The parts of the round come from the requests between the two.
+        const firstReply = messages.findIndex((message) => inboxItemOf(message) === undefined);
+        const leading = (firstReply === -1 ? messages : messages.slice(0, firstReply)).flatMap(inboxDisplayOf);
+        const trailing = firstReply === -1 ? [] : messages.slice(firstReply).flatMap(inboxDisplayOf);
+        const taken: ConversationUIMessage[] = [...leading];
+        if (leading.length > 0) nextAssistant();
+        if (parts.length > 0) taken.push({ id: assistantMessageId, role: "assistant", parts: jsonCopy(parts) });
         const marker = messages.map(compactionMarkerOf).find((found) => found !== undefined);
         if (marker !== undefined) {
             taken.push(compactionDivider(marker));
-            // The divider splits the turn into two assistant messages of the replay, and two messages must not share an id.
-            assistantIndex += 1;
-            assistantMessageId = assistantIdAt(assistantIndex);
+            nextAssistant();
+        }
+        if (trailing.length > 0) {
+            taken.push(...trailing);
+            nextAssistant();
         }
         return taken;
     }

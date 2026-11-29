@@ -186,6 +186,71 @@ export function isSyntheticRecordMessage(message: ModelMessage): boolean {
     return message.providerOptions?.[HARNESS_PROVIDER_NAMESPACE]?.[SYNTHETIC_RECORD_KEY] === true;
 }
 
+/** The {@link HARNESS_PROVIDER_NAMESPACE} key that marks the first row of a turn. It holds the origin of the turn. */
+export const TURN_START_KEY = "turnStart";
+
+const TURN_ORIGINS = ["user", "notification"] as const;
+const TurnOriginSchema = z.enum(TURN_ORIGINS);
+
+/** What started a turn: a message of a person, or an item of the inbox. */
+export type TurnOrigin = (typeof TURN_ORIGINS)[number];
+
+/** A copy of `message` that opens a turn of `origin`. The mark keeps each other namespace and key. */
+export function withTurnStart(message: ModelMessage, origin: TurnOrigin): ModelMessage {
+    const existingOptions = message.providerOptions ?? {};
+    return {
+        ...message,
+        providerOptions: { ...existingOptions, [HARNESS_PROVIDER_NAMESPACE]: { ...existingOptions[HARNESS_PROVIDER_NAMESPACE], [TURN_START_KEY]: origin } },
+    };
+}
+
+/** The origin of the turn that `message` opens, or `undefined` for a row that carries no turn-start mark. */
+export function turnStartOf(message: ModelMessage): TurnOrigin | undefined {
+    const parsed = TurnOriginSchema.safeParse(message.providerOptions?.[HARNESS_PROVIDER_NAMESPACE]?.[TURN_START_KEY]);
+    return parsed.success ? parsed.data : undefined;
+}
+
+/** The {@link HARNESS_PROVIDER_NAMESPACE} key that holds the item of the inbox that a row renders: its kind, its id, and its display. */
+export const INBOX_ITEM_KEY = "inboxItem";
+
+/** The {@link HARNESS_PROVIDER_NAMESPACE} key that holds who sent a user message that a turn took after its opening. */
+export const MESSAGE_AUTHOR_KEY = "author";
+
+const InboxItemMarkSchema = z.object({ kind: z.string(), id: z.string(), title: z.string(), detail: z.string().optional() });
+
+/** The item of the inbox that a row renders, with the display descriptor of its kind. */
+export type InboxItemMark = z.infer<typeof InboxItemMarkSchema>;
+
+/**
+ * The message of one item of the inbox. A message of a person is a genuine user message with its author. Each other
+ * item is a synthetic user message, thus it opens no turn unless it carries the turn-start mark.
+ */
+export function inboxItemMessage(item: {
+    readonly mark: InboxItemMark;
+    readonly text: string;
+    readonly synthetic: boolean;
+    readonly author?: string;
+}): ModelMessage {
+    const mark: Record<string, JSONValue> = { kind: item.mark.kind, id: item.mark.id, title: item.mark.title };
+    if (item.mark.detail !== undefined) mark.detail = item.mark.detail;
+    const harness: Record<string, JSONValue> = { [INBOX_ITEM_KEY]: mark };
+    if (item.synthetic) harness[SYNTHETIC_MESSAGE_KEY] = true;
+    if (item.author !== undefined) harness[MESSAGE_AUTHOR_KEY] = item.author;
+    return { role: "user", content: item.text, providerOptions: { [HARNESS_PROVIDER_NAMESPACE]: harness } };
+}
+
+/** The item of the inbox that `message` renders, or `undefined` for a row of no item. */
+export function inboxItemOf(message: ModelMessage): InboxItemMark | undefined {
+    const parsed = InboxItemMarkSchema.safeParse(message.providerOptions?.[HARNESS_PROVIDER_NAMESPACE]?.[INBOX_ITEM_KEY]);
+    return parsed.success ? parsed.data : undefined;
+}
+
+/** Who sent a user message that a turn took after its opening, or `undefined` when the message names nobody. */
+export function messageAuthorOf(message: ModelMessage): string | undefined {
+    const author = message.providerOptions?.[HARNESS_PROVIDER_NAMESPACE]?.[MESSAGE_AUTHOR_KEY];
+    return typeof author === "string" ? author : undefined;
+}
+
 /** The {@link HARNESS_PROVIDER_NAMESPACE} key that holds the compaction id on each message of its exchange, which the view rule skips. */
 export const COMPACTION_EXCHANGE_KEY = "compactionExchange";
 

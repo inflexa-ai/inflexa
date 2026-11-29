@@ -95,6 +95,11 @@ export type ChatMessage = {
      */
     author?: string;
     /**
+     * The item of the inbox that this `system` message shows, for example the end of a background call. Absent on
+     * each other message.
+     */
+    notification?: { readonly kind: string; readonly itemId: string };
+    /**
      * When the store wrote this message: the START time of the append
      * transaction, thus every message of one append carries the same value and
      * no order holds between two appends. An ISO 8601 string rather than a

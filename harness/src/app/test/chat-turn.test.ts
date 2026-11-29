@@ -25,6 +25,7 @@ import {
     compactionMarkerOf,
     contextRecordOf,
     isInterruptedMessage,
+    turnStartOf,
     withRequestInputTokens,
 } from "../../memory/ai-sdk-message-storage.js";
 import { storedMessagesToChat } from "../../memory/conversation-display-replay.js";
@@ -669,6 +670,25 @@ describe("the run of a chat turn", () => {
         const replay = storedMessagesToChat(await storedRows());
         expect(replay.map((message) => message.role)).toEqual(["user", "assistant"]);
         expect(presentAt(replay, 1).parts).toEqual([{ type: "data-model-refusal", id: "msg_declined", outcome: "stopped" }]);
+    });
+
+    it("marks the first row of each turn with the turn start and the origin user, and no other row", async () => {
+        const model = scriptedModel([echoCall("tu-1"), reply([text("first")]), reply([text("second")])]);
+        const deps = depsFor(resolverFor(agentWith([echoTool()])), model);
+        await runInProcessTurn(deps, params());
+        await runInProcessTurn(deps, params({ userInput: "and the batch effect?" }));
+
+        const rows = await storedRows();
+        const marks = rows.map((row) => turnStartOf(row.message) ?? null);
+        expect(marks.filter((mark) => mark !== null)).toEqual(["user", "user"]);
+        const { rows: columns } = await pool.query<{ seq: string; turn_origin: string | null }>(
+            "SELECT seq::text AS seq, turn_origin FROM messages WHERE thread_id = $1 ORDER BY seq",
+            [THREAD],
+        );
+        expect(columns.map((row) => row.turn_origin)).toEqual(marks);
+        const starts = (await turnRecords()).length;
+        expect(starts).toBe(2);
+        expect(presentFirst(rows).message).toMatchObject({ role: "user", providerOptions: { cortex: { turnStart: "user" } } });
     });
 
     it("stores the model that answered after a fallback hop, beside the reply", async () => {

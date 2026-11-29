@@ -39,6 +39,7 @@ import { recordTheTemplateOfAnArtifact } from "./20261116120000_record_the_templ
 import { countTheSeedInputs } from "./20261123120000_count_the_seed_inputs.js";
 import { recordTheWaiterAndTheUserGrants } from "./20261124120000_record_the_waiter_and_the_user_grants.js";
 import { addTheThreadInboxAndTheBackgroundCalls } from "./20261129120000_add_the_thread_inbox_and_the_background_calls.js";
+import { markTheTurnStarts } from "./20261129120100_mark_the_turn_starts.js";
 
 export function cortexMigrations(logger: Logger): Record<string, Migration> {
     return {
@@ -76,5 +77,6 @@ export function cortexMigrations(logger: Logger): Record<string, Migration> {
         "20261123120000_count_the_seed_inputs": countTheSeedInputs,
         "20261124120000_record_the_waiter_and_the_user_grants": recordTheWaiterAndTheUserGrants,
         "20261129120000_add_the_thread_inbox_and_the_background_calls": addTheThreadInboxAndTheBackgroundCalls,
+        "20261129120100_mark_the_turn_starts": markTheTurnStarts,
     };
 }

@@ -9,8 +9,8 @@
 
 import { upsertPart } from "../contracts/chat-frame.js";
 import type { ChatMessage } from "../contracts/message.js";
-import { isSyntheticUserMessage } from "./ai-sdk-message-storage.js";
 import { conversationUIToChatMessages } from "./conversation-display-storage.js";
+import { turnStarts } from "./conversation-view.js";
 import type { StoredMessage, StoredTurnRecord } from "./thread-history.js";
 
 /** Add the parts of a later round to the assistant message of its turn. */
@@ -32,8 +32,9 @@ export function storedMessagesToChat(messages: readonly StoredMessage[]): ChatMe
     // The record of the turn being walked, and the last assistant message of that turn.
     let turnRecord: StoredTurnRecord | undefined;
     let turnAssistant: ChatMessage | undefined;
-    for (const row of messages) {
-        if (row.message.role === "user" && !isSyntheticUserMessage(row.message)) {
+    const starts = turnStarts(messages.map((row) => row.message));
+    for (const [index, row] of messages.entries()) {
+        if (starts[index] === true) {
             foldTurnRecord(turnAssistant, turnRecord);
             turnRecord = row.turn;
             turnAssistant = undefined;
@@ -50,7 +51,7 @@ export function storedMessagesToChat(messages: readonly StoredMessage[]): ChatMe
             groupLast = undefined;
             for (const message of conversationUIToChatMessages(row.displayEnvelope.messages)) {
                 const stamped: ChatMessage = { ...message, ...createdAt };
-                if (message.role === "user" && row.author !== undefined) stamped.author = row.author;
+                if (message.role === "user" && stamped.author === undefined && row.author !== undefined) stamped.author = row.author;
                 const previous = out.at(-1);
                 // The merged message keeps the creation time of its first round.
                 if (stamped.role === "assistant" && previous?.role === "assistant" && previous.id === stamped.id) mergeRound(previous, stamped);

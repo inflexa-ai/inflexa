@@ -169,6 +169,8 @@ describe("initCortexState and an open transaction on cortex_analysis_threads", (
             "20261116120000_record_the_template_of_an_artifact",
             "20261123120000_count_the_seed_inputs",
             "20261124120000_record_the_waiter_and_the_user_grants",
+            "20261129120000_add_the_thread_inbox_and_the_background_calls",
+            "20261129120100_mark_the_turn_starts",
         ]);
     }, 20_000);
 });

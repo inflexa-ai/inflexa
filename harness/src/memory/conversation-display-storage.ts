@@ -92,6 +92,10 @@ export type ConversationUIData = {
 
 export type ConversationDisplayMetadata = {
     interrupted?: boolean;
+    /** Who sent a user message that a turn took after its opening. */
+    author?: string;
+    /** The item of the inbox that a notification shows. */
+    notification?: { kind: string; itemId: string };
 };
 
 export type ConversationUIMessage = UIMessage<ConversationDisplayMetadata, ConversationUIData>;
@@ -250,7 +254,13 @@ export async function parseStoredDisplayEnvelope(value: unknown, identity: strin
         const messages = await validateUIMessages<ConversationUIMessage>({
             messages: dropUnrenderableDataParts(header.data.messages, identity, logger),
             dataSchemas,
-            metadataSchema: z.object({ interrupted: z.boolean().optional() }).optional(),
+            metadataSchema: z
+                .object({
+                    interrupted: z.boolean().optional(),
+                    author: z.string().optional(),
+                    notification: z.object({ kind: z.string(), itemId: z.string() }).optional(),
+                })
+                .optional(),
         });
         return { ...header.data, messages };
     } catch (error) {
@@ -470,6 +480,8 @@ export function conversationUIToChatMessages(messages: readonly ConversationUIMe
             parts,
         };
         if (message.metadata?.interrupted) chat.interrupted = true;
+        if (message.metadata?.author !== undefined) chat.author = message.metadata.author;
+        if (message.metadata?.notification !== undefined) chat.notification = { ...message.metadata.notification };
         out.push(chat);
     }
     return out;

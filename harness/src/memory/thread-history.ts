@@ -37,13 +37,15 @@ import { hasReportedUsage } from "../loop/metrics.js";
 import { countTokens } from "./count-tokens.js";
 import { recordMessageIds, waitForMessageIdBackfill } from "./message-ids.js";
 import { storedMessagesToChat } from "./conversation-display-replay.js";
-import { conversationView, groupTurns, isGenuineUserStart } from "./conversation-view.js";
+import { conversationView, groupTurnsOf, isGenuineUserStart } from "./conversation-view.js";
 import {
     HARNESS_PROVIDER_NAMESPACE,
     SYNTHETIC_MESSAGE_KEY,
     envelopeMessage,
+    messageAuthorOf,
     parseStoredMessageEnvelope,
     syntheticRecordMessage,
+    turnStartOf,
     type StoredMessageEnvelope,
 } from "./ai-sdk-message-storage.js";
 import type { ChatMessage, MessagePart } from "../contracts/message.js";
@@ -310,14 +312,14 @@ export type ThreadHistory = {
     loadMessage(threadId: string, messageId: string): ResultAsync<ChatMessage | null, DbError>;
     /**
      * Remove the thread's most recent turn — every row from the last
-     * genuine-user-start `seq` onward, and its turn record — in a single transaction.
+     * turn-start `seq` onward, and its turn record — in a single transaction.
      *
      * When the last turn goes, each earlier prefix stays byte-identical. A later
      * request never sees a changed earlier record, and only the last turn can go.
      *
      * Callers are assumed single-writer per thread (the host serializes turns);
      * the outcome's `messages` count lets a caller assert exactly what was
-     * removed. A thread that has rows but no genuine-user-start row is anomalous
+     * removed. A thread that has rows but no turn-start row is anomalous
      * data — refused as `no-user-turn` with nothing deleted, never emptied. An
      * empty thread reports `empty-thread`.
      */
@@ -351,18 +353,18 @@ export type ThreadHistory = {
      * sits below the rows of that same turn, thus the difference never reads as
      * zero again.
      *
-     * The count reads {@link GENUINE_USER_START_SQL}, the one predicate the turn
-     * grouping and the tail retraction already cut on. Thus the count and the
-     * grouping cannot drift. A synthetic nudge of the loop and a record of the
-     * host both carry the `user` role, and neither one is new work. Thus neither
-     * one adds to the count.
+     * The count reads {@link USER_TURN_START_SQL}, the predicate the turn
+     * grouping and the tail retraction already cut on, narrowed to the turns of a
+     * person. Thus the count and the grouping cannot drift. A synthetic nudge of
+     * the loop, a record of the host, a later message of a turn, and a wake turn
+     * are no new turn of a person. Thus none of them adds to the count.
      */
     countUserTurnsAfter(threadId: string, seq: number): ResultAsync<number, DbError>;
 };
 
 /**
  * {@link isGenuineUserStart} (`conversation-view.ts`) expressed over a stored
- * `message_envelope` — the boundary predicate `retractLastTurn` cuts on.
+ * `message_envelope` — the boundary of a thread stored before the turn-start mark.
  *
  * Interpolating here, and only here, is safe: both interpolated values are
  * module constants shared with the TypeScript predicate, never caller input, so
@@ -373,6 +375,20 @@ export type ThreadHistory = {
  */
 const GENUINE_USER_START_SQL = `message_envelope->'message'->>'role' = 'user'
                          AND message_envelope->'message'->'providerOptions'->'${HARNESS_PROVIDER_NAMESPACE}'->>'${SYNTHETIC_MESSAGE_KEY}' IS DISTINCT FROM 'true'`;
+
+/** No row with the turn-start mark comes before the row, thus a genuine user row is the start of an older turn. */
+const NO_MARKED_ROW_BEFORE_SQL = `NOT EXISTS (SELECT 1 FROM messages marked
+                          WHERE marked.thread_id = messages.thread_id AND marked.turn_origin IS NOT NULL AND marked.seq < messages.seq)`;
+
+/**
+ * {@link turnStarts} (`conversation-view.ts`) over the stored rows: a row with the turn-start mark, or a genuine user
+ * row that no marked row precedes. `turn_origin` holds the mark of the envelope, and the partial index on it finds a
+ * marked row in one probe. Each statement names the table `messages` with no alias, thus the fragment can qualify it.
+ */
+const TURN_START_SQL = `(messages.turn_origin IS NOT NULL OR (${GENUINE_USER_START_SQL} AND ${NO_MARKED_ROW_BEFORE_SQL}))`;
+
+/** {@link TURN_START_SQL} for a turn that a person opened. A wake turn is no new work of a person. */
+const USER_TURN_START_SQL = `(messages.turn_origin = 'user' OR (${GENUINE_USER_START_SQL} AND ${NO_MARKED_ROW_BEFORE_SQL}))`;
 
 /**
  * Serialize a message's storage envelope, dropping NUL from every string it
@@ -458,6 +474,12 @@ function insertGroup(client: TransactionQuerier, threadId: string, startSeq: num
     // statement, and one byte in a label would roll the whole turn back.
     const turnAuthor = author === undefined ? null : stripNulCharacters(author);
     const authorRow = messages[0] !== undefined && isGenuineUserStart(messages[0]) ? 0 : -1;
+    // A user message that a turn took after its opening names its own author.
+    const authorOf = (message: ModelMessage, i: number): string | null => {
+        const own = messageAuthorOf(message);
+        if (own !== undefined) return stripNulCharacters(own);
+        return i === authorRow ? turnAuthor : null;
+    };
     // Insert the group's messages in order. Each insert chains off the
     // prior so the first `err` short-circuits — and `withTransaction`
     // re-throws it to force ROLLBACK (a returned `err` that does not
@@ -469,22 +491,24 @@ function insertGroup(client: TransactionQuerier, threadId: string, startSeq: num
                     client.query(
                         // `message_envelope::json`, never `::jsonb`; `display_envelope::jsonb`,
                         // never `::json` — see the column comments in the state-init DDL.
-                        `INSERT INTO messages (thread_id, seq, message_envelope, display_envelope, tokens, author, round_key)
-                     VALUES ($1, $2, $3::json, $4::jsonb, $5, $6, $7)
+                        `INSERT INTO messages (thread_id, seq, message_envelope, display_envelope, tokens, author, round_key, turn_origin)
+                     VALUES ($1, $2, $3::json, $4::jsonb, $5, $6, $7, $8)
                      ON CONFLICT (thread_id, seq) DO UPDATE
                        SET message_envelope = EXCLUDED.message_envelope,
                            display_envelope = EXCLUDED.display_envelope,
                            tokens = EXCLUDED.tokens,
                            author = EXCLUDED.author,
-                           round_key = EXCLUDED.round_key`,
+                           round_key = EXCLUDED.round_key,
+                           turn_origin = EXCLUDED.turn_origin`,
                         [
                             threadId,
                             startSeq + i,
                             serializeEnvelope(message),
                             i === 0 ? displayEnvelope : null,
                             countTokens(message.content),
-                            i === authorRow ? turnAuthor : null,
+                            authorOf(message, i),
                             i === 0 ? (key ?? null) : null,
+                            turnStartOf(message) ?? null,
                         ],
                     ),
                 ).map(() => undefined),
@@ -661,7 +685,7 @@ const PAGE_SQL = `WITH RECURSIVE page_walk(seq, starts) AS (
            SELECT below.seq, page_walk.starts + below.is_start::int
              FROM page_walk
             CROSS JOIN LATERAL (
-              SELECT messages.seq, COALESCE(${GENUINE_USER_START_SQL}, false) AS is_start FROM messages
+              SELECT messages.seq, COALESCE(${TURN_START_SQL}, false) AS is_start FROM messages
                WHERE messages.thread_id = $1 AND messages.seq < page_walk.seq
                ORDER BY messages.seq DESC
                LIMIT 1
@@ -673,7 +697,7 @@ const PAGE_SQL = `WITH RECURSIVE page_walk(seq, starts) AS (
          ),
          page_climb(seq, is_start) AS (
            SELECT above.seq, above.is_start FROM (
-             SELECT messages.seq, COALESCE(${GENUINE_USER_START_SQL}, false) AS is_start FROM messages
+             SELECT messages.seq, COALESCE(${TURN_START_SQL}, false) AS is_start FROM messages
               WHERE messages.thread_id = $1 AND messages.seq >= COALESCE($2::bigint, ${MAX_SEQ}::bigint)
               ORDER BY messages.seq ASC
               LIMIT 1
@@ -682,7 +706,7 @@ const PAGE_SQL = `WITH RECURSIVE page_walk(seq, starts) AS (
            SELECT above.seq, above.is_start
              FROM page_climb
             CROSS JOIN LATERAL (
-              SELECT messages.seq, COALESCE(${GENUINE_USER_START_SQL}, false) AS is_start FROM messages
+              SELECT messages.seq, COALESCE(${TURN_START_SQL}, false) AS is_start FROM messages
                WHERE messages.thread_id = $1 AND messages.seq > page_climb.seq
                ORDER BY messages.seq ASC
                LIMIT 1
@@ -740,13 +764,13 @@ const MESSAGE_TURN_SQL = `WITH hit AS MATERIALIZED (
          ),
          turn_lower AS (
            SELECT messages.seq FROM messages
-            WHERE messages.thread_id = $1 AND messages.seq <= (SELECT min(hit.seq) FROM hit) AND ${GENUINE_USER_START_SQL}
+            WHERE messages.thread_id = $1 AND messages.seq <= (SELECT min(hit.seq) FROM hit) AND ${TURN_START_SQL}
             ORDER BY messages.seq DESC
             LIMIT 1
          ),
          turn_upper AS (
            SELECT messages.seq FROM messages
-            WHERE messages.thread_id = $1 AND messages.seq > (SELECT min(hit.seq) FROM hit) AND ${GENUINE_USER_START_SQL}
+            WHERE messages.thread_id = $1 AND messages.seq > (SELECT min(hit.seq) FROM hit) AND ${TURN_START_SQL}
             ORDER BY messages.seq ASC
             LIMIT 1
          )
@@ -850,7 +874,7 @@ export function createThreadHistory(pool: ThreadHistoryPool, logger?: Logger): T
                 options ?? {},
             );
             const held = new Set(view.sources);
-            const turns = groupTurns(parsed, (row) => isGenuineUserStart(row.message));
+            const turns = groupTurnsOf(parsed, (row) => row.message);
             const turnsLeftOut = turns.filter((turn) => !turn.some((row) => held.has(row.index))).length;
 
             const { totalTokens, turnsEvicted } = getInstruments();
@@ -912,7 +936,7 @@ export function createThreadHistory(pool: ThreadHistoryPool, logger?: Logger): T
 
     async function toTurns(threadId: string, rows: readonly StoredRow[]): Promise<StoredMessage[][]> {
         const stored = await Promise.all(rows.map((row) => toStoredMessage(threadId, row)));
-        return groupTurns(stored, (row) => isGenuineUserStart(row.message));
+        return groupTurnsOf(stored, (row) => row.message);
     }
 
     async function readTurns(threadId: string): Promise<StoredMessage[][]> {
@@ -972,13 +996,13 @@ export function createThreadHistory(pool: ThreadHistoryPool, logger?: Logger): T
                 .andThen(() =>
                     // Locate the tail turn's opening row and, in the same read, learn
                     // whether the thread has any rows at all. The boundary is the greatest
-                    // `seq` matching `GENUINE_USER_START_SQL` — the stored-envelope twin of
-                    // `isGenuineUserStart`, so a `tool`-role continuation and a
-                    // loop-synthesized nudge are both excluded and the cut lands on a real
-                    // turn head. The coupling is test-guarded: an append-then-retract
-                    // round-trip fails loudly (the just-appended turn reads back as
-                    // `no-user-turn` instead of `retracted`) the moment this envelope path
-                    // drifts from what `isGenuineUserStart` reads on the live message.
+                    // `seq` matching `TURN_START_SQL` — the stored twin of `turnStarts`, so a
+                    // `tool`-role continuation, a loop-synthesized nudge, and a later user
+                    // message of a turn are all excluded and the cut lands on a real turn
+                    // head. The coupling is test-guarded: an append-then-retract round-trip
+                    // fails loudly (the just-appended turn reads back as `no-user-turn`
+                    // instead of `retracted`) the moment the stored path drifts from what
+                    // `turnStarts` reads on the live messages.
                     // `has_rows` separates the two nothing-to-delete cases: an empty thread
                     // (`empty-thread`) from one holding no turn-opening row at all
                     // (`no-user-turn`, anomalous data we refuse rather than empty).
@@ -991,7 +1015,7 @@ export function createThreadHistory(pool: ThreadHistoryPool, logger?: Logger): T
                             `SELECT EXISTS(SELECT 1 FROM messages WHERE thread_id = $1) AS has_rows,
                     (SELECT MAX(seq)::text FROM messages
                        WHERE thread_id = $1
-                         AND ${GENUINE_USER_START_SQL}) AS boundary`,
+                         AND ${TURN_START_SQL}) AS boundary`,
                             [threadId],
                         );
                         return presentFirst(rows, "the thread boundary row");
@@ -1046,10 +1070,10 @@ export function createThreadHistory(pool: ThreadHistoryPool, logger?: Logger): T
     }
 
     function countUserTurnsAfter(threadId: string, seq: number): ResultAsync<number, DbError> {
-        // `GENUINE_USER_START_SQL` is the stored-envelope twin of
-        // `isGenuineUserStart`, and the tail retraction cuts on the same text.
-        // Thus one row matches for each turn that a person opened, and a
-        // synthetic nudge of the loop or a record of the host matches none.
+        // `USER_TURN_START_SQL` is the stored twin of `turnStarts` for the turns
+        // of a person, and the tail retraction cuts on the same rule. Thus one row
+        // matches for each turn that a person opened, and a synthetic nudge of the
+        // loop, a record of the host, or a later message of a turn matches none.
         //
         // `$2::bigint` compares the bigint column against a bigint, never against
         // a text projection, thus an anchor past 2^53 still compares exactly.
@@ -1061,7 +1085,7 @@ export function createThreadHistory(pool: ThreadHistoryPool, logger?: Logger): T
                 `SELECT COUNT(*)::text AS turns FROM messages
               WHERE thread_id = $1
                 AND seq > $2::bigint
-                AND ${GENUINE_USER_START_SQL}`,
+                AND ${USER_TURN_START_SQL}`,
                 [threadId, seq],
             ),
         ).map(({ rows }) => Number(presentFirst(rows, "the user-turn count row").turns));
