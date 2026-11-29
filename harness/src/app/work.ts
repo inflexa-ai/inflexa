@@ -205,10 +205,13 @@ export function createWork(deps: WorkDeps): WorkSurface {
             const cleared = await clearPauses(deps.pool, ended);
             if (cleared.isErr()) logger.warn("the rows of ended pauses did not clear", { op: cleared.error.op, workflows: ended.length });
         }
+        // A promoted sub-agent waits as its call, and not as the turn that it left.
+        const callOfChild = new Map(calls.flatMap((call) => (call.childWorkflowId === undefined ? [] : [[call.childWorkflowId, call.callId] as const])));
         const waitingOf = new Map<string, PausedWorkflow[]>();
         for (const record of records) {
             if (!active.has(record.workflowId)) continue;
-            waitingOf.set(record.workId, [...(waitingOf.get(record.workId) ?? []), workflowOf(record)]);
+            const workId = callOfChild.get(record.workflowId) ?? record.workId;
+            waitingOf.set(workId, [...(waitingOf.get(workId) ?? []), workflowOf(record)]);
         }
 
         const work = new Map<string, Work>();
@@ -223,7 +226,6 @@ export function createWork(deps: WorkDeps): WorkSurface {
         for (const profile of profiles) {
             if (active.has(profile.workflowId)) add(profile.workflowId, "profile", profile.analysisId, undefined, profile.userId);
         }
-        for (const record of records) if (active.has(record.workflowId)) add(record.workId, record.workKind, record.analysisId, record.threadId, record.userId);
         for (const call of calls) {
             if (work.has(call.callId)) continue;
             work.set(call.callId, {
@@ -232,9 +234,13 @@ export function createWork(deps: WorkDeps): WorkSurface {
                 analysisId: call.analysisId,
                 threadId: call.threadId,
                 userId: null,
-                waiting: [],
+                waiting: waitingOf.get(call.callId) ?? [],
                 call: { tool: call.tool, turnId: call.turnId, startedAt: call.startedAt.toISOString() },
             });
+        }
+        for (const record of records) {
+            if (active.has(record.workflowId) && !callOfChild.has(record.workflowId))
+                add(record.workId, record.workKind, record.analysisId, record.threadId, record.userId);
         }
         return [...work.values()];
     }

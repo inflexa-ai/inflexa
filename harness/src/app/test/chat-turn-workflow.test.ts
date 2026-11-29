@@ -15,7 +15,7 @@ import { executionLeft, recoverAtCrashPoint } from "../../__tests__/setup/dbos-c
 import { setupDbosForTests, type DbosTestRig } from "../../__tests__/setup/dbos.js";
 import { makeLocalAuth } from "../../auth/local-auth-context.js";
 import { forSubAgent, type AuthContext } from "../../auth/types.js";
-import { createNoopUsageRecorder } from "../../billing/noop-usage-recorder.js";
+import type { LlmUsageRecord, UsageRecorder } from "../../billing/usage-recorder.js";
 import type { ChatFrame } from "../../contracts/chat-events.js";
 import { applyChatFrame } from "../../contracts/chat-frame.js";
 import type { ChatMessage } from "../../contracts/message.js";
@@ -221,12 +221,27 @@ const researcherAgent = { id: RESEARCHER, systemPrompt: "Research.", model: "scr
 /** The answer of each child to the question of a changed body, in the order of the runs of the body. */
 const researcherPatched: boolean[] = [];
 
+/** The ledger of the model calls of the turns of this file, by owner and call. */
+const usageRows: LlmUsageRecord[] = [];
+const recordingUsage: UsageRecorder = {
+    record: (record) => {
+        usageRows.push(record);
+        return okAsync(undefined);
+    },
+};
+/** When the body of the researcher ended, for the latency of its result. */
+let researcherEndedAt = 0;
+/** When the call of the research tool got the result of its child. */
+let researchResultAt = 0;
+
 const researcher = registerSubAgent<{ readonly brief: string }, string>(RESEARCHER, async ({ payload, ctx, loop, patched }) => {
     researcherPatched.push(await patched("test-researcher-change"));
     const { messages } = await runLoop(researcherAgent, [{ role: "user", content: payload.brief }], forSubAgent(ctx.session, RESEARCHER), {
         ...loop,
         provider: childProvider,
+        usageRecorder: recordingUsage,
     });
+    researcherEndedAt = Date.now();
     return finalText(messages);
 });
 
@@ -241,7 +256,9 @@ const research = defineTool({
     concurrent: true,
     execute: async (input, ctx) => {
         try {
-            return ok({ report: await researcher(input, ctx) });
+            const report = await researcher(input, ctx);
+            researchResultAt = Date.now();
+            return ok({ report });
         } finally {
             researchCallsSettled += 1;
         }
@@ -322,7 +339,7 @@ const turns = registerChatTurns({
     get provider() {
         return provider;
     },
-    usageRecorder: createNoopUsageRecorder(),
+    usageRecorder: recordingUsage,
     credentialFor: () => credentialAfterRestart,
     get askGateway() {
         return createAskGateway({ pool: rig.pool });
@@ -1257,6 +1274,37 @@ describe("the inbox of a chat turn workflow", () => {
         expect(shapeOf(await transcriptOf(threadId))).toEqual(shapeOf(foldFrames(frames)));
     });
 
+    it("ends the promote with the preempt, thus a call of the restarted reply runs to its end in the turn", async () => {
+        let waitingFirst = false;
+        const controlled = controlledModel([
+            async function* (call) {
+                yield { type: "stream-start", warnings: [] };
+                waitingFirst = true;
+                await new Promise<void>((resolve) => call.abortSignal?.addEventListener("abort", () => resolve(), { once: true }));
+            },
+            async function* () {
+                await Promise.resolve();
+                yield { type: "stream-start", warnings: [] };
+                yield { type: "tool-call", toolCallId: "z1", toolName: "slow_lookup", input: JSON.stringify({ gene: "ALK" }) };
+                yield { ...FINISH_PART, finishReason: { unified: "tool-calls", raw: "tool_use" } };
+            },
+            () => textParts("ALK has 1284 variants."),
+        ]);
+        provider = controlled.provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+
+        const turnId = await startTurn(threadId, "first question");
+        await waitUntil(() => waitingFirst);
+        expect((await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "look up ALK too" })).kind).toBe("queued");
+        await waitUntil(() => lookupStarted.has("z1"));
+        lookupGates.get("z1")?.();
+        const frames = await readAll(turnId);
+
+        expect(frames.flatMap((frame) => (frame.type === "tool-finished" && frame.toolUseId === "z1" ? [frame.outcome] : []))).toEqual(["ok"]);
+        expect(await callRows(threadId)).toEqual([]);
+        expect(controlled.calls).toHaveLength(3);
+    });
+
     it("preempts a request with no abort of a tool call or of the turn", async () => {
         probe.signal = undefined;
         let waitingSecond = false;
@@ -1532,6 +1580,132 @@ describe("the background calls of a chat turn workflow", () => {
     });
 });
 
+describe("the promoted sub-agents of a chat turn workflow", () => {
+    it("gives the result of a child to its call at once, as one recorded message", async () => {
+        childProvider = scriptedModel([reply([text("a quick report")])]).provider;
+        provider = scriptedModel([callTools(toolCall("q1", "research", { brief: "quick" })), reply([text("Done.")])]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+
+        const turnId = await startTurn(threadId);
+        await DBOS.retrieveWorkflow(turnId).getResult();
+
+        expect(researchResultAt - researcherEndedAt).toBeLessThan(100);
+        const steps = (await DBOS.listWorkflowSteps(turnId)) ?? [];
+        expect(steps.filter((step) => step.name === "DBOS.recv")).toHaveLength(1);
+        expect(steps.some((step) => step.name === "DBOS.getResult")).toBe(false);
+    });
+
+    it("promotes a running sub-agent, the turn read ends with the turn, and the child puts its item with its usage", async () => {
+        usageRows.length = 0;
+        let childWaiting = false;
+        let releaseChild: () => void = () => undefined;
+        childProvider = scriptedModel([
+            async () => {
+                childWaiting = true;
+                await new Promise<void>((resolve) => (releaseChild = resolve));
+                return reply([text("the plan is ready")], "stop", { inputTokens: 50, outputTokens: 5 });
+            },
+        ]).provider;
+        provider = scriptedModel([
+            { ...callTools(toolCall("p1", "research", { brief: "plan it" })), usage: { inputTokens: 100, outputTokens: 10 } },
+            reply([text("The planner works in the background.")], "stop", { inputTokens: 120, outputTokens: 10 }),
+        ]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+
+        const turnId = await startTurn(threadId, "plan the analysis");
+        await waitUntil(() => childWaiting);
+        expect((await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "what does a plan cost?" })).kind).toBe("queued");
+        const frames = await readAll(turnId);
+        const end = await DBOS.retrieveWorkflow(turnId).getResult();
+
+        const childId = `${turnId}-p1`;
+        expect((await DBOS.getWorkflowStatus(childId))?.status).toBe("PENDING");
+        expect(frames.at(-1)?.type).toBe("finish");
+        expect(
+            frames.flatMap((frame) => (frame.type === "tool-finished" && frame.toolUseId === "p1" ? [[frame.outcome, frame.backgroundCallId]] : [])),
+        ).toEqual([["backgrounded", `${turnId}:p1`]]);
+        expect(end).toMatchObject({ status: "done", turnUsage: { inputTokens: 220, outputTokens: 20 } });
+        expect((await callRows(threadId)).map((row) => [row.call_id, row.state])).toEqual([[`${turnId}:p1`, "running"]]);
+        expect((await work.list(ANALYSIS)).find((item) => item.workId === `${turnId}:p1`)).toMatchObject({ kind: "call", call: { tool: "research" } });
+
+        releaseChild();
+        await DBOS.retrieveWorkflow(childId).getResult();
+        const done = await itemsOf(threadId, "call.done");
+        expect(done.map((item) => [item.item_id, item.wake])).toEqual([[`call.done:${turnId}:p1`, true]]);
+        expect(done[0]?.payload).toMatchObject({ tool: "research", usage: { inputTokens: 50, outputTokens: 5 } });
+        expect((await callRows(threadId)).map((row) => row.state)).toEqual(["done"]);
+        // The ledger holds each model call one time: the calls of the turn and the call of the child.
+        const ledger = usageRows.filter((row) => row.scope.threadId === threadId);
+        expect(ledger.reduce((sum, row) => sum + (row.usage.inputTokens ?? 0), 0)).toBe(270);
+    });
+
+    it("cancels a child that is not promoted at the stop of the turn, and keeps a promoted child", async () => {
+        let firstWaiting = false;
+        let secondWaiting = false;
+        let releaseFirst: () => void = () => undefined;
+        childProvider = scriptedModel([
+            async () => {
+                firstWaiting = true;
+                await new Promise<void>((resolve) => (releaseFirst = resolve));
+                return reply([text("the first report")]);
+            },
+            (call) => {
+                secondWaiting = true;
+                return new Promise<ScriptEntry>((resolve) =>
+                    call.abortSignal?.addEventListener("abort", () => resolve({ fail: call.abortSignal?.reason }), { once: true }),
+                );
+            },
+        ]).provider;
+        provider = scriptedModel([
+            callTools(toolCall("a1", "research", { brief: "first" })),
+            callTools(toolCall("a2", "research", { brief: "second" })),
+        ]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+
+        const turnId = await startTurn(threadId, "research two things");
+        await waitUntil(() => firstWaiting);
+        expect((await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "and the second one" })).kind).toBe("queued");
+        await waitUntil(() => secondWaiting);
+        await turns.stop(turnId);
+        await DBOS.retrieveWorkflow(turnId).getResult();
+
+        await waitUntilAsync(async () => (await DBOS.getWorkflowStatus(`${turnId}-a2`))?.status === "CANCELLED");
+        expect((await DBOS.getWorkflowStatus(`${turnId}-a1`))?.status).toBe("PENDING");
+        releaseFirst();
+        await DBOS.retrieveWorkflow(`${turnId}-a1`).getResult();
+        expect((await itemsOf(threadId, "call.done")).map((item) => item.item_id)).toEqual([`call.done:${turnId}:a1`]);
+    });
+
+    it("stops a promoted child through its call, and the ledger keeps the rows of its calls", async () => {
+        usageRows.length = 0;
+        let childWaiting = false;
+        childProvider = scriptedModel([
+            { ...callTools(toolCall("k1", "child_park", {})), usage: { inputTokens: 30, outputTokens: 3 } },
+            (call) => {
+                childWaiting = true;
+                return new Promise<ScriptEntry>((resolve) =>
+                    call.abortSignal?.addEventListener("abort", () => resolve({ fail: call.abortSignal?.reason }), { once: true }),
+                );
+            },
+        ]).provider;
+        provider = scriptedModel([callTools(toolCall("s1", "research", { brief: "long" })), reply([text("It runs.")])]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+
+        const turnId = await startTurn(threadId, "a long task");
+        await waitUntil(() => childWaiting);
+        await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "meanwhile" });
+        await DBOS.retrieveWorkflow(turnId).getResult();
+        const callId = `${turnId}:s1`;
+
+        expect(await turns.stopCall(callId)).toEqual({ kind: "stopped" });
+        await waitUntilAsync(async () => (await DBOS.getWorkflowStatus(`${turnId}-s1`))?.status === "CANCELLED");
+        expect((await itemsOf(threadId, "call.canceled")).map((item) => [item.wake, item.payload.reason])).toEqual([[false, "user"]]);
+        expect((await callRows(threadId)).map((row) => row.state)).toEqual(["canceled"]);
+        const childRows = usageRows.filter((row) => row.scope.threadId === threadId && row.agentId === RESEARCHER);
+        expect(childRows.map((row) => row.usage.inputTokens)).toEqual([30]);
+    }, 30_000);
+});
+
 describe("the approval of a chat turn workflow", () => {
     it("denies the call when the user rejects it, and stops the turn", async () => {
         guardedRuns = 0;
@@ -1649,7 +1823,8 @@ describe("the sub-agents of a chat turn workflow", () => {
         await DBOS.cancelWorkflow(turnId, { cancelChildren: true });
         await childEnded;
         credentialAfterRestart = undefined;
-        await waitUntil(() => pausingResearchSettled === 1 && turnCredentials.of(turnId) === undefined);
+        // A `recv` of the turn reads the cancel at its next poll of the database.
+        await waitUntil(() => pausingResearchSettled === 1 && turnCredentials.of(turnId) === undefined, 15_000);
         await DBOS.resumeWorkflow(childId);
         const handle = await DBOS.resumeWorkflow(turnId);
 
@@ -1692,7 +1867,7 @@ describe("the sub-agents of a chat turn workflow", () => {
         const childFrames = frames.filter((frame) => frame.source?.callPath.at(-1) === RESEARCHER);
         expect(childFrames.filter((frame) => frame.type === "iteration")).toHaveLength(2);
         expect(childFrames.every((frame) => frame.source?.callPath.join("/") === `conversation-agent/${RESEARCHER}`)).toBe(true);
-    });
+    }, 30_000);
 
     it("gives the new operations of a changed body to a child that starts after the change", async () => {
         credentialAfterRestart = makeLocalAuth();
@@ -1747,7 +1922,8 @@ describe("the sub-agents of a chat turn workflow", () => {
         // the cancel, thus the resume waits until the turn left its call of the child.
         await DBOS.cancelWorkflow(turnId, { cancelChildren: true });
         await childEnded;
-        await waitUntil(() => researchCallsSettled === 1);
+        // A `recv` of the turn reads the cancel at its next poll of the database.
+        await waitUntil(() => researchCallsSettled === 1, 15_000);
         await DBOS.resumeWorkflow(childId);
         const handle = await DBOS.resumeWorkflow(turnId);
         await handle.getResult();
@@ -1760,7 +1936,7 @@ describe("the sub-agents of a chat turn workflow", () => {
         expect(textOf(frames)).toBe("Done.");
         // The call of the caller shows the activity of its child.
         expect(frames.filter((frame) => frame.type === "data-subagent-activity")).toMatchObject([{ toolCallId: "r1" }]);
-    });
+    }, 30_000);
 });
 
 const work = createWork({

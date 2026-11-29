@@ -12,6 +12,8 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
+
+import { DBOS } from "@dbos-inc/dbos-sdk";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import type { ChatFrame, EventSource } from "../contracts/chat-events.js";
@@ -22,12 +24,24 @@ import type { SignalListener } from "../inbox/signals.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { Connectable } from "../lib/db-result.js";
 import type { Logger } from "../lib/logger.js";
+import { unwrapOrThrow } from "../lib/result.js";
 import { addChatUsage, hasReportedUsage, type AgentRunUsage } from "../loop/metrics.js";
 import type { EmitFn } from "../loop/types.js";
 import type { Querier } from "../state/db.js";
 import type { BackgroundSummary, ToolContext } from "../tools/define-tool.js";
 import { putCallPart } from "./call-parts.js";
-import { DEFAULT_CALL_LEASE_MS, endCall, insertCall, renewLease, sweepInterrupted, type CallState, type ProcessIdentity } from "./call-rows.js";
+import {
+    DEFAULT_CALL_LEASE_MS,
+    endCall,
+    endChildCall,
+    insertCall,
+    insertChildCall,
+    renewLease,
+    shortIdOf,
+    sweepInterrupted,
+    type CallState,
+    type ProcessIdentity,
+} from "./call-rows.js";
 import { placeholderText, type CallEndKind } from "./kinds.js";
 
 /** The context of module load: outside any workflow and any step. */
@@ -120,7 +134,71 @@ export type BackgroundCalls = {
     sweep(): Promise<number>;
     /** Wait for the calls of this process to end, up to the time. */
     drain(timeoutMs: number): Promise<void>;
+    /** The promote of a call of a tool that starts a child workflow. */
+    forChild(args: { readonly turn: TurnOfCall; readonly tool: string; readonly toolCallId: string }): ChildPromotion;
+    /**
+     * End the call of a child, inside its workflow. Gives `direct` when the parent waits for the result, else ends the
+     * row of the promoted call with its item, and wakes the thread after the commit.
+     */
+    endChild(
+        end: { readonly call: ChildCall; readonly childWorkflowId: string; readonly usage?: AgentRunUsage } & WorkEnd,
+    ): Promise<"direct" | "promoted" | "promoted-wake">;
+    /** Wake the thread of an item that a promoted child put, outside each DBOS context. */
+    wake(threadId: string): Promise<void>;
 };
+
+/**
+ * The end of the wait of a tool call whose sub-agent moved to the background. The adapter of the loop gives the model
+ * the placeholder of the call. It is no failure, thus nothing logs it.
+ */
+export class BackgroundedCallSignal extends Error {
+    constructor(readonly backgrounded: Backgrounded) {
+        super("The call moved to the background.");
+        this.name = "BackgroundedCallSignal";
+    }
+}
+
+/** A message on the topic of a call whose sub-agent runs as a child workflow. The first message decides the call. */
+export type ChildCallMessage<E> =
+    | { readonly kind: "done"; readonly end: E }
+    | { readonly kind: "failed"; readonly error: string }
+    | { readonly kind: "promote"; readonly shortId: string }
+    | { readonly kind: "stopped" };
+
+/** The call of a sub-agent, as its child workflow carries it. */
+export type ChildCall = {
+    readonly callId: string;
+    readonly parentId: string;
+    readonly topic: string;
+    readonly threadId: string;
+    readonly turnId: string;
+    readonly toolCallId: string;
+    readonly tool: string;
+};
+
+/** The promote of a tool call that runs a sub-agent, as the tool context gives it. */
+export type ChildPromotion = {
+    readonly turn: TurnOfCall;
+    readonly tool: string;
+    readonly toolCallId: string;
+    /** Resolves at the promote of the turn, or when the signal aborts. */
+    whenPromoted(signal: AbortSignal): Promise<void>;
+    /**
+     * Write the row of the call and send the promote to the parent, outside each DBOS context. A child that ended first
+     * keeps its row, and then nothing is sent.
+     */
+    promote(call: ChildCall, childWorkflowId: string): Promise<void>;
+};
+
+/** The topic of a call on its parent workflow. */
+export function callTopicOf(toolCallId: string): string {
+    return `call:${toolCallId}`;
+}
+
+/** Run a function outside each DBOS context, as a host does. */
+export function runOutside<T>(run: () => T): T {
+    return outside(run);
+}
 
 /** The target of the signals of a call: its stop from a different process. */
 export function signalTargetOfCall(callId: string): string {
@@ -162,7 +240,11 @@ export function createBackgroundCalls(deps: BackgroundCallsDeps): BackgroundCall
                 if (isSettled()) return;
                 const renewed = await renewLease(deps.pool, call.callId, call.incarnation, leaseMs);
                 if (renewed.isErr()) logger.warn("the lease of a background call did not renew", { callId: call.callId, op: renewed.error.op });
-                else if (!renewed.value) return;
+                else if (!renewed.value) {
+                    // A sweep or a stop ended the row, thus the work stops too. Its end then writes nothing.
+                    call.controller.abort("swept");
+                    return;
+                }
             }
         })();
         const unsubscribe = await deps
@@ -175,10 +257,11 @@ export function createBackgroundCalls(deps: BackgroundCallsDeps): BackgroundCall
                 return undefined;
             });
         const end = await call.ended;
+        // The reason is the state at the end of the work: a stop during the last renewal does not cancel a call that ended.
+        const reason: unknown = call.controller.signal.aborted ? call.controller.signal.reason : undefined;
         settled.abort();
         unsubscribe?.();
         await renew;
-        const reason: unknown = call.controller.signal.aborted ? call.controller.signal.reason : undefined;
         const usage = hasReportedUsage(call.usage) ? { ...call.usage } : undefined;
         const base: ItemPayload = { callId: call.callId, shortId: call.shortId, tool: call.tool };
         if (usage !== undefined) base.usage = usage;
@@ -248,8 +331,12 @@ export function createBackgroundCalls(deps: BackgroundCallsDeps): BackgroundCall
             const running = outside(() => work(workCtx));
             const stopWaiting = new AbortController();
             const promote = promotes.wait(turn.turnId, stopWaiting.signal).then(() => "promote" as const);
-            const first = await Promise.race([running.then((settled) => ({ settled })), promote]);
-            stopWaiting.abort();
+            const first = await Promise.race([running.then((settled) => ({ settled })), promote])
+                .finally(() => stopWaiting.abort())
+                .catch((error: unknown) => {
+                    ctx.signal.removeEventListener("abort", onTurnStop);
+                    throw error;
+                });
             if (first !== "promote") {
                 ctx.signal.removeEventListener("abort", onTurnStop);
                 if (ctx.turnUsage !== undefined) addChatUsage(ctx.turnUsage, usage);
@@ -283,8 +370,9 @@ export function createBackgroundCalls(deps: BackgroundCallsDeps): BackgroundCall
                 const deadline = AbortSignal.timeout(deps.deadlineMs);
                 deadline.addEventListener("abort", () => controller.abort("deadline" satisfies StopReason), { once: true });
             }
+            // The end reads the output outside each DBOS context, as the work runs.
             const ended = running.then(
-                async (settled) => await endOf(settled),
+                async (settled) => await outside(() => endOf(settled)),
                 (error: unknown) => {
                     logger.warn("a background call threw", { callId, ...logger.errorFields(error) });
                     return "thrown" as const;
@@ -315,6 +403,60 @@ export function createBackgroundCalls(deps: BackgroundCallsDeps): BackgroundCall
                 return 0;
             }
             return swept.value.length;
+        },
+
+        forChild({ turn, tool, toolCallId }) {
+            return {
+                turn,
+                tool,
+                toolCallId,
+                whenPromoted: (signal) => promotes.wait(turn.turnId, signal),
+                promote: (call, childWorkflowId) =>
+                    outside(async () => {
+                        const inserted = await insertChildCall(deps.pool, {
+                            callId: call.callId,
+                            threadId: call.threadId,
+                            turnId: call.turnId,
+                            toolCallId: call.toolCallId,
+                            tool: call.tool,
+                            childWorkflowId,
+                            executorId: deps.identity().executorId,
+                        });
+                        if (inserted.isErr()) {
+                            logger.warn("a promote of a sub-agent got no row, thus the call stays in its turn", { callId: call.callId, op: inserted.error.op });
+                            return;
+                        }
+                        if (inserted.value === undefined) return;
+                        const message: ChildCallMessage<never> = { kind: "promote", shortId: inserted.value };
+                        await DBOS.send(call.parentId, message, call.topic, `promote:${call.callId}`);
+                    }),
+            };
+        },
+
+        async endChild(end) {
+            const { call } = end;
+            const usage = hasReportedUsage(end.usage ?? {}) ? { ...end.usage } : undefined;
+            const base: ItemPayload = { callId: call.callId, shortId: shortIdOf(call.callId), tool: call.tool };
+            if (usage !== undefined) base.usage = usage;
+            const item =
+                end.outcome === "ok"
+                    ? itemOf("call.done", call, { ...base, summary: end.summary.text }, end.summary.ref)
+                    : itemOf("call.failed", call, { ...base, error: end.error });
+            const ended = unwrapOrThrow(
+                await endChildCall(deps.pool, {
+                    call: { ...call, childWorkflowId: end.childWorkflowId, executorId: deps.identity().executorId },
+                    state: end.outcome === "ok" ? "done" : "failed",
+                    usage,
+                    item,
+                }),
+            );
+            return ended === "promoted" && item.wake ? "promoted-wake" : ended;
+        },
+
+        wake(threadId) {
+            return outside(async () => {
+                await deps.wake?.(threadId);
+            });
         },
 
         async drain(timeoutMs) {

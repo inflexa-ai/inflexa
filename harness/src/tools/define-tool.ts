@@ -27,6 +27,7 @@ import type { AgentSession } from "../auth/types.js";
 import type { CallLock } from "../loop/call-lock.js";
 import type { AgentRunUsage } from "../loop/metrics.js";
 import type { EmitFn } from "../loop/types.js";
+import type { ChildPromotion } from "../background/promote.js";
 import type { AskRequest } from "./approval/contract.js";
 import type { ToolCallView } from "./tool-view.js";
 
@@ -180,6 +181,11 @@ export type ToolContext = {
      * keeps the code, for example the derivation record of a report session. Absent for a call of the model.
      */
     readonly script?: { readonly code: string };
+    /**
+     * The promote of this call, when the call starts a child workflow in a turn that can move its calls to the
+     * background. A sub-agent call waits for its child or for this promote. Absent: the call waits for its child.
+     */
+    readonly background?: ChildPromotion;
 };
 
 /** What the approval hook of a tool reads of its call. */

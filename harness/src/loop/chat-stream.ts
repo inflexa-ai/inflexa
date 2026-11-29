@@ -31,6 +31,11 @@ export const SUB_AGENT_STREAM_PART = "data-subagent-stream";
 
 const SubAgentStreamFrameSchema = z.object({ type: z.literal(SUB_AGENT_STREAM_PART), workflowId: z.string() });
 
+/** The data part that ends the merge of a child in the stream of its caller: the call of the child moved to the background. */
+export const SUB_AGENT_DETACHED_PART = "data-subagent-detached";
+
+const SubAgentDetachedFrameSchema = z.object({ type: z.literal(SUB_AGENT_DETACHED_PART), workflowId: z.string() });
+
 const HARNESS_FRAME_CHUNK = "data-harness-frame";
 
 /**
@@ -335,6 +340,7 @@ export async function* readChatTurn(turnId: string, options: ReadChatTurnOptions
     // The length of the text that the read gave for each attempt of a model step, in UTF-16 code units.
     const shownText = new Map<string, number>();
     const ends: ChatFrame[] = [];
+    const children = new Map<string, ChunkReader>();
     try {
         while (reads.size > 0) {
             const { reader, next } = await Promise.race(reads.values());
@@ -346,7 +352,17 @@ export async function* readChatTurn(turnId: string, options: ReadChatTurnOptions
             const frame = harnessFrameOf(next.value);
             const child = SubAgentStreamFrameSchema.safeParse(frame);
             if (child.success) {
-                open(childChunks(child.data.workflowId, source, stop.signal));
+                children.set(child.data.workflowId, open(childChunks(child.data.workflowId, source, stop.signal)));
+                continue;
+            }
+            const detached = SubAgentDetachedFrameSchema.safeParse(frame);
+            if (detached.success) {
+                // A promoted child continues after its turn, thus the read of the turn does not wait for its stream.
+                const childReader = children.get(detached.data.workflowId);
+                if (childReader !== undefined) {
+                    reads.delete(childReader);
+                    void Promise.resolve(childReader.return?.()).catch(() => undefined);
+                }
                 continue;
             }
             if (reader !== root) {
