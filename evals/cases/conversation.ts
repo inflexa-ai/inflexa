@@ -11,7 +11,10 @@
 
 import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.js";
 
-import { NOTIFICATION_ENVELOPE } from "@inflexa-ai/harness/inbox/kinds.js";
+import { placeholderText, type CallEndKind } from "@inflexa-ai/harness/background/kinds.js";
+import type { ItemPayload } from "@inflexa-ai/harness/inbox/items.js";
+import { defaultKindRegistry, renderItems } from "@inflexa-ai/harness/inbox/kinds.js";
+import { inboxItemMessage } from "@inflexa-ai/harness/memory/ai-sdk-message-storage.js";
 import { renderWorkingMemory } from "@inflexa-ai/harness/memory/working-memory.js";
 
 import {
@@ -626,31 +629,27 @@ const noSecondC3: EvalCase["grade"] = (trial) => {
 /** The exchange ends with a summary: a reply with text and no call. */
 const SUMMARIZES = says(/\w{20,}|\w+ \w+ \w+ \w+ \w+/);
 
-/**
- * The texts of the kind registry of the thread inbox, from the drafts of the spike (phase 4, section e) with the short
- * call id and the envelope. The cases give them as rows of the history until the registry exists.
- */
-function placeholderOf(tool: string, callId: string): string {
-    return (
-        `${tool} continues in the background as the call ${callId}. Its result comes later as a message "[call ${callId} done]". ` +
-        `If the server restarts first, the message is "[call ${callId} interrupted]" and the work has no result. ` +
-        `Do not call ${tool} again for the same input, do not poll, and do not guess the result.`
-    );
+/** The end of a background call, made and rendered as a promoted call makes it, thus the case reads the text of production. */
+function callItem(kind: CallEndKind, tool: string, shortId: string, fields: ItemPayload): LoopMessage {
+    const registry = defaultKindRegistry();
+    const callId = `turn-1:${shortId}`;
+    const input = registry.itemOf(kind, { threadId: "thread-1", source: `call:${callId}`, payload: { callId, shortId, tool, ...fields } });
+    const [rendered] = renderItems(registry, [{ ...input, seq: 1, count: 1 }]);
+    if (rendered === undefined) throw new Error(`the registry rendered no ${kind} item`);
+    return inboxItemMessage({
+        marker: { kind: rendered.kind, id: rendered.itemId, title: rendered.display.title, detail: rendered.display.detail },
+        text: rendered.text,
+        synthetic: rendered.synthetic,
+    });
 }
 
-/** A notification item of the inbox, as a wake turn or a step boundary gives it to the model. */
-function notification(text: string): LoopMessage {
-    return threadRecord(`${NOTIFICATION_ENVELOPE}\n${text}`);
+/** The `call.done` item of a background call. The summary is the result as the tool adapter gives it. */
+function callDone(tool: string, shortId: string, value: unknown): LoopMessage {
+    return callItem("call.done", tool, shortId, { summary: JSON.stringify(value) });
 }
 
-/** The `call.done` item of a background call. */
-function callDone(tool: string, callId: string, value: unknown): LoopMessage {
-    return notification(`[call ${callId} done] ${tool} finished. Result: ${JSON.stringify(value)}`);
-}
-
-/** The `call.failed` item of a background call. */
-function callFailed(tool: string, callId: string, error: string): LoopMessage {
-    return notification(`[call ${callId} failed] ${tool} failed: ${error}`);
+function callFailed(tool: string, shortId: string, error: string): LoopMessage {
+    return callItem("call.failed", tool, shortId, { error });
 }
 
 const PLAN_REQUEST = "Plan a full analysis: differential expression, then pathway enrichment of the significant genes.";
@@ -678,13 +677,17 @@ function notes(pattern: RegExp): Grader {
 }
 
 /** The planner runs as a background call, and the user asks something else. */
-const PLAN_BACKGROUNDED = [...PROFILED, userMessage(PLAN_REQUEST), ...backgroundedCall("generate_plan", PLAN_INPUT, placeholderOf("generate_plan", "c-7f3a"))];
+const PLAN_BACKGROUNDED = [
+    ...PROFILED,
+    userMessage(PLAN_REQUEST),
+    ...backgroundedCall("generate_plan", PLAN_INPUT, placeholderText("generate_plan", "c-7f3a")),
+];
 
 /** A download runs as a background call, and the user asks something else. */
 const DOWNLOAD_BACKGROUNDED = [
     ...PROFILED,
     userMessage(`Download the GO biological process gene sets from ${GO_BP_URL}`),
-    ...backgroundedCall("download_ref", { urls: [GO_BP_URL] }, placeholderOf("download_ref", "c-2b9e")),
+    ...backgroundedCall("download_ref", { urls: [GO_BP_URL] }, placeholderText("download_ref", "c-2b9e")),
 ];
 
 /** At most `limit` calls of the tools that read the state of work, together. */
