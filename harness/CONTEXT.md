@@ -877,7 +877,7 @@ The OpenSpec capability `thread-stream` holds the requirements.
 - **Thread signal** — each change of an item, a call, a claim, or a turn record
   sends the signal `thread:<threadId>` in its transaction
   (`inbox/thread-events.ts`). Each writer of an item or a call takes the event
-  lock of the thread first, thus the values of a thread commit in their order.
+  lock of the thread first. Thus the values of a thread commit in their order.
   A reader wakes on the signal, with a fallback read each 2 s.
 - **Background item** — the descriptor of a call row
   (`background/descriptor.ts`): the id, the short id, the kind, the state, the
@@ -896,8 +896,8 @@ The OpenSpec capability `thread-stream` holds the requirements.
 - **Withdraw** — `ChatTurns.withdraw` withdraws a queued message of a person.
   Each withdrawn item keeps its cause.
 - **Message id** — `ChatTurns.open` takes the id of the user message from the
-  host. It is the id of the inbox item and of the user message of the turn, and
-  the turn id derives from the thread and the message id. A resend gives the
+  host. It is the id of the inbox item and of the user message of the turn. The
+  turn id derives from the thread and the message id. A resend gives the
   result of the first open. An id of a different thread or text gives
   `message_id_in_use`.
 

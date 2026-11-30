@@ -5,7 +5,7 @@
 - DBOS writes a stream only from its own workflow, and a reader can start at an offset (`src/loop/chat-stream.ts:236-240`, `readStreamOffset`). `readChatTurn` never takes an offset from the caller.
 - The turn record `cortex_thread_turns` has the key `(thread_id, start_seq)` and no turn id (baseline migration :306-319). The origin column exists since the inbox change.
 - The signal channel has the targets `turn:<id>` and `call:<id>` only (`src/inbox/signals.ts`, `src/background/promote.ts:223`). The in-process hub is keyed by turn.
-- The inbox item has the states `new`, `taken`, `withdrawn`, with `taken_by_turn` and `taken_at_step`. `open` already uses the message id of the host as the item id (`chat-turn-workflow.ts:371-430`).
+- The inbox item has the states `new`, `taken`, `withdrawn`, with `taken_by_turn` and `taken_at_step`. `open` made its own ids for the item and the turn (`chat-turn-workflow.ts:371-430`).
 - The call row holds `state`, `deadline_at`, `short_id`, `ended_reason`, which `Work` does not expose (`src/app/work.ts:47-63`).
 - The clients: Flamme and the TUI talk to the CLI server; Lumen talks to Cortex. Each models one live turn, keys messages by place, and polls for a turn. Himmel takes the harness from npm.
 
@@ -45,7 +45,7 @@ Why: the client cannot know at send time where the turn takes the message.
 
 ### D5. The background descriptor is a view of the call row
 
-`{ id, shortId, kind: call | child, state: running | done | failed | canceled | interrupted, title, detail?, startedAt, deadlineAt?, endedAt?, toolCallId, turnId, endedInTurnId?, actions: stop[] }`. `title` is the tool name or the agent name, `detail` the summary when ended. `endedInTurnId` is the turn that took the end item, read from the item. `backgroundOf(threadId)` gives the running rows and the rows ended in the last 24 h, newest first, at most 50. The stream carries `background-item { item, cursor }` on each change.
+`{ id, shortId, kind: call | child, state: running | done | failed | canceled | interrupted, title, detail?, startedAt, deadlineAt?, endedAt?, toolCallId, turnId, endedInTurnId?, actions: stop[] }`. `title` is the tool name of the call, also for a sub-agent call, `detail` the summary when ended. `endedInTurnId` is the turn that took the end item, read from the item. `backgroundOf(threadId)` gives the running rows and the rows ended in the last 24 h, newest first, at most 50. The stream carries `background-item { item, cursor }` on each change.
 
 Why: the clients draw a strip and a card state from a descriptor, and a new kind needs no client release.
 

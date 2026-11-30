@@ -333,6 +333,14 @@ const research = defineTool({
     },
 });
 
+/** A workflow with the input of a turn that no controller of this process runs, as a turn of a different process. */
+const standInTurn = DBOS.registerWorkflow(
+    async (_input: { readonly threadId: string }): Promise<void> => {
+        await DBOS.recv<string>("never", 60);
+    },
+    { name: "test-stand-in-turn" },
+);
+
 /** A workflow that waits until its cancel, under the id of a child of a child. */
 const parkedGrandchild = DBOS.registerWorkflow(
     async (): Promise<void> => {
@@ -3148,6 +3156,67 @@ describe("the stream of a thread", () => {
         }
     });
 
+    it("continues a turn with no record from a cursor inside it, with its next frame and no turn-started", async () => {
+        let release: () => void = () => undefined;
+        const controlled = controlledModel([
+            async function* () {
+                yield { type: "stream-start", warnings: [] };
+                yield { type: "text-start", id: "t" };
+                yield { type: "text-delta", id: "t", delta: "first " };
+                await new Promise<void>((resolve) => (release = resolve));
+                yield { type: "text-delta", id: "t", delta: "second" };
+                yield { type: "text-end", id: "t" };
+                yield FINISH_PART;
+            },
+        ]);
+        provider = controlled.provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        await newThreadOf(threadId);
+        const reader = threadReader(threadId);
+        const isText = (event: ThreadEvent): boolean => event.type === "frame" && event.frame.type === "text-delta";
+        let turnId = "";
+        let cursor: ThreadCursor | undefined;
+        try {
+            turnId = await startTurn(threadId, "a question");
+            await waitUntil(() => reader.events().some(isText));
+            // The opening of the turn lands before its first request, thus the test removes the record to read a turn with none.
+            await rig.pool.query("DELETE FROM cortex_thread_turns WHERE thread_id = $1", [threadId]);
+            cursor = reader.events().find(isText)?.cursor;
+        } finally {
+            await reader.stop();
+        }
+        const again = threadReader(threadId, cursor);
+        try {
+            release();
+            await waitUntil(() => again.events().some(endedOf(turnId)));
+            const first = again.events().find((event) => event.type === "turn-started" || event.type === "frame");
+            expect(first).toMatchObject({ type: "frame", turnId, frame: { type: "text-delta", text: "second" } });
+        } finally {
+            await again.stop();
+        }
+    });
+
+    it("starts a read with no cursor at the turn in flight, from its start", async () => {
+        gateRunning = false;
+        provider = scriptedModel([callTools(text("Looking."), toolCall("fg1", "gate", {})), reply([text("Done.")])]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        await newThreadOf(threadId);
+        const turnId = await startTurn(threadId, "wait");
+        await waitUntil(() => gateRunning);
+        const reader = threadReader(threadId);
+        try {
+            await waitUntil(() => reader.events().some((event) => event.type === "turn-started"));
+            openGate();
+            await waitUntil(() => reader.events().some(endedOf(turnId)));
+            const events = reader.events();
+            expect(events.find((event) => event.type === "turn-started" || event.type === "frame")).toMatchObject({ type: "turn-started", turnId });
+            const text = events.flatMap((event) => (event.type === "frame" && event.frame.type === "text-delta" ? [event.frame.text] : [])).join("");
+            expect(text).toContain("Looking.");
+        } finally {
+            await reader.stop();
+        }
+    });
+
     it("withdraws a queued message with its item event, and keeps a taken message", async () => {
         gateRunning = false;
         provider = scriptedModel([callTools(toolCall("wg1", "gate", {})), reply([text("Done.")])]).provider;
@@ -3369,6 +3438,7 @@ describe("the hooks of the host at the start of a turn", () => {
         const handle = await recoverAtCrashPoint(turnId, () => parkedWrite, { ended });
         await handle.getResult();
 
+        expect(await turnRecords(threadId)).toEqual([{ status: "done", reason: null }]);
         // The hook runs at least once for each process that runs the turn.
         expect(startedTurns.filter((turn) => turn.turnId === turnId).length).toBeGreaterThanOrEqual(2);
     });
@@ -3423,6 +3493,20 @@ describe("the credential of a sub-agent child", () => {
 });
 
 describe("the interrupt of a model request", () => {
+    it("gives sent for a turn that a different process runs", async () => {
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        await newThreadOf(threadId);
+        const turnId = `remote-${rig.nextWorkflowId()}`;
+        await DBOS.startWorkflow(standInTurn, { workflowID: turnId })({ threadId });
+        try {
+            expect(await turns.interrupt(turnId)).toEqual({ kind: "no_request" });
+            (await putItem(rig.pool, doneItemOf(threadId, `${threadId}-remote`)))._unsafeUnwrap();
+            expect(await turns.interrupt(turnId)).toEqual({ kind: "sent" });
+        } finally {
+            await DBOS.cancelWorkflow(turnId);
+        }
+    });
+
     it("finds no request after the request failed", async () => {
         let failed = false;
         const controlled = controlledModel([
@@ -3505,6 +3589,33 @@ describe("the interrupt of a model request", () => {
             ["assistant", "The whole answer."],
         ]);
         expect(await turns.interrupt(turnId)).toEqual({ kind: "not_found" });
+    });
+});
+
+describe("the background item of a listed call", () => {
+    it("gives the deadline of a call in the work list", async () => {
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        await newThreadOf(threadId);
+        const callId = `${threadId}:deadline`;
+        const deadline = new Date(Date.now() + 3_600_000);
+        (
+            await insertCall(rig.pool, {
+                callId,
+                threadId,
+                turnId: "turn-before",
+                toolCallId: "tc-deadline",
+                tool: "slow_lookup",
+                identity: { executorId: "host-test", incarnation: "test" },
+                leaseMs: 60_000,
+                deadlineAt: deadline,
+            })
+        )._unsafeUnwrap();
+        try {
+            const listed = (await work.list(ANALYSIS)).find((item) => item.workId === callId);
+            expect(listed?.call).toMatchObject({ state: "running", deadlineAt: deadline.toISOString(), actions: ["stop"] });
+        } finally {
+            await rig.pool.query("UPDATE cortex_background_calls SET state = 'canceled' WHERE call_id = $1", [callId]);
+        }
     });
 });
 
