@@ -3438,7 +3438,7 @@ describe("the interrupt of a model request", () => {
 });
 
 describe("the attention of a thread", () => {
-    it("gives message for a held wake item, in the stream and in the work, and a message of a person clears it", async () => {
+    it("gives results for a held wake item, in the stream and in the work, and a message of a person clears them", async () => {
         credentialAfterRestart = undefined;
         const threadId = `thread-${rig.nextWorkflowId()}`;
         await newThreadOf(threadId);
@@ -3448,9 +3448,9 @@ describe("the attention of a thread", () => {
             await turns.background.wake(threadId);
 
             const attention = await turns.attentionOf(threadId);
-            expect(attention).toMatchObject({ reason: "message", what: "slow_lookup finished" });
+            expect(attention).toMatchObject({ reason: "results", what: "slow_lookup finished" });
             expect((await work.attention(ANALYSIS)).find((entry) => entry.threadId === threadId)?.attention).toEqual(attention ?? undefined);
-            await waitUntil(() => reader.events().some((event) => event.type === "attention" && event.attention?.reason === "message"));
+            await waitUntil(() => reader.events().some((event) => event.type === "attention" && event.attention?.reason === "results"));
 
             credentialAfterRestart = makeLocalAuth();
             provider = scriptedModel([reply([text("Seen.")])]).provider;
