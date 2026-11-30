@@ -2297,7 +2297,7 @@ describe("the stream of the thread is the one writer of the live state", () => {
         await send({ sessionId: SID, analysisId: AID, userText: "later" }, server);
         const id = present(messages[0]).id;
 
-        await server.event({ type: "item", itemId: id, kind: "user.message", source: "user", state: "withdrawn", cursor: "c1" });
+        await server.event({ type: "item", itemId: id, kind: "user.message", source: "user", display: { title: "later" }, state: "withdrawn", cursor: "c1" });
         expect(messages[0]?.delivery).toBe("not_delivered");
     });
 
