@@ -49,7 +49,7 @@ describe("streamed assistant text survives finalization (rendered)", () => {
             const channel = channelOf<ThreadStreamEvent>();
             const stream: ThreadStreamOpts = {
                 streamThread: () => okAsync(channel.frames),
-                fetchBackground: () => okAsync({ items: [] }),
+                fetchBackground: () => okAsync({ items: [], total: 0, page: 0, perPage: 0, hasMore: false }),
                 fetchTurn: (analysisId, threadId, turnId) =>
                     okAsync({ turnId, threadId, analysisId, startedAt: "2026-10-02T00:00:00.000Z", status: "done", opened: true }),
                 sleep: (_ms, signal) => new Promise((resolve) => signal.addEventListener("abort", () => resolve(), { once: true })),

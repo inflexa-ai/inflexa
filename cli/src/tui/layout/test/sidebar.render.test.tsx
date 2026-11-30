@@ -390,7 +390,7 @@ describe("Sidebar SESSION section", () => {
         const channel = channelOf<ThreadStreamEvent>();
         void openThreadStream(SESSION_ANALYSIS_ID, THREAD_ID, {
             streamThread: () => okAsync(channel.frames),
-            fetchBackground: () => okAsync({ items: [] }),
+            fetchBackground: () => okAsync({ items: [], total: 0, page: 0, perPage: 0, hasMore: false }),
             fetchTurn: () => errAsync(serverGone),
             sleep: (_ms, signal) => new Promise((resolve) => signal.addEventListener("abort", () => resolve(), { once: true })),
         });

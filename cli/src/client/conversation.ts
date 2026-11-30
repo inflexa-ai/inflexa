@@ -132,7 +132,8 @@ export function retractTurn(
 
 /**
  * `GET {T}/turns/:turnId?wait=end`: the summary of a turn after its end. The server records the end a moment after the
- * stream of the turn ends, thus the answer waits for that record, at most 5 s. A turn that still runs then reads `running`.
+ * thread stream gives `turn-ended`, thus the answer waits for that record, at most 5 s. A turn that still runs then reads
+ * `running`.
  */
 export function fetchEndedTurn(
     analysisId: string,
@@ -145,7 +146,8 @@ export function fetchEndedTurn(
 
 /**
  * `POST {T}/turns/:turnId/interrupt`: stop the model request of the turn, thus it takes the queued messages now. The
- * turn runs on. 404 `not_found` for a turn that does not hold the thread.
+ * turn runs on. A turn that ended, or that does not hold the thread, gives 200 with the outcome `not_found`. A turn that
+ * a different process runs gives 202 `sent`.
  */
 export function interruptTurn(
     analysisId: string,
