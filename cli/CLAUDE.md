@@ -710,8 +710,10 @@ spec is the contract.
 - **The chat routes.** `POST {T}/chat` takes `{ messageId, message }` and answers
   202 with `{ messageId, turnId, disposition }`. It gives no frame. `GET {T}/stream`
   gives the events of the thread across its turns: `turn-started`, `frame`,
-  `turn-ended`, `item`, and `background-item`. Each event carries its cursor as the
-  SSE `id`, and `Last-Event-ID` continues after it. `GET {T}/background` lists the
+  `turn-ended`, `item`, `background-item`, `call-part`, and `attention`. A
+  `call-part` event gives one live part of a background call. An `attention` event
+  gives why the thread waits for a person. Each event carries its cursor as the SSE
+  `id`, and `Last-Event-ID` continues after it. `GET {T}/background` lists the
   background calls, `DELETE {T}/inbox/:messageId` withdraws a message that waits,
   and `POST {A}/work/:workId/stop` stops a background call and not its turn.
 - **The other clients.** The stream of the open thread gives each turn of the

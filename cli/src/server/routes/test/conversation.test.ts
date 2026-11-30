@@ -992,7 +992,7 @@ describe("GET {T}/background", () => {
         };
         const response = await routesWith({ boot: readyBoot(fakeGateway([]), { background: [item] }) }).request(`/${A}/threads/${T}/background`);
         expect(response.status).toBe(200);
-        expect(await response.json()).toEqual({ items: [item] });
+        expect(await response.json()).toEqual({ items: [item], total: 1, page: 0, perPage: 1, hasMore: false });
     });
 });
 

@@ -581,7 +581,7 @@ At the end of each turn that a message opened, the server MUST record the summar
 
 ### Requirement: The stream of a thread carries its turns across their ends
 
-`GET {T}/stream` MUST give the events of the harness thread stream, live, until the client leaves. The events are `turn-started`, `frame`, `turn-ended`, `item`, and `background-item`. A wake turn, and a turn of each client, MUST come on the same stream. A thread with no row MUST stream, and an archived thread or a thread of a different analysis MUST get 404. A `Last-Event-ID` that is not a cursor of this stream MUST get 400 `validation_error`.
+`GET {T}/stream` MUST give the events of the harness thread stream, live, until the client leaves. The events are `turn-started`, `frame`, `turn-ended`, `item`, `background-item`, `call-part`, and `attention`. A `call-part` event gives one live part of a background call. An `attention` event gives why the thread waits for a person, or `null`. A wake turn, and a turn of each client, MUST come on the same stream. A thread with no row MUST stream, and an archived thread or a thread of a different analysis MUST get 404. A `Last-Event-ID` that is not a cursor of this stream MUST get 400 `validation_error`.
 
 The newest page of `GET {T}/messages` MUST carry the cursor of the stream of the thread in `cursor`, read before the page. An older page MUST carry `null`. A client opens the stream from that cursor, thus no turn falls between the page and the stream.
 
@@ -603,7 +603,7 @@ The newest page of `GET {T}/messages` MUST carry the cursor of the stream of the
 
 ### Requirement: The server gives the background calls and the inbox of a thread
 
-`GET {T}/background` MUST give the descriptors of the background calls of the thread: the calls that run, then the calls that ended in the last 24 hours. `POST {A}/work/:workId/stop` MUST stop one active work of the analysis. For a background call, the stop MUST end the call and not its turn. `DELETE {T}/inbox/:messageId` MUST withdraw a message that waits in the inbox, and it MUST give `withdrawn`, `not_new`, or `not_found`.
+`GET {T}/background` MUST give the descriptors of the background calls of the thread: the calls that run, then the calls that ended in the last 24 hours. The harness caps the list at 50 items. Thus the answer MUST be one page of the list shape, with the key `items`, the page 0, and `perPage` equal to the count of the items. `POST {A}/work/:workId/stop` MUST stop one active work of the analysis. For a background call, the stop MUST end the call and not its turn. `DELETE {T}/inbox/:messageId` MUST withdraw a message that waits in the inbox, and it MUST give `withdrawn`, `not_new`, or `not_found`.
 
 #### Scenario: The stop of a background call
 

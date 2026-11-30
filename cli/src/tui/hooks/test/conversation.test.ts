@@ -191,7 +191,7 @@ function fakeServer(end: End, drive: (emit: Emit, sendFrame: SendFrame) => void 
             return okAsync({ turnId, outcome: "aborting" });
         },
         streamThread: () => okAsync(channel.frames),
-        fetchBackground: () => okAsync({ items: [] }),
+        fetchBackground: () => okAsync({ items: [], total: 0, page: 0, perPage: 0, hasMore: false }),
         fetchTurn: (analysisId, threadId, turnId) => okAsync({ turnId, threadId, analysisId, startedAt: "2026-10-02T00:00:00.000Z", ...end }),
         // The fake stream never breaks, thus a wait ends only with the stream.
         sleep: (_ms, signal) => new Promise((resolve) => signal.addEventListener("abort", () => resolve(), { once: true })),

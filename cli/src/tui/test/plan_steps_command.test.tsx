@@ -92,7 +92,7 @@ describe("plan.explore-steps", () => {
         });
         const opts: ThreadStreamOpts = {
             streamThread: () => okAsync(eventsOf(events)),
-            fetchBackground: () => okAsync({ items: [] }),
+            fetchBackground: () => okAsync({ items: [], total: 0, page: 0, perPage: 0, hasMore: false }),
             fetchTurn: () => {
                 ended();
                 return okAsync({

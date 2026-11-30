@@ -473,7 +473,8 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
         if (known.value === "gone") return threadNotFound(c);
         const items = await ResultAsync.fromPromise(runtimeHandle.chatTurns.backgroundOf(threadId), (cause) => cause);
         return items.match(
-            (list) => c.json<BackgroundList>({ items: list }),
+            // The harness caps the list at 50 items, thus one page holds the whole list.
+            (list) => c.json<BackgroundList>(listEnvelope("items", list, list.length, { page: 0, perPage: list.length })),
             (cause) => internalError(c, cause, "list the background calls"),
         );
     });

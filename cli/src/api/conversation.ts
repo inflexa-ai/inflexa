@@ -226,10 +226,11 @@ export type ThreadStreamEvent = ThreadEventBody & { cursor: string };
 /** A background call of a thread: the harness `BackgroundItem`. The times are ISO 8601. */
 export type BackgroundItem = HarnessBackgroundItem;
 
-/** The body of `GET {T}/background`: the running calls of the thread, then the calls that ended in the last 24 hours. */
-export type BackgroundList = {
-    items: BackgroundItem[];
-};
+/**
+ * The body of `GET {T}/background`: the running calls of the thread, then the calls that ended in the last 24 hours. The
+ * harness caps the list at 50 items, thus one page holds the whole list.
+ */
+export type BackgroundList = ListEnvelope<"items", BackgroundItem>;
 
 /** The delivery state of a message in an `item` event of the stream of a thread. */
 export type ThreadItemState = ItemDelivery;
