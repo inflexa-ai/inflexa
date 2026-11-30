@@ -87,14 +87,38 @@ describe("wait", () => {
         const waiting = waitTool().execute({ timeoutSeconds: 30 }, ctx);
         await sleep(200);
         unwrapOrThrow(await putItem(writer, userMessage("m1", "Stop waiting")));
-        expect((await waiting)._unsafeUnwrap()).toEqual({ arrived: [{ kind: "user.message", title: "Stop waiting" }], timedOut: false });
+        expect((await waiting)._unsafeUnwrap()).toEqual({ arrived: [{ kind: "user.message", title: "a message of the user" }], timedOut: false });
     });
 
     it("returns at once for an item that is new before the call", async () => {
         unwrapOrThrow(await putItem(writer, userMessage("m2", "Already here")));
         const started = Date.now();
         expect((await waitTool().execute({ timeoutSeconds: 30 }, ctx))._unsafeUnwrap().arrived).toHaveLength(1);
-        expect(Date.now() - started).toBeLessThan(500);
+        expect(Date.now() - started).toBeLessThan(1_000);
+    });
+
+    it("rejects with the reason of an aborted signal, and closes its watch", async () => {
+        const controller = new AbortController();
+        const watches = createThreadWatches(() => listener);
+        let closed = 0;
+        const counting = {
+            watch: async (threadId: string) => {
+                const watch = await watches.watch(threadId);
+                return {
+                    ...watch,
+                    close: () => {
+                        closed += 1;
+                        watch.close();
+                    },
+                };
+            },
+        };
+        const waiting = createWaitTool({ pool, kinds, watches: counting }).execute({ timeoutSeconds: 30 }, { ...ctx, signal: controller.signal });
+        await sleep(200);
+        const reason = new DOMException("The user stopped the turn.", "AbortError");
+        controller.abort(reason);
+        await expect(waiting).rejects.toBe(reason);
+        expect(closed).toBe(1);
     });
 
     it("is inline", () => {

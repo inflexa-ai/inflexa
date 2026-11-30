@@ -1,5 +1,9 @@
 # Spec Delta
 
+## Purpose
+
+Expose bounded, unambiguous run listing and targeted inspection. The inspection never waits: the end of a run reaches the subscribed threads as an item of their inbox.
+
 ## REMOVED Requirements
 
 ### Requirement: Targeted inspection can wait for terminal state within a cutoff
