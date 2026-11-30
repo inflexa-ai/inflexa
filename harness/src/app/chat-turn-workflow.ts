@@ -385,7 +385,7 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             if (put.isErr()) return { kind: "prepare_failed", cause: put.error };
             // An open that fails after the put takes its message back, thus no later turn takes it.
             const withdraw = async (): Promise<void> => {
-                const withdrawn = await withdrawItem(deps.pool, itemId);
+                const withdrawn = await withdrawItem(deps.pool, request.threadId, itemId);
                 if (withdrawn.isErr()) logger.warn("the message of a failed open stayed in the inbox", { threadId: request.threadId, op: withdrawn.error.op });
             };
             const claim = await claimThreadForUser(deps.pool, { threadId: request.threadId, turnId, userId: session.identity.user, stillRuns });
@@ -473,13 +473,13 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             const [{ threadId, openingItemId }] = input.data;
             // A stop before the first take finds the message of the turn new, and a wake must not run it again.
             if (openingItemId !== undefined) {
-                const withdrawn = await withdrawItem(deps.pool, openingItemId);
+                const withdrawn = await withdrawItem(deps.pool, threadId, openingItemId);
                 if (withdrawn.isErr()) logger.warn("the message of a canceled turn was not withdrawn", { turnId, op: withdrawn.error.op });
             }
             const closed = await closeOpenTurnRecords(deps.pool, threadId);
             if (closed.isErr()) logger.warn("the record of a canceled turn did not close", { turnId, op: closed.error.op });
             // A cancel between the take and the store of the items loses them, thus they return to the inbox.
-            const returned = await returnUnstoredItems(deps.pool, turnId);
+            const returned = await returnUnstoredItems(deps.pool, threadId, turnId);
             if (returned.isErr()) logger.warn("the items of a canceled turn did not return", { turnId, op: returned.error.op });
             await releaseThreadOfTurn(deps.pool, threadId, turnId).unwrapOr(undefined);
             // The canceled turn never reaches its own wake, thus the items that wait claim the free thread here.

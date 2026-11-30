@@ -33,13 +33,19 @@ One stream for each thread that a host keeps open across turns. It carries the t
 
 ### Requirement: A read continues from a cursor
 
-The cursor MUST hold the id of the turn, the frame offset inside the turn, the sequence of the last item event, and the sequence of the last background event. The frame offset after the `turn-ended` of a turn MUST be `-1`. A read with `after` MUST yield no event at or before the cursor, and it MUST yield each event after it. A read with `after` inside a turn MUST continue the stream of that turn at the frame offset, also when the turn has no record. A read with no `after` MUST start at the turn in flight or at the next turn, and it MUST yield the live background items first as a snapshot.
+The cursor MUST hold the id of the turn, the record offset inside the turn, the index of the last frame inside that record, the sequence of the last item event, and the sequence of the last background event. The frame offset after the `turn-ended` of a turn MUST be `-1`. A read with `after` MUST yield no event at or before the cursor, and it MUST yield each event after it. A read with `after` inside a turn MUST continue the stream of that turn at the record offset, also when the turn has no record. It MUST skip the frames of that record up to and including the frame index. A read with no `after` MUST start at the turn in flight or at the next turn, and it MUST yield the live background items first as a snapshot.
 
 #### Scenario: A reconnect replays nothing twice
 
 - **GIVEN** a reader that received 10 frames of a turn and stopped
 - **WHEN** a new read starts with the cursor of the tenth frame
 - **THEN** the read yields the eleventh frame first
+
+#### Scenario: A reconnect inside a record
+
+- **GIVEN** a record of the turn stream that holds 3 frames, and a cursor at the frame index 1 of that record
+- **WHEN** a read starts with that cursor
+- **THEN** the read yields the third frame of that record first
 
 #### Scenario: A reconnect inside a turn with no record
 

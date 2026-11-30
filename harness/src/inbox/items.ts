@@ -5,11 +5,11 @@
  * each item that arrived since. The record of the durable step of the take gives a replay the same items.
  */
 
-import type { ResultAsync } from "neverthrow";
+import { okAsync, type ResultAsync } from "neverthrow";
 import { z } from "zod";
 
 import { tryMutation, withTransaction, type Connectable, type DbError, type TransactionQuerier } from "../lib/db-result.js";
-import type { Querier } from "../state/db.js";
+import { lockThreadEvents, NEXT_EVENT_SEQ, signalThreads } from "./thread-events.js";
 
 export const ItemPayloadSchema = z.record(z.string(), z.json());
 export type ItemPayload = z.infer<typeof ItemPayloadSchema>;
@@ -80,6 +80,12 @@ export function byTakeOrder(a: InboxItem, b: InboxItem): number {
 
 /** Put one item inside the transaction of the caller, for example with the end of a background call. */
 export function putItemWith(client: TransactionQuerier, item: InboxItemInput): ResultAsync<PutOutcome, DbError> {
+    return lockThreadEvents(client, [item.threadId])
+        .andThen(() => insertItem(client, item))
+        .andThen((outcome) => (outcome === "duplicate" ? okAsync(outcome) : signalThreads(client, [item.threadId], "item").map(() => outcome)));
+}
+
+function insertItem(client: TransactionQuerier, item: InboxItemInput): ResultAsync<PutOutcome, DbError> {
     return tryMutation("inbox.put", async (): Promise<PutOutcome> => {
         const fresh = await client.query("INSERT INTO cortex_inbox_item_ids (item_id, thread_id) VALUES ($1, $2) ON CONFLICT DO NOTHING", [
             item.id,
@@ -110,7 +116,7 @@ export function putItemWith(client: TransactionQuerier, item: InboxItemInput): R
             `INSERT INTO cortex_inbox_items (item_id, thread_id, kind, source, wake, priority, coalesce_key, payload, payload_ref)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9)
              ON CONFLICT (thread_id, coalesce_key) WHERE state = 'new' AND coalesce_key IS NOT NULL
-             DO UPDATE SET count = cortex_inbox_items.count + 1, payload = EXCLUDED.payload, payload_ref = EXCLUDED.payload_ref,
+             DO UPDATE SET count = cortex_inbox_items.count + 1, payload = EXCLUDED.payload, payload_ref = EXCLUDED.payload_ref, updated_seq = ${NEXT_EVENT_SEQ},
                  wake = cortex_inbox_items.wake OR EXCLUDED.wake, priority = LEAST(cortex_inbox_items.priority, EXCLUDED.priority)
              RETURNING (xmax = 0) AS inserted`,
             values,
@@ -129,14 +135,25 @@ export function putItem(pool: Connectable, item: InboxItemInput): ResultAsync<Pu
  * message thus does not start again, and the next turn of a person takes it. The write of a round marks each item
  * that it stores, and it drops the message of an item that this return got first.
  */
-export function returnUnstoredItems(pool: Querier, turnId: string): ResultAsync<void, DbError> {
-    return tryMutation("inbox.returnUnstored", () =>
-        pool.query(
-            `UPDATE cortex_inbox_items SET state = 'new', wake = false, taken_by_turn = NULL, taken_at_step = NULL, taken_at = NULL
-              WHERE taken_by_turn = $1 AND state = 'taken' AND stored_at IS NULL`,
-            [turnId],
-        ),
-    ).map(() => undefined);
+export function returnUnstoredItems(pool: Connectable, threadId: string, turnId: string): ResultAsync<void, DbError> {
+    return withTransaction(pool, "inbox.returnUnstored", (client) =>
+        lockThreadEvents(client, [threadId])
+            .andThen(() =>
+                tryMutation("inbox.returnUnstored.items", () =>
+                    client.query(
+                        `UPDATE cortex_inbox_items SET state = 'new', wake = false, taken_by_turn = NULL, taken_at_step = NULL, taken_at = NULL,
+                             returned_at = clock_timestamp(), updated_seq = ${NEXT_EVENT_SEQ}
+                          WHERE thread_id = $1 AND taken_by_turn = $2 AND state = 'taken' AND stored_at IS NULL`,
+                        [threadId, turnId],
+                    ),
+                ),
+            )
+            .andThen((result) => signalIfChanged(client, threadId, result.rowCount)),
+    );
+}
+
+function signalIfChanged(client: TransactionQuerier, threadId: string, changed: number | null): ResultAsync<void, DbError> {
+    return (changed ?? 0) > 0 ? signalThreads(client, [threadId], "item") : okAsync(undefined);
 }
 
 /** The turn and the step of a take. The same key gives the same items again. */
@@ -146,21 +163,40 @@ export type TakeKey = { readonly turnId: string; readonly step: string };
  * Take each new item of the thread for the turn at one step, in the order of the priority, then of the arrival. A take
  * with the key of an earlier take also gives the items of that take.
  */
-export function takeItems(pool: Querier, threadId: string, key: TakeKey): ResultAsync<InboxItem[], DbError> {
-    return tryMutation("inbox.take", async () => {
-        const { rows } = await pool.query(
-            `UPDATE cortex_inbox_items SET state = 'taken', taken_by_turn = $2, taken_at_step = $3, taken_at = clock_timestamp()
-              WHERE thread_id = $1 AND (state = 'new' OR (state = 'taken' AND taken_by_turn = $2 AND taken_at_step = $3))
-              RETURNING ${ITEM_COLUMNS}`,
-            [threadId, key.turnId, key.step],
-        );
-        return rows.map(itemOf).sort(byTakeOrder);
-    });
+export function takeItems(pool: Connectable, threadId: string, key: TakeKey): ResultAsync<InboxItem[], DbError> {
+    return withTransaction(pool, "inbox.take", (client) =>
+        lockThreadEvents(client, [threadId])
+            .andThen(() =>
+                tryMutation("inbox.take.items", async () => {
+                    // Each writer of an item of the thread holds the event lock, thus the count of new items stays true.
+                    const fresh = await client.query("SELECT 1 FROM cortex_inbox_items WHERE thread_id = $1 AND state = 'new'", [threadId]);
+                    // A second take with the same key changes no item that it took before, thus it gives no new event.
+                    const { rows } = await client.query(
+                        `UPDATE cortex_inbox_items SET state = 'taken', taken_by_turn = $2, taken_at_step = $3, taken_at = clock_timestamp(),
+                             updated_seq = CASE WHEN state = 'new' THEN ${NEXT_EVENT_SEQ} ELSE updated_seq END
+                          WHERE thread_id = $1 AND (state = 'new' OR (state = 'taken' AND taken_by_turn = $2 AND taken_at_step = $3))
+                          RETURNING ${ITEM_COLUMNS}`,
+                        [threadId, key.turnId, key.step],
+                    );
+                    return { rows, fresh: fresh.rowCount };
+                }),
+            )
+            .andThen(({ rows, fresh }) => signalIfChanged(client, threadId, fresh).map(() => rows.map(itemOf).sort(byTakeOrder))),
+    );
 }
 
 /** Withdraw an item that is still `new`, for example the message of an open that failed after its put. */
-export function withdrawItem(pool: Querier, itemId: string): ResultAsync<void, DbError> {
-    return tryMutation("inbox.withdraw", () =>
-        pool.query("UPDATE cortex_inbox_items SET state = 'withdrawn' WHERE item_id = $1 AND state = 'new'", [itemId]),
-    ).map(() => undefined);
+export function withdrawItem(pool: Connectable, threadId: string, itemId: string): ResultAsync<void, DbError> {
+    return withTransaction(pool, "inbox.withdraw", (client) =>
+        lockThreadEvents(client, [threadId])
+            .andThen(() =>
+                tryMutation("inbox.withdraw.item", () =>
+                    client.query(
+                        `UPDATE cortex_inbox_items SET state = 'withdrawn', updated_seq = ${NEXT_EVENT_SEQ} WHERE thread_id = $1 AND item_id = $2 AND state = 'new'`,
+                        [threadId, itemId],
+                    ),
+                ),
+            )
+            .andThen((result) => signalIfChanged(client, threadId, result.rowCount)),
+    );
 }

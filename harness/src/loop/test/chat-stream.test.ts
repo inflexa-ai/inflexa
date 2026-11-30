@@ -10,7 +10,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import { DBOS, Error as DBOSErrors } from "@dbos-inc/dbos-sdk";
-import { closeDurableStream, type DurableStreamRecord } from "@dbos-inc/vercel-ai";
+import { closeDurableStream, writeDurableStream, type DurableStreamRecord } from "@dbos-inc/vercel-ai";
 import type { UIMessageChunk } from "ai";
 import { convertArrayToReadableStream, MockLanguageModelV4 } from "ai/test";
 import { err, ok } from "neverthrow";
@@ -32,7 +32,9 @@ import {
     createTurnStreamWriter,
     framesOfChunk,
     readChatTurn,
+    readTurnStream,
     type TurnFrame,
+    type TurnStreamEvent,
     SUB_AGENT_STREAM_PART,
     type ChatStreamSource,
 } from "../chat-stream.js";
@@ -112,6 +114,24 @@ const manyFramesWorkflow = DBOS.registerWorkflow(
         await closeDurableStream(CHAT_STREAM_KEY, "stop");
     },
     { name: "chat-stream-many-frames" },
+);
+
+const RECORD_IDS = ["r1", "r2", "r3"];
+
+/** One record that holds three frames, then the end. */
+const oneRecordWorkflow = DBOS.registerWorkflow(
+    async (): Promise<void> => {
+        const writer = createTurnStreamWriter(ROOT, () => undefined);
+        await writer.write({ type: "message-start", messageId: "a-1", role: "assistant", source: ROOT });
+        await writeDurableStream(
+            CHAT_STREAM_KEY,
+            RECORD_IDS.map((toolUseId) => chunkOfFrame({ type: "tool-started", source: ROOT, toolUseId, name: "lookup" })),
+        );
+        await writer.write({ type: "finish", source: ROOT, finishReason: "stop" });
+        await writer.settle();
+        await closeDurableStream(CHAT_STREAM_KEY, "stop");
+    },
+    { name: "chat-stream-one-record" },
 );
 
 const RETRY_ATTEMPTS = Array.from({ length: 12 }, (_, index) => index + 1);
@@ -269,6 +289,22 @@ describe("the durable stream of a chat turn", () => {
         expect(later.map((frame) => (frame.type === "tool-started" ? frame.toolUseId : frame.type))).toEqual([...MANY_IDS.slice(11), "finish"]);
         expect(later).toEqual(all.slice(11));
         expect(later[0]?.source).toEqual(ROOT);
+    });
+
+    it("skips the frames of a record up to the frame index of a reconnect, and gives the third frame of three first", async () => {
+        const turnId = rig.nextWorkflowId("chat-stream-index-");
+        await (await DBOS.startWorkflow(oneRecordWorkflow, { workflowID: turnId })()).getResult();
+        const frames: Extract<TurnStreamEvent, { kind: "frame" }>[] = [];
+        for await (const event of readTurnStream(turnId, {})) if (event.kind === "frame") frames.push(event);
+        const second = frames.find((event) => event.frame.type === "tool-started" && event.frame.toolUseId === "r2");
+        expect(second?.index).toBe(1);
+
+        const later: string[] = [];
+        for await (const event of readTurnStream(turnId, { offset: second?.offset, afterIndex: second?.index })) {
+            if (event.kind === "frame") later.push(event.frame.type === "tool-started" ? event.frame.toolUseId : event.frame.type);
+        }
+
+        expect(later).toEqual(["r3", "finish"]);
     });
 
     it("gives the same frames on a second read", async () => {

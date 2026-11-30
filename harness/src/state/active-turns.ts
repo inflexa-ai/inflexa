@@ -4,9 +4,10 @@
  * after a cancel, gives way to the next turn.
  */
 
-import type { ResultAsync } from "neverthrow";
+import { okAsync, type ResultAsync } from "neverthrow";
 import { z } from "zod";
 
+import { signalThreads } from "../inbox/thread-events.js";
 import { tryMutation, tryQuery, type DbError } from "../lib/db-result.js";
 import type { Querier } from "./db.js";
 
@@ -56,7 +57,7 @@ export function claimThreadForTurn(
 export function closeOpenTurnRecords(pool: Querier, threadId: string): ResultAsync<void, DbError> {
     return tryMutation("activeTurns.closeOpen", () =>
         pool.query("UPDATE cortex_thread_turns SET status = 'aborted', closed_at = NOW() WHERE thread_id = $1 AND status = 'open'", [threadId]),
-    ).map(() => undefined);
+    ).andThen((closed) => ((closed.rowCount ?? 0) > 0 ? signalThreads(pool, [threadId], "turn") : okAsync(undefined)));
 }
 
 const TurnOfThreadRowSchema = z.object({

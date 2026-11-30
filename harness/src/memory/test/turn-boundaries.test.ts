@@ -252,7 +252,7 @@ describe("the items of a turn in its writes", () => {
         // The turn stores the item `kept`. Then a stop returns the rest, and then a late write of the same turn holds `late`.
         const opening = group(withTurnStart(doneItem("kept"), "notification"), assistant("one"));
         (await history.writeTurn("items-thread", { opening, rounds: [], items: { turnId: "turn-1" } }))._unsafeUnwrap();
-        (await returnUnstoredItems(pool, "turn-1"))._unsafeUnwrap();
+        (await returnUnstoredItems(pool, "items-thread", "turn-1"))._unsafeUnwrap();
         (
             await history.writeTurn("items-thread", { startSeq: 0, rounds: [group(doneItem("late"), assistant("two"))], items: { turnId: "turn-1" } })
         )._unsafeUnwrap();
@@ -269,7 +269,7 @@ describe("the items of a turn in its writes", () => {
     it("stores nothing for a turn whose opening message a stop returned before the first write", async () => {
         (await putItem(pool, { ...itemOf("opener"), kind: "user.message", source: "user" }))._unsafeUnwrap();
         (await takeItems(pool, "items-thread", { turnId: "turn-2", step: "opening" }))._unsafeUnwrap();
-        (await returnUnstoredItems(pool, "turn-2"))._unsafeUnwrap();
+        (await returnUnstoredItems(pool, "items-thread", "turn-2"))._unsafeUnwrap();
 
         const written = (
             await history.writeTurn("items-thread", {

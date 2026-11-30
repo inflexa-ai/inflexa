@@ -31,6 +31,7 @@ import type { TokenUsageRollup } from "../contracts/usage.js";
 import { stripNulCharacters } from "../input-sanitization.js";
 import { type Connectable, type DbError, type TransactionQuerier, tryMutation, tryQuery, withTransaction } from "../lib/db-result.js";
 import type { Logger } from "../lib/logger.js";
+import { signalThreads } from "../inbox/thread-events.js";
 import { presentFirst } from "../lib/present.js";
 import type { Querier } from "../state/db.js";
 import { hasReportedUsage } from "../loop/metrics.js";
@@ -948,6 +949,7 @@ export function createThreadHistory(pool: ThreadHistoryPool, logger?: Logger): T
                     }
                 }
                 if (close !== undefined) steps.push(() => closeTurnRecord(client, threadId, startSeq, close));
+                if (write.opening !== undefined || close !== undefined) steps.push(() => signalThreads(client, [threadId], "turn"));
                 steps.push(() => touchThread(client, threadId, "thread-history.writeTurn"));
                 return steps.reduce((chain, step) => chain.andThen(step), okVoid()).map((): TurnWriteResult => ({ kind: "written", startSeq }));
             });

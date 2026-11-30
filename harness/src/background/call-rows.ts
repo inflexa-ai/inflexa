@@ -10,7 +10,8 @@ import { errAsync, okAsync, type ResultAsync } from "neverthrow";
 import { z } from "zod";
 
 import { putItemWith, type InboxItemInput } from "../inbox/items.js";
-import { tryMutation, tryQuery, withTransaction, type Connectable, type DbError } from "../lib/db-result.js";
+import { lockThreadEvents, NEXT_EVENT_SEQ, signalThreads } from "../inbox/thread-events.js";
+import { tryMutation, tryQuery, withTransaction, type Connectable, type DbError, type TransactionQuerier } from "../lib/db-result.js";
 import type { Querier } from "../state/db.js";
 
 /** The process: its DBOS executor, and the incarnation of this run of the process. A restart gets a new incarnation. */
@@ -29,10 +30,20 @@ export type CallState = "running" | "done" | "failed" | "canceled" | "interrupte
  * executor and of an earlier incarnation (a restart), or when its lease expired (a process that never comes back).
  * The partial index on `state = 'running'` serves it, thus its cost grows with the live calls and not with the history.
  */
-export const SWEEP_INTERRUPTED_SQL = `UPDATE cortex_background_calls SET state = 'interrupted', ended_reason = 'process', ended_at = clock_timestamp()
+export const SWEEP_INTERRUPTED_SQL = `UPDATE cortex_background_calls
+    SET state = 'interrupted', ended_reason = 'process', ended_at = clock_timestamp(), updated_seq = ${NEXT_EVENT_SEQ}
   WHERE state = 'running' AND class = 'memory'
     AND ((executor_id = $1 AND incarnation <> $2) OR lease_expires_at < clock_timestamp())
+    AND thread_id = ANY($3::text[])
   RETURNING call_id, short_id, thread_id, tool`;
+
+/** The threads of the calls that the sweep marks. The sweep takes their event locks before it marks a call. */
+const SWEEP_THREADS_SQL = `SELECT DISTINCT thread_id FROM cortex_background_calls
+  WHERE state = 'running' AND class = 'memory'
+    AND ((executor_id = $1 AND incarnation <> $2) OR lease_expires_at < clock_timestamp())`;
+
+/** The DIRECT end of a child: a call that never moved to the background. Its row only keeps a later promote away. */
+export const DIRECT_END_REASON = "direct";
 
 /** The short id of a call in the texts of the model. A longer form serves a thread where the short form is taken. */
 export function shortIdOf(callId: string, length = 4): string {
@@ -56,36 +67,44 @@ const ShortRowSchema = z.object({ short_id: z.string() });
  * Write the row of a promoted call, before its placeholder returns. A step that runs again after a crash takes the row
  * of the call for its own incarnation. Gives the short id of the call.
  */
-export function insertCall(pool: Querier, call: NewCall): ResultAsync<string, DbError> {
+export function insertCall(pool: Connectable, call: NewCall): ResultAsync<string, DbError> {
     const attempt = (length: number): ResultAsync<string | undefined, DbError> =>
-        tryMutation("background.insertCall", async () => {
-            const { rows } = await pool.query(
-                `INSERT INTO cortex_background_calls (call_id, short_id, thread_id, turn_id, tool_call_id, tool, class, state, executor_id, incarnation,
-                     lease_expires_at, deadline_at)
-                 VALUES ($1, $2, $3, $4, $5, $6, 'memory', 'running', $7, $8, clock_timestamp() + make_interval(secs => $9::float8 / 1000), $10)
-                 ON CONFLICT (call_id) DO UPDATE SET state = 'running', executor_id = EXCLUDED.executor_id, incarnation = EXCLUDED.incarnation,
-                     lease_expires_at = EXCLUDED.lease_expires_at, ended_reason = NULL, ended_at = NULL
-                 RETURNING short_id`,
-                [
-                    call.callId,
-                    shortIdOf(call.callId, length),
-                    call.threadId,
-                    call.turnId,
-                    call.toolCallId,
-                    call.tool,
-                    call.identity.executorId,
-                    call.identity.incarnation,
-                    call.leaseMs,
-                    call.deadlineAt ?? null,
-                ],
-            );
-            return ShortRowSchema.parse(rows[0]).short_id;
-        }).orElse((error) =>
+        withTransaction(pool, "background.insertCall", (client) =>
+            lockThreadEvents(client, [call.threadId])
+                .andThen(() => insertCallRow(client, call, length))
+                .andThen((shortId) => signalThreads(client, [call.threadId], "call").map(() => shortId)),
+        ).orElse((error) =>
             error.type === "constraint_violation" && error.constraint === "idx_cortex_background_calls_short"
                 ? okAsync<string | undefined, DbError>(undefined)
                 : errAsync(error),
         );
     return attempt(4).andThen((shortId) => (shortId === undefined ? attempt(12).map((long) => long ?? call.callId) : okAsync(shortId)));
+}
+
+function insertCallRow(client: TransactionQuerier, call: NewCall, length: number): ResultAsync<string, DbError> {
+    return tryMutation("background.insertCall.row", async () => {
+        const { rows } = await client.query(
+            `INSERT INTO cortex_background_calls (call_id, short_id, thread_id, turn_id, tool_call_id, tool, class, state, executor_id, incarnation,
+                     lease_expires_at, deadline_at)
+                 VALUES ($1, $2, $3, $4, $5, $6, 'memory', 'running', $7, $8, clock_timestamp() + make_interval(secs => $9::float8 / 1000), $10)
+                 ON CONFLICT (call_id) DO UPDATE SET state = 'running', executor_id = EXCLUDED.executor_id, incarnation = EXCLUDED.incarnation,
+                     lease_expires_at = EXCLUDED.lease_expires_at, ended_reason = NULL, ended_at = NULL, updated_seq = ${NEXT_EVENT_SEQ}
+                 RETURNING short_id`,
+            [
+                call.callId,
+                shortIdOf(call.callId, length),
+                call.threadId,
+                call.turnId,
+                call.toolCallId,
+                call.tool,
+                call.identity.executorId,
+                call.identity.incarnation,
+                call.leaseMs,
+                call.deadlineAt ?? null,
+            ],
+        );
+        return ShortRowSchema.parse(rows[0]).short_id;
+    });
 }
 
 /** Renew the lease of a live call of this incarnation. False when no such row is live: a sweep or a stop ended it. */
@@ -113,14 +132,24 @@ export type CallEnd = {
  * row: a sweep, a stop, or a later incarnation got there first, thus the late end writes nothing.
  */
 export function endCall(pool: Connectable, end: CallEnd): ResultAsync<boolean, DbError> {
+    const threadId = end.item.threadId;
     return withTransaction(pool, "background.endCall", (client) =>
-        tryMutation("background.endCall.row", () =>
-            client.query(
-                `UPDATE cortex_background_calls SET state = $2, ended_reason = $3, usage = $4::jsonb, ended_at = clock_timestamp()
-                  WHERE call_id = $1 AND state = 'running' AND incarnation = $5`,
-                [end.callId, end.state, end.reason ?? null, end.usage === undefined ? null : JSON.stringify(end.usage), end.incarnation],
+        lockThreadEvents(client, [threadId])
+            .andThen(() =>
+                tryMutation("background.endCall.row", () =>
+                    client.query(
+                        `UPDATE cortex_background_calls
+                            SET state = $2, ended_reason = $3, usage = $4::jsonb, ended_at = clock_timestamp(), updated_seq = ${NEXT_EVENT_SEQ}
+                          WHERE call_id = $1 AND state = 'running' AND incarnation = $5`,
+                        [end.callId, end.state, end.reason ?? null, end.usage === undefined ? null : JSON.stringify(end.usage), end.incarnation],
+                    ),
+                ),
+            )
+            .andThen((result) =>
+                (result.rowCount ?? 0) === 0
+                    ? okAsync(false)
+                    : putItemWith(client, end.item).andThen(() => signalThreads(client, [threadId], "call").map(() => true)),
             ),
-        ).andThen((result) => ((result.rowCount ?? 0) === 0 ? okAsync(false) : putItemWith(client, end.item).map(() => true))),
     );
 }
 
@@ -133,7 +162,14 @@ export type SweptCall = { readonly callId: string; readonly shortId: string; rea
  * thread: the next turn of the thread reads it.
  */
 export function sweepInterrupted(pool: Connectable, identity: ProcessIdentity, itemOf: (call: SweptCall) => InboxItemInput): ResultAsync<SweptCall[], DbError> {
-    return markInterrupted(pool, "background.sweep", SWEEP_INTERRUPTED_SQL, [identity.executorId, identity.incarnation], itemOf);
+    return markInterrupted(
+        pool,
+        "background.sweep",
+        { sql: SWEEP_THREADS_SQL, params: [identity.executorId, identity.incarnation] },
+        SWEEP_INTERRUPTED_SQL,
+        [identity.executorId, identity.incarnation],
+        itemOf,
+    );
 }
 
 /**
@@ -149,36 +185,64 @@ export function interruptChildCalls(
     return markInterrupted(
         pool,
         "background.interruptChildren",
-        `UPDATE cortex_background_calls SET state = 'interrupted', ended_reason = 'process', ended_at = clock_timestamp()
-          WHERE call_id = ANY($1::text[]) AND state = 'running' AND class = 'child'
+        { sql: "SELECT DISTINCT thread_id FROM cortex_background_calls WHERE call_id = ANY($1::text[])", params: [callIds] },
+        `UPDATE cortex_background_calls SET state = 'interrupted', ended_reason = 'process', ended_at = clock_timestamp(), updated_seq = ${NEXT_EVENT_SEQ}
+          WHERE call_id = ANY($1::text[]) AND state = 'running' AND class = 'child' AND thread_id = ANY($2::text[])
           RETURNING call_id, short_id, thread_id, tool`,
         [callIds],
         itemOf,
     );
 }
 
+/**
+ * Mark a set of calls `interrupted` in one transaction. The transaction takes the event locks of their threads first,
+ * and the update marks only the calls of those threads. The last parameter of `sql` is the array of the threads.
+ */
 function markInterrupted(
     pool: Connectable,
     op: string,
+    threads: { readonly sql: string; readonly params: readonly unknown[] },
     sql: string,
     params: readonly unknown[],
     itemOf: (call: SweptCall) => InboxItemInput,
 ): ResultAsync<SweptCall[], DbError> {
     return withTransaction(pool, op, (client) =>
-        tryMutation(`${op}.rows`, async () => {
-            const { rows } = await client.query(sql, [...params]);
-            return rows.map((row): SweptCall => {
-                const parsed = SweptRowSchema.parse(row);
-                return { callId: parsed.call_id, shortId: parsed.short_id, threadId: parsed.thread_id, tool: parsed.tool };
-            });
-        }).andThen((swept) =>
-            swept
-                .reduce<ResultAsync<void, DbError>>(
-                    (chain, call) => chain.andThen(() => putItemWith(client, itemOf(call)).map(() => undefined)),
-                    okAsync(undefined),
-                )
-                .map(() => swept),
-        ),
+        tryQuery(`${op}.threads`, async () => {
+            const { rows } = await client.query<{ thread_id: string }>(threads.sql, [...threads.params]);
+            return rows.map((row) => row.thread_id);
+        })
+            .andThen((threadIds) => lockThreadEvents(client, threadIds).map(() => threadIds))
+            .andThen((threadIds) => markRows(client, op, sql, [...params, threadIds], itemOf)),
+    );
+}
+
+function markRows(
+    client: TransactionQuerier,
+    op: string,
+    sql: string,
+    params: readonly unknown[],
+    itemOf: (call: SweptCall) => InboxItemInput,
+): ResultAsync<SweptCall[], DbError> {
+    return tryMutation(`${op}.rows`, async () => {
+        const { rows } = await client.query(sql, [...params]);
+        return rows.map((row): SweptCall => {
+            const parsed = SweptRowSchema.parse(row);
+            return { callId: parsed.call_id, shortId: parsed.short_id, threadId: parsed.thread_id, tool: parsed.tool };
+        });
+    }).andThen((swept) =>
+        swept
+            .reduce<ResultAsync<void, DbError>>(
+                (chain, call) => chain.andThen(() => putItemWith(client, itemOf(call)).map(() => undefined)),
+                okAsync(undefined),
+            )
+            .andThen(() =>
+                signalThreads(
+                    client,
+                    swept.map((call) => call.threadId),
+                    "call",
+                ),
+            )
+            .map(() => swept),
     );
 }
 
@@ -275,11 +339,22 @@ export const CHILD_INCARNATION = "child";
  * child already ended and gave its result to the parent: then no promote happens.
  */
 export function insertChildCall(
-    pool: Querier,
+    pool: Connectable,
     call: Omit<NewCall, "identity" | "leaseMs"> & { readonly childWorkflowId: string; readonly executorId: string },
 ): ResultAsync<string | undefined, DbError> {
-    return tryMutation("background.insertChildCall", async () => {
-        const { rows } = await pool.query(
+    return withTransaction(pool, "background.insertChildCall", (client) =>
+        lockThreadEvents(client, [call.threadId])
+            .andThen(() => insertChildRow(client, call))
+            .andThen((shortId) => (shortId === undefined ? okAsync(shortId) : signalThreads(client, [call.threadId], "call").map(() => shortId))),
+    );
+}
+
+function insertChildRow(
+    client: TransactionQuerier,
+    call: Omit<NewCall, "identity" | "leaseMs"> & { readonly childWorkflowId: string; readonly executorId: string },
+): ResultAsync<string | undefined, DbError> {
+    return tryMutation("background.insertChildCall.row", async () => {
+        const { rows } = await client.query(
             `INSERT INTO cortex_background_calls (call_id, short_id, thread_id, turn_id, tool_call_id, tool, class, state, executor_id, incarnation,
                  lease_expires_at, child_workflow_id)
              VALUES ($1, $2, $3, $4, $5, $6, 'child', 'running', $7, $8, 'infinity', $9)
@@ -317,49 +392,76 @@ export function endChildCall(
 ): ResultAsync<"direct" | "promoted", DbError> {
     const { call } = end;
     return withTransaction(pool, "background.endChildCall", (client) =>
-        tryMutation("background.endChildCall.claim", () =>
-            client.query(
-                `INSERT INTO cortex_background_calls (call_id, short_id, thread_id, turn_id, tool_call_id, tool, class, state, executor_id, incarnation,
-                     lease_expires_at, child_workflow_id, ended_at)
-                 VALUES ($1, $2, $3, $4, $5, $6, 'child', $7, $8, $9, clock_timestamp(), $10, clock_timestamp())
-                 ON CONFLICT DO NOTHING`,
-                [
-                    call.callId,
-                    shortIdOf(call.callId),
-                    call.threadId,
-                    call.turnId,
-                    call.toolCallId,
-                    call.tool,
-                    end.state,
-                    call.executorId,
-                    CHILD_INCARNATION,
-                    call.childWorkflowId,
-                ],
-            ),
-        ).andThen((claimed): ResultAsync<"direct" | "promoted", DbError> => {
-            if ((claimed.rowCount ?? 0) > 0) return okAsync("direct");
-            return tryMutation("background.endChildCall.row", () =>
-                client.query(
-                    `UPDATE cortex_background_calls SET state = $2, usage = $3::jsonb, ended_at = clock_timestamp()
-                      WHERE call_id = $1 AND state = 'running' AND class = 'child'`,
-                    [call.callId, end.state, end.usage === undefined ? null : JSON.stringify(end.usage)],
-                ),
-            ).andThen((ended) =>
-                (ended.rowCount ?? 0) === 0 ? okAsync<"promoted", DbError>("promoted") : putItemWith(client, end.item).map((): "promoted" => "promoted"),
-            );
-        }),
+        lockThreadEvents(client, [call.threadId])
+            .andThen(() => endChildRow(client, end))
+            .andThen((outcome) => (outcome === "direct" ? okAsync(outcome) : signalThreads(client, [call.threadId], "call").map(() => outcome))),
     );
 }
 
-/** End the live row of a child whose call stopped in its turn. The model never read its placeholder, thus no item. */
-export function cancelChildCall(pool: Querier, callId: string): ResultAsync<void, DbError> {
-    return tryMutation("background.cancelChildCall", () =>
-        pool.query(
-            `UPDATE cortex_background_calls SET state = 'canceled', ended_reason = 'user', ended_at = clock_timestamp()
-              WHERE call_id = $1 AND state = 'running' AND class = 'child'`,
-            [callId],
+function endChildRow(
+    client: TransactionQuerier,
+    end: {
+        readonly call: Omit<NewCall, "identity" | "leaseMs"> & { readonly childWorkflowId: string; readonly executorId: string };
+        readonly state: "done" | "failed";
+        readonly usage?: Readonly<Record<string, number>>;
+        readonly item: InboxItemInput;
+    },
+): ResultAsync<"direct" | "promoted", DbError> {
+    const { call } = end;
+    return tryMutation("background.endChildCall.claim", () =>
+        client.query(
+            `INSERT INTO cortex_background_calls (call_id, short_id, thread_id, turn_id, tool_call_id, tool, class, state, executor_id, incarnation,
+                     lease_expires_at, child_workflow_id, ended_at, ended_reason)
+                 VALUES ($1, $2, $3, $4, $5, $6, 'child', $7, $8, $9, clock_timestamp(), $10, clock_timestamp(), $11)
+                 ON CONFLICT DO NOTHING`,
+            [
+                call.callId,
+                shortIdOf(call.callId),
+                call.threadId,
+                call.turnId,
+                call.toolCallId,
+                call.tool,
+                end.state,
+                call.executorId,
+                CHILD_INCARNATION,
+                call.childWorkflowId,
+                DIRECT_END_REASON,
+            ],
         ),
-    ).map(() => undefined);
+    ).andThen((claimed): ResultAsync<"direct" | "promoted", DbError> => {
+        if ((claimed.rowCount ?? 0) > 0) return okAsync("direct");
+        return tryMutation("background.endChildCall.row", () =>
+            client.query(
+                `UPDATE cortex_background_calls SET state = $2, usage = $3::jsonb, ended_at = clock_timestamp(), updated_seq = ${NEXT_EVENT_SEQ}
+                      WHERE call_id = $1 AND state = 'running' AND class = 'child'`,
+                [call.callId, end.state, end.usage === undefined ? null : JSON.stringify(end.usage)],
+            ),
+        ).andThen((ended) =>
+            (ended.rowCount ?? 0) === 0 ? okAsync<"promoted", DbError>("promoted") : putItemWith(client, end.item).map((): "promoted" => "promoted"),
+        );
+    });
+}
+
+/** End the live row of a child whose call stopped in its turn. The model never read its placeholder, thus no item. */
+export function cancelChildCall(pool: Connectable, callId: string): ResultAsync<void, DbError> {
+    return withTransaction(pool, "background.cancelChildCall", (client) =>
+        tryQuery("background.cancelChildCall.thread", async () => {
+            const { rows } = await client.query<{ thread_id: string }>("SELECT thread_id FROM cortex_background_calls WHERE call_id = $1", [callId]);
+            return rows.map((row) => row.thread_id);
+        }).andThen((threadIds) =>
+            lockThreadEvents(client, threadIds)
+                .andThen(() =>
+                    tryMutation("background.cancelChildCall.row", () =>
+                        client.query(
+                            `UPDATE cortex_background_calls SET state = 'canceled', ended_reason = 'user', ended_at = clock_timestamp(), updated_seq = ${NEXT_EVENT_SEQ}
+                              WHERE call_id = $1 AND state = 'running' AND class = 'child'`,
+                            [callId],
+                        ),
+                    ),
+                )
+                .andThen((result) => ((result.rowCount ?? 0) > 0 ? signalThreads(client, threadIds, "call") : okAsync(undefined))),
+        ),
+    );
 }
 
 /** The live rows of the promoted children, each with its child workflow. */

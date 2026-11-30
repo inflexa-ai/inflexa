@@ -17,18 +17,18 @@
 
 Why: DBOS keeps one stream per workflow. A merge in the reader needs no second copy of the frames and no change of the turn. The claim shows a turn at its start, before its first model request ends.
 
-### D2. The cursor is `{ turnId, frameOffset, itemSeq, callSeq }`
+### D2. The cursor is `{ turnId, frameOffset, frameIndex, itemSeq, callSeq }`
 
-Each event carries the cursor after it. `turnId` is the last turn that the reader started, or `null` before the first turn. `frameOffset` is the offset of the next record of the stream of that turn, or `-1` after its `turn-ended`. `after` continues from a cursor:
+Each event carries the cursor after it. `turnId` is the last turn that the reader started, or `null` before the first turn. `frameOffset` is the offset of a record of the stream of that turn, or `-1` after its `turn-ended`. `frameIndex` is the position of the last frame that the client got inside that record, or `-1` when the client got no frame of it. `after` continues from a cursor:
 
-- the same turn from `frameOffset`, through the DBOS read by the workflow id, also for a turn with no record
+- the same turn from `frameOffset`, through the DBOS read by the workflow id, also for a turn with no record. The read skips the frames of that record up to and including `frameIndex`.
 - after a `-1`: the records after the record of `turnId`, or the claimed turn when `turnId` has no record or has the last record
 - the items with `updated_seq > itemSeq`
 - the calls with `updated_seq > callSeq`
 
 The host puts the cursor in the SSE `id`, and `Last-Event-ID` gives it back.
 
-Why: a client reattaches often, and a replay of the whole thread is not bounded. The turn id names a turn before its record exists, thus a reconnect inside such a turn replays nothing.
+Why: a client reattaches often, and a replay of the whole thread is not bounded. The turn id names a turn before its record exists, thus a reconnect inside such a turn replays nothing. A record can hold more than one frame, and a text delta is not idempotent. Thus the frame index prevents a repeat inside one record.
 
 ### D3. One thread signal target
 

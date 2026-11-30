@@ -57,6 +57,7 @@ describe("the tables of the inbox and of the background calls", () => {
             const explained = await client.query<{ "QUERY PLAN": string }>(`EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) ${SWEEP_INTERRUPTED_SQL}`, [
                 "host-x",
                 "incarnation-x",
+                ["t-live", "t-old"],
             ]);
             plan = explained.rows.map((row) => row["QUERY PLAN"]).join("\n");
         } finally {

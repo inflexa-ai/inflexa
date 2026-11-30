@@ -325,8 +325,15 @@ export type TurnFrame = ChatFrame & { readonly offset: number };
  * the end of a record. A record can hold more than one frame, and a record can hold none.
  */
 export type TurnStreamEvent =
-    | { readonly kind: "frame"; readonly frame: ChatFrame; readonly offset: number }
+    | { readonly kind: "frame"; readonly frame: ChatFrame; readonly offset: number; readonly index: number }
     | { readonly kind: "offset"; readonly next: number };
+
+/** Where a read of a turn stream starts: a record offset, and the frames of that record that the reader got already. */
+export type TurnStreamStart = {
+    readonly offset?: number;
+    /** The read skips the frames of the record at `offset` up to and including this index. Absent: it skips none. */
+    readonly afterIndex?: number;
+};
 
 /** The source of the root agent of a turn, from the first harness frames of its stream. */
 async function rootSourceOf(turnId: string, source: ChatStreamSource): Promise<EventSource | undefined> {
@@ -367,7 +374,7 @@ export async function* readChatTurn(turnId: string, options: ReadChatTurnOptions
  * offset merges the child again from its start. A part of a child is folded by its id, thus a repeat does no harm.
  * The end frame of the turn comes last.
  */
-export async function* readTurnStream(turnId: string, options: ReadChatTurnOptions & { readonly offset?: number }): AsyncGenerator<TurnStreamEvent> {
+export async function* readTurnStream(turnId: string, options: ReadChatTurnOptions & TurnStreamStart): AsyncGenerator<TurnStreamEvent> {
     const stop = new AbortController();
     const client = options.client ?? DBOS;
     const source = stoppableSource(client, stop.signal);
@@ -389,11 +396,19 @@ export async function* readTurnStream(turnId: string, options: ReadChatTurnOptio
     // A read from an offset passes the first frames of the harness, thus it reads the source of the root agent from them.
     let rootSource = options.rootSource ?? (start > 0 ? await rootSourceOf(turnId, client) : undefined);
     const root = open(readDurableStream({ workflowID: turnId, key: CHAT_STREAM_KEY, client: source, sendReasoning: false, offset: start }));
-    // The offset of the record of the root stream that the read is in.
+    // The offset of the record of the root stream that the read is in, and the index of the next frame of that record.
     let recordOffset = start;
+    let frameIndex = 0;
+    const skipThrough = options.afterIndex ?? -1;
+    /** The event of the next frame of the root record. The frames that the reader got before a reconnect give none. */
+    const rootFrame = (frame: ChatFrame): TurnStreamEvent | undefined => {
+        const index = frameIndex;
+        frameIndex += 1;
+        return recordOffset === start && index <= skipThrough ? undefined : { kind: "frame", frame, offset: recordOffset, index };
+    };
     // The length of the text that the read gave for each attempt of a model step, in UTF-16 code units.
     const shownText = new Map<string, number>();
-    const ends: { readonly frame: ChatFrame; readonly offset: number }[] = [];
+    const ends: TurnStreamEvent[] = [];
     const children = new Map<string, ChunkReader>();
     // The offset of the record that named each child.
     const childOffsets = new Map<ChunkReader, number>();
@@ -424,12 +439,14 @@ export async function* readTurnStream(turnId: string, options: ReadChatTurnOptio
                 continue;
             }
             if (reader !== root) {
-                if (frame !== undefined) yield { kind: "frame", frame, offset: childOffsets.get(reader) ?? recordOffset };
+                // A frame of a child has no place in a record of the root, thus a reconnect does not skip it.
+                if (frame !== undefined) yield { kind: "frame", frame, offset: childOffsets.get(reader) ?? recordOffset, index: -1 };
                 continue;
             }
             const offsetChunk = OffsetChunkSchema.safeParse(next.value);
             if (offsetChunk.success) {
                 recordOffset = offsetChunk.data.data.offset;
+                frameIndex = 0;
                 yield { kind: "offset", next: recordOffset };
                 continue;
             }
@@ -439,19 +456,22 @@ export async function* readTurnStream(turnId: string, options: ReadChatTurnOptio
                 const attempt = superseded.data.data.attempt;
                 const length = attempt === undefined ? 0 : (shownText.get(attempt) ?? 0);
                 if (attempt !== undefined) shownText.delete(attempt);
-                if (length > 0) yield { kind: "frame", frame: { type: "text-superseded", length, source: rootSource ?? UNKNOWN_SOURCE }, offset: recordOffset };
+                const event = length > 0 ? rootFrame({ type: "text-superseded", length, source: rootSource ?? UNKNOWN_SOURCE }) : undefined;
+                if (event !== undefined) yield event;
                 continue;
             }
             if (next.value.type === "text-delta") {
                 const attempt = attemptOfTextChunk(next.value.id);
                 shownText.set(attempt, (shownText.get(attempt) ?? 0) + next.value.delta.length);
             }
-            for (const rootFrame of framesOfChunk(next.value, rootSource ?? UNKNOWN_SOURCE)) {
-                if (rootFrame.type === "finish" || rootFrame.type === "error") ends.push({ frame: rootFrame, offset: recordOffset });
-                else yield { kind: "frame", frame: rootFrame, offset: recordOffset };
+            for (const frame of framesOfChunk(next.value, rootSource ?? UNKNOWN_SOURCE)) {
+                const event = rootFrame(frame);
+                if (event === undefined) continue;
+                if (frame.type === "finish" || frame.type === "error") ends.push(event);
+                else yield event;
             }
         }
-        for (const end of ends) yield { kind: "frame", ...end };
+        yield* ends;
     } finally {
         // A reader that waits for its next value closes only after that value, thus the close is not awaited. The stop
         // ends each read of the stream within one window, and the readers then close in the background.

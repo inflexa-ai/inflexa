@@ -10,6 +10,7 @@ import { z } from "zod";
 
 import { tryMutation, tryQuery, withTransaction, type Connectable, type DbError, type TransactionQuerier } from "../lib/db-result.js";
 import type { Querier } from "../state/db.js";
+import { signalThreads } from "./thread-events.js";
 
 /** The outcome of a claim of a person: the thread is the turn's, a turn that still runs holds it, or no live thread exists. */
 export type ThreadClaim =
@@ -95,7 +96,9 @@ function take(client: TransactionQuerier, threadId: string, turnId: string, user
               WHERE thread_id = $1`,
             [threadId, turnId, userId],
         ),
-    ).map((): ThreadClaim => ({ kind: "claimed", turnId }));
+    )
+        .andThen(() => signalThreads(client, [threadId], "turn"))
+        .map((): ThreadClaim => ({ kind: "claimed", turnId }));
 }
 
 /** Claim the thread for the turn of a person. The claim clears the mark of a thread that waits for a person. */
@@ -202,7 +205,9 @@ function clearHolder(client: TransactionQuerier, threadId: string): ResultAsync<
             "UPDATE cortex_analysis_threads SET active_turn_id = NULL, active_turn_user_id = NULL, active_turn_claimed_at = NULL WHERE thread_id = $1",
             [threadId],
         ),
-    ).map((): ReleaseOutcome => "released");
+    )
+        .andThen(() => signalThreads(client, [threadId], "turn"))
+        .map((): ReleaseOutcome => "released");
 }
 
 /** Release the thread in its own transaction. */
