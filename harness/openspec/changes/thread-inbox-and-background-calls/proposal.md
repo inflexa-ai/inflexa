@@ -51,7 +51,14 @@ These parts come in later changes:
 
 ## Impact
 
-- Code: `src/app/chat-turn-workflow.ts`, `src/app/chat-turn.ts`, `src/state/active-turns.ts`, `src/loop/run-loop.ts`, `src/loop/tool-adapter.ts`, `src/loop/sub-agent.ts`, `src/loop/turn-credentials.ts`, `src/loop/chat-stream.ts`, `src/memory/thread-history.ts`, `src/contracts/chat-frame.ts`, `src/schemas/chat-events.ts`, `src/app/work.ts`, `src/tools/define-tool.ts`, `src/runtime/assemble.ts`, `src/index.ts`, and the new modules `src/inbox/` and `src/background/`.
+- Code:
+  - the new modules `src/inbox/` and `src/background/`
+  - the turn: `src/app/chat-turn-workflow.ts`, `src/app/chat-turn.ts`, `src/app/turn-inbox.ts`, `src/app/in-process-turn.ts`, `src/app/work.ts`
+  - the loop: `src/loop/run-loop.ts`, `src/loop/preempt.ts`, `src/loop/tool-adapter.ts`, `src/loop/sub-agent.ts`, `src/loop/turn-credentials.ts`, `src/loop/chat-stream.ts`, `src/loop/types.ts`
+  - the memory: `src/memory/ai-sdk-message-storage.ts`, `src/memory/thread-history.ts`, `src/memory/conversation-view.ts`, and the display recorder, replay, and storage
+  - the contracts: `src/contracts/chat-events.ts`, `src/contracts/chat-frame.ts`, `src/contracts/chat-parts.ts`, `src/contracts/message.ts`, `src/contracts/schemas/chat-events.ts`, `src/contracts/schemas/chat-parts.ts`
+  - the runtime and the state: `src/runtime/assemble.ts`, `src/runtime/boot.ts`, the two migrations, `src/state/purge-analysis.ts`, `src/index.ts`, `src/testing.ts`
+  - the tools: `src/tools/define-tool.ts`, and the `inline` flag on the tools that must not move to the background
 - State: the tables of the inbox, the background calls, the call parts, and the signals. The `messages` rows get the turn-start marker. A migration of the stored turns is not part of this change: the display read treats a genuine user row with no marker as a turn start, as today.
 - Embedders: `ChatTurns.open` gives `queued` for a busy thread. `credentialFor` gets the thread id. The CLI gives one fixed credential, thus it changes only its handling of `queued`. Cortex changes come in a later change.
 - Specs that a later change removes or modifies: `conversation-run-awareness` ("Run completion remains pull-only") and `run-inspection` (the wait mode) stay as they are in this change.

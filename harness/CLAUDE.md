@@ -422,8 +422,8 @@ is an embedder concern.
   thread. A free thread starts the workflow of the turn. A thread with a turn
   gives `queued`: the message joins the turn that runs. A refusal comes back
   before the turn writes a row. `read` gives the frames of the turn from its
-  start, `stop` ends the turn, `stopCall` ends a background call, `answer` sends
-  the answer of an ask to the turn, and `outcome` gives how the turn ended. The
+  start. `stop` ends the turn, and `stopCall` ends a background call. `answer`
+  sends the answer of an ask to the turn, and `outcome` gives how the turn ended. The
   workflow input holds ids and settings, and no credential. The function
   `credentialFor({ threadId, turnId })` of the host gives the credential of a
   thread. A turn that a recovery runs, a wake turn, and a promoted sub-agent
@@ -437,8 +437,8 @@ is an embedder concern.
   the harness ships no HTTP route layer.
 - **Thread inbox and background calls** (`inbox/`, `background/`): each item
   for a thread goes into the inbox, and the turn takes the items at a step
-  boundary. A message during a model request starts the request again with the
-  message. A message during a tool call moves the call to the background, and
+  boundary. A message during a model request, before its first output part,
+  starts the request again with the message. A message during a tool call moves the call to the background, and
   the model reads a placeholder. The end of a background call puts an item that
   wakes a free thread. Refer to [`CONTEXT.md`](CONTEXT.md), under
   `Thread inbox and background calls`.

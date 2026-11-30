@@ -326,6 +326,9 @@ async function runToolCall(
     const settle = (): Promise<SettledCall | Backgrounded> => {
         startedAt = performance.now();
         if (!promotable) return settleCall(tool, input, ctx, run, showsValues);
+        // The end of a promoted call runs outside the step, where the key of a kept text has no workflow, thus the
+        // step names the reference first.
+        const keptRef = run.store === undefined ? undefined : toolOutputRef(recordKeyFor(run.session, run.invocationId, toolCallId));
         return background.calls.settle({
             turn: background.turn,
             tool: tool.id,
@@ -335,7 +338,7 @@ async function runToolCall(
             endOf: (settled) =>
                 "kind" in settled
                     ? Promise.resolve({ outcome: "error" as const, error: "The call moved to the background two times." })
-                    : endOfCall(settled.output, tool, toolCallId, run),
+                    : endOfCall(settled.output, tool, toolCallId, run, keptRef),
         });
     };
     // A concurrent call settles before its first `await`, thus a call that starts a workflow starts its child in order.
@@ -515,7 +518,7 @@ function errorOutput(text: string): ToolCallOutput {
  * excerpt does not depend on the outcome of the put. Thus a rerun gives the
  * same bytes.
  */
-async function cutLongOutput(output: ToolCallOutput, tool: Tool, toolCallId: string, run: ToolRunContext): Promise<ToolCallOutput> {
+async function cutLongOutput(output: ToolCallOutput, tool: Tool, toolCallId: string, run: ToolRunContext, keptRef?: string): Promise<ToolCallOutput> {
     if (output.outcome === "denied" || output.outcome === "backgrounded") return output;
     const text = output.outcome === "ok" ? JSON.stringify(output.value ?? null) : output.text;
     const cap = tool.resultCap ?? TOOL_RESULT_CAP;
@@ -525,7 +528,7 @@ async function cutLongOutput(output: ToolCallOutput, tool: Tool, toolCallId: str
     let kept: { readonly ref: string; readonly keptLength: number } | undefined;
     if (run.store !== undefined) {
         const { session } = run;
-        const ref = toolOutputRef(recordKeyFor(session, run.invocationId, toolCallId));
+        const ref = keptRef ?? toolOutputRef(recordKeyFor(session, run.invocationId, toolCallId));
         const content = keptTextOf(text);
         // A run session carries the thread of the chat that started the run, but a run belongs to its analysis.
         const threadId = session.runFrame === undefined ? session.scope.threadId : undefined;
@@ -556,14 +559,13 @@ async function cutLongOutput(output: ToolCallOutput, tool: Tool, toolCallId: str
  * How the end of a background call reads. An ok output gives the summary that the tool declares, else the model view
  * of the output, cut to the cap of the tool, with the reference of the kept text.
  */
-async function endOfCall(output: ToolCallOutput, tool: Tool, toolCallId: string, run: ToolRunContext): Promise<WorkEnd> {
+async function endOfCall(output: ToolCallOutput, tool: Tool, toolCallId: string, run: ToolRunContext, keptRef: string | undefined): Promise<WorkEnd> {
     switch (output.outcome) {
         case "ok": {
             if (tool.summarize !== undefined) return { outcome: "ok", summary: tool.summarize(output.value) };
-            const cut = await cutLongOutput(output, tool, toolCallId, run);
+            const cut = await cutLongOutput(output, tool, toolCallId, run, keptRef);
             if (cut.outcome !== "ok" || cut.excerpt === undefined) return { outcome: "ok", summary: { text: JSON.stringify(output.value ?? null) } };
-            const ref = run.store === undefined ? undefined : toolOutputRef(recordKeyFor(run.session, run.invocationId, toolCallId));
-            return { outcome: "ok", summary: { text: cut.excerpt, ref } };
+            return { outcome: "ok", summary: { text: cut.excerpt, ref: keptRef } };
         }
         case "error":
             return { outcome: "error", error: output.text };
