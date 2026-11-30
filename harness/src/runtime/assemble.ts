@@ -21,6 +21,7 @@ import { createConversationAgent, type ConversationAgentDeps } from "../agents/c
 import { createReportSessionAgent } from "../agents/report-session-agent.js";
 import { approvePlan, type ApprovePlanInput, type ApprovePlanRefusal, type PlanApproval } from "../app/approve-plan.js";
 import { registerChatTurns, type ChatTurns } from "../app/chat-turn-workflow.js";
+import type { CredentialFor } from "../loop/turn-credentials.js";
 import { createSignalListener, type SignalListener } from "../inbox/signals.js";
 import { createWork, type WorkSurface } from "../app/work.js";
 import { createRunCanceler, type RunCanceler } from "../execution/run-canceler.js";
@@ -267,7 +268,7 @@ export type CoreRuntimeDeps = {
      * restart. The workflow input of a turn holds no credential. Absent, or `undefined` for a turn: the turn pauses
      * with the cause `credential` before its next model call, until a resume gives a credential.
      */
-    readonly credentialFor?: (turnId: string) => AuthContext | undefined;
+    readonly credentialFor?: CredentialFor;
     /** The delays of the timer of an outage, for each kind of work. Absent: the default of the pause. */
     readonly pauseRetryDelaysMs?: readonly number[];
     /**
@@ -573,7 +574,11 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
     const agentResolver = createThreadAgentResolver(agents);
     // The listener holds one connection of the pool, thus it opens at the first turn of the process and not at the assembly.
     let signalListener: SignalListener | undefined;
-    const { background: callsOfProcess, ...chatTurns } = registerChatTurns({
+    const {
+        background: callsOfProcess,
+        wake: _wake,
+        ...chatTurns
+    } = registerChatTurns({
         signals: () => (signalListener ??= createSignalListener(conversation.pool, { logger: conversation.logger })),
         pool: conversation.pool,
         logger: conversation.logger,

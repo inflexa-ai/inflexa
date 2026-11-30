@@ -42,6 +42,8 @@ export type TurnInboxDeps = {
 };
 
 export type TurnInbox = {
+    /** The items that open a wake turn: one durable take before the first request, as the first messages of the turn. */
+    takeOpening(): Promise<readonly ModelMessage[]>;
     /** The inbox of one run of the loop of the turn. A turn runs its loop again when items wait at its close. */
     forRun(run: number): LoopInbox;
     /** The preempt of each model request of the turn. */
@@ -92,6 +94,11 @@ export function createTurnInbox(deps: TurnInboxDeps): TurnInbox {
 
     return {
         preempt,
+        async takeOpening() {
+            const key: TakeKey = { turnId: deps.turnId, step: "opening" };
+            const items = await DBOS.runStep(() => take(key), { name: INBOX_TAKE_STEP });
+            return messagesOf(items);
+        },
         forRun(run) {
             return {
                 async take({ step }) {

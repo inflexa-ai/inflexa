@@ -11,5 +11,6 @@ export const markTheTurnStarts: Migration = {
     async up(db) {
         await sql`ALTER TABLE messages ADD COLUMN IF NOT EXISTS turn_origin TEXT`.execute(db);
         await sql`CREATE INDEX IF NOT EXISTS idx_messages_turn_starts ON messages(thread_id, seq) WHERE turn_origin IS NOT NULL`.execute(db);
+        await sql`ALTER TABLE cortex_thread_turns ADD COLUMN IF NOT EXISTS origin TEXT`.execute(db);
     },
 };

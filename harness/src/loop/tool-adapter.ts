@@ -307,7 +307,16 @@ async function runToolCall(
         background:
             run.background === undefined || tool.startsWorkflow !== true
                 ? undefined
-                : run.background.calls.forChild({ turn: run.background.turn, tool: tool.id, toolCallId }),
+                : run.background.calls.forChild({
+                      turn: run.background.turn,
+                      tool: tool.id,
+                      toolCallId,
+                      cut: {
+                          cap: tool.resultCap ?? TOOL_RESULT_CAP,
+                          analysisId: run.session.scope.analysisId,
+                          ref: run.store === undefined ? undefined : toolOutputRef(recordKeyFor(run.session, run.invocationId, toolCallId)),
+                      },
+                  }),
     };
     // The duration of a call starts when the call gets its turn.
     let startedAt = performance.now();

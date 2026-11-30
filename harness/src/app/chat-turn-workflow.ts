@@ -22,7 +22,6 @@ import { DBOS } from "@dbos-inc/dbos-sdk";
 import { closeDurableStream } from "@dbos-inc/vercel-ai";
 import { z } from "zod";
 
-import type { AuthContext } from "../auth/types.js";
 import type { TokenUsageRollup } from "../contracts/usage.js";
 import type { ChatErrorEvent, ChatFrame, EventSource, FinishEvent } from "../contracts/chat-events.js";
 import { createNoopLogger } from "../lib/console-logger.js";
@@ -33,7 +32,9 @@ import { createThreadStore, type ThreadType } from "../memory/thread-store.js";
 import { createWorkingMemory } from "../memory/working-memory.js";
 import type { PromptCachePolicy } from "../providers/types.js";
 import { closeOpenTurnRecords, releaseThreadOfTurn } from "../state/active-turns.js";
-import { claimThreadForUser, releaseThread, releaseThreadWith } from "../inbox/claim.js";
+import { claimThreadForUser, claimThreadForWake, DEFAULT_WAKE_CAP_PER_HOUR, releaseThread, releaseThreadWith } from "../inbox/claim.js";
+import { withTurnStart, type TurnOrigin } from "../memory/ai-sdk-message-storage.js";
+import type { LoopMessage } from "../loop/types.js";
 import { createInboxHub, type InboxHub } from "../inbox/hub.js";
 import { putItem, withdrawItem } from "../inbox/items.js";
 import { defaultKindRegistry, type KindRegistry } from "../inbox/kinds.js";
@@ -41,7 +42,7 @@ import { sendSignal, type SignalListener } from "../inbox/signals.js";
 import { createTurnInbox } from "./turn-inbox.js";
 import { readCallParts } from "../background/call-parts.js";
 import { endCall, PROCESS_INCARNATION, promotedChildrenOf, readCall as readCallRow, type CallState } from "../background/call-rows.js";
-import { createBackgroundCalls, signalTargetOfCall, type BackgroundCalls } from "../background/promote.js";
+import { createBackgroundCalls, runOutside, signalTargetOfCall, type BackgroundCalls } from "../background/promote.js";
 import { setSubAgentCalls } from "../loop/sub-agent.js";
 import { checkChatPart } from "../contracts/chat-frame.js";
 import { ChatEventSchema } from "../contracts/schemas/chat-events.js";
@@ -63,7 +64,7 @@ import {
     type TurnTransport,
 } from "./chat-turn.js";
 import { CHAT_STREAM_KEY, createTurnStreamWriter, readChatTurn } from "../loop/chat-stream.js";
-import { credentialGuard, liveAuth, turnCredentials, withRootTurn } from "../loop/turn-credentials.js";
+import { credentialGuard, liveAuth, turnCredentials, withRootTurn, type CredentialFor } from "../loop/turn-credentials.js";
 import { assembleMessages, loadHistoryView, sanitizedUserMessage } from "./message-assembly.js";
 
 /** The name of the turn workflow. */
@@ -83,6 +84,8 @@ export type ChatTurnInput = {
     readonly promptCache?: PromptCachePolicy;
     /** The inbox item of the user message. Absent in the input of a turn that started before the inbox. */
     readonly openingItemId?: string;
+    /** What started the turn. Absent: a message of a person. A wake turn has no user message, and `userText` is empty. */
+    readonly origin?: TurnOrigin;
 };
 
 /** How a turn workflow ended. */
@@ -164,7 +167,7 @@ export type ChatTurnWorkflowDeps = RunChatTurnDeps & {
      * credential gives it for each turn. Absent, or `undefined` for a turn: the turn pauses with the cause `credential`
      * before its next model call, until a resume gives a credential.
      */
-    readonly credentialFor?: (turnId: string) => AuthContext | undefined;
+    readonly credentialFor?: CredentialFor;
     /** The delays of the timer of an outage. Absent: the default of the pause. */
     readonly pauseRetryDelaysMs?: readonly number[];
     /** How long a turn waits for the answer of an ask. Absent: {@link DEFAULT_ASK_WAIT_SECONDS}. */
@@ -177,7 +180,12 @@ export type ChatTurnWorkflowDeps = RunChatTurnDeps & {
     readonly backgroundLeaseMs?: number;
     /** The time limit of a background call. Absent: a background call has no time limit. */
     readonly backgroundDeadlineMs?: number;
+    /** The cap of the wake turns of a thread in each hour. Absent: {@link DEFAULT_WAKE_CAP_PER_HOUR}. */
+    readonly wakeCapPerHour?: number;
 };
+
+/** The wait of a wake turn before its first take, thus a burst of items gives one turn. */
+const WAKE_COALESCE_MS = 300;
 
 /** The patch of the turn body that takes the inbox. A turn that started before it replays with no take. */
 const THREAD_INBOX_PATCH = "thread-inbox";
@@ -192,7 +200,11 @@ const StoredTurnInputSchema = z.tuple([z.looseObject({ threadId: z.string() })])
  * finds the workflow of a recovery by its registered name.
  */
 /** The chat turns of a runtime, and the background calls of their process, which the runtime sweeps and drains. */
-export type RegisteredChatTurns = ChatTurns & { readonly background: BackgroundCalls };
+export type RegisteredChatTurns = ChatTurns & {
+    readonly background: BackgroundCalls;
+    /** Start a wake turn for the items of a free thread, when the claim permits one. */
+    readonly wake: (threadId: string) => Promise<void>;
+};
 
 export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTurns {
     const logger = (deps.logger ?? createNoopLogger()).named("harness.chat");
@@ -209,6 +221,7 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
         leaseMs: deps.backgroundLeaseMs,
         deadlineMs: deps.backgroundDeadlineMs,
         logger: deps.logger,
+        wake: (threadId) => wakeThread(threadId),
     });
     setSubAgentCalls(background);
     // A message of the user reaches the turn: the request before its first token starts again, and each running call
@@ -226,12 +239,11 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
                 controls.set(input.turnId, controller);
                 // A message from an open in another process reaches the turn through the listener of this process.
                 unsubscribe = await deps.signals?.().subscribe(signalTargetOfTurn(input.turnId), () => messageFor(input.turnId));
-                return await withRootTurn(input.turnId, () => runTurnWorkflow({ ...deps, hub, kinds, background }, input, controller.signal));
+                return await withRootTurn(input.turnId, () => runTurnWorkflow({ ...deps, hub, kinds, background, wakeThread }, input, controller.signal));
             } finally {
                 unsubscribe?.();
                 background.promotes.clear(input.turnId);
                 controls.delete(input.turnId);
-                turnCredentials.drop(input.turnId);
             }
         },
         { name: CHAT_TURN_WORKFLOW },
@@ -242,8 +254,49 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
         return status !== null && ACTIVE_STATUSES.has(status.status);
     };
 
+    /**
+     * Start a wake turn for the items of a free thread. The claim reads the credential of the thread and the cap of
+     * the hour first. It runs outside each DBOS context, thus the turn is no child of the work that woke it.
+     */
+    async function wakeThread(threadId: string): Promise<void> {
+        const claim = await claimThreadForWake(deps.pool, {
+            threadId,
+            capPerHour: deps.wakeCapPerHour ?? DEFAULT_WAKE_CAP_PER_HOUR,
+            hasCredential: (thread) => turnCredentials.of({ threadId: thread }) !== undefined,
+            stillRuns,
+        });
+        if (claim.isErr()) {
+            logger.warn("the wake of a thread failed", { threadId, op: claim.error.op });
+            return;
+        }
+        if (claim.value.kind !== "claimed") return;
+        const turnId = claim.value.turnId;
+        const thread = await createThreadStore(deps.pool).getThread(threadId);
+        if (thread.isErr() || thread.value === null) {
+            await releaseThread(deps.pool, threadId, turnId, "always").unwrapOr(undefined);
+            return;
+        }
+        const input: ChatTurnInput = {
+            turnId,
+            analysisId: thread.value.analysisId,
+            threadId,
+            threadType: thread.value.threadType,
+            userText: "",
+            userId: thread.value.userId ?? "",
+            startedAtMs: Date.now(),
+            origin: "notification",
+        };
+        try {
+            await DBOS.startWorkflow(workflow, { workflowID: turnId })(input);
+        } catch (cause) {
+            logger.warn("a wake turn did not start", { threadId, turnId, ...logger.errorFields(cause) });
+            await releaseThread(deps.pool, threadId, turnId, "always").unwrapOr(undefined);
+        }
+    }
+
     return {
         background,
+        wake: (threadId) => wakeThread(threadId),
         async open(session, request) {
             const startedAtMs = request.startedAtMs ?? Date.now();
             let threadType: ThreadType;
@@ -291,7 +344,7 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
                 return { kind: "queued", turnId: holder, itemId };
             }
 
-            turnCredentials.put(turnId, session.auth);
+            turnCredentials.put(request.threadId, session.auth);
             const input: ChatTurnInput = {
                 turnId,
                 analysisId: request.analysisId,
@@ -307,7 +360,6 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             try {
                 await DBOS.startWorkflow(workflow, { workflowID: turnId })(input);
             } catch (cause) {
-                turnCredentials.drop(turnId);
                 await withdraw();
                 await releaseThread(deps.pool, request.threadId, turnId, "always").unwrapOr(undefined);
                 return { kind: "prepare_failed", cause };
@@ -329,7 +381,7 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             // closes its records.
             const status = await DBOS.getWorkflowStatus(turnId);
             if (status === null || !ACTIVE_STATUSES.has(status.status)) return;
-            // A promoted child continues after the stop of its turn, thus the cancel of the turn spares its children, and
+            // A promoted child continues after the stop of its turn, thus the cancel of the turn leaves its children, and
             // each child that the call table does not name gets its own cancel.
             await DBOS.cancelWorkflow(turnId);
             const children = await DBOS.listWorkflows({ workflow_id_prefix: `${turnId}-`, status: "PENDING", loadInput: false, loadOutput: false });
@@ -341,8 +393,12 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
                     ),
                 ),
             );
+            // The prefix also lists the children of a promoted child, and they continue with it.
+            const ofPromoted = (id: string): boolean => [...promoted].some((parent) => id.startsWith(`${parent}-`));
             await Promise.all(
-                children.filter((child) => !promoted.has(child.workflowID)).map((child) => DBOS.cancelWorkflow(child.workflowID, { cancelChildren: true })),
+                children
+                    .filter((child) => !promoted.has(child.workflowID) && !ofPromoted(child.workflowID))
+                    .map((child) => DBOS.cancelWorkflow(child.workflowID, { cancelChildren: true })),
             );
             const cleared = await clearPausesOfWork(deps.pool, turnId);
             if (cleared.isErr()) logger.warn("the pauses of a canceled turn did not clear", { turnId, op: cleared.error.op });
@@ -428,7 +484,12 @@ function signalTargetOfTurn(turnId: string): string {
     return `turn:${turnId}`;
 }
 
-type TurnWorkflowDeps = ChatTurnWorkflowDeps & { readonly hub: InboxHub; readonly kinds: KindRegistry; readonly background: BackgroundCalls };
+type TurnWorkflowDeps = ChatTurnWorkflowDeps & {
+    readonly hub: InboxHub;
+    readonly kinds: KindRegistry;
+    readonly background: BackgroundCalls;
+    readonly wakeThread: (threadId: string) => Promise<void>;
+};
 
 async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, signal: AbortSignal): Promise<ChatTurnEnd> {
     const turnAgent = deps.agents.forThread(input.threadType);
@@ -471,15 +532,19 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
         messageIds: { user: stepUuid(`${input.turnId}:user`), assistant: (index) => stepUuid(`${input.turnId}:assistant:${index}`) },
     });
     const writer = createTurnStreamWriter(rootSource, (frame) => recorder.observe(frame));
-    await writer.write({
-        type: "message-start",
-        messageId: recorder.userMessageId(),
-        role: "user",
-        text: userText,
-        ...author,
-        origin: "user",
-        source: rootSource,
-    });
+    const woken = input.origin === "notification";
+    // A wake turn writes no user message: its first frame is the assistant message, and it carries the origin.
+    if (!woken) {
+        await writer.write({
+            type: "message-start",
+            messageId: recorder.userMessageId(),
+            role: "user",
+            text: userText,
+            ...author,
+            origin: "user",
+            source: rootSource,
+        });
+    }
     const inboxOn = await DBOS.patch(THREAD_INBOX_PATCH);
     const inbox = inboxOn
         ? createTurnInbox({
@@ -495,7 +560,21 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
               promotes: deps.background.promotes,
           })
         : undefined;
-    await writer.write({ type: "message-start", messageId: recorder.assistantMessageId(), role: "assistant", source: rootSource });
+    let wakeOpening: readonly LoopMessage[] | undefined;
+    if (woken && inbox !== undefined) {
+        // The items of a burst arrive close together, thus the turn waits a little before its first take.
+        await DBOS.sleepms(WAKE_COALESCE_MS);
+        const [first, ...rest] = await inbox.takeOpening();
+        wakeOpening = first === undefined ? [] : [withTurnStart(first, "notification"), ...rest];
+        recorder.openWith(wakeOpening);
+    }
+    await writer.write({
+        type: "message-start",
+        messageId: recorder.assistantMessageId(),
+        role: "assistant",
+        origin: woken ? "notification" : undefined,
+        source: rootSource,
+    });
 
     const transport: TurnTransport = {
         signal,
@@ -507,7 +586,10 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
         durably: (name, write) => DBOS.runStep(write, { name }),
         groupKey: (index) => `${input.turnId}:${index}`,
         announce: (messageId) => writer.write({ type: "message-start", messageId, role: "assistant", source: rootSource }),
-        modelMiddleware: [credentialGuard(() => turnCredentials.of(input.turnId)), ...(inbox === undefined ? [] : [inbox.preempt])],
+        modelMiddleware: [
+            credentialGuard(() => turnCredentials.of({ threadId: input.threadId, turnId: input.turnId })),
+            ...(inbox === undefined ? [] : [inbox.preempt]),
+        ],
         inboxFor: inbox === undefined ? undefined : (run) => inbox.forRun(run),
         background: inbox === undefined ? undefined : { calls: deps.background, turn: { turnId: input.turnId, threadId: input.threadId, rootSource } },
         release: inbox === undefined ? undefined : (client, mode) => releaseThreadWith(client, input.threadId, input.turnId, mode),
@@ -546,7 +628,7 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
         // The credential comes at each read, also through a copy of the session, thus a call after a resume uses the
         // credential that the resume put. A turn with no credential makes no model call, thus no adapter reads the
         // empty value.
-        auth: liveAuth(() => turnCredentials.of(input.turnId)),
+        auth: liveAuth(() => turnCredentials.of({ threadId: input.threadId, turnId: input.turnId })),
     };
     const ran = await runOpenTurn(
         deps,
@@ -559,6 +641,7 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
             history: view,
             userMessage: opening.userMessage,
             contextRecords: opening.contextRecords,
+            opening: wakeOpening,
         },
         agent.value,
         { session, author: input.author, startedAtMs: input.startedAtMs, promptCache: input.promptCache },
@@ -572,8 +655,6 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
     // A sub-agent that a stop canceled in its pause leaves its row, thus the end of the turn clears each row of the turn.
     await DBOS.runStep(async () => unwrapOrThrow(await clearPausesOfWork(deps.pool, input.turnId)), { name: "chat-turn.clear-pauses" });
     // The close released the thread already. A turn whose close did not land releases it here.
-    // TODO(thread-inbox 7.2): a release on this path leaves each waiting item `new` on a free thread. It must claim the
-    // thread for those items, thus they start `notify-<itemId>`.
     await DBOS.runStep(
         async () =>
             inboxOn
@@ -581,6 +662,9 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
                 : unwrapOrThrow(await releaseThreadOfTurn(deps.pool, input.threadId, input.turnId)),
         { name: "chat-turn.release" },
     );
+    // A stop or a failure released the thread with items that wait, thus they claim it for a wake turn. The claim of a
+    // replay finds the thread held or idle, and it starts nothing more.
+    if (inboxOn) await runOutside(() => deps.wakeThread(input.threadId));
     return chatTurnEndOf(ran);
 }
 

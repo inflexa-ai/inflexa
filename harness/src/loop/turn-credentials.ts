@@ -1,11 +1,12 @@
 /**
- * The live credential of each chat turn of this process.
+ * The live credential of each chat thread of this process.
  *
  * A chat turn stores no credential in its workflow. The open of a turn puts the
- * credential of the request here, and the end of the turn takes it away. A turn
- * that a recovery runs in a new process finds no entry, thus the function of
- * the host gives its credential, or nothing. A sub-agent of a turn asks for the
- * credential of its root turn, which it knows from the context of its body.
+ * credential of the request here, under the thread of the turn. The credential
+ * stays after the turn, because a wake turn and a background call of the thread
+ * use it after their turn ended. A turn that a recovery runs in a new process
+ * finds no entry, thus the function of the host gives its credential, or
+ * nothing. A sub-agent of a turn asks for the credential of its thread.
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -16,23 +17,41 @@ import { z } from "zod";
 import type { AuthContext } from "../auth/types.js";
 import { errorNameOf } from "../lib/thrown.js";
 
+/** What a credential is for: a thread, and the turn of the thread that asks, when one asks. */
+export type CredentialKey = { readonly threadId: string; readonly turnId?: string };
+
+/** The function of the host that gives the credential of a thread that this process holds none for. */
+export type CredentialFor = (key: CredentialKey) => AuthContext | undefined;
+
+/**
+ * The threads whose credential this process keeps. A thread past the bound loses its entry, the least recent first,
+ * and the function of the host then gives its credential.
+ */
+const KEPT_THREAD_CREDENTIALS = 1_000;
+
 const credentials = new Map<string, AuthContext>();
-let hostCredential: ((turnId: string) => AuthContext | undefined) | undefined;
+let hostCredential: CredentialFor | undefined;
 const rootTurn = new AsyncLocalStorage<string>();
 
 export const turnCredentials = {
-    put(turnId: string, auth: AuthContext): void {
-        credentials.set(turnId, auth);
+    /** Keep the credential of a request for its thread. A later put of the thread replaces it. */
+    put(threadId: string, auth: AuthContext): void {
+        credentials.delete(threadId);
+        credentials.set(threadId, auth);
+        if (credentials.size > KEPT_THREAD_CREDENTIALS) {
+            const oldest = credentials.keys().next();
+            if (oldest.done !== true) credentials.delete(oldest.value);
+        }
     },
-    drop(turnId: string): void {
-        credentials.delete(turnId);
+    drop(threadId: string): void {
+        credentials.delete(threadId);
     },
-    /** The credential of a turn: the live one of this process, else the one that the function of the host gives. */
-    of(turnId: string): AuthContext | undefined {
-        return credentials.get(turnId) ?? hostCredential?.(turnId);
+    /** The credential of a thread: the live one of this process, else the one that the function of the host gives. */
+    of(key: CredentialKey): AuthContext | undefined {
+        return credentials.get(key.threadId) ?? hostCredential?.(key);
     },
-    /** The function of the host for a turn that this process did not open. */
-    setHostCredential(credentialFor: ((turnId: string) => AuthContext | undefined) | undefined): void {
+    /** The function of the host for a thread that this process holds no credential for. */
+    setHostCredential(credentialFor: CredentialFor | undefined): void {
         hostCredential = credentialFor;
     },
 };

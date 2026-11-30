@@ -1085,7 +1085,7 @@ describe("bootHarnessRuntime — the usage-recorder seam", () => {
     test("a turn that a recovery runs after a restart gets the local credential", async () => {
         await awaitOk(bootHarnessRuntime({ seams: recordingSeams([]), config: testConfig() }));
 
-        expect(lastCore?.credentialFor?.("turn-after-a-restart")).toEqual(makeLocalAuth());
+        expect(lastCore?.credentialFor?.({ threadId: "thread-after-a-restart", turnId: "turn-after-a-restart" })).toEqual(makeLocalAuth());
     });
 
     test("the recorder is built once per runtime, not per boot call", async () => {
