@@ -23,6 +23,7 @@ import { Bold, Fg, Italic } from "../components/emphasis.tsx";
 import { useWorkspace } from "../contexts/workspace.ts";
 import { reportChildren } from "../hooks/report_children.ts";
 import { agentKindOfTool } from "../hooks/agents.ts";
+import { AgentLine, type AgentLineView } from "../components/agent_line.tsx";
 import { isKnownPart, readFileReference, readPlanCard, readPresentation, type FileReferenceReadout } from "../../modules/harness/chat_printer.ts";
 import type { ResolvedArtifact } from "../../api/artifacts.ts";
 import { resolveArtifacts } from "../../client/artifacts.ts";
@@ -239,16 +240,6 @@ function MarkdownBody(props: { content: string; paddingLeft: number }): JSX.Elem
     );
 }
 
-/** One message between the chat agent and an agent instance, as one quiet line. `out` goes to the instance, and `in` comes from it. */
-export type AgentLineView = {
-    readonly way: "out" | "in";
-    readonly text: string;
-    /** What the instance does with the message: it works on it, it reported, or the call ended in a different way. */
-    readonly state?: string;
-    /** The latest progress note of the instance, or what it does now, while it works. */
-    readonly activity?: string;
-};
-
 /** What an instance did with the call that started its turn, by the state of the background call. */
 const AGENT_CALL_STATE: Readonly<Record<NonNullable<LiveToolCallPart["backgroundState"]>, string>> = {
     running: "works",
@@ -293,26 +284,6 @@ export function agentNotificationLine(notification: ChatMessage["notification"],
         default:
             return undefined;
     }
-}
-
-/** One quiet line of a message between the chat agent and an agent instance, with the latest note of a working instance under it. */
-export function AgentLine(props: { view: AgentLineView }): JSX.Element {
-    return (
-        <box flexDirection="column" paddingBottom={space.sm}>
-            <text fg={theme().fgMuted}>
-                <Fg role="accent">{props.view.way === "out" ? GLYPHS.arrowRight : GLYPHS.arrowLeft}</Fg>
-                {` ${props.view.text}`}
-                <Show when={props.view.state}>{(state: Accessor<string>) => ` ${GLYPHS.middot} ${state()}`}</Show>
-            </text>
-            <Show when={props.view.activity}>
-                {(activity: Accessor<string>) => (
-                    <box paddingLeft={space.md}>
-                        <text fg={theme().fgSubtle}>{activity()}</text>
-                    </box>
-                )}
-            </Show>
-        </box>
-    );
 }
 
 /**

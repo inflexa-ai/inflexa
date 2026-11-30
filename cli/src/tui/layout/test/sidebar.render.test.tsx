@@ -834,6 +834,35 @@ describe("Sidebar AGENTS section", () => {
             setup.renderer.destroy();
         }
     });
+    test("a click on an agent row opens that agent", async () => {
+        const planner = { handle: "planner", kind: "planner" as const, threadId: "planner-1", state: "working" as const, generation: 0 };
+        setAgentInstances([planner]);
+        const opened: string[] = [];
+        const setup = await testRender(
+            () => (
+                <WorkspaceContext.Provider value={wsFor(null, "/x")}>
+                    <box width="100%" height="100%">
+                        <Sidebar messageCount={() => 0} onOpenAgent={(agent) => opened.push(agent.threadId)} />
+                    </box>
+                </WorkspaceContext.Provider>
+            ),
+            { width: 44, height: 30 },
+        );
+        try {
+            // The first frame reserves a scrollbar column that the second gives back. Measure the settled layout.
+            await setup.renderOnce();
+            await Promise.sleep(20);
+            await setup.renderOnce();
+            const lines = setup.captureCharFrame().split("\n");
+            const y = lines.findIndex((l) => l.includes(`${GLYPHS.circleHalf} planner`));
+            expect(y).toBeGreaterThanOrEqual(0);
+            await setup.mockMouse.click(present(lines[y]).indexOf("planner"), y);
+            await setup.renderOnce();
+            expect(opened).toEqual(["planner-1"]);
+        } finally {
+            setup.renderer.destroy();
+        }
+    });
 });
 
 describe("Sidebar MODELS section", () => {

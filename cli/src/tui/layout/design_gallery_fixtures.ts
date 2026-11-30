@@ -14,6 +14,7 @@ import type { PausedWaitView } from "../../lib/pause_words.ts";
 import { formatTokenFigure } from "../../lib/usage_format.ts";
 import type { LiveAskPart, ThinkingPart, FileEditPart, Part, PlanCardStepView } from "../../types/session.ts";
 import type { AgentInstance } from "../../api/conversation.ts";
+import type { AgentViewEntry } from "../hooks/agent_view.ts";
 import type { AnalogyReportView, AnalogyView } from "../components/analogy_report_block.tsx";
 import type { NestedCallView, ToolBlockProps } from "../components/tool_block.tsx";
 import type { ActiveProfileProgress, ActiveRunProgress } from "../hooks/sidebar_live.ts";
@@ -804,3 +805,13 @@ export const mockAgentInstances: Readonly<Record<AgentInstance["state"], AgentIn
     asking: { handle: "planner", kind: "planner", threadId: "planner-1", state: "asking", generation: 1 },
     idle: { handle: "analogy", kind: "analogy", threadId: "analogy-1", state: "idle", generation: 2 },
 };
+
+/** The conversation of a planner that asked a question and got the answer. */
+export const mockAgentViewEntries: readonly AgentViewEntry[] = [
+    { kind: "message", id: "m1", title: "Message to planner", detail: "Plan a differential expression analysis of the cohort." },
+    { kind: "turn", id: "turn-1", state: "running" },
+    { kind: "call", id: "t1", name: "inspect_data_profile", status: "ok", durationMs: 840 },
+    { kind: "call", id: "t2", name: "read_file", detail: "data/inputs/f1/samples.tsv", status: "ok", durationMs: 31 },
+    { kind: "message", id: "m2", title: "Answer to planner", detail: "Mouse." },
+    { kind: "call", id: "t3", name: "submit_plan", status: "running" },
+];

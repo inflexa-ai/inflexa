@@ -51,6 +51,7 @@ import { getLogger } from "../../lib/log.ts";
 import { runAfter } from "../../lib/timer.ts";
 import { isKnownPart, isSubAgentEvent, readFileReference, readPlanCard, readPresentation, subAgentActivityLabel } from "../../modules/harness/chat_printer.ts";
 import { leaderSeq, sequenceLabel } from "../keymap.ts";
+import { closeAgentView } from "./agent_view.ts";
 import { agentInstances, agentKindOfTool, clearAgentInstances, DEFAULT_AGENTS_OPTS, refreshAgentInstances, type AgentsOpts } from "./agents.ts";
 import { clearTurnAsks, pushAsk, settleAsk } from "./asks.ts";
 import { clearBackground, setBackgroundItems, upsertBackgroundItem } from "./background.ts";
@@ -1077,6 +1078,7 @@ export function resetHotState(): void {
     clearTurnPause();
     clearBackground();
     clearAgentInstances();
+    closeAgentView();
     setThreadAttention(null);
     setStreamPartId(null);
     setStreamText("");
