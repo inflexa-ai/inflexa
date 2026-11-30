@@ -20,10 +20,10 @@ Base: the branch `feat/thread-stream` (PR #940, which holds PR #939). The coordi
 
 ## 3. Run and profile events
 
-- [ ] 3.1 `cortex_run_subscriptions` and the insert at launch. Done when: the launch test shows the row.
-- [ ] 3.2 The kinds `run.step.done`, `run.step.blocked`, `run.done`, `run.failed`, `profile.ended` in the registry, with their texts and displays. Done when: the registry tests pass.
-- [ ] 3.3 The puts in the run workflow and the profile, as durable steps after the ledger writes. Done when: a run test shows the items in the launching thread, the coalesced step count, and the wake turn after `run.done`.
-- [ ] 3.4 Remove "Run completion remains pull-only" through the delta; keep the `[Run Activity]` block. Done when: the spec validates.
+- [x] 3.1 `cortex_run_subscriptions` and the insert at launch. Done when: the launch test shows the row.
+- [x] 3.2 The kinds `run.step.done`, `run.step.blocked`, `run.done`, `run.failed`, `profile.ended` in the registry, with their texts and displays. Done when: the registry tests pass.
+- [x] 3.3 The puts in the run workflow and the profile, as durable steps after the ledger writes. Done when: a run test shows the items in the launching thread, the coalesced step count, and the wake turn after `run.done`.
+- [x] 3.4 Remove "Run completion remains pull-only" through the delta; keep the `[Run Activity]` block. Done when: the spec validates.
 
 ## 4. Agent instances
 

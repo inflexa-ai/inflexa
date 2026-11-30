@@ -5,6 +5,7 @@
  */
 
 import { CALL_KINDS } from "../background/kinds.js";
+import { RUN_KINDS } from "./run-items.js";
 import type { InboxItem, InboxItemInput, ItemPayload } from "./items.js";
 
 /**
@@ -115,5 +116,5 @@ export const userMessageKind: KindEntry = {
 
 /** The kinds that the harness defines. */
 export function defaultKindRegistry(): KindRegistry {
-    return createKindRegistry({ "user.message": userMessageKind, ...CALL_KINDS });
+    return createKindRegistry({ "user.message": userMessageKind, ...CALL_KINDS, ...RUN_KINDS });
 }

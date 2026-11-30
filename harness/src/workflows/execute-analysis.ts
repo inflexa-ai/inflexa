@@ -60,10 +60,14 @@
  *       failed write the row stays `running`, so the body records its run end as a
  *       workflow event for the run canceler
  *     - emit terminal stream part
- *     - WRITES NOTHING to the conversation thread (results are pull-only
- *       via `inspectRun`)
+ *     - puts `run.done` or `run.failed` into the inbox of each subscribed thread. It writes no message of
+ *       a thread: a turn of the thread takes the item.
  */
 
+import { runOutside } from "../background/promote.js";
+import type { ItemPayload } from "../inbox/items.js";
+import type { KindRegistry } from "../inbox/kinds.js";
+import { putRunItem, type RunItemKind } from "../inbox/run-items.js";
 import type { WorkspaceFilesystem } from "../workspace/filesystem.js";
 import type { ScriptRuntime } from "../tools/script/run-script.js";
 import { errorMessageOf } from "../lib/thrown.js";
@@ -272,6 +276,11 @@ export type RunObservation = {
 export type ExecuteAnalysisDeps = {
     /** Operational logging seam; omitted falls back to no-op. */
     readonly logger?: Logger;
+    /**
+     * The inbox of the subscribed threads: the kinds of the items, and the wake of a free thread. Absent: the run puts
+     * no item.
+     */
+    readonly runItems?: RunItemsDeps;
     readonly pool: Querier & Connectable;
     /** Chat provider for the in-body literature-grounded synthesis. */
     readonly provider: ChatProvider;
@@ -409,6 +418,42 @@ type StepRuntimeMap = Map<string, { status: StepRuntimeStatus; durationMs?: numb
  * replays its recorded operations, and it writes the snapshots without these fields.
  */
 const DAG_DETAIL_PATCH = "dag-step-start-and-synthesis";
+
+/** The patch of the body that puts the events of the run into the inbox of each subscribed thread. */
+const RUN_ITEMS_PATCH = "run-items";
+
+export type RunItemsDeps = { readonly kinds: KindRegistry; readonly wake: (threadId: string) => Promise<void> };
+
+/**
+ * Put one event of the run into the inbox of each subscribed thread, as a step, and then wake the threads whose item
+ * wakes. The wake runs outside the workflow, thus a wake turn is no child of the run. A wake that a crash cut is the
+ * work of the sweep of the threads with wake items at the next start.
+ */
+async function putRunEvent(
+    deps: ExecuteAnalysisDeps,
+    itemsOn: boolean,
+    event: { readonly runId: string; readonly kind: RunItemKind; readonly payload: ItemPayload },
+): Promise<void> {
+    const items = deps.runItems;
+    if (!itemsOn || items === undefined) return;
+    const logger = (deps.logger ?? createNoopLogger()).named("executeAnalysis").with({ runId: event.runId });
+    const woken = await DBOS.runStep(
+        async () =>
+            await putRunItem(deps.pool, items.kinds, event).match(
+                (threads) => threads,
+                (error) => {
+                    logger.warn("an event of the run did not reach the inbox", { kind: event.kind, op: error.op });
+                    return [];
+                },
+            ),
+        { name: `run-item.${event.kind}` },
+    );
+    for (const threadId of woken) {
+        await runOutside(() => items.wake(threadId)).catch((error: unknown) =>
+            logger.warn("the wake of a subscribed thread failed", { threadId, ...logger.errorFields(error) }),
+        );
+    }
+}
 
 /** The `synthesis` entry of a DAG snapshot: the in-run state of the synthesis. */
 type SynthesisDagState = {
@@ -901,6 +946,8 @@ export async function runExecuteAnalysisBody(input: ExecuteAnalysisInput, deps: 
     // NOT leak a runId, run authorization, or running charge.
     validatePlanDag(input.steps);
     const levels = computeTopologicalLevels(input.steps);
+    // A body outside a workflow has no replay, thus it takes the new path.
+    const itemsOn = deps.runItems === undefined ? false : DBOS.isInWorkflow() ? await DBOS.patch(RUN_ITEMS_PATCH) : true;
 
     // (1) validateAndInit — create the run dir + open the charge. Inputs are
     // NOT materialized here: the embedder must have populated the workspace tree's
@@ -948,6 +995,7 @@ export async function runExecuteAnalysisBody(input: ExecuteAnalysisInput, deps: 
             findings: [],
             synthesisOutcome: null,
             deps,
+            itemsOn,
         });
         observeRunGuarded(deps, buildRunObservation({ input, runId, status: refused.status, stepStates: new Map() }));
         return refused;
@@ -1028,6 +1076,7 @@ export async function runExecuteAnalysisBody(input: ExecuteAnalysisInput, deps: 
         deps,
         detailed,
         synthesisEnabled,
+        itemsOn,
     });
     const emitSynthesisSnapshot = (synthesis: SynthesisDagState): Promise<void> =>
         emitStreamPart(buildDagStatePart({ input, runId, levels, stepStates: final.stepStates, synthesis }));
@@ -1131,6 +1180,7 @@ export async function runExecuteAnalysisBody(input: ExecuteAnalysisInput, deps: 
         findings: synthesisFindings,
         synthesisOutcome,
         deps,
+        itemsOn,
     });
 
     // Terminal snapshot, fired here rather than inside `collectAndComplete` because this is the
@@ -1213,6 +1263,8 @@ async function validateAndInit(input: ExecuteAnalysisInput, runId: string, deps:
 
 type SchedulerLoopArgs = {
     readonly input: ExecuteAnalysisInput;
+    /** True when the run took {@link RUN_ITEMS_PATCH}. */
+    readonly itemsOn: boolean;
     readonly runId: string;
     readonly workflowId: string;
     readonly levels: ReadonlyMap<string, number>;
@@ -1242,7 +1294,7 @@ type SchedulerLoopOutcome = {
 };
 
 async function runSchedulerLoop(args: SchedulerLoopArgs): Promise<SchedulerLoopOutcome> {
-    const { input, runId, workflowId, levels, deps, detailed, synthesisEnabled } = args;
+    const { input, runId, workflowId, levels, deps, detailed, synthesisEnabled, itemsOn } = args;
 
     const completed = new Set<string>();
     const failed = new Set<string>();
@@ -1408,6 +1460,17 @@ async function runSchedulerLoop(args: SchedulerLoopArgs): Promise<SchedulerLoopO
                 stepStatus = "completed";
                 stepDurationMs = r.durationMs;
                 await emitDagSnapshot();
+                await putRunEvent(deps, itemsOn, {
+                    runId,
+                    kind: "run.step.done",
+                    payload: {
+                        runId,
+                        stepId: settled.stepId,
+                        completed: completed.size,
+                        total: input.steps.length,
+                        summaryPath: stepSummaryPaths(runId, settled.stepId)[0],
+                    },
+                });
                 await dispatchReady();
             } else if (r.status === "canceled") {
                 canceled.add(settled.stepId);
@@ -1435,6 +1498,13 @@ async function runSchedulerLoop(args: SchedulerLoopArgs): Promise<SchedulerLoopO
                 stepStatus = "failed";
                 stepDurationMs = r.durationMs;
                 await emitDagSnapshot();
+                if (r.status === "blocked") {
+                    await putRunEvent(deps, itemsOn, {
+                        runId,
+                        kind: "run.step.blocked",
+                        payload: { runId, stepId: settled.stepId, reason: r.error ?? "The step gave no reason." },
+                    });
+                }
                 await dispatchReady();
             }
         } else {
@@ -1518,6 +1588,8 @@ type CollectAndCompleteArgs = {
      */
     readonly synthesisOutcome: { status: SynthesisStatus; reason: string | null } | null;
     readonly deps: ExecuteAnalysisDeps;
+    /** True when the run took {@link RUN_ITEMS_PATCH}. */
+    readonly itemsOn: boolean;
 };
 
 async function collectAndComplete(args: CollectAndCompleteArgs): Promise<ExecuteAnalysisResult> {
@@ -1689,6 +1761,25 @@ async function collectAndComplete(args: CollectAndCompleteArgs): Promise<Execute
 
     // Sweep never-started steps to `skipped`. Log-don't-rollback, like every other finalisation step here.
     await ledgerStep(logger, "sweep-pending-steps", () => sweepPendingStepExecutions(deps.pool, runId));
+
+    if (status === "completed" || status === "partial") {
+        const produced = args.synthesisOutcome?.status === "produced";
+        await putRunEvent(deps, args.itemsOn, {
+            runId,
+            kind: "run.done",
+            payload: {
+                runId,
+                status,
+                summary:
+                    args.findings.length > 0
+                        ? args.findings.map((finding) => finding.title).join("; ")
+                        : `${completed.size} of ${input.steps.length} steps completed.`,
+                synthesisPath: produced ? `runs/${runId}/synthesis.json` : null,
+            },
+        });
+    } else if (status === "failed") {
+        await putRunEvent(deps, args.itemsOn, { runId, kind: "run.failed", payload: { runId, error: failureReason ?? "The run failed." } });
+    }
 
     // The run end was emitted above. These branches only fan out the UI stream part, whose
     // completed/failed shapes genuinely differ — the provenance record does not.

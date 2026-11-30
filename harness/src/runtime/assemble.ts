@@ -91,8 +91,8 @@ export type CoreWorkflowDeps = {
     };
     readonly buildExecuteAnalysis: (
         sandboxStep: SandboxStepCallable,
-    ) => Omit<ExecuteAnalysisDeps, "usageRecorder" | "synthesisSetup" | "toolOutputStore" | "workingMemory" | "workspaceFs">;
-    readonly dataProfile: Omit<DataProfileDeps, "usageRecorder" | "toolOutputStore" | "leases" | "services" | "referenceDownloads">;
+    ) => Omit<ExecuteAnalysisDeps, "usageRecorder" | "synthesisSetup" | "toolOutputStore" | "workingMemory" | "workspaceFs" | "runItems">;
+    readonly dataProfile: Omit<DataProfileDeps, "usageRecorder" | "toolOutputStore" | "leases" | "services" | "referenceDownloads" | "profileItems">;
 };
 
 /** The sandboxes of the runtime. The assembly builds the one sandbox module over the client. */
@@ -477,7 +477,11 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
     });
     const executeAnalysisDeps = wf.buildExecuteAnalysis(sandboxStep);
     const synthesisSetup = async (): Promise<RoleSetup> => requiredRoleSetup(services, await resolveCatalog(deps.catalog), "synthesizer");
+    const inboxKinds = defaultKindRegistry();
+    // The chat turns register after the workflows, thus a run reaches the wake of a thread through this reference.
+    const threadWaker: { wake?: (threadId: string) => Promise<void> } = {};
     const executeAnalysis = registerExecuteAnalysis({
+        runItems: { kinds: inboxKinds, wake: async (threadId) => await threadWaker.wake?.(threadId) },
         ...executeAnalysisDeps,
         synthesisSetup,
         scriptRuntime: conversation.scriptRuntime,
@@ -487,7 +491,15 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         workingMemory: createWorkingMemory(conversation.pool),
         pauseRetryDelaysMs,
     });
-    const dataProfile = registerDataProfileWorkflow({ ...wf.dataProfile, leases, services, usageRecorder, toolOutputStore, pauseRetryDelaysMs });
+    const dataProfile = registerDataProfileWorkflow({
+        ...wf.dataProfile,
+        leases,
+        services,
+        usageRecorder,
+        toolOutputStore,
+        pauseRetryDelaysMs,
+        profileItems: { pool: conversation.pool, kinds: inboxKinds, wake: async (threadId) => await threadWaker.wake?.(threadId) },
+    });
 
     // The session runtime binds the per-session state to the thread behind the
     // tool boundary, thus one instance serves every report thread. It comes before
@@ -508,7 +520,6 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
     // The listener holds one connection of the pool, thus it opens at the first use in the process and not at the assembly.
     let signalListener: SignalListener | undefined;
     const signals = (): SignalListener => (signalListener ??= createSignalListener(conversation.pool, { logger: conversation.logger }));
-    const inboxKinds = defaultKindRegistry();
     const threadWatches = createThreadWatches(signals);
     const conversationAgent = createConversationAgent({
         ...conversation,
@@ -591,6 +602,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
     const {
         background: callsOfProcess,
         wakeWaiting,
+        wakeThread,
         ...chatTurns
     } = registerChatTurns({
         signals,
@@ -607,6 +619,8 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         onTurnStarted: deps.onTurnStarted,
         pauseRetryDelaysMs,
     });
+
+    threadWaker.wake = wakeThread;
 
     const runCanceler = createRunCanceler({
         pool: conversation.pool,

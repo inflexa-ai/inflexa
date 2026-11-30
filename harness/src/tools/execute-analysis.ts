@@ -18,6 +18,7 @@ import type { AgentSession } from "../auth/types.js";
 import type { EnvironmentStorePaths } from "../config/environment-stores.js";
 import { DEFAULT_SANDBOX_MAX_STEPS } from "../config/resource-limits.js";
 import type { RunAuthorizer } from "../execution/run-authorizer.js";
+import { subscribeThread } from "../state/run-subscriptions.js";
 import type { RunLauncher } from "../execution/run-launcher.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import { tryQuery, withTransaction, type DbError, type TransactionQuerier } from "../lib/db-result.js";
@@ -537,8 +538,13 @@ async function launchReservedRun(deps: LaunchPlanRunDeps, args: LaunchTailArgs):
     const reservation = await args.reserve({ analysisId, threadId, userId: session.identity.user });
     if (reservation.isErr()) return err(reservation.error);
     // A different run holds the slot of the plan, or the view of the caller is stale: this call starts nothing.
-    if (reservation.value.runId !== args.runId) return reservation;
+    if (reservation.value.runId !== args.runId) {
+        await subscribeLauncher(deps, session, reservation.value.runId);
+        return reservation;
+    }
     const runId = args.runId;
+    // The subscription lands before the start, thus the end of a short run finds the thread.
+    await subscribeLauncher(deps, session, runId);
 
     const authorized = await passGate(
         "RunAuthorizer.authorize",
@@ -594,6 +600,20 @@ async function launchReservedRun(deps: LaunchPlanRunDeps, args: LaunchTailArgs):
 
     logger.info("analysis launched", { analysisId, runId, planId, mode: args.mode, packageQueries });
     return ok({ runId, started: true });
+}
+
+/**
+ * Subscribe the thread of the launch to its run with the mode `wake`, thus the run puts its events into the inbox of the
+ * thread. A failed write costs the items of the run, never the launch.
+ */
+async function subscribeLauncher(deps: LaunchPlanRunDeps, session: AgentSession, runId: string): Promise<void> {
+    const threadId = session.scope.threadId;
+    if (threadId === undefined) return;
+    const subscribed = await subscribeThread(deps.pool, { runId, threadId, mode: "wake" });
+    if (subscribed.isErr()) {
+        const logger = (deps.logger ?? createNoopLogger()).named("execute-analysis-tool");
+        logger.warn("the thread of a launch did not subscribe to its run", { runId, threadId, op: subscribed.error.op });
+    }
 }
 
 /** A caller whose view of the plan does not match the newest run: `runId` is the newest run, or the run that a plan without a run was said to have. */
@@ -708,7 +728,11 @@ async function launchStoredPlan(deps: LaunchPlanRunDeps, input: LaunchPlanRunInp
         const newest = await queryNewestPlanRun(deps.pool, { analysisId, planId });
         if (newest.isErr()) return err({ type: "store_failed", cause: newest.error });
         const stale = staleViewOf(newest.value?.runId ?? null, newestRunId);
-        if (stale) return refuseStaleView(stale);
+        if (stale) {
+            const refused = refuseStaleView(stale);
+            if (refused.isOk()) await subscribeLauncher(deps, session, refused.value.runId);
+            return refused;
+        }
     }
 
     const active = await queryActiveRun(deps.pool, analysisId, planId);
@@ -717,7 +741,10 @@ async function launchStoredPlan(deps: LaunchPlanRunDeps, input: LaunchPlanRunInp
         // A rerun of a call whose run ended keeps its run, also when a later launch holds the slot.
         const own = await queryRun(deps.pool, runId);
         if (own.isErr()) return err({ type: "store_failed", cause: own.error });
-        if (own.value === null) return ok({ runId: active.value.runId, started: false });
+        if (own.value === null) {
+            await subscribeLauncher(deps, session, active.value.runId);
+            return ok({ runId: active.value.runId, started: false });
+        }
     }
 
     return launchReservedRun(deps, {
@@ -792,7 +819,7 @@ export function createExecuteAnalysisTool(
             "Use mode=adhoc with the user's exact targeted computational request when they explicitly asked to run/compute/test/compare it; " +
             "that explicit request is consent and needs no synthetic-plan approval. If computation is merely your suggestion, ask first. " +
             "An ad hoc step runs on `analyst` unless `agent` names another agent, and it links the `packages` that you name. " +
-            "Returns runId with status=in_progress; inspect results on a later turn. " +
+            "Returns runId with status=in_progress. The progress and the end of the run arrive in this conversation as notifications. " +
             "A plan that already has an active run returns that run, so a second run of one plan does not start. " +
             "The launch fails with an error, and no run starts, when the plan is not found or fails validation, when a package of the plan cannot link, or when the run is not authorized.",
         inputSchema,
