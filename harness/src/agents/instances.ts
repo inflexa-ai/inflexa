@@ -305,39 +305,6 @@ export function createAgentInstances(deps: AgentInstancesDeps): AgentInstances {
     };
 }
 
-/** The id of the terminal tool of an instance agent that has no terminal tool of its own. */
-export const REPORT_TOOL_ID = "report";
-
-/**
- * The terminal tool of an instance agent that has no terminal tool of its own. Its result is the report of the turn.
- * An agent with a terminal tool, for example the planner with `submit_plan`, reports with that tool and gets no `report`.
- */
-export function createReportTool(): Tool<{ text: string }, { report: string }> {
-    return defineTool({
-        id: REPORT_TOOL_ID,
-        description: "Report the result of the task to the agent that gave it to you. Call it one time, at the end of the task. Then stop.",
-        inputSchema: z.object({ text: terminalTextSchema("The result of the task, complete enough to act on without the conversation.") }),
-        view: "none",
-        describeCall: "none",
-        execute: (input) => Promise.resolve(ok({ report: input.text })),
-    });
-}
-
-/** The text of the last `report` call of a run, or `undefined` when the agent did not report. */
-export function reportOf(
-    steps: readonly { readonly calls: readonly { readonly toolName: string; readonly output?: { readonly outcome: string; readonly value?: unknown } }[] }[],
-): string | undefined {
-    let report: string | undefined;
-    for (const step of steps) {
-        for (const call of step.calls) {
-            if (call.toolName !== REPORT_TOOL_ID || call.output?.outcome !== "ok") continue;
-            const parsed = z.object({ report: z.string() }).safeParse(call.output.value);
-            if (parsed.success) report = parsed.data.report;
-        }
-    }
-    return report;
-}
-
 /** The roster of a thread, as the context record of a turn gives it. `undefined` for a thread with no instance. */
 export function renderRoster(instances: readonly AgentInstance[]): string | undefined {
     if (instances.length === 0) return undefined;
