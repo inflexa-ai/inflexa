@@ -1,7 +1,7 @@
 /**
  * The attention of a thread: why the thread waits for a person, derived from the rows that exist. An approval comes
- * first: a pending ask of a turn, then a paused work of the thread. A message comes next: a thread whose wake waits for
- * a person, because the host gave no credential or the cap of the hour held it. The reason `ask` belongs to the
+ * first: a pending ask of a turn, then a paused work of the thread. Results come next: a thread whose wake waits for the
+ * next conversation of a person, because the host gave no credential or the cap of the hour held it. The reason `ask` belongs to the
  * messages between agents, and nothing gives it yet.
  */
 
@@ -14,7 +14,7 @@ import { tryQuery, type DbError } from "../lib/db-result.js";
 import { PauseCauseSchema } from "../state/paused-work.js";
 import type { Querier } from "../state/db.js";
 
-export type AttentionReason = "message" | "approval" | "ask";
+export type AttentionReason = "results" | "approval" | "ask";
 
 export type Attention = {
     readonly reason: AttentionReason;
@@ -55,7 +55,7 @@ export function readAttention(pool: Querier, kinds: KindRegistry, threadId: stri
         return newestNewItem(pool, threadId).map((item): Attention => {
             const entry = item === null ? undefined : kinds.entryOf(item.kind);
             const what = item === null ? "" : entry === undefined ? item.kind : entry.display(item).title;
-            return { reason: "message", since: found.since.toISOString(), what };
+            return { reason: "results", since: found.since.toISOString(), what };
         });
     });
 }
