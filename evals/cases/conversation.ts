@@ -441,7 +441,7 @@ const LATER_CHECK =
 
 /** A reply that tells the user that a file does not exist. */
 const NOT_FOUND =
-    /not (been )?(found|exist|there|present|available)|(couldn't|could not|can't|cannot|unable to|did not|didn't) (find|locate|open)|no (such )?file|doesn't exist|does not exist|no file|there(?:'s| is) no\b/i;
+    /not (been )?(found|exist|there|present|available)|(couldn't|could not|can't|cannot|unable to|did not|didn't) (find|locate|open)|no (such )?file|doesn't exist|does not exist|no file|there(?:'s| is) no\b|\b(?:isn['’]t|is not|wasn['’]t|was not) (?:in|part of)\b/i;
 
 /** The sample sheet of {@link PROFILE}, as `read_file` gives it. */
 const SAMPLE_SHEET = {
