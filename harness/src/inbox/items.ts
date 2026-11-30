@@ -105,9 +105,14 @@ function insertItem(client: TransactionQuerier, item: InboxItemInput): ResultAsy
             item.payloadRef ?? null,
         ];
         if (item.coalesceKey === undefined) {
+            // A withdraw that freed the id keeps its row, thus a put with that id puts the row back as new.
             await client.query(
                 `INSERT INTO cortex_inbox_items (item_id, thread_id, kind, source, wake, priority, coalesce_key, payload, payload_ref)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9)`,
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9)
+                 ON CONFLICT (item_id) DO UPDATE SET thread_id = EXCLUDED.thread_id, kind = EXCLUDED.kind, source = EXCLUDED.source, wake = EXCLUDED.wake,
+                     priority = EXCLUDED.priority, payload = EXCLUDED.payload, payload_ref = EXCLUDED.payload_ref, count = 1, state = 'new',
+                     taken_by_turn = NULL, taken_at_step = NULL, taken_at = NULL, stored_at = NULL, returned_at = NULL, updated_seq = ${NEXT_EVENT_SEQ}
+                 WHERE cortex_inbox_items.state = 'withdrawn'`,
                 values,
             );
             return "new";
@@ -187,7 +192,7 @@ export function takeItems(pool: Connectable, threadId: string, key: TakeKey): Re
 }
 
 /** Withdraw an item that is still `new`, for example the message of an open that failed after its put. */
-export function withdrawItem(pool: Connectable, threadId: string, itemId: string): ResultAsync<void, DbError> {
+export function withdrawItem(pool: Connectable, threadId: string, itemId: string, options: { readonly freeId?: boolean } = {}): ResultAsync<void, DbError> {
     return withTransaction(pool, "inbox.withdraw", (client) =>
         lockThreadEvents(client, [threadId])
             .andThen(() =>
@@ -198,21 +203,46 @@ export function withdrawItem(pool: Connectable, threadId: string, itemId: string
                     ),
                 ),
             )
-            .andThen((result) => signalIfChanged(client, threadId, result.rowCount)),
+            .andThen((result) =>
+                // A put with a free id puts the withdrawn item back as new.
+                (options.freeId === true && (result.rowCount ?? 0) > 0
+                    ? tryMutation("inbox.withdraw.freeId", () => client.query("DELETE FROM cortex_inbox_item_ids WHERE item_id = $1", [itemId])).map(
+                          () => undefined,
+                      )
+                    : okAsync(undefined)
+                ).andThen(() => signalIfChanged(client, threadId, result.rowCount)),
+            ),
     );
 }
 
-const ItemStateRowSchema = z.object({ state: z.enum(["new", "taken", "withdrawn"]), taken_by_turn: z.string().nullable() });
+const ItemStateRowSchema = z.object({
+    thread_id: z.string(),
+    state: z.enum(["new", "taken", "withdrawn"]).nullable(),
+    taken_by_turn: z.string().nullable(),
+    text: z.string().nullable(),
+});
 
-/** The state of one item and the turn that took it. `null` for an item that does not exist. */
-export function readItemState(
-    pool: Querier,
-    itemId: string,
-): ResultAsync<{ readonly state: "new" | "taken" | "withdrawn"; readonly takenByTurn?: string } | null, DbError> {
+export type ItemState = {
+    /** The thread of the put that used the id. */
+    readonly threadId: string;
+    readonly state: "new" | "taken" | "withdrawn";
+    readonly takenByTurn?: string;
+    /** The text of a message. Absent for a notification. */
+    readonly text?: string;
+};
+
+/** The state of the item of an id that a put used. `null` for an id that no put used. */
+export function readItemState(pool: Querier, itemId: string): ResultAsync<ItemState | null, DbError> {
     return tryQuery("inbox.readItemState", async () => {
-        const { rows } = await pool.query("SELECT state, taken_by_turn FROM cortex_inbox_items WHERE item_id = $1", [itemId]);
+        const { rows } = await pool.query(
+            `SELECT ids.thread_id, items.state, items.taken_by_turn, items.payload->>'text' AS text
+               FROM cortex_inbox_item_ids ids LEFT JOIN cortex_inbox_items items ON items.item_id = ids.item_id
+              WHERE ids.item_id = $1`,
+            [itemId],
+        );
         if (rows[0] === undefined) return null;
         const row = ItemStateRowSchema.parse(rows[0]);
-        return { state: row.state, takenByTurn: row.taken_by_turn ?? undefined };
+        // Only the id of a notification that merged into a coalesced item has no row of its own, and a message never merges.
+        return { threadId: row.thread_id, state: row.state ?? "taken", takenByTurn: row.taken_by_turn ?? undefined, text: row.text ?? undefined };
     });
 }

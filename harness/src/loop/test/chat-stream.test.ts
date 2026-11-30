@@ -35,6 +35,7 @@ import {
     readTurnStream,
     type TurnFrame,
     type TurnStreamEvent,
+    type TurnStreamStart,
     SUB_AGENT_STREAM_PART,
     type ChatStreamSource,
 } from "../chat-stream.js";
@@ -122,7 +123,7 @@ const RECORD_IDS = ["r1", "r2", "r3"];
 const oneRecordWorkflow = DBOS.registerWorkflow(
     async (): Promise<void> => {
         const writer = createTurnStreamWriter(ROOT, () => undefined);
-        await writer.write({ type: "message-start", messageId: "a-1", role: "assistant", source: ROOT });
+        await writer.write({ type: "message-start", messageId: "00000000-0000-4000-8000-000000000001", role: "assistant", source: ROOT });
         await writeDurableStream(
             CHAT_STREAM_KEY,
             RECORD_IDS.map((toolUseId) => chunkOfFrame({ type: "tool-started", source: ROOT, toolUseId, name: "lookup" })),
@@ -590,6 +591,67 @@ describe("the stop of a read", () => {
             expect(frames.map((frame) => frame.type)).toEqual(["tool-started", "finish"]);
         } finally {
             quiet.close();
+        }
+    });
+});
+
+const deltas = (attempt: string, ...texts: string[]): DurableStreamRecord => ({
+    kind: "model",
+    step: STEP,
+    attempt,
+    parts: [{ type: "text-start", id: "t" }, ...texts.map((delta) => ({ type: "text-delta" as const, id: "t", delta })), { type: "text-end", id: "t" }],
+});
+
+/** The kind of each event of a read from a position, with the frames of `frameKinds`. */
+async function readFrom(source: ChatStreamSource, start: TurnStreamStart, turnId = "recorded-turn"): Promise<Extract<TurnStreamEvent, { kind: "frame" }>[]> {
+    const events: Extract<TurnStreamEvent, { kind: "frame" }>[] = [];
+    for await (const event of readTurnStream(turnId, { rootSource: ROOT, client: source, ...start })) if (event.kind === "frame") events.push(event);
+    return events;
+}
+
+describe("a read of a turn from a position inside it", () => {
+    it("indexes the deltas of a record that a recovery runs again by their place, and a reconnect at index 1 gives the third first", async () => {
+        const history = [deltas("A", "a")];
+        const live = [deltas("B", "x", "y", "z"), END];
+        const first = await readFrom(recordedSource(history, live), {});
+        const shown = first.filter((event) => event.frame.type === "text-delta" && event.offset === 1);
+        expect(shown.map((event) => event.index)).toEqual([0, 1, 2]);
+        expect(frameKinds(first.map((event) => event.frame))).toEqual(["+a", "-1", "+x", "+y", "+z"]);
+
+        const again = await readFrom(recordedSource([...history, ...live]), { offset: 1, afterIndex: 1 });
+
+        expect(frameKinds(again.map((event) => event.frame))).toEqual(["+z"]);
+    });
+
+    it("removes the text that the client holds when a recovery ran its step again before the reconnect", async () => {
+        const again = await readFrom(recordedSource([deltas("A", "ab"), deltas("B", "xyz"), END]), { offset: 0, afterIndex: 0, shownChars: 2 });
+
+        expect(frameKinds(again.map((event) => event.frame))).toEqual(["-2", "+xyz"]);
+    });
+
+    it("removes the text that the client holds when a recovery runs its step again after the reconnect", async () => {
+        const again = await readFrom(recordedSource([deltas("A", "ab")], [deltas("B", "xyz"), END]), { offset: 0, afterIndex: 0, shownChars: 2 });
+
+        expect(frameKinds(again.map((event) => event.frame))).toEqual(["-2", "+xyz"]);
+        expect(again.at(-1)?.shownChars).toBe(3);
+    });
+
+    it("merges a child that a record before the position named and that still runs", async () => {
+        const quiet = quietSource({ "quiet-turn": [subAgentNamed, uiRecord(toolStarted("r1"))], [CHILD_ID]: [uiRecord(toolStarted("k1"))] });
+        const got: string[] = [];
+        const read = (async () => {
+            for await (const event of readTurnStream("quiet-turn", { rootSource: ROOT, client: quiet.source, offset: 1, afterIndex: 0 })) {
+                if (event.kind === "frame" && event.frame.type === "tool-started") got.push(event.frame.toolUseId);
+            }
+        })();
+        try {
+            expect(await until(() => got.includes("k1"), 2000)).toBe(true);
+            quiet.append(CHILD_ID, uiRecord(toolStarted("k2")));
+            expect(await until(() => got.includes("k2"), 2000)).toBe(true);
+            expect(got).not.toContain("r1");
+        } finally {
+            quiet.close();
+            await read;
         }
     });
 });

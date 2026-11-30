@@ -212,7 +212,9 @@ export type ChatTurnOutcome =
 export type ChatTurnRefusal =
     | { readonly kind: "prepare_failed"; readonly cause: unknown }
     | { readonly kind: "not_found" }
-    | { readonly kind: "agent_unresolved"; readonly threadType: ThreadType };
+    | { readonly kind: "agent_unresolved"; readonly threadType: ThreadType }
+    /** The message id of the open names a message of a different thread, or a message with a different text. */
+    | { readonly kind: "message_id_in_use" };
 
 export type ChatTurnRan = {
     readonly kind: "ran";

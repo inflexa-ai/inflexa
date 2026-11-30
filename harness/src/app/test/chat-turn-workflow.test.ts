@@ -549,6 +549,20 @@ describe("a chat turn as a workflow", () => {
         expect(textOf(await readAll(turnId))).toBe("Done after the crash.");
     });
 
+    it("gives the user message of an open the message id of the host, in the first frame and in the stored display", async () => {
+        provider = scriptedModel([reply([text("Hello.")])]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        const messageId = `m-1-${threadId}`;
+
+        const started = await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId, threadId, userInput: "hello" });
+        if (started.kind !== "started") throw new Error("the turn did not start");
+        const frames = await readAll(started.turnId);
+
+        expect(frames[0]).toMatchObject({ type: "message-start", role: "user", messageId });
+        const users = (await transcriptOf(threadId)).filter((message) => message.role === "user");
+        expect(users.map((message) => message.id)).toEqual([messageId]);
+    });
+
     it("stores the text before a tool call ahead of its part, in the order of the stream", async () => {
         provider = scriptedModel([callTools(text("Let me look."), toolCall("c1", "echo", { text: "a" })), reply([text("Found it.")])]).provider;
         const threadId = `thread-${rig.nextWorkflowId()}`;
@@ -1182,6 +1196,12 @@ describe("a chat turn as a workflow", () => {
         expect(queuedAgain).toEqual(queued);
         const { rows } = await rig.pool.query<{ item_id: string }>("SELECT item_id FROM cortex_inbox_items WHERE thread_id = $1 ORDER BY item_id", [threadId]);
         expect(rows.map((row) => row.item_id)).toEqual(["m-1", "m-2"]);
+        // The same id with a different text, or on a different thread, names a different message.
+        expect(await open("m-2", "a different question")).toEqual({ kind: "message_id_in_use" });
+        const otherThread = `thread-${rig.nextWorkflowId()}`;
+        expect(
+            await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: "m-1", threadId: otherThread, userInput: "compare the groups" }),
+        ).toEqual({ kind: "message_id_in_use" });
         await turns.stop(started.turnId);
         await DBOS.retrieveWorkflow(started.turnId).getResult();
     });

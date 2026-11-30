@@ -8,7 +8,7 @@ import { okAsync, type ResultAsync } from "neverthrow";
 import { z } from "zod";
 
 import { signalThreads } from "../inbox/thread-events.js";
-import { tryMutation, tryQuery, type DbError } from "../lib/db-result.js";
+import { tryMutation, tryQuery, withTransaction, type Connectable, type DbError } from "../lib/db-result.js";
 import type { Querier } from "./db.js";
 
 const HolderRowSchema = z.object({ active_turn_id: z.string().nullable() });
@@ -54,10 +54,12 @@ export function claimThreadForTurn(
  * Close each turn record of the thread that is still `open`, as `aborted`. A turn that a cancel ended runs no more
  * code, thus the harness closes its record here. A record that is closed already does not change.
  */
-export function closeOpenTurnRecords(pool: Querier, threadId: string): ResultAsync<void, DbError> {
-    return tryMutation("activeTurns.closeOpen", () =>
-        pool.query("UPDATE cortex_thread_turns SET status = 'aborted', closed_at = NOW() WHERE thread_id = $1 AND status = 'open'", [threadId]),
-    ).andThen((closed) => ((closed.rowCount ?? 0) > 0 ? signalThreads(pool, [threadId], "turn") : okAsync(undefined)));
+export function closeOpenTurnRecords(pool: Connectable, threadId: string): ResultAsync<void, DbError> {
+    return withTransaction(pool, "activeTurns.closeOpen", (client) =>
+        tryMutation("activeTurns.closeOpen.records", () =>
+            client.query("UPDATE cortex_thread_turns SET status = 'aborted', closed_at = NOW() WHERE thread_id = $1 AND status = 'open'", [threadId]),
+        ).andThen((closed) => ((closed.rowCount ?? 0) > 0 ? signalThreads(client, [threadId], "turn") : okAsync(undefined))),
+    );
 }
 
 const TurnOfThreadRowSchema = z.object({
