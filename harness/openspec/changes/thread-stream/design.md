@@ -17,7 +17,7 @@
 
 Why: DBOS keeps one stream per workflow. A merge in the reader needs no second copy of the frames and no change of the turn. The claim shows a turn at its start, before its first model request ends.
 
-### D2. The cursor is `{ turnId, frameOffset, frameIndex, shownChars, itemSeq, callSeq }`
+### D2. The cursor is `{ turnId, frameOffset, frameIndex, shownChars, itemSeq, callSeq, partSeq }`
 
 Each event carries the cursor after it. `turnId` is the last turn that the reader started, or `null` before the first turn. `frameOffset` is the offset of a record of the stream of that turn, or `-1` after its `turn-ended`. `frameIndex` is the position of the last frame that the client got inside that record, or `-1` when the client got no frame of it. The position counts each chunk of the record that can give a frame. `shownChars` is the length of the text of the current model attempt that the client got. `after` continues from a cursor:
 
@@ -25,6 +25,7 @@ Each event carries the cursor after it. `turnId` is the last turn that the reade
 - after a `-1`: the records after the record of `turnId`, or the claimed turn when `turnId` has no record or has the last record
 - the items with `updated_seq > itemSeq`
 - the calls with `updated_seq > callSeq`
+- the parts of the promoted calls with `updated_seq > partSeq`
 
 The host puts the cursor in the SSE `id`, and `Last-Event-ID` gives it back.
 

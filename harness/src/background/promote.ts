@@ -337,7 +337,7 @@ export function createBackgroundCalls(deps: BackgroundCallsDeps): BackgroundCall
                     const frame: ChatFrame | null = toChatFrame(event, turn.rootSource);
                     if (frame === null) return;
                     const seq = partSeq++;
-                    return putCallPart(deps.pool, callId, seq, frame).match(
+                    return putCallPart(deps.pool, turn.threadId, callId, seq, frame).match(
                         () => undefined,
                         (error) => logger.warn("a part of a background call did not land", { callId, op: error.op }),
                     );

@@ -20,6 +20,7 @@ import { z } from "zod";
 
 import type { ChatFrame } from "../contracts/chat-events.js";
 import { CLAIM_START_GRACE_SECONDS } from "../inbox/claim.js";
+import { callPartsOfThreadAfter } from "../background/call-parts.js";
 import { backgroundChangesAfter, backgroundOf, type BackgroundItem } from "../background/descriptor.js";
 import { signalTargetOfThread } from "../inbox/thread-events.js";
 import type { SignalListener } from "../inbox/signals.js";
@@ -34,8 +35,8 @@ import type { Querier } from "../state/db.js";
  * Where a client is in the stream of a thread. `turnId` is the last turn that the client started, or `null` before the
  * first turn. `frameOffset` is a record offset of the stream of that turn, or `-1` after its `turn-ended`. `frameIndex`
  * is the index of the last frame that the client got in that record, or `-1` for none. `shownChars` is the length of
- * the text of the current model attempt that the client got. `itemSeq` and `callSeq` are the last values of the event
- * sequence of the items and of the calls that the client got.
+ * the text of the current model attempt that the client got. `itemSeq`, `callSeq`, and `partSeq` are the last values of
+ * the event sequence of the items, the calls, and the parts of the calls that the client got.
  */
 export type ThreadCursor = {
     readonly turnId: string | null;
@@ -44,6 +45,8 @@ export type ThreadCursor = {
     readonly shownChars: number;
     readonly itemSeq: number;
     readonly callSeq: number;
+    /** The last value of the event sequence of the parts of the promoted calls that the client got. */
+    readonly partSeq: number;
 };
 
 export type ItemDelivery = "queued" | "taken" | "withdrawn" | "returned";
@@ -65,6 +68,8 @@ export type ThreadEvent = (
           readonly step?: string;
       }
     | { readonly type: "background-item"; readonly item: BackgroundItem }
+    /** A part that a promoted call emitted after its promote. */
+    | { readonly type: "call-part"; readonly callId: string; readonly part: ChatFrame }
 ) & { readonly cursor: ThreadCursor };
 
 export type ReadThreadOptions = {
@@ -80,6 +85,7 @@ const ThreadCursorSchema = z.object({
     shownChars: z.number().int().min(0),
     itemSeq: z.number().int().min(0),
     callSeq: z.number().int().min(0),
+    partSeq: z.number().int().min(0),
 });
 
 /** The cursor as one opaque text, for the `id` of an SSE event. */
@@ -227,14 +233,15 @@ function readClaim(pool: Querier, threadId: string): ResultAsync<string | undefi
     });
 }
 
-function readLastSeqs(pool: Querier, threadId: string): ResultAsync<{ readonly itemSeq: number; readonly callSeq: number }, DbError> {
+function readLastSeqs(pool: Querier, threadId: string): ResultAsync<{ readonly itemSeq: number; readonly callSeq: number; readonly partSeq: number }, DbError> {
     return tryQuery("threadStream.lastSeqs", async () => {
-        const { rows } = await pool.query<{ item_seq: string | null; call_seq: string | null }>(
+        const { rows } = await pool.query<{ item_seq: string | null; call_seq: string | null; part_seq: string | null }>(
             `SELECT (SELECT max(updated_seq) FROM cortex_inbox_items WHERE thread_id = $1)::text AS item_seq,
-                    (SELECT max(updated_seq) FROM cortex_background_calls WHERE thread_id = $1)::text AS call_seq`,
+                    (SELECT max(updated_seq) FROM cortex_background_calls WHERE thread_id = $1)::text AS call_seq,
+                    (SELECT max(updated_seq) FROM cortex_call_parts WHERE thread_id = $1)::text AS part_seq`,
             [threadId],
         );
-        return { itemSeq: Number(rows[0]?.item_seq ?? 0), callSeq: Number(rows[0]?.call_seq ?? 0) };
+        return { itemSeq: Number(rows[0]?.item_seq ?? 0), callSeq: Number(rows[0]?.call_seq ?? 0), partSeq: Number(rows[0]?.part_seq ?? 0) };
     });
 }
 
@@ -333,10 +340,15 @@ export async function* readThread(deps: ThreadStreamDeps, threadId: string, opti
         for (;;) {
             const items = unwrapOrThrow(await readItemChanges(pool, threadId, cursor.itemSeq));
             const calls = unwrapOrThrow(await backgroundChangesAfter(pool, threadId, cursor.callSeq, CHANGES_PAGE));
-            // A full page can hold rows past the end of the other page, thus the merge stops at the end of each full page.
-            const ends = [...(items.length === CHANGES_PAGE ? [items.at(-1)?.seq] : []), ...(calls.length === CHANGES_PAGE ? [calls.at(-1)?.seq] : [])];
-            const cap = Math.min(...ends.map((end) => end ?? Infinity));
-            const merged = [...items.map((item) => ({ seq: item.seq, item })), ...calls.map((call) => ({ seq: call.seq, call }))]
+            const parts = unwrapOrThrow(await callPartsOfThreadAfter(pool, threadId, cursor.partSeq, CHANGES_PAGE));
+            // A full page can hold rows past the end of another page, thus the merge stops at the end of each full page.
+            const pages = [items, calls, parts];
+            const cap = Math.min(...pages.map((page) => (page.length === CHANGES_PAGE ? (page.at(-1)?.seq ?? Infinity) : Infinity)));
+            const merged = [
+                ...items.map((item) => ({ seq: item.seq, item })),
+                ...calls.map((call) => ({ seq: call.seq, call })),
+                ...parts.map((part) => ({ seq: part.seq, part })),
+            ]
                 .filter((change) => change.seq <= cap)
                 .sort((a, b) => a.seq - b.seq);
             for (const change of merged) {
@@ -350,12 +362,16 @@ export async function* readThread(deps: ThreadStreamDeps, threadId: string, opti
                     }
                     cursor = { ...cursor, itemSeq: seq };
                     yield { type: "item", ...item, cursor };
-                } else {
+                } else if ("call" in change) {
                     cursor = { ...cursor, callSeq: change.seq };
                     yield { type: "background-item", item: change.call.item, cursor };
+                } else {
+                    cursor = { ...cursor, partSeq: change.seq };
+                    // A stored part that is no frame of this version gives no event, and the next event carries its value.
+                    if (change.part.frame !== undefined) yield { type: "call-part", callId: change.part.callId, part: change.part.frame, cursor };
                 }
             }
-            if (items.length < CHANGES_PAGE && calls.length < CHANGES_PAGE) return;
+            if (pages.every((page) => page.length < CHANGES_PAGE)) return;
         }
     };
 

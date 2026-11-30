@@ -44,6 +44,7 @@ import { nameTheTurnOfATurnRecord } from "./20261130120000_name_the_turn_of_a_tu
 import { orderTheEventsOfAThread } from "./20261130120100_order_the_events_of_a_thread.js";
 import { listTheBackgroundItemsOfAThread } from "./20261130120200_list_the_background_items_of_a_thread.js";
 import { keepTheMandateOfAThread } from "./20261130120300_keep_the_mandate_of_a_thread.js";
+import { orderThePartsOfACall } from "./20261130120400_order_the_parts_of_a_call.js";
 
 export function cortexMigrations(logger: Logger): Record<string, Migration> {
     return {
@@ -86,5 +87,6 @@ export function cortexMigrations(logger: Logger): Record<string, Migration> {
         "20261130120100_order_the_events_of_a_thread": orderTheEventsOfAThread,
         "20261130120200_list_the_background_items_of_a_thread": listTheBackgroundItemsOfAThread,
         "20261130120300_keep_the_mandate_of_a_thread": keepTheMandateOfAThread,
+        "20261130120400_order_the_parts_of_a_call": orderThePartsOfACall,
     };
 }

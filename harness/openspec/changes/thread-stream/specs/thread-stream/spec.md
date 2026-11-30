@@ -33,7 +33,7 @@ One stream for each thread that a host keeps open across turns. It carries the t
 
 ### Requirement: A read continues from a cursor
 
-The cursor MUST hold the id of the turn, the record offset inside the turn, the index of the last frame inside that record, the length of the text of the current model attempt that the client got, the sequence of the last item event, and the sequence of the last background event. The record offset after the `turn-ended` of a turn MUST be `-1`. A read with `after` MUST yield no event at or before the cursor, and it MUST yield each event after it.
+The cursor MUST hold the id of the turn, the record offset inside the turn, the index of the last frame inside that record, the length of the text of the current model attempt that the client got, the sequence of the last item event, the sequence of the last background event, and the sequence of the last call part. The record offset after the `turn-ended` of a turn MUST be `-1`. A read with `after` MUST yield no event at or before the cursor, and it MUST yield each event after it.
 
 #### Scenario: A cursor from a closed turn
 
@@ -81,7 +81,7 @@ A read with no `after` MUST start at the turn in flight or at the next turn, and
 
 ### Requirement: An item event gives the delivery state of a message
 
-The stream MUST yield `item` with the item id, its kind, and its state for each change: `queued` when the put lands, `taken` with the turn id and the step when a turn takes it, `withdrawn` when a stop withdraws it, `returned` when a stop returns it to the inbox.
+The stream MUST yield `item` with the item id, its kind, and its state for each item that changed after the cursor. The state is the state of the item when the reader reads it: `queued` after the put, `taken` with the turn id and the step after a take, `withdrawn` after a withdraw, `returned` after a stop returns it to the inbox. A reader that reads after two changes of one item gets the latest state one time.
 
 #### Scenario: A queued message is taken at a boundary
 
@@ -89,15 +89,41 @@ The stream MUST yield `item` with the item id, its kind, and its state for each 
 - **WHEN** the turn takes the message at its next step boundary
 - **THEN** the stream yields `item` with the state `taken`, the turn id, and the step, after the frames of the request before the boundary
 
+#### Scenario: Two fast changes give the latest state
+
+- **GIVEN** a reader of a thread, and a message that `open` queued
+- **WHEN** the host withdraws the message before the reader reads the queue
+- **THEN** the stream yields `item` with the state `withdrawn`, and it can omit the state `queued`
+
 ### Requirement: A background event gives the descriptor of a call
 
-The stream MUST yield `background-item` with the descriptor of a background call when its row changes: at the promote, at each end state, and at a stop. The descriptor MUST hold the id, the short id, the kind (`call` or `child`), the state, the title, the start time, the deadline when one exists, the end time when ended, the tool call id, the turn id, the id of the turn that took its end item when known, and the permitted actions.
+The stream MUST yield `background-item` with the descriptor of each background call whose row changed after the cursor: at the promote, at each end state, and at a stop. The descriptor is the state of the call when the reader reads it, and a reader that reads after two changes gets the latest state one time.
 
 #### Scenario: A promote and an end
 
 - **GIVEN** a reader of a thread, and a turn with a running call
 - **WHEN** a message promotes the call, and later the call ends
-- **THEN** the stream yields `background-item` with the state `running`, then `background-item` with the state `done`, the end time, and the summary as the detail
+- **THEN** the stream yields `background-item` with the state `running`, then `background-item` with the state `done`, the end time, and the summary as the detail, when the reader reads between the changes
+
+### Requirement: The background descriptor names the call
+
+The descriptor MUST hold the id, the short id, the kind (`call` or `child`), the state, the title, the start time, the deadline when one exists, the end time when ended, the tool call id, the turn id, the id of the turn that took its end item when known, and the permitted actions.
+
+#### Scenario: A running call with a deadline
+
+- **GIVEN** a promoted call with a deadline
+- **WHEN** the host reads its descriptor
+- **THEN** the descriptor holds the state `running`, the deadline, and the action `stop`
+
+### Requirement: The stream gives the parts of a promoted call
+
+The stream MUST yield `call-part` with the call id and the part for each part that a promoted call emits after its promote, in the order of the event sequence with the `item` and `background-item` events. The read MUST be bounded by an index on the thread and the sequence.
+
+#### Scenario: The progress of a background card
+
+- **GIVEN** a reader of a thread, and a promoted call
+- **WHEN** the call emits two parts, and a second read starts with the cursor of the first part
+- **THEN** the first read yields both parts as `call-part`, and the second read yields the second part first
 
 ### Requirement: A host lists the background items of a thread
 

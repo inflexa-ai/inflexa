@@ -28,3 +28,8 @@ Base: the branch `feat/thread-inbox-and-background-calls` (the thread inbox and 
 - [ ] 5.1 Update the CLI composition root and the CLI server routes only as far as the typecheck needs (the CLI change does the rest). Done when: `cd cli && bun run typecheck` passes.
 - [ ] 5.2 Run `tsc -p tsconfig.build.json`, `bun run format`, and `bun test` one time. Done when: each passes.
 - [x] 5.3 Update `harness/CLAUDE.md` and `harness/CONTEXT.md`: the thread stream, the cursor, the descriptor. Done when: the sections name the module and the cursor shape.
+
+## 6. The parts of a call and the interrupt
+
+- [x] 6.1 Give `cortex_call_parts` the thread and a value of the event sequence, add `partSeq` to the cursor, and yield `call-part` events in the order of the sequence. Done when: the test shows two parts after a promote as `call-part`, and a read from the first part gives the second.
+- [ ] 6.2 Add `ChatTurns.interrupt(turnId)`: with a new item in the inbox of the turn, abort the model request in flight at any point, supersede its partial text, take the items, and send the request again in the same recorded step. The tools continue. Done when: the test shows two provider requests, one recorded step, the first text superseded, and the message in the second request.
