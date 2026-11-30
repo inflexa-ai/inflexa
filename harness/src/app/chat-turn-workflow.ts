@@ -205,12 +205,8 @@ const ACTIVE_STATUSES: ReadonlySet<string> = new Set(["PENDING", "ENQUEUED"]);
 const WAKE_CLAIM_PASSES = 10;
 
 /** The part of the stored input of a turn workflow that the stop of a turn reads. */
-const StoredTurnInputSchema = z.tuple([z.looseObject({ threadId: z.string() })]);
+const StoredTurnInputSchema = z.tuple([z.looseObject({ threadId: z.string(), openingItemId: z.string().optional() })]);
 
-/**
- * Register the turn workflow and give the chat turns of the runtime. Call it before DBOS launches, because DBOS
- * finds the workflow of a recovery by its registered name.
- */
 /** The chat turns of a runtime, and the background calls of their process, which the runtime sweeps and drains. */
 export type RegisteredChatTurns = ChatTurns & {
     readonly background: BackgroundCalls;
@@ -221,6 +217,10 @@ export type RegisteredChatTurns = ChatTurns & {
 /** The wakes of the boot sweep that run at the same time. */
 const WAKE_SWEEP_WIDTH = 4;
 
+/**
+ * Register the turn workflow and give the chat turns of the runtime. Call it before DBOS launches, because DBOS
+ * finds the workflow of a recovery by its registered name.
+ */
 export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTurns {
     const logger = (deps.logger ?? createNoopLogger()).named("harness.chat");
     // The live credential of each turn that this process opened, and the stop of each turn that this process runs.
@@ -303,8 +303,11 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             }
             // The wake turn of the item ended before it took the item, thus the item waits for a person and the claim runs again.
             logger.warn("the item of an ended wake turn waits for the next turn of a person", { threadId, turnId: claimed });
-            await holdWakeItem(deps.pool, claimed).unwrapOr(undefined);
-            await releaseThread(deps.pool, threadId, claimed, "always").unwrapOr(undefined);
+            const held = await holdWakeItem(deps.pool, threadId, claimed).andThen(() => releaseThread(deps.pool, threadId, claimed, "always"));
+            if (held.isErr()) {
+                logger.warn("the item of an ended wake turn was not held", { threadId, turnId: claimed, op: held.error.op });
+                return;
+            }
         }
         if (turnId === undefined) return;
         const thread = await createThreadStore(deps.pool).getThread(threadId);
@@ -338,11 +341,19 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
                 logger.warn("the read of the threads with items that wake failed", { op: threads.error.op });
                 return 0;
             }
-            await allWithConcurrency(
-                threads.value.map((threadId) => () => wakeThread(threadId)),
+            const woken = await allWithConcurrency(
+                threads.value.map((threadId) => async () => {
+                    try {
+                        await wakeThread(threadId);
+                        return true;
+                    } catch (error) {
+                        logger.warn("the wake of a waiting thread failed", { threadId, ...logger.errorFields(error) });
+                        return false;
+                    }
+                }),
                 WAKE_SWEEP_WIDTH,
             );
-            return threads.value.length;
+            return woken.filter(Boolean).length;
         },
         async open(session, request) {
             const startedAtMs = request.startedAtMs ?? Date.now();
@@ -451,10 +462,15 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             if (cleared.isErr()) logger.warn("the pauses of a canceled turn did not clear", { turnId, op: cleared.error.op });
             const input = StoredTurnInputSchema.safeParse(status.input);
             if (!input.success) return;
-            const [{ threadId }] = input.data;
+            const [{ threadId, openingItemId }] = input.data;
+            // A stop before the first take finds the message of the turn new, and a wake must not run it again.
+            if (openingItemId !== undefined) {
+                const withdrawn = await withdrawItem(deps.pool, openingItemId);
+                if (withdrawn.isErr()) logger.warn("the message of a canceled turn was not withdrawn", { turnId, op: withdrawn.error.op });
+            }
             const closed = await closeOpenTurnRecords(deps.pool, threadId);
             if (closed.isErr()) logger.warn("the record of a canceled turn did not close", { turnId, op: closed.error.op });
-            // A cancel between the take and the store of the items loses them, thus they go back to the inbox.
+            // A cancel between the take and the store of the items loses them, thus they return to the inbox.
             const returned = await returnUnstoredItems(deps.pool, turnId);
             if (returned.isErr()) logger.warn("the items of a canceled turn did not return", { turnId, op: returned.error.op });
             await releaseThreadOfTurn(deps.pool, threadId, turnId).unwrapOr(undefined);

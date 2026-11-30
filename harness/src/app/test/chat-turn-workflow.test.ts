@@ -817,6 +817,7 @@ describe("a chat turn as a workflow", () => {
         const turnId = await startTurn(threadId);
 
         expect(await pausedWorkOf(turnId)).toMatchObject({ waiting: [{ workflowId: turnId, state: "paused", cause: { kind: "credential" } }] });
+        expect(scripted.calls).toHaveLength(0);
         expect(await work.resume(sessionWithSecret(fresh), turnId)).toEqual({ kind: "resumed", workflows: 1 });
         expect(textOf(await readAll(turnId))).toBe("under the new credential");
         expect(scripted.calls[0]?.headers?.[TOKEN_HEADER]).toBe(fresh);
@@ -1991,6 +1992,20 @@ describe("the wake turns of a chat turn workflow", () => {
             { item_id: `call.done:${threadId}-y`, taken_by_turn: next, wake: true },
         ]);
         expect(JSON.stringify(scripted.calls[0]?.prompt)).toContain(`result ${threadId}-x`);
+    });
+
+    it("holds the only item of an ended wake turn, and the thread waits for a person", async () => {
+        credentialAfterRestart = makeLocalAuth();
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        await newThreadOf(threadId);
+        const ended = await DBOS.startWorkflow(parkedGrandchild, { workflowID: `notify-call.done:${threadId}-only` })();
+        await DBOS.cancelWorkflow(ended.workflowID);
+        (await putItem(rig.pool, doneItemOf(threadId, `${threadId}-only`)))._unsafeUnwrap();
+
+        await turns.background.wake(threadId);
+
+        expect((await itemsOf(threadId, "call.done")).map((item) => [item.state, item.wake])).toEqual([["new", false]]);
+        expect((await work.threadsWaitingForPerson(ANALYSIS)).map((thread) => thread.threadId)).toContain(threadId);
     });
 
     it("treats a credential read that throws as no credential, and the thread waits for a person", async () => {

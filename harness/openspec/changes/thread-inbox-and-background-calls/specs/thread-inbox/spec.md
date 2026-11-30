@@ -72,7 +72,7 @@ The release of a thread by its turn MUST lock the row of the thread, then read t
 
 ### Requirement: An item on a free thread starts a turn
 
-A new item with the wake flag on a thread with no turn MUST claim the thread and start a turn. The id of the turn MUST derive from the id of the item, thus a second claim for the same item starts no second turn. The turn MUST carry the origin `notification`, and it MUST hold no user message. A new item without the wake flag MUST stay `new` until a turn takes it.
+A new item with the wake flag on a thread with no turn MUST claim the thread and start a turn. The id of the turn MUST derive from the id of the item, thus a second claim for the same item starts no second turn. The turn MUST carry the origin `notification`, and it MUST hold no user message. A new item without the wake flag MUST stay `new` until a turn takes it. An item whose wake turn ended without it stays new with no wake flag, and the thread waits for a person.
 
 #### Scenario: A notification wakes a free thread
 
