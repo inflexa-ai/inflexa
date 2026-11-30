@@ -21,6 +21,9 @@ export const WAIT_CAP_SECONDS = 600;
 /** The items that one result names at most. */
 const ARRIVED_LIMIT = 20;
 
+/** The title of a message of a person in the result. The message reaches the model as a message, thus its text is not repeated here. */
+const USER_MESSAGE_TITLE = "a message of the user";
+
 /** The interval of the fallback read. */
 const FALLBACK_MS = 1_000;
 
@@ -61,7 +64,11 @@ export function createWaitTool(deps: WaitToolDeps): Tool<z.infer<typeof inputSch
                 for (;;) {
                     const items = unwrapOrThrow(await readNewItems(deps.pool, threadId, ARRIVED_LIMIT));
                     if (items.length > 0) {
-                        const arrived = items.map((item) => ({ kind: item.kind, title: deps.kinds.entryOf(item.kind)?.display(item).title ?? item.kind }));
+                        const arrived = items.map((item) => {
+                            const entry = deps.kinds.entryOf(item.kind);
+                            const title = entry?.audience === "user" ? USER_MESSAGE_TITLE : (entry?.display(item).title ?? item.kind);
+                            return { kind: item.kind, title };
+                        });
                         return ok({ arrived, timedOut: false });
                     }
                     const remaining = deadline - Date.now();
