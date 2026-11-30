@@ -40,7 +40,9 @@ import { queryPausesOfWork } from "../../state/paused-work.js";
 import { workPause } from "../../workflows/pause.js";
 import { registerChatTurns } from "../chat-turn-workflow.js";
 import { sweepInterrupted } from "../../background/call-rows.js";
+import { placeholderText } from "../../background/kinds.js";
 import { defaultKindRegistry } from "../../inbox/kinds.js";
+import { putItem } from "../../inbox/items.js";
 import { createLocalRunAuthorizer } from "../../auth/local-run-authorizer.js";
 import { createWork, type Work } from "../work.js";
 
@@ -264,6 +266,14 @@ const research = defineTool({
         }
     },
 });
+
+/** A workflow that waits until its cancel, under the id of a child of a child. */
+const parkedGrandchild = DBOS.registerWorkflow(
+    async (): Promise<void> => {
+        await DBOS.recv<string>("never", 60);
+    },
+    { name: "test-parked-grandchild" },
+);
 
 const PAUSING_RESEARCHER = "test-pausing-researcher";
 
@@ -756,12 +766,12 @@ describe("a chat turn as a workflow", () => {
         const threadId = `thread-${rig.nextWorkflowId()}`;
 
         const turnId = await startTurn(threadId);
-        // The cancelled execution drops the live credential when it leaves, thus the resume finds none.
+        // The restart loses the live credential of the thread, thus the resume finds none.
         const ended = Promise.all([
             DBOS.retrieveWorkflow(turnId)
                 .getResult()
                 .catch(() => undefined),
-            waitUntil(() => turnCredentials.of(turnId) === undefined),
+            waitUntil(() => parkedWrite).then(() => turnCredentials.drop(threadId)),
         ]);
         const handle = await recoverAtCrashPoint(turnId, () => parkedWrite, { ended });
 
@@ -1437,7 +1447,8 @@ describe("the background calls of a chat turn workflow", () => {
         expect(prompt.slice(-3).map((line) => line.split(":")[0])).toEqual(["assistant", "tool", "user"]);
         expect(prompt.at(-2)).toBe("tool:tool-resulttool-result");
         expect(JSON.stringify(scripted.calls[1]?.prompt)).toContain(`continues in the background as the call ${rows[0]?.short_id ?? "none"}`);
-        expect(frames.flatMap((frame) => (frame.type === "tool-finished" ? [[frame.outcome, frame.backgroundCallId]] : []))).toEqual([
+        // The calls of one reply reach the call lock in either order (tmp/claude/SESSION.md).
+        expect(frames.flatMap((frame) => (frame.type === "tool-finished" ? [[frame.outcome, frame.backgroundCallId ?? ""]] : [])).sort()).toEqual([
             ["backgrounded", `${turnId}:l1`],
             ["backgrounded", `${turnId}:l2`],
         ]);
@@ -1446,6 +1457,8 @@ describe("the background calls of a chat turn workflow", () => {
         expect(cards.filter((id) => typeof id === "string" && id.endsWith("-before")).sort()).toEqual(["l1-before", "l2-before"]);
         expect(cards.filter((id) => typeof id === "string" && id.endsWith("-after"))).toEqual([]);
 
+        // The thread used its wake turns of the hour, thus the items wait for the next turn of a person.
+        await rig.pool.query("INSERT INTO cortex_thread_wakes (thread_id, turn_id) SELECT $1, 'notify-' || g FROM generate_series(1, 20) AS g", [threadId]);
         lookupGates.get("l1")?.();
         lookupGates.get("l2")?.();
         await waitUntilAsync(async () => (await itemsOf(threadId, "call.done")).length === 2);
@@ -1704,6 +1717,244 @@ describe("the promoted sub-agents of a chat turn workflow", () => {
         const childRows = usageRows.filter((row) => row.scope.threadId === threadId && row.agentId === RESEARCHER);
         expect(childRows.map((row) => row.usage.inputTokens)).toEqual([30]);
     }, 30_000);
+
+    it("stops the turn of a different process, cancels its waiting child, and keeps a promoted child with its own children", async () => {
+        let firstWaiting = false;
+        let secondWaiting = false;
+        let releaseFirst: () => void = () => undefined;
+        childProvider = scriptedModel([
+            async () => {
+                firstWaiting = true;
+                await new Promise<void>((resolve) => (releaseFirst = resolve));
+                return reply([text("the first report")]);
+            },
+            (call) => {
+                secondWaiting = true;
+                return new Promise<ScriptEntry>((resolve) =>
+                    call.abortSignal?.addEventListener("abort", () => resolve({ fail: call.abortSignal?.reason }), { once: true }),
+                );
+            },
+        ]).provider;
+        provider = scriptedModel([
+            callTools(toolCall("a1", "research", { brief: "first" })),
+            callTools(toolCall("a2", "research", { brief: "second" })),
+        ]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+
+        const turnId = await startTurn(threadId, "research two things");
+        await waitUntil(() => firstWaiting);
+        await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "and the second one" });
+        await waitUntil(() => secondWaiting);
+        const grandchild = await DBOS.startWorkflow(parkedGrandchild, { workflowID: `${turnId}-a1-g1` })();
+        // The host of the turn goes away: its body leaves this process, and the workflow stays PENDING with no host here.
+        await DBOS.cancelWorkflow(turnId);
+        await executionLeft(turnId, 15_000);
+        await rig.pool.query("UPDATE dbos.workflow_status SET status = 'PENDING' WHERE workflow_uuid = $1", [turnId]);
+
+        await turns.stop(turnId);
+
+        expect((await DBOS.getWorkflowStatus(turnId))?.status).toBe("CANCELLED");
+        await waitUntilAsync(async () => (await DBOS.getWorkflowStatus(`${turnId}-a2`))?.status === "CANCELLED");
+        expect((await DBOS.getWorkflowStatus(`${turnId}-a1`))?.status).toBe("PENDING");
+        expect((await DBOS.getWorkflowStatus(grandchild.workflowID))?.status).toBe("PENDING");
+        await DBOS.cancelWorkflow(grandchild.workflowID);
+        releaseFirst();
+        await DBOS.retrieveWorkflow(`${turnId}-a1`).getResult();
+        expect((await itemsOf(threadId, "call.done")).map((item) => item.item_id)).toEqual([`call.done:${turnId}:a1`]);
+    }, 30_000);
+
+    it("replays the recorded promote of a call after a crash, and the call sends no second message", async () => {
+        parkedWrite = false;
+        let childWaiting = false;
+        let releaseChild: () => void = () => undefined;
+        childProvider = scriptedModel([
+            async () => {
+                childWaiting = true;
+                await new Promise<void>((resolve) => (releaseChild = resolve));
+                return reply([text("the plan is ready")]);
+            },
+        ]).provider;
+        const scripted = scriptedModel([
+            callTools(toolCall("r1", "research", { brief: "plan it" })),
+            () => {
+                // The next write of the turn is the round of the promote, and the host stops before it lands.
+                parkNextWrite = true;
+                return reply([text("The planner works in the background.")]);
+            },
+        ]);
+        provider = scripted.provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+
+        const turnId = await startTurn(threadId, "plan the analysis");
+        await waitUntil(() => childWaiting);
+        await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "meanwhile" });
+        const ended = DBOS.retrieveWorkflow(turnId)
+            .getResult()
+            .catch(() => undefined);
+        const handle = await recoverAtCrashPoint(turnId, () => parkedWrite, { ended });
+        await handle.getResult();
+
+        expect(scripted.calls).toHaveLength(2);
+        const [row] = await callRows(threadId);
+        const shortId = row?.short_id ?? "absent";
+        // The prompt holds the placeholder of the call one time.
+        expect(JSON.stringify(scripted.calls[1]?.prompt).split(shortId)).toHaveLength(placeholderText("research", shortId).split(shortId).length);
+        const steps = (await DBOS.listWorkflowSteps(turnId)) ?? [];
+        expect(steps.filter((step) => step.name === "DBOS.recv")).toHaveLength(1);
+        // DBOS keeps a consumed message, thus the topic shows each send of the call.
+        const sent = await rig.pool.query<{ kind: string; consumed: boolean }>(
+            "SELECT message::jsonb -> 'json' ->> 'kind' AS kind, consumed FROM dbos.notifications WHERE destination_uuid = $1 AND topic = $2",
+            [turnId, "call:r1"],
+        );
+        expect(sent.rows).toEqual([{ kind: "promote", consumed: true }]);
+        expect((await callRows(threadId)).map((row) => [row.call_id, row.state])).toEqual([[`${turnId}:r1`, "running"]]);
+        releaseChild();
+        await DBOS.retrieveWorkflow(`${turnId}-r1`).getResult();
+        expect((await callRows(threadId)).map((row) => row.state)).toEqual(["done"]);
+    }, 30_000);
+
+    it("marks the live row of a child whose workflow ended with no end as interrupted at the sweep", async () => {
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        const ghost = await DBOS.startWorkflow(parkedGrandchild, { workflowID: rig.nextWorkflowId("ghost-") })();
+        await DBOS.cancelWorkflow(ghost.workflowID);
+        await rig.pool.query(
+            `INSERT INTO cortex_background_calls (call_id, short_id, thread_id, turn_id, tool_call_id, tool, class, state, executor_id, incarnation,
+                 lease_expires_at, child_workflow_id)
+             VALUES ($1, 'c-ghost', $2, 'turn-ghost', 'g1', 'research', 'child', 'running', 'host', 'child', 'infinity', $3)`,
+            [`turn-ghost:${threadId}`, threadId, ghost.workflowID],
+        );
+
+        await turns.background.sweep();
+
+        expect((await callRows(threadId)).map((row) => row.state)).toEqual(["interrupted"]);
+        expect((await itemsOf(threadId, "call.interrupted")).map((item) => item.wake)).toEqual([false]);
+    });
+});
+
+/** A call.done item of a call that ended on a thread. */
+function doneItemOf(threadId: string, callId: string) {
+    return defaultKindRegistry().itemOf("call.done", {
+        threadId,
+        source: `call:${callId}`,
+        payload: { callId, shortId: `c-${callId}`, tool: "slow_lookup", summary: `result ${callId}` },
+    });
+}
+
+async function newThreadOf(threadId: string): Promise<void> {
+    (await createThreadStore(rig.pool).createThread({ threadId, analysisId: ANALYSIS, title: "A thread", userId: "user-1" }))._unsafeUnwrap();
+}
+
+describe("the wake turns of a chat turn workflow", () => {
+    it("starts one wake turn for a burst of items, opens it with the items and no user message, and names the origin", async () => {
+        credentialAfterRestart = makeLocalAuth();
+        const scripted = scriptedModel([reply([text("The lookups ended.")])]);
+        provider = scripted.provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        await newThreadOf(threadId);
+        const ids = Array.from({ length: 20 }, (_, n) => `w${n}`);
+        await Promise.all(
+            ids.map(async (id) => {
+                (await putItem(rig.pool, doneItemOf(threadId, id)))._unsafeUnwrap();
+                await turns.wake(threadId);
+            }),
+        );
+        const turnId = `notify-call.done:${ids[0] ?? ""}`;
+        const { rows } = await rig.pool.query<{ active_turn_id: string | null }>("SELECT active_turn_id FROM cortex_analysis_threads WHERE thread_id = $1", [
+            threadId,
+        ]);
+        const started = rows[0]?.active_turn_id ?? turnId;
+        expect(started.startsWith("notify-call.done:")).toBe(true);
+        await DBOS.retrieveWorkflow(started).getResult();
+
+        expect(scripted.calls).toHaveLength(1);
+        const prompt = JSON.stringify(scripted.calls[0]?.prompt);
+        for (const id of ids) expect(prompt).toContain(`result ${id}`);
+        const { rows: turnRows } = await rig.pool.query<{ origin: string | null; status: string }>(
+            "SELECT origin, status FROM cortex_thread_turns WHERE thread_id = $1",
+            [threadId],
+        );
+        expect(turnRows).toEqual([{ origin: "notification", status: "done" }]);
+        const stored = (await createThreadHistory(rig.pool).loadAll(threadId))._unsafeUnwrap().flat();
+        expect(stored[0]?.message).toMatchObject({ role: "user", providerOptions: { cortex: { synthetic: true, turnStart: "notification" } } });
+        expect(stored.filter((row) => row.message.role === "user" && row.message.providerOptions?.cortex?.synthetic !== true)).toEqual([]);
+        const frames = await readAll(started);
+        expect(frames[0]).toMatchObject({ type: "message-start", role: "assistant", origin: "notification" });
+        expect(frames.some((frame) => frame.type === "message-start" && frame.role === "user")).toBe(false);
+        expect((await transcriptOf(threadId)).filter((message) => message.role === "system")).toHaveLength(20);
+    });
+
+    it("holds the items when the thread used its wake turns of the hour, and the next user turn takes them", async () => {
+        credentialAfterRestart = makeLocalAuth();
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        await newThreadOf(threadId);
+        await rig.pool.query("INSERT INTO cortex_thread_wakes (thread_id, turn_id) SELECT $1, 'notify-' || g FROM generate_series(1, 20) AS g", [threadId]);
+        (await putItem(rig.pool, doneItemOf(threadId, "capped-1")))._unsafeUnwrap();
+        await turns.wake(threadId);
+        const { rows } = await rig.pool.query<{ active_turn_id: string | null }>("SELECT active_turn_id FROM cortex_analysis_threads WHERE thread_id = $1", [
+            threadId,
+        ]);
+        expect(rows[0]?.active_turn_id).toBeNull();
+
+        const scripted = scriptedModel([reply([text("The lookup ended while you were away.")])]);
+        provider = scripted.provider;
+        await DBOS.retrieveWorkflow(await startTurn(threadId, "anything new?")).getResult();
+        expect(JSON.stringify(scripted.calls[0]?.prompt)).toContain("result capped-1");
+        expect((await itemsOf(threadId, "call.done")).map((item) => item.state)).toEqual(["taken"]);
+    });
+
+    it("starts no wake turn for a thread with no credential, the thread waits for a person, and a user turn takes the item", async () => {
+        credentialAfterRestart = undefined;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        await newThreadOf(threadId);
+        (await putItem(rig.pool, doneItemOf(threadId, "nocred-1")))._unsafeUnwrap();
+        await turns.wake(threadId);
+
+        const { rows } = await rig.pool.query<{ active_turn_id: string | null }>("SELECT active_turn_id FROM cortex_analysis_threads WHERE thread_id = $1", [
+            threadId,
+        ]);
+        expect(rows[0]?.active_turn_id).toBeNull();
+        expect((await work.threadsWaitingForPerson(ANALYSIS)).map((thread) => thread.threadId)).toContain(threadId);
+
+        credentialAfterRestart = makeLocalAuth();
+        const scripted = scriptedModel([reply([text("Here is what happened.")])]);
+        provider = scripted.provider;
+        await DBOS.retrieveWorkflow(await startTurn(threadId, "I am back")).getResult();
+        expect(JSON.stringify(scripted.calls[0]?.prompt)).toContain("result nocred-1");
+        expect((await work.threadsWaitingForPerson(ANALYSIS)).map((thread) => thread.threadId)).not.toContain(threadId);
+    });
+
+    it("gives a promoted sub-agent the credential of its thread after its turn ended, and wakes the thread with it", async () => {
+        credentialAfterRestart = undefined;
+        let childWaiting = false;
+        let releaseChild: () => void = () => undefined;
+        childProvider = scriptedModel([
+            async () => {
+                childWaiting = true;
+                await new Promise<void>((resolve) => (releaseChild = resolve));
+                return callTools(toolCall("k1", "child_park", {}));
+            },
+            reply([text("the late report")]),
+        ]).provider;
+        provider = scriptedModel([
+            callTools(toolCall("t1", "research", { brief: "late" })),
+            reply([text("It runs in the background.")]),
+            reply([text("The late report is here.")]),
+        ]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+
+        const turnId = await startTurn(threadId, "start the research");
+        await waitUntil(() => childWaiting);
+        await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "meanwhile" });
+        await DBOS.retrieveWorkflow(turnId).getResult();
+        releaseChild();
+        await DBOS.retrieveWorkflow(`${turnId}-t1`).getResult();
+
+        // The end of the child put its item, and the item woke the thread with the credential of the thread.
+        const wake = `notify-call.done:${turnId}:t1`;
+        await waitUntilAsync(async () => (await DBOS.getWorkflowStatus(wake)) !== null);
+        expect(await DBOS.retrieveWorkflow(wake).getResult()).toMatchObject({ status: "done" });
+        credentialAfterRestart = makeLocalAuth();
+    }, 30_000);
 });
 
 describe("the approval of a chat turn workflow", () => {
@@ -1823,8 +2074,9 @@ describe("the sub-agents of a chat turn workflow", () => {
         await DBOS.cancelWorkflow(turnId, { cancelChildren: true });
         await childEnded;
         credentialAfterRestart = undefined;
+        turnCredentials.drop(threadId);
         // A `recv` of the turn reads the cancel at its next poll of the database.
-        await waitUntil(() => pausingResearchSettled === 1 && turnCredentials.of(turnId) === undefined, 15_000);
+        await waitUntil(() => pausingResearchSettled === 1, 15_000);
         await DBOS.resumeWorkflow(childId);
         const handle = await DBOS.resumeWorkflow(turnId);
 

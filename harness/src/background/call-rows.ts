@@ -133,9 +133,40 @@ export type SweptCall = { readonly callId: string; readonly shortId: string; rea
  * thread: the next turn of the thread reads it.
  */
 export function sweepInterrupted(pool: Connectable, identity: ProcessIdentity, itemOf: (call: SweptCall) => InboxItemInput): ResultAsync<SweptCall[], DbError> {
-    return withTransaction(pool, "background.sweep", (client) =>
-        tryMutation("background.sweep.rows", async () => {
-            const { rows } = await client.query(SWEEP_INTERRUPTED_SQL, [identity.executorId, identity.incarnation]);
+    return markInterrupted(pool, "background.sweep", SWEEP_INTERRUPTED_SQL, [identity.executorId, identity.incarnation], itemOf);
+}
+
+/**
+ * Mark the live rows of a set of children as `interrupted`, and put the item of each one, in one transaction. A child
+ * whose workflow ended and whose row still runs wrote no end: a promote that wrote its row after a stop of the child.
+ */
+export function interruptChildCalls(
+    pool: Connectable,
+    callIds: readonly string[],
+    itemOf: (call: SweptCall) => InboxItemInput,
+): ResultAsync<SweptCall[], DbError> {
+    if (callIds.length === 0) return okAsync([]);
+    return markInterrupted(
+        pool,
+        "background.interruptChildren",
+        `UPDATE cortex_background_calls SET state = 'interrupted', ended_reason = 'process', ended_at = clock_timestamp()
+          WHERE call_id = ANY($1::text[]) AND state = 'running' AND class = 'child'
+          RETURNING call_id, short_id, thread_id, tool`,
+        [callIds],
+        itemOf,
+    );
+}
+
+function markInterrupted(
+    pool: Connectable,
+    op: string,
+    sql: string,
+    params: readonly unknown[],
+    itemOf: (call: SweptCall) => InboxItemInput,
+): ResultAsync<SweptCall[], DbError> {
+    return withTransaction(pool, op, (client) =>
+        tryMutation(`${op}.rows`, async () => {
+            const { rows } = await client.query(sql, [...params]);
             return rows.map((row): SweptCall => {
                 const parsed = SweptRowSchema.parse(row);
                 return { callId: parsed.call_id, shortId: parsed.short_id, threadId: parsed.thread_id, tool: parsed.tool };
@@ -318,6 +349,27 @@ export function endChildCall(
             );
         }),
     );
+}
+
+/** End the live row of a child whose call stopped in its turn. The model never read its placeholder, thus no item. */
+export function cancelChildCall(pool: Querier, callId: string): ResultAsync<void, DbError> {
+    return tryMutation("background.cancelChildCall", () =>
+        pool.query(
+            `UPDATE cortex_background_calls SET state = 'canceled', ended_reason = 'user', ended_at = clock_timestamp()
+              WHERE call_id = $1 AND state = 'running' AND class = 'child'`,
+            [callId],
+        ),
+    ).map(() => undefined);
+}
+
+/** The live rows of the promoted children, each with its child workflow. */
+export function liveChildCalls(pool: Querier): ResultAsync<{ readonly callId: string; readonly childWorkflowId: string }[], DbError> {
+    return tryQuery("background.liveChildCalls", async () => {
+        const { rows } = await pool.query<{ call_id: string; child_workflow_id: string }>(
+            "SELECT call_id, child_workflow_id FROM cortex_background_calls WHERE state = 'running' AND class = 'child' AND child_workflow_id IS NOT NULL",
+        );
+        return rows.map((row) => ({ callId: row.call_id, childWorkflowId: row.child_workflow_id }));
+    });
 }
 
 /** The child workflows of a set whose calls moved to the background and still run. */

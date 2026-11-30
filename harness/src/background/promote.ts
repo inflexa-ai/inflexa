@@ -29,6 +29,8 @@ import { addChatUsage, hasReportedUsage, type AgentRunUsage } from "../loop/metr
 import type { EmitFn } from "../loop/types.js";
 import type { Querier } from "../state/db.js";
 import type { BackgroundSummary, ToolContext } from "../tools/define-tool.js";
+import { excerptOf, keptTextOf } from "../loop/tool-output.js";
+import { createToolOutputStore } from "../state/tool-outputs.js";
 import { putCallPart } from "./call-parts.js";
 import {
     DEFAULT_CALL_LEASE_MS,
@@ -39,10 +41,17 @@ import {
     renewLease,
     shortIdOf,
     sweepInterrupted,
+    cancelChildCall,
+    interruptChildCalls,
+    liveChildCalls,
     type CallState,
+    type SweptCall,
     type ProcessIdentity,
 } from "./call-rows.js";
 import { placeholderText, type CallEndKind } from "./kinds.js";
+
+/** The statuses of a workflow that can still end a call. */
+const LIVE_WORKFLOW_STATUSES = new Set(["PENDING", "ENQUEUED"]);
 
 /** The context of module load: outside any workflow and any step. */
 const outside = AsyncLocalStorage.snapshot();
@@ -130,12 +139,12 @@ export type BackgroundCalls = {
     }): Promise<S | Backgrounded>;
     /** Stop a call of this process. False when no call of this process has the id. */
     stopHere(callId: string): boolean;
-    /** Mark each call with no process as `interrupted`. Gives the count of the calls. */
+    /** Mark each call with no process, and each promoted child whose workflow ended with no end, as `interrupted`. Gives the count of the calls. */
     sweep(): Promise<number>;
     /** Wait for the calls of this process to end, up to the time. */
     drain(timeoutMs: number): Promise<void>;
     /** The promote of a call of a tool that starts a child workflow. */
-    forChild(args: { readonly turn: TurnOfCall; readonly tool: string; readonly toolCallId: string }): ChildPromotion;
+    forChild(args: { readonly turn: TurnOfCall; readonly tool: string; readonly toolCallId: string; readonly cut: ChildCut }): ChildPromotion;
     /**
      * End the call of a child, inside its workflow. Gives `direct` when the parent waits for the result, else ends the
      * row of the promoted call with its item, and wakes the thread after the commit.
@@ -143,6 +152,8 @@ export type BackgroundCalls = {
     endChild(
         end: { readonly call: ChildCall; readonly childWorkflowId: string; readonly usage?: AgentRunUsage } & WorkEnd,
     ): Promise<"direct" | "promoted" | "promoted-wake">;
+    /** End the row of a child whose call stopped in its turn, when a promote wrote one. */
+    cancelChild(callId: string): Promise<void>;
     /** Wake the thread of an item that a promoted child put, outside each DBOS context. */
     wake(threadId: string): Promise<void>;
 };
@@ -174,13 +185,21 @@ export type ChildCall = {
     readonly turnId: string;
     readonly toolCallId: string;
     readonly tool: string;
+    readonly cut: ChildCut;
 };
+
+/**
+ * The cut of the result of a promoted child, as the adapter cuts a tool result: the cap of the tool, and the reference
+ * of the kept text. No reference: the loop keeps no text.
+ */
+export type ChildCut = { readonly cap: number; readonly analysisId: string; readonly ref?: string };
 
 /** The promote of a tool call that runs a sub-agent, as the tool context gives it. */
 export type ChildPromotion = {
     readonly turn: TurnOfCall;
     readonly tool: string;
     readonly toolCallId: string;
+    readonly cut: ChildCut;
     /** Resolves at the promote of the turn, or when the signal aborts. */
     whenPromoted(signal: AbortSignal): Promise<void>;
     /**
@@ -205,12 +224,13 @@ export function signalTargetOfCall(callId: string): string {
     return `call:${callId}`;
 }
 
-type StopReason = "user" | "deadline";
+type StopReason = "user" | "deadline" | "swept";
 
 export function createBackgroundCalls(deps: BackgroundCallsDeps): BackgroundCalls {
     const logger = (deps.logger ?? createNoopLogger()).named("harness.background");
     const promotes = createPromoteHub();
     const leaseMs = deps.leaseMs ?? DEFAULT_CALL_LEASE_MS;
+    const outputs = createToolOutputStore(deps.pool);
     // The calls of this process that can still stop, and the end of each one.
     const live = new Map<string, { readonly controller: AbortController; readonly ended: Promise<void> }>();
 
@@ -242,7 +262,7 @@ export function createBackgroundCalls(deps: BackgroundCallsDeps): BackgroundCall
                 if (renewed.isErr()) logger.warn("the lease of a background call did not renew", { callId: call.callId, op: renewed.error.op });
                 else if (!renewed.value) {
                     // A sweep or a stop ended the row, thus the work stops too. Its end then writes nothing.
-                    call.controller.abort("swept");
+                    call.controller.abort("swept" satisfies StopReason);
                     return;
                 }
             }
@@ -395,21 +415,42 @@ export function createBackgroundCalls(deps: BackgroundCallsDeps): BackgroundCall
 
         async sweep() {
             const identity = deps.identity();
-            const swept = await sweepInterrupted(deps.pool, identity, (call) =>
-                itemOf("call.interrupted", call, { callId: call.callId, shortId: call.shortId, tool: call.tool }),
-            );
+            const interruptedItem = (call: SweptCall): InboxItemInput =>
+                itemOf("call.interrupted", call, { callId: call.callId, shortId: call.shortId, tool: call.tool });
+            const swept = await sweepInterrupted(deps.pool, identity, interruptedItem);
             if (swept.isErr()) {
                 logger.warn("the sweep of the background calls failed", { op: swept.error.op });
                 return 0;
             }
-            return swept.value.length;
+            const children = await liveChildCalls(deps.pool);
+            if (children.isErr()) {
+                logger.warn("the sweep of the promoted children failed", { op: children.error.op });
+                return swept.value.length;
+            }
+            const statuses = await outside(() =>
+                DBOS.listWorkflows({ workflowIDs: children.value.map((child) => child.childWorkflowId), loadInput: false, loadOutput: false }),
+            );
+            const ended = new Set(statuses.filter((status) => !LIVE_WORKFLOW_STATUSES.has(status.status)).map((status) => status.workflowID));
+            const stale = children.value.filter((child) => ended.has(child.childWorkflowId)).map((child) => child.callId);
+            const interrupted = await interruptChildCalls(deps.pool, stale, interruptedItem);
+            if (interrupted.isErr()) {
+                logger.warn("the sweep of the promoted children failed", { op: interrupted.error.op });
+                return swept.value.length;
+            }
+            return swept.value.length + interrupted.value.length;
         },
 
-        forChild({ turn, tool, toolCallId }) {
+        async cancelChild(callId) {
+            const canceled = await cancelChildCall(deps.pool, callId);
+            if (canceled.isErr()) logger.warn("the row of a stopped sub-agent did not end", { callId, op: canceled.error.op });
+        },
+
+        forChild({ turn, tool, toolCallId, cut }) {
             return {
                 turn,
                 tool,
                 toolCallId,
+                cut,
                 whenPromoted: (signal) => promotes.wait(turn.turnId, signal),
                 promote: (call, childWorkflowId) =>
                     outside(async () => {
@@ -438,10 +479,14 @@ export function createBackgroundCalls(deps: BackgroundCallsDeps): BackgroundCall
             const usage = hasReportedUsage(end.usage ?? {}) ? { ...end.usage } : undefined;
             const base: ItemPayload = { callId: call.callId, shortId: shortIdOf(call.callId), tool: call.tool };
             if (usage !== undefined) base.usage = usage;
+            const text = end.outcome === "ok" ? end.summary.text : end.error;
+            // The excerpt does not depend on the put of the kept text, thus a rerun of the step gives the same item.
+            const kept = text.length <= call.cut.cap || call.cut.ref === undefined ? undefined : { ref: call.cut.ref, content: keptTextOf(text) };
+            const shown = text.length <= call.cut.cap ? text : excerptOf(text, kept && { ref: kept.ref, keptLength: kept.content.length }, call.cut.cap);
             const item =
                 end.outcome === "ok"
-                    ? itemOf("call.done", call, { ...base, summary: end.summary.text }, end.summary.ref)
-                    : itemOf("call.failed", call, { ...base, error: end.error });
+                    ? itemOf("call.done", call, { ...base, summary: shown }, kept?.ref ?? end.summary.ref)
+                    : itemOf("call.failed", call, { ...base, error: shown }, kept?.ref);
             const ended = unwrapOrThrow(
                 await endChildCall(deps.pool, {
                     call: { ...call, childWorkflowId: end.childWorkflowId, executorId: deps.identity().executorId },
@@ -450,7 +495,20 @@ export function createBackgroundCalls(deps: BackgroundCallsDeps): BackgroundCall
                     item,
                 }),
             );
-            return ended === "promoted" && item.wake ? "promoted-wake" : ended;
+            if (ended === "direct") return ended;
+            if (kept !== undefined) {
+                const put = await outputs.put({
+                    analysisId: call.cut.analysisId,
+                    ref: kept.ref,
+                    toolName: call.tool,
+                    toolCallId: call.toolCallId,
+                    content: kept.content,
+                    totalLength: text.length,
+                    threadId: call.threadId,
+                });
+                if (put.isErr()) logger.warn("the result of a background call was not kept", { callId: call.callId, ref: kept.ref, errorType: put.error.type });
+            }
+            return item.wake ? "promoted-wake" : ended;
         },
 
         wake(threadId) {

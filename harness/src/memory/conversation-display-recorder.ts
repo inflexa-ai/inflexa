@@ -29,8 +29,10 @@ export type ConversationDisplayRecorder = {
     assistantMessageId(): string;
     /** The id of the user message of the turn. */
     userMessageId(): string;
-    /** The user message of the turn. */
+    /** The user message of the turn, or the items that opened a wake turn. */
     takeOpening(): ConversationUIMessage[];
+    /** Open a wake turn with the messages of its items, in place of a user message. The stream shows no user message. */
+    openWith(messages: readonly ModelMessage[]): void;
     /**
      * The messages of one round, in the order of the turn: each assistant message that got parts after the last take,
      * each later message of the turn, and the divider of a marker of the round.
@@ -267,7 +269,17 @@ export function createConversationDisplayRecorder(options: ConversationDisplayRe
         return Promise.all([...starts, event].map((next) => Promise.resolve(options.sink(next)))).then(() => undefined);
     };
 
+    // The items that opened a wake turn. Absent for a turn that a person opened.
+    let openingItems: ChatMessage[] | undefined;
+
+    function openWith(messages: readonly ModelMessage[]): void {
+        openingItems = messages.flatMap((message) => inboxMessageOf(message) ?? []);
+        for (const item of openingItems) takenItems.add(item.id);
+        userAnnounced = true;
+    }
+
     function takeOpening(): ConversationUIMessage[] {
+        if (openingItems !== undefined) return openingItems.flatMap((message) => storedMessageOf(message) ?? []);
         return [{ id: userMessageId, role: "user", parts: [{ type: "text", text: options.userText, state: "done" }] }];
     }
 
@@ -356,6 +368,7 @@ export function createConversationDisplayRecorder(options: ConversationDisplayRe
         assistantMessageId: () => assistantMessageId,
         userMessageId: () => userMessageId,
         takeOpening,
+        openWith,
         takeRound,
         takeLater,
         openRoundPauses,

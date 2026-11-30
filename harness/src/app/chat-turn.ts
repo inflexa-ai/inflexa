@@ -74,8 +74,11 @@ export type PrepareChatTurnResult =
       } & AssembledMessages)
     | { readonly kind: "not_found" };
 
-/** A prepared turn: the type of its thread, the view of the thread, and the opening. */
-export type PreparedChatTurn = Extract<PrepareChatTurnResult, { kind: "ok" }>;
+/**
+ * A prepared turn: the type of its thread, the view of the thread, and the opening. `opening` holds the messages that
+ * open a wake turn, the first one with the turn-start marker. Absent: the user message opens the turn.
+ */
+export type PreparedChatTurn = Extract<PrepareChatTurnResult, { kind: "ok" }> & { readonly opening?: readonly LoopMessage[] };
 
 /**
  * Prepare one chat turn: resolve thread ownership, seed the title, load
@@ -286,7 +289,8 @@ export async function runOpenTurn(
     const session: RequestSession = { ...params.session, provenance: { agentId: agent.id, callPath: [agent.id] } };
     const history = createThreadHistory(deps.pool, deps.logger);
     const { recorder } = transport;
-    const userMessage = withTurnStart(prepared.userMessage, "user");
+    const opening = prepared.opening ?? [withTurnStart(prepared.userMessage, "user")];
+    const userMessage = opening[0] ?? withTurnStart(prepared.userMessage, "user");
     let groupIndex = 0;
     /** The group with its key in the turn, when the transport keys its writes. */
     const keyed = (group: ConversationTurn): ConversationTurn => {
@@ -393,7 +397,7 @@ export async function runOpenTurn(
     });
     try {
         let conversation: readonly LoopMessage[] = prepared.history;
-        let turnInput: readonly LoopMessage[] | undefined = [userMessage, ...prepared.contextRecords];
+        let turnInput: readonly LoopMessage[] | undefined = [...opening, ...prepared.contextRecords];
         for (let runIndex = 0; ; runIndex++) {
             const run = await runLoop(agent, conversation, session, {
                 provider,
@@ -448,9 +452,7 @@ export async function runOpenTurn(
     const durationMs = Date.now() - params.startedAtMs;
     const turnUsage = outcome.status === "failed" ? undefined : outcome.finish?.turnUsage;
     if (!closed) {
-        // A stop or a failure releases the thread also when items wait.
-        // TODO(thread-inbox 7.2): the waiting items, a user message included, must then claim the thread for a wake
-        // turn `notify-<itemId>`, not stay `new` on a free thread.
+        // A stop or a failure releases the thread also when items wait. The host then claims the thread for them.
         await flush(
             {
                 status: outcome.status,
