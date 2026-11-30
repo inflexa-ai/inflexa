@@ -30,6 +30,9 @@ export function toolOfAgentKind(kind: AgentKind): string {
     return TOOL_OF_KIND[kind];
 }
 
+/** The word of each state of an instance. An instance that asks waits for the answer of the chat agent. */
+export const AGENT_STATE_WORD: Readonly<Record<AgentInstance["state"], string>> = { working: "works", asking: "waits for answer", idle: "idle" };
+
 const [instances, setInstances] = createSignal<readonly AgentInstance[]>([]);
 
 /** The agent instances of the open thread, in the order of the kind. Read in a tracking scope. */

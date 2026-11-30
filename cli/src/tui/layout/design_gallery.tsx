@@ -39,6 +39,7 @@ import { modelRetryText } from "../hooks/status.ts";
 import { describePauseCause, nextRetryOf } from "../../lib/pause_words.ts";
 import { MessageBlock } from "./message_block.tsx";
 import { AgentRow } from "./sidebar.tsx";
+import { AgentConversation } from "./agent_conversation.tsx";
 import { ChatBar } from "./chat_bar.tsx";
 import { ActivityPanel } from "./activity_panel.tsx";
 import { Bold, Italic, Underline, Dim, Reverse, Fg } from "../components/emphasis.tsx";
@@ -93,6 +94,7 @@ import {
     mockAgentCalls,
     mockAgentNotices,
     mockAgentInstances,
+    mockAgentViewEntries,
 } from "./design_gallery_fixtures.ts";
 
 // Nothing streams in the gallery — MessageBlock's streaming accessors are constant stubs.
@@ -1293,10 +1295,14 @@ export function DesignGallery(props: { onClose: () => void }): JSX.Element {
                     <AnalogyReportBlock view={mockAnalogyReports.partial} />
                     <AnalogyReportBlock view={mockAnalogyReports.failed} />
                 </State>
-                <State n="31" label="agent instances — the AGENTS rows of the rail: works / waits for an answer / idle">
+                <State n="31" label="agent instances — the AGENTS rows of the rail, and the read-only conversation of one instance">
                     <AgentRow agent={mockAgentInstances.working} />
                     <AgentRow agent={mockAgentInstances.asking} />
                     <AgentRow agent={mockAgentInstances.idle} />
+                    <text fg={theme().fgMuted}>the conversation of an instance in the main view — the messages that it got, its turns, and its calls:</text>
+                    <box height={14}>
+                        <AgentConversation agent={mockAgentInstances.asking} entries={mockAgentViewEntries} closeKeyLabel="esc" />
+                    </box>
                 </State>
             </ScrollPane>
         </DialogPanel>

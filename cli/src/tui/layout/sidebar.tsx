@@ -46,7 +46,7 @@ import { useWorkspace } from "../contexts/workspace.ts";
 import type { AnchorView } from "../../api/analyses.ts";
 import type { ThreadAttention, ThreadSummary } from "../../api/conversation.ts";
 import { openThreadAttention } from "../hooks/conversation.ts";
-import { agentInstances } from "../hooks/agents.ts";
+import { AGENT_STATE_WORD, agentInstances } from "../hooks/agents.ts";
 import type { AgentInstance } from "../../api/conversation.ts";
 import type { RunSummary, StagingProgress } from "../../api/runs.ts";
 import { formatIecBytes } from "../../lib/bytes.ts";
@@ -68,6 +68,8 @@ export type SidebarProps = {
      * whether or not anyone presses it, and one can be added later against the live map.
      */
     onOpenUsage?: () => void;
+    /** Open the read-only conversation of one agent instance (wired to the rows of AGENTS). */
+    onOpenAgent?: (agent: AgentInstance) => void;
     /** Open the failed-flight detail dialog for one flight id (wired to the failed rows of PACKAGES). */
     onOpenFailedFlight?: (flightId: string) => void;
     /** How each read of the rail reaches the local server. The app passes none; a test points it at a fake server. */
@@ -577,22 +579,22 @@ function Section(props: { label: string; value?: string; children: JSX.Element; 
     );
 }
 
-/** The glyph, the role, and the word of each state of an agent instance. An instance that asks waits for an answer of the chat agent. */
-const AGENT_STATE_VIEW: Readonly<Record<AgentInstance["state"], { glyph: string; role: keyof ThemeColors; word: string }>> = {
-    working: { glyph: GLYPHS.circleHalf, role: "warning", word: "works" },
-    asking: { glyph: GLYPHS.warning, role: "warning", word: "waits for answer" },
-    idle: { glyph: GLYPHS.circleHollow, role: "fgMuted", word: "idle" },
+/** The glyph and the role of each state of an agent instance. */
+const AGENT_STATE_VIEW: Readonly<Record<AgentInstance["state"], { glyph: string; role: keyof ThemeColors }>> = {
+    working: { glyph: GLYPHS.circleHalf, role: "warning" },
+    asking: { glyph: GLYPHS.warning, role: "warning" },
+    idle: { glyph: GLYPHS.circleHollow, role: "fgMuted" },
 };
 
 /** One agent instance of the open thread: its state, its handle, and its generation, the count of its reports. */
-export function AgentRow(props: { agent: AgentInstance }): JSX.Element {
-    const view = (): { glyph: string; role: keyof ThemeColors; word: string } => AGENT_STATE_VIEW[props.agent.state];
+export function AgentRow(props: { agent: AgentInstance; onOpen?: (agent: AgentInstance) => void }): JSX.Element {
+    const view = (): { glyph: string; role: keyof ThemeColors } => AGENT_STATE_VIEW[props.agent.state];
     return (
-        <text>
+        <text onMouseUp={() => props.onOpen?.(props.agent)}>
             <Fg role={view().role}>{`${view().glyph} `}</Fg>
             <Fg role="fg">{props.agent.handle}</Fg>
             <Sep />
-            <Fg role="fgMuted">{view().word}</Fg>
+            <Fg role="fgMuted">{AGENT_STATE_WORD[props.agent.state]}</Fg>
             <Sep />
             <Fg role="fgMuted">{`gen ${props.agent.generation}`}</Fg>
         </text>
@@ -885,7 +887,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                     The section disappears while the thread has none. */}
                 <Show when={agentInstances().length > 0}>
                     <Section label="AGENTS">
-                        <For each={agentInstances()}>{(agent) => <AgentRow agent={agent} />}</For>
+                        <For each={agentInstances()}>{(agent) => <AgentRow agent={agent} onOpen={props.onOpenAgent} />}</For>
                     </Section>
                 </Show>
 

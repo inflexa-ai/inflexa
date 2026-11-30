@@ -56,11 +56,17 @@ import {
     leaderKeybind,
     leaderSeq,
     sequenceLabel,
+    chordLabel,
     KEYS,
     type LayerConfig,
 } from "./keymap.ts";
 import { StatusBar, type StatusTone } from "./layout/status_bar.tsx";
 import { Chat } from "./components/chat.tsx";
+import { SelectDialog } from "./components/dialog/select_dialog.tsx";
+import { AgentConversation } from "./layout/agent_conversation.tsx";
+import { agentInstances, AGENT_STATE_WORD } from "./hooks/agents.ts";
+import { agentViewEntries, closeAgentView, openAgentView, viewedAgent } from "./hooks/agent_view.ts";
+import type { AgentInstance } from "../api/conversation.ts";
 import { BootIndicator } from "./components/boot_indicator.tsx";
 import { AskPrompt } from "./components/ask_prompt.tsx";
 import { PausePrompt } from "./components/pause_prompt.tsx";
@@ -780,6 +786,42 @@ export function App(props: AppProps): JSX.Element {
         if (renderer.getSelection()?.getSelectedText()) return;
         void openProfile();
     }
+    /** Show the conversation of an agent instance of the open thread: the one instance at once, or a pick of several. */
+    function openAgentConversation(agent?: AgentInstance): void {
+        const analysisId = workspace.analysis?.id;
+        if (analysisId === undefined) return;
+        const agents = agentInstances();
+        const only = agents.length === 1 ? agents[0] : undefined;
+        const chosen = agent ?? only;
+        if (chosen !== undefined) {
+            void openAgentView(analysisId, chosen);
+            return;
+        }
+        if (agents.length === 0) {
+            notify({ kind: "info", text: "This conversation has no agent yet." });
+            return;
+        }
+        dialogPush(() => (
+            <SelectDialog
+                title="Open an agent"
+                items={agents.map((candidate) => ({
+                    value: candidate,
+                    title: candidate.handle,
+                    meta: `${AGENT_STATE_WORD[candidate.state]} ${GLYPHS.middot} gen ${candidate.generation}`,
+                }))}
+                emptyText="No agents"
+                onCancel={() => dialogClose("cancel")}
+                onSelect={(picked: AgentInstance) => {
+                    dialogClose();
+                    void openAgentView(analysisId, picked);
+                }}
+            />
+        ));
+    }
+    function openAgentFromSidebar(agent: AgentInstance): void {
+        if (renderer.getSelection()?.getSelectedText()) return;
+        openAgentConversation(agent);
+    }
     function openRunsFromSidebar(): void {
         if (renderer.getSelection()?.getSelectedText()) return;
         openRuns();
@@ -1083,6 +1125,7 @@ export function App(props: AppProps): JSX.Element {
             { chord: leaderSeq("n"), run: () => runCommandById("analysis.new"), desc: "New analysis", group: "Analysis" },
             { chord: leaderSeq("d"), run: () => void openProfile(), desc: "Data profile", group: "Analysis" },
             { chord: leaderSeq("r"), run: openRuns, desc: "Runs", group: "Analysis" },
+            { chord: leaderSeq("g"), run: () => openAgentConversation(), desc: "Agent conversation", group: "View" },
             // The retry of a transfer row: the sidebar renders a terminal
             // failure row, and this key starts that transfer again through the
             // same detached children. The palette carries the same retry.
@@ -1138,6 +1181,15 @@ export function App(props: AppProps): JSX.Element {
                 group: "View",
             },
         ],
+    }));
+
+    // Esc returns from the conversation of an agent to the chat, in each mode. The priority is above the interrupt and the
+    // mode keys of the chat, and below the clear of a text selection, which keeps its esc.
+    useBindings(() => ({
+        mode: MODE_BASE,
+        priority: 40,
+        enabled: viewedAgent() !== null,
+        bindings: [{ chord: KEYS.escape, run: closeAgentView, desc: "Back to the chat", group: "View" }],
     }));
 
     // The send now of a queued message, live once a message waited long enough. Ctrl+Enter reaches the TUI only on a
@@ -1406,7 +1458,20 @@ export function App(props: AppProps): JSX.Element {
                             {/* The live conversation: stream + error banner, all state in hooks/conversation.ts.
                         Live run progress renders in the sidebar RUNS section (not chat chrome) — a hidden
                         sidebar deliberately shows no live progress. */}
-                            <Chat onScrollPaneRef={(r: ScrollBoxRenderable) => (scrollPaneRef = r)} />
+                            {/* The chat stays mounted under the conversation of an agent, thus its stream and its
+                        scroll position stay. The view of an agent is read-only, and the input stays the chat's. */}
+                            <box flexDirection="column" flexGrow={1} minHeight={0} visible={viewedAgent() === null}>
+                                <Chat onScrollPaneRef={(r: ScrollBoxRenderable) => (scrollPaneRef = r)} />
+                            </box>
+                            <Show when={viewedAgent()}>
+                                {(agent: Accessor<AgentInstance>) => (
+                                    <AgentConversation
+                                        agent={agentInstances().find((live) => live.threadId === agent().threadId) ?? agent()}
+                                        entries={agentViewEntries()}
+                                        closeKeyLabel={chordLabel(KEYS.escape)}
+                                    />
+                                )}
+                            </Show>
 
                             {/* The run-activity panel: the focused active run's frontier, at chat width.
                         Sits between the stream and the input, and contributes ZERO rows when no run is
@@ -1537,6 +1602,7 @@ export function App(props: AppProps): JSX.Element {
                                 messageCount={conversation.messageCount}
                                 onOpenProfile={openProfileFromSidebar}
                                 onOpenRuns={openRunsFromSidebar}
+                                onOpenAgent={openAgentFromSidebar}
                                 onOpenUsage={openUsageFromSidebar}
                                 onOpenFailedFlight={(flightId) => void openFailedFlightFromSidebar(flightId)}
                             />
