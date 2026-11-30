@@ -297,7 +297,7 @@ describe("the thread routes", () => {
         expect(store.listed).toEqual([{ analysisId: A, page: 0, perPage: 5, includeArchived: true, type: "conversation", parentThreadId: "p1" }]);
     });
 
-    test("a thread that waits for the person carries its attention, and the list reads it one time for the analysis", async () => {
+    test("a thread that waits for the person carries its attention", async () => {
         const attention: ThreadAttention = { reason: "results", since: "2026-11-30T10:00:00.000Z", what: "execute_command ended" };
         const routes = routesWith({ boot: readyBoot(fakeGateway([]), { attention: [{ threadId: T, attention }] }) });
         const list = threadList.parse(await jsonBody(routes.request(`/${A}/threads`)));
@@ -874,11 +874,13 @@ describe("POST {T}/chat", () => {
 });
 
 describe("POST {T}/turns/:turnId/interrupt", () => {
-    test("interrupts the turn that holds the thread, and gives 404 for a different turn", async () => {
+    test("interrupts the turn that holds the thread, and a turn that does not hold it gives `not_found` as an outcome", async () => {
         const routes = routesWith({ activeTurnId: () => okAsync("turn-live") });
         const response = await routes.request(`/${A}/threads/${T}/turns/turn-live/interrupt`, { method: "POST" });
         expect(await response.json()).toEqual({ turnId: "turn-live", outcome: "interrupted" });
-        expect((await routes.request(`/${A}/threads/${T}/turns/turn-other/interrupt`, { method: "POST" })).status).toBe(404);
+        const ended = await routes.request(`/${A}/threads/${T}/turns/turn-ended/interrupt`, { method: "POST" });
+        expect(ended.status).toBe(200);
+        expect(await ended.json()).toEqual({ turnId: "turn-ended", outcome: "not_found" });
     });
 
     test("a turn with no model request gives `no_request`", async () => {

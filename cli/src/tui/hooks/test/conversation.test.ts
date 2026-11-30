@@ -2128,6 +2128,35 @@ describe("the stream of the thread is the one writer of the live state", () => {
         expect(chatStatus()).toBe("busy");
     });
 
+    test("an open during a running turn rebuilds the turn from its frames, with no part two times", async () => {
+        const base = fakeServer(done());
+        const transcript: ChatMessage[] = [
+            { id: "u1", role: "user", parts: [{ type: "text", text: "question" }] },
+            { id: "a1", role: "assistant", parts: [{ type: "text", text: "partial" }] },
+        ];
+        void openConversation(AID, SID, { load: { fetchMessages: () => okAsync({ ...messageList(transcript), cursor: "before-the-turn" }) }, stream: base });
+        await base.event({ type: "turn-started", turnId: "turn-x", origin: "user", openedAt: new Date().toISOString(), cursor: "c1" });
+        await base.event({
+            type: "frame",
+            turnId: "turn-x",
+            frame: { type: "message-start", messageId: "u1", role: "user", text: "question", source: ROUTE_SOURCE },
+            cursor: "c2",
+        });
+        await base.event({
+            type: "frame",
+            turnId: "turn-x",
+            frame: { type: "message-start", messageId: "a1", role: "assistant", source: ROUTE_SOURCE },
+            cursor: "c3",
+        });
+        await base.event({ type: "frame", turnId: "turn-x", frame: { type: "text-delta", text: "partial and the rest", source: ROUTE_SOURCE }, cursor: "c4" });
+        await base.event({ type: "turn-ended", turnId: "turn-x", outcome: "done", cursor: "c5" });
+
+        expect(messages.map((m) => m.id)).toEqual(["u1", "a1"]);
+        expect(messages[1]?.parts).toHaveLength(1);
+        const reply = messages[1]?.parts[0];
+        expect(reply?.type === "text" ? reply.text : undefined).toBe("partial and the rest");
+    });
+
     test("a load that a newer one superseded opens no stream", async () => {
         const afters: (string | null)[] = [];
         let releaseLoad!: () => void;

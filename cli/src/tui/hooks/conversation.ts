@@ -1446,8 +1446,21 @@ export async function sendNow(opts: SendNowOpts = DEFAULT_SEND_NOW_OPTS): Promis
     try {
         (await opts.interruptTurn(stream.analysisId, stream.threadId, turnId)).match(
             (answer) => {
-                if (answer.outcome === "no_request") notify({ kind: "info", text: "The turn runs a tool now. It takes your message at its next step." });
-                if (answer.outcome === "not_found") notify({ kind: "info", text: "The turn ended. Your message starts the next turn." });
+                switch (answer.outcome) {
+                    case "interrupted":
+                    case "sent":
+                        return;
+                    case "no_request":
+                        notify({ kind: "info", text: "The turn runs a tool now. It takes your message at its next step." });
+                        return;
+                    case "not_found":
+                        notify({ kind: "info", text: "The turn ended. Your message starts the next turn." });
+                        return;
+                    default: {
+                        const _exhaustive: never = answer.outcome;
+                        throw new Error(`unhandled interrupt outcome: ${JSON.stringify(_exhaustive)}`);
+                    }
+                }
             },
             (e) => notify({ kind: "error", text: `Could not send the message now: ${describeClientError(e)}` }),
         );
