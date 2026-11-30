@@ -15,7 +15,8 @@ import { makeSession } from "@inflexa-ai/harness/providers/__fixtures__/session.
 import { scriptedInbox } from "@inflexa-ai/harness/testing.js";
 import type { AgentRunUsage } from "@inflexa-ai/harness/loop/metrics.js";
 import { maskExcept } from "@inflexa-ai/harness/loop/call-policy.js";
-import { continueLoop, runLoop, withRunScript, type LoopStep } from "@inflexa-ai/harness/loop/run-loop.js";
+import { continueLoop, runLoop, withRunScript, type LoopInbox, type LoopStep } from "@inflexa-ai/harness/loop/run-loop.js";
+import type { Tool } from "@inflexa-ai/harness/tools/define-tool.js";
 import { COMPACTION_MAX_REQUESTS } from "@inflexa-ai/harness/loop/compaction.js";
 import { MEMORY_COMPACTION_REQUEST } from "@inflexa-ai/harness/prompts/compaction.js";
 import type { EmitFn } from "@inflexa-ai/harness/loop/types.js";
@@ -39,6 +40,7 @@ import {
     type ScriptToolCall,
     type StaticAgentKind,
     type ToolExposure,
+    type ToolScript,
 } from "./agent.js";
 import { synthesizerSeedOf } from "@inflexa-ai/harness/execution/run-synthesis.js";
 import { generateStepSummary } from "@inflexa-ai/harness/execution/step-summary.js";
@@ -179,14 +181,44 @@ export async function turnInputOf(evalCase: EvalCase, history: readonly LoopMess
     return [...(evalCase.items ?? [sanitizedUserMessage(userOf(evalCase))]), ...records];
 }
 
-/** The inbox of a case, with each message of the user sanitized as a chat turn takes it. */
-function inboxOf(evalCase: EvalCase): ReturnType<typeof scriptedInbox> | undefined {
-    if (evalCase.inbox === undefined) return undefined;
-    const byStep = Object.entries(evalCase.inbox).map(([step, items]) => [
+/**
+ * The inbox of a case, with each message of the user sanitized as a chat turn takes it. The items that a call
+ * released with {@link EvalCase.arrivals} join the next take.
+ */
+function inboxOf(evalCase: EvalCase, released: LoopMessage[]): LoopInbox | undefined {
+    if (evalCase.inbox === undefined && evalCase.arrivals === undefined) return undefined;
+    const byStep = Object.entries(evalCase.inbox ?? {}).map(([step, items]) => [
         step,
         items.map((item) => (typeof item === "string" ? sanitizedUserMessage(item) : item)),
     ]);
-    return scriptedInbox(Object.fromEntries(byStep));
+    const scripted = scriptedInbox(Object.fromEntries(byStep));
+    return { take: async (boundary) => [...(await scripted.take(boundary)), ...released.splice(0)] };
+}
+
+/** The agent where the first call of each tool of `arrivals` releases its items into `released`. */
+function withArrivals(agent: AgentDefinition, arrivals: EvalCase["arrivals"], released: LoopMessage[]): AgentDefinition {
+    if (arrivals === undefined) return agent;
+    const pending = new Map(Object.entries(arrivals));
+    const releasing = (tool: Tool): Tool => {
+        if (!pending.has(tool.id)) return tool;
+        return {
+            ...tool,
+            execute: async (input, ctx) => {
+                const result = await tool.execute(input, ctx);
+                released.push(...(pending.get(tool.id) ?? []));
+                pending.delete(tool.id);
+                return result;
+            },
+        };
+    };
+    return { ...agent, tools: agent.tools.map(releasing) };
+}
+
+/** The scripts of the case, with each script of {@link EvalCase.pendingTools} whose tool the agent holds. */
+function scriptsOf(evalCase: EvalCase, agent: AgentDefinition): Readonly<Record<string, ToolScript>> {
+    const held = new Set([...agent.tools, ...(agent.scriptTools ?? [])].map((tool) => tool.id));
+    const pending = Object.entries(evalCase.pendingTools ?? {}).filter(([id]) => held.has(id));
+    return { ...evalCase.tools, ...Object.fromEntries(pending) };
 }
 
 /** A logger that keeps each warning and each error, thus a trial can say why a follow-up gave nothing. */
@@ -228,7 +260,10 @@ async function trialAgentOf(
     record: ScriptToolCall[],
 ): Promise<{ readonly agent: AgentDefinition; readonly sandbox?: SandboxTrial }> {
     const kind = evalCase.agent ?? "conversation";
-    const scripted = (agent: AgentDefinition): AgentDefinition => withScriptedTools(exposed(agent, exposure), evalCase.tools ?? {}, record);
+    const scripted = (agent: AgentDefinition): AgentDefinition => {
+        const shown = exposed(agent, exposure);
+        return withScriptedTools(shown, scriptsOf(evalCase, shown), record);
+    };
     if (kind === "synthesis") return { agent: scripted(await synthesisAgent(synthesisOf(evalCase).summaries)) };
     if (kind === "planner" || kind === "planner-knowledge") {
         const knowledge = kind === "planner-knowledge" ? { ...evalKnowledgeClient, ...evalCase.knowledge?.() } : undefined;
@@ -250,7 +285,8 @@ export async function runTrial(
     try {
         const record: ScriptToolCall[] = [];
         const built = await trialAgentOf(evalCase, options.agents, options.exposure ?? "base", options.exec ?? "scripted", store, record);
-        const { agent } = built;
+        const released: LoopMessage[] = [];
+        const agent = withArrivals(built.agent, evalCase.arrivals, released);
         sandbox = built.sandbox;
         const asks: TrialAsk[] = [];
         const decision = evalCase.approve ?? "approve";
@@ -305,7 +341,7 @@ export async function runTrial(
                         signal: AbortSignal.timeout(Math.max(evalCase.timeoutMs ?? 0, options.trialTimeoutMs)),
                         emit,
                         turnInput,
-                        inbox: inboxOf(evalCase),
+                        inbox: inboxOf(evalCase, released),
                         stopWhen: stop,
                         approve: (request, call) => {
                             asks.push({ tool: call.toolName, command: request.command });
