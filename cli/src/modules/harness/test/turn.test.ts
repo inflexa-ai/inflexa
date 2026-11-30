@@ -392,7 +392,7 @@ function stagedHistory(turns: ModelMessage[][]): { history: ThreadHistory; retra
     let retracts = 0;
     const history: ThreadHistory = {
         appendTurn: () => okAsync(undefined),
-        writeTurn: () => okAsync({ startSeq: 0 }),
+        writeTurn: () => okAsync({ kind: "written", startSeq: 0 }),
         loadRecent: () => okAsync(turns.flat()),
         loadAll: () =>
             okAsync(
