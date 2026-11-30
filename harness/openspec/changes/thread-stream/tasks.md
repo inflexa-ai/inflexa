@@ -33,3 +33,4 @@ Base: the branch `feat/thread-inbox-and-background-calls` (the thread inbox and 
 
 - [x] 6.1 Give `cortex_call_parts` the thread and a value of the event sequence, add `partSeq` to the cursor, and yield `call-part` events in the order of the sequence. Done when: the test shows two parts after a promote as `call-part`, and a read from the first part gives the second.
 - [ ] 6.2 Add `ChatTurns.interrupt(turnId)`: with a new item in the inbox of the turn, abort the model request in flight at any point, supersede its partial text, take the items, and send the request again in the same recorded step. The tools continue. Done when: the test shows two provider requests, one recorded step, the first text superseded, and the message in the second request.
+- [x] 6.3 Add `ChatTurns.threadCursor(threadId)`: the cursor after the latest turn record, with the latest sequences. Done when: the test shows a turn that ended between the read of the cursor and the open of the stream.

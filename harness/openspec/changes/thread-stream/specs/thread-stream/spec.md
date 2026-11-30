@@ -79,6 +79,16 @@ A read with no `after` MUST start at the turn in flight or at the next turn, and
 - **WHEN** a read starts with no cursor
 - **THEN** the read yields the running background items, then the `turn-started` of the turn in flight
 
+### Requirement: A host reads the cursor of a thread before its page
+
+`ChatTurns.threadCursor(threadId)` MUST give the cursor after the `turn-ended` of the latest turn record of the thread, with the latest sequences of the items, the calls, and the call parts. A read with that cursor MUST yield each turn that started after the latest record.
+
+#### Scenario: A turn between the page and the stream
+
+- **GIVEN** a host that reads the cursor of a thread, and then its page
+- **WHEN** a turn starts and ends before the host opens the stream with that cursor
+- **THEN** the stream yields the `turn-started` of that turn first
+
 ### Requirement: An item event gives the delivery state of a message
 
 The stream MUST yield `item` with the item id, its kind, and its state for each item that changed after the cursor. The state is the state of the item when the reader reads it: `queued` after the put, `taken` with the turn id and the step after a take, `withdrawn` after a withdraw, `returned` after a stop returns it to the inbox. A reader that reads after two changes of one item gets the latest state one time.

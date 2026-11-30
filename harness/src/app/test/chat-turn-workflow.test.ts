@@ -3104,6 +3104,25 @@ describe("the stream of a thread", () => {
         }
     });
 
+    it("gives a turn that ended between the read of the cursor and the open of the stream", async () => {
+        provider = scriptedModel([reply([text("Earlier.")]), reply([text("Between.")])]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        const earlier = await startTurn(threadId, "earlier");
+        await DBOS.retrieveWorkflow(earlier).getResult();
+
+        const cursor = await turns.threadCursor(threadId);
+        const between = await startTurn(threadId, "between");
+        await DBOS.retrieveWorkflow(between).getResult();
+        const reader = threadReader(threadId, cursor);
+        try {
+            await waitUntil(() => reader.events().some(endedOf(between)));
+            expect(cursor).toMatchObject({ turnId: earlier, frameOffset: -1 });
+            expect(reader.events().find((event) => event.type === "turn-started")).toMatchObject({ turnId: between });
+        } finally {
+            await reader.stop();
+        }
+    });
+
     it("withdraws a queued message with its item event, and keeps a taken message", async () => {
         gateRunning = false;
         provider = scriptedModel([callTools(toolCall("wg1", "gate", {})), reply([text("Done.")])]).provider;
