@@ -13,9 +13,10 @@ import {
     type RunCardPart,
 } from "@inflexa-ai/harness/contracts/index.js";
 
-import type { MessageList, ThreadSummary, TurnList, TurnSummary } from "../../../api/conversation.ts";
+import type { MessageList, ThreadStreamEvent, TurnSummary } from "../../../api/conversation.ts";
 import type { ClientError } from "../../../client/api.ts";
 import {
+    type AbortOpts,
     applyServerFrame,
     errorMsg,
     lastTurnFailure,
@@ -24,7 +25,6 @@ import {
     hasPromptHistory,
     messages,
     noteAskFeedback,
-    otherClientTurn,
     pollOpenThread,
     promptHistory,
     resetHotState,
@@ -33,22 +33,21 @@ import {
     stopPausedTurn,
     streamPartId,
     streamText,
-    type PausedTurnOpts,
     type SendOpts,
-    type ThreadPollOpts,
-    watchPausedTurn,
+    type ThreadStreamOpts,
+    openThreadStream,
     watchServerStateErrors,
 } from "../conversation.ts";
 import { dockedPause } from "../pauses.ts";
 import { __resetBootForTest, __setBootStateForTest, type BootState } from "../boot.ts";
 import { activeAsk, queuedCount } from "../asks.ts";
 import { __resetNoticesForTest, currentNotice } from "../notice.ts";
+import { backgroundItems } from "../background.ts";
 import { chatStatus, modelRetry, type ModelRetryStatus } from "../status.ts";
 import { isKnownPart, readFileReference, readPlanCard, readPresentation } from "../../../modules/harness/chat_printer.ts";
 import type { LiveAskPart, LiveTextPart, LiveToolCallPart, Part } from "../../../types/session.ts";
-import { frameChannel, streamOf } from "../../../test_support/stream.ts";
-import { conversationSummary, threadListOf } from "../../../test_support/threads.ts";
-import { __resetOpenThreadForTest, openThread, refreshOpenThread, type ThreadOpts } from "../thread.ts";
+import { channelOf, streamOf } from "../../../test_support/stream.ts";
+import { conversationSummary } from "../../../test_support/threads.ts";
 import { present } from "../../../lib/present.ts";
 
 // The conversation state is a module singleton (one chat screen at a time), so reset it between
@@ -94,74 +93,119 @@ function done(over: Partial<End> = {}): End {
 // the failure reaches the case here, and `afterEach` asserts that none happened.
 const driveFailures: unknown[] = [];
 
-/** The frame that ends the stream of a turn: `error` for a failed turn, else `finish`, as the route sends them. */
+/** The frame that ends the stream of a turn: `error` for a failed turn, else `finish`, as the harness writes them. */
 function terminalFrame(end: End): ChatFrame {
     if (end.status === "failed") return { type: "error", message: end.failure?.message ?? "The turn failed.", source: ROUTE_SOURCE };
     return { type: "finish", source: ROUTE_SOURCE, finishReason: "stop", turnUsage: end.turnUsage };
 }
 
+/** The outcome that the `turn-ended` event of the stream gives for `end`. */
+function outcomeOf(end: End): "done" | "aborted" | "failed" {
+    if (end.status === "aborted") return "aborted";
+    if (end.status === "failed" || end.status === "running") return "failed";
+    return "done";
+}
+
+/** A cursor that no case reads: the fake server takes no `Last-Event-ID`. */
+let cursorCount = 0;
+function nextCursor(): string {
+    cursorCount += 1;
+    return `cursor-${cursorCount}`;
+}
+
 /** A fake of the local server, with what the hook sent it. */
-type FakeServer = SendOpts & {
-    /** Each `POST {A}/chat` that the hook sent. */
-    readonly started: { analysisId: string; threadId: string; message: string }[];
-    /** Each turn id that the hook sent an abort for. */
-    readonly aborted: string[];
-    /** Each message that the hook sent while its turn ran. */
-    readonly posted: { messageId: string; message: string }[];
-};
+type FakeServer = SendOpts &
+    ThreadStreamOpts &
+    AbortOpts & {
+        /** Each message that opened a turn. */
+        readonly started: { analysisId: string; threadId: string; message: string }[];
+        /** Each turn id that the hook sent an abort for. */
+        readonly aborted: string[];
+        /** Each message that joined the inbox of the turn that ran. */
+        readonly posted: { messageId: string; message: string }[];
+        /** Send one event of the thread, as a turn of a different client or a wake turn gives it. Resolves when the hook applied it. */
+        readonly event: (event: ThreadStreamEvent) => Promise<void>;
+        /** Resolves when each turn that a message started ended, and the hook applied its end. */
+        readonly settled: () => Promise<void>;
+    };
 
 /**
- * A server whose turn streams the frames of what `drive` emits, then the terminal frame of `end`, and
- * whose summary is `end`. The transcript reload after the turn does nothing, unless a case replaces it.
+ * A server whose thread stream gives a turn for each message that finds no turn: `turn-started`, the user
+ * `message-start` of the message, the frames of what `drive` emits, the terminal frame of `end`, then
+ * `turn-ended`. Its summary is `end`. A message that comes while a turn runs joins its inbox.
  */
 function fakeServer(end: End, drive: (emit: Emit, sendFrame: SendFrame) => void | Promise<void> = () => {}): FakeServer {
     const started: FakeServer["started"] = [];
     const aborted: string[] = [];
     const posted: FakeServer["posted"] = [];
+    const channel = channelOf<ThreadStreamEvent>();
+    const turns: Promise<void>[] = [];
+    let running: string | null = null;
     let count = 0;
+    const event = (e: ThreadStreamEvent): Promise<void> => channel.send(e);
     return {
         started,
         aborted,
         posted,
-        startTurn: (analysisId, threadId, _messageId, message) => {
+        event,
+        settled: async () => {
+            for (let seen = 0; seen < turns.length; seen = turns.length) await Promise.all(turns);
+        },
+        postMessage: (analysisId, threadId, messageId, message) => {
+            if (running !== null) {
+                posted.push({ messageId, message });
+                return okAsync({ messageId, turnId: running, disposition: "queued" as const });
+            }
             started.push({ analysisId, threadId, message });
             const turnId = `turn-${++count}`;
-            const channel = frameChannel();
-            const emit: Emit = (event) => {
-                const frame = toChatFrame(event, ROUTE_SOURCE);
-                return frame === null ? Promise.resolve() : channel.send(frame);
+            running = turnId;
+            const frame = (f: ChatFrame): Promise<void> => event({ type: "frame", turnId, frame: f, cursor: nextCursor() });
+            const emit: Emit = (loopEvent) => {
+                const f = toChatFrame(loopEvent, ROUTE_SOURCE);
+                return f === null ? Promise.resolve() : frame(f);
             };
-            void (async () => {
-                try {
-                    await drive(emit, (frame) => channel.send(frame));
-                } catch (cause) {
-                    driveFailures.push(cause);
-                }
-                await channel.send(terminalFrame(end));
-                channel.close();
-            })();
-            return okAsync({ kind: "started" as const, turnId, frames: channel.frames });
-        },
-        postMessage: (_analysisId, _threadId, messageId, message) => {
-            posted.push({ messageId, message });
-            return okAsync({ messageId, turnId: "turn-1", disposition: "queued" as const });
+            turns.push(
+                (async () => {
+                    await event({ type: "turn-started", turnId, origin: "user", openedAt: new Date().toISOString(), cursor: nextCursor() });
+                    await frame({ type: "message-start", messageId, role: "user", text: message, source: ROUTE_SOURCE });
+                    try {
+                        await drive(emit, frame);
+                    } catch (cause) {
+                        driveFailures.push(cause);
+                    }
+                    await frame(terminalFrame(end));
+                    running = null;
+                    await event({ type: "turn-ended", turnId, outcome: outcomeOf(end), cursor: nextCursor() });
+                })(),
+            );
+            return okAsync({ messageId, turnId, disposition: "started" as const });
         },
         abortTurn: (_analysisId, _threadId, turnId) => {
             aborted.push(turnId);
             return okAsync({ turnId, outcome: "aborting" });
         },
+        streamThread: () => okAsync(channel.frames),
+        fetchBackground: () => okAsync({ items: [] }),
         fetchTurn: (analysisId, threadId, turnId) => okAsync({ turnId, threadId, analysisId, startedAt: "2026-10-02T00:00:00.000Z", ...end }),
-        // The server forgot the turn, thus a broken stream reads nothing again unless a case replaces it.
-        rereadTurn: () => errAsync({ type: "http", status: 404, body: { error: "not_found", message: "Turn not found." } }),
-        reloadTranscript: () => Promise.resolve(),
-        healRetract: () => okAsync({ kind: "retracted", messages: 0 }),
-        transcript: { fetchThread: () => okAsync(null), fetchMessages: () => okAsync(messageList([])) },
+        // The fake stream never breaks, thus a wait ends only with the stream.
+        sleep: (_ms, signal) => new Promise((resolve) => signal.addEventListener("abort", () => resolve(), { once: true })),
     };
 }
 
-/** A server that refuses the turn before it opens, with `error`. */
-function refusingServer(error: ClientError): SendOpts {
-    return { ...fakeServer(done()), startTurn: () => errAsync(error) };
+/** Open the stream of the thread `SID` over `server`, send `userText`, and wait until the turn of the message ended. */
+async function run(server: FakeServer, userText: string): Promise<void> {
+    if (!streamsOpen.has(server)) {
+        streamsOpen.add(server);
+        void openThreadStream(AID, SID, server);
+    }
+    await send({ sessionId: SID, analysisId: AID, userText }, server);
+    await server.settled();
+}
+const streamsOpen = new WeakSet<FakeServer>();
+
+/** A server that refuses each message, with `error`. */
+function refusingServer(error: ClientError): FakeServer {
+    return { ...fakeServer(done()), postMessage: () => errAsync(error) };
 }
 
 /** The refusal of the chat route for a thread of a different analysis. */
@@ -177,7 +221,7 @@ function messageList(list: ChatMessage[]): MessageList {
 
 /** Load options whose read gives `list`. */
 function loadOf(list: ChatMessage[]): LoadOpts {
-    return { fetchThread: () => okAsync(null), fetchMessages: () => okAsync(messageList(list)) };
+    return { fetchMessages: () => okAsync(messageList(list)) };
 }
 
 function findPart<T extends Part>(pred: (p: Part) => p is T): T | undefined {
@@ -209,8 +253,8 @@ afterEach(() => {
 
 describe("send() drives the adapter over the turn stream", () => {
     test("pushes user + assistant messages and starts the turn on the analysis and the thread = sessionId", async () => {
-        const server = fakeServer(done());
-        await send({ sessionId: SID, analysisId: AID, userText: "what's the schema?" }, server);
+        const server = fakeServer(done({ fallbackText: "a table of samples" }));
+        await run(server, "what's the schema?");
 
         expect(messages.length).toBe(2);
         expect(messages[0]?.role).toBe("user");
@@ -230,7 +274,7 @@ describe("send() drives the adapter over the turn stream", () => {
             expect(streamText()).toBe("Each analysis row carries a slug.");
             expect(streamPartId()).not.toBeNull();
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
 
         const part = messages[1]?.parts[0];
         expect(part?.type).toBe("text");
@@ -241,7 +285,7 @@ describe("send() drives the adapter over the turn stream", () => {
     });
 
     test("fallbackText renders when the turn produced no deltas", async () => {
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, fakeServer(done({ fallbackText: "no-stream answer" })));
+        await run(fakeServer(done({ fallbackText: "no-stream answer" })), "?");
         const part = messages[1]?.parts[0];
         expect(part?.type === "text" ? part.text : undefined).toBe("no-stream answer");
     });
@@ -251,7 +295,7 @@ describe("send() drives the adapter over the turn stream", () => {
             void emit({ type: "tool-started", source: ROOT, toolUseId: "t1", name: "read_file" });
             void emit({ type: "tool-finished", source: ROOT, toolUseId: "t1", name: "read_file", outcome: "ok" });
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
         const tool = findPart(isToolCall);
         expect(tool?.toolName).toBe("read_file");
         expect(tool?.outcome).toBe("ok");
@@ -270,7 +314,7 @@ describe("send() drives the adapter over the turn stream", () => {
             void emit({ type: "tool-finished", source: ROOT, toolUseId: "slow", name: "read_file", outcome: "ok", durationMs: 480 });
             void emit({ type: "tool-finished", source: ROOT, toolUseId: "fast", name: "list_files", outcome: "ok", durationMs: 3 });
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
 
         const chips = present(messages[1]).parts.filter(isToolCall);
         expect(chips.map((c) => c.durationMs)).toEqual([480, 3]);
@@ -284,7 +328,7 @@ describe("send() drives the adapter over the turn stream", () => {
             void emit({ type: "tool-started", source: ROOT, toolUseId: "t0", name: "list_files" });
             void emit({ type: "tool-finished", source: ROOT, toolUseId: "t0", name: "list_files", outcome: "ok", durationMs: 0 });
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
 
         expect(findPart(isToolCall)?.durationMs).toBe(0);
     });
@@ -294,7 +338,7 @@ describe("send() drives the adapter over the turn stream", () => {
             void emit({ type: "tool-started", source: ROOT, toolUseId: "t1", name: "read_file" });
             void emit({ type: "tool-finished", source: ROOT, toolUseId: "t1", name: "read_file", outcome: "ok" });
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
 
         expect(typeof findPart(isToolCall)?.durationMs).toBe("number");
     });
@@ -304,7 +348,7 @@ describe("send() drives the adapter over the turn stream", () => {
         const server = fakeServer(done(), (emit) => {
             void emit({ type: "tool-finished", source: ROOT, toolUseId: "orphan", name: "grep", outcome: "ok", durationMs: 0 });
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
 
         const tool = findPart(isToolCall);
         expect(tool?.toolName).toBe("grep");
@@ -317,7 +361,7 @@ describe("send() drives the adapter over the turn stream", () => {
             void emit({ type: "tool-started", source: ROOT, toolUseId: "t9", name: "write_file" });
             void emit({ type: "tool-finished", source: ROOT, toolUseId: "t9", name: "write_file", outcome: "error" });
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
         expect(findPart(isToolCall)?.outcome).toBe("error");
     });
 
@@ -328,7 +372,7 @@ describe("send() drives the adapter over the turn stream", () => {
             void emit({ type: "tool-started", source: ROOT, toolUseId: "t7", name: "execute_analysis" });
             void emit({ type: "tool-finished", source: ROOT, toolUseId: "t7", name: "execute_analysis", outcome: "denied" });
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
         expect(findPart(isToolCall)?.outcome).toBe("denied");
     });
 
@@ -337,7 +381,7 @@ describe("send() drives the adapter over the turn stream", () => {
             void emit({ type: "tool-started", source: ROOT, toolUseId: "t2", name: "update_working_memory", detail: "hypothesis retire h3" });
             void emit({ type: "tool-finished", source: ROOT, toolUseId: "t2", name: "update_working_memory", outcome: "ok", detail: "hypothesis retire h3" });
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
         const tool = findPart(isToolCall);
         expect(tool?.detail).toBe("hypothesis retire h3");
         expect(tool?.outcome).toBe("ok");
@@ -350,7 +394,7 @@ describe("send() drives the adapter over the turn stream", () => {
             void emit({ type: "tool-started", source: ROOT, toolUseId: "t4", name: "preview_report" });
             void emit({ type: "tool-finished", source: ROOT, toolUseId: "t4", name: "preview_report", outcome: "ok", detail: "page /w/t4/index.html" });
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
         const tool = findPart(isToolCall);
         expect(tool?.detail).toBe("page /w/t4/index.html");
         expect(tool?.outcome).toBe("ok");
@@ -363,7 +407,7 @@ describe("send() drives the adapter over the turn stream", () => {
             void emit({ type: "tool-started", source: ROOT, toolUseId: "t5", name: "read_file", detail: "output/summary.md" });
             void emit({ type: "tool-finished", source: ROOT, toolUseId: "t5", name: "read_file", outcome: "ok" });
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
         expect(findPart(isToolCall)?.detail).toBe("output/summary.md");
     });
 
@@ -374,7 +418,7 @@ describe("send() drives the adapter over the turn stream", () => {
             void emit({ type: "tool-started", source: ROOT, toolUseId: "t6", name: "add_block", detail: 'add section "Summary"' });
             void emit({ type: "tool-finished", source: ROOT, toolUseId: "t6", name: "add_block", outcome: "error", detail: 'add section "Summary"' });
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
         const tool = findPart(isToolCall);
         expect(tool?.detail).toBe('add section "Summary"');
         expect(tool?.outcome).toBe("error");
@@ -385,7 +429,7 @@ describe("send() drives the adapter over the turn stream", () => {
             void emit({ type: "tool-started", source: ROOT, toolUseId: "t3", name: "search_semantic_scholar" });
             void emit({ type: "tool-finished", source: ROOT, toolUseId: "t3", name: "search_semantic_scholar", outcome: "ok" });
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
         // Absent, never an empty string — the block keys its layout off the field being undefined.
         expect(findPart(isToolCall)?.detail).toBeUndefined();
     });
@@ -412,7 +456,7 @@ describe("send() drives the adapter over the turn stream", () => {
                 await Promise.all(applied);
                 seen = findPart(isToolCall)?.activity;
             });
-            return send({ sessionId: SID, analysisId: AID, userText: "?" }, server).then(() => seen);
+            return run(server, "?").then(() => seen);
         }
 
         test("a sub-agent's frames update the running tool's activity line and create no block of their own", async () => {
@@ -469,7 +513,7 @@ describe("send() drives the adapter over the turn stream", () => {
                 void emit({ type: "tool-started", source: SUB, toolUseId: "sub-1", name: "search_papers" });
                 void emit({ type: "tool-finished", source: ROOT, toolUseId: "t1", name: "plan_analysis", outcome: "ok" });
             });
-            await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+            await run(server, "?");
 
             const tool = findPart(isToolCall);
             expect(tool?.outcome).toBe("ok");
@@ -482,9 +526,9 @@ describe("send() drives the adapter over the turn stream", () => {
             const server = fakeServer(done(), (emit) => {
                 void emit({ type: "tool-started", source: SUB, toolUseId: "sub-1", name: "search_papers" });
             });
-            await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+            await run(server, "?");
             // Nothing to be subordinate TO — and putting it at the root is the burial the rule prevents.
-            expect(messages[1]?.parts.filter((p) => p.type === "tool-call").length).toBe(0);
+            expect(messages.flatMap((m) => m.parts).filter((p) => p.type === "tool-call").length).toBe(0);
         });
     });
 
@@ -493,7 +537,7 @@ describe("send() drives the adapter over the turn stream", () => {
             // No tool-started for this id — the finish must still render as a finished chip, not vanish.
             void emit({ type: "tool-finished", source: ROOT, toolUseId: "orphan", name: "grep", outcome: "ok" });
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
         const tool = findPart(isToolCall);
         expect(tool?.toolName).toBe("grep");
         expect(tool?.outcome).toBe("ok");
@@ -505,7 +549,7 @@ describe("send() drives the adapter over the turn stream", () => {
         const server = fakeServer(done(), (emit) => {
             void emit({ type: "data-plan", source: ROOT, data: { id: "plan-card-1", planId: "pln-00000001", title: "DE analysis", steps: [PLAN_STEP] } });
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
         const part = requirePart((p: Part): p is PlanPart => p.type === "data-plan");
         // The source of a frame routes the frame, and it is not a field of the part.
         expect(part).toEqual({ type: "data-plan", id: "plan-card-1", planId: "pln-00000001", title: "DE analysis", steps: [PLAN_STEP] });
@@ -526,11 +570,11 @@ describe("send() drives the adapter over the turn stream", () => {
                 data: { id: "run-card-1", runId: "run-1", planId: "pln-00000001", title: "DE run", stepCount: 3 },
             });
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
-        const run = requirePart((p: Part): p is RunCardPart => p.type === "data-run-card");
-        expect(run.runId).toBe("run-1");
-        expect(run.title).toBe("DE run");
-        expect(run.stepCount).toBe(3);
+        await run(server, "?");
+        const card = requirePart((p: Part): p is RunCardPart => p.type === "data-run-card");
+        expect(card.runId).toBe("run-1");
+        expect(card.title).toBe("DE run");
+        expect(card.stepCount).toBe(3);
     });
 
     test("an invalid part of a known type is dropped at receipt, and the parts around it still land", async () => {
@@ -544,7 +588,7 @@ describe("send() drives the adapter over the turn stream", () => {
                 data: { id: "run-card-2", runId: "run-2", planId: "pln-00000001", title: "QC run", stepCount: 1 },
             });
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
         expect(messages[1]?.parts.map((p) => p.type)).toEqual(["text", "data-run-card"]);
         expect(requirePart((p: Part): p is RunCardPart => p.type === "data-run-card").runId).toBe("run-2");
     });
@@ -554,7 +598,7 @@ describe("send() drives the adapter over the turn stream", () => {
             // A `data-*` type with no first-class renderer still lands; the renderer shows it as a tagged mention.
             void emit({ type: "data-widget", source: ROOT, data: {} });
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
         expect(messages[1]?.parts.map((p): string => p.type)).toEqual(["data-widget"]);
     });
 
@@ -566,7 +610,7 @@ describe("send() drives the adapter over the turn stream", () => {
                 data: { id: "pres-1", title: "Finding", content: { kind: "markdown", body: "**TP53** up" } },
             });
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
         const view = readPresentation(requirePart((p: Part): p is PresentationPart => p.type === "data-presentation"));
         expect(view).toEqual({ shape: "inline", title: "Finding", body: { kind: "markdown", body: "**TP53** up" } });
     });
@@ -579,7 +623,7 @@ describe("send() drives the adapter over the turn stream", () => {
                 data: { id: "pres-chart", title: "Volcano", content: { kind: "echart", spec: { series: [{ type: "scatter" }] }, dataPath: "runs/r/out.csv" } },
             });
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
         const [openable] = sessionOpenables(AID);
         expect(openable?.analysisId).toBe(AID);
         const target = openable?.entry.target;
@@ -599,7 +643,7 @@ describe("send() drives the adapter over the turn stream", () => {
                 data: { id: "pres-g", title: "Figures", files: [{ path: "runs/r/figures/a.png" }, { path: "runs/r/figures/b.png", caption: "heatmap" }] },
             });
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
         const view = readFileReference(requirePart((p: Part): p is FileReferencePart => p.type === "data-file-reference"));
         expect(view.entries.length).toBe(2);
         expect(view.entries[0]?.name).toBe("a.png");
@@ -621,7 +665,7 @@ describe("send() drives the adapter over the turn stream", () => {
                 name: "hidden_tool",
             });
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
         expect(findPart((p: Part): p is PlanPart => p.type === "data-plan")).toBeUndefined();
         expect(findPart(isToolCall)).toBeUndefined();
         // The top-level delta still flushed.
@@ -633,7 +677,7 @@ describe("send() drives the adapter over the turn stream", () => {
         const server = fakeServer({ status: "aborted", opened: true }, (emit) => {
             void emit({ type: "text-delta", text: "partial answer" });
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
         const part = messages[1]?.parts[0];
         expect(part?.type === "text" ? part.text : undefined).toBe("partial answer");
         expect(errorMsg()).toBeNull();
@@ -646,7 +690,7 @@ describe("send() drives the adapter over the turn stream", () => {
             opened: true,
             failure: { message: "The turn failed: provider exploded", detailLines: ["Error: provider exploded"] },
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
         expect(errorMsg()).toStartWith("The turn failed: provider exploded — ");
         expect(errorMsg()).toContain("for details");
         expect(chatStatus()).toBe("error");
@@ -654,22 +698,16 @@ describe("send() drives the adapter over the turn stream", () => {
 
     test("the detail lines of a failed turn are retained for the details dialog", async () => {
         const detailLines = ["Error: rate limited", "  cause: provider: rate limited"];
-        await send(
-            { sessionId: SID, analysisId: AID, userText: "?" },
-            fakeServer({ status: "failed", opened: true, failure: { message: "The turn failed: provider: rate limited", detailLines } }),
-        );
+        await run(fakeServer({ status: "failed", opened: true, failure: { message: "The turn failed: provider: rate limited", detailLines } }), "?");
         expect(lastTurnFailure()).toEqual(detailLines);
         expect(errorMsg()).not.toContain("[object Object]");
     });
 
     test("a new send clears the retained failure", async () => {
-        await send(
-            { sessionId: SID, analysisId: AID, userText: "?" },
-            fakeServer({ status: "failed", opened: true, failure: { message: "The turn failed: boom", detailLines: ["boom"] } }),
-        );
+        await run(fakeServer({ status: "failed", opened: true, failure: { message: "The turn failed: boom", detailLines: ["boom"] } }), "?");
         expect(lastTurnFailure()).not.toBeNull();
         // The next send resets hot error state before running — the stale failure must not linger.
-        await send({ sessionId: SID, analysisId: AID, userText: "again" }, fakeServer(done({ fallbackText: "hi" })));
+        await run(fakeServer(done({ fallbackText: "hi" })), "again");
         expect(lastTurnFailure()).toBeNull();
         expect(errorMsg()).toBeNull();
     });
@@ -688,7 +726,7 @@ describe("send() drives the adapter over the turn stream", () => {
             },
             () => {},
         );
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
         const part = messages[1]?.parts[0];
         expect(part?.type === "text" ? part.text : undefined).toBe("partial prose");
         expect(errorMsg()).toContain("content filter");
@@ -698,7 +736,7 @@ describe("send() drives the adapter over the turn stream", () => {
 
     test("a refusal before the turn opens raises the banner: a server failure, and a thread that is gone", async () => {
         await send({ sessionId: SID, analysisId: AID, userText: "?" }, refusingServer(PREPARE_FAILED));
-        expect(errorMsg()).toContain("Could not start the turn");
+        expect(errorMsg()).toContain("Could not send the message");
         expect(errorMsg()).toContain("internal_error");
         expect(chatStatus()).toBe("error");
 
@@ -726,7 +764,7 @@ describe("send() drives the adapter over the turn stream", () => {
     });
 
     test("a store fault is surfaced non-fatally (turn still done, no error banner)", async () => {
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, fakeServer(done({ fallbackText: "done", storeFailed: true })));
+        await run(fakeServer(done({ fallbackText: "done", storeFailed: true })), "?");
         // A save fault does not fail the turn: status is idle and the banner stays clear.
         expect(chatStatus()).toBe("idle");
         expect(errorMsg()).toBeNull();
@@ -752,7 +790,7 @@ describe("a message during a turn", () => {
             await sendFrame({ type: "message-start", messageId: "assistant-2", role: "assistant", source: ROUTE_SOURCE });
             await emit({ type: "text-delta", text: "QC is clean." });
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "run the analysis" }, server);
+        await run(server, "run the analysis");
 
         expect(messages.map((m) => [m.role, m.delivery])).toEqual([
             ["user", undefined],
@@ -766,19 +804,21 @@ describe("a message during a turn", () => {
         expect(server.started).toHaveLength(1);
     });
 
-    test("a failed post leaves the message `not_delivered`, with a notice", async () => {
-        const base = fakeServer(done(), async () => {
-            await send({ sessionId: SID, analysisId: AID, userText: "second" }, server);
+    test("a failed post during a turn leaves the message `not_delivered` with the banner, and the turn runs on", async () => {
+        const server = fakeServer(done(), async () => {
+            await send({ sessionId: SID, analysisId: AID, userText: "second" }, { postMessage: () => errAsync(PREPARE_FAILED) });
+            expect(chatStatus()).toBe("busy");
         });
-        const server: SendOpts = { ...base, postMessage: () => errAsync(PREPARE_FAILED) };
-        await send({ sessionId: SID, analysisId: AID, userText: "first" }, server);
+        await run(server, "first");
 
         expect(messages.find((m) => m.role === "user" && m.delivery === "not_delivered")).toBeDefined();
-        expect(currentNotice()?.kind).toBe("error");
+        expect(errorMsg()).toContain("Could not send the message");
     });
 
-    test("a first message that joined the inbox of a turn of a different client shows `queued`, and no assistant shell stays", async () => {
-        const server: SendOpts = { ...fakeServer(done()), startTurn: () => okAsync({ kind: "queued" as const, turnId: "turn-other" }) };
+    test("a message that joined the inbox of a turn of a different client shows `queued`, and no assistant message shows", async () => {
+        const server: SendOpts = {
+            postMessage: (_analysisId, _threadId, messageId) => okAsync({ messageId, turnId: "turn-other", disposition: "queued" as const }),
+        };
         await send({ sessionId: SID, analysisId: AID, userText: "hi" }, server);
 
         expect(messages.map((m) => [m.role, m.delivery])).toEqual([["user", "queued"]]);
@@ -786,76 +826,68 @@ describe("a message during a turn", () => {
     });
 });
 
-describe("send() reads the end of a turn from its stream when the summary is gone", () => {
+describe("the end of a turn comes from its stream when the summary is gone", () => {
     test("a `finish` frame with an unreadable summary ends the turn as done, with the usage of the frame", async () => {
         const turnUsage = { inputTokens: 40, outputTokens: 7 };
-        const server: SendOpts = {
+        const server: FakeServer = {
             ...fakeServer(done({ turnUsage }), (emit) => void emit({ type: "text-delta", text: "answer" })),
             fetchTurn: () => errAsync(PREPARE_FAILED),
         };
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
         expect(chatStatus()).toBe("idle");
         expect(errorMsg()).toBeNull();
         expect(messages[1]?.usage).toEqual(turnUsage);
     });
 
     test("an `error` frame with an unreadable summary raises its message", async () => {
-        const server: SendOpts = {
+        const server: FakeServer = {
             ...fakeServer({ status: "failed", opened: true, failure: { message: "The turn failed: overloaded", detailLines: [] } }),
             fetchTurn: () => errAsync(PREPARE_FAILED),
         };
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
         expect(errorMsg()).toStartWith("The turn failed: overloaded");
         expect(chatStatus()).toBe("error");
     });
 
-    test("a stream that breaks with no terminal frame and no summary raises the broken-stream banner", async () => {
+    test("a stream that breaks opens again from the cursor of the last event, after a wait, and no event applies two times", async () => {
         const broken: ClientError = { type: "unreachable", reason: "connection_failed", baseUrl: "http://127.0.0.1:1", cause: new Error("reset") };
-        const server: SendOpts = {
+        const delta = (text: string, cursor: string): ThreadStreamEvent => ({
+            type: "frame",
+            turnId: "turn-x",
+            frame: { type: "text-delta", text, source: ROUTE_SOURCE },
+            cursor,
+        });
+        const afters: (string | null)[] = [];
+        const waits: number[] = [];
+        const second = channelOf<ThreadStreamEvent>();
+        const server: FakeServer = {
             ...fakeServer(done()),
-            startTurn: () =>
-                okAsync({
-                    kind: "started" as const,
-                    turnId: "turn-x",
-                    frames: streamOf<Result<ChatFrame, ClientError>>([ok({ type: "text-delta", text: "partial", source: ROUTE_SOURCE }), err(broken)]),
-                }),
-            fetchTurn: () => errAsync(broken),
-        };
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
-        expect(errorMsg()).toContain("The connection to the turn was lost");
-        expect(chatStatus()).toBe("error");
-        // What streamed before the break stays on screen.
-        const part = messages[1]?.parts[0];
-        expect(part?.type === "text" ? part.text : undefined).toBe("partial");
-    });
-
-    test("a stream that breaks reads the turn again from its start, and each frame applies one time", async () => {
-        const broken: ClientError = { type: "unreachable", reason: "connection_failed", baseUrl: "http://127.0.0.1:1", cause: new Error("reset") };
-        const first = (): AsyncGenerator<Result<ChatFrame, ClientError>> =>
-            streamOf<Result<ChatFrame, ClientError>>([ok({ type: "text-delta", text: "Hello ", source: ROUTE_SOURCE }), err(broken)]);
-        const again = (): AsyncGenerator<Result<ChatFrame, ClientError>> =>
-            streamOf<Result<ChatFrame, ClientError>>([
-                ok({ type: "text-delta", text: "Hello ", source: ROUTE_SOURCE }),
-                ok({ type: "text-delta", text: "world.", source: ROUTE_SOURCE }),
-                ok({ type: "finish", source: ROUTE_SOURCE, finishReason: "stop" }),
-            ]);
-        const rereads: string[] = [];
-        const server: SendOpts = {
-            ...fakeServer(done()),
-            startTurn: () => okAsync({ kind: "started" as const, turnId: "turn-x", frames: first() }),
-            rereadTurn: (_analysisId, _threadId, turnId) => {
-                rereads.push(turnId);
-                return okAsync(again());
+            streamThread: (_analysisId, _threadId, after) => {
+                afters.push(after);
+                if (afters.length === 1) {
+                    return okAsync(
+                        streamOf<Result<ThreadStreamEvent, ClientError>>([
+                            ok({ type: "turn-started", turnId: "turn-x", origin: "user", openedAt: new Date().toISOString(), cursor: "c1" }),
+                            ok(delta("Hello ", "c2")),
+                            err(broken),
+                        ]),
+                    );
+                }
+                return okAsync(second.frames);
+            },
+            sleep: (ms) => {
+                waits.push(ms);
+                return Promise.resolve();
             },
         };
+        void openThreadStream(AID, SID, server);
+        await second.send(delta("world.", "c3"));
+        await second.send({ type: "turn-ended", turnId: "turn-x", outcome: "done", cursor: "c4" });
 
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
-
-        expect(rereads).toEqual(["turn-x"]);
-        expect(messages[1]?.parts).toHaveLength(1);
-        const part = messages[1]?.parts[0];
+        expect(afters).toEqual([null, "c2"]);
+        expect(waits).toEqual([1_000]);
+        const part = messages[0]?.parts[0];
         expect(part?.type === "text" ? part.text : undefined).toBe("Hello world.");
-        expect(errorMsg()).toBeNull();
         expect(chatStatus()).toBe("idle");
     });
 });
@@ -873,7 +905,7 @@ describe("send() shows a retry of a model request until a later frame of the tur
             await emit({ type: "text-delta", text: "back" });
             seen.push(modelRetry());
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
 
         expect(seen).toEqual([{ attempt: 2, maxRetries: 10, status: 503 }, null]);
         expect(messages[1]?.parts.some((part) => part.type === "data-model-retry") ?? false).toBe(false);
@@ -923,7 +955,7 @@ describe("send() docks the pause prompt from the data-pause frames of the turn",
             });
             seen.push(docked());
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
 
         expect(seen).toEqual([{ turnId: "turn-1", state: "paused", cause: "host", others: 0 }, null]);
     });
@@ -948,7 +980,7 @@ describe("send() docks the pause prompt from the data-pause frames of the turn",
             });
             seen.push(docked());
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
 
         expect(seen).toEqual([{ turnId: "turn-1", state: "retrying", cause: "outage", others: 0 }]);
         expect(messages[1]?.parts.some((part) => part.type === "data-pause") ?? false).toBe(false);
@@ -962,7 +994,7 @@ describe("send() docks the pause prompt from the data-pause frames of the turn",
                 data: { id: "turn-1", workId: "turn-1", workKind: "turn", state: "paused", cause: { kind: "credential" }, pausedAt: PAUSED_AT, attempt: 0 },
             });
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
 
         expect(dockedPause()).toBeNull();
     });
@@ -975,89 +1007,11 @@ describe("send() docks the pause prompt from the data-pause frames of the turn",
                 data: { id: "turn-1", workId: "turn-1", workKind: "turn", state: "paused", cause: { kind: "credential" }, pausedAt: PAUSED_AT, attempt: 0 },
             });
             const pause = dockedPause();
-            if (pause !== null) stopPausedTurn(pause);
+            if (pause !== null) stopPausedTurn(pause, present(server));
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
 
         expect(server.aborted).toEqual(["turn-1"]);
-    });
-});
-
-describe("watchPausedTurn reads a paused turn that this client does not stream", () => {
-    const PAUSED: ChatFrame = {
-        type: "data-pause",
-        id: "turn-9",
-        workId: "turn-9",
-        workKind: "turn",
-        state: "paused",
-        cause: { kind: "host", reason: "account_frozen" },
-        pausedAt: PAUSED_AT,
-        attempt: 0,
-        source: ROOT,
-    };
-
-    test("its pause frames dock the prompt, and the end of its stream removes it", async () => {
-        const channel = frameChannel();
-        const reads: string[] = [];
-        const opts: PausedTurnOpts = {
-            readTurn: (analysisId, threadId, turnId) => {
-                reads.push(`${analysisId}/${threadId}/${turnId}`);
-                return okAsync(channel.frames);
-            },
-            abortTurn: () => okAsync(undefined),
-        };
-        const watching = watchPausedTurn(AID, SID, "turn-9", opts);
-        await channel.send({ type: "text-delta", text: "kept out of the transcript", source: ROOT });
-        await channel.send(PAUSED);
-
-        expect(dockedPause()).toMatchObject({ analysisId: AID, threadId: SID, turnId: "turn-9", wait: { state: "paused" } });
-        expect(messages).toHaveLength(0);
-        // A second poll that finds the same turn reads it no second time.
-        await watchPausedTurn(AID, SID, "turn-9", opts);
-        expect(reads).toEqual([`${AID}/${SID}/turn-9`]);
-
-        channel.close();
-        await watching;
-        expect(dockedPause()).toBeNull();
-    });
-
-    test("the stop of its prompt is the abort route of the server, not the abort of a turn of this client", async () => {
-        const channel = frameChannel();
-        const aborted: string[] = [];
-        const opts: PausedTurnOpts = {
-            readTurn: () => okAsync(channel.frames),
-            abortTurn: (_analysisId, _threadId, turnId) => {
-                aborted.push(turnId);
-                return okAsync(undefined);
-            },
-        };
-        const watching = watchPausedTurn(AID, SID, "turn-9", opts);
-        await channel.send(PAUSED);
-
-        stopPausedTurn({ analysisId: AID, threadId: SID, turnId: "turn-9" }, opts);
-        expect(aborted).toEqual(["turn-9"]);
-
-        channel.close();
-        await watching;
-    });
-
-    test("a session swap stops the read and removes the prompt", async () => {
-        const channel = frameChannel();
-        const read: { signal: AbortSignal | null } = { signal: null };
-        const watching = watchPausedTurn(AID, SID, "turn-9", {
-            readTurn: (_analysisId, _threadId, _turnId, abortSignal) => {
-                read.signal = abortSignal;
-                return okAsync(channel.frames);
-            },
-            abortTurn: () => okAsync(undefined),
-        });
-        await channel.send(PAUSED);
-
-        resetHotState();
-        expect(dockedPause()).toBeNull();
-        expect(read.signal?.aborted).toBe(true);
-        channel.close();
-        await watching;
     });
 });
 
@@ -1072,7 +1026,7 @@ describe("send() handles data-ask parts: reconcile-by-id + the pending-asks stor
             void emit({ type: "data-ask", source: ROOT, data: { id: "ask-1", title: "Run refs", command: "inflexa refs list", status: "pending" } });
             void emit({ type: "data-ask", source: ROOT, data: { id: "ask-1", title: "Run refs", command: "inflexa refs list", status: "resolved" } });
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
 
         const cards = askCards();
         expect(cards.length).toBe(1);
@@ -1089,7 +1043,7 @@ describe("send() handles data-ask parts: reconcile-by-id + the pending-asks stor
             await emit({ type: "data-ask", source: ROOT, data: { id: "ask-1", title: "t", command: "c", status: "resolved" } });
             seen.push({ active: activeAsk()?.askId ?? null, queued: queuedCount() });
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
 
         // Mid-turn: the pending push made ask-1 the head; the terminal re-emit drained it.
         expect(seen[0]).toEqual({ active: "ask-1", queued: 0 });
@@ -1105,7 +1059,7 @@ describe("send() handles data-ask parts: reconcile-by-id + the pending-asks stor
             await emit({ type: "data-ask", source: ROOT, data: { id: "ask-1", title: "t1", command: "c1", status: "resolved" } });
             seen.push({ active: activeAsk()?.askId ?? null, queued: queuedCount() });
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
 
         expect(seen[0]).toEqual({ active: "ask-1", queued: 1 });
         expect(seen[1]).toEqual({ active: "ask-2", queued: 0 });
@@ -1117,7 +1071,7 @@ describe("send() handles data-ask parts: reconcile-by-id + the pending-asks stor
         const server = fakeServer(done(), (emit) => {
             void emit({ type: "data-ask", source: ROOT, data: { id: "ask-9", title: "t", command: "c", status: "rejected" } });
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
 
         const cards = askCards();
         expect(cards.length).toBe(1);
@@ -1132,7 +1086,7 @@ describe("send() handles data-ask parts: reconcile-by-id + the pending-asks stor
             // A pending ask that never receives its terminal re-emit (the turn aborts first).
             void emit({ type: "data-ask", source: ROOT, data: { id: "ask-1", title: "t", command: "c", status: "pending" } });
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
 
         expect(activeAsk()).toBeNull();
         expect(queuedCount()).toBe(0);
@@ -1143,7 +1097,7 @@ describe("send() handles data-ask parts: reconcile-by-id + the pending-asks stor
             // No id, and a status outside the union: the check of the ask type refuses the part.
             void emit({ type: "data-ask", source: ROOT, data: { title: "t", command: "c", status: "granted" } });
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
 
         expect(activeAsk()).toBeNull();
         expect(queuedCount()).toBe(0);
@@ -1160,7 +1114,7 @@ describe("send() handles data-ask parts: reconcile-by-id + the pending-asks stor
             noteAskFeedback("ask-1", "archive, don't delete");
             await emit({ type: "data-ask", source: ROOT, data: { id: "ask-1", title: "t", command: "rm -rf out", status: "rejected" } });
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
 
         const cards = askCards();
         expect(cards.length).toBe(1);
@@ -1174,7 +1128,7 @@ describe("send() handles data-ask parts: reconcile-by-id + the pending-asks stor
             await emit({ type: "data-ask", source: ROOT, data: { id: "ask-1", title: "t", command: "rm -rf out", status: "rejected" } });
             noteAskFeedback("ask-1", "archive, don't delete");
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
 
         const cards = askCards();
         expect(cards.length).toBe(1);
@@ -1197,7 +1151,7 @@ describe("send() handles data-compaction parts: one part updated in place by its
                 data: { id: "c-1", status: "done", tokensBefore: 162_000, tokensAfter: 14_000, durationMs: 21_000 },
             });
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
 
         expect(compactionParts()).toEqual([
             { type: "data-compaction", id: "c-1", status: "done", tokensBefore: 162_000, tokensAfter: 14_000, durationMs: 21_000 },
@@ -1221,7 +1175,7 @@ describe("send() handles data-compaction parts: one part updated in place by its
             expect(messages[1]?.parts[1]).not.toBe(running);
             expect(streamText()).toBe("after");
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
 
         expect(messages[1]?.parts.map((p) => (p.type === "text" ? p.text : p.type))).toEqual(["before ", "data-compaction", "after"]);
         expect(compactionParts().map((p) => p.status)).toEqual(["done"]);
@@ -1231,7 +1185,7 @@ describe("send() handles data-compaction parts: one part updated in place by its
         const server = fakeServer(done(), (emit) => {
             void emit({ type: "data-compaction", source: ROOT, data: { id: "c-1", status: "paused", tokensBefore: "many" } });
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
 
         expect(compactionParts()).toEqual([]);
     });
@@ -1269,7 +1223,7 @@ describe("send() interleaves mid-turn prose and non-text parts in emission order
             void emit({ type: "tool-finished", source: ROOT, toolUseId: "t1", name: "read_file", outcome: "ok" });
             void emit({ type: "text-delta", text: "It carries a slug column." });
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
 
         expect(assistantParts()).toEqual([
             { type: "text", text: "Reading the schema. " },
@@ -1283,7 +1237,7 @@ describe("send() interleaves mid-turn prose and non-text parts in emission order
             void emit({ type: "text-delta", text: "Here is the plan." });
             void emit({ type: "data-plan", source: ROOT, data: { id: "plan-card-1", planId: "pln-00000001", title: "DE analysis", steps: [PLAN_STEP] } });
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
 
         // Exactly two parts, in order — the card sits AFTER the prose, and nothing minted a trailing
         // empty text part for the (absent) post-card prose.
@@ -1296,7 +1250,7 @@ describe("send() interleaves mid-turn prose and non-text parts in emission order
             void emit({ type: "data-plan", source: ROOT, data: { id: "plan-card-1", planId: "pln-00000001", title: "t", steps: [] } });
             void emit({ type: "text-delta", text: "after" });
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
 
         const textParts = (messages[1]?.parts ?? []).filter((p: Part): p is LiveTextPart => p.type === "text");
         // Two DISTINCT text parts — the pre-card prose and the post-card prose never merged.
@@ -1321,7 +1275,7 @@ describe("send() drops the text of a superseded model attempt", () => {
             await emit({ type: "text-delta", text: "Hello world." });
             expect(streamText()).toBe("Hello world.");
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
 
         expect(textsOf()).toEqual(["Hello world."]);
         expect(streamPartId()).toBeNull();
@@ -1340,55 +1294,9 @@ describe("send() drops the text of a superseded model attempt", () => {
             expect(textsOf()).toEqual([""]);
             expect(messages[1]?.parts[1]).toBe(tool);
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
 
         expect(messages[1]?.parts.map((p) => p.type)).toEqual(["text", "tool-call"]);
-    });
-});
-
-describe("send() turn-generation guard", () => {
-    test("a superseded turn's result and late frames never touch the new turn's state", async () => {
-        // Turn A: a slow server stream that sends a delta, blocks until released (modelling the old turn
-        // still unwinding when a swap lands), then sends a LATE delta before it ends.
-        let releaseA!: () => void;
-        const aGate = new Promise<void>((r) => {
-            releaseA = r;
-        });
-        const serverA = fakeServer(done({ fallbackText: "A-done" }), async (emit) => {
-            void emit({ type: "text-delta", text: "A-partial" });
-            await aGate;
-            // Sent AFTER supersession — must be dropped at the guarded sink.
-            void emit({ type: "text-delta", text: "A-late" });
-        });
-        const aPromise = send({ sessionId: SID, analysisId: AID, userText: "A" }, serverA);
-
-        // A session swap supersedes A mid-flight (resetHotState nulls the token, and aborts A).
-        resetHotState();
-
-        // Turn B runs to completion in the new session and streams its own answer.
-        const serverB = fakeServer(done(), (emit) => void emit({ type: "text-delta", text: "B-answer" }));
-        await send({ sessionId: "s2", analysisId: "a2", userText: "B" }, serverB);
-
-        // B's finished state, snapshotted before A resolves.
-        expect(messages.length).toBe(2);
-        const bPart = messages[1]?.parts[0];
-        expect(bPart?.type === "text" ? bPart.text : undefined).toBe("B-answer");
-        expect(chatStatus()).toBe("idle");
-        expect(errorMsg()).toBeNull();
-
-        // A's stale result + late delta land last; neither may perturb B.
-        releaseA();
-        await aPromise;
-
-        expect(messages.length).toBe(2);
-        const bAfter = messages[1]?.parts[0];
-        expect(bAfter?.type === "text" ? bAfter.text : undefined).toBe("B-answer");
-        expect(chatStatus()).toBe("idle");
-        expect(errorMsg()).toBeNull();
-        expect(streamPartId()).toBeNull();
-        expect(streamText()).toBe("");
-        // The swap sent the abort of A to the server.
-        expect(serverA.aborted).toEqual(["turn-1"]);
     });
 });
 
@@ -1398,7 +1306,7 @@ describe("send() turn cleanup", () => {
             // A tool-started with no matching tool-finished — still running when the turn aborts.
             void emit({ type: "tool-started", source: ROOT, toolUseId: "t1", name: "read_file" });
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
 
         const tool = findPart(isToolCall);
         expect(tool).toBeDefined();
@@ -1412,7 +1320,7 @@ describe("send() turn cleanup", () => {
     });
 
     test("the assistant turn is stamped with a duration on done", async () => {
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, fakeServer(done({ fallbackText: "hi" })));
+        await run(fakeServer(done({ fallbackText: "hi" })), "?");
         expect(messages[1]?.role).toBe("assistant");
         expect(typeof messages[1]?.durationMs).toBe("number");
         expect(messages[1]?.durationMs).toBeGreaterThanOrEqual(0);
@@ -1425,13 +1333,13 @@ describe("send() turn cleanup", () => {
         // The cache and reasoning quantities are breakdowns OF the two headline counts, so a store that
         // reduced the rollup to a total would double-count the cached prefix. It is carried verbatim.
         const turnUsage = { inputTokens: 12_400, outputTokens: 3100, cacheReadInputTokens: 9800, reasoningTokens: 900 };
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, fakeServer(done({ fallbackText: "hi", turnUsage })));
+        await run(fakeServer(done({ fallbackText: "hi", turnUsage })), "?");
         expect(typeof messages[1]?.durationMs).toBe("number");
         expect(messages[1]?.usage).toEqual(turnUsage);
     });
 
     test("a summary with no rollup leaves the message without one — the duration alone, never a zeroed usage", async () => {
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, fakeServer(done({ fallbackText: "hi" })));
+        await run(fakeServer(done({ fallbackText: "hi" })), "?");
         expect(typeof messages[1]?.durationMs).toBe("number");
         expect(messages[1]?.usage).toBeUndefined();
     });
@@ -1441,7 +1349,7 @@ describe("send() turn cleanup", () => {
         // A delta makes this a turn that produced content, so the abort marks the message rather than
         // dropping the empty shell — which is the only abort shape with a message left to stamp.
         const server = fakeServer({ status: "aborted", opened: true, turnUsage }, (emit) => void emit({ type: "text-delta", text: "the ans" }));
-        await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
+        await run(server, "?");
         expect(messages[1]?.interrupted).toBe(true);
         expect(messages[1]?.usage).toEqual(turnUsage);
     });
@@ -1469,7 +1377,6 @@ function pagingLoad(turns: ChatMessage[][], pageTurns: number): LoadOpts & { cur
     const cursors: (string | undefined)[] = [];
     return {
         cursors,
-        fetchThread: () => okAsync(null),
         fetchMessages: (_analysisId, _threadId, before) => {
             cursors.push(before);
             const end = before === undefined ? turns.length : Number(before);
@@ -1606,7 +1513,6 @@ describe("loadMessages when a page read gives an error", () => {
     function failingOlderPage(error: ClientError): LoadOpts {
         const paged = pagingLoad(turns, 50);
         return {
-            fetchThread: paged.fetchThread,
             fetchMessages: (analysisId, threadId, before) => (before === undefined ? paged.fetchMessages(analysisId, threadId) : errAsync(error)),
         };
     }
@@ -1637,14 +1543,14 @@ describe("loadMessages when a page read gives an error", () => {
 
 describe("loadMessages reads absence and failure apart", () => {
     test("a thread with no row (404) mounts an empty transcript and raises nothing", async () => {
-        await loadMessages(AID, SID, { fetchThread: () => okAsync(null), fetchMessages: () => errAsync(THREAD_NOT_FOUND) });
+        await loadMessages(AID, SID, { fetchMessages: () => errAsync(THREAD_NOT_FOUND) });
         expect(messages.length).toBe(0);
         expect(errorMsg()).toBeNull();
         expect(chatStatus()).toBe("idle");
     });
 
     test("a failed read raises the load banner", async () => {
-        await loadMessages(AID, SID, { fetchThread: () => okAsync(null), fetchMessages: () => errAsync(PREPARE_FAILED) });
+        await loadMessages(AID, SID, { fetchMessages: () => errAsync(PREPARE_FAILED) });
         expect(errorMsg()).toContain("Failed to load the conversation");
         expect(chatStatus()).toBe("error");
     });
@@ -1662,7 +1568,6 @@ describe("loadMessages staleness guard", () => {
             releaseOld = r;
         });
         const oldLoad: LoadOpts = {
-            fetchThread: () => okAsync(null),
             fetchMessages: () => ResultAsync.fromSafePromise(oldGate.then(() => messageList(chatText("old", "old-msg")))),
         };
 
@@ -1694,7 +1599,6 @@ describe("loadMessages staleness guard between two page reads", () => {
         });
         const cursors: (string | undefined)[] = [];
         const oldLoad: LoadOpts = {
-            fetchThread: () => okAsync(null),
             fetchMessages: (_analysisId, _threadId, before) => {
                 cursors.push(before);
                 if (before === undefined) {
@@ -1725,83 +1629,6 @@ describe("loadMessages staleness guard between two page reads", () => {
 // One generation token orders BOTH store writers. `Chat` fires `loadMessages` the instant boot reaches
 // `ready` — the same instant `handleSubmit`'s gate opens — so a message pre-typed during the boot
 // animation is submitted while that load is still awaiting the server. A turn must supersede a load.
-describe("a turn supersedes a transcript load in flight", () => {
-    /** Load options whose read parks until the returned release is called. */
-    function gatedLoad(): { load: LoadOpts; release: () => void } {
-        let release!: () => void;
-        const gate = new Promise<void>((r) => {
-            release = r;
-        });
-        return {
-            load: {
-                fetchThread: () => okAsync(null),
-                fetchMessages: () =>
-                    ResultAsync.fromSafePromise(
-                        gate.then(() => messageList([{ id: "stale", role: "assistant", parts: [{ type: "text", text: "stale-transcript" }] }])),
-                    ),
-            },
-            release: () => release(),
-        };
-    }
-
-    test("a load resolving mid-send does not wipe the user message or the in-flight turn", async () => {
-        const { load, release } = gatedLoad();
-        const parked = loadMessages(AID, SID, load); // parks on its read
-
-        await send(
-            { sessionId: SID, analysisId: AID, userText: "hi" },
-            fakeServer(done(), (emit) => void emit({ type: "text-delta", text: "live answer" })),
-        );
-
-        expect(messages.length).toBe(2);
-
-        release();
-        await parked;
-
-        // The load was superseded by the turn and dropped: user + assistant survive, and the assistant
-        // still carries the streamed text (a wipe would have stranded `currentAssistantId` off-store).
-        expect(messages.length).toBe(2);
-        expect(messages[0]?.role).toBe("user");
-        expect(messages[1]?.role).toBe("assistant");
-        const answer = messages[1]?.parts.find((p) => p.type === "text");
-        expect(answer?.type === "text" ? answer.text : undefined).toBe("live answer");
-    });
-
-    test("parts streamed after the superseded load resolves still reach the assistant message", async () => {
-        const { load, release } = gatedLoad();
-        const parked = loadMessages(AID, SID, load);
-
-        // Release the load mid-turn: its trailing write must not land, so the adapter's later parts
-        // still find the assistant message they were minted against.
-        const server = fakeServer(done(), async (emit) => {
-            await emit({ type: "text-delta", text: "before" });
-            release();
-            await parked;
-            await emit({ type: "text-delta", text: " after" });
-        });
-        await send({ sessionId: SID, analysisId: AID, userText: "hi" }, server);
-
-        expect(messages.length).toBe(2);
-        const answer = messages[1]?.parts.find((p) => p.type === "text");
-        expect(answer?.type === "text" ? answer.text : undefined).toBe("before after");
-    });
-
-    test("resetHotState drops a load already in flight for the swapped-away session", async () => {
-        const { load, release } = gatedLoad();
-        const parked = loadMessages(AID, SID, load);
-
-        resetHotState();
-        release();
-        await parked;
-
-        // The cleared store stays cleared — the old session's transcript never repopulates it.
-        expect(messages.length).toBe(0);
-    });
-});
-
-// `commitStream` writes into the part `streamPartId` names and no-ops when it is null. Any mid-turn
-// seal (tool chip, plan card, run card) nulls it, so without the done-fallback re-opening a segment, a
-// delta-less final answer would sit in `streamText` and never render.
 describe("a delta-less final segment renders after a mid-turn part", () => {
     test("deltas -> tool -> no further deltas: the fallback renders as a trailing part", async () => {
         const server = fakeServer(done({ fallbackText: "THE FINAL ANSWER" }), (emit) => {
@@ -1809,7 +1636,7 @@ describe("a delta-less final segment renders after a mid-turn part", () => {
             void emit({ type: "tool-started", source: ROOT, toolUseId: "t1", name: "read_file" });
             void emit({ type: "tool-finished", source: ROOT, toolUseId: "t1", name: "read_file", outcome: "ok" });
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "hi" }, server);
+        await run(server, "hi");
 
         // Emission order: the streamed prose, the tool chip it preceded, then the fallback BELOW it —
         // exactly what a transcript reload renders.
@@ -1823,7 +1650,7 @@ describe("a delta-less final segment renders after a mid-turn part", () => {
             void emit({ type: "text-delta", text: "drafting" });
             void emit({ type: "data-plan", data: { id: "p1", planId: "pln-00000001", title: "T", steps: [] } });
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "plan it" }, server);
+        await run(server, "plan it");
 
         expect(messages[1]?.parts.map((p) => p.type)).toEqual(["text", "data-plan", "text"]);
     });
@@ -1837,7 +1664,7 @@ describe("a delta-less final segment renders after a mid-turn part", () => {
             void emit({ type: "tool-finished", source: ROOT, toolUseId: "t1", name: "read_file", outcome: "ok" });
             void emit({ type: "text-delta", text: "streamed answer" });
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "hi" }, server);
+        await run(server, "hi");
 
         const texts = messages[1]?.parts.filter((p) => p.type === "text") ?? [];
         expect(texts.length).toBe(1);
@@ -1852,7 +1679,7 @@ describe("a delta-less final segment renders after a mid-turn part", () => {
             void emit({ type: "tool-started", source: ROOT, toolUseId: "t1", name: "read_file" });
             void emit({ type: "tool-finished", source: ROOT, toolUseId: "t1", name: "read_file", outcome: "ok" });
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "hi" }, server);
+        await run(server, "hi");
 
         expect(messages[1]?.parts.map((p) => p.type)).toEqual(["tool-call", "text"]);
         const trailing = messages[1]?.parts[1];
@@ -1864,7 +1691,7 @@ describe("a delta-less final segment renders after a mid-turn part", () => {
             void emit({ type: "text-delta", text: "drafting" });
             void emit({ type: "data-plan", data: { id: "p1", planId: "pln-00000001", title: "T", steps: [] } });
         });
-        await send({ sessionId: SID, analysisId: AID, userText: "plan it" }, server);
+        await run(server, "plan it");
 
         expect(messages[1]?.parts.map((p) => p.type)).toEqual(["text", "data-plan"]);
     });
@@ -1877,7 +1704,6 @@ describe("MESSAGE_CAP answers to the display alone", () => {
         // would quietly tie the cap to the page size.
         const seen: unknown[][] = [];
         const load: LoadOpts = {
-            fetchThread: () => okAsync(null),
             fetchMessages: (...args: unknown[]) => {
                 seen.push(args);
                 return okAsync(messageList([]));
@@ -1995,7 +1821,7 @@ describe("live emission order matches transcript reload order", () => {
 
     for (const shape of shapes) {
         test(`${shape.name}: live and reload agree on the part sequence`, async () => {
-            await send({ sessionId: SID, analysisId: AID, userText: "?" }, fakeServer(done({ fallbackText: shape.fallbackText }), shape.drive));
+            await run(fakeServer(done({ fallbackText: shape.fallbackText }), shape.drive), "?");
             const liveKinds = (messages[1]?.parts ?? []).map((p) => p.type);
 
             await mountReplay([{ id: "m1", role: "assistant", parts: [...shape.reloadParts] }]);
@@ -2036,81 +1862,14 @@ describe("a reload keeps the outcome and the detail of each call", () => {
 // A load fired at the boot-ready edge and superseded by that same edge's submit: the dropped load's
 // history would never remount until a manual session swap. `send` re-fires the load after the turn;
 // the thread now carries the appended turn, so the reload is convergent — history + the turn mount.
-describe("a superseded initial load is retried after the turn finishes", () => {
-    test("history mounts once the boot-edge turn completes", async () => {
-        // The initial (boot-edge) load parks on its read; the submit below supersedes and drops it.
-        let releaseInitial!: () => void;
-        const initialGate = new Promise<void>((r) => {
-            releaseInitial = r;
-        });
-        const initialLoad: LoadOpts = {
-            fetchThread: () => okAsync(null),
-            fetchMessages: () =>
-                ResultAsync.fromSafePromise(
-                    initialGate.then(() => messageList([{ id: "old", role: "assistant", parts: [{ type: "text", text: "never-mounted" }] }])),
-                ),
-        };
-
-        // The post-turn reload: the thread now holds the prior history AND the just-finished turn (what
-        // the server wrote), so the convergent replay carries all three messages.
-        const reloadLoad = loadOf([
-            { id: "h1", role: "assistant", parts: [{ type: "text", text: "prior history" }] },
-            { id: "u1", role: "user", parts: [{ type: "text", text: "hi" }] },
-            { id: "a1", role: "assistant", parts: [{ type: "text", text: "live answer" }] },
-        ]);
-
-        const parked = loadMessages(AID, SID, initialLoad); // parks — the submit below supersedes it
-
-        const server: SendOpts = {
-            ...fakeServer(done(), (emit) => void emit({ type: "text-delta", text: "live answer" })),
-            reloadTranscript: (aid, sid) => loadMessages(aid, sid, reloadLoad),
-        };
-        await send({ sessionId: SID, analysisId: AID, userText: "hi" }, server);
-
-        // The convergent reload fired and mounted the prior history the dropped load never showed.
-        expect(messages.length).toBe(3);
-        const first = messages[0]?.parts[0];
-        expect(first?.type === "text" ? first.text : undefined).toBe("prior history");
-
-        releaseInitial();
-        await parked; // the dropped initial load resolves and no-ops (its generation is stale)
-
-        // Still the convergent transcript — the stale load did not clobber it.
-        expect(messages.length).toBe(3);
-        const stillFirst = messages[0]?.parts[0];
-        expect(stillFirst?.type === "text" ? stillFirst.text : undefined).toBe("prior history");
-    });
-
-    test("no reload when a load already mounted the session's history", async () => {
-        // A completed load records the session; a subsequent turn must NOT re-fire the reload — the
-        // history is already on screen, and the reload replaces the store wholesale.
-        await loadMessages(AID, SID, loadOf([{ id: "h1", role: "assistant", parts: [{ type: "text", text: "history" }] }]));
-        expect(messages.length).toBe(1);
-
-        let reloadFired = false;
-        const server: SendOpts = {
-            ...fakeServer(done({ fallbackText: "done" })),
-            reloadTranscript: () => {
-                reloadFired = true;
-                return Promise.resolve();
-            },
-        };
-        await send({ sessionId: SID, analysisId: AID, userText: "hi" }, server);
-
-        // The turn appended to the mounted store (history + user + assistant); the reload was skipped.
-        expect(reloadFired).toBe(false);
-        expect(messages.length).toBe(3);
-    });
-});
-
 describe("send() closes the frame sink at turn completion", () => {
     test("a frame applied after the turn settles is dropped, not applied to the finished message", async () => {
         // The server ends the stream after its terminal frame, thus a straggler can reach the hook only
         // through a frame the adapter still applies. The settled turn cleared its adapter state, so the
         // straggler finds no message to land in.
-        await send(
-            { sessionId: SID, analysisId: AID, userText: "?" },
+        await run(
             fakeServer(done({ fallbackText: "done" }), (emit) => void emit({ type: "text-delta", text: "answer" })),
+            "?",
         );
 
         const partsBefore = messages[1]?.parts.length ?? 0;
@@ -2127,9 +1886,9 @@ describe("send() closes the frame sink at turn completion", () => {
 describe("display-card parts map identically live and on reload", () => {
     /** The store parts of a live turn that streams `emitted`, then of a reload whose replay holds `stored`. */
     async function liveThenReloaded(emitted: LoopEvent, stored: MessagePart): Promise<{ live: Part[]; reloaded: Part[] }> {
-        await send(
-            { sessionId: SID, analysisId: AID, userText: "?" },
+        await run(
             fakeServer(done(), (emit) => void emit(emitted)),
+            "?",
         );
         const live = [...(messages[1]?.parts ?? [])];
         await mountReplay([{ id: "m1", role: "assistant", parts: [stored] }]);
@@ -2286,216 +2045,130 @@ describe("hasPromptHistory", () => {
 // A different client (a second TUI, a CLI command, the GUI) can write to the open thread, and the server
 // pushes nothing. The poll reads the stamp of the thread, and a send reads it too, thus the screen holds
 // what the model reads before the next turn of this client.
-describe("the open thread that a different client changes", () => {
-    afterEach(() => __resetOpenThreadForTest());
-
-    const said = (id: string, role: "user" | "assistant", text: string): ChatMessage => ({ id, role, parts: [{ type: "text", text }] });
-    const texts = (): string[] =>
-        messages.map((m) => {
-            const part = m.parts[0];
-            return part?.type === "text" ? part.text : "";
-        });
-
-    /** The server side of the open thread: its stamp, its transcript, and if a turn runs on it. A case changes them as a different client would. */
-    function sharedThread(): {
-        state: { updatedAt: string; title: string; list: ChatMessage[]; running: boolean };
-        opts: ThreadPollOpts;
-        messageReads: () => number;
-    } {
-        const state = {
-            updatedAt: "2026-10-03T10:00:00.000Z",
-            title: "first question",
-            list: [said("u1", "user", "first question"), said("a1", "assistant", "first answer")],
-            running: false,
-        };
-        let messageReads = 0;
-        const turns = (): TurnList => {
-            const running: TurnSummary[] = state.running
-                ? [{ turnId: "turn-of-the-gui", threadId: SID, analysisId: AID, status: "running", startedAt: "2026-10-03T10:04:00.000Z" }]
-                : [];
-            return { turns: running, total: running.length, page: 0, perPage: 1, hasMore: false };
-        };
-        return {
-            state,
-            opts: {
-                fetchThread: () => okAsync(conversationSummary({ id: SID, resourceId: AID, title: state.title, updatedAt: state.updatedAt })),
-                fetchMessages: () => {
-                    messageReads += 1;
-                    return okAsync(messageList(state.list));
-                },
-                fetchTurns: () => okAsync(turns()),
-            },
-            messageReads: () => messageReads,
-        };
-    }
-
-    /** One turn of a different client: its question and its answer land, and the stamp of the thread moves. */
-    function turnOfTheGui(thread: ReturnType<typeof sharedThread>): void {
-        thread.state.list = [...thread.state.list, said("u2", "user", "question of the GUI"), said("a2", "assistant", "answer to the GUI")];
-        thread.state.updatedAt = "2026-10-03T10:05:00.000Z";
-    }
-
-    test("a poll reads the transcript again when a different client wrote to the thread", async () => {
-        const thread = sharedThread();
-        await loadMessages(AID, SID, thread.opts);
-        expect(texts()).toEqual(["first question", "first answer"]);
-
-        turnOfTheGui(thread);
-        await pollOpenThread(AID, SID, thread.opts);
-
-        expect(texts()).toEqual(["first question", "first answer", "question of the GUI", "answer to the GUI"]);
-    });
-
-    test("a poll reads no transcript when the thread did not change", async () => {
-        const thread = sharedThread();
-        await loadMessages(AID, SID, thread.opts);
-
-        await pollOpenThread(AID, SID, thread.opts);
-
-        expect(thread.messageReads()).toBe(1);
-    });
-
-    test("a reload keeps each message that did not change, thus its block does not mount again", async () => {
-        const thread = sharedThread();
-        await loadMessages(AID, SID, thread.opts);
-        const first = messages[0];
-
-        turnOfTheGui(thread);
-        await pollOpenThread(AID, SID, thread.opts);
-
-        expect(messages.length).toBe(4);
-        expect(messages[0]).toBe(first);
-    });
-
-    test("a poll reads no transcript while a turn of this client runs on the thread", async () => {
-        const thread = sharedThread();
-        await loadMessages(AID, SID, thread.opts);
-        let release!: () => void;
-        const gate = new Promise<void>((resolve) => {
-            release = resolve;
-        });
-        const sending = send({ sessionId: SID, analysisId: AID, userText: "my question" }, { ...fakeServer(done(), () => gate), transcript: thread.opts });
-        await Promise.sleep(0);
+describe("the stream of the thread is the one writer of the live state", () => {
+    test("a turn of a different client renders live, with its user message, and ends idle", async () => {
+        const server = fakeServer(done());
+        void openThreadStream(AID, SID, server);
+        await server.event({ type: "turn-started", turnId: "turn-other", origin: "user", openedAt: new Date().toISOString(), cursor: "c1" });
         expect(chatStatus()).toBe("busy");
+        await server.event({
+            type: "frame",
+            turnId: "turn-other",
+            frame: { type: "message-start", messageId: "m-other", role: "user", text: "from the browser", author: "ada@example.com", source: ROUTE_SOURCE },
+            cursor: "c2",
+        });
+        await server.event({
+            type: "frame",
+            turnId: "turn-other",
+            frame: { type: "message-start", messageId: "a-other", role: "assistant", source: ROUTE_SOURCE },
+            cursor: "c3",
+        });
+        await server.event({ type: "frame", turnId: "turn-other", frame: { type: "text-delta", text: "Hi there.", source: ROUTE_SOURCE }, cursor: "c4" });
+        await server.event({ type: "turn-ended", turnId: "turn-other", outcome: "done", cursor: "c5" });
 
-        // The opening of this turn moved the stamp. The live turn already shows it.
-        thread.state.updatedAt = "2026-10-03T10:06:00.000Z";
-        await pollOpenThread(AID, SID, thread.opts);
-
-        expect(thread.messageReads()).toBe(1);
-        expect(texts()).toContain("my question");
-        release();
-        await sending;
+        expect(messages.map((m) => [m.id, m.role])).toEqual([
+            ["m-other", "user"],
+            ["a-other", "assistant"],
+        ]);
+        const reply = messages[1]?.parts[0];
+        expect(reply?.type === "text" ? reply.text : undefined).toBe("Hi there.");
+        expect(messages[1]?.turnId).toBe("turn-other");
+        expect(chatStatus()).toBe("idle");
     });
 
-    test("a turn of a different client shows while it runs, and stops showing when it ends", async () => {
-        const thread = sharedThread();
-        await loadMessages(AID, SID, thread.opts);
-
-        thread.state.running = true;
-        await pollOpenThread(AID, SID, thread.opts);
-        expect(otherClientTurn()).toBe(true);
-
-        thread.state.running = false;
-        await pollOpenThread(AID, SID, thread.opts);
-        expect(otherClientTurn()).toBe(false);
-    });
-
-    // A disconnect does not stop a turn on the server, thus a lost stream says nothing about the open calls.
-    test("a lost stream leaves the open calls to the server, and the poll then reads the turn that still runs", async () => {
-        const thread = sharedThread();
-        await loadMessages(AID, SID, thread.opts);
-        const broken: ClientError = { type: "unreachable", reason: "connection_failed", baseUrl: "http://127.0.0.1:1", cause: new Error("reset") };
-        const frames = (): AsyncGenerator<Result<ChatFrame, ClientError>> =>
-            streamOf<Result<ChatFrame, ClientError>>([ok({ type: "tool-started", toolUseId: "t1", name: "read_file", source: ROOT }), err(broken)]);
-        await send(
-            { sessionId: SID, analysisId: AID, userText: "my question" },
-            {
-                ...fakeServer(done()),
-                startTurn: () => okAsync({ kind: "started" as const, turnId: "turn-x", frames: frames() }),
-                fetchTurn: () => errAsync(broken),
-                transcript: thread.opts,
+    test("a wake turn renders its notification and its reply with no send", async () => {
+        const server = fakeServer(done());
+        void openThreadStream(AID, SID, server);
+        await server.event({ type: "turn-started", turnId: "notify-1", origin: "notification", openedAt: new Date().toISOString(), cursor: "c1" });
+        await server.event({
+            type: "frame",
+            turnId: "notify-1",
+            frame: {
+                type: "message-start",
+                messageId: "call.done:c1",
+                role: "user",
+                text: "The call execute_command ended.",
+                kind: "call.done",
+                source: ROUTE_SOURCE,
             },
-        );
+            cursor: "c2",
+        });
+        await server.event({ type: "frame", turnId: "notify-1", frame: { type: "text-delta", text: "The run is done.", source: ROUTE_SOURCE }, cursor: "c3" });
+        await server.event({ type: "turn-ended", turnId: "notify-1", outcome: "done", cursor: "c4" });
 
-        expect(findPart(isToolCall)?.outcome).toBeUndefined();
-        expect(errorMsg()).toContain("The connection to the turn was lost");
-        expect(chatStatus()).not.toBe("busy");
-
-        // The opening of the turn moved the stamp, and the turn still runs on the server.
-        thread.state.list = [...thread.state.list, said("u2", "user", "my question")];
-        thread.state.updatedAt = "2026-10-03T10:06:00.000Z";
-        thread.state.running = true;
-        await pollOpenThread(AID, SID, thread.opts);
-
-        expect(otherClientTurn()).toBe(true);
-        expect(texts()).toEqual(["first question", "first answer", "my question"]);
+        expect(server.started).toEqual([]);
+        expect(messages.map((m) => m.role)).toEqual(["system", "assistant"]);
+        const reply = messages[1]?.parts[0];
+        expect(reply?.type === "text" ? reply.text : undefined).toBe("The run is done.");
     });
 
-    test("a send reads the transcript again first when the thread changed since its last read", async () => {
-        const thread = sharedThread();
-        await loadMessages(AID, SID, thread.opts);
+    test("a background event writes the state of its call on the tool block, and the list of the panel", async () => {
+        const server = fakeServer(done(), async (emit) => {
+            await emit({ type: "tool-started", source: ROOT, toolUseId: "tool-1", name: "execute_command" });
+            await emit({
+                type: "tool-finished",
+                source: ROOT,
+                toolUseId: "tool-1",
+                name: "execute_command",
+                outcome: "backgrounded",
+                backgroundCallId: "call-1",
+            });
+        });
+        await run(server, "run it");
+        await server.event({
+            type: "background-item",
+            item: {
+                id: "call-1",
+                shortId: "c1",
+                kind: "call",
+                state: "done",
+                title: "execute_command",
+                startedAt: "2026-11-30T10:00:00.000Z",
+                endedAt: "2026-11-30T10:05:00.000Z",
+                toolCallId: "tool-1",
+                turnId: "turn-1",
+                endedInTurnId: "notify-1",
+                actions: [],
+            },
+            cursor: "c9",
+        });
 
-        turnOfTheGui(thread);
-        await send(
-            { sessionId: SID, analysisId: AID, userText: "my question" },
-            { ...fakeServer(done({ fallbackText: "my answer" })), transcript: thread.opts },
-        );
-
-        expect(texts()).toEqual(["first question", "first answer", "question of the GUI", "answer to the GUI", "my question", "my answer"]);
+        const tool = requirePart(isToolCall);
+        expect(tool.outcome).toBe("backgrounded");
+        expect(tool.backgroundState).toBe("done");
+        expect(tool.backgroundEndedInTurnId).toBe("notify-1");
+        expect(backgroundItems().map((item) => [item.id, item.state])).toEqual([["call-1", "done"]]);
     });
 
-    /** The rail of the open thread, read through `getThread` as the bind and the end of a turn read it. */
-    function railReads(getThread: ThreadOpts["getThread"]): ThreadOpts {
-        return { ready: () => true, listThreads: () => okAsync(threadListOf([])), getThread, notify: () => {} };
-    }
-
-    test("a poll gives the rail the title that a different client gave the open thread", async () => {
-        const thread = sharedThread();
-        await loadMessages(AID, SID, thread.opts);
-        await refreshOpenThread(AID, SID, railReads(thread.opts.fetchThread));
-        expect(openThread()).toMatchObject({ kind: "loaded", thread: { title: "first question" } });
-
-        thread.state.title = "renamed in the GUI";
-        thread.state.updatedAt = "2026-10-03T10:05:00.000Z";
-        await pollOpenThread(AID, SID, thread.opts);
-
-        expect(openThread()).toMatchObject({ kind: "loaded", thread: { title: "renamed in the GUI" } });
-    });
-
-    test("the first turn of a different client on a new conversation shows: its row on the rail and its messages", async () => {
-        // A new conversation has an id and no row. The first turn makes the row, and here a different client makes it.
-        const state: { row: ThreadSummary | null; list: ChatMessage[] } = { row: null, list: [] };
-        const opts: ThreadPollOpts = {
-            fetchThread: () => okAsync(state.row),
-            fetchMessages: () => (state.row === null ? errAsync(THREAD_NOT_FOUND) : okAsync(messageList(state.list))),
-            fetchTurns: () => okAsync({ turns: [], total: 0, page: 0, perPage: 1, hasMore: false }),
+    test("an item event moves the delivery state of a message of this client", async () => {
+        const server: FakeServer = {
+            ...fakeServer(done()),
+            postMessage: (_analysisId, _threadId, messageId) => okAsync({ messageId, turnId: "turn-other", disposition: "queued" as const }),
         };
-        await loadMessages(AID, SID, opts);
-        await refreshOpenThread(AID, SID, railReads(opts.fetchThread));
-        expect(openThread().kind).toBe("absent");
+        void openThreadStream(AID, SID, server);
+        await send({ sessionId: SID, analysisId: AID, userText: "later" }, server);
+        const id = present(messages[0]).id;
 
-        state.row = conversationSummary({ id: SID, resourceId: AID, title: "question of the GUI", updatedAt: "2026-10-03T10:05:00.000Z" });
-        state.list = [said("u2", "user", "question of the GUI"), said("a2", "assistant", "answer to the GUI")];
-        await pollOpenThread(AID, SID, opts);
-
-        expect(openThread()).toMatchObject({ kind: "loaded", thread: { title: "question of the GUI" } });
-        expect(texts()).toEqual(["question of the GUI", "answer to the GUI"]);
+        await server.event({ type: "item", itemId: id, kind: "user.message", state: "withdrawn", cursor: "c1" });
+        expect(messages[0]?.delivery).toBe("not_delivered");
     });
 
-    test("a send reads no transcript when the thread did not change", async () => {
-        const thread = sharedThread();
-        await loadMessages(AID, SID, thread.opts);
+    test("the poll of the open thread gives its row to the rail and reads no transcript", async () => {
+        const row = conversationSummary({ id: SID, title: "Renamed" });
+        await pollOpenThread(AID, SID, { fetchThread: () => okAsync(row) });
+        expect(messages.length).toBe(0);
+    });
 
-        await send({ sessionId: SID, analysisId: AID, userText: "my question" }, { ...fakeServer(done()), transcript: thread.opts });
-
-        expect(thread.messageReads()).toBe(1);
+    test("a swap stops the stream, and a late event of the old thread writes nothing", async () => {
+        const server = fakeServer(done());
+        void openThreadStream(AID, SID, server);
+        resetHotState();
+        void server.event({ type: "turn-started", turnId: "turn-late", origin: "user", openedAt: new Date().toISOString(), cursor: "c1" });
+        await Bun.sleep(5);
+        expect(chatStatus()).toBe("idle");
     });
 });
 
-// A refusal of the server state (a stop that drains, a runtime that is not ready, no server at all) says
-// nothing about the conversation. When the server is ready again, its banner and the error state go, and
-// a failure of the model stays: the model can fail the same way again.
 describe("an error of the server state clears at the ready edge of the boot", () => {
     const READY: BootState = { phase: "ready", model: "m", connection: { provider: "anthropic", mode: "cliproxy" } };
     const DRAINING: ClientError = {
@@ -2550,10 +2223,7 @@ describe("an error of the server state clears at the ready edge of the boot", ()
 
     test("a turn that the model failed keeps its banner and its error state", async () => {
         mount();
-        await send(
-            { sessionId: SID, analysisId: AID, userText: "hi" },
-            fakeServer({ status: "failed", opened: true, failure: { message: "The turn failed: overloaded", detailLines: [] } }),
-        );
+        await run(fakeServer({ status: "failed", opened: true, failure: { message: "The turn failed: overloaded", detailLines: [] } }), "hi");
 
         __setBootStateForTest({ phase: "booting" });
         __setBootStateForTest(READY);

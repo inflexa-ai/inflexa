@@ -73,7 +73,10 @@ and its logic-local types. The routes of the local server call its logic.
   needs (the turn registry, the busy gate, the profile queue).
 - **`src/client/`** — the HTTP client of the local server: the discovery, the
   start of a server, the fetchers, and the actions of the `instance` commands
-  and of the `server` commands.
+  and of the `server` commands. A message goes to `POST {T}/chat`, which answers
+  202. The turns, the delivery state of each message, and the background calls
+  come on the stream of the thread, `GET {T}/stream`, which continues from the
+  cursor of its last event.
 - **`src/api/`** — the wire types that the routes and the fetchers share.
 - **`src/db/`** — the SQLite layer, on the server side: the connection, the
   migrations, the verb-split query and mutation, and the errors. The store is a

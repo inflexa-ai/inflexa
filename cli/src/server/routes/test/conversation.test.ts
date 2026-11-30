@@ -7,7 +7,8 @@ import {
     type AnswerOutcome,
     type AskGateway,
     type AskReply,
-    type ChatFrame,
+    encodeThreadCursor,
+    type BackgroundItem,
     type ChatTurns,
     type DbError,
     type LoadPageOptions,
@@ -15,6 +16,8 @@ import {
     type StoredMessage,
     type Thread,
     type ThreadPage,
+    type ThreadCursor,
+    type ThreadEvent,
     type ThreadStore,
     type TurnPage,
 } from "@inflexa-ai/harness";
@@ -138,13 +141,19 @@ function fakeGateway(pending: PendingAsk[], outcome: AnswerOutcome = "applied"):
  */
 function readyBoot(
     gateway: AskGateway = fakeGateway([]),
-    frames: readonly ChatFrame[] = [],
+    thread: { readonly events?: readonly ThreadEvent[]; readonly background?: readonly BackgroundItem[]; readonly reads?: (ThreadCursor | undefined)[] } = {},
     stop: (turnId: string) => Promise<void> = () => Promise.reject(new Error("the route must not stop a turn through the harness")),
 ): ServerBoot<Handle> {
     const chatTurns: ChatTurns = {
         open: () => Promise.reject(new Error("the routes open a turn through `runTurn`")),
         answer: (id, reply) => gateway.answer(id, reply),
-        read: () => streamOf(frames),
+        read: () => streamOf([]),
+        readThread: (_threadId, options) => {
+            thread.reads?.push(options.after);
+            return streamOf(thread.events ?? []);
+        },
+        backgroundOf: () => Promise.resolve([...(thread.background ?? [])]),
+        withdraw: (_threadId, messageId) => Promise.resolve(messageId === "m-new" ? { kind: "withdrawn" } : { kind: "not_new" }),
         stop,
         outcome: () => Promise.resolve(null),
         stopCall: () => Promise.resolve({ kind: "not_found" }),
@@ -231,10 +240,10 @@ function json(method: string, body: unknown): RequestInit {
 }
 
 /** Each frame of an SSE response, until the stream closes. */
-async function framesOf(response: Response): Promise<ChatFrame[]> {
-    const frames: ChatFrame[] = [];
+async function framesOf(response: Response): Promise<unknown[]> {
+    const frames: unknown[] = [];
     // `sseResponse` always gives a stream body.
-    for await (const item of readSseFrames<ChatFrame>(present(response.body), "http://test")) frames.push(item._unsafeUnwrap());
+    for await (const item of readSseFrames<unknown>(present(response.body), "http://test")) frames.push(item._unsafeUnwrap());
     return frames;
 }
 
@@ -688,6 +697,20 @@ describe("POST {T}/chat", () => {
         expect(hasRunningTurn(A)).toBe(false);
     });
 
+    test("a send again with the same message id gives the answer of the first send", async () => {
+        // The harness gives the result of the first open for the same message id, and the route passes it through.
+        const routes = routesWith({
+            runTurn: (args) =>
+                Promise.try(() => {
+                    args.onOpened?.(`turn-of-${args.messageId}`);
+                    return { kind: "ok", opened: true, finishReason: "stop", fallbackText: "" };
+                }),
+        });
+        const first = sent.parse(await (await sendTo(routes, "hi", "m-5")).json());
+        const again = sent.parse(await (await sendTo(routes, "hi", "m-5")).json());
+        expect(again).toEqual(first);
+    });
+
     test("the summary of a turn holds the usage and the store fault only when the turn reported them", async () => {
         const turnUsage = { inputTokens: 10, outputTokens: 2 };
         const outcomes: TurnOutcome[] = [
@@ -823,6 +846,96 @@ describe("POST {T}/chat", () => {
     });
 });
 
+describe("POST {T}/chat with a message id in use", () => {
+    test("409 `conflict` when the id names a different message", async () => {
+        const response = await sendTo(routesWith({ runTurn: () => Promise.resolve({ kind: "message_id_in_use" }) }));
+        expect(response.status).toBe(409);
+        expect(await response.json()).toMatchObject({ error: "conflict" });
+    });
+});
+
+/** The cursor after the event `n` of one turn. */
+function cursorAt(n: number): ThreadCursor {
+    return { turnId: "turn-1", frameOffset: 0, frameIndex: n, shownChars: 0, itemSeq: 0, callSeq: 0 };
+}
+
+/** The raw SSE text of a response, until the stream closes. */
+async function sseText(response: Response): Promise<string> {
+    return new Response(response.body).text();
+}
+
+describe("GET {T}/stream", () => {
+    const source = { agentId: "chat", callPath: ["chat"] };
+    const events: ThreadEvent[] = [
+        { type: "turn-started", turnId: "turn-1", origin: "notification", openedAt: "2026-11-30T10:00:00.000Z", cursor: cursorAt(-1) },
+        { type: "frame", turnId: "turn-1", frame: { type: "text-delta", text: "Done.", source }, cursor: cursorAt(0) },
+        { type: "turn-ended", turnId: "turn-1", outcome: "done", cursor: { ...cursorAt(0), frameOffset: -1 } },
+    ];
+
+    test("sends each event of the thread with its cursor as the SSE id and in the body", async () => {
+        const response = await routesWith({ boot: readyBoot(fakeGateway([]), { events }) }).request(`/${A}/threads/${T}/stream`);
+        expect(response.status).toBe(200);
+        const text = await sseText(response);
+        for (const event of events) expect(text).toContain(`id: ${encodeThreadCursor(event.cursor)}\n`);
+
+        const frames = await framesOf(await routesWith({ boot: readyBoot(fakeGateway([]), { events }) }).request(`/${A}/threads/${T}/stream`));
+        expect(frames).toEqual(events.map(({ cursor, ...body }) => ({ ...body, cursor: encodeThreadCursor(cursor) })));
+    });
+
+    test("continues after the cursor of `Last-Event-ID`, and refuses a text that is no cursor", async () => {
+        const reads: (ThreadCursor | undefined)[] = [];
+        const routes = routesWith({ boot: readyBoot(fakeGateway([]), { events: [], reads }) });
+
+        await sseText(await routes.request(`/${A}/threads/${T}/stream`, { headers: { "Last-Event-ID": encodeThreadCursor(cursorAt(4)) } }));
+        await sseText(await routes.request(`/${A}/threads/${T}/stream`));
+        expect(reads).toEqual([cursorAt(4), undefined]);
+
+        const bad = await routes.request(`/${A}/threads/${T}/stream`, { headers: { "Last-Event-ID": "not-a-cursor" } });
+        expect(bad.status).toBe(400);
+        expect(reads).toHaveLength(2);
+    });
+
+    test("a thread of a different analysis gives 404, and a thread with no row streams", async () => {
+        const routes = routesWith({ boot: readyBoot(fakeGateway([]), { events }), threadAnalysisId: (_pool, id) => okAsync(id === T ? "other" : null) });
+        expect((await routes.request(`/${A}/threads/${T}/stream`)).status).toBe(404);
+        const fresh = await routes.request(`/${A}/threads/new-thread/stream`);
+        expect(fresh.status).toBe(200);
+        await sseText(fresh);
+    });
+});
+
+describe("DELETE {T}/inbox/:messageId", () => {
+    test("withdraws a message that waits, and says when a turn took it already", async () => {
+        const routes = routesWith();
+        expect(await (await routes.request(`/${A}/threads/${T}/inbox/m-new`, { method: "DELETE" })).json()).toEqual({ kind: "withdrawn" });
+        expect(await (await routes.request(`/${A}/threads/${T}/inbox/m-taken`, { method: "DELETE" })).json()).toEqual({ kind: "not_new" });
+    });
+
+    test("a thread of a different analysis gives 404", async () => {
+        const routes = routesWith({ threadAnalysisId: () => okAsync("other") });
+        expect((await routes.request(`/${A}/threads/${T}/inbox/m-new`, { method: "DELETE" })).status).toBe(404);
+    });
+});
+
+describe("GET {T}/background", () => {
+    test("gives the background calls of the thread", async () => {
+        const item: BackgroundItem = {
+            id: "call-1",
+            shortId: "c1",
+            kind: "call",
+            state: "running",
+            title: "execute_command",
+            startedAt: "2026-11-30T10:00:00.000Z",
+            toolCallId: "tool-1",
+            turnId: "turn-1",
+            actions: ["stop"],
+        };
+        const response = await routesWith({ boot: readyBoot(fakeGateway([]), { background: [item] }) }).request(`/${A}/threads/${T}/background`);
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ items: [item] });
+    });
+});
+
 describe("the turn registry routes", () => {
     test("POST {T}/turns/:turnId/abort stops the turn through its signal, and the turn ends `aborted`", async () => {
         let sawAbort = false;
@@ -885,56 +998,9 @@ describe("the turn registry routes", () => {
         expect((await routes.request(`/${A}/threads/other/turns/turn-1`)).status).toBe(404);
     });
 
-    test("GET {T}/turns/:turnId/stream reads the frames of a turn again, and a turn of a different thread gives 404", async () => {
-        const source = { agentId: "chat", callPath: ["chat"] };
-        const stored: ChatFrame[] = [
-            { type: "text-delta", text: "Hello", source },
-            { type: "finish", source, finishReason: "stop" },
-        ];
-        const routes = routesWith({ boot: readyBoot(fakeGateway([]), stored) });
-        startTurn({ turnId: "turn-1", threadId: T, analysisId: A }, new Date(), new AbortController());
-
-        const again = await routes.request(`/${A}/threads/${T}/turns/turn-1/stream`);
-
-        expect(again.status).toBe(200);
-        expect(await framesOf(again)).toEqual(stored);
-        expect((await routes.request(`/${A}/threads/other/turns/turn-1/stream`)).status).toBe(404);
-    });
-
-    test("GET {T}/turns/:turnId/stream reads a paused turn that holds the thread and that the registry does not hold", async () => {
-        const source = { agentId: "chat", callPath: ["chat"] };
-        // The turn that a recovery runs after a restart: its frames up to the last pause. Its stream stays open while
-        // the turn waits, and this fake ends it after the frames.
-        const stored: ChatFrame[] = [
-            { type: "text-delta", text: "Looking", source },
-            {
-                type: "data-pause",
-                id: "turn-recovered",
-                workId: "turn-recovered",
-                workKind: "turn",
-                state: "paused",
-                cause: { kind: "credential" },
-                pausedAt: "2026-10-27T10:00:00.000Z",
-                attempt: 0,
-                source,
-            },
-        ];
-        const routes = routesWith({
-            boot: readyBoot(fakeGateway([]), stored),
-            activeTurnId: (_pool, analysisId, threadId) => okAsync(analysisId === A && threadId === T ? "turn-recovered" : null),
-        });
-
-        const again = await routes.request(`/${A}/threads/${T}/turns/turn-recovered/stream`);
-        expect(again.status).toBe(200);
-        expect(await framesOf(again)).toEqual(stored);
-        // A turn id that does not hold the thread, and the holder under a different thread, give 404.
-        expect((await routes.request(`/${A}/threads/${T}/turns/turn-other/stream`)).status).toBe(404);
-        expect((await routes.request(`/${A}/threads/other/turns/turn-recovered/stream`)).status).toBe(404);
-    });
-
-    test("a failed read of the turn that holds the thread gives 500 `internal_error`", async () => {
+    test("a failed read of the turn that holds the thread gives 500 `internal_error` on the abort", async () => {
         const routes = routesWith({ activeTurnId: () => errAsync({ type: "query_failed", op: "test", cause: "down" }) });
-        const response = await routes.request(`/${A}/threads/${T}/turns/turn-recovered/stream`);
+        const response = await routes.request(`/${A}/threads/${T}/turns/turn-recovered/abort`, { method: "POST" });
         expect(response.status).toBe(500);
         expect(await response.json()).toMatchObject({ error: "internal_error" });
     });
@@ -942,7 +1008,7 @@ describe("the turn registry routes", () => {
     test("POST {T}/turns/:turnId/abort stops a turn that holds the thread and that the registry does not hold, through the harness", async () => {
         const stopped: string[] = [];
         const routes = routesWith({
-            boot: readyBoot(fakeGateway([]), [], (turnId) => {
+            boot: readyBoot(fakeGateway([]), {}, (turnId) => {
                 stopped.push(turnId);
                 return Promise.resolve();
             }),

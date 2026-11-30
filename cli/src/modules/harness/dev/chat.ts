@@ -25,7 +25,7 @@ import type { AskReply, ThreadSummary, TurnSummary } from "../../../api/conversa
 import { DEFAULT_CLIENT_OPTS, describeClientError, type ClientError, type ClientOpts } from "../../../client/api.ts";
 import { resolveArtifacts } from "../../../client/artifacts.ts";
 import { resolveSingleAnalysisOrFail, type ContextFlags } from "../../../client/commands/analyses.ts";
-import { abortTurn, answerAsk, fetchEndedTurn, fetchThread, readChatTurn, sendMessage } from "../../../client/conversation.ts";
+import { abortTurn, answerAsk, fetchEndedTurn, fetchThread, sendMessage, streamThread } from "../../../client/conversation.ts";
 import { fail } from "../../../lib/cli.ts";
 import { readChatTail } from "../../../lib/chat_tail.ts";
 import { getLogger } from "../../../lib/log.ts";
@@ -206,10 +206,8 @@ async function runTurn(printer: ChatPrinter, sink: ChatSink, analysisId: string,
             printer.finishTurn();
             return forceStop ? "stop" : "continue";
         }
-        const started = sent.asyncAndThen((answer) => readChatTurn(analysisId, threadId, answer.turnId).map((frames) => ({ turnId: answer.turnId, frames })));
-        const opened = await started;
-        if (opened.isErr()) {
-            const e = opened.error;
+        if (sent.isErr()) {
+            const e = sent.error;
             sink.errLine(
                 e.type === "http" && e.status === 404
                     ? "This conversation thread is no longer available."
@@ -218,20 +216,32 @@ async function runTurn(printer: ChatPrinter, sink: ChatSink, analysisId: string,
             printer.finishTurn();
             return forceStop ? "stop" : "continue";
         }
-        turnId = opened.value.turnId;
-        if (aborting) sendAbort(turnId);
-        for await (const item of opened.value.frames) {
-            if (item.isErr()) {
-                if (item.error.type === "bad_json") getLogger("chat").warn({ detail: item.error.detail }, "chat frame dropped: it is not JSON");
-                else sink.errLine(`The stream of the turn broke: ${describeClientError(item.error)}`);
-                continue;
+        const mine = sent.value.turnId;
+        turnId = mine;
+        if (aborting) sendAbort(mine);
+        // The stream of the thread starts at the turn in flight, thus it gives this turn from its start, and the
+        // read ends at the end of the turn.
+        const reading = new AbortController();
+        const opened = await streamThread(analysisId, threadId, null, reading.signal);
+        if (opened.isErr()) sink.errLine(`Could not read the turn: ${describeClientError(opened.error)}`);
+        else {
+            for await (const item of opened.value) {
+                if (item.isErr()) {
+                    if (item.error.type === "bad_json") getLogger("chat").warn({ detail: item.error.detail }, "chat frame dropped: it is not JSON");
+                    else sink.errLine(`The stream of the turn broke: ${describeClientError(item.error)}`);
+                    continue;
+                }
+                const event = item.value;
+                if (event.type === "turn-ended" && event.turnId === mine) break;
+                if (event.type !== "frame" || event.turnId !== mine) continue;
+                await printer.frame(event.frame);
+                const ask = pendingAsk(event.frame);
+                // The turn waits on the ask, thus the prompt holds the stream until the user answers.
+                if (ask !== null) await answerPendingAsk(analysisId, ask, sink);
             }
-            await printer.frame(item.value);
-            const ask = pendingAsk(item.value);
-            // The turn waits on the ask, thus the prompt holds the stream until the user answers.
-            if (ask !== null) await answerPendingAsk(analysisId, ask, sink);
+            reading.abort();
         }
-        (await fetchEndedTurn(analysisId, threadId, turnId)).match(
+        (await fetchEndedTurn(analysisId, threadId, mine)).match(
             (summary) => reportOutcome(summary, printer, sink),
             (e) => {
                 sink.errLine(`Could not read the outcome of the turn: ${describeClientError(e)}`);

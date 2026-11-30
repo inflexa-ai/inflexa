@@ -3,7 +3,6 @@ import { okAsync } from "neverthrow";
 import {
     fixedTurnAgent,
     syntheticUserMessage,
-    type ChatFrame,
     type ChatTurnEnd,
     type ChatTurns,
     type ChatTurnSession,
@@ -48,12 +47,10 @@ type FakeChatTurns = ChatTurns & {
     readonly stops: string[];
 };
 
-/** Chat turns whose open gives `start`, whose read gives `frames` and then waits for `hold`, and whose outcome gives `end`. */
+/** Chat turns whose open gives `start`, and whose outcome gives `end`. */
 function fakeChatTurns(
     opts: {
         readonly start?: ChatTurnStart;
-        readonly frames?: readonly ChatFrame[];
-        readonly hold?: Promise<void>;
         readonly end?: ChatTurnEnd | null;
         readonly onOpen?: () => void;
     } = {},
@@ -66,12 +63,12 @@ function fakeChatTurns(
         open: (openSession, request) => {
             opens.push({ session: openSession, request });
             opts.onOpen?.();
-            return Promise.resolve(opts.start ?? { kind: "started", turnId: TURN_ID, agent: conversationAgent });
+            return Promise.resolve(opts.start ?? { kind: "started", turnId: TURN_ID, itemId: request.messageId, agent: conversationAgent });
         },
-        async *read() {
-            for (const frame of opts.frames ?? []) yield frame;
-            await opts.hold;
-        },
+        async *read() {},
+        backgroundOf: () => Promise.resolve([]),
+        async *readThread() {},
+        withdraw: () => Promise.resolve({ kind: "not_found" }),
         stop: (turnId) => {
             stops.push(turnId);
             return Promise.resolve();
@@ -224,6 +221,10 @@ describe("runChatTurn gives each refusal of the open", () => {
         expect(await runWith(fakeChatTurns({ start: { kind: "prepare_failed", cause } }))).toEqual({ kind: "prepare_failed", cause });
     });
 
+    test("a message id of a different message is message_id_in_use", async () => {
+        expect(await runWith(fakeChatTurns({ start: { kind: "message_id_in_use" } }))).toEqual({ kind: "message_id_in_use" });
+    });
+
     test("a thread of a different analysis is thread_gone", async () => {
         expect(await runWith(fakeChatTurns({ start: { kind: "not_found" } }))).toEqual({ kind: "thread_gone" });
     });
@@ -287,19 +288,9 @@ describe("runChatTurn drives the turn", () => {
 
     test("an abort of the surface stops the turn by its id", async () => {
         const controller = new AbortController();
-        let release: () => void = () => undefined;
-        const hold = new Promise<void>((resolve) => {
-            release = resolve;
-        });
-        const chatTurns = fakeChatTurns({ hold, end: ended({ status: "aborted" }) });
+        const chatTurns = fakeChatTurns({ end: ended({ status: "aborted" }) });
 
-        const running = runWith(chatTurns, {
-            signal: controller.signal,
-            onOpened: () => {
-                controller.abort();
-                release();
-            },
-        });
+        const running = runWith(chatTurns, { signal: controller.signal, onOpened: () => controller.abort() });
 
         expect(await running).toEqual({ kind: "aborted", opened: true });
         expect(chatTurns.stops).toEqual([TURN_ID]);
@@ -313,7 +304,7 @@ describe("runChatTurn drives the turn", () => {
 
         const { session: openSession, request } = present(chatTurns.opens[0]);
         expect(openSession).toBe(session);
-        expect(request).toMatchObject({ analysisId: ANALYSIS_ID, threadId: THREAD_ID, userInput: USER_INPUT });
+        expect(request).toMatchObject({ analysisId: ANALYSIS_ID, threadId: THREAD_ID, messageId: "message-1", userInput: USER_INPUT });
         expect(request.startedAtMs).toBeGreaterThanOrEqual(before);
         // With no policy, the root loop uses the 1-hour default of the harness.
         expect("promptCache" in request).toBe(false);

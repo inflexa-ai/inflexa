@@ -457,7 +457,8 @@ The routes MUST be under `/api/v1`, in these groups:
 - the attention read (`/api/v1/attention`): the work that waits for the person, over each analysis
 - the paused work (`/api/v1/paused-work`): the paused work of each analysis
 - one analysis `{A}` (`/api/v1/analyses/:analysisId`): the analysis itself, its output folder, and its inputs
-- the conversation of `{A}`: the threads, the chat, the turns, the asks, and the access of a report-session page
+- the conversation of `{A}`: the threads, the chat, the thread stream, the inbox, the background calls, the turns, the asks, and the access of a report-session page
+- the work of `{A}` (`/api/v1/analyses/:analysisId/work`): the stop of one active work
 - the runs of `{A}`: the runs, one run, its stream, its synthesis, its cancel, its seen mark, the plans, one plan, and its approval
 - the profile of `{A}`: the chat context, the data profile, the sandbox readiness, and the farm heal and link
 - the records of `{A}`: the usage, the provenance, and the artifacts
@@ -519,9 +520,11 @@ Each route under `/api/v1/analyses/:analysisId` MUST answer 404 `not_found` when
 - **WHEN** a client sends `GET /api/v1/analyses/a1`
 - **THEN** the server answers 409 `locked` with the pid of the holder
 
-### Requirement: The chat turn and the run stream use SSE
+### Requirement: The thread stream and the run stream use SSE
 
-The server MUST use SSE only for the chat turn and for the run stream. Each frame MUST be `data: <JSON>` and a blank line, with no `event:` field and no `id:` field. The stream MUST send the comment `: open` at once, so that the headers go out before the first frame. It MUST send the comment `: ping` each 5 s, because `Bun.serve` closes a connection that is silent for 10 s. No `Last-Event-ID` resume exists: a chat client that connects again reads the transcript, and a run client gets a full replay.
+The server MUST use SSE only for the stream of a thread and for the run stream. Each frame MUST be `data: <JSON>` and a blank line, with no `event:` field. The stream MUST send the comment `: open` at once, so that the headers go out before the first frame. It MUST send the comment `: ping` each 5 s, because `Bun.serve` closes a connection that is silent for 10 s.
+
+Each event of the thread stream MUST carry an `id:` line with the cursor of the event, and the same cursor in the body. A request with `Last-Event-ID` MUST continue after that cursor. A run client gets a full replay.
 
 The run stream MUST deliver the parts of the harness run-event reader, and it MUST close when that reader settles. The reader ends a run that has a run row with a terminal part, also a canceled, a suspended, a failed, and a wedged run. The harness `run-event-stream` capability lists the cases with no terminal part. A run of a different analysis MUST get 404 `not_found`. The stream of a data profile workflow MUST close when that workflow ends.
 
@@ -536,71 +539,85 @@ The run stream MUST deliver the parts of the harness run-event reader, and it MU
 - **WHEN** a client cancels a run that a second client streams
 - **THEN** the second client gets a `data-run-failed` part with the reason `canceled`, and the stream closes
 
-### Requirement: The chat turn runs apart from its request
+### Requirement: A message gets a 202 answer and no stream
 
-`POST {A}/chat` with `{threadId, message}` MUST open one turn through the chat turns of the harness. The harness runs the turn as a workflow, and it makes the id of the turn. The server MUST register the turn when it opens, and send the id in the response header `Inflexa-Turn-Id`. A stop of the server MUST also wait for a turn that still opens.
+`POST {T}/chat` with `{messageId, message}` MUST give the message to the chat turns of the harness. The client makes the message id. The answer MUST be 202 with `{messageId, turnId, disposition}`, and it MUST carry no frame. The disposition is `started` when the message opened a turn. It is `queued` when the message went into the inbox of the turn that runs.
 
-An absent thread MUST NOT be a refusal. The harness makes the thread when the first turn on its id opens, thus no other route makes a thread.
+The harness makes the id of a turn. The server MUST register a turn that the message opened, and a stop of the server MUST also wait for a turn that still opens. A second send with the same message id MUST give the answer of the first send.
 
-A refusal before the turn opens MUST be a JSON error:
+An absent thread MUST NOT be a refusal. The harness makes the thread when the first message on its id opens a turn, thus no other route makes a thread.
+
+A refusal MUST be a JSON error:
 
 - 404 for a thread of a different analysis, or for an archived thread
-- 409 `conflict` for a thread whose turn still runs
+- 409 `conflict` for a message id that names a different message
 - 500 for a turn that cannot prepare or has no agent
 
-After the open, the stream MUST carry the frames of the turn and of its sub-agents. It MUST end with one `finish` frame for a turn that ended or aborted. It MUST end with one `error` frame for a turn that failed, with the remedy that the server knows.
+At the end of each turn that a message opened, the server MUST record the summary of the turn, and it MUST start the flush of the package adds that the turn queued. A client that disconnects MUST NOT stop a turn.
 
-A client that disconnects MUST stop only the delivery of the frames, never the turn. `GET {T}/turns/:turnId/stream` MUST give the frames of a turn of the thread again, from the start of the turn. This includes a turn that a recovery runs and the registry does not hold. The stream of a paused turn MUST carry its `data-pause` frames, and it MUST stay open while the turn waits. `POST {T}/turns/:turnId/abort` MUST stop the turn for each client. `GET {T}/turns` and `GET {T}/turns/:turnId` MUST give the running turns and the newest 100 ended turns. Each one has the status, the usage, and the failure detail. The answer of an ask MUST reach the turn that waits for it, through the chat turns of the harness.
-
-At the end of each turn, the server MUST start the flush of the package adds that the turn queued.
-
-#### Scenario: The first turn makes its thread
+#### Scenario: The first message makes its thread
 
 - **GIVEN** a thread id that no thread has
-- **WHEN** a client sends `POST {A}/chat` with that id
-- **THEN** the turn opens, and the analysis owns a new thread with that id
+- **WHEN** a client sends `POST {T}/chat` with that id
+- **THEN** the answer is 202 `started`, and the analysis owns a new thread with that id
 
-#### Scenario: A turn on an archived thread is refused
+#### Scenario: A message on an archived thread is refused
 
 - **GIVEN** an archived thread of the analysis
-- **WHEN** a client sends `POST {A}/chat` with its id
+- **WHEN** a client sends `POST {T}/chat` to it
 - **THEN** the server gives 404, it starts no turn, and the thread stays archived
 
-#### Scenario: A second client aborts a turn
-
-- **GIVEN** a turn that a TUI started
-- **WHEN** a different client sends the abort of its turn id
-- **THEN** the turn ends as aborted, and the TUI gets its `finish` frame
-
-#### Scenario: A client leaves during a turn
-
-- **WHEN** the client of a turn closes its connection
-- **THEN** the turn runs to its end, and `GET {T}/turns/:turnId` gives its outcome
-
-#### Scenario: A second turn on a thread with a turn that runs
+#### Scenario: A message during a turn
 
 - **GIVEN** a turn that runs on a thread
 - **WHEN** a client sends a message to the same thread
-- **THEN** the server gives 409 `conflict`, and it starts no turn
+- **THEN** the answer is 202 `queued` with the id of the turn that runs, and the server starts no turn
 
-#### Scenario: A client reads a turn again
+#### Scenario: A send again with the same message id
 
-- **GIVEN** a turn that the registry holds
-- **WHEN** a client sends `GET {T}/turns/:turnId/stream`
-- **THEN** it gets each frame of the turn from its start, and a turn of a different thread gives 404
+- **GIVEN** a message that gave `started`
+- **WHEN** the client sends it again with the same message id
+- **THEN** the answer is the same, and the thread holds one message
 
-#### Scenario: A client reads a paused turn after a restart
+### Requirement: The stream of a thread carries its turns across their ends
 
-- **GIVEN** a turn that waits in `paused`, and a server that started again
-- **WHEN** a client sends `GET {T}/turns/:turnId/stream`
-- **THEN** it gets each frame of the turn from its start, with the last `data-pause` frame
-- **AND** the stream stays open while the turn waits
+`GET {T}/stream` MUST give the events of the harness thread stream, live, until the client leaves. The events are `turn-started`, `frame`, `turn-ended`, `item`, and `background-item`. A wake turn, and a turn of each client, MUST come on the same stream. A thread with no row MUST stream, and a thread of a different analysis MUST get 404. A `Last-Event-ID` that is not a cursor of this stream MUST get 400 `validation_error`.
+
+`GET {T}/turns/:turnId?wait=end` MUST wait for the summary of a turn that runs, at most 5 s. The server records the summary a moment after the stream gives the end of the turn. `POST {T}/turns/:turnId/abort` MUST stop the turn for each client, and the background calls of the turn MUST run on. `GET {T}/turns` and `GET {T}/turns/:turnId` MUST give the running turns and the newest 100 ended turns. The answer of an ask MUST reach the turn that waits for it, through the chat turns of the harness.
+
+#### Scenario: A client continues after a break
+
+- **GIVEN** a client that got the events of a turn up to the cursor `c`
+- **WHEN** it opens the stream again with `Last-Event-ID: c`
+- **THEN** it gets the events after `c`, and no event again
+
+#### Scenario: A wake turn reaches an open stream
+
+- **GIVEN** a client that reads the stream of a thread with no turn
+- **WHEN** the end of a background call starts a wake turn
+- **THEN** the client gets `turn-started`, the frames of the turn, and `turn-ended`
+
+### Requirement: The server gives the background calls and the inbox of a thread
+
+`GET {T}/background` MUST give the descriptors of the background calls of the thread: the calls that run, then the calls that ended in the last 24 hours. `POST {A}/work/:workId/stop` MUST stop one active work of the analysis. For a background call, the stop MUST end the call and not its turn. `DELETE {T}/inbox/:messageId` MUST withdraw a message that waits in the inbox, and it MUST give `withdrawn`, `not_new`, or `not_found`.
+
+#### Scenario: The stop of a background call
+
+- **GIVEN** a background call of a turn that runs
+- **WHEN** a client sends `POST {A}/work/:workId/stop` with the id of the call
+- **THEN** the call ends as `canceled`, and the turn runs on
+
+#### Scenario: The withdraw of a message that a turn took
+
+- **GIVEN** a message that a turn took
+- **WHEN** a client sends `DELETE {T}/inbox/:messageId` for it
+- **THEN** the answer is `not_new`, and the turn keeps the message
 
 ### Requirement: Polls take the place of the bus
 
-The server MUST NOT give a notification stream. The bus MUST stay inside the server process. Each client MUST read an endpoint again at its own edges and on its own schedule. Each push that a client must see MUST be state that an endpoint returns.
+The server MUST NOT give a notification stream for each analysis. The bus MUST stay inside the server process. The stream of the open thread carries its turns. For each other change, a client MUST read an endpoint again at its own edges and on its own schedule.
 
-The TUI MUST keep one poll interval while an analysis is open. The interval is 5 s while work is active or a turn of a different client runs on the open thread, and 15 s otherwise. Each tick MUST do these reads:
+The TUI MUST keep one poll interval while an analysis is open. The interval is 5 s while work is active, and 15 s otherwise. Each tick MUST do these reads:
 
 - the runs and the data profile of the analysis, per `sidebar-live`
 - a read of each run that the TUI observed non-terminal and that the runs read of the analysis does not hold, per `run-completion-notice`. The read is `GET {A}/run/:runId`. A run with an open read gets no second read, and at most 4 reads are open at one time.
@@ -610,10 +627,10 @@ When the server that the boot store saw ready answers the probe, the tick MUST a
 
 - the analysis, `GET {A}` with `touch=false`, per `workspace-context`
 - the usage of the open session, per `sidebar-live`
-- the turns of the open thread (`GET {T}/turns`, a page of one) and its row (`GET {T}`), per `tui-harness-chat`
+- the row of the open thread, `GET {T}`, for its title
 - the paused work of the analysis, `GET {A}/paused-work`, per `tui-harness-chat`
 
-Thus an idle TUI sees the work of a different client at most 15 s late.
+Thus an idle TUI sees the work of a different client at most 15 s late, and a turn on the open thread at once.
 
 #### Scenario: A run that a different client started
 

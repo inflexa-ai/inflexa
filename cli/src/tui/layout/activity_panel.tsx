@@ -6,7 +6,7 @@ import { theme } from "../theme.ts";
 import { GLYPHS, space, stroke } from "../../lib/design_system.ts";
 import { runEvery } from "../../lib/timer.ts";
 import { Fg } from "../components/emphasis.tsx";
-import type { BackgroundItem } from "../hooks/background.ts";
+import type { BackgroundItem } from "../../api/conversation.ts";
 import type { ActiveProfileProgress, ActiveRunProgress, PanelSubject } from "../hooks/sidebar_live.ts";
 import type { RunStepView } from "../components/run_block.tsx";
 

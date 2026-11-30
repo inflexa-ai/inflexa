@@ -137,19 +137,19 @@ describe("StatusBar state segment", () => {
 
     test("a model request that the provider retries says so while the turn runs, and the boot wins over it", () => {
         const retry = { attempt: 3, maxRetries: 10, status: 503 };
-        expect(headerStatusOf(READY, "busy", false, retry)).toEqual({
+        expect(headerStatusOf(READY, "busy", 0, retry)).toEqual({
             text: `${GLYPHS.circleHalf} retrying the model request (3/10, HTTP 503)${GLYPHS.ellipsis}`,
             tone: "warn",
         });
-        expect(headerStatusOf(READY, "busy", false, { attempt: 1, maxRetries: 10 }).text).toContain("(1/10, no connection)");
-        expect(headerStatusOf(READY, "idle", false, retry).text).toBe(`${GLYPHS.circle} ready`);
+        expect(headerStatusOf(READY, "busy", 0, { attempt: 1, maxRetries: 10 }).text).toContain("(1/10, no connection)");
+        expect(headerStatusOf(READY, "idle", 0, retry).text).toBe(`${GLYPHS.circle} ready`);
     });
 
     test("a server that stopped says so, and does not say that the boot failed", async () => {
         const stopped: BootState = { phase: "failed", message: "No Inflexa server answers.", recovery: "start_server" };
-        expect(headerStatusOf(stopped, "idle", false)).toEqual({ text: `${GLYPHS.cross} server not running`, tone: "error" });
+        expect(headerStatusOf(stopped, "idle", 0)).toEqual({ text: `${GLYPHS.cross} server not running`, tone: "error" });
         const frame = await renderFrame(
-            () => <StatusBar title="inflexa" subtitle="rna-seq-2026" state={headerStatusOf(stopped, "idle", false)} hints={["ctrl+k"]} />,
+            () => <StatusBar title="inflexa" subtitle="rna-seq-2026" state={headerStatusOf(stopped, "idle", 0)} hints={["ctrl+k"]} />,
             {
                 width: 130,
                 height: 3,
@@ -160,25 +160,25 @@ describe("StatusBar state segment", () => {
 
     test("a server that stopped answering while the chat was open says that it stopped", () => {
         const crashed: BootState = { phase: "failed", message: "The Inflexa server stopped answering.", recovery: "restart_server" };
-        expect(headerStatusOf(crashed, "idle", false)).toEqual({ text: `${GLYPHS.cross} server stopped`, tone: "error" });
+        expect(headerStatusOf(crashed, "idle", 0)).toEqual({ text: `${GLYPHS.cross} server stopped`, tone: "error" });
     });
 
     test("a boot that failed keeps its own words", () => {
         const failed: BootState = { phase: "failed", message: "pid 4821 holds it", recovery: "boot_again" };
-        expect(headerStatusOf(failed, "idle", false)).toEqual({ text: `${GLYPHS.cross} boot failed`, tone: "error" });
+        expect(headerStatusOf(failed, "idle", 0)).toEqual({ text: `${GLYPHS.cross} boot failed`, tone: "error" });
     });
 
-    test("a turn of a different client on the open thread shows while this client is idle", () => {
-        expect(headerStatusOf(READY, "idle", true)).toEqual({ text: `${GLYPHS.circleHalf} other client's turn${GLYPHS.ellipsis}`, tone: "warn" });
-        expect(headerStatusOf(READY, "error", true)).toEqual({ text: `${GLYPHS.circleHalf} other client's turn${GLYPHS.ellipsis}`, tone: "warn" });
+    test("the background calls that run show in the header while no turn runs", () => {
+        expect(headerStatusOf(READY, "idle", 2)).toEqual({ text: `${GLYPHS.circleHalf} 2 in the background`, tone: "warn" });
     });
 
-    test("the turn of this client wins over a turn of a different client", () => {
-        expect(headerStatusOf(READY, "busy", true)).toEqual({ text: `${GLYPHS.circleHalf} thinking${GLYPHS.ellipsis}`, tone: "warn" });
+    test("a turn wins over the background calls, and a failed turn too", () => {
+        expect(headerStatusOf(READY, "busy", 2)).toEqual({ text: `${GLYPHS.circleHalf} thinking${GLYPHS.ellipsis}`, tone: "warn" });
+        expect(headerStatusOf(READY, "error", 2)).toEqual({ text: `${GLYPHS.cross} error`, tone: "error" });
     });
 
     test("an idle chat on a running server reads ready", () => {
-        expect(headerStatusOf(READY, "idle", false)).toEqual({ text: `${GLYPHS.circle} ready`, tone: "success" });
-        expect(headerStatusOf({ phase: "booting" }, "idle", false)).toEqual({ text: `${GLYPHS.circleHalf} booting${GLYPHS.ellipsis}`, tone: "warn" });
+        expect(headerStatusOf(READY, "idle", 0)).toEqual({ text: `${GLYPHS.circle} ready`, tone: "success" });
+        expect(headerStatusOf({ phase: "booting" }, "idle", 0)).toEqual({ text: `${GLYPHS.circleHalf} booting${GLYPHS.ellipsis}`, tone: "warn" });
     });
 });

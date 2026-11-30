@@ -1,7 +1,7 @@
 import type { ResultAsync } from "neverthrow";
 
 import { MAX_PER_PAGE } from "../api/common.ts";
-import type { HeldWork, PausedWorkList, ResumedWork, StoppedWork, WorkList } from "../api/paused_work.ts";
+import type { HeldWork, PausedWorkList, ResumedWork, StoppedWork } from "../api/paused_work.ts";
 import { DEFAULT_CLIENT_OPTS, request, type ClientError, type ClientOpts } from "./api.ts";
 
 function pausedWorkPath(analysisId: string): string {
@@ -35,12 +35,6 @@ export function holdPausedWork(analysisId: string, workId: string, opts: ClientO
 
 function workPath(analysisId: string): string {
     return `/api/v1/analyses/${encodeURIComponent(analysisId)}/work`;
-}
-
-/** `GET {A}/work`: the active work of an analysis, in one page of the largest size: the turns, the runs, the profile, and the background calls. */
-export function fetchWork(analysisId: string, opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<WorkList, ClientError> {
-    const params = new URLSearchParams({ page: "0", perPage: String(MAX_PER_PAGE) });
-    return request<WorkList>("GET", `${workPath(analysisId)}?${params.toString()}`, {}, opts);
 }
 
 /** `POST {A}/work/:workId/stop`: stop one work. A background call ends, and its turn runs on. 404 `not_found` when no active work has this id. */

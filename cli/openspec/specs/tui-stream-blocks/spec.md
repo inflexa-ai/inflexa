@@ -12,13 +12,19 @@ The chat stream SHALL render the eight canonical block states of the design syst
 1. **welcome / startup** — shown at the top of an empty stream; a wordmark plus the active context (greeting, anchor path with ✓/⚠ badge, resume hint, command hint).
 2. **plain chat turn** — the existing user/assistant `MessageBlock` (markdown body under a `>`/`<` marker).
 3. **thinking / reasoning** — a `◆ thinking` marker, an optional duration, and a collapsed-by-default italic reasoning body that can expand.
-4. **tool call & result** — a `▸` marker with the tool/verb name and the call's detail, and the call's status (ok / running / error / denied, with duration); the detail sits on the name line when it fits and reflows to one indented row beneath when it does not (see "A tool block reflows a detail that does not fit"); for a call without a rendered result the status sits on the name line (see "Tool status placement is prop-controlled"), and for a call with a result the result renders in a `<code>` block with the status as a completion line beneath it.
+4. **tool call & result** — a `▸` marker with the tool/verb name and the call's detail, and the call's status (ok / running / error / denied / background, with duration); a call that a message moved to the background reads `runs in the background` until its background call ends, then the end state of the call, with `see turn N` when the transcript shows the turn that took the end; the detail sits on the name line when it fits and reflows to one indented row beneath when it does not (see "A tool block reflows a detail that does not fit"); for a call without a rendered result the status sits on the name line (see "Tool status placement is prop-controlled"), and for a call with a result the result renders in a `<code>` block with the status as a completion line beneath it.
 5. **long-running run / task** — a `●` marker with the run name, a progress bar, and an indented step list (done / running / queued).
 6. **diff / file edit** — a `✎` marker with the file name and +/− counts, the hunk rendered via the `<diff>` renderable, and accept/reject/edit affordances.
 7. **error / abort** — a `✗` marker, the abort/error summary, and a bordered callout (using `stroke.danger` chrome and `onAccent` foreground on any filled region); the degraded-anchor case (`markerWritten = false`) renders its callout from existing anchor state.
 8. **command palette** — the existing `^K` palette overlay.
 
 Each block SHALL map to a single built-in opentui renderable (no custom drawing), read all colors via `theme().<role>`, all non-ASCII glyphs via `GLYPHS`, and all spacing/dimension/stroke via the design tokens. Markers SHALL come from the shared marker set (`MARKERS`) in `src/lib/design_system.ts`.
+
+#### Scenario: A call in the background shows its state
+
+- **GIVEN** a tool call that a message moved to the background
+- **WHEN** its background call runs, and later ends in turn 4
+- **THEN** the block reads `runs in the background`, then `ended, see turn 4`
 
 #### Scenario: Blocks share the fixed gutter
 

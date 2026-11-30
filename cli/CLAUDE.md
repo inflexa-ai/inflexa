@@ -707,10 +707,19 @@ spec is the contract.
   `inflexa up` in a terminal signs in. Then it asks the failed server to boot again
   (`POST /api/v1/server/boot`). The TUI offers the sign-in in a dialog, and it runs
   `inflexa up` in its own terminal.
-- **The other clients.** The server pushes nothing. The TUI sees the work of a
-  different client through its poll (`watchSidebarData`, `src/tui/hooks/sidebar_live.ts`):
+- **The chat routes.** `POST {T}/chat` takes `{ messageId, message }` and answers
+  202 with `{ messageId, turnId, disposition }`. It gives no frame. `GET {T}/stream`
+  gives the events of the thread across its turns: `turn-started`, `frame`,
+  `turn-ended`, `item`, and `background-item`. Each event carries its cursor as the
+  SSE `id`, and `Last-Event-ID` continues after it. `GET {T}/background` lists the
+  background calls, `DELETE {T}/inbox/:messageId` withdraws a message that waits,
+  and `POST {A}/work/:workId/stop` stops a background call and not its turn.
+- **The other clients.** The stream of the open thread gives each turn of the
+  thread, also the turn of a different client and a wake turn. For each other
+  change, the TUI uses its poll (`watchSidebarData`, `src/tui/hooks/sidebar_live.ts`):
   each 5 s with active work, and each 15 s when idle. A tick probes the server, and
-  it reads the runs, the analysis, the usage, the open thread, and the paused work.
+  it reads the runs, the analysis, the usage, the row of the open thread, and the
+  paused work.
 - **The Host and Origin check.** The server answers only a request whose `Host`
   header names `127.0.0.1`, `localhost`, or `[::1]`, with any port, because an SSH
   port-forward changes the port. An `Origin` header must name one of these
@@ -903,9 +912,10 @@ heights, because these bugs depend on the size and a single size hides them.
 
 The TUI does not subscribe to the bus, because the bus is in the server process.
 It reads the state again through `src/client/` on its own edges and schedule.
-Examples are the sidebar refresh, the transfer poll, and the end of its own turn. A
-chat turn and a run stream arrive as SSE frames. Refer to the `local-server` spec,
-"Polls take the place of the bus".
+Examples are the sidebar refresh and the transfer poll. The stream of the open
+thread (`openConversation` in `src/tui/hooks/conversation.ts`) is the one writer of
+the live turn, and a send only posts the message. A run stream also arrives as SSE
+frames. Refer to the `local-server` spec, "Polls take the place of the bus".
 
 ### Colors
 

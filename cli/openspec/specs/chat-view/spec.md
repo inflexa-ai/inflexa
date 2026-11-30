@@ -11,14 +11,14 @@ The chat's hot state SHALL live in a module singleton at `src/tui/hooks/conversa
 `src/tui/hooks/status.ts`), not inline in `src/tui/app.tsx`. The store SHALL hold the `messages` list
 (a `createStore`), the `streamText`/`streamPartId` streaming signals, and the `errorMsg` signal. It
 SHALL expose: a `messageCount()` accessor, the frame reducer (the reducer that applies the frames of
-the turn stream of the local server to the store), `loadMessages` sourcing the transcript from the
-pg thread through the server (`GET {T}/messages`, the harness replay of the stored messages), a
-`resetHotState()` that aborts any in-flight turn and clears messages/stream/error, and the request
-lifecycle: `send(...)` owning the turn-scoped `AbortController` and driving one turn on the local
-server, plus `abort()`, whose abort sends the abort of the turn to the server. Streaming deltas
-accumulate in the signals and flush into the stored part when the turn ends (its stream ends and its
-summary is read), not on a bus status event. The coarse activity state SHALL remain in
-`src/tui/hooks/status.ts` (`busy` for the duration of a turn), updated by the send lifecycle.
+the stream of the thread to the store), `loadMessages` sourcing the transcript from the
+pg thread through the server (`GET {T}/messages`, the harness replay of the stored messages),
+`openConversation` that loads the transcript and then reads the stream of the thread, a
+`resetHotState()` that stops the stream and clears messages/stream/error, `send(...)` that posts one
+message, and `abort()`, which sends the abort of the live turn to the server. Streaming deltas
+accumulate in the signals and flush into the stored part when the turn ends (the stream gives
+`turn-ended` and the summary is read), not on a bus status event. The coarse activity state SHALL
+remain in `src/tui/hooks/status.ts` (`busy` for the duration of a turn), updated by the stream.
 
 The store SHALL bound the number of mounted messages to a cap of **200** (the most-recent turns):
 `loadMessages` SHALL populate the store from the newest window in oldest-first order, and live
@@ -133,13 +133,13 @@ The `Chat` component SHALL load and reset its state by reacting to `workspace.se
 `src/tui/app.tsx` SHALL NOT declare the `messages` store, the streaming/error signals, the reducer,
 or `loadMessages`. It SHALL render `<Chat />` in the chat column, source
 `<Sidebar messageCount={…} />` from the conversation store, reduce `handleSubmit` to read/clear the
-textarea (refusing while the boot store is not `ready` or a turn is busy), handle `/quit`, and
+textarea (refusing while the boot store is not `ready`), handle `/quit`, and
 delegate sending to `conversation.send`, pointing the abort keybinding at `conversation.abort`.
 
 #### Scenario: Submitting delegates to the store
 
-- **WHEN** the user submits a non-empty message with the runtime ready and no turn in flight
-- **THEN** `app.tsx` clears the textarea and calls `conversation.send`, which owns the turn-scoped `AbortController` and starts the turn on the local server
+- **WHEN** the user submits a non-empty message with the runtime ready
+- **THEN** `app.tsx` clears the textarea and calls `conversation.send`, which posts the message to the local server
 
 #### Scenario: Abort keybinding cancels via the store
 

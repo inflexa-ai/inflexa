@@ -200,8 +200,8 @@ export const SSE_PING_MS = 5_000;
 
 /** The send side of an open SSE stream. */
 export type SseWriter = {
-    /** Sends one `data: <JSON>` frame. After the client disconnects it does nothing. */
-    send(frame: unknown): void;
+    /** Sends one `data: <JSON>` frame, after an `id:` line when `id` is given. After the client disconnects it does nothing. */
+    send(frame: unknown, id?: string): void;
     /** Aborts when the client disconnects. */
     readonly signal: AbortSignal;
 };
@@ -218,7 +218,7 @@ export const DEFAULT_SSE_OPTS: SseOpts = { pingMs: SSE_PING_MS, headers: {} };
 
 /**
  * An SSE response whose frames `produce` sends. Each frame is `data: <JSON>` and a blank line, with no
- * `event:` field and no `id:` field. The stream sends the comment `: open` at once, and `: ping` each
+ * `event:` field. A frame with an id carries an `id:` line first, and a client sends it back as `Last-Event-ID`. The stream sends the comment `: open` at once, and `: ping` each
  * `pingMs`. It closes when `produce` settles. A rejected `produce` closes the stream too, after a log line: an error that a client must see
  * is a frame that `produce` sends before it settles.
  */
@@ -243,7 +243,10 @@ export function sseResponse(produce: (writer: SseWriter) => Promise<void>, opts:
             // client needs to abort the work, thus they cannot wait for the first frame of a slow producer.
             write(": open\n\n");
             stopPing = runEvery(opts.pingMs, () => write(": ping\n\n"));
-            const writer: SseWriter = { send: (frame) => write(`data: ${JSON.stringify(frame)}\n\n`), signal: disconnect.signal };
+            const writer: SseWriter = {
+                send: (frame, id) => write(`${id === undefined ? "" : `id: ${id}\n`}data: ${JSON.stringify(frame)}\n\n`),
+                signal: disconnect.signal,
+            };
             void produce(writer).then(close, (cause: unknown) => {
                 getLogger("server").error({ err: cause }, "an SSE producer failed");
                 close();

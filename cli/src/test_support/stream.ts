@@ -23,7 +23,16 @@ export function frameChannel(): {
     close: () => void;
     frames: AsyncGenerator<Result<ChatFrame, ClientError>>;
 } {
-    const waiting: { frame: ChatFrame; applied: () => void }[] = [];
+    return channelOf<ChatFrame>();
+}
+
+/** The {@link frameChannel} of any item: the events of the stream of a thread, for example. */
+export function channelOf<T>(): {
+    send: (frame: T) => Promise<void>;
+    close: () => void;
+    frames: AsyncGenerator<Result<T, ClientError>>;
+} {
+    const waiting: { frame: T; applied: () => void }[] = [];
     let closed = false;
     let wake: (() => void) | null = null;
     const notify = (): void => {
@@ -31,7 +40,7 @@ export function frameChannel(): {
         wake = null;
         resume?.();
     };
-    async function* frames(): AsyncGenerator<Result<ChatFrame, ClientError>> {
+    async function* frames(): AsyncGenerator<Result<T, ClientError>> {
         for (;;) {
             const item = waiting.shift();
             if (item !== undefined) {

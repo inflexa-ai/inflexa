@@ -6,6 +6,8 @@ import { z } from "zod";
 import {
     createThreadHistory,
     createThreadStore,
+    decodeThreadCursor,
+    encodeThreadCursor,
     reportSessionDir,
     storedMessagesToChat,
     type AskGateway,
@@ -25,6 +27,7 @@ import {
     type AbortTurnResponse,
     type AnswerAskResponse,
     type AskList,
+    type BackgroundList,
     type CredentialVerdictView,
     type DeletedThread,
     type MessageList,
@@ -34,6 +37,7 @@ import {
     type SendMessageResponse,
     type ThreadList,
     type ThreadSummary,
+    type WithdrawResponse,
     type TurnFailure,
     type TurnList,
     type TurnSummary,
@@ -403,24 +407,55 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
         return c.json(turn);
     });
 
-    routes.get("/:analysisId/threads/:threadId/turns/:turnId/stream", runtime, async (c) => {
-        const { analysisId, threadId, turnId } = c.req.param();
-        const turn = findTurn(turnId);
-        if (turn !== null && (turn.analysisId !== analysisId || turn.threadId !== threadId)) return turnNotFound(c);
-        if (turn === null) {
-            const holder = await opts.activeTurnId(c.get("runtime").pool, analysisId, threadId);
-            if (holder.isErr()) return internalError(c, holder.error, "read the turn of a thread");
-            if (holder.value !== turnId) return turnNotFound(c);
+    routes.get("/:analysisId/threads/:threadId/stream", runtime, async (c) => {
+        const { analysisId, threadId } = c.req.param();
+        const lastId = c.req.header("Last-Event-ID");
+        const after = lastId === undefined || lastId === "" ? undefined : decodeThreadCursor(lastId);
+        if (lastId !== undefined && lastId !== "" && after === undefined) {
+            return apiError(c, "validation_error", "`Last-Event-ID` is not a cursor of this stream.");
         }
+        const pool = c.get("runtime").pool;
+        // A thread with no row is a new conversation, whose first message makes the row. A thread of a different
+        // analysis is absent for this one.
+        const owner = await opts.threadAnalysisId(pool, threadId);
+        if (owner.isErr()) return internalError(c, owner.error, "read the thread");
+        if (owner.value !== null && owner.value !== analysisId) return threadNotFound(c);
         const chatTurns = c.get("runtime").chatTurns;
-        // The harness keeps the frames of the turn, thus this read gives each frame again from the start of the turn.
-        // The read is live until the turn ends, thus the stream of a turn that waits in a pause stays open.
         return sseResponse(async (writer) => {
-            for await (const frame of chatTurns.read(turnId)) {
+            const read = after === undefined ? { signal: writer.signal } : { after, signal: writer.signal };
+            for await (const event of chatTurns.readThread(threadId, read)) {
                 if (writer.signal.aborted) return;
-                writer.send(frame);
+                const { cursor, ...body } = event;
+                const id = encodeThreadCursor(cursor);
+                writer.send({ ...body, cursor: id }, id);
             }
         }, opts.sse);
+    });
+
+    routes.delete("/:analysisId/threads/:threadId/inbox/:messageId", runtime, async (c) => {
+        const { analysisId, threadId, messageId } = c.req.param();
+        const runtimeHandle = c.get("runtime");
+        const owner = await opts.threadAnalysisId(runtimeHandle.pool, threadId);
+        if (owner.isErr()) return internalError(c, owner.error, "read the thread");
+        if (owner.value !== null && owner.value !== analysisId) return threadNotFound(c);
+        const withdrawn = await ResultAsync.fromPromise(runtimeHandle.chatTurns.withdraw(threadId, messageId), (cause) => cause);
+        return withdrawn.match(
+            (outcome) => c.json<WithdrawResponse>({ kind: outcome.kind }),
+            (cause) => internalError(c, cause, "withdraw a message"),
+        );
+    });
+
+    routes.get("/:analysisId/threads/:threadId/background", runtime, async (c) => {
+        const { analysisId, threadId } = c.req.param();
+        const runtimeHandle = c.get("runtime");
+        const owner = await opts.threadAnalysisId(runtimeHandle.pool, threadId);
+        if (owner.isErr()) return internalError(c, owner.error, "read the thread");
+        if (owner.value !== null && owner.value !== analysisId) return threadNotFound(c);
+        const items = await ResultAsync.fromPromise(runtimeHandle.chatTurns.backgroundOf(threadId), (cause) => cause);
+        return items.match(
+            (list) => c.json<BackgroundList>({ items: list }),
+            (cause) => internalError(c, cause, "list the background calls"),
+        );
     });
 
     routes.post("/:analysisId/threads/:threadId/turns/:turnId/abort", async (c) => {
@@ -569,6 +604,8 @@ function refusalOf(c: Context, outcome: Exclude<TurnOutcome, { kind: "queued" }>
             return internalError(c, outcome.cause, "prepare the chat turn");
         case "thread_gone":
             return threadNotFound(c);
+        case "message_id_in_use":
+            return apiError(c, "conflict", "The message id names a different message. Send the message with a new id.");
         case "agent_unresolved":
             return apiError(c, "internal_error", `No agent is registered for "${outcome.threadType}" threads in this build.`);
         case "ok":
@@ -635,6 +672,7 @@ async function endingOf(outcome: TurnOutcome, opts: TurnOpts): Promise<TurnEndin
         case "prepare_failed":
         case "thread_gone":
         case "agent_unresolved":
+        case "message_id_in_use":
         case "queued":
             // A refusal that arrives after the turn opened is not possible, because the engine gives each
             // refusal before `onOpened`. A fake turn of a test can still give one, thus it ends as a failure.

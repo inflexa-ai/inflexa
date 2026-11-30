@@ -444,3 +444,19 @@ While the panel shows a run, its legend MUST name the abort chord with the chord
 - **GIVEN** the user confirmed the abort of a run, and the cancel request is still open
 - **WHEN** the user pushes the abort chord again for that run
 - **THEN** no second confirmation opens
+
+### Requirement: A background call of the open thread is a subject of the panel
+
+Each background call of the open thread that runs MUST be a subject of the panel, after the runs and before the profile. The stream of the thread gives the calls: their list at the open, then each change. The header of the subject MUST give the name of the tool, the words `runs in the background`, and the elapsed time. The legend MUST name the region `BACKGROUND`, and it MUST offer the stop on the abort chord of a run. The stop MUST send `POST {A}/work/:workId/stop`, with no confirmation, and the turn of the call runs on. A call that ended MUST leave the set of subjects. The header of the chat MUST give the count of the background calls that run while no turn runs.
+
+#### Scenario: A background call shows in the panel
+
+- **GIVEN** a message that moved a tool call of the turn to the background
+- **WHEN** the stream gives the background item of the call
+- **THEN** the panel shows the call with its tool and its elapsed time, and the legend offers the stop
+
+#### Scenario: The stop of a background call
+
+- **GIVEN** the panel shows a background call
+- **WHEN** the user pushes the stop chord
+- **THEN** the call ends as `canceled`, it leaves the panel, and its turn runs on

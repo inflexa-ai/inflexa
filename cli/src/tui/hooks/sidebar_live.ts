@@ -17,8 +17,9 @@ import { formatTokenFigure, formatTokenFigureLabelled } from "../../lib/usage_fo
 import type { Workspace } from "../contexts/workspace.ts";
 import type { RunStepView } from "../components/run_block.tsx";
 import { bootState, checkServer } from "./boot.ts";
-import { backgroundItems, refreshBackground, type BackgroundItem } from "./background.ts";
-import { otherClientTurn, pollOpenThread, watchPausedTurn } from "./conversation.ts";
+import type { BackgroundItem } from "../../api/conversation.ts";
+import { backgroundItems } from "./background.ts";
+import { pollOpenThread } from "./conversation.ts";
 import { refreshPolledAsks } from "./asks.ts";
 import { refreshPausedWork } from "./pauses.ts";
 import { chatStatus, type ChatStatus } from "./status.ts";
@@ -894,13 +895,13 @@ export type WatchSeams = {
      * store saw ready still answers. Real: {@link checkServer}.
      */
     readonly checkServer: () => Promise<boolean>;
-    /** Read the open thread: the turn of a different client, and the transcript when it changed. Real: {@link pollOpenThread}. */
+    /** Read the row of the open thread for the rail. Real: {@link pollOpenThread}. */
     readonly pollThread: (analysisId: string, threadId: string) => Promise<void>;
     /**
-     * Read the paused work of the analysis, and read again a paused turn of the open thread that the TUI does not
-     * stream, thus its pause prompt docks. `threadId` is `null` before a thread is bound. Real: {@link pollPausedWork}.
+     * Read the paused work of the analysis, for the sidebar marks and the palette command. The stream of the open
+     * thread docks the pause prompt of its turn. Real: {@link refreshPausedWork}.
      */
-    readonly pollPaused: (analysisId: string, threadId: string | null) => Promise<void>;
+    readonly pollPaused: (analysisId: string) => Promise<void>;
     /**
      * Read the pending asks of the analysis, and dock each one that the ask queue does not hold, for example the ask
      * of a run step, which no turn streams. Real: {@link refreshPolledAsks}.
@@ -910,39 +911,12 @@ export type WatchSeams = {
     readonly arm: (fn: () => void, ms: number) => () => void;
 };
 
-/** The reads of {@link pollPausedWork}. Tests replace each one. */
-export type PausedPollOpts = {
-    /** Real: {@link refreshPausedWork}. */
-    readonly refresh: (analysisId: string) => Promise<readonly PausedWork[] | null>;
-    /** Real: {@link watchPausedTurn}. It reads the turn until the turn ends, thus the poll does not wait for it. */
-    readonly watchTurn: (analysisId: string, threadId: string, turnId: string) => Promise<void>;
-};
-
-const DEFAULT_PAUSED_POLL_OPTS: PausedPollOpts = {
-    refresh: (analysisId) => refreshPausedWork(analysisId),
-    watchTurn: (analysisId, threadId, turnId) => watchPausedTurn(analysisId, threadId, turnId),
-};
-
-/**
- * Read the paused work of the analysis into the pause store, for the sidebar marks and the palette command. A paused
- * turn of the open thread makes the TUI read that turn again: the TUI does not stream a turn that a recovery runs
- * after a restart, and only its frames dock the pause prompt. A turn that the TUI streams or reads already is not
- * read again (`watchPausedTurn`).
- */
-export async function pollPausedWork(analysisId: string, threadId: string | null, opts: PausedPollOpts = DEFAULT_PAUSED_POLL_OPTS): Promise<void> {
-    const items = await opts.refresh(analysisId);
-    if (items === null || threadId === null) return;
-    const turn = items.find((work) => work.kind === "turn" && work.threadId === threadId);
-    if (turn !== undefined) void opts.watchTurn(analysisId, threadId, turn.workId);
-}
-
 const realWatchSeams: WatchSeams = {
     refresh: refreshSidebarData,
     checkServer: () => checkServer(),
     pollThread: (analysisId, threadId) => pollOpenThread(analysisId, threadId),
-    // The background calls ride the read of the paused work: both read the work of the analysis, at the same edges.
-    pollPaused: async (analysisId, threadId) => {
-        await Promise.all([pollPausedWork(analysisId, threadId), refreshBackground(analysisId, threadId)]);
+    pollPaused: async (analysisId) => {
+        await refreshPausedWork(analysisId);
     },
     pollAsks: (analysisId) => refreshPolledAsks(analysisId),
     arm: (fn, ms) => runEvery(ms, fn),
@@ -966,7 +940,7 @@ export const pollTicks = pollTick;
  *     profile the agent launched during the turn is reflected without user action. `refresh` itself
  *     no-ops when the runtime is not ready, so this needs no boot guard of its own.
  *  3. **bounded poll** — one interval, armed while an analysis is open: at {@link POLL_INTERVAL_MS}
- *     while {@link hasActiveWork} holds or a turn of a different client runs on the open thread, else at
+ *     while {@link hasActiveWork} holds, else at
  *     {@link IDLE_POLL_INTERVAL_MS}. It is torn down when the analysis closes or the watcher unmounts.
  *     The analysis and the cadence are MEMOS, so the interval is not re-armed on every snapshot identity
  *     change (each refresh mints fresh snapshot objects) — it re-arms only when the cadence or the
@@ -975,10 +949,10 @@ export const pollTicks = pollTick;
  * The poll ticks share one in-flight guard so they never overlap themselves, and that guard is bounded
  * by {@link REFRESH_BOUND_MS} so a refresh that cannot finish can never disable the ones after it.
  *
- * The server sends no event, thus this poll is how the TUI sees what a different client changes: a tick
- * refreshes the ledger, probes the server, and, when the server that the boot store saw ready answers,
- * reads the scope of the analysis, the usage of the session ({@link pollTicks}), the open thread, the paused work
- * of the analysis ({@link pollPausedWork}), and the pending asks of the analysis. A
+ * The stream of the open thread carries its turns. This poll is how the TUI sees the rest of what a different
+ * client changes: a tick refreshes the ledger, probes the server, and, when the server that the boot store saw
+ * ready answers, reads the scope of the analysis, the usage of the session ({@link pollTicks}), the row of the
+ * open thread, the paused work of the analysis, and the pending asks of the analysis. A
  * change shows at the latest one idle tick later. A caller that learns of a new run, for example from a
  * run card of the turn, calls {@link refreshSidebarData} itself.
  */
@@ -1003,15 +977,12 @@ export function watchSidebarData(workspace: Workspace, seams: WatchSeams = realW
         void seams.refresh(analysisId);
     });
 
-    // Trigger 1b — the paused work at the open of an analysis and of a thread. A paused turn of the thread docks its
-    // prompt at the open, not one poll tick later. The session binds after the ready edge, thus the thread is a
-    // source of this effect.
+    // Trigger 1b — the paused work at the open of an analysis, for the sidebar marks at the open, not one poll tick later.
     createEffect(() => {
         const phase = bootState().phase;
         const analysisId = workspace.analysis?.id ?? null;
-        const threadId = workspace.sessionId;
         if (phase !== "ready" || analysisId === null) return;
-        void seams.pollPaused(analysisId, threadId);
+        void seams.pollPaused(analysisId);
     });
 
     // Trigger 1c — the pending asks at the open of an analysis. The ask of a run step docks at the open, not one
@@ -1042,7 +1013,7 @@ export function watchSidebarData(workspace: Workspace, seams: WatchSeams = realW
         }
     };
     const pollAnalysisId = createMemo<string | null>(() => workspace.analysis?.id ?? null);
-    const pollMs = createMemo<number>(() => (hasActiveWork(profileSnapshot(), runsSnapshot()) || otherClientTurn() ? POLL_INTERVAL_MS : IDLE_POLL_INTERVAL_MS));
+    const pollMs = createMemo<number>(() => (hasActiveWork(profileSnapshot(), runsSnapshot()) ? POLL_INTERVAL_MS : IDLE_POLL_INTERVAL_MS));
     // A tick fired while the previous refresh is still awaiting the server is DROPPED, not queued.
     // `refreshSidebarData` claims the generation token at entry, so a newer refresh CANCELS an older
     // one — without this guard, reads slower than the interval would leave every tick superseded by
@@ -1073,7 +1044,7 @@ export function watchSidebarData(workspace: Workspace, seams: WatchSeams = realW
             setPollTick((n) => n + 1);
             const threadId = workspace.sessionId;
             if (threadId !== null) await seams.pollThread(analysisId, threadId);
-            await Promise.all([seams.pollPaused(analysisId, threadId), seams.pollAsks(analysisId)]);
+            await Promise.all([seams.pollPaused(analysisId), seams.pollAsks(analysisId)]);
         } finally {
             await scope.catch((e: unknown) => getLogger("chat").warn({ err: e, analysisId }, "the scope read of a sidebar tick failed"));
         }

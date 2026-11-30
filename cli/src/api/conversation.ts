@@ -1,6 +1,8 @@
 import type { ChatMessage, TokenUsageRollup } from "@inflexa-ai/harness/contracts/index.js";
 import type { AskReply as HarnessAskReply } from "@inflexa-ai/harness/tools/approval/contract.js";
 import type { PendingAsk as HarnessPendingAsk } from "@inflexa-ai/harness/tools/approval/queries.js";
+import type { ItemDelivery, ThreadEvent, TurnOutcome as HarnessTurnOutcome } from "@inflexa-ai/harness/app/thread-stream.js";
+import type { BackgroundItem as HarnessBackgroundItem } from "@inflexa-ai/harness/background/descriptor.js";
 
 import type { ListEnvelope } from "./common.ts";
 
@@ -90,7 +92,7 @@ export type MessageList = Omit<ListEnvelope<"messages", ChatMessage>, "total"> &
     before: string | null;
 };
 
-/** The body of `POST {T}/chat`. The client mints `messageId`. */
+/** The body of `POST {T}/chat`. The client mints `messageId`, thus a send again of the same message changes nothing. */
 export type SendMessageRequest = {
     messageId: string;
     message: string;
@@ -186,3 +188,32 @@ export type ReportSessionAccess = {
     /** When the grant behind `url` ends, ISO 8601. */
     expiresAt: string;
 };
+
+/** The events of a thread with no cursor: the harness `ThreadEvent`, one variant at a time. */
+type ThreadEventBody = ThreadEvent extends infer E ? (E extends unknown ? Omit<E, "cursor"> : never) : never;
+
+/**
+ * One event of `GET {T}/stream`: the harness `ThreadEvent`, with its cursor as the opaque text that the SSE `id` of
+ * the event also carries. A client sends the text back as `Last-Event-ID`, and the stream continues after the event.
+ */
+export type ThreadStreamEvent = ThreadEventBody & { cursor: string };
+
+/** A background call of a thread: the harness `BackgroundItem`. The times are ISO 8601. */
+export type BackgroundItem = HarnessBackgroundItem;
+
+/** The body of `GET {T}/background`: the running calls of the thread, then the calls that ended in the last 24 hours. */
+export type BackgroundList = {
+    items: BackgroundItem[];
+};
+
+/** The delivery state of a message in an `item` event of the stream of a thread. */
+export type ThreadItemState = ItemDelivery;
+
+/** How a turn ended, in a `turn-ended` event of the stream of a thread. */
+export type ThreadTurnOutcome = HarnessTurnOutcome;
+
+/**
+ * The body of `DELETE {T}/inbox/:messageId`. `withdrawn`: the message left the inbox, and no turn reads it. `not_new`:
+ * a turn took the message already, or a stop withdrew it. `not_found`: the thread holds no message with this id.
+ */
+export type WithdrawResponse = { kind: "withdrawn" | "not_new" | "not_found" };
