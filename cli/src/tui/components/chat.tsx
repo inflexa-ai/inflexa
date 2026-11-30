@@ -11,7 +11,7 @@ import { useWorkspace } from "../contexts/workspace.ts";
 import type { AnchorView } from "../../api/analyses.ts";
 import { chatStatus } from "../hooks/status.ts";
 import { bootState } from "../hooks/boot.ts";
-import { messages, streamText, streamPartId, errorMsg, loadMessages, resetHotState } from "../hooks/conversation.ts";
+import { messages, streamText, streamPartId, errorMsg, openConversation, resetHotState } from "../hooks/conversation.ts";
 import { reportChildren, watchReportChildren } from "../hooks/report_children.ts";
 import { isKnownPart } from "../../modules/harness/chat_printer.ts";
 
@@ -71,8 +71,18 @@ export function Chat(props: ChatProps): JSX.Element {
         let turns = 0;
         return messages.map((m) => (m.role === "system" ? turns : ++turns));
     });
+    // The number of the first message of each turn that the stream of the thread wrote, for "see turn N" of a
+    // background call. A reloaded message names no turn.
+    const turnNumberById = createMemo((): ReadonlyMap<string, number> => {
+        const numbers = new Map<string, number>();
+        const turns = turnNumbers();
+        for (const [index, m] of messages.entries()) {
+            if (m.turnId !== undefined && !numbers.has(m.turnId)) numbers.set(m.turnId, turns[index] ?? 0);
+        }
+        return numbers;
+    });
 
-    // Load the transcript from the server, reacting to BOTH the bound thread AND the server boot
+    // Load the transcript from the server, then read the stream of the thread, reacting to BOTH the bound thread AND the server boot
     // reaching `ready` — the server reads the thread from Postgres, and the thread itself is bound only
     // at that same edge. On an in-place session swap, reset the hot state before loading the new
     // thread. `on` runs once immediately, then on each thread/phase change.
@@ -85,7 +95,7 @@ export function Chat(props: ChatProps): JSX.Element {
                 // No thread bound yet (pre-`ready`, or its resolution still in flight) means there is
                 // nothing to read; the chat renders empty until the bind lands and re-fires this effect.
                 // An unscoped chat likewise has no analysis for its cards to resolve against.
-                if (phase === "ready" && ws.analysis && sessionId !== null) void loadMessages(ws.analysis.id, sessionId);
+                if (phase === "ready" && ws.analysis && sessionId !== null) void openConversation(ws.analysis.id, sessionId);
             },
         ),
     );
@@ -128,6 +138,7 @@ export function Chat(props: ChatProps): JSX.Element {
                             turnUsage={msg.usage}
                             interrupted={msg.interrupted}
                             delivery={msg.delivery}
+                            turnNumberOf={(turnId) => turnNumberById().get(turnId)}
                             parts={msg.parts}
                             streamPartId={streamPartId}
                             streamText={streamText}

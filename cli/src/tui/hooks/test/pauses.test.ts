@@ -19,7 +19,6 @@ import {
     remedyOf,
     type TurnWait,
 } from "../pauses.ts";
-import { pollPausedWork } from "../sidebar_live.ts";
 
 afterEach(() => {
     __resetPausesForTest();
@@ -142,33 +141,5 @@ describe("refreshPausedWork — the paused work of the open analysis", () => {
                 work({ waiting: [{ workflowId: "w", state: "retrying", cause: { kind: "outage" }, attempt: 0, pausedAt: "2026-10-27T10:00:00.000Z" }] }),
             ),
         ).toBe("retrying");
-    });
-});
-
-describe("pollPausedWork — a paused turn of the open thread is read again", () => {
-    test("the turn of the open thread is read, and a turn of a different thread is not", async () => {
-        const watched: string[] = [];
-        const items = [work(), work({ workId: "turn-x", kind: "turn", threadId: "other" }), work({ workId: "turn-1", kind: "turn", threadId: "T" })];
-        await pollPausedWork("A", "T", {
-            refresh: () => Promise.resolve(items),
-            watchTurn: (_a, _t, turnId) => {
-                watched.push(turnId);
-                return Promise.resolve();
-            },
-        });
-        expect(watched).toEqual(["turn-1"]);
-    });
-
-    test("no bound thread, or a failed read, reads no turn", async () => {
-        const watched: string[] = [];
-        const opts = {
-            watchTurn: (_a: string, _t: string, turnId: string) => {
-                watched.push(turnId);
-                return Promise.resolve();
-            },
-        };
-        await pollPausedWork("A", null, { ...opts, refresh: () => Promise.resolve([work({ workId: "turn-1", kind: "turn", threadId: "T" })]) });
-        await pollPausedWork("A", "T", { ...opts, refresh: () => Promise.resolve(null) });
-        expect(watched).toEqual([]);
     });
 });

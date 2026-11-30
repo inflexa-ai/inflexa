@@ -3,7 +3,7 @@ import { createStore } from "solid-js/store";
 import { okAsync, errAsync, ResultAsync } from "neverthrow";
 import type { StepActivityPart } from "@inflexa-ai/harness/contracts/index.js";
 
-import type { WorkList } from "../../../api/paused_work.ts";
+import type { BackgroundItem } from "../../../api/conversation.ts";
 import type { CancelRunResult, DataProfileState, DataProfileView, RunSummary } from "../../../api/runs.ts";
 import { describeClientError, type ClientError } from "../../../client/api.ts";
 import type { Workspace } from "../../contexts/workspace.ts";
@@ -13,7 +13,7 @@ import { runDetailFixture, runRowFixture } from "../../../test_support/runs.ts";
 import type { Notice } from "../../theme.ts";
 import { __pendingNoticeCountForTest, __resetNoticesForTest, currentNotice } from "../notice.ts";
 import { __resetRunCompletionsForTest, watchRunCompletions } from "../run_completion.ts";
-import { clearBackground, refreshBackground, type BackgroundOpts } from "../background.ts";
+import { clearBackground, setBackgroundItems, upsertBackgroundItem, type BackgroundOpts } from "../background.ts";
 import { __resetSidebarLiveForTest, refreshSidebarData, type ActiveRunProgress, type RefreshOpts } from "../sidebar_live.ts";
 import {
     __resetActivityPanelForTest,
@@ -375,20 +375,24 @@ describe("activity panel focus across subject kinds", () => {
     });
 });
 
-/** The work of an analysis with one background call of `thread-1` and one of a different thread. */
-function backgroundOpts(stopped: string[] = []): BackgroundOpts {
-    const call = (workId: string, threadId: string): WorkList["work"][number] => ({
-        workId,
-        kind: "call",
-        analysisId: "analysis-1",
-        threadId,
-        userId: null,
-        waiting: [],
-        call: { tool: "execute_command", turnId: "turn-1", startedAt: "2026-11-30T10:00:00.000Z" },
-    });
-    const work = [call("call-1", "thread-1"), call("call-elsewhere", "thread-2")];
+/** A background call of the open thread, as the stream of the thread gives it. */
+function backgroundCall(id: string, state: BackgroundItem["state"] = "running"): BackgroundItem {
     return {
-        listWork: () => okAsync({ work, total: work.length, page: 0, perPage: 200, hasMore: false }),
+        id,
+        shortId: id,
+        kind: "call",
+        state,
+        title: "execute_command",
+        startedAt: "2026-11-30T10:00:00.000Z",
+        toolCallId: `tool-${id}`,
+        turnId: "turn-1",
+        actions: state === "running" ? ["stop"] : [],
+    };
+}
+
+/** A stop of work that records each work id. */
+function stopOpts(stopped: string[]): BackgroundOpts {
+    return {
         stopWork: (_analysisId, workId) => {
             stopped.push(workId);
             return okAsync({ workId, kind: "call" });
@@ -397,9 +401,9 @@ function backgroundOpts(stopped: string[] = []): BackgroundOpts {
 }
 
 describe("activity panel background calls", () => {
-    test("a background call of the open thread is a subject after the runs, and a call of a different thread is not", async () => {
+    test("a background call that runs is a subject after the runs, and an ended call is not", async () => {
         await refreshSidebarData("analysis-1", optsFor([runRowFixture({ runId: "run-a" })]));
-        await refreshBackground("analysis-1", "thread-1", backgroundOpts());
+        setBackgroundItems([backgroundCall("call-1"), backgroundCall("call-done", "done")]);
 
         expect(activeSubjectCount()).toBe(2);
         expect(focusedSubject()?.kind).toBe("run");
@@ -408,21 +412,22 @@ describe("activity panel background calls", () => {
         expect(subject?.kind === "call" ? subject.call.id : null).toBe("call-1");
     });
 
-    test("the stop of the focused call stops its work, and the call leaves the set of subjects", async () => {
+    test("the stop of the focused call stops its work, and its end leaves the set of subjects", async () => {
         const stopped: string[] = [];
-        await refreshBackground("analysis-1", "thread-1", backgroundOpts(stopped));
+        setBackgroundItems([backgroundCall("call-1")]);
         expect(focusedSubject()?.kind).toBe("call");
 
-        await stopFocusedCall("analysis-1", backgroundOpts(stopped));
-
+        await stopFocusedCall("analysis-1", stopOpts(stopped));
         expect(stopped).toEqual(["call-1"]);
+
+        upsertBackgroundItem(backgroundCall("call-1", "canceled"));
         expect(focusedSubject()).toBeNull();
     });
 
     test("the stop does nothing for a run", async () => {
         const stopped: string[] = [];
         await refreshSidebarData("analysis-1", optsFor([runRowFixture({ runId: "run-a" })]));
-        await stopFocusedCall("analysis-1", backgroundOpts(stopped));
+        await stopFocusedCall("analysis-1", stopOpts(stopped));
         expect(stopped).toEqual([]);
     });
 });

@@ -394,8 +394,11 @@ describe("agent switch — busy schedules, then lands at settlement", () => {
         const chatTurns: ChatTurns = {
             stopCall: () => Promise.resolve({ kind: "not_found" }),
             readCall: async function* () {},
-            open: () => Promise.resolve({ kind: "started", turnId: "turn-1", agent: fixedTurnAgent(conversationAgent) }),
+            open: () => Promise.resolve({ kind: "started", turnId: "turn-1", itemId: "m-1", agent: fixedTurnAgent(conversationAgent) }),
             async *read() {},
+            backgroundOf: () => Promise.resolve([]),
+            async *readThread() {},
+            withdraw: () => Promise.resolve({ kind: "not_found" }),
             stop: () => Promise.resolve(),
             answer: () => Promise.resolve("not_found"),
             outcome: async () => {

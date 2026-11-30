@@ -20,6 +20,7 @@ import { activeAsk, queuedCount, settleAsk, type PendingAsk } from "./hooks/asks
 import { clearTurnPause, dockedPause, pausedProfileOf, refreshPausedWork, remedyOf, type TurnScope, type TurnWait } from "./hooks/pauses.ts";
 import { currentNotice, notify } from "./hooks/notice.ts";
 import { openArtifact } from "./hooks/artifacts.ts";
+import { backgroundItems } from "./hooks/background.ts";
 import { profileSnapshot, watchSidebarData, profileDetailLines } from "./hooks/sidebar_live.ts";
 import { usePromptRecall } from "./hooks/prompt_recall.ts";
 import { openThread, watchOpenThread, type ThreadSnapshot } from "./hooks/thread.ts";
@@ -454,9 +455,9 @@ export function turnSubmitAction(opts: { ready: boolean; analysisId: string | nu
 }
 
 /**
- * The state segment of the header, in precedence order: the boot, then the turn of this client, then a turn
- * of a different client on the open thread, then the result of the last turn. Pure over its three inputs,
- * thus the precedence is testable without the App, as {@link turnSubmitAction} is.
+ * The state segment of the header, in precedence order: the boot, then the turn of the open thread, then a
+ * failed last turn, then the count of the background calls that run. Pure over its inputs, thus the
+ * precedence is testable without the App, as {@link turnSubmitAction} is.
  *
  * A server that stopped is a `failed` boot whose recovery is the start of a server, and it says so: "boot
  * failed" would send the person to look for a fault in a server that no longer runs.
@@ -464,7 +465,7 @@ export function turnSubmitAction(opts: { ready: boolean; analysisId: string | nu
 export function headerStatusOf(
     boot: BootState,
     chat: ChatStatus,
-    otherTurn: boolean,
+    backgroundCalls: number,
     retry: ModelRetryStatus | null = null,
 ): { text: string; tone: StatusTone } {
     if (boot.phase === "failed") {
@@ -476,8 +477,9 @@ export function headerStatusOf(
     if (boot.phase !== "ready") return { text: `${GLYPHS.circleHalf} booting${GLYPHS.ellipsis}`, tone: "warn" };
     if (chat === "busy" && retry !== null) return { text: `${GLYPHS.circleHalf} ${modelRetryText(retry)}${GLYPHS.ellipsis}`, tone: "warn" };
     if (chat === "busy") return { text: `${GLYPHS.circleHalf} thinking${GLYPHS.ellipsis}`, tone: "warn" };
-    if (otherTurn) return { text: `${GLYPHS.circleHalf} other client's turn${GLYPHS.ellipsis}`, tone: "warn" };
-    return chat === "error" ? { text: `${GLYPHS.cross} error`, tone: "error" } : { text: `${GLYPHS.circle} ready`, tone: "success" };
+    if (chat === "error") return { text: `${GLYPHS.cross} error`, tone: "error" };
+    if (backgroundCalls > 0) return { text: `${GLYPHS.circleHalf} ${backgroundCalls} in the background`, tone: "warn" };
+    return { text: `${GLYPHS.circle} ready`, tone: "success" };
 }
 
 /**
@@ -1324,7 +1326,8 @@ export function App(props: AppProps): JSX.Element {
         return boot.phase === "failed" ? boot.message : undefined;
     };
 
-    const statusState = (): { text: string; tone: StatusTone } => headerStatusOf(bootState(), chatStatus(), conversation.otherClientTurn(), modelRetry());
+    const statusState = (): { text: string; tone: StatusTone } =>
+        headerStatusOf(bootState(), chatStatus(), backgroundItems().filter((item) => item.state === "running").length, modelRetry());
 
     // The open session's scope, read once here and rendered by two surfaces below (see
     // {@link sessionScopeOf}). Both reads are of this one derivation, so the footer and the header

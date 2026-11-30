@@ -76,6 +76,8 @@ export type TurnOutcome =
     | { readonly kind: "prepare_failed"; readonly cause: unknown }
     | { readonly kind: "thread_gone" }
     | { readonly kind: "agent_unresolved"; readonly threadType: ThreadType }
+    /** The message id names a message of a different thread or with a different text. */
+    | { readonly kind: "message_id_in_use" }
     /** A turn runs on the thread, and the harness put the message into the inbox of that turn. */
     | { readonly kind: "queued"; readonly turnId: string; readonly itemId: string };
 
@@ -134,7 +136,7 @@ export function buildChatSession(analysisId: string, threadId?: string): ChatTur
  * caller renders the outcome.
  */
 export async function runChatTurn(args: RunChatTurnArgs, seams: ChatTurnSeams = realTurnSeams): Promise<TurnOutcome> {
-    const { chatTurns, session, signal, analysisId, threadId, userInput, onOpened } = args;
+    const { chatTurns, session, signal, analysisId, threadId, messageId, userInput, onOpened } = args;
 
     // An agent switch requested during the turn waits for this token, and the `finally` lands it.
     const leaveChatTurn = enterChatTurn();
@@ -150,6 +152,7 @@ export async function runChatTurn(args: RunChatTurnArgs, seams: ChatTurnSeams = 
         const started = await chatTurns.open(session, {
             analysisId,
             threadId,
+            messageId,
             userInput,
             startedAtMs: turnStartedAt,
             ...authorOption,
@@ -164,6 +167,8 @@ export async function runChatTurn(args: RunChatTurnArgs, seams: ChatTurnSeams = 
             case "agent_unresolved":
                 getLogger("harness").error({ threadType: started.threadType }, "chat turn agent unresolved");
                 return { kind: "agent_unresolved", threadType: started.threadType };
+            case "message_id_in_use":
+                return { kind: "message_id_in_use" };
             case "queued":
                 return { kind: "queued", turnId: started.turnId, itemId: started.itemId };
             case "started":

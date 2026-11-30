@@ -4,18 +4,20 @@ import { testRender } from "@opentui/solid";
 import type { JSX } from "solid-js";
 import type { ChatFrame } from "@inflexa-ai/harness/contracts/index.js";
 
+import type { ThreadStreamEvent } from "../../api/conversation.ts";
 import type { ClientError } from "../../client/api.ts";
 import { commands } from "../commands.tsx";
 import { useKeymapRoot } from "../keymap.ts";
-import { resetHotState, send, type SendOpts } from "../hooks/conversation.ts";
+import { openThreadStream, resetHotState, type ThreadStreamOpts } from "../hooks/conversation.ts";
 import type { Workspace } from "../contexts/workspace.ts";
 import { streamOf } from "../../test_support/stream.ts";
 
 const source = { agentId: "tui-chat", callPath: ["tui-chat"] };
 
-/** The frames of one turn stream, as the client reads them off the server. */
-function framesOf(frames: readonly ChatFrame[]): AsyncGenerator<Result<ChatFrame, ClientError>> {
-    return streamOf(frames.map((frame) => ok(frame)));
+/** The events of the stream of a thread, as the client reads them off the server, then a stream that stays open. */
+async function* eventsOf(events: readonly ThreadStreamEvent[]): AsyncGenerator<Result<ThreadStreamEvent, ClientError>> {
+    yield* streamOf(events.map((event) => ok(event)));
+    await new Promise(() => undefined);
 }
 
 function unexpected(name: string): () => never {
@@ -78,26 +80,35 @@ describe("plan.explore-steps", () => {
                 },
             ],
         } satisfies ChatFrame;
-        const opts: SendOpts = {
-            startTurn: () =>
-                okAsync({ kind: "started" as const, turnId: "turn-1", frames: framesOf([plan, { type: "finish", source, finishReason: "stop" }]) }),
-            postMessage: unexpected("postMessage"),
-            abortTurn: unexpected("abortTurn"),
-            rereadTurn: unexpected("rereadTurn"),
-            fetchTurn: () =>
-                okAsync({
+        const events = [
+            { type: "turn-started", turnId: "turn-1", origin: "user", openedAt: "2026-10-02T00:00:00.000Z", cursor: "c1" },
+            { type: "frame", turnId: "turn-1", frame: plan, cursor: "c2" },
+            { type: "frame", turnId: "turn-1", frame: { type: "finish", source, finishReason: "stop" }, cursor: "c3" },
+            { type: "turn-ended", turnId: "turn-1", outcome: "done", cursor: "c4" },
+        ] satisfies ThreadStreamEvent[];
+        let ended!: () => void;
+        const turnEnded = new Promise<void>((resolve) => {
+            ended = resolve;
+        });
+        const opts: ThreadStreamOpts = {
+            streamThread: () => okAsync(eventsOf(events)),
+            fetchBackground: () => okAsync({ items: [] }),
+            fetchTurn: () => {
+                ended();
+                return okAsync({
                     turnId: "turn-1",
                     threadId: "session-1",
                     analysisId: "analysis-1",
                     status: "done",
                     startedAt: "2026-10-02T00:00:00.000Z",
                     opened: true,
-                }),
-            reloadTranscript: () => Promise.resolve(),
-            healRetract: unexpected("healRetract"),
-            transcript: { fetchThread: () => okAsync(null), fetchMessages: unexpected("fetchMessages") },
+                });
+            },
+            sleep: unexpected("sleep"),
         };
-        await send({ sessionId: "session-1", analysisId: "analysis-1", userText: "show plan" }, opts);
+        void openThreadStream("analysis-1", "session-1", opts);
+        await turnEnded;
+        await Promise.sleep(0);
         expect(command.enabled?.(workspace)).toBe(true);
 
         await command.run(workspace);

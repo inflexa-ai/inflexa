@@ -180,7 +180,17 @@ describe("ActivityPanel background call content", () => {
     test("a background call is named, timed, and its legend offers the stop", async () => {
         const subject: PanelSubject = {
             kind: "call",
-            call: { id: "call-1", state: "running", title: "execute_command", startedAt: new Date().toISOString(), turnId: "turn-1" },
+            call: {
+                id: "call-1",
+                shortId: "c1",
+                kind: "call",
+                state: "running",
+                title: "execute_command",
+                startedAt: new Date().toISOString(),
+                toolCallId: "tool-1",
+                turnId: "turn-1",
+                actions: ["stop"],
+            },
         };
         const frame = await settledFrame(panel({ subject, activity: null }), WIDE);
         expect(frame).toContain("BACKGROUND");

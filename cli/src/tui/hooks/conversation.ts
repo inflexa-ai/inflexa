@@ -1,5 +1,5 @@
 import { randomUUIDv7 } from "bun";
-import { okAsync, type Result, type ResultAsync } from "neverthrow";
+import type { Result, ResultAsync } from "neverthrow";
 import { createEffect, createSignal, on } from "solid-js";
 import { createStore, produce, reconcile, unwrap } from "solid-js/store";
 import {
@@ -20,23 +20,35 @@ import {
 
 import {
     MAX_TRANSCRIPT_TURNS,
+    type BackgroundItem,
+    type BackgroundList,
     type MessageList,
-    type RetractResponse,
     type SendMessageResponse,
+    type ThreadItemState,
+    type ThreadStreamEvent,
     type ThreadSummary,
-    type TurnList,
+    type ThreadTurnOutcome,
     type TurnSummary,
+    type WithdrawResponse,
 } from "../../api/conversation.ts";
 import { describeClientError, type ClientError } from "../../client/api.ts";
-import { abortTurn, fetchEndedTurn, fetchMessages, fetchThread, fetchTurns, readChatTurn, retractTurn, sendMessage } from "../../client/conversation.ts";
-import { describeCause } from "../../lib/cause.ts";
+import {
+    abortTurn,
+    fetchBackground,
+    fetchEndedTurn,
+    fetchMessages,
+    fetchThread,
+    sendMessage,
+    streamThread,
+    withdrawMessage,
+} from "../../client/conversation.ts";
 import { readChatTail } from "../../lib/chat_tail.ts";
 import { getLogger } from "../../lib/log.ts";
 import { runAfter } from "../../lib/timer.ts";
 import { isKnownPart, isSubAgentEvent, readFileReference, readPlanCard, readPresentation, subAgentActivityLabel } from "../../modules/harness/chat_printer.ts";
 import { leaderSeq, sequenceLabel } from "../keymap.ts";
 import { clearTurnAsks, pushAsk, settleAsk } from "./asks.ts";
-import { clearBackground } from "./background.ts";
+import { clearBackground, setBackgroundItems, upsertBackgroundItem } from "./background.ts";
 import { clearTurnPause, notePausePart, pausePartOf } from "./pauses.ts";
 import { refreshReportChildren } from "./report_children.ts";
 import { bootState } from "./boot.ts";
@@ -49,11 +61,11 @@ import type { MessageDelivery, OpenableEntry, Part, PlanCardStepView } from "../
 // held here (not inside `app.tsx`) so the holder of the state is decoupled from its renderer, the
 // same split as `status.ts`. The `Chat` component (`tui/components/chat.tsx`) renders it and drives
 // the load on session/boot changes; the `Sidebar` reads `messageCount`; `app.tsx` only composes
-// them. The transcript arrives two ways, BOTH writing this store directly: `send` posts one turn to
-// the local server and feeds each frame of its stream through `applyServerFrame`, which builds the
-// live message with the shared translation path of the harness, and `loadMessages` mounts the
-// transcript that the server replays. One chat screen is mounted at a time, so a module singleton is
-// correct. The coarse activity state stays in `status.ts`.
+// them. The transcript arrives two ways, BOTH writing this store directly: `loadMessages` mounts the
+// transcript that the server replays, then the stream of the open thread (`openConversation`) is the one
+// writer of the live state. It feeds each frame through `applyServerFrame`, which builds the live message
+// with the shared translation path of the harness. `send` only posts a message. One chat screen is mounted
+// at a time, so a module singleton is correct. The coarse activity state stays in `status.ts`.
 
 /**
  * One message as the store holds it: the harness message, whose parts can carry the screen state of
@@ -66,7 +78,12 @@ import type { MessageDelivery, OpenableEntry, Part, PlanCardStepView } from "../
  * The live turn writes `durationMs`, `usage`, and `interrupted` at settlement, and a reload reads back
  * the values that the turn stored.
  */
-export type UIMessage = Omit<ChatMessage, "parts"> & { parts: Part[]; delivery?: MessageDelivery };
+export type UIMessage = Omit<ChatMessage, "parts"> & {
+    parts: Part[];
+    delivery?: MessageDelivery;
+    /** The turn of an assistant message that the stream of the thread wrote. A reload gives none. */
+    turnId?: string;
+};
 
 // The most-recent MESSAGES the UI mounts. Layout cost scales with mounted message count (the
 // scrollbox clips painting, not layout), so we cap what's mounted rather than virtualize — 200
@@ -178,7 +195,7 @@ export function armInterrupt(windowMs: number = INTERRUPT_ARM_WINDOW_MS): void {
     // status hint — the turn stays "busy" until settlement, keeping the interrupt layer enabled, so a
     // further press would otherwise flip the hint back to armed while the turn is already dying. Bail:
     // the layer stays enabled harmlessly, since its fire branch re-aborting an aborted signal is a no-op.
-    if (abortController?.signal.aborted) return;
+    if (abortSent) return;
     stopInterruptArm?.();
     setInterruptArmed(true);
     stopInterruptArm = runAfter(
@@ -198,14 +215,20 @@ function disarmInterrupt(): void {
     setInterruptArmed(false);
 }
 
-// Per-turn adapter state. `currentAssistantId` is the message every frame appends parts to;
-// `currentSessionId` and `currentAnalysisId` scope the report-children refresh that a spawn pokes
-// and the retract of the turn; `openTools` pairs a `tool-finished` with its `tool-started` by tool-use
-// id (storing only the start timestamp — a primitive). Module-private: only the send lifecycle touches
-// them.
-let currentAssistantId: string | null = null;
-let currentSessionId: string | null = null;
-let currentAnalysisId: string | null = null;
+// The stream of the open thread, and the turn that it reads now. `assistantId` names the assistant message
+// that the next frames go to: an assistant `message-start` names it, and the store holds the message from
+// its first part. `openTools` pairs a `tool-finished` with its `tool-started` by tool-use id (storing only
+// the start timestamp — a primitive). Module-private: only the stream loop touches them.
+let threadStream: { readonly analysisId: string; readonly threadId: string; readonly controller: AbortController } | null = null;
+let currentTurnId: string | null = null;
+let assistantId: string | null = null;
+// The start of the live turn, for the duration that the header shows at its end.
+let turnStartedAt = 0;
+// True after this client sent the abort of the live turn, thus a second interrupt press does not arm again.
+let abortSent = false;
+// What the terminal frame of the live turn said, for an end whose summary the server does not hold: the usage of a
+// `finish`, and the message of an `error`.
+let turnTerminal: { readonly turnUsage?: TokenUsageRollup; readonly error?: string } = {};
 // The live turn as the shared translation path builds it: `applyChatFrame` takes it and gives the
 // next one, and it holds harness parts only. The assistant message in the store mirrors it part for
 // part, at the same index, because each frame changes one part in place or appends one. The store
@@ -282,7 +305,7 @@ function turnToolCall(assistantId: string, toolCallId: string): ToolCallPart | u
  * that text into the store before the part lands ({@link appendPart}).
  */
 function applyFrame(frame: ChatFrame): void {
-    const id = currentAssistantId;
+    const id = assistantMessageOfTurn();
     if (id === null) return;
     const before = turnParts(id);
     turnMessages = applyChatFrame(turnMessages, frame, id).messages;
@@ -294,6 +317,20 @@ function applyFrame(frame: ChatFrame): void {
         else if (opens) appendPart(id, { ...part });
         else replacePart(id, index, part);
     }
+}
+
+/**
+ * The id of the assistant message that the next frame goes to, with the message in the store: a turn of the thread
+ * that gave no assistant `message-start` yet writes to a message with an id of its own. `null` outside a turn.
+ */
+function assistantMessageOfTurn(): string | null {
+    if (currentTurnId === null) return null;
+    const id = (assistantId ??= randomUUIDv7());
+    if (!messages.some((m) => m.id === id)) {
+        const turnId = currentTurnId;
+        setMessages(produce((msgs) => insertBeforePending(msgs, { id, role: "assistant", parts: [], turnId })));
+    }
+    return id;
 }
 
 /** Write the text of the streaming part. A new text part opens a segment in the store, and the store keeps its text empty until it seals. */
@@ -378,7 +415,7 @@ function eventDepth(frame: ChatFrame): number {
  * the transcript root is exactly the burial the routing rule exists to prevent.
  */
 function applySubAgentActivity(frame: ChatFrame): void {
-    const id = currentAssistantId;
+    const id = assistantId;
     if (!id || openTools.size === 0) return;
 
     const depth = eventDepth(frame);
@@ -420,7 +457,7 @@ function setToolActivity(messageId: string, toolUseId: string, activity: string)
  * pending card was dropped by a mid-turn reset.
  */
 export function noteAskFeedback(askId: string, feedback: string): void {
-    const id = currentAssistantId;
+    const id = assistantId;
     if (!id) return;
     setMessages(
         produce((msgs) => {
@@ -462,8 +499,9 @@ export function noteAskFeedback(askId: string, feedback: string): void {
  */
 export function applyServerFrame(frame: ChatFrame): void {
     // A frame outside a turn has no message to land in.
-    const id = currentAssistantId;
-    if (id === null) return;
+    if (currentTurnId === null) return;
+    if (frame.type === "finish" && !isSubAgentEvent(frame)) turnTerminal = frame.turnUsage === undefined ? {} : { turnUsage: frame.turnUsage };
+    if (frame.type === "error" && !isSubAgentEvent(frame)) turnTerminal = { error: frame.message };
     // A retry of a model request shows in the header until a later frame of the turn: the request then gave a part
     // of its reply, or it failed and the turn moved on. The part is transient, thus it never lands in the message.
     if (frame.type === "data-model-retry") {
@@ -522,7 +560,8 @@ export function applyServerFrame(frame: ChatFrame): void {
         case "data-tool-progress": {
             // The progress of a call is the activity line of its block. The part is transient, thus it never lands in the message.
             const checked = checkChatPart(frame);
-            if (checked.ok && isKnownPartFrame(checked.frame) && checked.frame.type === "data-tool-progress") {
+            const id = assistantId;
+            if (id !== null && checked.ok && isKnownPartFrame(checked.frame) && checked.frame.type === "data-tool-progress") {
                 setToolActivity(id, checked.frame.toolUseId, checked.frame.text);
             }
             return;
@@ -550,14 +589,14 @@ function applyDataFrame(frame: ChatPartFrame): void {
         // The spawn wrote its thread row BEFORE it emitted this part, thus a read now finds the
         // row and the entry paints inside the turn. The settle-edge read of `watchReportChildren`
         // stays the authority for the title, which pg seeds after the child's first message.
-        if (currentAnalysisId !== null && currentSessionId !== null) void refreshReportChildren(currentAnalysisId, currentSessionId);
+        if (threadStream !== null) void refreshReportChildren(threadStream.analysisId, threadStream.threadId);
     }
 }
 
-/** Dock or remove the pause prompt of the turn that this client sends. The part names its turn in `workId`. */
+/** Dock or remove the pause prompt of the live turn. The part names its turn in `workId`. */
 function notePauseOfTurn(part: PausePart): void {
-    if (currentAnalysisId === null || currentSessionId === null) return;
-    notePausePart({ analysisId: currentAnalysisId, threadId: currentSessionId }, part);
+    if (threadStream === null) return;
+    notePausePart({ analysisId: threadStream.analysisId, threadId: threadStream.threadId }, part);
 }
 
 /** Push a message of the user at the tail, with its text part, re-enforcing the mount cap. */
@@ -605,8 +644,7 @@ function insertBeforePending(msgs: UIMessage[], msg: UIMessage): void {
  * message of a different client or of the inbox lands there.
  */
 function applyMessageStart(frame: MessageStartEvent): void {
-    const id = currentAssistantId;
-    if (id === null) return;
+    const id = (assistantId ??= randomUUIDv7());
     const result = applyChatFrame(turnMessages, frame, id);
     turnMessages = result.messages;
     if (frame.role === "assistant") {
@@ -635,66 +673,19 @@ function applyMessageStart(frame: MessageStartEvent): void {
     );
 }
 
-/** Make `assistantId` the message that the next frames go to. The empty shell of the turn takes the id, and a message with parts stays. */
-function openAssistantMessage(assistantId: string): void {
-    const previous = currentAssistantId;
-    if (previous === null || previous === assistantId) return;
+/**
+ * Make `next` the assistant message that the next frames go to. A message of the store with that id is a message
+ * of this turn that the transcript mounted before the stream reached it: its parts empty, and the frames build them
+ * again.
+ */
+function openAssistantMessage(next: string): void {
+    if (assistantId === next) return;
     if (streamPartId() !== null) commitStream();
-    currentAssistantId = assistantId;
+    assistantId = next;
     setMessages(
         produce((msgs) => {
-            const shell = msgs.find((m) => m.id === previous);
-            if (shell !== undefined && shell.parts.length === 0) {
-                shell.id = assistantId;
-                return;
-            }
-            if (!msgs.some((m) => m.id === assistantId)) insertBeforePending(msgs, { id: assistantId, role: "assistant", parts: [] });
-        }),
-    );
-}
-
-/**
- * Open the assistant turn: mint the assistant message with no parts and arm the per-turn adapter
- * state. Each part arrives through {@link applyFrame}, in the order of the stream. Called once at the
- * top of {@link send}. Returns the minted assistant id so {@link send} can stamp its duration on finish
- * and pop it on a refusal.
- */
-function startAssistantTurn(sessionId: string): string {
-    const assistantId = randomUUIDv7();
-    currentAssistantId = assistantId;
-    currentSessionId = sessionId;
-    turnMessages = [];
-    openTools.clear();
-    deepestSubAgentDepth = 0;
-    setStreamPartId(null);
-    setStreamText("");
-    setMessages(
-        produce((msgs) => {
-            msgs.push({ id: assistantId, role: "assistant", parts: [] });
-            while (msgs.length > MESSAGE_CAP) msgs.shift();
-        }),
-    );
-    return assistantId;
-}
-
-/**
- * Clear the assistant message of the turn and its asks, thus a read of the turn from its start applies each frame
- * one time.
- */
-function restartAssistantTurn(): void {
-    const id = currentAssistantId;
-    if (id === null) return;
-    turnMessages = [];
-    openTools.clear();
-    deepestSubAgentDepth = 0;
-    clearTurnAsks();
-    clearTurnPause();
-    setStreamPartId(null);
-    setStreamText("");
-    setMessages(
-        produce((msgs) => {
-            const message = msgs.find((m) => m.id === id);
-            if (message !== undefined) message.parts = [];
+            const mounted = msgs.find((m) => m.id === next);
+            if (mounted !== undefined) mounted.parts = [];
         }),
     );
 }
@@ -731,7 +722,7 @@ function reportStoreFault(storeFailed: boolean | undefined): void {
  * remove, and an unmeasured call states nothing rather than a number it did not earn.
  */
 function drainOpenTools(): void {
-    const id = currentAssistantId;
+    const id = assistantId;
     if (id !== null) {
         for (const toolUseId of openTools.keys()) {
             const call = turnToolCall(id, toolUseId);
@@ -752,7 +743,8 @@ function drainOpenTools(): void {
  * An absent `turnUsage` is left absent rather than written as `undefined`: nothing reported is not
  * zero spent, and the field's absence is what the meta line reads to render no figure at all.
  */
-function stampTurnCost(assistantId: string, startedAt: number, turnUsage: TokenUsageRollup | undefined): void {
+function stampTurnCost(assistantId: string | null, startedAt: number, turnUsage: TokenUsageRollup | undefined): void {
+    if (assistantId === null) return;
     const durationMs = Date.now() - startedAt;
     setMessages(
         produce((msgs) => {
@@ -799,29 +791,34 @@ function markInterrupted(assistantId: string): void {
 }
 
 /**
- * Whether the in-flight assistant has produced NOTHING yet: no streamed text, and no part other than
- * an empty text part. Every tool call and every card lands as a part, and so does an empty delta,
- * which is the only case of a part with no content. The structural half of {@link canRetract}, reused
- * by {@link finishTurn}'s abort branch to decide whether an aborted turn left an empty shell to drop.
- * Reads the reactive `streamText`/`messages`, so it re-evaluates in a tracking scope.
+ * Whether the assistant message has produced NOTHING: no streamed text, and no part other than an empty
+ * text part. Every tool call and every card lands as a part, and so does an empty delta, which is the only
+ * case of a part with no content. {@link finishTurn}'s abort branch reads it to decide whether an aborted
+ * turn left an empty shell to drop. Reads the reactive `streamText`/`messages`.
  */
-function isEmptyAssistantShell(assistantId: string | null): boolean {
-    if (!assistantId) return false;
+function isEmptyAssistantShell(id: string | null): boolean {
+    if (!id) return false;
     if (streamText() !== "") return false;
-    const msg = messages.find((m) => m.id === assistantId);
+    const msg = messages.find((m) => m.id === id);
     return msg !== undefined && msg.parts.every((p) => p.type === "text" && p.text === "");
 }
 
+/** The newest message of this client that waits in the inbox, or `undefined`. A retract takes it back. */
+function newestQueuedMessage(): UIMessage | undefined {
+    for (let i = messages.length - 1; i >= 0; i--) {
+        const msg = messages[i];
+        if (msg?.delivery === "queued") return msg;
+    }
+    return undefined;
+}
+
 /**
- * Whether the just-sent message can still be retracted for editing: a turn is busy, its assistant has
- * produced nothing (see {@link isEmptyAssistantShell}), and no retract is already in flight. The retract
- * up-arrow binding reads this for its `enabled`, and {@link retract} re-checks it after the abort settles
- * (a delta can race the press). Folding {@link retractInFlight} in here disables the binding for the whole
- * retract sequence, so a second up-arrow during the settlement window cannot re-enter and run the durable
- * removal a second time. Read inside a tracking scope for reactivity.
+ * Whether a message can be retracted for editing: a message of this client waits in the inbox, and no
+ * retract is in flight. A turn that took the message reads it already, thus only a `queued` message comes
+ * back. The retract up-arrow binding reads this for its `enabled`. Read inside a tracking scope.
  */
 export function canRetract(): boolean {
-    return chatStatus() === "busy" && isEmptyAssistantShell(currentAssistantId) && !retractInFlight;
+    return newestQueuedMessage() !== undefined && !retractInFlight;
 }
 
 /**
@@ -836,34 +833,17 @@ function applyFallbackText(fallbackText: string): void {
     if (streamText().length === 0 && fallbackText.trim().length > 0) applyFrame({ type: "text-delta", text: fallbackText, source: TOP_LEVEL_SOURCE });
 }
 
-/** What the client knows about a turn that ended: the summary of the server, or what its last frame said. */
+/** What the client knows about a turn that ended: the summary of the server, or the outcome that the stream gave. */
 type TurnEnd = Pick<TurnSummary, "status" | "opened" | "turnUsage" | "fallbackText" | "storeFailed" | "failure">;
 
 /**
- * How a turn ended, as the client learns it:
- * - `ended` — the turn ran, and the server gave its summary. A summary that could not be read is
- *   rebuilt from the terminal frame of the stream, with no `opened`;
- * - `queued` — a turn of a different client runs, and the message waits in its inbox;
- * - `refused` — the server refused the turn before it opened, thus nothing of it landed;
- * - `lost` — the stream broke before its terminal frame, and the summary could not be read.
+ * Reduce how the live turn ended onto the store: flush the streamed text (or the engine's `fallbackText`
+ * on a delta-less turn), close any open tool chip, stamp what the turn cost (its duration and, when the run
+ * reported one, its token rollup), surface a store fault non-fatally, and set the coarse status. `filtered`
+ * and `failed` also raise the error banner with an actionable line; `aborted` returns to idle with no error
+ * (the user cancelled), having flushed what streamed.
  */
-type TurnResult =
-    | { readonly kind: "ended"; readonly end: TurnEnd }
-    | { readonly kind: "queued" }
-    | { readonly kind: "refused"; readonly error: ClientError }
-    | { readonly kind: "lost"; readonly detail: string };
-
-/**
- * Reduce how the turn ended onto the store for the CURRENT turn (the caller's C1 guard has already
- * dropped a superseded turn's result, so `assistantId` still identifies a live message): flush the
- * streamed text (or the engine's `fallbackText` on a delta-less turn), close any open tool chip of a
- * turn that ended, stamp what the turn cost (its duration and, when the run reported one, its token
- * rollup), surface a store fault non-fatally, and set the coarse status. `filtered`, `failed`, a
- * refusal, and a lost stream also raise the error banner with an actionable line; `aborted` returns to
- * idle with no error (the user cancelled), having flushed what streamed. A refusal comes before the turn
- * opened, so it pops the empty assistant bubble instead.
- */
-function finishTurn(result: TurnResult, assistantId: string, startedAt: number): void {
+function finishTurn(end: TurnEnd): void {
     // The turn is settling: drop any still-pending asks so the docked prompt can never outlive its
     // turn. Each terminal re-emit already settled its own entry during the turn; this is the final
     // sweep for the abort/failure path where a terminal re-emission may never arrive. A pause ends with its turn too.
@@ -871,50 +851,13 @@ function finishTurn(result: TurnResult, assistantId: string, startedAt: number):
     clearTurnPause();
     // The turn is ending — clear any armed interrupt window so it never carries into idle or the next turn.
     disarmInterrupt();
-    switch (result.kind) {
-        case "ended":
-            finishEndedTurn(result.end, assistantId, startedAt);
-            return;
-        case "queued":
-            dropEmptyAssistant(assistantId);
-            setChatStatus("idle");
-            return;
-        case "refused": {
-            dropEmptyAssistant(assistantId);
-            const gone = result.error.type === "http" && result.error.body.error === "not_found";
-            const line = gone ? "This conversation thread is no longer available." : `Could not start the turn: ${describeClientError(result.error)}`;
-            setLastTurnFailure([line]);
-            if (isServerStateError(result.error)) setServerStateError(`${line} — ${detailsHint()}`);
-            else setErrorMsg(`${line} — ${detailsHint()}`);
-            setChatStatus("error");
-            return;
-        }
-        case "lost":
-            // A disconnect does not stop the turn on the server, thus an open call gets no outcome here: an
-            // `error` would contradict what the server records, and the poll mounts that record.
-            commitStream();
-            openTools.clear();
-            setLastTurnFailure([result.detail]);
-            setServerStateError(
-                `The connection to the turn was lost: ${result.detail}. The turn can still run on the server, and the chat reloads it from there. — ${detailsHint()}`,
-            );
-            setChatStatus("error");
-            return;
-        default: {
-            const _exhaustive: never = result;
-            throw new Error(`unhandled turn result: ${JSON.stringify(_exhaustive)}`);
-        }
-    }
-}
-
-/** The {@link finishTurn} branch of a turn that ran, by its final status. */
-function finishEndedTurn(end: TurnEnd, assistantId: string, startedAt: number): void {
+    const id = assistantId;
     switch (end.status) {
         case "done":
             applyFallbackText(end.fallbackText ?? "");
             commitStream();
             drainOpenTools();
-            stampTurnCost(assistantId, startedAt, end.turnUsage);
+            stampTurnCost(assistantId, turnStartedAt, end.turnUsage);
             reportStoreFault(end.storeFailed);
             setChatStatus("idle");
             return;
@@ -925,7 +868,7 @@ function finishEndedTurn(end: TurnEnd, assistantId: string, startedAt: number): 
             applyFallbackText(end.fallbackText ?? "");
             commitStream();
             drainOpenTools();
-            stampTurnCost(assistantId, startedAt, end.turnUsage);
+            stampTurnCost(assistantId, turnStartedAt, end.turnUsage);
             setLastTurnFailure(end.failure?.detailLines ?? ["The model declined this request and stopped the turn."]);
             setErrorMsg(
                 `The model declined this request and stopped the turn (content filter). Switch the chat model ("Switch chat model" in the command palette), then send the message again. — ${detailsHint()}`,
@@ -938,13 +881,13 @@ function finishEndedTurn(end: TurnEnd, assistantId: string, startedAt: number): 
             // alone stands, matching the reload (an abort persists no assistant row). One that streamed
             // output flushes it and carries the `interrupted` marker. Either way `aborted` returns to
             // idle with no error banner — the user cancelled, not a failure.
-            if (isEmptyAssistantShell(assistantId)) {
-                dropEmptyAssistant(assistantId);
+            if (id === null || isEmptyAssistantShell(id)) {
+                if (id !== null) dropEmptyAssistant(id);
             } else {
                 commitStream();
                 drainOpenTools();
-                stampTurnCost(assistantId, startedAt, end.turnUsage);
-                markInterrupted(assistantId);
+                stampTurnCost(id, turnStartedAt, end.turnUsage);
+                markInterrupted(id);
             }
             reportStoreFault(end.storeFailed);
             setChatStatus("idle");
@@ -952,10 +895,10 @@ function finishEndedTurn(end: TurnEnd, assistantId: string, startedAt: number): 
         case "failed":
         case "running": {
             // `running` is a summary read while the server still holds the turn open, after its stream
-            // ended. Nothing more arrives on this stream, thus the surface ends the turn as a failure.
+            // ended. Nothing more arrives for this turn, thus the surface ends the turn as a failure.
             commitStream();
             drainOpenTools();
-            stampTurnCost(assistantId, startedAt, end.turnUsage);
+            stampTurnCost(assistantId, turnStartedAt, end.turnUsage);
             const message = end.failure?.message ?? "The turn ended with no outcome.";
             setLastTurnFailure(end.failure?.detailLines ?? [message]);
             setErrorMsg(`${message} — ${detailsHint()}`);
@@ -975,8 +918,6 @@ function finishEndedTurn(end: TurnEnd, assistantId: string, startedAt: number): 
  * is exercisable offline. Production callers omit the argument.
  */
 export type LoadOpts = {
-    /** The row of a thread, for its `updatedAt`, or `null` when it has no live row. Real: {@link fetchThread}. */
-    readonly fetchThread: (analysisId: string, threadId: string) => ResultAsync<ThreadSummary | null, ClientError>;
     /**
      * One page of the transcript of a thread, as the server replays it: the newest page with no `before`, else
      * the page that the cursor `before` of an earlier page names. Real: {@link fetchMessages}, at the maximum
@@ -987,52 +928,15 @@ export type LoadOpts = {
 
 /** The production {@link LoadOpts}. */
 export const DEFAULT_LOAD_OPTS: LoadOpts = {
-    fetchThread: (analysisId, threadId) => fetchThread(analysisId, threadId),
     fetchMessages: (analysisId, threadId, before) =>
         fetchMessages(analysisId, threadId, before === undefined ? { limit: MAX_TRANSCRIPT_TURNS } : { before, limit: MAX_TRANSCRIPT_TURNS }),
 };
 
-// Monotonic token ordering EVERY asynchronous write to the message store. Two producers write it —
-// `loadMessages` (a replay of the durable pg thread) and `send` (the live turn) — and both interleave
-// freely: two rapid session swaps race their page reads, and a load started at the boot-ready edge is
-// still awaiting the server when the submit gate opens on that same edge. Each claims the token at entry
-// and re-checks it after every await, so the newest operation STARTED wins regardless of which finishes
-// last.
-//
-// The direction is deliberate: a turn supersedes a load. The load replays state the turn is about to
-// append to, while the turn carries the user's live input — so dropping the turn would cost the user
-// their message, whereas dropping the load costs only a re-read: `send` re-fires it after the turn
-// finishes (the thread now carries the appended turn, so the reload is convergent — see `loadedSessionId`),
-// and a later lifecycle edge would re-fire it anyway. `resetHotState` claims the token too, so a load
-// started for a swapped-away session can never repopulate the cleared store.
-//
-// Module-private: only loadMessages / pollOpenThread / send / resetHotState touch it.
+// Monotonic token of the newest transcript load. Two rapid session swaps race their page reads, and the
+// older load can resolve LAST; each load claims the token at entry and re-checks it after every await, so
+// the newest load STARTED wins. `resetHotState` claims the token too, so a load started for a swapped-away
+// session can never repopulate the cleared store.
 let loadGeneration = 0;
-
-// The session id a transcript load has SUCCESSFULLY mounted into the store, or `null` when none has.
-// A load superseded by a boot-edge submit never sets this (the turn bumps `loadGeneration`, dropping
-// the load before its page resolves), so `send` re-fires the load after the turn to mount the prior
-// history that dropped load would have. Keyed by session id so a stale value from a swapped-away
-// session cannot suppress the new session's post-turn reload; `resetHotState` clears it on a swap.
-let loadedSessionId: string | null = null;
-
-// The thread whose transcript the store shows, and its `updatedAt` from a read made BEFORE the transcript
-// read: a write between the two reads then shows as a change at the next check, and is never lost.
-// `undefined` when that row read failed, thus the next check reads the transcript again. `null` when no
-// read mounted a transcript. A different client writes the thread, and the server pushes nothing, thus
-// this stamp is how the poll and the send know that the screen holds less than the model reads.
-let mountedThread: { readonly threadId: string; readonly updatedAt: string | null | undefined } | null = null;
-
-// The sends that have not returned yet, a superseded one included. A load claims a newer token than a send,
-// and a send whose token is gone drops its turn, thus the poll never claims one while this is above 0.
-let sendsInFlight = 0;
-
-const [otherTurn, setOtherTurn] = createSignal(false);
-/**
- * True while a turn runs on the open thread and this client sends none: the turn of a different client,
- * which the poll reads (`GET {T}/turns`). Read reactively for the header.
- */
-export const otherClientTurn = otherTurn;
 
 /**
  * Load a session's transcript from the server (`GET {T}/messages`), replacing whatever was mounted.
@@ -1041,49 +945,24 @@ export const otherClientTurn = otherTurn;
  * {@link MESSAGE_CAP} slice keeps the newest MESSAGES, which is the window the TUI mounts.
  *
  * A thread with no row (404: a freshly minted id whose first turn has not landed) renders empty —
- * correct and expected.
+ * correct and expected. A failed page ends the load with the banner, and the pages read so far are not
+ * mounted: a partial transcript would show a gap in the middle of the window.
  *
  * The store mounts the harness messages of the replay as they are: the renderers read the harness
- * parts, so a reloaded card renders through the same readers as the live one.
+ * parts, so a reloaded card renders through the same readers as the live one. The write goes through
+ * `reconcile` by message id: a message that did not change keeps its object.
  *
- * Concurrency: each call claims a {@link loadGeneration} token at entry and re-checks it after every
- * await; a load superseded by a newer swap silently drops rather than writing a stale transcript.
+ * Gives `true` when the transcript is on screen, and `false` for a failed read or a load that a newer one
+ * superseded.
  */
-export async function loadMessages(analysisId: string, sessionId: string, opts: LoadOpts = DEFAULT_LOAD_OPTS): Promise<void> {
+export async function loadMessages(analysisId: string, sessionId: string, opts: LoadOpts = DEFAULT_LOAD_OPTS): Promise<boolean> {
     const myLoad = ++loadGeneration;
-    const row = await opts.fetchThread(analysisId, sessionId);
-    if (myLoad !== loadGeneration) return; // a newer swap started while the read was in flight — drop it
-    await mountTranscript(analysisId, sessionId, row.isOk() ? (row.value?.updatedAt ?? null) : undefined, myLoad, opts, "report");
-}
-
-/**
- * Read the transcript and mount it under the token `myLoad`, then record the stamp that a read before it
- * gave. `report` raises the load banner on a failed read. `quiet` leaves the screen as it is, for a read
- * that a later poll or a later send makes again.
- *
- * The read takes the newest page, then each next older page while the pages hold fewer than
- * {@link MESSAGE_CAP} messages and an older page exists. A page that fails ends the load with the
- * handling of a failed first read, and the pages read so far are not mounted: a partial transcript
- * would show a gap in the middle of the window.
- *
- * The write goes through `reconcile` by message id: a message that did not change keeps its object, thus
- * its block does not mount again, and a read again after a turn of a different client repaints the new
- * messages alone.
- */
-async function mountTranscript(
-    analysisId: string,
-    sessionId: string,
-    updatedAt: string | null | undefined,
-    myLoad: number,
-    opts: LoadOpts,
-    onFailure: "report" | "quiet",
-): Promise<void> {
     let replayed: ChatMessage[] = [];
     let failure: ClientError | null = null;
     let cursor: string | undefined;
     while (replayed.length < MESSAGE_CAP) {
         const res = await opts.fetchMessages(analysisId, sessionId, cursor);
-        if (myLoad !== loadGeneration) return; // a newer swap started while the read was in flight — drop it
+        if (myLoad !== loadGeneration) return false; // a newer swap started while the read was in flight — drop it
         if (res.isErr()) {
             failure = res.error;
             break;
@@ -1093,147 +972,55 @@ async function mountTranscript(
         cursor = res.value.before;
     }
     if (failure !== null && !(failure.type === "http" && failure.status === 404)) {
-        if (onFailure === "report") {
-            const text = `Failed to load the conversation: ${describeClientError(failure)}`;
-            if (isServerStateError(failure)) setServerStateError(text);
-            else setErrorMsg(text);
-            setChatStatus("error");
-        }
-        return;
+        const text = `Failed to load the conversation: ${describeClientError(failure)}`;
+        if (isServerStateError(failure)) setServerStateError(text);
+        else setErrorMsg(text);
+        setChatStatus("error");
+        return false;
     }
-
-    // Re-checked with no await in between, deliberately: this is the invariant the generation token
-    // exists for — a superseded load must never reach the store — and stating it at the write itself
-    // keeps it true if an await is ever reintroduced above.
-    if (myLoad !== loadGeneration) return;
-    // The cap is in MESSAGES, matching the unit the live append caps by. Record the session this load
-    // mounted so `send` knows the history is already on screen and skips its post-turn reload.
+    // The cap is in MESSAGES, matching the unit the live append caps by.
     setMessages(reconcile(failure === null ? replayed.slice(-MESSAGE_CAP) : [], { key: "id" }));
-    loadedSessionId = sessionId;
-    mountedThread = { threadId: sessionId, updatedAt };
+    return true;
 }
 
-/** True when the store shows the transcript of `threadId` and a row read since then gave a different `updatedAt`. */
-function movedSinceMount(threadId: string, row: ThreadSummary | null): boolean {
-    return mountedThread !== null && mountedThread.threadId === threadId && mountedThread.updatedAt !== (row?.updatedAt ?? null);
-}
-
-/**
- * The reads of {@link pollOpenThread}: the reads of a transcript load, and the turns of the thread. Tests
- * replace each one. Production callers omit the argument.
- */
-export type ThreadPollOpts = LoadOpts & {
-    /** The turns of a thread, the running ones first. Real: `GET {T}/turns` with a page of one. */
-    readonly fetchTurns: (analysisId: string, threadId: string) => ResultAsync<TurnList, ClientError>;
+/** The reads of {@link pollOpenThread}. Tests replace each one. */
+export type ThreadPollOpts = {
+    /** The row of a thread, or `null` when it has no live row. Real: {@link fetchThread}. */
+    readonly fetchThread: (analysisId: string, threadId: string) => ResultAsync<ThreadSummary | null, ClientError>;
 };
 
 /** The production {@link ThreadPollOpts}. */
-export const DEFAULT_THREAD_POLL_OPTS: ThreadPollOpts = {
-    ...DEFAULT_LOAD_OPTS,
-    // The server lists the running turns first, thus a page of one says if any runs.
-    fetchTurns: (analysisId, threadId) => fetchTurns(analysisId, threadId, { page: 0, perPage: 1 }),
-};
+export const DEFAULT_THREAD_POLL_OPTS: ThreadPollOpts = { fetchThread: (analysisId, threadId) => fetchThread(analysisId, threadId) };
 
 /**
- * Read the open thread at a tick of the poll: give its row to the rail, publish {@link otherClientTurn}, and
- * mount the transcript again when the thread changed since the last mount. A different client writes the thread, and the server pushes
- * nothing, thus without this read the screen shows less than the model reads at the next turn.
- *
- * Reads nothing more while a send of this client is in flight: that turn writes the thread itself, and the
- * next tick after it mounts the transcript that the server holds. Mounts only over the transcript of the same
- * thread, thus a read that a session swap outran never writes a different session.
+ * Read the row of the open thread at a tick of the poll, for the rail: its title and its activity. The stream of
+ * the thread carries the turns, thus the poll reads no transcript.
  */
 export async function pollOpenThread(analysisId: string, threadId: string, opts: ThreadPollOpts = DEFAULT_THREAD_POLL_OPTS): Promise<void> {
-    // Observed, not claimed: a poll that finds nothing new must not supersede a load in flight.
-    const seen = loadGeneration;
-    const turns = await opts.fetchTurns(analysisId, threadId);
     const row = await opts.fetchThread(analysisId, threadId);
-    // The rail of the thread is not the message store: a send of this client does not hold it.
     if (row.isOk()) publishThreadRow(threadId, row.value);
-    // A swap, a load, or a send took the store while the reads were in flight.
-    if (seen !== loadGeneration || sendsInFlight > 0) return;
-    setOtherTurn(turns.isOk() && turns.value.turns.some((turn) => turn.status === "running"));
-    if (row.isErr() || !movedSinceMount(threadId, row.value)) return;
-    const myLoad = ++loadGeneration;
-    await mountTranscript(analysisId, threadId, row.value?.updatedAt ?? null, myLoad, opts, "quiet");
 }
 
-// The in-flight turn's local token. Module-private: only `send`/`abort`/`resetHotState` touch it, so the
-// controller's lifetime is owned alongside the state it cancels. Its abort sends the abort of the turn
-// to the server.
-let abortController: AbortController | null = null;
-
-// The in-flight turn's settlement, retained so a retract can await it: the server closes the turn
-// before its stream ends, so awaiting the result IS awaiting the last durable write (the retract must
-// remove the just-written orphan, never race ahead of it), and the result carries `opened`, which
-// decides the durable step. Null when no turn is in flight. The RESOLVING side is a local closure
-// in `send`, so a swap nulling this module ref never strands a waiter mid-await.
-let turnSettled: Promise<TurnResult> | null = null;
-// The in-flight turn's start timestamp, retained so the retract's downgrade path can hand `finishTurn`
-// the duration base `send` otherwise owns as a local.
-let turnStartedAt = 0;
-// Threads whose durable tail-retract faulted and must be retried once before the next send appends.
-// Keyed by thread id (== session id); SURVIVES a session swap (the orphan is on that thread regardless
-// of which session is mounted), so `resetHotState` deliberately does not clear it. The retention is
-// unbounded by design: an entry for a thread never sent to again lives for the process lifetime —
-// accepted, since the cost is one string per abandoned thread. It does NOT survive the process: an
-// orphan whose heal never got a send to ride on stays on the thread, where it reads as an unanswered
-// question — harmless context, which is why the heal is an opportunistic retry rather than durable
-// bookkeeping of its own.
-const pendingRetract = new Set<string>();
-
 // True from the moment an in-flight `retract` passes its entry gate until its `finally`. Folded into
-// `canRetract` so the up-arrow binding disables for the whole sequence, and re-checked at `retract`'s
-// own entry so a concurrent second call is a no-op. This flag — NOT the generation token — is what makes
-// the durable tail removal run at most once: `runDurableRetract` is deliberately left un-token-gated so a
-// session swap mid-retract cannot cancel it (the orphan must still be removed), which leaves re-entry as
-// the one remaining path that would reach it twice — the second removal deleting the thread's NEW,
-// already-answered tail after the first press removed the orphan. Guarding entry closes that path.
+// `canRetract` so the up-arrow binding disables for the whole sequence, thus a second press cannot send
+// a second withdraw.
 let retractInFlight = false;
 
-// The read of a paused turn of the open thread that this client did not send, for example a turn that a recovery
-// runs after a restart of the server (see `watchPausedTurn`). One at a time: one turn holds a thread.
-let watchedTurn: { readonly turnId: string; readonly stop: () => void } | null = null;
-
 /**
- * Clear all hot state for an in-place session swap: cancel any in-flight turn, drop the streamed
- * buffer, the error, the messages, and the per-turn adapter state, and return the status to idle.
- * Idempotent.
+ * Clear all hot state for an in-place session swap: stop the stream of the thread, drop the streamed
+ * buffer, the error, the messages, and the per-turn adapter state, and return the status to idle. A turn
+ * runs on in the server: the stream of the next open of the thread reads it. Idempotent.
  */
 export function resetHotState(): void {
     // Claim the store-write token so a transcript load still awaiting the server for the OLD session
     // drops instead of repopulating the store we are about to clear.
     loadGeneration++;
-    // The cleared store no longer holds any session's history, so forget which session was mounted —
-    // otherwise a swap back to it could suppress the post-turn reload that would remount its history.
-    loadedSessionId = null;
-    mountedThread = null;
-    setOtherTurn(false);
-    abortController?.abort();
-    // C1: null the token AFTER aborting so an in-flight turn's controller no longer matches its
-    // captured `myTurn` — the result/late-frame guards in `send` then drop everything that turn
-    // still streams, covering a reset that is NOT followed by a new send (a new send would otherwise
-    // replace the token and supersede the old turn on its own).
-    abortController = null;
-    currentAssistantId = null;
-    currentSessionId = null;
-    currentAnalysisId = null;
-    turnMessages = [];
-    openTools.clear();
-    deepestSubAgentDepth = 0;
-    // Forget the superseded turn's settlement/duration bases; the send that owns them still resolves
-    // its own local promise, so a retract already awaiting it is never stranded by this null.
-    turnSettled = null;
-    turnStartedAt = 0;
-    // Drop any pending asks so a swap/abort mid-decision never leaves a stale docked prompt. The same holds for a
-    // pause, and the read of a paused turn of the swapped-away thread stops.
+    closeThreadStream();
+    closeTurnState();
+    // Drop any pending asks so a swap mid-decision never leaves a stale docked prompt. The same holds for a pause.
     clearTurnAsks();
-    watchedTurn?.stop();
-    watchedTurn = null;
     clearTurnPause();
     clearBackground();
-    // Clear any armed interrupt window — a swap ends the turn it belonged to.
-    disarmInterrupt();
     setStreamPartId(null);
     setStreamText("");
     setErrorMsg(null);
@@ -1243,607 +1030,346 @@ export function resetHotState(): void {
     setMessages([]);
 }
 
-/**
- * How {@link send} reaches the server. Tests replace each call, so a turn runs offline (no server, no
- * model, no credits). Production callers omit the argument.
- */
-export type SendOpts = {
-    /**
-     * Send the message that opens a turn, and read the frames of the turn that it opened: `POST {T}/chat`, then
-     * `GET {T}/turns/:turnId/stream`. A message that joined the inbox of a turn of a different client gives `queued`.
-     */
-    readonly startTurn: (analysisId: string, threadId: string, messageId: string, message: string) => ResultAsync<TurnOpening, ClientError>;
-    /** Send a message while a turn of this client runs: `POST {T}/chat`. Real: {@link sendMessage}. */
-    readonly postMessage: (analysisId: string, threadId: string, messageId: string, message: string) => ResultAsync<SendMessageResponse, ClientError>;
-    /** Stop the turn on the server: `POST {T}/turns/:turnId/abort`. Real: the client `abortTurn`. */
-    readonly abortTurn: (analysisId: string, threadId: string, turnId: string) => ResultAsync<unknown, ClientError>;
-    /** The summary of the ended turn: `GET {T}/turns/:turnId?wait=end`. Real: {@link fetchEndedTurn}. */
+/** Forget the live turn: the frame sink and the per-turn adapter state. */
+function closeTurnState(): void {
+    disarmInterrupt();
+    currentTurnId = null;
+    assistantId = null;
+    abortSent = false;
+    turnTerminal = {};
+    turnMessages = [];
+    openTools.clear();
+    deepestSubAgentDepth = 0;
+    turnStartedAt = 0;
+}
+
+/** How the stream of the open thread reaches the server. Tests replace each call. Production callers omit the argument. */
+export type ThreadStreamOpts = {
+    /** The events of the thread after `after`: `GET {T}/stream` with `Last-Event-ID`. Real: {@link streamThread}. */
+    readonly streamThread: (
+        analysisId: string,
+        threadId: string,
+        after: string | null,
+        signal: AbortSignal,
+    ) => ResultAsync<AsyncGenerator<Result<ThreadStreamEvent, ClientError>>, ClientError>;
+    /** The background calls of the thread at the open: `GET {T}/background`. Real: {@link fetchBackground}. */
+    readonly fetchBackground: (analysisId: string, threadId: string) => ResultAsync<BackgroundList, ClientError>;
+    /** The summary of an ended turn, with its remedy: `GET {T}/turns/:turnId?wait=end`. Real: {@link fetchEndedTurn}. */
     readonly fetchTurn: (analysisId: string, threadId: string, turnId: string) => ResultAsync<TurnSummary, ClientError>;
-    /** The frames of the turn again, from its start: `GET {T}/turns/:turnId/stream`. Real: {@link readChatTurn}. */
-    readonly rereadTurn: (analysisId: string, threadId: string, turnId: string) => ResultAsync<AsyncGenerator<Result<ChatFrame, ClientError>>, ClientError>;
-    /**
-     * Re-mount the thread after the turn when the initial transcript load was superseded by this
-     * turn's boot-edge submit (see {@link send}). Real: {@link loadMessages}.
-     */
-    readonly reloadTranscript: (analysisId: string, sessionId: string) => Promise<void>;
-    /**
-     * Guarded heal of a pending removal a prior retract left for this thread — retried once before this
-     * send appends (see {@link retract}). It removes the tail turn only while it has no assistant row.
-     * Real: `POST {T}/retract` with `ifOrphan`.
-     */
-    readonly healRetract: (analysisId: string, threadId: string) => ResultAsync<RetractResponse, ClientError>;
-    /**
-     * The reads of the check before the turn: the row of the thread, then its transcript when a different
-     * client wrote the thread since the last mount. Real: {@link DEFAULT_LOAD_OPTS}.
-     */
-    readonly transcript: LoadOpts;
+    /** Wait `ms`, or less when `signal` aborts. Real: `Promise.sleep` with the abort. */
+    readonly sleep: (ms: number, signal: AbortSignal) => Promise<void>;
 };
 
-/** What a message that opens a turn became: the turn and its frames, or a place in the inbox of a turn of a different client. */
-export type TurnOpening =
-    | { readonly kind: "started"; readonly turnId: string; readonly frames: AsyncGenerator<Result<ChatFrame, ClientError>> }
-    | { readonly kind: "queued"; readonly turnId: string };
+/** The production {@link ThreadStreamOpts}. */
+export const DEFAULT_THREAD_STREAM_OPTS: ThreadStreamOpts = {
+    streamThread: (analysisId, threadId, after, signal) => streamThread(analysisId, threadId, after, signal),
+    fetchBackground: (analysisId, threadId) => fetchBackground(analysisId, threadId),
+    fetchTurn: (analysisId, threadId, turnId) => fetchEndedTurn(analysisId, threadId, turnId),
+    sleep: (ms, signal) => sleepUntilAbort(ms, signal),
+};
+
+/** Wait `ms`, and end early when `signal` aborts. */
+function sleepUntilAbort(ms: number, signal: AbortSignal): Promise<void> {
+    return new Promise((resolve) => {
+        if (signal.aborted) {
+            resolve();
+            return;
+        }
+        const stop = runAfter(
+            ms,
+            () => {
+                signal.removeEventListener("abort", onAbort);
+                resolve();
+            },
+            { unref: true },
+        );
+        const onAbort = (): void => {
+            stop();
+            resolve();
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+    });
+}
+
+/** The first wait before the stream of a thread opens again after a break, and the longest one. The wait doubles between the two. */
+const STREAM_RETRY_FIRST_MS = 1_000;
+const STREAM_RETRY_MAX_MS = 10_000;
+
+/**
+ * Open a conversation: load its transcript, then read the stream of the thread, which is the one writer of the live
+ * state from then on. A load that a newer one superseded opens no stream. Resolves when the stream stops: at a swap
+ * ({@link resetHotState}), or at the open of a different thread.
+ */
+export async function openConversation(
+    analysisId: string,
+    threadId: string,
+    opts: { readonly load?: LoadOpts; readonly stream?: ThreadStreamOpts } = {},
+): Promise<void> {
+    const mounted = await loadMessages(analysisId, threadId, opts.load);
+    if (!mounted) return;
+    await openThreadStream(analysisId, threadId, opts.stream);
+}
+
+/**
+ * Read the stream of the thread until {@link closeThreadStream} or the open of a different thread. A break opens the
+ * stream again from the cursor of the last event, after a wait of 1 s, 2 s, 4 s, up to 10 s, thus no event comes two
+ * times. The background calls of the thread come first, from their list.
+ */
+export async function openThreadStream(analysisId: string, threadId: string, opts: ThreadStreamOpts = DEFAULT_THREAD_STREAM_OPTS): Promise<void> {
+    closeThreadStream();
+    const mine = { analysisId, threadId, controller: new AbortController() };
+    threadStream = mine;
+    const { signal } = mine.controller;
+    (await opts.fetchBackground(analysisId, threadId)).match(
+        (list) => {
+            if (threadStream === mine) setBackgroundItems(list.items);
+        },
+        (e) => getLogger("chat").debug({ threadId, err: describeClientError(e) }, "the background calls of the thread could not be read"),
+    );
+    // A function and not an inline test: a swap changes `threadStream` during each await below.
+    const current = (): boolean => threadStream === mine && !signal.aborted;
+    let cursor: string | null = null;
+    let breaks = 0;
+    while (current()) {
+        const opened = await opts.streamThread(analysisId, threadId, cursor, signal);
+        if (opened.isOk()) {
+            for await (const item of opened.value) {
+                if (!current()) return;
+                if (item.isErr()) {
+                    if (item.error.type === "bad_json") getLogger("chat").warn({ detail: item.error.detail }, "thread event dropped: it is not JSON");
+                    continue;
+                }
+                breaks = 0;
+                await applyThreadEvent(item.value, mine, opts);
+                cursor = item.value.cursor;
+            }
+        } else if (opened.error.type !== "aborted") {
+            getLogger("chat").debug({ threadId, err: describeClientError(opened.error) }, "the stream of the thread could not open");
+        }
+        if (!current()) return;
+        breaks += 1;
+        await opts.sleep(Math.min(STREAM_RETRY_MAX_MS, STREAM_RETRY_FIRST_MS * 2 ** (breaks - 1)), signal);
+    }
+}
+
+/** Stop the stream of the open thread. */
+export function closeThreadStream(): void {
+    threadStream?.controller.abort();
+    threadStream = null;
+}
+
+/** Apply one event of the stream of the thread to the store. */
+async function applyThreadEvent(event: ThreadStreamEvent, stream: NonNullable<typeof threadStream>, opts: ThreadStreamOpts): Promise<void> {
+    switch (event.type) {
+        case "turn-started":
+            // A turn whose end the stream did not give (a cursor at a later turn after a break) ends here.
+            if (currentTurnId !== null && currentTurnId !== event.turnId) {
+                commitStream();
+                closeTurnState();
+            }
+            if (currentTurnId === event.turnId) return;
+            currentTurnId = event.turnId;
+            turnStartedAt = Number.isNaN(Date.parse(event.openedAt)) ? Date.now() : Date.parse(event.openedAt);
+            setErrorMsg(null);
+            setLastTurnFailure(null);
+            setChatStatus("busy");
+            return;
+        case "frame":
+            if (event.turnId === currentTurnId) applyServerFrame(event.frame);
+            return;
+        case "turn-ended": {
+            if (event.turnId !== currentTurnId) return;
+            const summary = await opts.fetchTurn(stream.analysisId, stream.threadId, event.turnId);
+            if (threadStream !== stream || currentTurnId !== event.turnId) return;
+            // A wake turn has no summary in the registry of the server: the outcome of the stream ends it.
+            finishTurn(summary.isOk() && summary.value.status !== "running" ? summary.value : endOfStream(event.outcome));
+            closeTurnState();
+            return;
+        }
+        case "item":
+            applyItemState(event.itemId, event.state);
+            return;
+        case "background-item":
+            upsertBackgroundItem(event.item);
+            noteBackgroundState(event.item);
+            return;
+        default: {
+            const _exhaustive: never = event;
+            throw new Error(`unhandled thread event: ${JSON.stringify(_exhaustive)}`);
+        }
+    }
+}
+
+/** The end of a turn whose summary the server does not hold: the outcome of the stream, with what its terminal frame said. */
+function endOfStream(outcome: ThreadTurnOutcome): TurnEnd {
+    const end: TurnEnd = { status: outcome };
+    if (turnTerminal.turnUsage !== undefined) end.turnUsage = turnTerminal.turnUsage;
+    if (turnTerminal.error !== undefined) end.failure = { message: turnTerminal.error, detailLines: [turnTerminal.error] };
+    return end;
+}
+
+/**
+ * The delivery state of a message of this client from an `item` event. `taken` changes nothing here: the
+ * `message-start` of the message moves it to its place. A message that a stop withdrew was not delivered, and a
+ * message that a stop returned waits again.
+ */
+function applyItemState(itemId: string, state: ThreadItemState): void {
+    switch (state) {
+        case "queued":
+        case "returned":
+            setDelivery(itemId, "queued");
+            return;
+        case "withdrawn":
+            setDelivery(itemId, "not_delivered");
+            return;
+        case "taken":
+            return;
+        default: {
+            const _exhaustive: never = state;
+            throw new Error(`unhandled item state: ${JSON.stringify(_exhaustive)}`);
+        }
+    }
+}
+
+/** Write the state of a background call, and the turn that took its end, on the tool block of the call. */
+function noteBackgroundState(item: BackgroundItem): void {
+    setMessages(
+        produce((msgs) => {
+            for (const msg of msgs) {
+                const index = msg.parts.findIndex((part) => part.type === "tool-call" && part.toolCallId === item.toolCallId);
+                const part = msg.parts[index];
+                if (part?.type !== "tool-call") continue;
+                // Fresh object so Solid reconciles the edit.
+                msg.parts[index] = { ...part, backgroundState: item.state, backgroundEndedInTurnId: item.endedInTurnId };
+                return;
+            }
+        }),
+    );
+}
+
+/** How {@link send} reaches the server. Tests replace it. Production callers omit the argument. */
+export type SendOpts = {
+    /** `POST {T}/chat`. Real: {@link sendMessage}. */
+    readonly postMessage: (analysisId: string, threadId: string, messageId: string, message: string) => ResultAsync<SendMessageResponse, ClientError>;
+};
 
 /** The production {@link SendOpts}. */
 export const DEFAULT_SEND_OPTS: SendOpts = {
-    startTurn: (analysisId, threadId, messageId, message) =>
-        sendMessage(analysisId, threadId, { messageId, message }).andThen((sent): ResultAsync<TurnOpening, ClientError> =>
-            sent.disposition === "queued"
-                ? okAsync({ kind: "queued", turnId: sent.turnId })
-                : readChatTurn(analysisId, threadId, sent.turnId).map((frames): TurnOpening => ({ kind: "started", turnId: sent.turnId, frames })),
-        ),
     postMessage: (analysisId, threadId, messageId, message) => sendMessage(analysisId, threadId, { messageId, message }),
-    abortTurn: (analysisId, threadId, turnId) => abortTurn(analysisId, threadId, turnId),
-    fetchTurn: (analysisId, threadId, turnId) => fetchEndedTurn(analysisId, threadId, turnId),
-    rereadTurn: (analysisId, threadId, turnId) => readChatTurn(analysisId, threadId, turnId),
-    reloadTranscript: (analysisId, sessionId) => loadMessages(analysisId, sessionId),
-    healRetract: (analysisId, threadId) => retractTurn(analysisId, threadId, { ifOrphan: true }),
-    transcript: DEFAULT_LOAD_OPTS,
 };
 
-/** How many times a turn reads its frames again after a lost connection. */
-const TURN_REREAD_LIMIT = 3;
-
 /**
- * Run one turn on the server and drive its stream: each frame goes to `onFrame`, the abort of `signal`
- * sends the abort of the turn, and the summary of the turn ends it. The turn does not stop when the
- * client stops reading, thus the abort is the one way to stop it, and the stream is read to its end.
- * A connection that breaks reads the turn again from its start: `onRestart` clears what the frames built,
- * and each frame applies again.
- *
- * It never rejects: each failure is a {@link TurnResult}.
- */
-async function driveTurn(
-    turn: {
-        analysisId: string;
-        threadId: string;
-        messageId: string;
-        userText: string;
-        signal: AbortSignal;
-        onFrame: (frame: ChatFrame) => void;
-        onRestart: () => void;
-        onOpened: () => void;
-    },
-    opts: SendOpts,
-): Promise<TurnResult> {
-    const started = await opts.startTurn(turn.analysisId, turn.threadId, turn.messageId, turn.userText);
-    if (started.isErr()) return { kind: "refused", error: started.error };
-    if (started.value.kind === "queued") return { kind: "queued" };
-    const { turnId, frames } = started.value;
-    turn.onOpened();
-
-    const sendAbort = (): void => {
-        void opts.abortTurn(turn.analysisId, turn.threadId, turnId).match(
-            () => undefined,
-            (e) => getLogger("chat").warn({ turnId, err: describeClientError(e) }, "the abort of the turn did not reach the server"),
-        );
-    };
-    // An abort that came while the turn was opening has no id to name until now.
-    if (turn.signal.aborted) sendAbort();
-    else turn.signal.addEventListener("abort", sendAbort, { once: true });
-
-    let terminal: ChatFrame | null = null;
-    let broken: string | null;
-    let stream = frames;
-    for (let rereads = 0; ; rereads += 1) {
-        broken = null;
-        for await (const item of stream) {
-            if (item.isErr()) {
-                // A frame that is not JSON is skipped; a broken connection is the last item of the stream.
-                if (item.error.type === "bad_json") getLogger("chat").warn({ turnId, detail: item.error.detail }, "chat frame dropped: it is not JSON");
-                else broken = describeClientError(item.error);
-                continue;
-            }
-            const frame = item.value;
-            // oxlint-disable-next-line no-useless-assignment -- `terminal` is read after the loop on every path that leaves it; only the path that reads the stream again discards it, on purpose
-            if (frame.type === "finish" || frame.type === "error") terminal = frame;
-            else turn.onFrame(frame);
-        }
-        if (broken === null || rereads >= TURN_REREAD_LIMIT) break;
-        // The server keeps the frames of the turn, thus a new read gives each frame again from the start.
-        const again = await opts.rereadTurn(turn.analysisId, turn.threadId, turnId);
-        if (again.isErr()) {
-            getLogger("chat").warn({ turnId, err: describeClientError(again.error) }, "the turn could not be read again after a lost connection");
-            break;
-        }
-        getLogger("chat").info({ turnId, rereads: rereads + 1 }, "the turn is read again after a lost connection");
-        turn.onRestart();
-        terminal = null;
-        stream = again.value;
-    }
-    turn.signal.removeEventListener("abort", sendAbort);
-
-    const summary = await opts.fetchTurn(turn.analysisId, turn.threadId, turnId);
-    if (summary.isOk() && summary.value.status !== "running") return { kind: "ended", end: summary.value };
-    // The summary is the one source of the outcome. When it cannot be read, the terminal frame still
-    // tells how the turn ended. A `finish` frame ends `done`, `filtered`, and `aborted` turns alike, and
-    // only this client's own abort tells them apart.
-    if (terminal?.type === "finish") {
-        return {
-            kind: "ended",
-            end: { status: turn.signal.aborted ? "aborted" : "done", turnUsage: terminal.turnUsage },
-        };
-    }
-    if (terminal?.type === "error")
-        return { kind: "ended", end: { status: "failed", failure: { message: terminal.message, detailLines: [terminal.message] } } };
-    return {
-        kind: "lost",
-        detail: broken ?? (summary.isErr() ? describeClientError(summary.error) : "the stream ended while the turn still runs on the server"),
-    };
-}
-
-/**
- * Send a user turn through the local server. Owns the turn-scoped {@link AbortController} so
- * {@link abort} (and a session swap) can cancel it. Flow: push the user message → open the assistant
- * turn → `POST {A}/chat` and feed each frame of its stream to {@link applyServerFrame} → reduce the
- * result onto the store. The thread id equals the session id.
- *
- * TURN-GENERATION GUARD: the fresh {@link AbortController} instance IS this turn's identity token. A
- * session swap or {@link resetHotState} replaces (or nulls) the module `abortController` mid-flight —
- * while the OLD turn is still unwinding on the server, a NEW turn can already be streaming into a new
- * session. So every frame this turn streams flows through one guarded sink that drops it once the token
- * no longer matches, and the result is dropped on the same check — a superseded turn NEVER touches the
- * new turn's streaming signals, status, error, or messages. Its writes already ran (correctly) on the
- * server on the old thread; the only remaining work is UI-visible, so dropping it is exactly right.
- *
- * Before the turn, the transcript is read again when a different client wrote the thread since the last
- * mount, thus the screen holds what the model reads.
+ * Send a message of the user. The message shows at once as `sending`, and the answer of the server makes it
+ * `queued` when a turn runs, or delivered when it opened a turn. The stream of the thread does the rest: the
+ * turn, its frames, and the move of a queued message to the place where a turn took it. A refusal leaves the
+ * message `not_delivered` and raises the banner.
  */
 export async function send(turn: { sessionId: string; analysisId: string; userText: string }, opts: SendOpts = DEFAULT_SEND_OPTS): Promise<void> {
-    if (abortController !== null && currentSessionId === turn.sessionId) {
-        await queueMessage(turn, opts);
-        return;
-    }
-    sendsInFlight += 1;
-    try {
-        await sendTurn(turn, opts);
-    } finally {
-        sendsInFlight -= 1;
-    }
-}
-
-/** The body of {@link send}, which counts it in {@link sendsInFlight} on each exit. */
-async function sendTurn(turn: { sessionId: string; analysisId: string; userText: string }, opts: SendOpts): Promise<void> {
-    setErrorMsg(null);
-    setLastTurnFailure(null);
-
-    // Claim the store-write token BEFORE any awaited or store-writing step in this send. `Chat` fires
-    // `loadMessages` the instant boot reaches `ready` — the same instant `handleSubmit`'s gate opens — so
-    // a message pre-typed during the boot animation lands while that load is still awaiting its read.
-    // Without this claim the load's trailing `setMessages` would replace the store wholesale, deleting the
-    // user's message and the in-flight assistant turn and stranding `currentAssistantId` on a message no
-    // longer mounted (every later part would then silently no-op). Same hazard on an in-place session swap.
-    // Claimed ahead of the heal below so the heal's await sits inside this turn's token-owned sequence.
-    const myTurnLoad = ++loadGeneration;
-
-    // Heal a pending durable retract for this thread before this turn appends: a prior retract's tail
-    // removal faulted, possibly leaving an orphan turn on the thread. Retry it ONCE — success removes
-    // the orphan; a second failure just proceeds (an unanswered orphan is harmless context, and a
-    // transient fault must never wedge the conversation). Rare by construction: the flag is set
-    // only by a failed retract. The retry goes through the GUARDED heal, which declines when the tail is
-    // an answered turn — the failure that scheduled it cannot tell a rolled-back retract from one whose
-    // commit landed but lost its acknowledgement, and only the second read distinguishes them.
-    if (pendingRetract.has(turn.sessionId)) {
-        pendingRetract.delete(turn.sessionId);
-        await opts.healRetract(turn.analysisId, turn.sessionId).match(
-            (result) => {
-                if (result.kind !== "retracted")
-                    getLogger("chat").debug({ threadId: turn.sessionId, kind: result.kind }, "pending retract heal removed nothing");
-            },
-            (e) => getLogger("chat").debug({ err: describeClientError(e), threadId: turn.sessionId }, "pending retract heal failed; proceeding with send"),
-        );
-        // The heal is awaited work inside this token-claimed sequence, so the swap re-check after it is
-        // mandatory: during the await a session swap's `resetHotState` can claim a newer token and clear
-        // the store. Bail quietly — the user swapped away mid-send. Falling through would push this
-        // session's message straight into the swapped-in session's cleared store: `pushUserMessage` below
-        // is a synchronous write with no further token check.
-        if (loadGeneration !== myTurnLoad) return;
-    }
-
-    // A different client can have written the thread since the last mount. With no mount of this thread
-    // there is nothing to compare, and the post-turn reload below mounts it. The mount runs under this
-    // turn's token, thus it neither supersedes this turn nor survives a swap, and each await is followed
-    // by the same re-check as the heal above.
-    if (mountedThread?.threadId === turn.sessionId) {
-        const row = await opts.transcript.fetchThread(turn.analysisId, turn.sessionId);
-        if (loadGeneration !== myTurnLoad) return;
-        if (row.isOk() && movedSinceMount(turn.sessionId, row.value)) {
-            await mountTranscript(turn.analysisId, turn.sessionId, row.value?.updatedAt ?? null, myTurnLoad, opts.transcript, "quiet");
-            if (loadGeneration !== myTurnLoad) return;
-        }
-    }
-
-    const messageId = randomUUIDv7();
-    pushUserMessage(messageId, turn.userText, "sending");
-    const assistantId = startAssistantTurn(turn.sessionId);
-    // The scope of the report-children refresh that a report spawn of this turn pokes, and of a retract.
-    currentAnalysisId = turn.analysisId;
-    setChatStatus("busy");
-    const startedAt = Date.now();
-
-    abortController = new AbortController();
-    // The controller instance is this turn's token. Captured once; the module `abortController`
-    // may be reassigned/nulled by a swap or reset while this turn is in flight.
-    const myTurn = abortController;
-
-    // Retain this turn's settlement + duration base so a retract can await the turn (the close lands
-    // before the stream ends) and decide the durable step. `settleTurn` is a LOCAL closure so it
-    // resolves the waiter regardless of a swap nulling the module `turnSettled` mid-flight.
-    let settleTurn!: (r: TurnResult) => void;
-    turnSettled = new Promise<TurnResult>((resolve) => {
-        settleTurn = resolve;
-    });
-    turnStartedAt = startedAt;
-
-    // `driveTurn` is contractually non-rejecting — every failure returns a `TurnResult`. But `turnSettled`
-    // is awaited by the retract path, so this promise MUST settle on EVERY exit: a contract-violating throw
-    // that skipped `settleTurn` below would hang a waiting retract forever with the status stuck busy.
-    const result: TurnResult = await driveTurn(
-        {
-            analysisId: turn.analysisId,
-            threadId: turn.sessionId,
-            messageId,
-            userText: turn.userText,
-            signal: myTurn.signal,
-            // Every frame this turn streams passes through here. Once a swap/reset supersedes the turn
-            // (`abortController !== myTurn`), late frames are dropped at this one boundary, so a stale turn
-            // can never write the new turn's streaming signals or store.
-            onFrame: (frame) => {
-                if (abortController === myTurn) applyServerFrame(frame);
-            },
-            onRestart: () => {
-                if (abortController === myTurn) restartAssistantTurn();
-            },
-            onOpened: () => {
-                if (abortController === myTurn) setDelivery(messageId, null);
-            },
-        },
-        opts,
-    ).catch((cause: unknown): TurnResult => ({ kind: "lost", detail: describeCause(cause) }));
-
-    // Settle the retained turn promise BEFORE the supersession guard: a retract IS a superseding writer
-    // (it claimed the token to abort this turn) and must still observe this result — it awaits
-    // `turnSettled` to read `opened` and decide the durable step. `settleTurn` is the local
-    // closure, so this resolves even when a swap has nulled the module `turnSettled`.
-    settleTurn(result);
-
-    // C1: the turn was superseded while it unwound — drop the result whole. Its store-fault notice is
-    // dropped too: it would otherwise fire over the new session's UI. The token re-check is the same rule
-    // from the other producer's side: any store-writing operation started after this turn owns the store
-    // now — a retract that claimed the token takes over this turn's teardown entirely.
-    if (abortController !== myTurn || loadGeneration !== myTurnLoad) return;
-
-    if (result.kind === "queued") setDelivery(messageId, "queued");
-    else if (result.kind === "refused") setDelivery(messageId, "not_delivered");
-    // A `message-start` of the turn can name a later assistant message than the shell that the send opened.
-    finishTurn(result, currentAssistantId ?? assistantId, startedAt);
-
-    // The turn is settled. Nulling the token drops any later straggler at the guarded sink; the per-turn
-    // adapter state is cleared alongside so nothing dangles at the finished turn.
-    abortController = null;
-    currentAssistantId = null;
-    currentSessionId = null;
-    currentAnalysisId = null;
-    turnMessages = [];
-    turnSettled = null;
-    turnStartedAt = 0;
-
-    // Retry a transcript load THIS turn superseded. `Chat` fires the initial load at the boot-ready
-    // edge — the same instant the submit gate opens — so a message pre-typed while booting bumps
-    // `loadGeneration` and drops that load before its read resolves, leaving the prior history
-    // unmounted until a manual session swap. The appended turn is now in the pg thread, so the reload
-    // is convergent: it re-mounts the history plus this turn. Skipped when a load already completed for
-    // this session (the history is already on screen) — the reload replaces the store wholesale, so
-    // re-running it on every turn would needlessly remount and repaint the whole window.
-    if (loadedSessionId !== turn.sessionId) {
-        await opts.reloadTranscript(turn.analysisId, turn.sessionId);
-    }
-}
-
-/**
- * Send a message while a turn of this client runs. The message shows at the tail as `sending`, and the answer of the
- * server makes it `queued`: the turn takes it at its next step boundary, and its `message-start` moves it to that
- * place. A message that opened a new turn, because the turn ended in between, is delivered, and the poll mounts that
- * turn. A failed post leaves the message `not_delivered`, with a notice.
- */
-async function queueMessage(turn: { sessionId: string; analysisId: string; userText: string }, opts: SendOpts): Promise<void> {
-    const messageId = randomUUIDv7();
     const myLoad = loadGeneration;
+    const messageId = randomUUIDv7();
+    if (currentTurnId === null) {
+        setErrorMsg(null);
+        setLastTurnFailure(null);
+    }
     pushUserMessage(messageId, turn.userText, "sending");
     const sent = await opts.postMessage(turn.analysisId, turn.sessionId, messageId, turn.userText);
     // A swap cleared the store, and the message of the old thread is gone with it.
-    if (myLoad !== loadGeneration || currentSessionId !== turn.sessionId) return;
+    if (myLoad !== loadGeneration) return;
     sent.match(
         (answer) => setDelivery(messageId, answer.disposition === "queued" ? "queued" : null),
         (e) => {
             setDelivery(messageId, "not_delivered");
-            notify({ kind: "error", text: `Could not send the message: ${describeClientError(e)}` });
+            const gone = e.type === "http" && e.body.error === "not_found";
+            const line = gone ? "This conversation thread is no longer available." : `Could not send the message: ${describeClientError(e)}`;
+            setLastTurnFailure([line]);
+            if (isServerStateError(e)) setServerStateError(`${line} — ${detailsHint()}`);
+            else setErrorMsg(`${line} — ${detailsHint()}`);
+            if (currentTurnId === null) setChatStatus("error");
         },
     );
 }
 
-/** Cancel the in-flight turn, if any (the abort keybinding): the abort of its token sends the abort of the turn to the server. */
-export function abort(): void {
-    abortController?.abort();
-    // Once the turn's abort is fired there is nothing left to interrupt, so disarm the double-press
-    // window now — the status hint falls back to its resting form immediately rather than staying
-    // accented through the turn's unwind. `finishTurn` disarms on settlement as a backstop; disarming
-    // here on ctrl+c's abort path is equally correct for the same reason. Idempotent, so the two never clash.
-    disarmInterrupt();
-}
-
-/** How {@link watchPausedTurn} and {@link stopPausedTurn} reach the server. Tests replace each call. */
-export type PausedTurnOpts = {
-    /** The frames of the turn from its start, live until the turn ends: `GET {T}/turns/:turnId/stream`. Real: {@link readChatTurn}. */
-    readonly readTurn: (
-        analysisId: string,
-        threadId: string,
-        turnId: string,
-        signal: AbortSignal,
-    ) => ResultAsync<AsyncGenerator<Result<ChatFrame, ClientError>>, ClientError>;
+/** How {@link abort} and {@link stopPausedTurn} reach the server. Tests replace it. */
+export type AbortOpts = {
     /** Stop the turn: `POST {T}/turns/:turnId/abort`. Real: the client `abortTurn`. */
     readonly abortTurn: (analysisId: string, threadId: string, turnId: string) => ResultAsync<unknown, ClientError>;
 };
 
-/** The production {@link PausedTurnOpts}. */
-export const DEFAULT_PAUSED_TURN_OPTS: PausedTurnOpts = {
-    readTurn: (analysisId, threadId, turnId, signal) => readChatTurn(analysisId, threadId, turnId, signal),
-    abortTurn: (analysisId, threadId, turnId) => abortTurn(analysisId, threadId, turnId),
-};
+/** The production {@link AbortOpts}. */
+export const DEFAULT_ABORT_OPTS: AbortOpts = { abortTurn: (analysisId, threadId, turnId) => abortTurn(analysisId, threadId, turnId) };
 
 /**
- * Read again a paused turn of the open thread that this client does not stream, and dock its pause prompt. The poll
- * calls it when the paused work of the analysis holds a turn of the open thread, for example a turn that a recovery
- * runs after a restart of the server.
- *
- * The read takes the `data-pause` frames of the turn alone, of the root agent and of each sub-agent. The transcript
- * stays the one that the server stores: the poll mounts it again when the thread changes, the same as for the turn
- * of a different client. When the turn ends, its stream ends, and the prompt goes.
- *
- * It does nothing while this client sends a turn, because the frames of that turn dock the prompt already, and
- * nothing for the turn that it reads already. It never rejects.
+ * Stop the live turn of the open thread (the abort keybinding). The stop ends the turn only: a background call of
+ * the turn runs on, and the activity panel stops it. The end of the turn comes on the stream.
  */
-export async function watchPausedTurn(analysisId: string, threadId: string, turnId: string, opts: PausedTurnOpts = DEFAULT_PAUSED_TURN_OPTS): Promise<void> {
-    if (sendsInFlight > 0 || watchedTurn?.turnId === turnId) return;
-    watchedTurn?.stop();
-    const controller = new AbortController();
-    const mine = { turnId, stop: () => controller.abort() };
-    watchedTurn = mine;
-    const reading = await opts.readTurn(analysisId, threadId, turnId, controller.signal);
-    if (reading.isErr()) {
-        getLogger("chat").debug({ turnId, err: describeClientError(reading.error) }, "a paused turn could not be read again");
-        if (watchedTurn === mine) watchedTurn = null;
-        return;
-    }
-    for await (const item of reading.value) {
-        if (controller.signal.aborted) break;
-        if (item.isErr()) continue;
-        const pause = pausePartOf(item.value);
-        if (pause !== null && pause.workId === turnId) notePausePart({ analysisId, threadId }, pause);
-    }
-    // A stop that a session swap made already cleared the cell, and the cell can hold a newer turn by now.
-    if (watchedTurn !== mine) return;
-    watchedTurn = null;
-    clearTurnPause(turnId);
+export function abort(opts: AbortOpts = DEFAULT_ABORT_OPTS): void {
+    const stream = threadStream;
+    const turnId = currentTurnId;
+    // Once the turn's abort is fired there is nothing left to interrupt, so disarm the double-press
+    // window now — the status hint falls back to its resting form immediately rather than staying
+    // accented through the turn's unwind.
+    disarmInterrupt();
+    if (stream === null || turnId === null || abortSent) return;
+    abortSent = true;
+    void opts.abortTurn(stream.analysisId, stream.threadId, turnId).match(
+        () => undefined,
+        (e) => notify({ kind: "error", text: `Could not stop the turn: ${describeClientError(e)}` }),
+    );
 }
 
-/**
- * Stop the turn of the pause prompt. The turn that this client sends stops through its own abort, thus its stream
- * ends as aborted. A turn that this client only reads stops through the abort route of the server.
- */
-export function stopPausedTurn(scope: { analysisId: string; threadId: string; turnId: string }, opts: PausedTurnOpts = DEFAULT_PAUSED_TURN_OPTS): void {
-    if (watchedTurn?.turnId !== scope.turnId) {
-        abort();
-        return;
-    }
+/** Stop the turn of the pause prompt. The stream ends the turn as aborted, and the prompt goes. */
+export function stopPausedTurn(scope: { analysisId: string; threadId: string; turnId: string }, opts: AbortOpts = DEFAULT_ABORT_OPTS): void {
     void opts.abortTurn(scope.analysisId, scope.threadId, scope.turnId).match(
         () => undefined,
         (e) => notify({ kind: "error", text: `Could not stop the turn: ${describeClientError(e)}` }),
     );
 }
 
-/**
- * Splice a retracted turn's user message and its empty assistant placeholder out of the live store,
- * clearing the streaming signals that pointed at the placeholder. The retract-path mirror of
- * {@link dropEmptyAssistant}: `canRetract` guaranteed the assistant held only its empty text part, so
- * removing both leaves the transcript exactly as it stood before the send.
- */
-function spliceRetractedTurn(userId: string, assistantId: string): void {
-    setStreamPartId(null);
-    setStreamText("");
-    setMessages(
-        produce((msgs) => {
-            const retracted = msgs.flatMap((msg, i) => (msg.id === assistantId || msg.id === userId ? [i] : []));
-            for (const i of retracted.reverse()) msgs.splice(i, 1);
-        }),
-    );
-}
-
-/**
- * Close the frame sink + per-turn adapter state after a retract took over teardown. `send`'s own
- * cleanup was skipped (its C1 guard dropped once the retract claimed the token), so the retract closes
- * the sink here: nulling `abortController` drops any late straggler frame at the guarded sink, and the
- * adapter ids are cleared so nothing dangles at the removed turn. Mirrors `send`'s post-turn cleanup.
- */
-function closeTurnState(): void {
-    disarmInterrupt();
-    abortController = null;
-    currentAssistantId = null;
-    currentSessionId = null;
-    currentAnalysisId = null;
-    turnMessages = [];
-    openTools.clear();
-    deepestSubAgentDepth = 0;
-    turnSettled = null;
-    turnStartedAt = 0;
-}
-
-/**
- * Whether the aborted turn LANDED an orphan turn on the thread — the precondition for the durable
- * retract. A summary says it in `opened`. A refusal wrote nothing. A summary rebuilt from the terminal
- * frame and a lost stream do not know, thus the retract goes through the guarded form, which removes
- * the tail only while it has no assistant row. Removing the tail when none of this turn's rows are there
- * would delete an EARLIER turn's real history — hence the gate.
- */
-function turnLanding(result: TurnResult): "landed" | "none" | "unknown" {
-    switch (result.kind) {
-        case "ended":
-            return result.end.opened === undefined ? "unknown" : result.end.opened ? "landed" : "none";
-        case "queued":
-        case "refused":
-            return "none";
-        case "lost":
-            return "unknown";
-        default: {
-            const _exhaustive: never = result;
-            throw new Error(`unhandled turn result: ${JSON.stringify(_exhaustive)}`);
-        }
-    }
-}
-
-/**
- * How {@link retract} removes the tail turn on the server. Tests replace it, resolving on their
- * schedule. Production callers omit the argument.
- */
+/** How {@link retract} takes a message back. Tests replace it. Production callers omit the argument. */
 export type RetractOpts = {
-    /** `POST {T}/retract`. With `ifOrphan`, only a tail turn with no assistant row. Real: {@link retractTurn}. */
-    readonly retractTurn: (analysisId: string, threadId: string, ifOrphan: boolean) => ResultAsync<RetractResponse, ClientError>;
+    /** Withdraw a message that waits in the inbox: `DELETE {T}/inbox/:messageId`. Real: {@link withdrawMessage}. */
+    readonly withdraw: (analysisId: string, threadId: string, messageId: string) => ResultAsync<WithdrawResponse, ClientError>;
 };
 
 /** The production {@link RetractOpts}. */
-export const DEFAULT_RETRACT_OPTS: RetractOpts = { retractTurn: (analysisId, threadId, ifOrphan) => retractTurn(analysisId, threadId, { ifOrphan }) };
+export const DEFAULT_RETRACT_OPTS: RetractOpts = { withdraw: (analysisId, threadId, messageId) => withdrawMessage(analysisId, threadId, messageId) };
 
 /**
- * Run the durable tail removal and reduce its outcome. `retracted` removed the orphan; each other kind
- * removed nothing (the opening never landed, an anomalous tail, or an answered tail) — a benign no-op
- * with a debug log, never surfaced. A client error is retained as a pending retry for the thread (the
- * next send heals it) and surfaced as an error notice — token-gated, since a swap that superseded the
- * UI writes has already moved the surface on. The conversation is never blocked on it.
- */
-async function runDurableRetract(analysisId: string, threadId: string, ifOrphan: boolean, myRetract: number, opts: RetractOpts): Promise<void> {
-    await opts.retractTurn(analysisId, threadId, ifOrphan).match(
-        (result) => {
-            if (result.kind !== "retracted") getLogger("chat").debug({ threadId, kind: result.kind }, "tail retract removed nothing");
-        },
-        (e) => {
-            pendingRetract.add(threadId);
-            if (loadGeneration === myRetract) notify({ kind: "error", text: `Could not retract the message from the thread (${describeClientError(e)}).` });
-        },
-    );
-}
-
-/**
- * Take back the just-sent message for editing while the turn is in flight and the assistant has
- * produced nothing (see {@link canRetract}). The up-arrow binding gates on `canRetract` and invokes
- * this; `seedComposer` is the widget callback the UI supplies to put the original text back in the composer
- * (cursor placement is the widget's job), keeping this hook free of renderable refs.
- *
- * Sequence: claim the store-write token → `abort()` → await the turn's settlement → re-validate the
- * no-output window. A racing delta downgrades to a plain interrupt (message kept, notice, nothing
- * removed). Otherwise run the durable tail retract — SKIPPED when no orphan landed — and only then
- * splice the live store and seed the composer, so the transcript and the composer move together rather
- * than either side of a server round-trip. Claiming the token makes this a first-class store writer: a
- * session swap that supersedes it mid-sequence drops every remaining store write and the composer seed,
- * while the durable removal — committed at the keypress and thread-scoped — still completes against the
- * old thread.
- *
- * Re-entrant-safe: {@link retractInFlight} guards entry, so a second press during the settlement window
- * is a no-op. That guard, not the generation token, is what keeps the durable removal once-only — the
- * token deliberately does NOT gate the durable step (a swap must not cancel it), so re-entry would be the
- * only way to run it twice (see the flag's declaration).
+ * Take back the newest message of this client that waits in the inbox, for editing (see {@link canRetract}).
+ * `seedComposer` is the widget callback that puts the text back in the composer. The message leaves the
+ * transcript only when the server withdrew it: a turn that took it already reads it, and the message stays with a
+ * notice.
  */
 export async function retract(seedComposer: (text: string) => void, opts: RetractOpts = DEFAULT_RETRACT_OPTS): Promise<void> {
-    // The binding gates on `canRetract`, but re-check so a stray or racing call is still safe. This runs
-    // BEFORE `retractInFlight` is set, so a first press sees its own flag clear and proceeds while a second
-    // press during the settlement window sees the flag (folded into `canRetract`) and bails here.
     if (!canRetract()) return;
+    const stream = threadStream;
+    const queued = newestQueuedMessage();
+    if (stream === null || queued === undefined) return;
     retractInFlight = true;
     try {
-        const settled = turnSettled;
-        const assistantId = currentAssistantId;
-        const threadId = currentSessionId;
-        const analysisId = currentAnalysisId;
-        const startedAt = turnStartedAt;
-        if (!settled || !assistantId || !threadId || !analysisId) return;
-
-        // The user message opening this turn sits directly before the assistant placeholder: capture its id
-        // (to splice) and its text (to seed the composer) before the abort can move anything.
-        const assistantIdx = messages.findIndex((m) => m.id === assistantId);
-        const userMsg = assistantIdx > 0 ? messages[assistantIdx - 1] : undefined;
-        if (!userMsg || userMsg.role !== "user") return;
-        const userId = userMsg.id;
-        const firstPart = userMsg.parts[0];
-        const originalText = firstPart?.type === "text" ? firstPart.text : "";
-
-        // Claim the store-write token: the retract becomes a first-class store writer a later load or
-        // session swap can supersede, and the aborted turn's own `finishTurn` drops at `send`'s C1 guard —
-        // so the teardown below is the sole writer for this turn.
-        const myRetract = ++loadGeneration;
-
-        // Fire the turn's abort so the server unwinds and closes the turn.
-        abortController?.abort();
-
-        // Await settlement — the close has run by the time the stream ends, so the durable removal below
-        // targets the just-written orphan rather than racing ahead of it.
-        const result = await settled;
-
-        // A text delta (or any part) can race the keypress. If output landed, DOWNGRADE to a plain
-        // interrupt: keep the message, run the normal settle (flush + interrupted marker + idle) via
-        // `finishTurn`, and remove nothing. Token-gated — a swap mid-await already cleared and re-owns the store.
-        if (!isEmptyAssistantShell(assistantId)) {
-            if (loadGeneration === myRetract) {
-                finishTurn(result, assistantId, startedAt);
-                closeTurnState();
-                notify({ kind: "info", text: "Kept your message — the assistant had already started answering." });
-            }
-            return;
-        }
-
-        // A genuine no-output retract. The durable removal goes FIRST, while the transcript still shows the
-        // message and the status still reads busy, so that the whole visible transition — message gone,
-        // text back in the composer, idle — lands as one step below. Splicing first would instead put the
-        // latency of a server round-trip between "your message disappeared" and "here it is back",
-        // leaving the user staring at an empty focused composer and a transcript missing what they just
-        // sent, with no indication which way it is going to resolve. The removal is thread-scoped and
-        // already committed to at the keypress, so it runs even when a swap supersedes the UI writes —
-        // but only when this turn's opening landed, or may have landed, an orphan to remove.
-        const landing = turnLanding(result);
-        if (landing !== "none") await runDurableRetract(analysisId, threadId, landing === "unknown", myRetract, opts);
-
-        // The visible half, token-gated: a swap during the removal above already cleared the store and
-        // re-owns the surface, and the composer is shared across sessions, so seeding then would drop this
-        // session's text into the swapped-in one. `closeTurnState` nulls the frame sink FIRST so a late
-        // straggler frame cannot re-append to the message being removed. The seed is a request, not a
-        // command — the widget declines it if the user has started typing (see `retractLayer`).
-        if (loadGeneration === myRetract) {
-            closeTurnState();
-            spliceRetractedTurn(userId, assistantId);
-            seedComposer(originalText);
-            setChatStatus("idle");
-        }
+        const messageId = queued.id;
+        const firstPart = queued.parts[0];
+        const text = firstPart?.type === "text" ? firstPart.text : "";
+        const myLoad = loadGeneration;
+        const withdrawn = await opts.withdraw(stream.analysisId, stream.threadId, messageId);
+        if (myLoad !== loadGeneration) return;
+        withdrawn.match(
+            (answer) => {
+                if (answer.kind !== "withdrawn") {
+                    notify({ kind: "info", text: "Kept your message — the turn took it already." });
+                    return;
+                }
+                setMessages(
+                    produce((msgs) => {
+                        const index = msgs.findIndex((m) => m.id === messageId);
+                        if (index !== -1) msgs.splice(index, 1);
+                    }),
+                );
+                seedComposer(text);
+            },
+            (e) => notify({ kind: "error", text: `Could not retract the message: ${describeClientError(e)}` }),
+        );
     } finally {
-        // Clear the in-flight guard on EVERY exit (early return, throw, or normal completion) so a later
-        // legitimate retract is never permanently wedged. This `finally` is the flag's sole owner.
         retractInFlight = false;
     }
 }

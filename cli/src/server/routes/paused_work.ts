@@ -2,7 +2,7 @@ import { Hono, type Context } from "hono";
 import { ResultAsync, type Result } from "neverthrow";
 import type { ChatTurnSession, Work, WorkHold, WorkResume, WorkStop, WorkSurface } from "@inflexa-ai/harness";
 
-import type { HeldWork, PausedWork, PausedWorkList, ResumedWork, StoppedWork, WorkList } from "../../api/paused_work.ts";
+import type { HeldWork, PausedWork, PausedWorkList, ResumedWork, StoppedWork } from "../../api/paused_work.ts";
 import type { DbError } from "../../db/errors.ts";
 import { listAnalysisNames } from "../../db/primary_query.ts";
 import { noteAnalysisActivity } from "../../modules/analysis/activity.ts";
@@ -96,8 +96,8 @@ export function pausedWorkRoutes<R extends { readonly work: WorkSurface }>(
 }
 
 /**
- * The routes under `{A}/work`: the list of the active work of the analysis, and the stop of one work. A stop of a
- * background call ends the call and not its turn. Each reads the runtime.
+ * The routes under `{A}/work`: the stop of one active work. A stop of a background call ends the call and not its
+ * turn. It reads the runtime.
  */
 export function workRoutes<R extends { readonly work: WorkSurface }>(
     boot: ServerBoot<R>,
@@ -105,15 +105,6 @@ export function workRoutes<R extends { readonly work: WorkSurface }>(
 ): Hono<ServerEnv<R>> {
     const routes = new Hono<ServerEnv<R>>();
     const runtime = requireRuntime(boot);
-
-    routes.get("/", runtime, async (c) => {
-        const analysisId = c.req.param("analysisId") ?? "";
-        const page = parsePage(c.req.query("page"), c.req.query("perPage"));
-        const listed = await ResultAsync.fromPromise(c.get("runtime").work.list(analysisId), (cause) => cause);
-        if (listed.isErr()) return internalError(c, listed.error, "list the work");
-        const start = page.page * page.perPage;
-        return c.json<WorkList>(listEnvelope("work", listed.value.slice(start, start + page.perPage), listed.value.length, page));
-    });
 
     routes.post("/:workId/stop", runtime, async (c) => {
         const analysisId = c.req.param("analysisId") ?? "";

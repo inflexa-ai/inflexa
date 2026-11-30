@@ -1,17 +1,17 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { errAsync, ok, okAsync, type Result } from "neverthrow";
+import { okAsync } from "neverthrow";
 import { For } from "solid-js";
 import { testRender } from "@opentui/solid";
-import type { ChatFrame } from "@inflexa-ai/harness/contracts/index.js";
 
-import type { ClientError } from "../../../client/api.ts";
+import type { ThreadStreamEvent } from "../../../api/conversation.ts";
+import { channelOf } from "../../../test_support/stream.ts";
 import { MessageBlock } from "../../layout/message_block.tsx";
-import { messages, send, streamText, streamPartId, resetHotState, type SendOpts } from "../conversation.ts";
+import { messages, openThreadStream, streamText, streamPartId, resetHotState, type ThreadStreamOpts } from "../conversation.ts";
 
 // Render-level regression for "streamed text vanishes when the turn finishes" (the symptom: live
 // tokens show, then blank at completion). This class of bug only manifests under the real renderer's
 // scheduling — a store-only unit test passes even when broken — so it MUST drive testRender. It
-// exercises the turn stream: `send` mints the assistant message + streaming text part, the adapter
+// exercises the thread stream: the first delta mints the assistant message + streaming text part, the adapter
 // accumulates deltas into `streamText`, and the `done` summary flushes a FRESH object into the store. The
 // markdown parse is async, so we poll frames for the expected text.
 const SID = "s1";
@@ -45,39 +45,23 @@ describe("streamed assistant text survives finalization (rendered)", () => {
             }
         };
         try {
-            // Hold the turn open so we can render mid-stream, then release it to finalize.
-            let releaseEngine!: () => void;
-            const gate = new Promise<void>((resolve) => {
-                releaseEngine = resolve;
-            });
-            // A fake server: its stream sends one delta, parks until released, then ends the turn.
-            async function* frames(): AsyncGenerator<Result<ChatFrame, ClientError>> {
-                // typecheck-disable-next-line must-use-result -- a yielded Result is consumed by the `for await` of the caller, which the rule cannot follow
-                yield ok({ type: "text-delta", text: "streamed reply", source: ROUTE_SOURCE });
-                await gate;
-                // typecheck-disable-next-line must-use-result -- a yielded Result is consumed by the `for await` of the caller, which the rule cannot follow
-                yield ok({ type: "finish", source: ROUTE_SOURCE, finishReason: "stop" });
-            }
-            const server: SendOpts = {
-                startTurn: () => okAsync({ kind: "started" as const, turnId: "turn-1", frames: frames() }),
-                postMessage: () => errAsync({ type: "unreachable", reason: "not_running", baseUrl: "http://127.0.0.1:1", cause: null }),
-                abortTurn: (_analysisId, _threadId, turnId) => okAsync({ turnId, outcome: "aborting" }),
+            // The stream of the thread gives one delta, then the case renders mid-stream, then the end of the turn.
+            const channel = channelOf<ThreadStreamEvent>();
+            const stream: ThreadStreamOpts = {
+                streamThread: () => okAsync(channel.frames),
+                fetchBackground: () => okAsync({ items: [] }),
                 fetchTurn: (analysisId, threadId, turnId) =>
                     okAsync({ turnId, threadId, analysisId, startedAt: "2026-10-02T00:00:00.000Z", status: "done", opened: true }),
-                rereadTurn: () => errAsync({ type: "http", status: 404, body: { error: "not_found", message: "Turn not found." } }),
-                reloadTranscript: () => Promise.resolve(),
-                transcript: {
-                    fetchThread: () => okAsync(null),
-                    fetchMessages: () => okAsync({ messages: [], total: 0, page: 0, perPage: 0, hasMore: false, before: null }),
-                },
-                healRetract: () => okAsync({ kind: "retracted", messages: 0 }),
+                sleep: (_ms, signal) => new Promise((resolve) => signal.addEventListener("abort", () => resolve(), { once: true })),
             };
-            const pending = send({ sessionId: SID, analysisId: AID, userText: "hello" }, server);
+            void openThreadStream(AID, SID, stream);
+            await channel.send({ type: "turn-started", turnId: "turn-1", origin: "user", openedAt: new Date().toISOString(), cursor: "c1" });
+            await channel.send({ type: "frame", turnId: "turn-1", frame: { type: "text-delta", text: "streamed reply", source: ROUTE_SOURCE }, cursor: "c2" });
 
             expect(await frameWith("streamed reply")).toContain("streamed reply"); // live streaming visible
 
-            releaseEngine();
-            await pending;
+            await channel.send({ type: "frame", turnId: "turn-1", frame: { type: "finish", source: ROUTE_SOURCE, finishReason: "stop" }, cursor: "c3" });
+            await channel.send({ type: "turn-ended", turnId: "turn-1", outcome: "done", cursor: "c4" });
 
             expect(await frameWith("streamed reply")).toContain("streamed reply"); // STILL visible after finalize
             expect(streamPartId()).toBeNull();

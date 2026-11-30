@@ -96,17 +96,17 @@ Ctrl+C at each boot stage MUST quit the TUI through the graceful shutdown path, 
 
 ### Requirement: The TUI chat drives the shared turn engine over harness contracts
 
-A submitted message MUST start one turn on the local server: `POST {A}/chat` with the thread id and the text. The abort chord keeps its order: dialog-dismiss, then abort-turn, then quit.
+A submitted message MUST go to the local server as `POST {T}/chat` with a message id that the TUI makes and the text. The stream of the thread gives the turn that the message opens. The abort chord keeps its order: dialog-dismiss, then abort-turn, then quit.
 
-The response streams the frames of the turn, and its `Inflexa-Turn-Id` header names the turn. The abort of the turn MUST go to the server as `POST {T}/turns/:turnId/abort`. An abort that comes before the server names the turn MUST go out when the id arrives. A closed stream does not stop the turn on the server, thus the TUI MUST read the stream to its end.
+The abort of the live turn MUST go to the server as `POST {T}/turns/:turnId/abort`, one time for each turn.
 
-After the last frame, the TUI MUST read the summary of the turn (`GET {T}/turns/:turnId`), and the summary decides the outcome. When the summary cannot be read, the terminal frame decides it: `finish` gives `done`, or `aborted` after an abort of this client, and `error` gives `failed`. A stream that breaks with no terminal frame and no summary MUST end the turn as a failure that names the break.
+At `turn-ended`, the TUI MUST read the summary of the turn (`GET {T}/turns/:turnId?wait=end`), and the summary decides the outcome. When the server holds no summary, for example for a wake turn, the outcome of the stream decides it. The usage of a `finish` frame and the message of an `error` frame complete that outcome.
 
 The server runs the turn through the shared turn engine, which calls the chat turn of the harness with these values:
 
 - the thread-agent resolver of the runtime handle, never a pre-selected agent
 - the streaming provider wrapper
-- the frame sink of the response and the signal of the turn
+- the message id of the client and the signal of the turn
 - the usage recorder of the runtime and the approval binding of the turn
 - the author and the start time of the turn
 
@@ -123,6 +123,7 @@ The frame reducer of the TUI MUST consume the harness `contracts/` vocabulary di
 - `tool-started` and `tool-finished` become one tool-call part. The part carries the call detail of the harness and the outcome of the call: `ok`, `error`, or `denied`. The reducer MUST treat the detail as opaque display text, and it MUST NOT parse it.
 - `data-compaction` becomes one compaction part of the turn. A later emission with the same id replaces that part in place.
 - Each other data part stays in the message as the harness gives it. The renderer shows a part with no renderer as a tagged mention, thus the reducer hides no part.
+- A user `message-start` and a notification `message-start` end the assistant message before them. A message of this client with the same id moves to that place, and a message of a different client or of the inbox lands there. An assistant `message-start` names the next assistant message.
 - The server also sends the frames of a sub-agent. A sub-agent frame, whose call path is deeper than the top-level agent, becomes the activity line of the running tool call. It never becomes a part.
 
 Each frame that the reducer applies is a fresh object that the client parsed from the stream, thus the Solid store shares no reference with the agent loop. The agent session MUST carry the thread id in its scope, thus a run that the chat starts stamps `cortex_runs.thread_id`. The harness stamps the provenance of the agent that the thread resolves to, with a `callPath` of length 1.
@@ -144,7 +145,7 @@ A turn that returns, the ordinary interrupt included, MUST carry what it spent b
 
 #### Scenario: The summary decides the outcome
 
-- **WHEN** the stream of a turn ends
+- **WHEN** the stream of the thread gives `turn-ended`
 - **THEN** the TUI reads the summary of the turn, and it settles the turn on the status that the summary gives
 
 #### Scenario: A failed turn keeps its rounds
@@ -245,77 +246,27 @@ marker, or no assistant bubble for a no-output abort (which persists no assistan
 - **WHEN** no turn is in flight and the user presses esc anywhere in the chat
 - **THEN** esc behaves exactly as it did before this requirement
 
-### Requirement: The just-sent message can be retracted for editing before any output
+### Requirement: A message that waits in the inbox can be retracted for editing
 
-The chat SHALL let the user retract the just-sent message for editing while a turn is in flight and
-the assistant has produced nothing — no text delta, no tool part, no card part, only the pre-minted
-empty assistant placeholder. The retract SHALL: claim the store generation token, abort the turn,
-await the turn's settlement (the server closes the turn before its stream ends), re-validate that
-nothing was produced, remove the persisted user turn from the pg thread through the server
-(`POST {T}/retract`, the harness tail-turn retract), and only then remove the user message and the
-assistant placeholder from the live store and seed the composer with the original message text
-(cursor at end). The visible half SHALL land as one step after the durable half, never split across
-it — a transcript that has dropped the message while the composer is still empty is a half-applied
-state the user cannot interpret. Seeding SHALL be declined when the composer is no longer empty, so
-text typed during the retract is never overwritten by the restoration.
+The TUI MUST let the user retract the newest message of this client while it waits in the inbox, that is, while its delivery state is `queued`. The retract MUST send `DELETE {T}/inbox/:messageId`. When the answer is `withdrawn`, the TUI MUST remove the message from the transcript and put its text in the composer, with the cursor at the end. It MUST NOT put the text in a composer that holds text.
 
-The durable retract SHALL be skipped when the aborted turn landed nothing: its summary says that the
-opening did not land, or the server refused the turn. When the client cannot know — the summary could
-not be read, or the stream broke — the durable retract SHALL use the guarded form, which removes the
-tail turn only while it has no assistant row. A failed retract request SHALL surface as an error
-notice while the composer is still seeded, and the failed removal SHALL be retained and retried once
-before the next send on that thread — a second failure SHALL let the send proceed rather than block
-the conversation. The retry SHALL use the guarded form: the fault that scheduled the retry cannot
-distinguish a retract that rolled back from one whose commit landed but lost its acknowledgement, and
-a blind retry in the second case would delete a real, answered turn. Once the first delta or part has
-landed, the retract affordance SHALL be inert. If output lands between the trigger and the abort
-settling, the action SHALL downgrade to a plain interrupt (message kept) with a notice. A plain
-interrupt SHALL NOT retract — the kept user message remains context for the next turn.
+A message that a turn took is context of that turn, thus it MUST NOT come back. When the answer is `not_new`, the message MUST stay, with a notice. A failed request MUST keep the message, with an error notice. The retract affordance MUST be inert while no message waits, and while a retract is in flight.
 
 #### Scenario: Retract-and-edit round-trips
 
-- **WHEN** the user sends a message and retracts before any output
-- **THEN** the transcript shows nothing from the attempt, the composer holds the original text, and the pg thread holds no orphan turn — resending yields exactly one user message in the thread
+- **GIVEN** a message of this client that waits in the inbox of the turn that runs
+- **WHEN** the user retracts it
+- **THEN** the transcript does not show it, the composer holds its text, and no turn reads it
 
-#### Scenario: The gate closes on the first delta
+#### Scenario: A turn took the message first
 
-- **WHEN** the assistant's first text delta or tool part arrives
-- **THEN** the retract affordance is inert and only the interrupt remains available
+- **WHEN** the turn takes the message before the withdraw lands
+- **THEN** the message stays in the transcript, and a notice says that the turn took it
 
-#### Scenario: A racing delta downgrades the retract
+#### Scenario: Typing before a retract survives it
 
-- **WHEN** output lands after the retract is triggered but before the abort settles
-- **THEN** the message is kept, a notice explains the downgrade, and nothing is removed from the store or the thread
-
-#### Scenario: An append fault skips the durable retract
-
-- **WHEN** the summary of the aborted turn says that its opening did not land (its append faulted), and the user retracts
-- **THEN** the live store is spliced and the composer seeded, but no thread turn is removed
-
-#### Scenario: An unknown landing uses the guarded retract
-
-- **WHEN** the summary of the aborted turn cannot be read, and the user retracts
-- **THEN** the retract asks the server to remove the tail turn only while it has no assistant row
-
-#### Scenario: A durable retract fault keeps the user's text
-
-- **WHEN** the retract request to the server fails
-- **THEN** an error notice surfaces, the composer still holds the original text, and the removal is remembered as pending for that thread
-
-#### Scenario: The next send heals a failed removal
-
-- **WHEN** a pending removal exists for the thread and the user sends again
-- **THEN** the removal is retried before the new turn appends, and a second failure lets the send proceed
-
-#### Scenario: The heal declines when the orphan is already gone
-
-- **WHEN** a pending removal exists but the thread's tail is an answered turn (the faulted retract had in fact committed)
-- **THEN** nothing is removed and the send proceeds
-
-#### Scenario: Typing during a retract survives it
-
-- **WHEN** the user types into the composer while the retract's durable removal is in flight
-- **THEN** their text stays and the original message is not restored over it
+- **WHEN** the composer holds text when the withdraw lands
+- **THEN** the text stays, and the message text is not put over it
 
 ### Requirement: Turn failures are observable
 
@@ -343,50 +294,32 @@ The TUI MUST show the message in the failure banner, and it MUST keep the detail
 - **WHEN** the server refuses a turn because its thread is gone, and the user opens the details view
 - **THEN** the dialog shows the line that states the reason, not an empty view
 
-### Requirement: One generation token orders every write to the message store
+### Requirement: The stream of the thread is the one writer of the live state
 
-Each asynchronous producer that writes the conversation store MUST claim the same monotonic generation token at entry. It MUST check the token again after each `await`, before it writes the message store, the streaming signals, the error banner, or the chat status. These producers are a transcript load (`loadMessages`), a turn (`send`, through its emit adapter and `finishTurn`), and a retract (through its store splice and composer seed). The newest operation that started wins. Each older one MUST drop silently.
+The TUI MUST read one stream of the open thread (`GET {T}/stream`), from the mount of its transcript until a session swap. The stream is the one writer of the live turn. `turn-started` MUST open the turn and set the status to busy. Each `frame` MUST go to the frame reducer. `turn-ended` MUST close the turn. `item` MUST set the delivery state of a message of this client. `background-item` MUST update the background calls of the thread and the tool block of the call.
 
-A turn thus supersedes a transcript load in flight. The load is a replay of durable state that the turn appends to, and the turn carries the live input of the user. A retract also supersedes a load in flight, because the load would replay the turn that the retract removes. `resetHotState` MUST also claim the token. Thus a load for a session that the user left can never fill the cleared store again. A retract that a session swap supersedes MUST drop its remaining store writes and its composer seed. Its durable removal of the thread turn, committed at the keypress, still completes.
+When the stream breaks, the TUI MUST open it again with the cursor of the last event as `Last-Event-ID`. It MUST wait 1 s, 2 s, 4 s, and then at most 10 s between the opens. Thus no event applies two times. A turn that is in flight at the open of the thread MUST rebuild its assistant messages from its frames: an assistant `message-start` for a message that the transcript mounted empties that message first.
 
-The poll of the open thread (`pollOpenThread`) MUST NOT claim the token at entry. A poll that finds nothing new must not supersede a load. It records the token before its reads. It drops its result when the token moved, or when a send of this client is in flight. It claims a new token only to mount a changed transcript. The check of a send before its turn mounts under the token of that turn.
+A transcript load (`loadMessages`) MUST claim a monotonic token at entry, and it MUST check the token after each `await`. A newer load wins, and `resetHotState` claims the token too. Thus a load for a session that the user left can never fill the cleared store again. The stream of the thread opens after its load, and a load that a newer one superseded opens no stream.
 
-The replay of the transcript (the harness `storedMessagesToChat`, which the local server runs on the rows of the thread) MUST be synchronous. It resolves no workspace root, builds no card or detail resolver, issues no query, and has no failure mode of its own — so the only failure a load reports is a page read's. The generation check MUST remain immediately before the store write even when no await separates it from the preceding check, because the invariant belongs to the write rather than to any particular await.
+The replay of the transcript (the harness `storedMessagesToChat`, which the local server runs on the rows of the thread) MUST be synchronous. It resolves no workspace root, builds no card or detail resolver, issues no query, and has no failure mode of its own. A row carrying no stored projection MUST contribute nothing, rather than being reconstructed from the model transcript.
 
-A row carrying no stored projection MUST contribute nothing, rather than being reconstructed from the model transcript.
+#### Scenario: A wake turn renders with no send
 
-#### Scenario: A load resolving mid-turn does not wipe the turn
+- **GIVEN** a TUI that reads the stream of a thread with no turn
+- **WHEN** the end of a background call starts a wake turn
+- **THEN** the TUI shows the notification and the reply of the turn, and it sent no message
 
-- **WHEN** `loadMessages` is awaiting its page read and the user submits a turn, and the page read then resolves
-- **THEN** the load drops without a write
-- **AND** the user message and the in-flight assistant message stay mounted
-- **AND** the next streamed parts append to that assistant message
+#### Scenario: A broken stream continues from its cursor
 
-#### Scenario: A turn submitted the instant boot completes survives
-
-- **WHEN** the runtime reaches `ready`, the transcript load starts, and the user submits a message typed during the boot animation
-- **THEN** the turn renders normally, and the transcript load drops
+- **GIVEN** a stream that breaks after the first text of a turn
+- **WHEN** the TUI opens the stream again
+- **THEN** it sends the cursor of the last event, and the assistant message holds the whole text one time
 
 #### Scenario: A load started for a swapped-away session never lands
 
 - **WHEN** `loadMessages` is in flight for session A and `resetHotState` runs for a swap to session B
 - **THEN** the session-A load drops without a write
-
-#### Scenario: A load resolving mid-retract does not resurrect the retracted turn
-
-- **WHEN** `loadMessages` is in flight and a retract claims the token, and the page read then resolves
-- **THEN** the load drops without a write, and the spliced store stays spliced
-
-#### Scenario: A swap mid-retract drops the UI writes, not the thread removal
-
-- **WHEN** `resetHotState` supersedes a retract after its abort settled
-- **THEN** no store write or composer seed lands, and the old thread's orphan turn is still removed
-
-#### Scenario: A poll during a send mounts nothing
-
-- **GIVEN** a send of this client whose turn runs
-- **WHEN** the poll reads the open thread and finds a new `updatedAt`
-- **THEN** the poll mounts nothing, and the turn keeps its messages
 
 #### Scenario: A superseded load never reaches the store
 
@@ -394,11 +327,16 @@ A row carrying no stored projection MUST contribute nothing, rather than being r
 - **WHEN** both complete
 - **THEN** the store holds the newer transcript
 
-#### Scenario: A moved workspace does not affect a transcript read
+### Requirement: A submit during a turn sends the message
 
-- **GIVEN** a thread whose analysis workspace no longer resolves
-- **WHEN** the thread is reloaded
-- **THEN** the transcript renders from its stored projections, unaffected
+A submit MUST always send. The TUI MUST show the message at once with the delivery state `sending`. The 202 answer `queued` MUST make it `queued`, below the live turn. The answer `started` MUST clear the state. A failed send MUST make it `not delivered`, and it MUST raise the banner. When the turn takes the message, its `message-start` MUST move it to that place with the state `taken`. A stop of the opener that withdraws the message MUST make it `not delivered`.
+
+#### Scenario: A message during a turn
+
+- **GIVEN** a turn that runs
+- **WHEN** the user submits a message
+- **THEN** the TUI posts it at once, and it shows the message below the turn as `queued`
+- **AND** at the step boundary that takes it, the message moves to its place as `taken`
 
 ### Requirement: A delta-less final segment renders after a mid-turn part
 
@@ -734,26 +672,13 @@ The chat MUST NOT wait for the profile state. The server answers when the trigge
 
 ### Requirement: The TUI shows the work of a different client on the open thread
 
-The server pushes nothing, thus the TUI MUST read the open thread at each tick of its poll. The tick reads the thread only when the server that the boot store saw ready answers the probe. It MUST read the turns of the thread (`GET {T}/turns`, a page of one, the running turns first) and the row of the thread (`GET {T}`).
-
-- A running turn on the thread while this client sends none is the turn of a different client. The header MUST show `other client's turn`, and the poll MUST use its fast cadence.
-- The row MUST go to the session rail: a title that a different client gave, or the row that the first turn of a different client made. The rail MUST write only when the row moved.
-- The TUI MUST keep the `updatedAt` of the row from a read made before the transcript read of its last mount. A different `updatedAt` MUST mount the transcript again. Thus a write between the two reads shows at the next check.
-
-A mount writes through `reconcile` by message id. A message that did not change keeps its object, thus its block does not mount again. Before a send, when the store shows the transcript of the same thread, the TUI MUST read the row. When the row moved, it MUST mount the transcript again before the turn starts. Thus the screen holds what the model reads.
+The stream of the thread gives each turn of the thread, also the turn of a different client. Thus the TUI MUST show that turn live, with its user message, the same as a turn of this client. At each tick of its poll, the TUI MUST also read the row of the thread (`GET {T}`) for the session rail: a title that a different client gave, or the row that the first turn of a different client made. The rail MUST write only when the row moved.
 
 #### Scenario: A turn of a different client
 
 - **GIVEN** two TUIs on one thread of one server
 - **WHEN** the first TUI sends a message
-- **THEN** the header of the second TUI shows `other client's turn` at its next tick
-- **AND** the second TUI shows the new messages at the first tick after the turn ends
-
-#### Scenario: A send after a turn of a different client
-
-- **GIVEN** a different client that wrote a turn to the open thread after the last mount of this TUI
-- **WHEN** the person sends a message before the next tick
-- **THEN** the TUI mounts the transcript of the server first, and then it starts the turn
+- **THEN** the second TUI shows the message and the turn live, and the turn ends idle on both
 
 ### Requirement: A sub-agent iteration shows as thinking
 
@@ -829,21 +754,6 @@ The mapping from a recorded outcome to a rendered status SHALL be total and exha
 - **WHEN** the host is rebuilt
 - **THEN** the status mapping fails to compile until the new state is handled
 
-### Requirement: A lost stream reads the turn again
-
-When the stream of a turn breaks, the TUI MUST read the turn again from its start, a maximum of three times. Before each read, the TUI MUST clear what the frames of the turn built. Thus each frame applies one time. When a read fails, the TUI MUST keep what it shows, and it MUST report the lost connection.
-
-#### Scenario: A broken stream recovers
-
-- **GIVEN** a turn whose stream breaks after its first text
-- **WHEN** the server gives the turn again from its start
-- **THEN** the assistant message holds the whole text one time, and the turn ends with no error
-
-#### Scenario: A turn that the server forgot
-
-- **WHEN** the stream of a turn breaks, and the server does not hold the turn
-- **THEN** the TUI keeps what streamed, and the banner says that the connection to the turn was lost
-
 ### Requirement: The TUI drops the text of a superseded model attempt
 
 The TUI MUST apply a `text-superseded` frame of the top-level agent with `applyChatFrame` of the harness. The assistant message then loses the last `length` characters of its text. When the streaming text part holds that text, the streaming signal MUST lose it too. The text of the new attempt MUST then continue the same text part. A `text-superseded` frame of a sub-agent MUST change nothing.
@@ -889,7 +799,7 @@ A paused sub-agent of the turn MUST dock the same prompt, because the resume of 
 
 At the open of an analysis and at each poll tick, the TUI MUST read the paused work of the analysis. The sidebar MUST mark a paused run and a paused profile, and their detail dialogs MUST give the cause. A palette command MUST list the paused work of the analysis in a select dialog, and it MUST resume the item that the user selects.
 
-A paused turn of the open thread that the TUI does not stream MUST make the TUI read the turn again. Then the TUI docks the pause prompt.
+The stream of the open thread gives the frames of a paused turn, also of a turn that a recovery runs after a restart. Thus its `data-pause` frame docks the pause prompt.
 
 #### Scenario: A paused run after a restart
 
@@ -901,7 +811,7 @@ A paused turn of the open thread that the TUI does not stream MUST make the TUI 
 
 - **GIVEN** a turn of the open thread that waits in `paused`
 - **WHEN** the TUI opens the thread
-- **THEN** the TUI reads the turn again, and it docks the pause prompt
+- **THEN** the stream gives the frames of the turn, and the TUI docks the pause prompt
 
 ### Requirement: The header shows a retry of a model request
 

@@ -17,7 +17,6 @@ import { asStr256 } from "../../../lib/types.ts";
 import { buildAnalysis, buildWorkspace } from "../../../test_support/builders.ts";
 import { createWorkspace, type Workspace } from "../../contexts/workspace.ts";
 import { __resetBootForTest, __setBootStateForTest } from "../boot.ts";
-import { pollOpenThread, resetHotState, type ThreadPollOpts } from "../conversation.ts";
 import { setChatStatus } from "../status.ts";
 import {
     __resetSidebarLiveForTest,
@@ -1036,18 +1035,18 @@ describe("watchSidebarData — a tick reads what a different client changes", ()
         }
     });
 
-    test("a tick reads the paused work of the analysis with the open thread", async () => {
-        const reads: [string, string | null][] = [];
+    test("a tick reads the paused work of the analysis", async () => {
+        const reads: string[] = [];
         const ws = buildWorkspace({ analysis: buildAnalysis({ id: "A" }), sessionId: "T" });
         const poll = mountPoll(ws, {
-            pollPaused: (analysisId, threadId) => {
-                reads.push([analysisId, threadId]);
+            pollPaused: (analysisId) => {
+                reads.push(analysisId);
                 return Promise.resolve();
             },
         });
         try {
             await poll.tick();
-            expect(reads).toEqual([["A", "T"]]);
+            expect(reads).toEqual(["A"]);
         } finally {
             poll.dispose();
         }
@@ -1055,18 +1054,18 @@ describe("watchSidebarData — a tick reads what a different client changes", ()
 
     test("the open of an analysis reads its paused work at the ready edge, not one tick later", () => {
         bootReady();
-        const reads: [string, string | null][] = [];
+        const reads: string[] = [];
         const ws = buildWorkspace({ analysis: buildAnalysis({ id: "A" }), sessionId: "T" });
         const dispose = mountWatch(ws, {
             refresh: async () => {},
             arm: () => () => {},
-            pollPaused: (analysisId, threadId) => {
-                reads.push([analysisId, threadId]);
+            pollPaused: (analysisId) => {
+                reads.push(analysisId);
                 return Promise.resolve();
             },
         });
         try {
-            expect(reads).toEqual([["A", "T"]]);
+            expect(reads).toEqual(["A"]);
         } finally {
             dispose();
         }
@@ -1121,47 +1120,6 @@ describe("watchSidebarData — a tick reads what a different client changes", ()
             expect(reads).toEqual(["A"]);
         } finally {
             dispose();
-        }
-    });
-
-    test("the poll runs at the fast cadence while a turn of a different client runs on the open thread", async () => {
-        const live: { ms: number; live: boolean }[] = [];
-        const dispose = mountWatch(wsFor("A"), {
-            refresh: async () => {},
-            arm: (_fn, ms) => {
-                const timer = { ms, live: true };
-                live.push(timer);
-                return () => {
-                    timer.live = false;
-                };
-            },
-        });
-        const cadences = (): number[] => live.filter((t) => t.live).map((t) => t.ms);
-        const turns = (running: boolean): ThreadPollOpts => ({
-            fetchThread: () => okAsync(null),
-            fetchMessages: () => okAsync({ messages: [], total: 0, page: 0, perPage: 0, hasMore: false, before: null }),
-            fetchTurns: () =>
-                okAsync({
-                    turns: running
-                        ? [{ turnId: "turn-of-the-gui", threadId: "T", analysisId: "A", status: "running", startedAt: "2026-10-03T10:00:00.000Z" }]
-                        : [],
-                    total: running ? 1 : 0,
-                    page: 0,
-                    perPage: 1,
-                    hasMore: false,
-                }),
-        });
-        try {
-            expect(cadences()).toEqual([15_000]);
-
-            await pollOpenThread("A", "T", turns(true));
-            expect(cadences()).toEqual([5_000]);
-
-            await pollOpenThread("A", "T", turns(false));
-            expect(cadences()).toEqual([15_000]);
-        } finally {
-            dispose();
-            resetHotState();
         }
     });
 

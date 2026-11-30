@@ -404,7 +404,18 @@ const BACKGROUND_CALL: Work = {
     threadId: "thread-1",
     userId: null,
     waiting: [],
-    call: { tool: "execute_command", turnId: "turn-1", startedAt: PAUSED_AT },
+    call: {
+        id: "call-1",
+        shortId: "c1",
+        kind: "call",
+        state: "running",
+        title: "execute_command",
+        tool: "execute_command",
+        startedAt: PAUSED_AT,
+        toolCallId: "tool-1",
+        turnId: "turn-1",
+        actions: ["stop"],
+    },
 };
 
 /** The work routes under the mount path of the app. */
@@ -413,24 +424,6 @@ function workAppWith(boot: ServerBoot<Handle>): { request: (path: string, init?:
     app.route("/api/v1/analyses/:analysisId/work", workRoutes(boot, DEFAULT_PAUSED_WORK_ROUTE_OPTS));
     return { request: async (path, init) => app.request(`/api/v1/analyses/${A}/work${path}`, init) };
 }
-
-const workBody = z.looseObject({ total: z.number(), work: z.array(z.looseObject({ workId: z.string(), kind: z.string() })) });
-
-describe("GET {A}/work", () => {
-    test("gives each active work of the analysis, the work that runs and the work that waits", async () => {
-        const running: Work = { workId: "run-running", kind: "run", analysisId: A, userId: null, waiting: [] };
-        const work = fakePausedWork([BACKGROUND_CALL, running, PAUSED_RUN, { ...PAUSED_RUN, workId: "run-elsewhere", analysisId: "analysis-2" }]);
-        const body = workBody.parse(await jsonBody(workAppWith(readyBoot(work)).request("")));
-
-        expect(body.work.map((item) => [item.workId, item.kind])).toEqual([
-            ["call-1", "call"],
-            ["run-running", "run"],
-            ["run-1", "run"],
-        ]);
-        expect(body.total).toBe(3);
-        expect(work.listed).toEqual([A]);
-    });
-});
 
 describe("POST {A}/work/:workId/stop", () => {
     test("stops a background call and names its kind", async () => {

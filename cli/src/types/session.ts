@@ -21,6 +21,8 @@ export type LiveToolCallPart = ToolCallPart & {
      * long tool call legible instead of indistinguishable from a wedged one.
      */
     activity?: string;
+    /** The turn that took the end of the background call of this call, from the stream of the thread. A reload gives none. */
+    backgroundEndedInTurnId?: string;
 };
 
 /** A harness ask part, with the reject feedback that the user typed on the live surface. */

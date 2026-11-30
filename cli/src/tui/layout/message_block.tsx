@@ -103,6 +103,8 @@ export type MessageBlockProps = {
      * assistant message to carry it (that empty shell is dropped rather than marked).
      */
     interrupted?: boolean;
+    /** The number of the turn with the id, when the transcript shows it. A background call names the turn that took its end. */
+    turnNumberOf?: (turnId: string) => number | undefined;
     /** User-only: where a message of this client is on its way to a turn, as a muted suffix of the header. */
     delivery?: MessageDelivery;
     /** The turn's parts: the harness parts, plus the mock thinking/file-edit kinds of the gallery. */
@@ -295,7 +297,17 @@ export function MessageBlock(props: MessageBlockProps): JSX.Element {
                                     name={part.toolName}
                                     detail={part.detail}
                                     status={toolStatus(part.outcome)}
-                                    background={part.outcome === "backgrounded" ? { state: part.backgroundState ?? "running" } : undefined}
+                                    background={
+                                        part.outcome === "backgrounded"
+                                            ? {
+                                                  state: part.backgroundState ?? "running",
+                                                  endedTurn:
+                                                      part.backgroundEndedInTurnId === undefined
+                                                          ? undefined
+                                                          : props.turnNumberOf?.(part.backgroundEndedInTurnId),
+                                              }
+                                            : undefined
+                                    }
                                     durationMs={part.durationMs}
                                     activity={part.activity}
                                     nested={nestedByCall().get(part.toolCallId)?.nested}
