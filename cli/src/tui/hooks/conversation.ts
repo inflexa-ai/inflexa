@@ -27,6 +27,7 @@ import {
     type ThreadItemState,
     type ThreadStreamEvent,
     type ThreadSummary,
+    type ThreadTurnOrigin,
     type ThreadTurnOutcome,
     type TurnSummary,
     type WithdrawResponse,
@@ -83,6 +84,8 @@ export type UIMessage = Omit<ChatMessage, "parts"> & {
     delivery?: MessageDelivery;
     /** The turn of an assistant message that the stream of the thread wrote. A reload gives none. */
     turnId?: string;
+    /** What started the turn of an assistant message, when a person did not: a wake turn names `notification`. */
+    origin?: Exclude<ThreadTurnOrigin, "user">;
 };
 
 // The most-recent MESSAGES the UI mounts. Layout cost scales with mounted message count (the
@@ -229,6 +232,8 @@ let abortSent = false;
 // What the terminal frame of the live turn said, for an end whose summary the server does not hold: the usage of a
 // `finish`, and the message of an `error`.
 let turnTerminal: { readonly turnUsage?: TokenUsageRollup; readonly error?: string } = {};
+// What started the live turn. The assistant messages of a wake turn carry it, and the header shows it.
+let turnOrigin: ThreadTurnOrigin = "user";
 // The live turn as the shared translation path builds it: `applyChatFrame` takes it and gives the
 // next one, and it holds harness parts only. The assistant message in the store mirrors it part for
 // part, at the same index, because each frame changes one part in place or appends one. The store
@@ -328,7 +333,8 @@ function assistantMessageOfTurn(): string | null {
     const id = (assistantId ??= randomUUIDv7());
     if (!messages.some((m) => m.id === id)) {
         const turnId = currentTurnId;
-        setMessages(produce((msgs) => insertBeforePending(msgs, { id, role: "assistant", parts: [], turnId })));
+        const origin = turnOrigin === "user" ? {} : { origin: turnOrigin };
+        setMessages(produce((msgs) => insertBeforePending(msgs, { id, role: "assistant", parts: [], turnId, ...origin })));
     }
     return id;
 }
@@ -952,17 +958,17 @@ let loadGeneration = 0;
  * parts, so a reloaded card renders through the same readers as the live one. The write goes through
  * `reconcile` by message id: a message that did not change keeps its object.
  *
- * Gives `true` when the transcript is on screen, and `false` for a failed read or a load that a newer one
- * superseded.
+ * Gives `mounted` when the transcript is on screen, `failed` for a failed read that raised the banner, and
+ * `superseded` for a load that a newer one replaced.
  */
-export async function loadMessages(analysisId: string, sessionId: string, opts: LoadOpts = DEFAULT_LOAD_OPTS): Promise<boolean> {
+export async function loadMessages(analysisId: string, sessionId: string, opts: LoadOpts = DEFAULT_LOAD_OPTS): Promise<LoadResult> {
     const myLoad = ++loadGeneration;
     let replayed: ChatMessage[] = [];
     let failure: ClientError | null = null;
     let cursor: string | undefined;
     while (replayed.length < MESSAGE_CAP) {
         const res = await opts.fetchMessages(analysisId, sessionId, cursor);
-        if (myLoad !== loadGeneration) return false; // a newer swap started while the read was in flight — drop it
+        if (myLoad !== loadGeneration) return "superseded"; // a newer swap started while the read was in flight — drop it
         if (res.isErr()) {
             failure = res.error;
             break;
@@ -976,12 +982,15 @@ export async function loadMessages(analysisId: string, sessionId: string, opts: 
         if (isServerStateError(failure)) setServerStateError(text);
         else setErrorMsg(text);
         setChatStatus("error");
-        return false;
+        return "failed";
     }
     // The cap is in MESSAGES, matching the unit the live append caps by.
     setMessages(reconcile(failure === null ? replayed.slice(-MESSAGE_CAP) : [], { key: "id" }));
-    return true;
+    return "mounted";
 }
+
+/** How a transcript load ended. */
+export type LoadResult = "mounted" | "failed" | "superseded";
 
 /** The reads of {@link pollOpenThread}. Tests replace each one. */
 export type ThreadPollOpts = {
@@ -1037,6 +1046,7 @@ function closeTurnState(): void {
     assistantId = null;
     abortSent = false;
     turnTerminal = {};
+    turnOrigin = "user";
     turnMessages = [];
     openTools.clear();
     deepestSubAgentDepth = 0;
@@ -1096,18 +1106,25 @@ const STREAM_RETRY_FIRST_MS = 1_000;
 const STREAM_RETRY_MAX_MS = 10_000;
 
 /**
- * Open a conversation: load its transcript, then read the stream of the thread, which is the one writer of the live
- * state from then on. A load that a newer one superseded opens no stream. Resolves when the stream stops: at a swap
- * ({@link resetHotState}), or at the open of a different thread.
+ * Open a conversation: open the stream of the thread, load its transcript, then apply the events of the stream, which
+ * is the one writer of the live state from then on. The stream opens first and holds its events until the load is on
+ * screen, thus a turn that starts and ends during the load still reaches the screen. A failed load keeps the stream,
+ * thus a later turn shows live. A load that a newer one superseded stops the stream. Resolves when the stream stops:
+ * at a swap ({@link resetHotState}), or at the open of a different thread.
  */
 export async function openConversation(
     analysisId: string,
     threadId: string,
     opts: { readonly load?: LoadOpts; readonly stream?: ThreadStreamOpts } = {},
 ): Promise<void> {
-    const mounted = await loadMessages(analysisId, threadId, opts.load);
-    if (!mounted) return;
-    await openThreadStream(analysisId, threadId, opts.stream);
+    let loaded: (go: boolean) => void = () => undefined;
+    const gate = new Promise<boolean>((resolve) => {
+        loaded = resolve;
+    });
+    const streaming = openThreadStream(analysisId, threadId, opts.stream, gate);
+    const result = await loadMessages(analysisId, threadId, opts.load);
+    loaded(result !== "superseded");
+    await streaming;
 }
 
 /**
@@ -1115,12 +1132,33 @@ export async function openConversation(
  * stream again from the cursor of the last event, after a wait of 1 s, 2 s, 4 s, up to 10 s, thus no event comes two
  * times. The background calls of the thread come first, from their list.
  */
-export async function openThreadStream(analysisId: string, threadId: string, opts: ThreadStreamOpts = DEFAULT_THREAD_STREAM_OPTS): Promise<void> {
+export async function openThreadStream(
+    analysisId: string,
+    threadId: string,
+    opts: ThreadStreamOpts = DEFAULT_THREAD_STREAM_OPTS,
+    gate: Promise<boolean> = Promise.resolve(true),
+): Promise<void> {
     closeThreadStream();
     const mine = { analysisId, threadId, controller: new AbortController() };
     threadStream = mine;
     const { signal } = mine.controller;
-    (await opts.fetchBackground(analysisId, threadId)).match(
+    // The stream reads while the transcript loads. Its events wait here until the load is on screen, thus the load
+    // never replaces what an event applied.
+    let held: Promise<boolean> | null = gate;
+    const release = async (): Promise<boolean> => {
+        if (held === null) return true;
+        const go = await held;
+        held = null;
+        if (!go && threadStream === mine) closeThreadStream();
+        return go;
+    };
+    // A superseded load stops the stream also while no event comes.
+    void gate.then((go) => {
+        if (!go && threadStream === mine) closeThreadStream();
+    });
+    const background = await opts.fetchBackground(analysisId, threadId);
+    if (!(await release())) return;
+    background.match(
         (list) => {
             if (threadStream === mine) setBackgroundItems(list.items);
         },
@@ -1137,9 +1175,11 @@ export async function openThreadStream(analysisId: string, threadId: string, opt
                 if (!current()) return;
                 if (item.isErr()) {
                     if (item.error.type === "bad_json") getLogger("chat").warn({ detail: item.error.detail }, "thread event dropped: it is not JSON");
+                    else getLogger("chat").debug({ threadId, err: describeClientError(item.error) }, "the stream of the thread broke");
                     continue;
                 }
                 breaks = 0;
+                if (!(await release())) return;
                 await applyThreadEvent(item.value, mine, opts);
                 cursor = item.value.cursor;
             }
@@ -1165,10 +1205,12 @@ async function applyThreadEvent(event: ThreadStreamEvent, stream: NonNullable<ty
             // A turn whose end the stream did not give (a cursor at a later turn after a break) ends here.
             if (currentTurnId !== null && currentTurnId !== event.turnId) {
                 commitStream();
+                drainOpenTools();
                 closeTurnState();
             }
             if (currentTurnId === event.turnId) return;
             currentTurnId = event.turnId;
+            turnOrigin = event.origin;
             turnStartedAt = Number.isNaN(Date.parse(event.openedAt)) ? Date.now() : Date.parse(event.openedAt);
             setErrorMsg(null);
             setLastTurnFailure(null);

@@ -199,7 +199,11 @@ async function runTurn(printer: ChatPrinter, sink: ChatSink, analysisId: string,
         if (turnId !== null) sendAbort(turnId);
     };
     process.on("SIGINT", onSigint);
+    // The stream of the thread opens before the send: it starts at the turn in flight or at the next turn, thus it
+    // gives the turn of the message from its start, also a turn that ends before the answer of the send.
+    const reading = new AbortController();
     try {
+        const opened = await streamThread(analysisId, threadId, null, reading.signal);
         const sent = await sendMessage(analysisId, threadId, { messageId: randomUUIDv7(), message: userInput });
         if (sent.isOk() && sent.value.disposition === "queued") {
             sink.errLine("A turn runs on this thread. The message waits in its inbox, and that turn takes it at its next step.");
@@ -219,10 +223,6 @@ async function runTurn(printer: ChatPrinter, sink: ChatSink, analysisId: string,
         const mine = sent.value.turnId;
         turnId = mine;
         if (aborting) sendAbort(mine);
-        // The stream of the thread starts at the turn in flight, thus it gives this turn from its start, and the
-        // read ends at the end of the turn.
-        const reading = new AbortController();
-        const opened = await streamThread(analysisId, threadId, null, reading.signal);
         if (opened.isErr()) sink.errLine(`Could not read the turn: ${describeClientError(opened.error)}`);
         else {
             for await (const item of opened.value) {
@@ -239,7 +239,6 @@ async function runTurn(printer: ChatPrinter, sink: ChatSink, analysisId: string,
                 // The turn waits on the ask, thus the prompt holds the stream until the user answers.
                 if (ask !== null) await answerPendingAsk(analysisId, ask, sink);
             }
-            reading.abort();
         }
         (await fetchEndedTurn(analysisId, threadId, mine)).match(
             (summary) => reportOutcome(summary, printer, sink),
@@ -250,6 +249,7 @@ async function runTurn(printer: ChatPrinter, sink: ChatSink, analysisId: string,
         );
         return forceStop ? "stop" : "continue";
     } finally {
+        reading.abort();
         process.removeListener("SIGINT", onSigint);
     }
 }

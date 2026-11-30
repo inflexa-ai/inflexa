@@ -895,6 +895,14 @@ describe("GET {T}/stream", () => {
         expect(reads).toHaveLength(2);
     });
 
+    test("an archived thread gives 404 on the stream, the background calls, and the inbox", async () => {
+        // The owner read finds the row of the analysis, and the live store holds no live row: the thread is archived.
+        const routes = routesWith({ boot: readyBoot(fakeGateway([]), { events }), store: memoryStore([]) });
+        expect((await routes.request(`/${A}/threads/${T}/stream`)).status).toBe(404);
+        expect((await routes.request(`/${A}/threads/${T}/background`)).status).toBe(404);
+        expect((await routes.request(`/${A}/threads/${T}/inbox/m-new`, { method: "DELETE" })).status).toBe(404);
+    });
+
     test("a thread of a different analysis gives 404, and a thread with no row streams", async () => {
         const routes = routesWith({ boot: readyBoot(fakeGateway([]), { events }), threadAnalysisId: (_pool, id) => okAsync(id === T ? "other" : null) });
         expect((await routes.request(`/${A}/threads/${T}/stream`)).status).toBe(404);
