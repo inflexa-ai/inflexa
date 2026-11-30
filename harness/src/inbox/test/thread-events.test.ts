@@ -76,7 +76,7 @@ describe("the events of a thread", () => {
         await change("item", async () => unwrapOrThrow(await putItem(writer, userItem("m-1"))));
         await change("item", async () => unwrapOrThrow(await takeItems(writer, THREAD, { turnId: "turn-1", step: "0:0" })));
         await change("item", async () => unwrapOrThrow(await returnUnstoredItems(writer, THREAD, "turn-1")));
-        await change("item", async () => unwrapOrThrow(await withdrawItem(writer, THREAD, "m-1")));
+        await change("item", async () => unwrapOrThrow(await withdrawItem(writer, THREAD, "m-1", { cause: "host" })));
         await change("turn", async () =>
             unwrapOrThrow(
                 await history.writeTurn(THREAD, {

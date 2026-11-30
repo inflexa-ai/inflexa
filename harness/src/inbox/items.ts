@@ -111,7 +111,8 @@ function insertItem(client: TransactionQuerier, item: InboxItemInput): ResultAsy
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9)
                  ON CONFLICT (item_id) DO UPDATE SET thread_id = EXCLUDED.thread_id, kind = EXCLUDED.kind, source = EXCLUDED.source, wake = EXCLUDED.wake,
                      priority = EXCLUDED.priority, payload = EXCLUDED.payload, payload_ref = EXCLUDED.payload_ref, count = 1, state = 'new',
-                     taken_by_turn = NULL, taken_at_step = NULL, taken_at = NULL, stored_at = NULL, returned_at = NULL, updated_seq = ${NEXT_EVENT_SEQ}
+                     taken_by_turn = NULL, taken_at_step = NULL, taken_at = NULL, stored_at = NULL, returned_at = NULL, withdrawn_cause = NULL,
+                     updated_seq = ${NEXT_EVENT_SEQ}
                  WHERE cortex_inbox_items.state = 'withdrawn'`,
                 values,
             );
@@ -191,16 +192,24 @@ export function takeItems(pool: Connectable, threadId: string, key: TakeKey): Re
     );
 }
 
-/** Withdraw an item that is still `new`, for example the message of an open that failed after its put. */
+/** Who withdrew an item: a stop of its turn, the host, a refusal of the start of its turn, or an open that failed. */
+export type WithdrawCause = "stop" | "host" | "refused" | "failed_open";
+
 /** Withdraw an item that is still `new`. True when the item was new and the withdraw changed it. */
-export function withdrawItem(pool: Connectable, threadId: string, itemId: string, options: { readonly freeId?: boolean } = {}): ResultAsync<boolean, DbError> {
+export function withdrawItem(
+    pool: Connectable,
+    threadId: string,
+    itemId: string,
+    options: { readonly cause: WithdrawCause; readonly freeId?: boolean },
+): ResultAsync<boolean, DbError> {
     return withTransaction(pool, "inbox.withdraw", (client) =>
         lockThreadEvents(client, [threadId])
             .andThen(() =>
                 tryMutation("inbox.withdraw.item", () =>
                     client.query(
-                        `UPDATE cortex_inbox_items SET state = 'withdrawn', updated_seq = ${NEXT_EVENT_SEQ} WHERE thread_id = $1 AND item_id = $2 AND state = 'new'`,
-                        [threadId, itemId],
+                        `UPDATE cortex_inbox_items SET state = 'withdrawn', withdrawn_cause = $3, updated_seq = ${NEXT_EVENT_SEQ}
+                          WHERE thread_id = $1 AND item_id = $2 AND state = 'new'`,
+                        [threadId, itemId, options.cause],
                     ),
                 ),
             )
@@ -224,6 +233,7 @@ const ItemStateRowSchema = z.object({
     kind: z.string().nullable(),
     taken_by_turn: z.string().nullable(),
     text: z.string().nullable(),
+    withdrawn_cause: z.enum(["stop", "host", "refused", "failed_open"]).nullable(),
 });
 
 export type ItemState = {
@@ -235,13 +245,15 @@ export type ItemState = {
     readonly takenByTurn?: string;
     /** The text of a message. Absent for a notification. */
     readonly text?: string;
+    /** Who withdrew a withdrawn item. Absent for an item withdrawn before the cause existed. */
+    readonly withdrawnCause?: WithdrawCause;
 };
 
 /** The state of the item of an id that a put used. `null` for an id that no put used. */
 export function readItemState(pool: Querier, itemId: string): ResultAsync<ItemState | null, DbError> {
     return tryQuery("inbox.readItemState", async () => {
         const { rows } = await pool.query(
-            `SELECT ids.thread_id, items.state, items.kind, items.taken_by_turn, items.payload->>'text' AS text
+            `SELECT ids.thread_id, items.state, items.kind, items.taken_by_turn, items.payload->>'text' AS text, items.withdrawn_cause
                FROM cortex_inbox_item_ids ids LEFT JOIN cortex_inbox_items items ON items.item_id = ids.item_id
               WHERE ids.item_id = $1`,
             [itemId],
@@ -255,6 +267,7 @@ export function readItemState(pool: Querier, itemId: string): ResultAsync<ItemSt
             kind: row.kind ?? undefined,
             takenByTurn: row.taken_by_turn ?? undefined,
             text: row.text ?? undefined,
+            withdrawnCause: row.withdrawn_cause ?? undefined,
         };
     });
 }

@@ -38,12 +38,13 @@ import {
     releaseThread,
     releaseThreadWith,
     holdWakeItem,
+    holdWakeItems,
     threadsWithWakeItems,
 } from "../inbox/claim.js";
 import { inboxItemOf, messageAuthorOf, withTurnStart, type TurnOrigin } from "../memory/ai-sdk-message-storage.js";
 import type { LoopMessage } from "../loop/types.js";
 import { createInboxHub, type InboxHub } from "../inbox/hub.js";
-import { putItem, readItemState, returnUnstoredItems, withdrawItem } from "../inbox/items.js";
+import { putItem, readItemState, returnUnstoredItems, withdrawItem, type WithdrawCause } from "../inbox/items.js";
 import { allWithConcurrency } from "../lib/async-utils.js";
 import { defaultKindRegistry, type KindRegistry } from "../inbox/kinds.js";
 import { sendSignal, type SignalListener } from "../inbox/signals.js";
@@ -124,7 +125,8 @@ export type ChatTurnEnd = {
 
 /**
  * The hook of the host at the start of a turn, a turn of a person and a wake turn alike. The process that runs the turn
- * calls it one time, before the first model request. A throw fails the turn before its open, and the turn writes no row.
+ * calls it at least one time, before the first model request: a crash before the record of its step runs it again. A
+ * throw fails the turn before its open, and the turn writes no row.
  */
 export type OnTurnStarted = (turn: {
     readonly analysisId: string;
@@ -232,6 +234,14 @@ export type ChatTurnWorkflowDeps = RunChatTurnDeps & {
 /** The wait of a wake turn before its first take, thus a burst of items gives one turn. */
 const WAKE_COALESCE_MS = 300;
 
+/** The cause of a resend of a withdrawn message, for each cause of the withdraw. */
+const WITHDRAW_CAUSE_TEXT: Readonly<Record<WithdrawCause, string>> = {
+    stop: "A stop of its turn withdrew the message.",
+    host: "The host withdrew the message.",
+    refused: "The host refused the start of the turn of the message.",
+    failed_open: "An earlier open of the message failed.",
+};
+
 /** The patch of the turn body that calls the turn-start hook. A turn that started before it replays with no call. */
 const TURN_STARTED_PATCH = "turn-started-hook";
 
@@ -264,7 +274,7 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
     const logger = (deps.logger ?? createNoopLogger()).named("harness.chat");
     // The live credential of each turn that this process opened, and the stop of each turn that this process runs.
     const controls = new Map<string, AbortController>();
-    turnCredentials.setHostCredential(deps.credentialFor);
+    turnCredentials.setHostCredential(deps.credentialFor, deps.logger);
     const hub = createInboxHub();
     const watches = createThreadWatches(deps.signals);
     const kinds = deps.inboxKinds ?? defaultKindRegistry();
@@ -322,7 +332,7 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
         if (state.value.threadId !== request.threadId || state.value.text !== request.text) return { kind: "message_id_in_use" };
         if ((await DBOS.getWorkflowStatus(turnId)) !== null) return { kind: "started", turnId, itemId };
         if (state.value.state === "new") return undefined;
-        if (state.value.state === "withdrawn") return { kind: "prepare_failed", cause: new Error("A stop withdrew the message.") };
+        if (state.value.state === "withdrawn") return { kind: "prepare_failed", cause: new Error(WITHDRAW_CAUSE_TEXT[state.value.withdrawnCause ?? "stop"]) };
         return { kind: "queued", turnId: state.value.takenByTurn ?? turnId, itemId };
     };
 
@@ -450,7 +460,7 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             // An open that fails after the put takes its message back, thus no later turn takes it. The id is free again,
             // thus the host can open the message again with the same id.
             const withdraw = async (): Promise<void> => {
-                const withdrawn = await withdrawItem(deps.pool, request.threadId, itemId, { freeId: true });
+                const withdrawn = await withdrawItem(deps.pool, request.threadId, itemId, { cause: "failed_open", freeId: true });
                 if (withdrawn.isErr()) logger.warn("the message of a failed open stayed in the inbox", { threadId: request.threadId, op: withdrawn.error.op });
             };
             const claim = await claimThreadForUser(deps.pool, { threadId: request.threadId, turnId, userId: session.identity.user, stillRuns });
@@ -540,7 +550,7 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             const [{ threadId, openingItemId }] = input.data;
             // A stop before the first take finds the message of the turn new, and a wake must not run it again.
             if (openingItemId !== undefined) {
-                const withdrawn = await withdrawItem(deps.pool, threadId, openingItemId);
+                const withdrawn = await withdrawItem(deps.pool, threadId, openingItemId, { cause: "stop" });
                 if (withdrawn.isErr()) logger.warn("the message of a canceled turn was not withdrawn", { turnId, op: withdrawn.error.op });
             }
             const closed = await closeOpenTurnRecords(deps.pool, threadId);
@@ -596,11 +606,13 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
         },
 
         async withdraw(threadId, messageId) {
+            // The message that opened a turn stays new until the first take of the turn, and the turn holds it already.
+            if ((await DBOS.getWorkflowStatus(turnIdOfMessage(threadId, messageId))) !== null) return { kind: "not_new" };
             const state = unwrapOrThrow(await readItemState(deps.pool, messageId));
             if (state === null || state.threadId !== threadId || state.kind !== "user.message") return { kind: "not_found" };
             if (state.state !== "new") return { kind: "not_new" };
             // A turn can take the message between the read and the withdraw, and then the withdraw changes nothing.
-            return unwrapOrThrow(await withdrawItem(deps.pool, threadId, messageId)) ? { kind: "withdrawn" } : { kind: "not_new" };
+            return unwrapOrThrow(await withdrawItem(deps.pool, threadId, messageId, { cause: "host" })) ? { kind: "withdrawn" } : { kind: "not_new" };
         },
 
         readThread(threadId, options) {
@@ -889,8 +901,8 @@ async function refuseTurn(
 ): Promise<ChatTurnEnd> {
     await DBOS.runStep(
         async () => {
-            if (input.origin === "notification") unwrapOrThrow(await holdWakeItem(deps.pool, input.threadId, input.turnId));
-            else if (input.openingItemId !== undefined) unwrapOrThrow(await withdrawItem(deps.pool, input.threadId, input.openingItemId));
+            if (input.origin === "notification") unwrapOrThrow(await holdWakeItems(deps.pool, input.threadId));
+            else if (input.openingItemId !== undefined) unwrapOrThrow(await withdrawItem(deps.pool, input.threadId, input.openingItemId, { cause: "refused" }));
         },
         { name: "chat-turn.refused" },
     );
