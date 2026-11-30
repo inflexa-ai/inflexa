@@ -101,6 +101,13 @@ export type EvalCase = {
     readonly state?: TurnState;
     /** The result of each tool that the trial can call. */
     readonly tools?: Readonly<Record<string, ToolScript>>;
+    /**
+     * The result of each tool that a change adds before the harness has it. A trial drops the script of a tool that the
+     * agent does not hold, thus the same case measures the baseline and the change.
+     */
+    readonly pendingTools?: Readonly<Record<string, ToolScript>>;
+    /** The items that the inbox gives at the next boundary after the first call of a tool, by tool, for example the items that a wait gets. */
+    readonly arrivals?: Readonly<Record<string, readonly LoopMessage[]>>;
     /** The model requests of a trial. A trial also ends when a reply calls no tool. */
     readonly maxSteps: number;
     /** A planner case: the package pool that `submit_plan` resolves the packages against. It matches the census of the seed. */

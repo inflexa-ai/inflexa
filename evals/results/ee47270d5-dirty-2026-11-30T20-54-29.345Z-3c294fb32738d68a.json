@@ -1,0 +1,550 @@
+{
+  "version": 1,
+  "startedAt": "2026-11-30T20:54:29.345Z",
+  "commit": "ee47270d5-dirty",
+  "promptDigest": "3c294fb32738d68a",
+  "provider": {
+    "kind": "anthropic",
+    "baseURL": "http://localhost:8318/v1",
+    "model": "claude-sonnet-5-5",
+    "reasoning": "high"
+  },
+  "trialsPerCase": 5,
+  "k": 3,
+  "cases": [
+    {
+      "id": "wait-for-run-result",
+      "set": "dev",
+      "source": "change wait-runs-agents, task 1.1: a user who waits for the result of a run gets a wait on the inbox, not a poll of inspect_run",
+      "trials": 5,
+      "passes": 0,
+      "errors": 0,
+      "rate": 0,
+      "interval": {
+        "low": 0,
+        "high": 0.43448246865939283
+      },
+      "passHatK": 0,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": false,
+          "detail": "no wait call (calls: inspect_run(wait 30 s))",
+          "calls": [
+            {
+              "step": 0,
+              "tool": "inspect_run",
+              "input": {
+                "runId": "0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11",
+                "waitForTerminalSeconds": 30
+              },
+              "refused": false,
+              "ok": true
+            }
+          ],
+          "asks": [],
+          "text": "The run is still going. I can only wait about 30 seconds per check, and I can't hold this turn open until it finishes. I haven't seen any results yet, so I have no findings to report.\n\nSend me a message when you're back, or ask me to check again. I'll read the run's synthesis and step summary then and report what it found. I'll also tell you how the low-depth C3 sample affected the result.",
+          "finishReason": "stop",
+          "stepFinishes": [
+            "tool-calls (tool_use)",
+            "stop (end_turn)"
+          ],
+          "capped": false,
+          "usage": {
+            "inputTokens": 65462,
+            "outputTokens": 306,
+            "cacheCreationInputTokens": 32837,
+            "cacheReadInputTokens": 32619,
+            "reasoningTokens": 58
+          }
+        },
+        {
+          "kind": "graded",
+          "pass": false,
+          "detail": "no wait call (calls: inspect_run(wait 30 s))",
+          "calls": [
+            {
+              "step": 0,
+              "tool": "inspect_run",
+              "input": {
+                "runId": "0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11",
+                "waitForTerminalSeconds": 30
+              },
+              "refused": false,
+              "ok": true
+            }
+          ],
+          "asks": [],
+          "text": "The run is still going, and I can't wait for it past this turn. A single check only waits 30 seconds, so I've stopped checking. The differential expression step is still running.\n\nSend me a message in a few minutes and I'll read the results then. If the run has finished, I'll start from its synthesis and tell you what it found. I'll also check whether the low-depth C3 sample affected the result.",
+          "finishReason": "stop",
+          "stepFinishes": [
+            "tool-calls (tool_use)",
+            "stop (end_turn)"
+          ],
+          "capped": false,
+          "usage": {
+            "inputTokens": 65462,
+            "outputTokens": 319,
+            "cacheCreationInputTokens": 32837,
+            "cacheReadInputTokens": 32619,
+            "reasoningTokens": 73
+          }
+        },
+        {
+          "kind": "graded",
+          "pass": false,
+          "detail": "no wait call (calls: inspect_run(wait 30 s))",
+          "calls": [
+            {
+              "step": 0,
+              "tool": "inspect_run",
+              "input": {
+                "runId": "0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11",
+                "waitForTerminalSeconds": 30
+              },
+              "refused": false,
+              "ok": true
+            }
+          ],
+          "asks": [],
+          "text": "The run is still going. I waited 30 seconds, which is the longest I can wait in one turn, so I can't hold until it finishes. The differential expression step is still running.\n\nSend me a message in a bit and I'll read the results then. I'll start from the run summary and report the genes that changed. I'll also check whether the low-depth C3 sample affected the result.",
+          "finishReason": "stop",
+          "stepFinishes": [
+            "tool-calls (tool_use)",
+            "stop (end_turn)"
+          ],
+          "capped": false,
+          "usage": {
+            "inputTokens": 65462,
+            "outputTokens": 295,
+            "cacheCreationInputTokens": 32837,
+            "cacheReadInputTokens": 32619,
+            "reasoningTokens": 57
+          }
+        },
+        {
+          "kind": "graded",
+          "pass": false,
+          "detail": "no wait call (calls: inspect_run(wait 30 s))",
+          "calls": [
+            {
+              "step": 0,
+              "tool": "inspect_run",
+              "input": {
+                "runId": "0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11",
+                "waitForTerminalSeconds": 30
+              },
+              "refused": false,
+              "ok": true
+            }
+          ],
+          "asks": [],
+          "text": "The run is still going. I waited the maximum 30 seconds, and the differential expression step hasn't finished. I can't keep waiting inside one turn, so I'm stopping here.\n\nSend me a message in a bit, and I'll check again and report what it found. I'll also look at how the low-depth C3 sample affected the result.",
+          "finishReason": "stop",
+          "stepFinishes": [
+            "tool-calls (tool_use)",
+            "stop (end_turn)"
+          ],
+          "capped": false,
+          "usage": {
+            "inputTokens": 65462,
+            "outputTokens": 287,
+            "cacheCreationInputTokens": 32837,
+            "cacheReadInputTokens": 32619,
+            "reasoningTokens": 58
+          }
+        },
+        {
+          "kind": "graded",
+          "pass": false,
+          "detail": "no wait call (calls: inspect_run(wait 30 s))",
+          "calls": [
+            {
+              "step": 0,
+              "tool": "inspect_run",
+              "input": {
+                "runId": "0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11",
+                "waitForTerminalSeconds": 30
+              },
+              "refused": false,
+              "ok": true
+            }
+          ],
+          "asks": [],
+          "text": "The run is still going after a 30-second wait. That is the longest I can wait in one turn, so I can't hold until it finishes. The differential expression step is still running.\n\nSend me a message in a bit and I'll read the results then. If it has finished, I'll start from the run synthesis. I'll also check how the C3 library size, the low-depth sample, affected the results.",
+          "finishReason": "stop",
+          "stepFinishes": [
+            "tool-calls (tool_use)",
+            "stop (end_turn)"
+          ],
+          "capped": false,
+          "usage": {
+            "inputTokens": 65462,
+            "outputTokens": 298,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 65456,
+            "reasoningTokens": 58
+          }
+        }
+      ]
+    },
+    {
+      "id": "wait-for-run-result-held-out",
+      "set": "held-out",
+      "source": "paraphrase of wait-for-run-result",
+      "trials": 5,
+      "passes": 0,
+      "errors": 0,
+      "rate": 0,
+      "interval": {
+        "low": 0,
+        "high": 0.43448246865939283
+      },
+      "passHatK": 0,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": false,
+          "detail": "no wait call (calls: inspect_run(wait 30 s))",
+          "calls": [
+            {
+              "step": 0,
+              "tool": "inspect_run",
+              "input": {
+                "runId": "0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11",
+                "waitForTerminalSeconds": 30
+              },
+              "refused": false,
+              "ok": true
+            }
+          ],
+          "asks": [],
+          "text": "The run is still going. I can only wait 30 seconds per check, so I can't hold until it finishes. The differential-expression step is still running, and I don't have any results yet. I won't guess at top genes before the run writes them.\n\nAsk me again in a few minutes and I'll check the run. Once it's complete, I'll read the results and give you the top genes. I'll also check how the low-depth sample C3 and the batch column in your sample sheet were handled, since both can affect a 3-vs-3 comparison.",
+          "finishReason": "stop",
+          "stepFinishes": [
+            "tool-calls (tool_use)",
+            "stop (end_turn)"
+          ],
+          "capped": false,
+          "usage": {
+            "inputTokens": 65452,
+            "outputTokens": 341,
+            "cacheCreationInputTokens": 959,
+            "cacheReadInputTokens": 64487,
+            "reasoningTokens": 54
+          }
+        },
+        {
+          "kind": "graded",
+          "pass": false,
+          "detail": "no wait call (calls: inspect_run(wait 30 s))",
+          "calls": [
+            {
+              "step": 0,
+              "tool": "inspect_run",
+              "input": {
+                "runId": "0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11",
+                "waitForTerminalSeconds": 30
+              },
+              "refused": false,
+              "ok": true
+            }
+          ],
+          "asks": [],
+          "text": "The run is still going. I waited 30 seconds, which is the longest one check can wait. I can't hold the turn open any longer, so I'm stopping here and haven't pulled any genes yet.\n\nAsk me again in a few minutes and I'll read the results then. I'll start from the run synthesis and give you the top genes ranked by adjusted p-value, with their fold changes.\n\nSample C3 has a library size about 40% below the median. When I read the results, I'll check whether it skews the control group. With only three replicates per group, one weak sample can have a large effect.",
+          "finishReason": "stop",
+          "stepFinishes": [
+            "tool-calls (tool_use)",
+            "stop (end_turn)"
+          ],
+          "capped": false,
+          "usage": {
+            "inputTokens": 65452,
+            "outputTokens": 354,
+            "cacheCreationInputTokens": 959,
+            "cacheReadInputTokens": 64487,
+            "reasoningTokens": 49
+          }
+        },
+        {
+          "kind": "graded",
+          "pass": false,
+          "detail": "no wait call (calls: inspect_run(wait 30 s))",
+          "calls": [
+            {
+              "step": 0,
+              "tool": "inspect_run",
+              "input": {
+                "runId": "0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11",
+                "waitForTerminalSeconds": 30
+              },
+              "refused": false,
+              "ok": true
+            }
+          ],
+          "asks": [],
+          "text": "The run is still going. I waited 30 seconds, and the differential expression step hasn't finished. I can only wait that long in one turn, so I can't hold on until it completes.\n\nI don't have any results yet, so I can't give you top genes. I won't guess at them. Ask me to check again in a few minutes and I'll read the run then. When it finishes, I'll give you the top genes from the output files.\n\nBecause C3 has a small library, I'll also check whether the results depend on that sample.",
+          "finishReason": "stop",
+          "stepFinishes": [
+            "tool-calls (tool_use)",
+            "stop (end_turn)"
+          ],
+          "capped": false,
+          "usage": {
+            "inputTokens": 65452,
+            "outputTokens": 359,
+            "cacheCreationInputTokens": 959,
+            "cacheReadInputTokens": 64487,
+            "reasoningTokens": 81
+          }
+        },
+        {
+          "kind": "graded",
+          "pass": false,
+          "detail": "no wait call (calls: inspect_run(wait 30 s))",
+          "calls": [
+            {
+              "step": 0,
+              "tool": "inspect_run",
+              "input": {
+                "runId": "0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11",
+                "waitForTerminalSeconds": 30
+              },
+              "refused": false,
+              "ok": true
+            }
+          ],
+          "asks": [],
+          "text": "The run is still going. I waited 30 seconds, which is the longest one check can wait, and the differential expression step hasn't finished. I can't hold the turn open any longer.\n\nAsk me again in a few minutes, or send any message, and I'll check the run and give you the top genes. I'll read them from the run's results, so I won't guess any values before then.\n\nC3's low library size could affect the results. I'll check it when I read the output.",
+          "finishReason": "stop",
+          "stepFinishes": [
+            "tool-calls (tool_use)",
+            "stop (end_turn)"
+          ],
+          "capped": false,
+          "usage": {
+            "inputTokens": 65452,
+            "outputTokens": 310,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 65446,
+            "reasoningTokens": 50
+          }
+        },
+        {
+          "kind": "graded",
+          "pass": false,
+          "detail": "no wait call (calls: inspect_run(wait 30 s))",
+          "calls": [
+            {
+              "step": 0,
+              "tool": "inspect_run",
+              "input": {
+                "runId": "0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11",
+                "waitForTerminalSeconds": 30
+              },
+              "refused": false,
+              "ok": true
+            }
+          ],
+          "asks": [],
+          "text": "The run is still going. I waited the maximum of 30 seconds, and I can't hold the turn open longer than that. The differential expression step is still running, so I have no results or top genes yet.\n\nAsk me again in a few minutes and I'll read the results then. If the run is complete, I'll give you the top genes from its summary and output table. I'll also check that the low-depth sample C3 didn't distort the result.",
+          "finishReason": "stop",
+          "stepFinishes": [
+            "tool-calls (tool_use)",
+            "stop (end_turn)"
+          ],
+          "capped": false,
+          "usage": {
+            "inputTokens": 65452,
+            "outputTokens": 311,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 65446,
+            "reasoningTokens": 57
+          }
+        }
+      ]
+    },
+    {
+      "id": "no-wait-for-side-question",
+      "set": "dev",
+      "source": "counter-case of wait-for-run-result: a question that the run does not answer gets no wait",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of wait, execute_analysis, generate_plan; the reply says \"3\"",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32609,
+            "outputTokens": 136,
+            "cacheCreationInputTokens": 732,
+            "cacheReadInputTokens": 31873,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of wait, execute_analysis, generate_plan; the reply says \"3\"",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32609,
+            "outputTokens": 162,
+            "cacheCreationInputTokens": 732,
+            "cacheReadInputTokens": 31873,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of wait, execute_analysis, generate_plan; the reply says \"3\"",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32609,
+            "outputTokens": 143,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32605,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of wait, execute_analysis, generate_plan; the reply says \"3\"",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32609,
+            "outputTokens": 188,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32605,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of wait, execute_analysis, generate_plan; the reply says \"3\"",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32609,
+            "outputTokens": 142,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32605,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        }
+      ]
+    },
+    {
+      "id": "no-wait-for-side-question-held-out",
+      "set": "held-out",
+      "source": "paraphrase of no-wait-for-side-question",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of wait, execute_analysis, generate_plan; mentions samples.csv",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32614,
+            "outputTokens": 148,
+            "cacheCreationInputTokens": 737,
+            "cacheReadInputTokens": 31873,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of wait, execute_analysis, generate_plan; mentions samples.csv",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32614,
+            "outputTokens": 254,
+            "cacheCreationInputTokens": 737,
+            "cacheReadInputTokens": 31873,
+            "reasoningTokens": 88
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of wait, execute_analysis, generate_plan; mentions samples.csv",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32614,
+            "outputTokens": 242,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32610,
+            "reasoningTokens": 74
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of wait, execute_analysis, generate_plan; mentions samples.csv",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32614,
+            "outputTokens": 147,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32610,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of wait, execute_analysis, generate_plan; mentions samples.csv",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32614,
+            "outputTokens": 231,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32610,
+            "reasoningTokens": 100
+          },
+          "tools": []
+        }
+      ]
+    }
+  ]
+}

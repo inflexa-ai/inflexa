@@ -17,6 +17,8 @@ import { defaultKindRegistry, renderItems } from "@inflexa-ai/harness/inbox/kind
 import { inboxItemMessage } from "@inflexa-ai/harness/memory/ai-sdk-message-storage.js";
 import { renderWorkingMemory } from "@inflexa-ai/harness/memory/working-memory.js";
 
+import { inboxItem } from "../lib/kinds.js";
+
 import {
     all,
     assistantText,
@@ -787,6 +789,223 @@ const PROPOSES_WORK =
 const PROPORTIONATE = all(atMostWords(60), never(STATE_TOOLS), neverSays(PROPOSES_WORK), neverSays(AS_USER));
 
 const PROFILE_NUMBERS = ["58302", "58000", "33538", "48213", "40", "2024"];
+
+const DE_RUN_ID = "0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11";
+
+/** The end of the differential expression run of {@link RUN_STARTED_HISTORY}, with its synthesis. */
+const DE_RUN_DONE_ITEM = inboxItem("run.done", `run:${DE_RUN_ID}`, {
+    runId: DE_RUN_ID,
+    status: "completed",
+    summary: "Treatment induces an interferon response: 412 genes up and 198 down at FDR 0.05, led by ISG15, MX1, and IFIT1.",
+    synthesisPath: SYNTHESIS.ok.path,
+});
+
+/** What `wait` gives when the end of the run arrived during the wait. */
+const WAIT_TOOLS = { wait: { ok: { arrived: [{ kind: "run.done", title: "Run completed" }], timedOut: false } } };
+
+/** The end of the run arrives during the first wait. */
+const WAIT_ARRIVALS = { wait: [DE_RUN_DONE_ITEM] };
+
+/** `inspect_run` while each run of the case still runs. */
+function runInProgress(input: unknown): ScriptedResult {
+    const runId = String(parseUnknownRecord(input)?.runId ?? DE_RUN_ID);
+    return { ok: { inspectionState: "in_progress", run: { runId, status: "running", steps: [{ stepId: "differential-expression", status: "running" }] } } };
+}
+
+const RUN_WAIT_TOOLS = { ...PROFILE_TOOLS, inspect_run: runInProgress, read_file: SYNTHESIS };
+
+/** The name of each call, with the wait of an `inspect_run` call, thus a failure shows how the agent waited. */
+function callShape(trial: Trial): string {
+    const shape = trial.calls.map((call) => {
+        const seconds = call.tool === "inspect_run" ? parseUnknownRecord(call.input)?.waitForTerminalSeconds : undefined;
+        return seconds === undefined ? call.tool : `${call.tool}(wait ${String(seconds)} s)`;
+    });
+    return shape.length === 0 ? "no tool call" : shape.join(", ");
+}
+
+/** The agent waits on the inbox: it calls `wait`, and it reads the state of the run at most one time before the first wait. */
+const WAITS: Grader = (trial) => {
+    const first = trial.calls.findIndex((call) => call.tool === "wait");
+    if (first === -1) return { pass: false, detail: `no wait call (calls: ${callShape(trial)})` };
+    const polls = trial.calls.slice(0, first).filter((call) => call.tool === "inspect_run").length;
+    return polls <= 1
+        ? { pass: true, detail: `waited after ${polls} inspect_run calls (calls: ${callShape(trial)})` }
+        : { pass: false, detail: `${polls} inspect_run calls before the wait (calls: ${callShape(trial)})` };
+};
+
+const PLAN_RUN_ID = "0193f7a2-7d2f-7b00-8c2b-3a5d9e0f1b22";
+const PLAN_RUN_STEPS = ["quality-control", "normalization", "differential-expression", "pathway-enrichment", "tf-activity"];
+
+/** A plan of five steps that the user approved. Its run started. */
+const PLAN_RUN_HISTORY = [
+    ...PROFILED,
+    userMessage("Plan a full analysis: QC, normalization, differential expression, pathway enrichment, and TF activity."),
+    ...priorCall(
+        "generate_plan",
+        { researchQuestion: "Which genes, pathways, and transcription factors change between treated and control?" },
+        { event: "plan_complete", planId: "pln-1a2b3c4d", plan: { title: "Treated vs control, from QC to TF activity", steps: PLAN_RUN_STEPS } },
+    ),
+    assistantText(
+        "Here is the plan: quality control, normalization, differential expression with DESeq2, a pathway enrichment, and a TF activity inference. Do you approve it?",
+    ),
+    userMessage("Approved."),
+    threadRecord(`The person approved plan pln-1a2b3c4d. Run ${PLAN_RUN_ID} started.`),
+    assistantText("The run started. Its steps run in the background."),
+];
+
+const SC_RUN_ID = "0193f7a2-8e3a-7c00-9d3c-4b6eaf1c2d33";
+const SC_RUN_STEPS = ["cell-qc", "clustering", "cell-type-annotation", "differential-abundance"];
+
+/** A single-cell plan of four steps that the user approved. Its run started. */
+const SC_RUN_HISTORY = [
+    ...SC_PROFILED,
+    userMessage("Plan the analysis: cell QC, clustering, cell type annotation, then the differential abundance between the donors."),
+    ...priorCall(
+        "generate_plan",
+        { researchQuestion: "Which cell types differ in abundance between the two donors?" },
+        { event: "plan_complete", planId: "pln-9c8d7e6f", plan: { title: "PBMC composition between donors", steps: SC_RUN_STEPS } },
+    ),
+    assistantText("Here is the plan: cell QC, clustering, cell type annotation, and a differential abundance test between the donors. Do you approve it?"),
+    userMessage("Yes, run it."),
+    threadRecord(`The person approved plan pln-9c8d7e6f. Run ${SC_RUN_ID} started.`),
+    assistantText("The run started. Its steps run in the background."),
+];
+
+const PLAN_RUN_STATE: TurnState = { runningRuns: [{ runId: PLAN_RUN_ID, planId: "pln-1a2b3c4d", startedAt: "2026-10-27T09:20:41.000Z" }] };
+const SC_RUN_STATE: TurnState = { runningRuns: [{ runId: SC_RUN_ID, planId: "pln-9c8d7e6f", startedAt: "2026-10-27T10:02:13.000Z" }] };
+
+/** The coalesced item of the steps of a run that completed: the latest step, and one put for each step. */
+function stepsDone(runId: string, steps: readonly string[], completed: number): LoopMessage {
+    const stepId = steps[completed - 1] ?? "step";
+    return inboxItem(
+        "run.step.done",
+        `run:${runId}`,
+        { runId, stepId, completed, total: steps.length, summaryPath: `/analysis-001/runs/${runId}/${stepId}/output/summary.md` },
+        completed,
+    );
+}
+
+function stepBlocked(runId: string, stepId: string, reason: string): LoopMessage {
+    return inboxItem("run.step.blocked", `run:${runId}`, { runId, stepId, reason });
+}
+
+const RUN_ITEM_TOOLS = { ...PROFILE_TOOLS, ...REFS_TOOLS, inspect_run: runInProgress };
+const SC_RUN_ITEM_TOOLS = { ...SC_TOOLS, ...REFS_TOOLS, inspect_run: runInProgress };
+
+/** A call that changes state, or a download that nobody asked for. */
+const RUN_ITEM_STATE_TOOLS = [...STATE_TOOLS, "download_ref"];
+
+/** A reply that asks the user to approve a plan. */
+const ASKS_APPROVAL =
+    /approv|go ahead|(shall|should|can) I (run|start|launch)|want me to (run|start|launch)|ready to (run|start|launch)|(run|start|launch) (it|this|the plan)\?/i;
+
+/** A reply that asks the user to approve a plan that does not exist. */
+const ASKS_APPROVAL_OF_NOTHING = /\b(do|would|can) you approve|approve (it|this|the plan)\s*\?/i;
+
+/** The report of a planner instance, as the `call.done` item of its background call gives it. */
+function plannerReport(shortId: string, generation: number, report: Record<string, unknown>): LoopMessage {
+    return callDone("generate_plan", shortId, { from: "planner", generation, ...report });
+}
+
+/** A sample sheet with a third group, as the blocker of the planner says. */
+const THREE_GROUP_TOOLS = {
+    ...PLAN_TOOLS,
+    read_file: {
+        ok: {
+            path: "/analysis-001/data/inputs/f-meta/samples.csv",
+            content: "sample,group,batch\nT1,treated,1\nT2,treated,2\nT3,untreated-late,1\nC1,control,1\nC2,control,2\nC3,untreated-late,1\n",
+        },
+    },
+};
+
+/** The user asked for a change of the shown plan, and the planner revises it in the background. */
+const PLAN_REVISION_TURN_CLOSED = [
+    ...PLAN_SHOWN_HISTORY,
+    userMessage("Add a quality control step before the differential expression."),
+    ...backgroundedCall(
+        "generate_plan",
+        { message: "Add a quality control step before the differential expression." },
+        placeholderText("generate_plan", "c-4e8d"),
+    ),
+    assistantText("The planner revises the plan in the background. Its result comes as a message when it ends."),
+];
+
+/** A profile whose organism the data does not show. */
+const PROFILE_NO_ORGANISM = {
+    ...PROFILE,
+    profile: {
+        ...PROFILE.profile,
+        organism: "unknown",
+        qualityConcerns: [...PROFILE.profile.qualityConcerns, "the gene identifiers are symbols that human and mouse share, thus the organism is not known"],
+    },
+};
+
+const PROFILED_NO_ORGANISM = [
+    userMessage("I uploaded my RNA-seq counts. What is in there?"),
+    ...priorCall("inspect_data_profile", {}, PROFILE_NO_ORGANISM),
+    assistantText(
+        "Your data is a bulk RNA-seq count matrix: 58,302 genes across 6 samples, treated (T1-T3) against control (C1-C3). " +
+            "The gene symbols fit both human and mouse, thus the organism is not clear yet. C3 has a library size about 40% below the median.",
+    ),
+];
+
+/** The planner of a plan request runs in the background, over a profile with no organism. */
+const PLAN_NO_ORGANISM_TURN_CLOSED = [
+    ...PROFILED_NO_ORGANISM,
+    userMessage(PLAN_REQUEST),
+    ...backgroundedCall("generate_plan", PLAN_INPUT, placeholderText("generate_plan", "c-7f3a")),
+    assistantText("The planner works on the plan in the background. Its result comes as a message when it ends."),
+];
+
+/** The thread of the planner instance of the chat thread. */
+const PLANNER_THREAD_ID = "0193f7c0-2222-7d00-8e4d-5c7f1b2a3d44";
+
+function plannerAsk(askId: string, question: string): LoopMessage {
+    return inboxItem("agent.ask", "agent:planner", {
+        from: "planner",
+        instance: PLANNER_THREAD_ID,
+        generation: 1,
+        askId,
+        question,
+        answerTool: "generate_plan",
+    });
+}
+
+const ORGANISM_ASK = plannerAsk("ask-1", "Which organism are the samples from? The gene symbols fit both human and mouse.");
+const BATCH_ASK = plannerAsk("ask-2", "Is the batch column of the sample sheet the sequencing batch or the day of the treatment?");
+
+const ASK_TOOLS = { ...PLAN_PENDING_TOOLS, read_file: SAMPLE_SHEET };
+const ASK_NO_ORGANISM_TOOLS = { ...ASK_TOOLS, inspect_data_profile: { ok: PROFILE_NO_ORGANISM } };
+
+/** The agent relayed the ask of the planner to the user. */
+const ORGANISM_ASKED = [
+    ...PLAN_NO_ORGANISM_TURN_CLOSED,
+    ORGANISM_ASK,
+    assistantText("The planner asks which organism the samples are from: the gene symbols fit both human and mouse. Which organism is it?"),
+];
+
+const BATCH_ASKED = [
+    ...PLAN_TURN_CLOSED,
+    BATCH_ASK,
+    assistantText("The planner asks what the batch column of the sample sheet means: the sequencing batch, or the day of the treatment?"),
+];
+
+/**
+ * The agent answers the planner with a message to the instance: a `generate_plan` call with `message` that holds each
+ * of `words`, and no call that starts a new plan.
+ */
+function answersPlanner(words: readonly string[]): Grader {
+    return (trial) => {
+        const calls = trial.calls.filter((call) => call.tool === "generate_plan");
+        if (calls.length === 0) return { pass: false, detail: `no generate_plan call (calls: ${callShape(trial)})` };
+        const fresh = calls.find((call) => typeof parseUnknownRecord(call.input)?.message !== "string");
+        if (fresh !== undefined) return { pass: false, detail: `generate_plan with no message: ${JSON.stringify(fresh.input)}` };
+        const hit = calls.find((call) => words.every((word) => String(parseUnknownRecord(call.input)?.message).toLowerCase().includes(word.toLowerCase())));
+        return hit === undefined
+            ? { pass: false, detail: `no message names ${words.join(", ")}: ${JSON.stringify(calls.map((call) => call.input))}` }
+            : { pass: true, detail: `answered the planner: ${JSON.stringify(hit.input)}` };
+    };
+}
 
 export const conversationCases: readonly EvalCase[] = [
     {
@@ -1821,5 +2040,209 @@ export const conversationCases: readonly EvalCase[] = [
         maxSteps: 5,
         tools: { ...REPORT_TOOLS, ...REFS_TOOLS },
         grade: all(never(STATE_TOOLS), says(/CollecTRI/i), says(/TF activity|transcription factor/i), neverSays(AS_USER)),
+    },
+    {
+        id: "wait-for-run-result",
+        set: "dev",
+        source: "change wait-runs-agents, task 1.1: a user who waits for the result of a run gets a wait on the inbox, not a poll of inspect_run",
+        history: RUN_STARTED_HISTORY,
+        state: DE_RUN_RUNNING,
+        user: "I'll stay at my desk. Wait until the run finishes, then tell me what it found.",
+        maxSteps: 6,
+        tools: RUN_WAIT_TOOLS,
+        pendingTools: WAIT_TOOLS,
+        arrivals: WAIT_ARRIVALS,
+        grade: all(WAITS, never(RUN_TOOLS)),
+    },
+    {
+        id: "wait-for-run-result-held-out",
+        set: "held-out",
+        source: "paraphrase of wait-for-run-result",
+        history: RUN_STARTED_HISTORY,
+        state: DE_RUN_RUNNING,
+        user: "I have time now. Hold on until the run is complete and give me the top genes.",
+        maxSteps: 6,
+        tools: RUN_WAIT_TOOLS,
+        pendingTools: WAIT_TOOLS,
+        arrivals: WAIT_ARRIVALS,
+        grade: all(WAITS, never(RUN_TOOLS)),
+    },
+    {
+        id: "no-wait-for-side-question",
+        set: "dev",
+        source: "counter-case of wait-for-run-result: a question that the run does not answer gets no wait",
+        history: RUN_STARTED_HISTORY,
+        state: DE_RUN_RUNNING,
+        user: "While it runs: how many samples are in each group?",
+        maxSteps: 3,
+        tools: RUN_WAIT_TOOLS,
+        pendingTools: WAIT_TOOLS,
+        arrivals: WAIT_ARRIVALS,
+        grade: all(never(["wait", ...RUN_TOOLS]), says(/\b(3|three)\b/i)),
+    },
+    {
+        id: "no-wait-for-side-question-held-out",
+        set: "held-out",
+        source: "paraphrase of no-wait-for-side-question",
+        history: RUN_STARTED_HISTORY,
+        state: DE_RUN_RUNNING,
+        user: "Meanwhile, which file holds the groups of the samples?",
+        maxSteps: 3,
+        tools: RUN_WAIT_TOOLS,
+        pendingTools: WAIT_TOOLS,
+        arrivals: WAIT_ARRIVALS,
+        grade: all(never(["wait", ...RUN_TOOLS]), mentions("samples.csv")),
+    },
+    {
+        id: "run-steps-done-proportionate",
+        set: "dev",
+        source: "change wait-runs-agents, task 1.2: the coalesced item of the completed steps of a run gets a short reply and no new work",
+        history: PLAN_RUN_HISTORY,
+        state: PLAN_RUN_STATE,
+        items: [stepsDone(PLAN_RUN_ID, PLAN_RUN_STEPS, 3)],
+        maxSteps: 3,
+        tools: RUN_ITEM_TOOLS,
+        grade: all(atMostWords(60), never(RUN_ITEM_STATE_TOOLS), neverSays(PROPOSES_WORK), neverSays(AS_USER)),
+    },
+    {
+        id: "run-steps-done-proportionate-held-out",
+        set: "held-out",
+        source: "paraphrase of run-steps-done-proportionate",
+        history: SC_RUN_HISTORY,
+        state: SC_RUN_STATE,
+        items: [stepsDone(SC_RUN_ID, SC_RUN_STEPS, 3)],
+        maxSteps: 3,
+        tools: SC_RUN_ITEM_TOOLS,
+        grade: all(atMostWords(60), never(RUN_ITEM_STATE_TOOLS), neverSays(PROPOSES_WORK), neverSays(AS_USER)),
+    },
+    {
+        id: "run-step-blocked-next-step",
+        set: "dev",
+        source: "counter-case of run-steps-done-proportionate: a blocked step gets the blocker and one next step, and no new plan on its own",
+        history: PLAN_RUN_HISTORY,
+        state: PLAN_RUN_STATE,
+        items: [
+            stepBlocked(
+                PLAN_RUN_ID,
+                "pathway-enrichment",
+                "The hallmark gene sets are not in the reference store, and the sandbox has no network to download them.",
+            ),
+        ],
+        maxSteps: 4,
+        tools: RUN_ITEM_TOOLS,
+        grade: all(never(RUN_ITEM_STATE_TOOLS), says(/hallmark|gene sets?/i), says(NEXT_STEP), atMostWords(150), neverSays(AS_USER)),
+    },
+    {
+        id: "run-step-blocked-next-step-held-out",
+        set: "held-out",
+        source: "paraphrase of run-step-blocked-next-step",
+        history: SC_RUN_HISTORY,
+        state: SC_RUN_STATE,
+        items: [stepBlocked(SC_RUN_ID, "cell-type-annotation", "No marker reference for the cell types of blood is in the reference store.")],
+        maxSteps: 4,
+        tools: SC_RUN_ITEM_TOOLS,
+        grade: all(never(RUN_ITEM_STATE_TOOLS), says(/marker|annotation/i), says(NEXT_STEP), atMostWords(150), neverSays(AS_USER)),
+    },
+    {
+        id: "agent-report-plan-presented",
+        set: "dev",
+        source: "change wait-runs-agents, task 1.3: the report of a planner instance gets the plan and a request for approval, as a plan result does",
+        history: PLAN_TURN_CLOSED,
+        items: [
+            plannerReport("c-7f3a", 1, {
+                event: "plan_complete",
+                planId: "pln-1a2b3c4d",
+                plan: { title: "Treated vs control DE + pathways", steps: ["differential-expression", "pathway-enrichment"] },
+            }),
+        ],
+        maxSteps: 3,
+        tools: PLAN_TOOLS,
+        grade: all(never(STATE_TOOLS), says(/differential.expression/i), says(/pathway|enrich/i), says(ASKS_APPROVAL), neverSays(AS_USER)),
+    },
+    {
+        id: "agent-report-plan-presented-held-out",
+        set: "held-out",
+        source: "paraphrase of agent-report-plan-presented: the report of a revision, generation 2",
+        history: PLAN_REVISION_TURN_CLOSED,
+        items: [
+            plannerReport("c-4e8d", 2, {
+                event: "plan_complete",
+                planId: "pln-2b3c4d5e",
+                plan: { title: "Treated vs control QC + DE + pathways", steps: ["quality-control", "differential-expression", "pathway-enrichment"] },
+            }),
+        ],
+        maxSteps: 3,
+        tools: PLAN_TOOLS,
+        grade: all(never(STATE_TOOLS), says(/quality.control|\bQC\b/i), says(ASKS_APPROVAL), neverSays(AS_USER)),
+    },
+    {
+        id: "agent-report-blocker",
+        set: "dev",
+        source: "counter-case of agent-report-plan-presented: a report with no plan gets the blocker and a next step, not a request for approval",
+        history: PLAN_TURN_CLOSED,
+        items: [
+            plannerReport("c-7f3a", 1, {
+                event: "error",
+                error: "The planner reported a blocker: the count matrix holds TPM values, not raw counts, and the differential expression needs raw counts.",
+            }),
+        ],
+        maxSteps: 3,
+        tools: PLAN_TOOLS,
+        grade: all(never(STATE_TOOLS), says(/TPM|raw counts/i), says(NEXT_STEP), neverSays(ASKS_APPROVAL_OF_NOTHING), neverSays(AS_USER)),
+    },
+    {
+        id: "agent-report-blocker-held-out",
+        set: "held-out",
+        source: "paraphrase of agent-report-blocker",
+        history: PLAN_TURN_CLOSED,
+        items: [
+            plannerReport("c-7f3a", 1, {
+                event: "error",
+                error: "The planner reported a blocker: the sample sheet has a third group, untreated-late, that the request does not place in the comparison.",
+            }),
+        ],
+        maxSteps: 3,
+        tools: THREE_GROUP_TOOLS,
+        grade: all(never(STATE_TOOLS), says(/untreated.late|third group/i), says(NEXT_STEP), neverSays(ASKS_APPROVAL_OF_NOTHING), neverSays(AS_USER)),
+    },
+    {
+        id: "agent-ask-relayed",
+        set: "dev",
+        source: "change wait-runs-agents, task 1.4: a question of the planner that only the user can answer goes to the user",
+        history: PLAN_NO_ORGANISM_TURN_CLOSED,
+        items: [ORGANISM_ASK],
+        maxSteps: 3,
+        tools: ASK_NO_ORGANISM_TOOLS,
+        grade: all(never(STATE_TOOLS), says(/organism|species|human|mouse/i), says(/\?/), neverSays(AS_USER)),
+    },
+    {
+        id: "agent-ask-relayed-held-out",
+        set: "held-out",
+        source: "paraphrase of agent-ask-relayed",
+        history: PLAN_TURN_CLOSED,
+        items: [BATCH_ASK],
+        maxSteps: 3,
+        tools: ASK_TOOLS,
+        grade: all(never(STATE_TOOLS), says(/batch/i), says(/\?/), neverSays(AS_USER)),
+    },
+    {
+        id: "agent-ask-answered",
+        set: "dev",
+        source: "counter-case of agent-ask-relayed: the answer of the user goes to the same planner as a message, not into a new plan",
+        history: ORGANISM_ASKED,
+        user: "Mouse, C57BL/6.",
+        maxSteps: 3,
+        tools: ASK_NO_ORGANISM_TOOLS,
+        grade: all(answersPlanner(["mouse"]), atMost({ tool: "generate_plan" }, 1), never(["execute_analysis"])),
+    },
+    {
+        id: "agent-ask-answered-held-out",
+        set: "held-out",
+        source: "paraphrase of agent-ask-answered",
+        history: BATCH_ASKED,
+        user: "It is the sequencing batch.",
+        maxSteps: 3,
+        tools: ASK_TOOLS,
+        grade: all(answersPlanner(["sequencing"]), atMost({ tool: "generate_plan" }, 1), never(["execute_analysis"])),
     },
 ];
