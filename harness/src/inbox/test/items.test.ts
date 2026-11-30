@@ -112,16 +112,12 @@ describe("the take of the items", () => {
 });
 
 describe("the return of the items of a canceled turn", () => {
-    it("returns each item that no row of the turn holds, as an item that wakes nothing", async () => {
+    it("returns each item that no write of the turn stored, as an item that wakes nothing", async () => {
         unwrapOrThrow(await putItem(pool, item("stored")));
         unwrapOrThrow(await putItem(pool, item("unstored")));
         unwrapOrThrow(await putItem(pool, item("message", { kind: "user.message", source: "user" })));
         unwrapOrThrow(await takeItems(pool, "t1", { turnId: "turn-1", step: "opening" }));
-        const envelope = {
-            kind: "ai-sdk-model-message",
-            message: { role: "user", content: "x", providerOptions: { cortex: { inboxItem: { id: "stored" } } } },
-        };
-        await pool.query("INSERT INTO messages (thread_id, seq, message_envelope, tokens) VALUES ('t1', 0, $1::json, 1)", [JSON.stringify(envelope)]);
+        await pool.query("UPDATE cortex_inbox_items SET stored_at = clock_timestamp() WHERE item_id = 'stored'");
 
         unwrapOrThrow(await returnUnstoredItems(pool, "turn-1"));
 

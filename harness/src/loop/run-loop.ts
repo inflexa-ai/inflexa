@@ -296,6 +296,9 @@ function partialReplyText(partial: readonly LoopMessage[]): string {
 }
 
 /** Run an agent over `initial` until its reply ends the run. */
+/** The change of the body after which a sub-agent call waits for the message of its child. */
+export const SUB_AGENT_REPLY_PATCH = "sub-agent-reply";
+
 export async function runLoop(agent: AgentDefinition, initial: readonly LoopMessage[], session: AgentSession, opts: LoopOptions): Promise<LoopResult> {
     const conversation = openConversation(agent, initial, session, opts, agent.id);
     return conversation.guard(async () => {
@@ -961,9 +964,14 @@ async function runSeries(
         fatal = err;
         fatalController.abort(err);
     };
+    // The patch comes before the calls of the request start, thus its function id does not depend on their timing. Only
+    // an agent with a tool that starts a child workflow takes it.
+    const startsChildren = agent.tools.some((tool) => tool.startsWorkflow === true);
+    const childReplies = startsChildren && DBOS.isInWorkflow() && !DBOS.isInStep() && (await DBOS.patch(SUB_AGENT_REPLY_PATCH));
     const tools = adaptTools(agent.tools, {
         session,
         source,
+        childReplies,
         emit: opts.emit,
         turnUsage: target.rollups.at(-1) ?? {},
         capabilities: active.capabilities,

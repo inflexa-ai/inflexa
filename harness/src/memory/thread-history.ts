@@ -50,6 +50,7 @@ import {
     envelopeMessage,
     messageAuthorOf,
     parseStoredMessageEnvelope,
+    inboxItemOf,
     syntheticRecordMessage,
     turnStartOf,
     type StoredMessageEnvelope,
@@ -207,7 +208,12 @@ export type TurnWrite = (
      * the groups, and it stores no close and no note. The turn then takes the items.
      */
     readonly release?: (client: TransactionQuerier) => ResultAsync<"released" | "items_waiting", DbError>;
+    /** The inbox items of the turn. The write marks each one that it stores. Absent: the rows hold no item of a turn. */
+    readonly items?: TurnItems;
 };
+
+/** The turn that took the items of a write, and the message that opened it. */
+export type TurnItems = { readonly turnId: string; readonly openingItemId?: string };
 
 export type TurnWriteResult = {
     /** The `seq` of the user row that opens the turn, which keys its turn record. */
@@ -858,7 +864,42 @@ export function createThreadHistory(pool: ThreadHistoryPool, logger?: Logger): T
         );
 
         function writeGroups(client: TransactionQuerier, close: TurnClose | undefined): ResultAsync<TurnWriteResult, DbError> {
-            const groups = [...opened, ...(close?.note === undefined ? [] : [close.note])];
+            const written = [...opened, ...(close?.note === undefined ? [] : [close.note])];
+            return storedItems(client, written).andThen((groups) => storeGroups(client, close, groups));
+        }
+
+        /**
+         * Mark the items of the groups as stored, and drop the message of each item that the turn no longer holds. A stop
+         * of the turn from a different process returned that item to the inbox, and the next turn takes it.
+         */
+        function storedItems(client: TransactionQuerier, groups: readonly ConversationTurn[]): ResultAsync<readonly ConversationTurn[], DbError> {
+            const items = write.items;
+            if (items === undefined) return okAsync(groups);
+            const shown = groups.flatMap((group) => group.modelMessages.flatMap((message) => inboxItemOf(message)?.id ?? []));
+            const opening = write.opening !== undefined && items.openingItemId !== undefined ? [items.openingItemId] : [];
+            if (shown.length === 0 && opening.length === 0) return okAsync(groups);
+            return tryMutation("thread-history.storedItems", async () => {
+                const { rows } = await client.query<{ item_id: string }>(
+                    `UPDATE cortex_inbox_items SET stored_at = clock_timestamp()
+                      WHERE item_id = ANY($1::text[]) AND taken_by_turn = $2 AND state = 'taken' RETURNING item_id`,
+                    [[...shown, ...opening], items.turnId],
+                );
+                const held = new Set(rows.map((row) => row.item_id));
+                const returned = new Set(shown.filter((id) => !held.has(id)));
+                if (returned.size === 0) return groups;
+                return groups.map((group) => ({
+                    ...group,
+                    modelMessages: group.modelMessages.filter((message) => !returned.has(inboxItemOf(message)?.id ?? "")),
+                    displayMessages: group.displayMessages.filter((message) => !returned.has(message.id)),
+                }));
+            });
+        }
+
+        function storeGroups(
+            client: TransactionQuerier,
+            close: TurnClose | undefined,
+            groups: readonly ConversationTurn[],
+        ): ResultAsync<TurnWriteResult, DbError> {
             return nextSeq(client, threadId, "thread-history.writeTurn").andThen((firstSeq) => {
                 const startSeq = write.opening === undefined ? write.startSeq : firstSeq;
                 const steps: (() => ResultAsync<void, DbError>)[] = [];
