@@ -17,6 +17,7 @@ import { silentLogger } from "../../__tests__/setup/logger.js";
 import { makeLocalAuth } from "../../auth/local-auth-context.js";
 import { createInMemoryCatalog } from "../../catalog/memory.js";
 import type { RunSession } from "../../auth/types.js";
+import { defaultKindRegistry } from "../../inbox/kinds.js";
 import { unusedChatProvider } from "../../providers/__fixtures__/chat-provider.js";
 import { fakeLeases, leaseOverClient } from "../../sandbox/__fixtures__/leases.js";
 import type { BoundLease } from "../../sandbox/leases.js";
@@ -164,6 +165,50 @@ describe("the settle notice of the data profile", () => {
 
         expect(calls).toBe(1);
         expect((await loadDataProfileStatus(pool, analysisId))._unsafeUnwrap()?.status).toBe("completed");
+    });
+
+    it("puts profile.ended into the thread of the trigger, and wakes it", async () => {
+        const analysisId = await seedAnalysis(true);
+        const woken: string[] = [];
+        const deps: DataProfileDeps = {
+            ...depsWith(unusedSandbox, undefined),
+            profileItems: {
+                pool,
+                kinds: defaultKindRegistry(),
+                wake: (threadId) => {
+                    woken.push(threadId);
+                    return Promise.resolve();
+                },
+            },
+        };
+
+        await runDataProfileBody({ analysisId, runSession: runSession(analysisId), inputSummary: emptySummary, threadId: `chat-${analysisId}` }, deps);
+
+        const { rows } = await pool.query<{ kind: string; wake: boolean; payload: Record<string, unknown> }>(
+            "SELECT kind, wake, payload FROM cortex_inbox_items WHERE thread_id = $1",
+            [`chat-${analysisId}`],
+        );
+        expect(rows).toEqual([
+            {
+                kind: "profile.ended",
+                wake: true,
+                payload: { analysisId, profileId: "data-profile", state: "ready", summary: "The analysis has no input files." },
+            },
+        ]);
+        expect(woken).toEqual([`chat-${analysisId}`]);
+    });
+
+    it("puts no item for a profile with no thread", async () => {
+        const analysisId = await seedAnalysis(true);
+        const deps: DataProfileDeps = {
+            ...depsWith(unusedSandbox, undefined),
+            profileItems: { pool, kinds: defaultKindRegistry(), wake: () => Promise.reject(new Error("no thread to wake")) },
+        };
+
+        await runDataProfileBody({ analysisId, runSession: runSession(analysisId), inputSummary: emptySummary }, deps);
+
+        const { rows } = await pool.query("SELECT 1 FROM cortex_inbox_items WHERE kind = 'profile.ended' AND payload->>'analysisId' = $1", [analysisId]);
+        expect(rows).toEqual([]);
     });
 
     it("settles as before when the deps bind no notice", async () => {

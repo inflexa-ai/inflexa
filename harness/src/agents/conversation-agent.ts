@@ -13,8 +13,8 @@
  *
  * `execute_analysis` is wired here — it launches the DBOS `executeAnalysis` parent
  * workflow under `workflowId = runId` (the bare run UUID) through the
- * `RunLauncher` seam and returns the runId (results are pull-only via
- * `inspectRun` on a later turn). `start_report_session` is the one report path.
+ * `RunLauncher` seam and returns the runId. The run puts its events into the inbox of the
+ * thread that launched it. `start_report_session` is the one report path.
  * It starts a report thread as a child of the conversation, and the Report
  * Builder composes the report in that thread.
  * The workspace read surface (`read_file`, `grep`, `workspace_search`) is

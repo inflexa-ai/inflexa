@@ -293,6 +293,8 @@ export type RegisteredChatTurns = ChatTurns & {
     readonly background: BackgroundCalls;
     /** Claim each thread with a new item that wakes, for the items of a claim that a crash cut. Gives the count of the threads. */
     readonly wakeWaiting: () => Promise<number>;
+    /** Start a wake turn on a free thread whose inbox holds an item that wakes. Run it outside each DBOS context. */
+    readonly wakeThread: (threadId: string) => Promise<void>;
 };
 
 /** The wakes of the boot sweep that run at the same time. */
@@ -455,6 +457,7 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
 
     return {
         background,
+        wakeThread,
         async wakeWaiting() {
             const threads = await threadsWithWakeItems(deps.pool);
             if (threads.isErr()) {

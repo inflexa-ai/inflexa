@@ -17,6 +17,10 @@
  * UPDATE wins); each winning attempt starts a workflow under a per-attempt id.
  */
 
+import { runOutside } from "../background/promote.js";
+import { putItem } from "../inbox/items.js";
+import type { Connectable } from "../lib/db-result.js";
+import type { KindRegistry } from "../inbox/kinds.js";
 import type { ScriptRuntime } from "../tools/script/run-script.js";
 import { errorMessageOf } from "../lib/thrown.js";
 import { textOf } from "../lib/unknown-text.js";
@@ -258,6 +262,8 @@ export type DataProfileDeps = EnvironmentStorePaths & {
      * body calls nothing. It is not a provenance hook.
      */
     readonly notifyDataProfileSettled?: NotifyDataProfileSettled;
+    /** The inbox of the thread that started a profile. Absent: the profile puts no item. */
+    readonly profileItems?: { readonly pool: Connectable; readonly kinds: KindRegistry; readonly wake: (threadId: string) => Promise<void> };
     /** The delays of the timer of an outage. Absent: the default of the pause. */
     readonly pauseRetryDelaysMs?: readonly number[];
     /** Where the VM of `run_script` comes from, for the lookups of the profiler. */
@@ -278,6 +284,8 @@ export type DataProfileWorkflowInput = {
      * Fixed-width, thus the DBOS workflow input does not grow with the file count.
      */
     readonly inputSummary: StagedInputSummary;
+    /** The thread that started the profile. Present: the end of the profile is an item of its inbox. */
+    readonly threadId?: string;
 };
 
 /**
@@ -535,6 +543,11 @@ export async function runDataProfileBody(input: DataProfileWorkflowInput, deps: 
     const logger = (deps.logger ?? createNoopLogger()).named("data-profile").with({ analysisId: input.analysisId });
     const { analysisId, runSession, inputSummary } = input;
     const revoke = (reason: string): Promise<boolean> => deliverNotice(logger, "RunAuthorizer.revoke", deps.runAuthorizer.revoke(runSession, reason));
+    // A body outside a workflow has no replay, thus it takes the new path.
+    const itemsOn =
+        input.threadId === undefined || deps.profileItems === undefined ? false : DBOS.isInWorkflow() ? await DBOS.patch(PROFILE_ITEMS_PATCH) : true;
+    const ended = (end: { readonly state: "ready"; readonly summary: string } | { readonly state: "failed"; readonly error: string }): Promise<void> =>
+        itemsOn ? putProfileEnded(deps, input, end, logger) : Promise.resolve();
 
     // The profile's activity channel. The write to the stream is bound here, while every phase and
     // phrase lives in the emitter — the phrases are the observable contract of
@@ -586,6 +599,7 @@ export async function runDataProfileBody(input: DataProfileWorkflowInput, deps: 
                 "completed",
                 deps.notifyDataProfileSettled,
             );
+            await ended({ state: "ready", summary: "The analysis has no input files." });
             await revoke("data-profile-completed");
             // This is a terminal completion like any other, so it reports one — a consumer watching
             // an empty-set profile sees it settle rather than seeing the stream simply stop.
@@ -652,6 +666,7 @@ export async function runDataProfileBody(input: DataProfileWorkflowInput, deps: 
                 "completed",
                 deps.notifyDataProfileSettled,
             );
+            await ended({ state: "ready", summary: record.summary });
             await revoke("data-profile-completed");
             await activity.complete();
             return;
@@ -685,6 +700,7 @@ export async function runDataProfileBody(input: DataProfileWorkflowInput, deps: 
                 "completed",
                 deps.notifyDataProfileSettled,
             );
+            await ended({ state: "ready", summary: absorbed.summary });
             await revoke("data-profile-completed");
             await activity.complete();
             return;
@@ -824,6 +840,7 @@ export async function runDataProfileBody(input: DataProfileWorkflowInput, deps: 
                 "completed",
                 deps.notifyDataProfileSettled,
             );
+            await ended({ state: "ready", summary: profileRecord.summary });
             await revoke("data-profile-completed");
             // LAST statement of the success path, and that placement is the guarantee that exactly
             // one terminal activity is ever emitted. Everything that could still throw — the ledger
@@ -856,12 +873,50 @@ export async function runDataProfileBody(input: DataProfileWorkflowInput, deps: 
             "failed",
             deps.notifyDataProfileSettled,
         );
+        await ended({ state: "failed", error: reason });
         await revoke("data-profile-failed");
         // The same bounded, user-safe line the ledger receives — never the raw error, whose paths and
         // stack frames stay in the log record above. This is the only other terminal emission, so
         // reaching it means the success path did not emit one.
         await activity.failed(reason);
     }
+}
+
+/** The patch of the body that puts the end of the profile into the inbox of the thread that started it. */
+const PROFILE_ITEMS_PATCH = "profile-items";
+
+/**
+ * Put the `profile.ended` item into the inbox of the thread of the profile, as a step, and wake the thread after the
+ * commit. The id of the item derives from the workflow, thus a step that runs again puts no second item.
+ */
+async function putProfileEnded(
+    deps: DataProfileDeps,
+    input: DataProfileWorkflowInput,
+    end: { readonly state: "ready"; readonly summary: string } | { readonly state: "failed"; readonly error: string },
+    logger: Logger,
+): Promise<void> {
+    const items = deps.profileItems;
+    const threadId = input.threadId;
+    if (items === undefined || threadId === undefined) return;
+    const profileId = DBOS.workflowID ?? DATA_PROFILE_RUN_LITERAL;
+    const item = items.kinds.itemOf("profile.ended", {
+        threadId,
+        source: `profile:${profileId}`,
+        payload: { analysisId: input.analysisId, profileId, ...end },
+    });
+    const put = async (): Promise<boolean> =>
+        await putItem(items.pool, item).match(
+            (outcome) => outcome !== "duplicate" && item.wake,
+            (error) => {
+                logger.warn("the end of the profile did not reach the inbox of its thread", { threadId, op: error.op });
+                return false;
+            },
+        );
+    const wakes = DBOS.isInWorkflow() ? await DBOS.runStep(put, { name: "profile-item" }) : await put();
+    if (wakes)
+        await runOutside(() => items.wake(threadId)).catch((error: unknown) =>
+            logger.warn("the wake of the thread of a profile failed", { threadId, ...logger.errorFields(error) }),
+        );
 }
 
 /**
@@ -960,6 +1015,8 @@ export type DataProfileTriggerParams = {
     readonly auth: AuthContext;
     readonly analysisId: string;
     readonly inputSummary: StagedInputSummary;
+    /** The thread that starts the profile. Present: the end of the profile is an item of its inbox. */
+    readonly threadId?: string;
 };
 
 /**
@@ -1012,6 +1069,7 @@ async function startDataProfileWorkflow(deps: DataProfileTriggerDeps, params: Da
             analysisId: params.analysisId,
             runSession,
             inputSummary: params.inputSummary,
+            threadId: params.threadId,
         },
     );
 }

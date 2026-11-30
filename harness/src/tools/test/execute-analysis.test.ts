@@ -1204,6 +1204,13 @@ describe("the launch of a stored plan, over a real database", () => {
         return rows;
     }
 
+    async function subscriptionRows(): Promise<Array<{ run_id: string; thread_id: string; mode: string }>> {
+        const { rows } = await pool.query<{ run_id: string; thread_id: string; mode: string }>(
+            "SELECT run_id, thread_id, mode FROM cortex_run_subscriptions ORDER BY run_id, thread_id",
+        );
+        return rows;
+    }
+
     function deps(over: Partial<LaunchPlanRunDeps> = {}): LaunchPlanRunDeps {
         return {
             pool,
@@ -1229,6 +1236,7 @@ describe("the launch of a stored plan, over a real database", () => {
             expect(launch.started).toBe(true);
             expect(launches).toEqual([{ workflowId: launch.runId }]);
             expect(await runRows()).toEqual([{ run_id: launch.runId, plan_id: PLAN_ID, thread_id: "thread-1", status: "running", error: null }]);
+            expect(await subscriptionRows()).toEqual([{ run_id: launch.runId, thread_id: "thread-1", mode: "wake" }]);
         });
 
         it("records the user of the launching session on the run row of a plan", async () => {
@@ -1297,6 +1305,8 @@ describe("the launch of a stored plan, over a real database", () => {
             expect(linked).toBe(false);
             expect(launches).toHaveLength(0);
             expect((await runRows()).map((row) => row.run_id)).toEqual(["r-active"]);
+            // The thread that launched the plan again follows the run that it got.
+            expect(await subscriptionRows()).toEqual([{ run_id: "r-active", thread_id: "thread-1", mode: "wake" }]);
         });
 
         it("refuses an unknown plan and a plan of another analysis with plan_not_found, and reserves no run", async () => {
