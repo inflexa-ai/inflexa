@@ -162,6 +162,7 @@ async function seedFromManifest(
     analysis: Analysis,
     staged: StagedInput[],
     seams: ProfileParitySeams,
+    threadId: string | undefined,
 ): Promise<Result<DataProfileTriggerParams, string>> {
     const seedResult = await seams.seed(runtime.pool, analysis.id, staged);
     if (seedResult.isErr()) return err(`could not seed the analysis state (${seedResult.error.type})`);
@@ -174,7 +175,8 @@ async function seedFromManifest(
     // terminal state (fail-closed if that never comes: the pending selection waits; config is already the
     // durable truth).
     noteDataProfileState(analysis.id, true);
-    return ok(seedResult.value);
+    // The thread that asked for the profile gets the end of the profile as an item of its inbox.
+    return ok(threadId === undefined ? seedResult.value : { ...seedResult.value, threadId });
 }
 
 /**
@@ -251,6 +253,7 @@ async function dispatchProfileWorkflow(
     rowFailedAtRead: boolean,
     resolveFailedRow: FailedRowPolicy,
     warnings: Set<string>,
+    threadId: string | undefined,
 ): Promise<ProfileOutcome> {
     const stagedResult = await materializeInputs(analysis, dataDir, seams, warnings);
     if (stagedResult.isErr()) return { kind: "failed", reason: stagedResult.error, materialized: false };
@@ -258,7 +261,7 @@ async function dispatchProfileWorkflow(
     // trigger over an empty manifest complete an empty profile, which drops the result the profile holds.
     if (stagedResult.value.length === 0) return { kind: "no_inputs", materialized: false };
 
-    const paramsResult = await seedFromManifest(runtime, analysis, stagedResult.value, seams);
+    const paramsResult = await seedFromManifest(runtime, analysis, stagedResult.value, seams, threadId);
     if (paramsResult.isErr()) return { kind: "failed", reason: paramsResult.error, materialized: true };
     const params = paramsResult.value;
 
@@ -334,9 +337,15 @@ export type ProfileDriveCause = "open" | "inputs_changed";
  * Chat is never gated on the profile, so this returns as soon as the trigger is dispatched — it never
  * waits for completion. NO terminal/TUI output: the caller maps the outcome.
  */
-async function runProfileLadder(runtime: ProfileRuntime, analysis: Analysis, cause: ProfileDriveCause, seams: ProfileParitySeams): Promise<ProfileOutcome> {
+async function runProfileLadder(
+    runtime: ProfileRuntime,
+    analysis: Analysis,
+    cause: ProfileDriveCause,
+    seams: ProfileParitySeams,
+    threadId: string | undefined,
+): Promise<ProfileOutcome> {
     const warnings = new Set<string>();
-    return withWarnings(await profileLadder(runtime, analysis, cause, seams, warnings), warnings);
+    return withWarnings(await profileLadder(runtime, analysis, cause, seams, warnings, threadId), warnings);
 }
 
 /** `outcome` with the warnings of its drive, when the drive met any. */
@@ -370,6 +379,7 @@ async function profileLadder(
     cause: ProfileDriveCause,
     seams: ProfileParitySeams,
     warnings: Set<string>,
+    threadId: string | undefined,
 ): Promise<ProfileOutcome> {
     // Best-effort self-heal of a wedged `running` row (step 0 above); a reconcile hiccup must not abort
     // parity — the status read still runs and the trigger's CAS remains the final arbiter.
@@ -459,16 +469,21 @@ async function profileLadder(
         if (materializedResult.value) return { kind: "skipped_failed", materialized: true };
     }
 
-    return await dispatchProfileWorkflow(runtime, analysis, dataDir, seams, status?.status === "failed", parityReportsTriggerFailure, warnings);
+    return await dispatchProfileWorkflow(runtime, analysis, dataDir, seams, status?.status === "failed", parityReportsTriggerFailure, warnings, threadId);
 }
 
 /**
  * The chat-open / analysis-swap drive: bring the workspace tree up to date and profile an analysis that
  * has never been profiled, but never RE-profile one that has. Fire-and-forget; `seams` is injected only
- * by tests.
+ * by tests. A profile that the drive starts for the thread `threadId` ends with an item in the inbox of that thread.
  */
-export async function ensureProfileAtParity(runtime: ProfileRuntime, analysis: Analysis, seams: ProfileParitySeams = realParitySeams): Promise<ProfileOutcome> {
-    return await runProfileLadder(runtime, analysis, "open", seams);
+export async function ensureProfileAtParity(
+    runtime: ProfileRuntime,
+    analysis: Analysis,
+    threadId?: string,
+    seams: ProfileParitySeams = realParitySeams,
+): Promise<ProfileOutcome> {
+    return await runProfileLadder(runtime, analysis, "open", seams, threadId);
 }
 
 /**
@@ -483,7 +498,8 @@ export async function reprofileForInputChange(
     analysis: Analysis,
     seams: ProfileParitySeams = realParitySeams,
 ): Promise<ProfileOutcome> {
-    return await runProfileLadder(runtime, analysis, "inputs_changed", seams);
+    // An input change belongs to no conversation, thus its profile ends with no item.
+    return await runProfileLadder(runtime, analysis, "inputs_changed", seams, undefined);
 }
 
 /**
@@ -498,14 +514,26 @@ export async function reprofileForInputChange(
  * action, the headless module stays silent) → ledger read (a live run is `already_running`; a read fault
  * is `failed`) → materialize → seed → trigger. A trigger that returns `failed` — the row was `failed`,
  * which the trigger's pending/completed CAS never claims — takes {@link retryFailedRow}, the same
- * recovery the input-mutation drive reaches for a `failed` row.
+ * recovery the input-mutation drive reaches for a `failed` row. A profile that the drive starts for the thread
+ * `threadId` ends with an item in the inbox of that thread.
  */
-export async function forceReprofile(runtime: ProfileRuntime, analysis: Analysis, seams: ProfileParitySeams = realParitySeams): Promise<ProfileOutcome> {
+export async function forceReprofile(
+    runtime: ProfileRuntime,
+    analysis: Analysis,
+    threadId?: string,
+    seams: ProfileParitySeams = realParitySeams,
+): Promise<ProfileOutcome> {
     const warnings = new Set<string>();
-    return withWarnings(await forceSteps(runtime, analysis, seams, warnings), warnings);
+    return withWarnings(await forceSteps(runtime, analysis, seams, warnings, threadId), warnings);
 }
 
-async function forceSteps(runtime: ProfileRuntime, analysis: Analysis, seams: ProfileParitySeams, warnings: Set<string>): Promise<ProfileOutcome> {
+async function forceSteps(
+    runtime: ProfileRuntime,
+    analysis: Analysis,
+    seams: ProfileParitySeams,
+    warnings: Set<string>,
+    threadId: string | undefined,
+): Promise<ProfileOutcome> {
     (await seams.reconcile(runtime.pool, analysis.id)).match(
         () => {},
         (e) => getLogger("harness").warn({ analysisId: analysis.id, err: e }, "orphaned-profile reconcile failed"),
@@ -524,5 +552,14 @@ async function forceSteps(runtime: ProfileRuntime, analysis: Analysis, seams: Pr
 
     if (dataDirResult.isErr()) return { kind: "failed", reason: dataDirResult.error, materialized: false };
 
-    return await dispatchProfileWorkflow(runtime, analysis, dataDirResult.value, seams, false, forceTakesRetryClaim(runtime, analysis, seams), warnings);
+    return await dispatchProfileWorkflow(
+        runtime,
+        analysis,
+        dataDirResult.value,
+        seams,
+        false,
+        forceTakesRetryClaim(runtime, analysis, seams),
+        warnings,
+        threadId,
+    );
 }

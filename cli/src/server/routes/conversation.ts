@@ -47,6 +47,8 @@ import {
     type TurnList,
     type TurnSummary,
 } from "../../api/conversation.ts";
+import type { Querier } from "@inflexa-ai/harness/state/db.js";
+
 import { findAnalysesByRef } from "../../db/primary_query.ts";
 import { causeDetailLines, describeCause } from "../../lib/cause.ts";
 import { rmResultAsync, type FsError } from "../../lib/fs.ts";
@@ -917,7 +919,7 @@ export function toThreadSummary(thread: Thread, activity: ThreadActivity): Threa
 }
 
 /** The analysis of a thread by its primary key. The thread store reads a live row only, and a restore names an archived one. */
-function threadAnalysisId(pool: Pool, threadId: string): ResultAsync<string | null, DbError> {
+export function threadAnalysisId(pool: Querier, threadId: string): ResultAsync<string | null, DbError> {
     return ResultAsync.fromPromise(
         pool.query<{ analysis_id: string }>("SELECT analysis_id FROM cortex_analysis_threads WHERE thread_id = $1", [threadId]),
         (cause): DbError => ({ type: "query_failed", op: "conversation.threadAnalysisId", cause }),
