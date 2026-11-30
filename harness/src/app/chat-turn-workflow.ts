@@ -32,11 +32,20 @@ import { createThreadStore, type ThreadType } from "../memory/thread-store.js";
 import { createWorkingMemory } from "../memory/working-memory.js";
 import type { PromptCachePolicy } from "../providers/types.js";
 import { closeOpenTurnRecords, releaseThreadOfTurn } from "../state/active-turns.js";
-import { claimThreadForUser, claimThreadForWake, DEFAULT_WAKE_CAP_PER_HOUR, releaseThread, releaseThreadWith } from "../inbox/claim.js";
-import { withTurnStart, type TurnOrigin } from "../memory/ai-sdk-message-storage.js";
+import {
+    claimThreadForUser,
+    claimThreadForWake,
+    DEFAULT_WAKE_CAP_PER_HOUR,
+    releaseThread,
+    releaseThreadWith,
+    holdWakeItem,
+    threadsWithWakeItems,
+} from "../inbox/claim.js";
+import { inboxItemOf, messageAuthorOf, withTurnStart, type TurnOrigin } from "../memory/ai-sdk-message-storage.js";
 import type { LoopMessage } from "../loop/types.js";
 import { createInboxHub, type InboxHub } from "../inbox/hub.js";
-import { putItem, withdrawItem } from "../inbox/items.js";
+import { putItem, returnUnstoredItems, withdrawItem } from "../inbox/items.js";
+import { allWithConcurrency } from "../lib/async-utils.js";
 import { defaultKindRegistry, type KindRegistry } from "../inbox/kinds.js";
 import { sendSignal, type SignalListener } from "../inbox/signals.js";
 import { createTurnInbox } from "./turn-inbox.js";
@@ -192,6 +201,9 @@ const THREAD_INBOX_PATCH = "thread-inbox";
 
 const ACTIVE_STATUSES: ReadonlySet<string> = new Set(["PENDING", "ENQUEUED"]);
 
+/** The claims of one wake at most. Each pass that finds an ended turn abandons one item. */
+const WAKE_CLAIM_PASSES = 10;
+
 /** The part of the stored input of a turn workflow that the stop of a turn reads. */
 const StoredTurnInputSchema = z.tuple([z.looseObject({ threadId: z.string() })]);
 
@@ -202,9 +214,12 @@ const StoredTurnInputSchema = z.tuple([z.looseObject({ threadId: z.string() })])
 /** The chat turns of a runtime, and the background calls of their process, which the runtime sweeps and drains. */
 export type RegisteredChatTurns = ChatTurns & {
     readonly background: BackgroundCalls;
-    /** Start a wake turn for the items of a free thread, when the claim permits one. */
-    readonly wake: (threadId: string) => Promise<void>;
+    /** Claim each thread with a new item that wakes, for the items of a claim that a crash cut. Gives the count of the threads. */
+    readonly wakeWaiting: () => Promise<number>;
 };
+
+/** The wakes of the boot sweep that run at the same time. */
+const WAKE_SWEEP_WIDTH = 4;
 
 export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTurns {
     const logger = (deps.logger ?? createNoopLogger()).named("harness.chat");
@@ -259,18 +274,39 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
      * the hour first. It runs outside each DBOS context, thus the turn is no child of the work that woke it.
      */
     async function wakeThread(threadId: string): Promise<void> {
-        const claim = await claimThreadForWake(deps.pool, {
-            threadId,
-            capPerHour: deps.wakeCapPerHour ?? DEFAULT_WAKE_CAP_PER_HOUR,
-            hasCredential: (thread) => turnCredentials.of({ threadId: thread }) !== undefined,
-            stillRuns,
-        });
-        if (claim.isErr()) {
-            logger.warn("the wake of a thread failed", { threadId, op: claim.error.op });
-            return;
+        const hasCredential = (thread: string): boolean => {
+            try {
+                return turnCredentials.of({ threadId: thread }) !== undefined;
+            } catch (error) {
+                logger.warn("the credential of a thread could not be read", { threadId: thread, ...logger.errorFields(error) });
+                return false;
+            }
+        };
+        let turnId: string | undefined;
+        for (let pass = 0; pass < WAKE_CLAIM_PASSES && turnId === undefined; pass += 1) {
+            const claim = await claimThreadForWake(deps.pool, {
+                threadId,
+                capPerHour: deps.wakeCapPerHour ?? DEFAULT_WAKE_CAP_PER_HOUR,
+                hasCredential,
+                stillRuns,
+            });
+            if (claim.isErr()) {
+                logger.warn("the wake of a thread failed", { threadId, op: claim.error.op });
+                return;
+            }
+            if (claim.value.kind !== "claimed") return;
+            const claimed = claim.value.turnId;
+            const status = await DBOS.getWorkflowStatus(claimed);
+            if (status === null || ACTIVE_STATUSES.has(status.status)) {
+                turnId = claimed;
+                continue;
+            }
+            // The wake turn of the item ended before it took the item, thus the item waits for a person and the claim runs again.
+            logger.warn("the item of an ended wake turn waits for the next turn of a person", { threadId, turnId: claimed });
+            await holdWakeItem(deps.pool, claimed).unwrapOr(undefined);
+            await releaseThread(deps.pool, threadId, claimed, "always").unwrapOr(undefined);
         }
-        if (claim.value.kind !== "claimed") return;
-        const turnId = claim.value.turnId;
+        if (turnId === undefined) return;
         const thread = await createThreadStore(deps.pool).getThread(threadId);
         if (thread.isErr() || thread.value === null) {
             await releaseThread(deps.pool, threadId, turnId, "always").unwrapOr(undefined);
@@ -296,7 +332,18 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
 
     return {
         background,
-        wake: (threadId) => wakeThread(threadId),
+        async wakeWaiting() {
+            const threads = await threadsWithWakeItems(deps.pool);
+            if (threads.isErr()) {
+                logger.warn("the read of the threads with items that wake failed", { op: threads.error.op });
+                return 0;
+            }
+            await allWithConcurrency(
+                threads.value.map((threadId) => () => wakeThread(threadId)),
+                WAKE_SWEEP_WIDTH,
+            );
+            return threads.value.length;
+        },
         async open(session, request) {
             const startedAtMs = request.startedAtMs ?? Date.now();
             let threadType: ThreadType;
@@ -407,7 +454,12 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             const [{ threadId }] = input.data;
             const closed = await closeOpenTurnRecords(deps.pool, threadId);
             if (closed.isErr()) logger.warn("the record of a canceled turn did not close", { turnId, op: closed.error.op });
+            // A cancel between the take and the store of the items loses them, thus they go back to the inbox.
+            const returned = await returnUnstoredItems(deps.pool, turnId);
+            if (returned.isErr()) logger.warn("the items of a canceled turn did not return", { turnId, op: returned.error.op });
             await releaseThreadOfTurn(deps.pool, threadId, turnId).unwrapOr(undefined);
+            // The canceled turn never reaches its own wake, thus the items that wait claim the free thread here.
+            await wakeThread(threadId);
         },
 
         async stopCall(callId) {
@@ -561,18 +613,33 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
           })
         : undefined;
     let wakeOpening: readonly LoopMessage[] | undefined;
+    // A message of a person that waited after a stop opens the next turn, thus that turn is a turn of the user.
+    let byPerson = false;
     if (woken && inbox !== undefined) {
         // The items of a burst arrive close together, thus the turn waits a little before its first take.
         await DBOS.sleepms(WAKE_COALESCE_MS);
         const [first, ...rest] = await inbox.takeOpening();
-        wakeOpening = first === undefined ? [] : [withTurnStart(first, "notification"), ...rest];
+        const opener = first === undefined ? undefined : inboxItemOf(first);
+        byPerson = opener?.kind === "user.message";
+        wakeOpening = first === undefined ? [] : [withTurnStart(first, byPerson ? "user" : "notification"), ...rest];
         recorder.openWith(wakeOpening);
+        if (first !== undefined && opener !== undefined && byPerson) {
+            await writer.write({
+                type: "message-start",
+                messageId: opener.id,
+                role: "user",
+                text: typeof first.content === "string" ? first.content : "",
+                author: messageAuthorOf(first),
+                origin: "user",
+                source: rootSource,
+            });
+        }
     }
     await writer.write({
         type: "message-start",
         messageId: recorder.assistantMessageId(),
         role: "assistant",
-        origin: woken ? "notification" : undefined,
+        origin: woken && !byPerson ? "notification" : undefined,
         source: rootSource,
     });
 

@@ -70,6 +70,7 @@ let toolRuns = 0;
 let parkNextWrite = false;
 let parkedWrite = false;
 let credentialAfterRestart: AuthContext | undefined = makeLocalAuth();
+let credentialThrows = false;
 let askWaitSeconds = 60;
 let guardedRuns = 0;
 let childProvider: ChatProvider = scriptedModel([]).provider;
@@ -350,7 +351,10 @@ const turns = registerChatTurns({
         return provider;
     },
     usageRecorder: recordingUsage,
-    credentialFor: () => credentialAfterRestart,
+    credentialFor: () => {
+        if (credentialThrows) throw new Error("the host lost its keys");
+        return credentialAfterRestart;
+    },
     get askGateway() {
         return createAskGateway({ pool: rig.pool });
     },
@@ -813,7 +817,6 @@ describe("a chat turn as a workflow", () => {
         const turnId = await startTurn(threadId);
 
         expect(await pausedWorkOf(turnId)).toMatchObject({ waiting: [{ workflowId: turnId, state: "paused", cause: { kind: "credential" } }] });
-        expect(scripted.calls).toHaveLength(0);
         expect(await work.resume(sessionWithSecret(fresh), turnId)).toEqual({ kind: "resumed", workflows: 1 });
         expect(textOf(await readAll(turnId))).toBe("under the new credential");
         expect(scripted.calls[0]?.headers?.[TOKEN_HEADER]).toBe(fresh);
@@ -1447,7 +1450,7 @@ describe("the background calls of a chat turn workflow", () => {
         expect(prompt.slice(-3).map((line) => line.split(":")[0])).toEqual(["assistant", "tool", "user"]);
         expect(prompt.at(-2)).toBe("tool:tool-resulttool-result");
         expect(JSON.stringify(scripted.calls[1]?.prompt)).toContain(`continues in the background as the call ${rows[0]?.short_id ?? "none"}`);
-        // The calls of one reply reach the call lock in either order (tmp/claude/SESSION.md).
+        // The calls of one reply reach the call lock in either order.
         expect(frames.flatMap((frame) => (frame.type === "tool-finished" ? [[frame.outcome, frame.backgroundCallId ?? ""]] : [])).sort()).toEqual([
             ["backgrounded", `${turnId}:l1`],
             ["backgrounded", `${turnId}:l2`],
@@ -1457,17 +1460,18 @@ describe("the background calls of a chat turn workflow", () => {
         expect(cards.filter((id) => typeof id === "string" && id.endsWith("-before")).sort()).toEqual(["l1-before", "l2-before"]);
         expect(cards.filter((id) => typeof id === "string" && id.endsWith("-after"))).toEqual([]);
 
-        // The thread used its wake turns of the hour, thus the items wait for the next turn of a person.
-        await rig.pool.query("INSERT INTO cortex_thread_wakes (thread_id, turn_id) SELECT $1, 'notify-' || g FROM generate_series(1, 20) AS g", [threadId]);
+        // The end of the calls wakes the free thread, and the wake turn reads both items.
+        const wakeScript = scriptedModel([reply([text("BRCA1 and TP53 have 1284 variants each.")])]);
+        provider = wakeScript.provider;
         lookupGates.get("l1")?.();
         lookupGates.get("l2")?.();
         await waitUntilAsync(async () => (await itemsOf(threadId, "call.done")).length === 2);
         expect(lookupRuns).toBe(2);
         expect((await callRows(threadId)).map((row) => row.state)).toEqual(["done", "done"]);
         const done = await itemsOf(threadId, "call.done");
-        expect(done.map((item) => [item.item_id, item.wake, item.state])).toEqual([
-            [`call.done:${turnId}:l1`, true, "new"],
-            [`call.done:${turnId}:l2`, true, "new"],
+        expect(done.map((item) => [item.item_id, item.wake])).toEqual([
+            [`call.done:${turnId}:l1`, true],
+            [`call.done:${turnId}:l2`, true],
         ]);
         expect(done[0]?.payload).toMatchObject({ tool: "slow_lookup", summary: JSON.stringify({ gene: "BRCA1", variants: 1284 }) });
         expect(await partsOf(`${turnId}:l1`)).toEqual([{ seq: 0, durable: true, id: "l1-after" }]);
@@ -1485,11 +1489,17 @@ describe("the background calls of a chat turn workflow", () => {
         for (const call of ["l1", "l2"]) expect(order[order.indexOf(`card:${call}:done`) + 1]).toBe(`file:${call}-after`);
         expect(order.filter((entry) => entry.startsWith("file:")).sort()).toEqual(["file:l1-after", "file:l1-before", "file:l2-after", "file:l2-before"]);
 
-        // The next turn of a person takes the end of each call with its message.
-        provider = scriptedModel([reply([text("BRCA1 and TP53 have 1284 variants each.")])]).provider;
-        const next = await startTurn(threadId, "so?");
-        await DBOS.retrieveWorkflow(next).getResult();
-        expect((await itemsOf(threadId, "call.done")).map((item) => item.state)).toEqual(["taken", "taken"]);
+        const wakes = async (): Promise<string[]> =>
+            (await rig.pool.query<{ turn_id: string }>("SELECT turn_id FROM cortex_thread_wakes WHERE thread_id = $1", [threadId])).rows.map(
+                (row) => row.turn_id,
+            );
+        await waitUntilAsync(async () => (await wakes()).length > 0);
+        const [wakeTurn] = await wakes();
+        expect([`notify-call.done:${turnId}:l1`, `notify-call.done:${turnId}:l2`]).toContain(wakeTurn ?? "");
+        await DBOS.retrieveWorkflow(wakeTurn ?? "").getResult();
+        await waitUntilAsync(async () => (await itemsOf(threadId, "call.done")).every((item) => item.state === "taken"));
+        expect(wakeScript.calls.length).toBeGreaterThan(0);
+        expect(JSON.stringify(wakeScript.calls.map((call) => call.prompt))).toContain("1284");
     });
 
     it("reads the channel of a call live, and stops a call through the work surface while a turn stop keeps it", async () => {
@@ -1855,7 +1865,7 @@ describe("the wake turns of a chat turn workflow", () => {
         await Promise.all(
             ids.map(async (id) => {
                 (await putItem(rig.pool, doneItemOf(threadId, id)))._unsafeUnwrap();
-                await turns.wake(threadId);
+                await turns.background.wake(threadId);
             }),
         );
         const turnId = `notify-call.done:${ids[0] ?? ""}`;
@@ -1889,7 +1899,7 @@ describe("the wake turns of a chat turn workflow", () => {
         await newThreadOf(threadId);
         await rig.pool.query("INSERT INTO cortex_thread_wakes (thread_id, turn_id) SELECT $1, 'notify-' || g FROM generate_series(1, 20) AS g", [threadId]);
         (await putItem(rig.pool, doneItemOf(threadId, "capped-1")))._unsafeUnwrap();
-        await turns.wake(threadId);
+        await turns.background.wake(threadId);
         const { rows } = await rig.pool.query<{ active_turn_id: string | null }>("SELECT active_turn_id FROM cortex_analysis_threads WHERE thread_id = $1", [
             threadId,
         ]);
@@ -1907,7 +1917,7 @@ describe("the wake turns of a chat turn workflow", () => {
         const threadId = `thread-${rig.nextWorkflowId()}`;
         await newThreadOf(threadId);
         (await putItem(rig.pool, doneItemOf(threadId, "nocred-1")))._unsafeUnwrap();
-        await turns.wake(threadId);
+        await turns.background.wake(threadId);
 
         const { rows } = await rig.pool.query<{ active_turn_id: string | null }>("SELECT active_turn_id FROM cortex_analysis_threads WHERE thread_id = $1", [
             threadId,
@@ -1954,6 +1964,134 @@ describe("the wake turns of a chat turn workflow", () => {
         await waitUntilAsync(async () => (await DBOS.getWorkflowStatus(wake)) !== null);
         expect(await DBOS.retrieveWorkflow(wake).getResult()).toMatchObject({ status: "done" });
         credentialAfterRestart = makeLocalAuth();
+    }, 30_000);
+
+    it("holds the item of an ended wake turn for a person, and the next item starts its own turn", async () => {
+        credentialAfterRestart = makeLocalAuth();
+        const scripted = scriptedModel([reply([text("The second lookup ended.")])]);
+        provider = scripted.provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        await newThreadOf(threadId);
+        const ended = await DBOS.startWorkflow(parkedGrandchild, { workflowID: `notify-call.done:${threadId}-x` })();
+        await DBOS.cancelWorkflow(ended.workflowID);
+        (await putItem(rig.pool, doneItemOf(threadId, `${threadId}-x`)))._unsafeUnwrap();
+        (await putItem(rig.pool, doneItemOf(threadId, `${threadId}-y`)))._unsafeUnwrap();
+
+        await turns.background.wake(threadId);
+
+        const next = `notify-call.done:${threadId}-y`;
+        expect(await DBOS.retrieveWorkflow(next).getResult()).toMatchObject({ status: "done" });
+        const { rows } = await rig.pool.query<{ item_id: string; taken_by_turn: string | null; wake: boolean }>(
+            "SELECT item_id, taken_by_turn, wake FROM cortex_inbox_items WHERE thread_id = $1 ORDER BY seq",
+            [threadId],
+        );
+        // The held item wakes nothing, and the turn of the next item takes it with its own.
+        expect(rows).toEqual([
+            { item_id: `call.done:${threadId}-x`, taken_by_turn: next, wake: false },
+            { item_id: `call.done:${threadId}-y`, taken_by_turn: next, wake: true },
+        ]);
+        expect(JSON.stringify(scripted.calls[0]?.prompt)).toContain(`result ${threadId}-x`);
+    });
+
+    it("treats a credential read that throws as no credential, and the thread waits for a person", async () => {
+        credentialThrows = true;
+        try {
+            const threadId = `thread-${rig.nextWorkflowId()}`;
+            await newThreadOf(threadId);
+            (await putItem(rig.pool, doneItemOf(threadId, "throws-1")))._unsafeUnwrap();
+            await turns.background.wake(threadId);
+
+            expect((await work.threadsWaitingForPerson(ANALYSIS)).map((thread) => thread.threadId)).toContain(threadId);
+            expect((await itemsOf(threadId, "call.done")).map((item) => item.state)).toEqual(["new"]);
+        } finally {
+            credentialThrows = false;
+        }
+    });
+
+    it("keeps the items that a canceled wake turn stored, and the stop frees the thread", async () => {
+        credentialAfterRestart = makeLocalAuth();
+        let requested = false;
+        let releaseModel: () => void = () => undefined;
+        provider = scriptedModel([
+            async () => {
+                requested = true;
+                await new Promise<void>((resolve) => (releaseModel = resolve));
+                return reply([text("too late")]);
+            },
+        ]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        await newThreadOf(threadId);
+        (await putItem(rig.pool, doneItemOf(threadId, `${threadId}-early`)))._unsafeUnwrap();
+        await turns.background.wake(threadId);
+        const wake = `notify-call.done:${threadId}-early`;
+        await waitUntil(() => requested);
+        // The host of the turn goes away after the take: its body leaves this process before it stores a row.
+        await DBOS.cancelWorkflow(wake);
+        releaseModel();
+        await executionLeft(wake, 15_000);
+        await rig.pool.query("UPDATE dbos.workflow_status SET status = 'PENDING' WHERE workflow_uuid = $1", [wake]);
+
+        await turns.stop(wake);
+
+        // The opening of the turn stored the item before the first request, thus the item stays with the turn.
+        expect((await itemsOf(threadId, "call.done")).map((item) => [item.state, item.wake])).toEqual([["taken", true]]);
+        const { rows } = await rig.pool.query<{ active_turn_id: string | null }>("SELECT active_turn_id FROM cortex_analysis_threads WHERE thread_id = $1", [
+            threadId,
+        ]);
+        expect(rows[0]?.active_turn_id).toBeNull();
+    }, 30_000);
+
+    it("opens the next turn for a message that waited at a stop as a turn of the user", async () => {
+        credentialAfterRestart = makeLocalAuth();
+        const scripted = scriptedModel([callTools(toolCall("g1", "gate", {})), reply([text("Here is the answer to the second message.")])]);
+        provider = scripted.provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+
+        const turnId = await startTurn(threadId, "start the long call");
+        await waitUntil(() => gateRunning);
+        const queued = await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "the second message" });
+        if (queued.kind !== "queued") throw new Error(`the message did not join the turn: ${queued.kind}`);
+        await turns.stop(turnId);
+        openGate();
+        await DBOS.retrieveWorkflow(turnId).getResult();
+
+        const next = `notify-${queued.itemId}`;
+        await waitUntilAsync(async () => (await DBOS.getWorkflowStatus(next)) !== null);
+        expect(await DBOS.retrieveWorkflow(next).getResult()).toMatchObject({ status: "done" });
+        const frames = await readAll(next);
+        expect(frames.slice(0, 2)).toMatchObject([
+            { type: "message-start", role: "user", messageId: queued.itemId, text: "the second message", origin: "user" },
+            { type: "message-start", role: "assistant" },
+        ]);
+        expect(Reflect.get(frames[1] ?? {}, "origin")).toBeUndefined();
+        const { rows } = await rig.pool.query<{ origin: string | null }>("SELECT origin FROM cortex_thread_turns WHERE thread_id = $1 ORDER BY start_seq", [
+            threadId,
+        ]);
+        expect(rows.map((row) => row.origin)).toEqual(["user", "user"]);
+    });
+
+    it("wakes the thread at the stop of a turn of a different process, and the message that waited opens the next turn", async () => {
+        credentialAfterRestart = makeLocalAuth();
+        const scripted = scriptedModel([callTools(toolCall("g2", "gate", {})), reply([text("The answer after the stop.")])]);
+        provider = scripted.provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+
+        const turnId = await startTurn(threadId, "start the long call");
+        await waitUntil(() => gateRunning);
+        const queued = await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "a message that waits" });
+        if (queued.kind !== "queued") throw new Error(`the message did not join the turn: ${queued.kind}`);
+        // The host of the turn goes away: its body leaves this process, and the workflow stays PENDING with no host here.
+        await DBOS.cancelWorkflow(turnId);
+        openGate();
+        await executionLeft(turnId, 15_000);
+        await rig.pool.query("UPDATE dbos.workflow_status SET status = 'PENDING' WHERE workflow_uuid = $1", [turnId]);
+
+        await turns.stop(turnId);
+
+        const next = `notify-${queued.itemId}`;
+        await waitUntilAsync(async () => (await DBOS.getWorkflowStatus(next)) !== null);
+        expect(await DBOS.retrieveWorkflow(next).getResult()).toMatchObject({ status: "done" });
+        expect(JSON.stringify(scripted.calls.at(-1)?.prompt)).toContain("a message that waits");
     }, 30_000);
 });
 

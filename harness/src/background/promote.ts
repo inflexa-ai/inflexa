@@ -427,6 +427,7 @@ export function createBackgroundCalls(deps: BackgroundCallsDeps): BackgroundCall
                 logger.warn("the sweep of the promoted children failed", { op: children.error.op });
                 return swept.value.length;
             }
+            if (children.value.length === 0) return swept.value.length;
             const statuses = await outside(() =>
                 DBOS.listWorkflows({ workflowIDs: children.value.map((child) => child.childWorkflowId), loadInput: false, loadOutput: false }),
             );

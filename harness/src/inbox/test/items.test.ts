@@ -7,7 +7,7 @@ import type { Pool } from "pg";
 
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { unwrapOrThrow } from "../../lib/result.js";
-import { putItem, takeItems, type InboxItemInput } from "../items.js";
+import { putItem, returnUnstoredItems, takeItems, type InboxItemInput } from "../items.js";
 import { createKindRegistry, defaultKindRegistry, NOTIFICATION_ENVELOPE, renderItems } from "../kinds.js";
 
 const str = (value: unknown): string => (typeof value === "string" ? value : JSON.stringify(value));
@@ -108,6 +108,28 @@ describe("the take of the items", () => {
             "SELECT item_id, taken_by_turn, taken_at_step FROM cortex_inbox_items WHERE thread_id = 't1' ORDER BY item_id",
         );
         expect(states.rows.every((row) => row.taken_by_turn === "turn-1" && row.taken_at_step === "0")).toBe(true);
+    });
+});
+
+describe("the return of the items of a canceled turn", () => {
+    it("gives back each notification that no row of the turn holds, as an item that wakes nothing, and keeps a message of a person", async () => {
+        unwrapOrThrow(await putItem(pool, item("stored")));
+        unwrapOrThrow(await putItem(pool, item("unstored")));
+        unwrapOrThrow(await putItem(pool, item("message", { kind: "user.message", source: "user" })));
+        unwrapOrThrow(await takeItems(pool, "t1", { turnId: "turn-1", step: "opening" }));
+        const envelope = {
+            kind: "ai-sdk-model-message",
+            message: { role: "user", content: "x", providerOptions: { cortex: { inboxItem: { id: "stored" } } } },
+        };
+        await pool.query("INSERT INTO messages (thread_id, seq, message_envelope, tokens) VALUES ('t1', 0, $1::json, 1)", [JSON.stringify(envelope)]);
+
+        unwrapOrThrow(await returnUnstoredItems(pool, "turn-1"));
+
+        expect((await rowsOf()).map((row) => [row.item_id, row.state, row.wake])).toEqual([
+            ["stored", "taken", true],
+            ["unstored", "new", false],
+            ["message", "taken", true],
+        ]);
     });
 });
 

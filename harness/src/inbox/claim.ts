@@ -28,9 +28,30 @@ export type ReleaseOutcome = "released" | "items_waiting";
 /** The cap of wake turns for each thread for each hour, when the host sets none. */
 export const DEFAULT_WAKE_CAP_PER_HOUR = 20;
 
+const WAKE_TURN_PREFIX = "notify-";
+
 /** The id of the wake turn that an item starts. A second claim for the same item thus starts no second turn. */
 export function wakeTurnIdOf(itemId: string): string {
-    return `notify-${itemId}`;
+    return `${WAKE_TURN_PREFIX}${itemId}`;
+}
+
+/**
+ * Keep the item of a wake turn whose workflow already ended, as an item that wakes nothing. A start with the id of an
+ * ended workflow runs nothing, thus the item would claim the thread again and again for no turn. The next turn of a
+ * person takes it.
+ */
+export function holdWakeItem(pool: Querier, turnId: string): ResultAsync<void, DbError> {
+    return tryMutation("inbox.holdWakeItem", () =>
+        pool.query("UPDATE cortex_inbox_items SET wake = false WHERE item_id = $1 AND state = 'new'", [turnId.slice(WAKE_TURN_PREFIX.length)]),
+    ).map(() => undefined);
+}
+
+/** The threads with a new item that wakes. The partial index on the new items serves it, thus its cost grows with the new items only. */
+export function threadsWithWakeItems(pool: Querier): ResultAsync<string[], DbError> {
+    return tryQuery("inbox.threadsWithWakeItems", async () => {
+        const { rows } = await pool.query<{ thread_id: string }>("SELECT DISTINCT thread_id FROM cortex_inbox_items WHERE state = 'new' AND wake");
+        return rows.map((row) => row.thread_id);
+    });
 }
 
 /** Decides if the turn that holds a thread still runs. A holder that does not run gives way, for example after a cancel. */

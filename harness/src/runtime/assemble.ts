@@ -373,7 +373,12 @@ export type CoreRuntime = {
      * The background calls of this process. The boot sweeps the calls with no process after the launch and on a timer,
      * and its shutdown waits for the calls of this process up to the drain period.
      */
-    readonly backgroundCalls: { readonly sweep: () => Promise<number>; readonly drain: (timeoutMs: number) => Promise<void> };
+    readonly backgroundCalls: {
+        readonly sweep: () => Promise<number>;
+        readonly drain: (timeoutMs: number) => Promise<void>;
+        /** Claim each thread whose items wait for a wake turn. Gives the count of the threads. */
+        readonly wakeWaiting: () => Promise<number>;
+    };
     /** The last start failure of each MCP server, by name, for a host that shows the state of each server. */
     readonly mcpServerFailures: () => ReadonlyMap<string, McpServerFailure>;
     /**
@@ -576,7 +581,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
     let signalListener: SignalListener | undefined;
     const {
         background: callsOfProcess,
-        wake: _wake,
+        wakeWaiting,
         ...chatTurns
     } = registerChatTurns({
         signals: () => (signalListener ??= createSignalListener(conversation.pool, { logger: conversation.logger })),
@@ -605,7 +610,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         agents: agentResolver,
         runCanceler,
         closeMcpConnections: () => mcp.close(),
-        backgroundCalls: { sweep: () => callsOfProcess.sweep(), drain: (timeoutMs) => callsOfProcess.drain(timeoutMs) },
+        backgroundCalls: { sweep: () => callsOfProcess.sweep(), drain: (timeoutMs) => callsOfProcess.drain(timeoutMs), wakeWaiting },
         closeSignals: async () => {
             await signalListener?.close();
         },
