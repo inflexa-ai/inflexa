@@ -20,8 +20,12 @@ import { errorNameOf } from "../lib/thrown.js";
 /** What a credential is for: a thread, and the turn of the thread that asks, when one asks. */
 export type CredentialKey = { readonly threadId: string; readonly turnId?: string };
 
-/** The function of the host that gives the credential of a thread that this process holds none for. */
-export type CredentialFor = (key: CredentialKey) => AuthContext | undefined;
+/**
+ * The function of the host that gives the credential of a thread that this process holds none for. An async function
+ * serves the reads that await it: the claim of a wake turn and the start of a turn. Each other read takes the
+ * credential that such a read put into the cache of the process.
+ */
+export type CredentialFor = (key: CredentialKey) => AuthContext | undefined | Promise<AuthContext | undefined>;
 
 /**
  * The threads whose credential this process keeps. A thread past the bound loses its entry, the least recent first,
@@ -46,9 +50,30 @@ export const turnCredentials = {
     drop(threadId: string): void {
         credentials.delete(threadId);
     },
-    /** The credential of a thread: the live one of this process, else the one that the function of the host gives. */
+    /**
+     * The credential of a thread: the live one of this process, else the one that a sync function of the host gives.
+     * An async function of the host gives nothing here, and its result fills the cache for a later read.
+     */
     of(key: CredentialKey): AuthContext | undefined {
-        return credentials.get(key.threadId) ?? hostCredential?.(key);
+        const live = credentials.get(key.threadId);
+        if (live !== undefined) return live;
+        const given = hostCredential?.(key);
+        if (!(given instanceof Promise)) return given;
+        void given.then(
+            (auth) => {
+                if (auth !== undefined && !credentials.has(key.threadId)) turnCredentials.put(key.threadId, auth);
+            },
+            () => undefined,
+        );
+        return undefined;
+    },
+    /** The credential of a thread, with the wait for an async function of the host. A credential that it gives goes into the cache. */
+    async resolve(key: CredentialKey): Promise<AuthContext | undefined> {
+        const live = credentials.get(key.threadId);
+        if (live !== undefined) return live;
+        const given = await hostCredential?.(key);
+        if (given !== undefined) turnCredentials.put(key.threadId, given);
+        return given;
     },
     /** The function of the host for a thread that this process holds no credential for. */
     setHostCredential(credentialFor: CredentialFor | undefined): void {

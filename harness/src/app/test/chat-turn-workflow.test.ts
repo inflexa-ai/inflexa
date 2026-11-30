@@ -43,7 +43,7 @@ import { createReadToolOutputTool } from "../../tools/read-tool-output.js";
 import { createToolOutputStore } from "../../state/tool-outputs.js";
 import { queryPausesOfWork } from "../../state/paused-work.js";
 import { workPause } from "../../workflows/pause.js";
-import { registerChatTurns, type ChatTurnStart } from "../chat-turn-workflow.js";
+import { registerChatTurns, TURN_START_REFUSED, type ChatTurnEnd, type ChatTurnStart } from "../chat-turn-workflow.js";
 import { insertCall, shortIdOf, sweepInterrupted } from "../../background/call-rows.js";
 import { createThreadWatches, readThread, type ReadThreadOptions, type ThreadCursor, type ThreadEvent } from "../thread-stream.js";
 import { placeholderText } from "../../background/kinds.js";
@@ -78,6 +78,9 @@ let parkNextWrite = false;
 let parkedWrite = false;
 let credentialAfterRestart: AuthContext | undefined = makeLocalAuth();
 let credentialThrows = false;
+let credentialAsync = false;
+let refuseTurnStart = false;
+const startedTurns: { readonly analysisId: string; readonly threadId: string; readonly turnId: string; readonly origin: string }[] = [];
 let signalListener: SignalListener | undefined;
 let askWaitSeconds = 60;
 let guardedRuns = 0;
@@ -418,7 +421,12 @@ const turns = registerChatTurns({
     signals: () => (signalListener ??= createSignalListener(rig.pool)),
     credentialFor: () => {
         if (credentialThrows) throw new Error("the host lost its keys");
-        return credentialAfterRestart;
+        const credential = credentialAfterRestart;
+        return credentialAsync ? Bun.sleep(10).then(() => credential) : credential;
+    },
+    onTurnStarted: (turn) => {
+        startedTurns.push(turn);
+        if (refuseTurnStart) throw new Error("the host refused the turn");
     },
     get askGateway() {
         return createAskGateway({ pool: rig.pool });
@@ -3065,6 +3073,71 @@ describe("the stream of a thread", () => {
             await reader.stop();
             await otherListener.close();
             await otherPool.end();
+        }
+    });
+});
+
+describe("the hooks of the host at the start of a turn", () => {
+    it("starts a wake turn with a credential that an async function of the host gives after 10 ms, and calls the start hook", async () => {
+        credentialAfterRestart = makeLocalAuth();
+        credentialAsync = true;
+        try {
+            provider = scriptedModel([reply([text("Seen.")])]).provider;
+            const threadId = `thread-${rig.nextWorkflowId()}`;
+            await newThreadOf(threadId);
+            const callId = `${threadId}-async`;
+            (await putItem(rig.pool, doneItemOf(threadId, callId)))._unsafeUnwrap();
+            await turns.background.wake(threadId);
+            const turnId = `notify-call.done:${callId}`;
+
+            expect(await DBOS.retrieveWorkflow<ChatTurnEnd>(turnId).getResult()).toMatchObject({ status: "done" });
+            expect(startedTurns.filter((turn) => turn.turnId === turnId)).toEqual([{ analysisId: ANALYSIS, threadId, turnId, origin: "notification" }]);
+        } finally {
+            credentialAsync = false;
+        }
+    });
+
+    it("keeps a thread waiting for a person when the async function of the host gives no credential", async () => {
+        credentialAfterRestart = undefined;
+        credentialAsync = true;
+        try {
+            const threadId = `thread-${rig.nextWorkflowId()}`;
+            await newThreadOf(threadId);
+            (await putItem(rig.pool, doneItemOf(threadId, `${threadId}-none`)))._unsafeUnwrap();
+            await turns.background.wake(threadId);
+
+            const { rows } = await rig.pool.query<{ active_turn_id: string | null; waits: boolean }>(
+                "SELECT active_turn_id, waits_for_person_since IS NOT NULL AS waits FROM cortex_analysis_threads WHERE thread_id = $1",
+                [threadId],
+            );
+            expect(rows).toEqual([{ active_turn_id: null, waits: true }]);
+        } finally {
+            credentialAsync = false;
+            credentialAfterRestart = makeLocalAuth();
+        }
+    });
+
+    it("fails a turn that the start hook refuses, before its open, and takes its message out of the inbox", async () => {
+        provider = scriptedModel([reply([text("Never sent.")])]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        refuseTurnStart = true;
+        try {
+            const messageId = randomUUID();
+            const started = await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId, threadId, userInput: "hello" });
+            if (started.kind !== "started") throw new Error("the turn did not start");
+
+            expect(await DBOS.retrieveWorkflow<ChatTurnEnd>(started.turnId).getResult()).toMatchObject({
+                status: "failed",
+                code: TURN_START_REFUSED,
+                opened: false,
+            });
+            expect(await turnRecords(threadId)).toEqual([]);
+            expect((await rig.pool.query<{ state: string }>("SELECT state FROM cortex_inbox_items WHERE item_id = $1", [messageId])).rows).toEqual([
+                { state: "withdrawn" },
+            ]);
+            expect((await readAll(started.turnId)).at(-1)).toMatchObject({ type: "error", reason: TURN_START_REFUSED });
+        } finally {
+            refuseTurnStart = false;
         }
     });
 });
