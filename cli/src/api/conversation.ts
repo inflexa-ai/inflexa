@@ -90,14 +90,24 @@ export type MessageList = Omit<ListEnvelope<"messages", ChatMessage>, "total"> &
     before: string | null;
 };
 
-/** The body of `POST {A}/chat`. */
-export type ChatRequest = {
-    threadId: string;
+/** The body of `POST {T}/chat`. The client mints `messageId`, thus a resend of the same message changes nothing. */
+export type SendMessageRequest = {
+    messageId: string;
     message: string;
 };
 
-/** The response header of `POST {A}/chat` that names the turn. */
-export const TURN_ID_HEADER = "Inflexa-Turn-Id";
+/**
+ * What became of a message. `started`: the message opened the turn `turnId`. `queued`: the message is in the inbox of
+ * the thread, and the turn `turnId` that runs takes it at its next step boundary.
+ */
+export type MessageDisposition = "started" | "queued";
+
+/** The 202 body of `POST {T}/chat`. The frames of the turn come on the stream of the thread, not on this response. */
+export type SendMessageResponse = {
+    messageId: string;
+    turnId: string;
+    disposition: MessageDisposition;
+};
 
 /** The state of a turn. Each status except `running` is final. */
 export type TurnStatus = "running" | "done" | "filtered" | "aborted" | "failed";

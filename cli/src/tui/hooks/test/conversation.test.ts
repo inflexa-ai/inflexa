@@ -106,6 +106,8 @@ type FakeServer = SendOpts & {
     readonly started: { analysisId: string; threadId: string; message: string }[];
     /** Each turn id that the hook sent an abort for. */
     readonly aborted: string[];
+    /** Each message that the hook sent while its turn ran. */
+    readonly posted: { messageId: string; message: string }[];
 };
 
 /**
@@ -115,11 +117,13 @@ type FakeServer = SendOpts & {
 function fakeServer(end: End, drive: (emit: Emit, sendFrame: SendFrame) => void | Promise<void> = () => {}): FakeServer {
     const started: FakeServer["started"] = [];
     const aborted: string[] = [];
+    const posted: FakeServer["posted"] = [];
     let count = 0;
     return {
         started,
         aborted,
-        startTurn: (analysisId, threadId, message) => {
+        posted,
+        startTurn: (analysisId, threadId, _messageId, message) => {
             started.push({ analysisId, threadId, message });
             const turnId = `turn-${++count}`;
             const channel = frameChannel();
@@ -136,7 +140,11 @@ function fakeServer(end: End, drive: (emit: Emit, sendFrame: SendFrame) => void 
                 await channel.send(terminalFrame(end));
                 channel.close();
             })();
-            return okAsync({ turnId, frames: channel.frames });
+            return okAsync({ kind: "started" as const, turnId, frames: channel.frames });
+        },
+        postMessage: (_analysisId, _threadId, messageId, message) => {
+            posted.push({ messageId, message });
+            return okAsync({ messageId, turnId: "turn-1", disposition: "queued" as const });
         },
         abortTurn: (_analysisId, _threadId, turnId) => {
             aborted.push(turnId);
@@ -726,6 +734,58 @@ describe("send() drives the adapter over the turn stream", () => {
     });
 });
 
+describe("a message during a turn", () => {
+    test("posts at once, shows `queued` below the live turn, and moves to its place when the turn takes it", async () => {
+        let server: FakeServer | null = null;
+        server = fakeServer(done(), async (emit, sendFrame) => {
+            await emit({ type: "text-delta", text: "Working on it." });
+            await send({ sessionId: SID, analysisId: AID, userText: "also check the QC" }, present(server));
+            const posted = present(server?.posted[0]);
+            expect(posted.message).toBe("also check the QC");
+            expect(messages.map((m) => [m.role, m.delivery])).toEqual([
+                ["user", undefined],
+                ["assistant", undefined],
+                ["user", "queued"],
+            ]);
+
+            await sendFrame({ type: "message-start", messageId: posted.messageId, role: "user", text: "also check the QC", source: ROUTE_SOURCE });
+            await sendFrame({ type: "message-start", messageId: "assistant-2", role: "assistant", source: ROUTE_SOURCE });
+            await emit({ type: "text-delta", text: "QC is clean." });
+        });
+        await send({ sessionId: SID, analysisId: AID, userText: "run the analysis" }, server);
+
+        expect(messages.map((m) => [m.role, m.delivery])).toEqual([
+            ["user", undefined],
+            ["assistant", undefined],
+            ["user", "taken"],
+            ["assistant", undefined],
+        ]);
+        expect(messages[3]?.id).toBe("assistant-2");
+        const reply = messages[3]?.parts[0];
+        expect(reply?.type === "text" ? reply.text : undefined).toBe("QC is clean.");
+        expect(server.started).toHaveLength(1);
+    });
+
+    test("a failed post leaves the message `not_delivered`, with a notice", async () => {
+        const base = fakeServer(done(), async () => {
+            await send({ sessionId: SID, analysisId: AID, userText: "second" }, server);
+        });
+        const server: SendOpts = { ...base, postMessage: () => errAsync(PREPARE_FAILED) };
+        await send({ sessionId: SID, analysisId: AID, userText: "first" }, server);
+
+        expect(messages.find((m) => m.role === "user" && m.delivery === "not_delivered")).toBeDefined();
+        expect(currentNotice()?.kind).toBe("error");
+    });
+
+    test("a first message that joined the inbox of a turn of a different client shows `queued`, and no assistant shell stays", async () => {
+        const server: SendOpts = { ...fakeServer(done()), startTurn: () => okAsync({ kind: "queued" as const, turnId: "turn-other" }) };
+        await send({ sessionId: SID, analysisId: AID, userText: "hi" }, server);
+
+        expect(messages.map((m) => [m.role, m.delivery])).toEqual([["user", "queued"]]);
+        expect(chatStatus()).toBe("idle");
+    });
+});
+
 describe("send() reads the end of a turn from its stream when the summary is gone", () => {
     test("a `finish` frame with an unreadable summary ends the turn as done, with the usage of the frame", async () => {
         const turnUsage = { inputTokens: 40, outputTokens: 7 };
@@ -755,6 +815,7 @@ describe("send() reads the end of a turn from its stream when the summary is gon
             ...fakeServer(done()),
             startTurn: () =>
                 okAsync({
+                    kind: "started" as const,
                     turnId: "turn-x",
                     frames: streamOf<Result<ChatFrame, ClientError>>([ok({ type: "text-delta", text: "partial", source: ROUTE_SOURCE }), err(broken)]),
                 }),
@@ -781,7 +842,7 @@ describe("send() reads the end of a turn from its stream when the summary is gon
         const rereads: string[] = [];
         const server: SendOpts = {
             ...fakeServer(done()),
-            startTurn: () => okAsync({ turnId: "turn-x", frames: first() }),
+            startTurn: () => okAsync({ kind: "started" as const, turnId: "turn-x", frames: first() }),
             rereadTurn: (_analysisId, _threadId, turnId) => {
                 rereads.push(turnId);
                 return okAsync(again());
@@ -2351,7 +2412,7 @@ describe("the open thread that a different client changes", () => {
             { sessionId: SID, analysisId: AID, userText: "my question" },
             {
                 ...fakeServer(done()),
-                startTurn: () => okAsync({ turnId: "turn-x", frames: frames() }),
+                startTurn: () => okAsync({ kind: "started" as const, turnId: "turn-x", frames: frames() }),
                 fetchTurn: () => errAsync(broken),
                 transcript: thread.opts,
             },

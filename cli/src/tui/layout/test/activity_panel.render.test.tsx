@@ -176,6 +176,20 @@ describe("ActivityPanel content", () => {
     });
 });
 
+describe("ActivityPanel background call content", () => {
+    test("a background call is named, timed, and its legend offers the stop", async () => {
+        const subject: PanelSubject = {
+            kind: "call",
+            call: { id: "call-1", state: "running", title: "execute_command", startedAt: new Date().toISOString(), turnId: "turn-1" },
+        };
+        const frame = await settledFrame(panel({ subject, activity: null }), WIDE);
+        expect(frame).toContain("BACKGROUND");
+        expect(frame).toContain("execute_command");
+        expect(frame).toContain("runs in the background");
+        expect(frame).toContain("ctrl+x c stop");
+    });
+});
+
 describe("ActivityPanel profile content", () => {
     // A profile is the panel's second subject kind and it is defined by what it LACKS: no step
     // decomposition, so no denominator and no frontier. Both absences are asserted directly, because a

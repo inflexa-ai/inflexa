@@ -127,6 +127,7 @@ export function Chat(props: ChatProps): JSX.Element {
                             durationMs={msg.durationMs}
                             turnUsage={msg.usage}
                             interrupted={msg.interrupted}
+                            delivery={msg.delivery}
                             parts={msg.parts}
                             streamPartId={streamPartId}
                             streamText={streamText}

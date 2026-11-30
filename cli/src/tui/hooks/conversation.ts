@@ -1,5 +1,5 @@
 import { randomUUIDv7 } from "bun";
-import type { Result, ResultAsync } from "neverthrow";
+import { okAsync, type Result, type ResultAsync } from "neverthrow";
 import { createEffect, createSignal, on } from "solid-js";
 import { createStore, produce, reconcile, unwrap } from "solid-js/store";
 import {
@@ -11,25 +11,24 @@ import {
     type ChatMessage,
     type ChatPartFrame,
     type MessagePart,
+    type MessageStartEvent,
     type PausePart,
     type TokenUsageRollup,
     type ToolCallPart,
     supersededFileReferences,
 } from "@inflexa-ai/harness/contracts/index.js";
 
-import { MAX_TRANSCRIPT_TURNS, type MessageList, type RetractResponse, type ThreadSummary, type TurnList, type TurnSummary } from "../../api/conversation.ts";
-import { describeClientError, type ClientError } from "../../client/api.ts";
 import {
-    abortTurn,
-    createChatTurn,
-    fetchMessages,
-    fetchThread,
-    fetchTurn,
-    fetchTurns,
-    readChatTurn,
-    retractTurn,
-    type ChatTurnStream,
-} from "../../client/conversation.ts";
+    MAX_TRANSCRIPT_TURNS,
+    type MessageList,
+    type RetractResponse,
+    type SendMessageResponse,
+    type ThreadSummary,
+    type TurnList,
+    type TurnSummary,
+} from "../../api/conversation.ts";
+import { describeClientError, type ClientError } from "../../client/api.ts";
+import { abortTurn, fetchEndedTurn, fetchMessages, fetchThread, fetchTurns, readChatTurn, retractTurn, sendMessage } from "../../client/conversation.ts";
 import { describeCause } from "../../lib/cause.ts";
 import { readChatTail } from "../../lib/chat_tail.ts";
 import { getLogger } from "../../lib/log.ts";
@@ -37,13 +36,14 @@ import { runAfter } from "../../lib/timer.ts";
 import { isKnownPart, isSubAgentEvent, readFileReference, readPlanCard, readPresentation, subAgentActivityLabel } from "../../modules/harness/chat_printer.ts";
 import { leaderSeq, sequenceLabel } from "../keymap.ts";
 import { clearTurnAsks, pushAsk, settleAsk } from "./asks.ts";
+import { clearBackground } from "./background.ts";
 import { clearTurnPause, notePausePart, pausePartOf } from "./pauses.ts";
 import { refreshReportChildren } from "./report_children.ts";
 import { bootState } from "./boot.ts";
 import { notify } from "./notice.ts";
 import { chatStatus, setChatStatus, setModelRetry } from "./status.ts";
 import { publishThreadRow } from "./thread.ts";
-import type { OpenableEntry, Part, PlanCardStepView } from "../../types/session.ts";
+import type { MessageDelivery, OpenableEntry, Part, PlanCardStepView } from "../../types/session.ts";
 
 // The chat's hot state — the message list, the in-flight streaming buffer, and the last error —
 // held here (not inside `app.tsx`) so the holder of the state is decoupled from its renderer, the
@@ -66,7 +66,7 @@ import type { OpenableEntry, Part, PlanCardStepView } from "../../types/session.
  * The live turn writes `durationMs`, `usage`, and `interrupted` at settlement, and a reload reads back
  * the values that the turn stored.
  */
-export type UIMessage = Omit<ChatMessage, "parts"> & { parts: Part[] };
+export type UIMessage = Omit<ChatMessage, "parts"> & { parts: Part[]; delivery?: MessageDelivery };
 
 // The most-recent MESSAGES the UI mounts. Layout cost scales with mounted message count (the
 // scrollbox clips painting, not layout), so we cap what's mounted rather than virtualize — 200
@@ -486,6 +486,9 @@ export function applyServerFrame(frame: ChatFrame): void {
     }
 
     switch (frame.type) {
+        case "message-start":
+            applyMessageStart(frame);
+            return;
         case "text-delta":
             applyFrame(frame);
             return;
@@ -557,12 +560,95 @@ function notePauseOfTurn(part: PausePart): void {
     notePausePart({ analysisId: currentAnalysisId, threadId: currentSessionId }, part);
 }
 
-/** Push the user's turn as its own message, with its text part, re-enforcing the mount cap. */
-function pushUserMessage(text: string): void {
+/** Push a message of the user at the tail, with its text part, re-enforcing the mount cap. */
+function pushUserMessage(id: string, text: string, delivery: MessageDelivery): void {
     setMessages(
         produce((msgs) => {
-            msgs.push({ id: randomUUIDv7(), role: "user", parts: [{ type: "text", text }] });
+            msgs.push({ id, role: "user", parts: [{ type: "text", text }], delivery });
             while (msgs.length > MESSAGE_CAP) msgs.shift();
+        }),
+    );
+}
+
+/**
+ * Set the delivery state of a message of this client that no turn took yet. `null` marks a message that opened its
+ * turn. A message that is gone, or that a turn took already, keeps its state.
+ */
+function setDelivery(id: string, delivery: MessageDelivery | null): void {
+    setMessages(
+        produce((msgs) => {
+            const msg = msgs.find((m) => m.id === id);
+            if (msg === undefined || !isPending(msg)) return;
+            if (delivery === null) delete msg.delivery;
+            else msg.delivery = delivery;
+        }),
+    );
+}
+
+/** True for a message of this client that no turn took yet. Such a message stays below the live turn. */
+function isPending(msg: UIMessage): boolean {
+    return msg.delivery === "sending" || msg.delivery === "queued";
+}
+
+/** Insert `msg` below the messages of the live turn and above each message that no turn took yet. */
+function insertBeforePending(msgs: UIMessage[], msg: UIMessage): void {
+    const at = msgs.findIndex(isPending);
+    if (at === -1) msgs.push(msg);
+    else msgs.splice(at, 0, msg);
+    while (msgs.length > MESSAGE_CAP) msgs.shift();
+}
+
+/**
+ * Apply a `message-start` frame. An assistant start names the message that the next frames go to: the empty shell of
+ * the turn takes the id of the server, and a start after a part opens a new assistant message. A user start, or a
+ * notification, splits the assistant message: the message of this client with the same id moves to its place, and a
+ * message of a different client or of the inbox lands there.
+ */
+function applyMessageStart(frame: MessageStartEvent): void {
+    const id = currentAssistantId;
+    if (id === null) return;
+    const result = applyChatFrame(turnMessages, frame, id);
+    turnMessages = result.messages;
+    if (frame.role === "assistant") {
+        openAssistantMessage(result.assistantId);
+        return;
+    }
+    if (streamPartId() !== null) commitStream();
+    const landed = result.messages.find((m) => m.id === frame.messageId);
+    setMessages(
+        produce((msgs) => {
+            const index = msgs.findIndex((m) => m.id === frame.messageId);
+            const mine = msgs[index];
+            if (mine !== undefined) {
+                // A message that opened its turn keeps its place. A message that waited in the inbox moves to the place
+                // where the turn took it.
+                if (mine.delivery !== "queued") {
+                    delete mine.delivery;
+                    return;
+                }
+                msgs.splice(index, 1);
+                insertBeforePending(msgs, { ...mine, delivery: "taken" });
+                return;
+            }
+            if (landed !== undefined) insertBeforePending(msgs, { ...landed, parts: landed.parts.map((part) => ({ ...part })) });
+        }),
+    );
+}
+
+/** Make `assistantId` the message that the next frames go to. The empty shell of the turn takes the id, and a message with parts stays. */
+function openAssistantMessage(assistantId: string): void {
+    const previous = currentAssistantId;
+    if (previous === null || previous === assistantId) return;
+    if (streamPartId() !== null) commitStream();
+    currentAssistantId = assistantId;
+    setMessages(
+        produce((msgs) => {
+            const shell = msgs.find((m) => m.id === previous);
+            if (shell !== undefined && shell.parts.length === 0) {
+                shell.id = assistantId;
+                return;
+            }
+            if (!msgs.some((m) => m.id === assistantId)) insertBeforePending(msgs, { id: assistantId, role: "assistant", parts: [] });
         }),
     );
 }
@@ -757,11 +843,13 @@ type TurnEnd = Pick<TurnSummary, "status" | "opened" | "turnUsage" | "fallbackTe
  * How a turn ended, as the client learns it:
  * - `ended` — the turn ran, and the server gave its summary. A summary that could not be read is
  *   rebuilt from the terminal frame of the stream, with no `opened`;
+ * - `queued` — a turn of a different client runs, and the message waits in its inbox;
  * - `refused` — the server refused the turn before it opened, thus nothing of it landed;
  * - `lost` — the stream broke before its terminal frame, and the summary could not be read.
  */
 type TurnResult =
     | { readonly kind: "ended"; readonly end: TurnEnd }
+    | { readonly kind: "queued" }
     | { readonly kind: "refused"; readonly error: ClientError }
     | { readonly kind: "lost"; readonly detail: string };
 
@@ -786,6 +874,10 @@ function finishTurn(result: TurnResult, assistantId: string, startedAt: number):
     switch (result.kind) {
         case "ended":
             finishEndedTurn(result.end, assistantId, startedAt);
+            return;
+        case "queued":
+            dropEmptyAssistant(assistantId);
+            setChatStatus("idle");
             return;
         case "refused": {
             dropEmptyAssistant(assistantId);
@@ -1139,6 +1231,7 @@ export function resetHotState(): void {
     watchedTurn?.stop();
     watchedTurn = null;
     clearTurnPause();
+    clearBackground();
     // Clear any armed interrupt window — a swap ends the turn it belonged to.
     disarmInterrupt();
     setStreamPartId(null);
@@ -1155,11 +1248,16 @@ export function resetHotState(): void {
  * model, no credits). Production callers omit the argument.
  */
 export type SendOpts = {
-    /** Start the turn: `POST {A}/chat`. Real: {@link createChatTurn}. */
-    readonly startTurn: (analysisId: string, threadId: string, message: string) => ResultAsync<ChatTurnStream, ClientError>;
+    /**
+     * Send the message that opens a turn, and read the frames of the turn that it opened: `POST {T}/chat`, then
+     * `GET {T}/turns/:turnId/stream`. A message that joined the inbox of a turn of a different client gives `queued`.
+     */
+    readonly startTurn: (analysisId: string, threadId: string, messageId: string, message: string) => ResultAsync<TurnOpening, ClientError>;
+    /** Send a message while a turn of this client runs: `POST {T}/chat`. Real: {@link sendMessage}. */
+    readonly postMessage: (analysisId: string, threadId: string, messageId: string, message: string) => ResultAsync<SendMessageResponse, ClientError>;
     /** Stop the turn on the server: `POST {T}/turns/:turnId/abort`. Real: the client `abortTurn`. */
     readonly abortTurn: (analysisId: string, threadId: string, turnId: string) => ResultAsync<unknown, ClientError>;
-    /** The summary of the ended turn: `GET {T}/turns/:turnId`. Real: {@link fetchTurn}. */
+    /** The summary of the ended turn: `GET {T}/turns/:turnId?wait=end`. Real: {@link fetchEndedTurn}. */
     readonly fetchTurn: (analysisId: string, threadId: string, turnId: string) => ResultAsync<TurnSummary, ClientError>;
     /** The frames of the turn again, from its start: `GET {T}/turns/:turnId/stream`. Real: {@link readChatTurn}. */
     readonly rereadTurn: (analysisId: string, threadId: string, turnId: string) => ResultAsync<AsyncGenerator<Result<ChatFrame, ClientError>>, ClientError>;
@@ -1181,11 +1279,22 @@ export type SendOpts = {
     readonly transcript: LoadOpts;
 };
 
+/** What a message that opens a turn became: the turn and its frames, or a place in the inbox of a turn of a different client. */
+export type TurnOpening =
+    | { readonly kind: "started"; readonly turnId: string; readonly frames: AsyncGenerator<Result<ChatFrame, ClientError>> }
+    | { readonly kind: "queued"; readonly turnId: string };
+
 /** The production {@link SendOpts}. */
 export const DEFAULT_SEND_OPTS: SendOpts = {
-    startTurn: (analysisId, threadId, message) => createChatTurn(analysisId, { threadId, message }),
+    startTurn: (analysisId, threadId, messageId, message) =>
+        sendMessage(analysisId, threadId, { messageId, message }).andThen((sent): ResultAsync<TurnOpening, ClientError> =>
+            sent.disposition === "queued"
+                ? okAsync({ kind: "queued", turnId: sent.turnId })
+                : readChatTurn(analysisId, threadId, sent.turnId).map((frames): TurnOpening => ({ kind: "started", turnId: sent.turnId, frames })),
+        ),
+    postMessage: (analysisId, threadId, messageId, message) => sendMessage(analysisId, threadId, { messageId, message }),
     abortTurn: (analysisId, threadId, turnId) => abortTurn(analysisId, threadId, turnId),
-    fetchTurn: (analysisId, threadId, turnId) => fetchTurn(analysisId, threadId, turnId),
+    fetchTurn: (analysisId, threadId, turnId) => fetchEndedTurn(analysisId, threadId, turnId),
     rereadTurn: (analysisId, threadId, turnId) => readChatTurn(analysisId, threadId, turnId),
     reloadTranscript: (analysisId, sessionId) => loadMessages(analysisId, sessionId),
     healRetract: (analysisId, threadId) => retractTurn(analysisId, threadId, { ifOrphan: true }),
@@ -1208,16 +1317,20 @@ async function driveTurn(
     turn: {
         analysisId: string;
         threadId: string;
+        messageId: string;
         userText: string;
         signal: AbortSignal;
         onFrame: (frame: ChatFrame) => void;
         onRestart: () => void;
+        onOpened: () => void;
     },
     opts: SendOpts,
 ): Promise<TurnResult> {
-    const started = await opts.startTurn(turn.analysisId, turn.threadId, turn.userText);
+    const started = await opts.startTurn(turn.analysisId, turn.threadId, turn.messageId, turn.userText);
     if (started.isErr()) return { kind: "refused", error: started.error };
+    if (started.value.kind === "queued") return { kind: "queued" };
     const { turnId, frames } = started.value;
+    turn.onOpened();
 
     const sendAbort = (): void => {
         void opts.abortTurn(turn.analysisId, turn.threadId, turnId).match(
@@ -1297,6 +1410,10 @@ async function driveTurn(
  * mount, thus the screen holds what the model reads.
  */
 export async function send(turn: { sessionId: string; analysisId: string; userText: string }, opts: SendOpts = DEFAULT_SEND_OPTS): Promise<void> {
+    if (abortController !== null && currentSessionId === turn.sessionId) {
+        await queueMessage(turn, opts);
+        return;
+    }
     sendsInFlight += 1;
     try {
         await sendTurn(turn, opts);
@@ -1356,7 +1473,8 @@ async function sendTurn(turn: { sessionId: string; analysisId: string; userText:
         }
     }
 
-    pushUserMessage(turn.userText);
+    const messageId = randomUUIDv7();
+    pushUserMessage(messageId, turn.userText, "sending");
     const assistantId = startAssistantTurn(turn.sessionId);
     // The scope of the report-children refresh that a report spawn of this turn pokes, and of a retract.
     currentAnalysisId = turn.analysisId;
@@ -1384,6 +1502,7 @@ async function sendTurn(turn: { sessionId: string; analysisId: string; userText:
         {
             analysisId: turn.analysisId,
             threadId: turn.sessionId,
+            messageId,
             userText: turn.userText,
             signal: myTurn.signal,
             // Every frame this turn streams passes through here. Once a swap/reset supersedes the turn
@@ -1394,6 +1513,9 @@ async function sendTurn(turn: { sessionId: string; analysisId: string; userText:
             },
             onRestart: () => {
                 if (abortController === myTurn) restartAssistantTurn();
+            },
+            onOpened: () => {
+                if (abortController === myTurn) setDelivery(messageId, null);
             },
         },
         opts,
@@ -1411,7 +1533,10 @@ async function sendTurn(turn: { sessionId: string; analysisId: string; userText:
     // now — a retract that claimed the token takes over this turn's teardown entirely.
     if (abortController !== myTurn || loadGeneration !== myTurnLoad) return;
 
-    finishTurn(result, assistantId, startedAt);
+    if (result.kind === "queued") setDelivery(messageId, "queued");
+    else if (result.kind === "refused") setDelivery(messageId, "not_delivered");
+    // A `message-start` of the turn can name a later assistant message than the shell that the send opened.
+    finishTurn(result, currentAssistantId ?? assistantId, startedAt);
 
     // The turn is settled. Nulling the token drops any later straggler at the guarded sink; the per-turn
     // adapter state is cleared alongside so nothing dangles at the finished turn.
@@ -1433,6 +1558,28 @@ async function sendTurn(turn: { sessionId: string; analysisId: string; userText:
     if (loadedSessionId !== turn.sessionId) {
         await opts.reloadTranscript(turn.analysisId, turn.sessionId);
     }
+}
+
+/**
+ * Send a message while a turn of this client runs. The message shows at the tail as `sending`, and the answer of the
+ * server makes it `queued`: the turn takes it at its next step boundary, and its `message-start` moves it to that
+ * place. A message that opened a new turn, because the turn ended in between, is delivered, and the poll mounts that
+ * turn. A failed post leaves the message `not_delivered`, with a notice.
+ */
+async function queueMessage(turn: { sessionId: string; analysisId: string; userText: string }, opts: SendOpts): Promise<void> {
+    const messageId = randomUUIDv7();
+    const myLoad = loadGeneration;
+    pushUserMessage(messageId, turn.userText, "sending");
+    const sent = await opts.postMessage(turn.analysisId, turn.sessionId, messageId, turn.userText);
+    // A swap cleared the store, and the message of the old thread is gone with it.
+    if (myLoad !== loadGeneration && currentSessionId !== turn.sessionId) return;
+    sent.match(
+        (answer) => setDelivery(messageId, answer.disposition === "queued" ? "queued" : null),
+        (e) => {
+            setDelivery(messageId, "not_delivered");
+            notify({ kind: "error", text: `Could not send the message: ${describeClientError(e)}` });
+        },
+    );
 }
 
 /** Cancel the in-flight turn, if any (the abort keybinding): the abort of its token sends the abort of the turn to the server. */
@@ -1562,6 +1709,7 @@ function turnLanding(result: TurnResult): "landed" | "none" | "unknown" {
     switch (result.kind) {
         case "ended":
             return result.end.opened === undefined ? "unknown" : result.end.opened ? "landed" : "none";
+        case "queued":
         case "refused":
             return "none";
         case "lost":

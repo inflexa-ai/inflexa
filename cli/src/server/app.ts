@@ -23,7 +23,7 @@ import { customizationRoutes } from "./routes/customization.ts";
 import { fsRoutes } from "./routes/fs.ts";
 import { guiRoutes } from "./routes/gui.ts";
 import { machineRoutes } from "./routes/machine.ts";
-import { pausedWorkCollectionRoutes, pausedWorkRoutes } from "./routes/paused_work.ts";
+import { pausedWorkCollectionRoutes, pausedWorkRoutes, workRoutes } from "./routes/paused_work.ts";
 import { projectRoutes } from "./routes/projects.ts";
 import { provenanceRoutes } from "./routes/provenance.ts";
 import { reportPageRoutes, reportSessionAccessRoutes } from "./routes/report_pages.ts";
@@ -83,6 +83,7 @@ export function buildApp(deps: AppDeps, opts: AppOpts = DEFAULT_APP_OPTS): Hono<
     app.route("/api/v1/analyses/:analysisId/artifacts", artifactRoutes(deps.boot));
     app.route("/api/v1/analyses/:analysisId/report-sessions", reportSessionAccessRoutes(deps.pageGrants));
     app.route("/api/v1/analyses/:analysisId/paused-work", pausedWorkRoutes(deps.boot));
+    app.route("/api/v1/analyses/:analysisId/work", workRoutes(deps.boot));
     app.route("/api/v1/analyses/:analysisId", runRoutes(deps.boot, DEFAULT_RUN_ROUTES_OPTS));
     app.route("/api/v1/analyses/:analysisId", farmLinkRoutes());
     // Outside `/api`: no API credential reaches it, and only a page grant gives access.

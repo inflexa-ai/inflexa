@@ -28,7 +28,6 @@ const userMessage: ModelMessage = { role: "user", content: USER_INPUT };
 const assistantMessage: ModelMessage = { role: "assistant", content: "the answer" };
 const conversationAgent = fixedTurnAgent({ id: "conv", systemPrompt: "", model: "m", tools: [], maxIterations: 1 });
 const session = buildChatSession(ANALYSIS_ID, THREAD_ID);
-const ROOT = { agentId: "conv", callPath: ["conv"] };
 
 // The heal tests never read the pool, thus a pool that holds no row stands in for it.
 const pool = fakeTransactionalPool(() => []);
@@ -89,7 +88,6 @@ function runWith(
     chatTurns: ChatTurns,
     opts: {
         readonly readAuthor?: ChatTurnSeams["readAuthor"];
-        readonly emit?: (frame: ChatFrame) => void;
         readonly signal?: AbortSignal;
         readonly onOpened?: (turnId: string) => void;
     } = {},
@@ -98,10 +96,10 @@ function runWith(
         {
             chatTurns,
             session,
-            emit: opts.emit ?? (() => {}),
             signal: opts.signal ?? new AbortController().signal,
             analysisId: ANALYSIS_ID,
             threadId: THREAD_ID,
+            messageId: "message-1",
             userInput: USER_INPUT,
             onOpened: opts.onOpened,
         },
@@ -244,7 +242,7 @@ describe("runChatTurn gives each refusal of the open", () => {
             onOpened: (turnId) => opened.push(turnId),
         });
 
-        expect(outcome).toEqual({ kind: "queued", turnId: "turn-running" });
+        expect(outcome).toEqual({ kind: "queued", turnId: "turn-running", itemId: "item-1" });
         expect(opened).toEqual([]);
     });
 });
@@ -277,20 +275,14 @@ describe("runChatTurn carries the turn's usage rollup", () => {
     });
 });
 
-describe("runChatTurn streams the turn to the surface", () => {
-    test("the surface gets each frame of the turn but its end frame, and the open names the turn", async () => {
-        const frames: ChatFrame[] = [
-            { type: "message-start", messageId: "0198f0a0-0000-7000-8000-000000000001", role: "assistant", source: ROOT },
-            { type: "text-delta", text: "Hi", source: ROOT },
-            { type: "finish", source: ROOT, finishReason: "stop" },
-        ];
-        const seen: ChatFrame[] = [];
+describe("runChatTurn drives the turn", () => {
+    test("the open names the turn, and the outcome comes from the end of the turn", async () => {
         const opened: string[] = [];
 
-        await runWith(fakeChatTurns({ frames }), { emit: (frame) => seen.push(frame), onOpened: (turnId) => opened.push(turnId) });
+        const outcome = await runWith(fakeChatTurns(), { onOpened: (turnId) => opened.push(turnId) });
 
-        expect(seen.map((frame) => frame.type)).toEqual(["message-start", "text-delta"]);
         expect(opened).toEqual([TURN_ID]);
+        expect(outcome).toEqual({ kind: "ok", opened: true, fallbackText: "", finishReason: "stop" });
     });
 
     test("an abort of the surface stops the turn by its id", async () => {

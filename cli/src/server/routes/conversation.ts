@@ -8,7 +8,6 @@ import {
     createThreadStore,
     reportSessionDir,
     storedMessagesToChat,
-    type ChatFrame,
     type AskGateway,
     type ChatTurns,
     type DbError,
@@ -19,12 +18,10 @@ import {
     type ThreadStore,
     type TurnPage,
 } from "@inflexa-ai/harness";
-import type { EventSource } from "@inflexa-ai/harness/contracts/index.js";
 
 import {
     DEFAULT_TRANSCRIPT_TURNS,
     MAX_TRANSCRIPT_TURNS,
-    TURN_ID_HEADER,
     type AbortTurnResponse,
     type AnswerAskResponse,
     type AskList,
@@ -34,6 +31,7 @@ import {
     type PurgedThread,
     type ReportPageFate,
     type RetractResponse,
+    type SendMessageResponse,
     type ThreadList,
     type ThreadSummary,
     type TurnFailure,
@@ -75,7 +73,18 @@ import {
     type ServerEnv,
     type SseOpts,
 } from "../http.ts";
-import { abortTurn, endTurn, findTurn, holdOpening, listThreadTurns, newTurnsRefused, runningTurnsByThread, startTurn, type TurnEnding } from "../turns.ts";
+import {
+    abortTurn,
+    endTurn,
+    findTurn,
+    holdOpening,
+    listThreadTurns,
+    newTurnsRefused,
+    runningTurnsByThread,
+    startTurn,
+    whenTurnEnds,
+    type TurnEnding,
+} from "../turns.ts";
 
 /**
  * Where the page files of an analysis live, or why the server cannot name them. An analysis whose workspace
@@ -146,14 +155,14 @@ export const DEFAULT_CONVERSATION_ROUTE_OPTS: ConversationRouteOpts = {
     sse: DEFAULT_SSE_OPTS,
 };
 
-/**
- * The source of the frames that the route makes itself: the `text-delta` of the root reply, which carries
- * none, and the terminal frame. A path of one entry is a root frame, which is all that a client reads.
- */
-const ROOT_SOURCE: EventSource = { agentId: "chat", callPath: ["chat"] };
+/** The body of `POST {T}/chat`. Both values must be non-empty. */
+const chatBody = z.object({ messageId: z.string().min(1), message: z.string().min(1) });
 
-/** The body of `POST {A}/chat`. Both values must be non-empty, as in Cortex. */
-const chatBody = z.object({ threadId: z.string().min(1), message: z.string().min(1) });
+/**
+ * The longest wait of `GET {T}/turns/:turnId?wait=end`. The registry records the end a moment after the harness ends
+ * the turn, thus a client that saw the end waits a short time. A longer wait stays below the idle timeout of `Bun.serve`.
+ */
+const TURN_END_WAIT_MS = 5_000;
 
 /** The body of `PATCH {T}`. */
 const updateThreadBody = z.object({ title: z.string() });
@@ -386,8 +395,9 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
         return c.json<TurnList>(listEnvelope("turns", turns.slice(start, start + page.perPage), turns.length, page));
     });
 
-    routes.get("/:analysisId/threads/:threadId/turns/:turnId", (c) => {
+    routes.get("/:analysisId/threads/:threadId/turns/:turnId", async (c) => {
         const { analysisId, threadId, turnId } = c.req.param();
+        if (c.req.query("wait") === "end") await whenTurnEnds(turnId, TURN_END_WAIT_MS);
         const turn = findTurn(turnId);
         if (turn === null || turn.analysisId !== analysisId || turn.threadId !== threadId) return turnNotFound(c);
         return c.json(turn);
@@ -434,11 +444,11 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
         return c.json<AbortTurnResponse>({ turnId, outcome: "aborting" });
     });
 
-    routes.post("/:analysisId/chat", runtime, async (c) => {
-        const analysisId = c.req.param("analysisId");
+    routes.post("/:analysisId/threads/:threadId/chat", runtime, async (c) => {
+        const { analysisId, threadId } = c.req.param();
         const body = await readBody(c, chatBody);
         if (body.isErr()) return body.error;
-        return startChatTurn(c, analysisId, body.value.threadId, body.value.message, opts);
+        return openChatTurn(c, analysisId, threadId, body.value, opts);
     });
 
     routes.get("/:analysisId/asks", runtime, async (c) => {
@@ -495,22 +505,18 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
 }
 
 /**
- * Run one chat turn and stream its frames (draft 2.3). The turn runs apart from the request: a client that
- * disconnects stops the delivery of the frames, never the turn, and the end of the turn always reaches the
- * registry.
+ * Open one chat turn for a message, and answer 202 with the disposition. The turn runs apart from the request, and
+ * the end of the turn always reaches the registry. A client reads the frames from the stream of the thread.
  *
- * The headers go out when the turn is open, before the first frame. A refusal comes before that moment, thus
- * it is still a JSON error: 404 for a thread of a different analysis, 409 for a thread with a turn that runs,
- * and 500 for `prepare_failed` and `agent_unresolved`. Cortex waits for the first frame instead. That wait
- * would hide the turn id from the sender until the model answers, thus an abort in that window would have no
- * id, and a silent wait longer than 10 s meets the idle timeout of `Bun.serve`. After the headers, the `: ping`
- * of the stream covers a silent model.
+ * The answer goes out when the turn is open, or when the harness put the message into the inbox of a turn that
+ * runs. A refusal comes before that moment, thus it is a JSON error: 404 for a thread of a different analysis, and
+ * 500 for `prepare_failed` and `agent_unresolved`.
  */
-async function startChatTurn<R extends Pick<ConversationRuntime, "chatTurns">>(
+async function openChatTurn<R extends Pick<ConversationRuntime, "chatTurns">>(
     c: Context<ServerEnv<R>>,
     analysisId: string,
     threadId: string,
-    message: string,
+    body: z.infer<typeof chatBody>,
     opts: TurnOpts,
 ): Promise<Response> {
     // No `await` between this test and the hold, thus a stop that starts after the test waits for this turn.
@@ -519,7 +525,6 @@ async function startChatTurn<R extends Pick<ConversationRuntime, "chatTurns">>(
     const releaseOpening = holdOpening();
     const runtime = c.get("runtime");
     const controller = new AbortController();
-    const queue = createFrameQueue();
     let markOpened: (turnId: string) => void = () => undefined;
     const opened = new Promise<string>((resolve) => {
         markOpened = resolve;
@@ -529,12 +534,11 @@ async function startChatTurn<R extends Pick<ConversationRuntime, "chatTurns">>(
         .runTurn({
             chatTurns: runtime.chatTurns,
             session: buildChatSession(analysisId, threadId),
-            // Each frame comes from the parse of the stored stream of the turn, thus it shares no reference with the loop.
-            emit: (frame) => queue.push(frame),
             signal: controller.signal,
             analysisId,
             threadId,
-            userInput: message,
+            messageId: body.messageId,
+            userInput: body.message,
             onOpened: (turnId) => {
                 startTurn({ turnId, threadId, analysisId }, new Date(), controller);
                 releaseOpening();
@@ -547,24 +551,19 @@ async function startChatTurn<R extends Pick<ConversationRuntime, "chatTurns">>(
     const early = await Promise.race([opened, settled]);
     if (typeof early !== "string") {
         releaseOpening();
-        return refusalOf(c, early);
+        if (early.kind !== "queued") return refusalOf(c, early);
+        noteAnalysisActivity(analysisId, Date.now());
+        return c.json<SendMessageResponse>({ messageId: body.messageId, turnId: early.turnId, disposition: "queued" }, 202);
     }
     const turnId = early;
     // A refused turn ran nothing, thus it is no activity.
     noteAnalysisActivity(analysisId, Date.now());
-
-    void settled.then((outcome) => closeTurn(turnId, analysisId, outcome, queue, opts));
-    return sseResponse(
-        async (writer) => {
-            writer.signal.addEventListener("abort", () => queue.stop(), { once: true });
-            for (let frame = await queue.next(); frame !== null; frame = await queue.next()) writer.send(frame);
-        },
-        { ...opts.sse, headers: { ...opts.sse.headers, [TURN_ID_HEADER]: turnId } },
-    );
+    void settled.then((outcome) => closeTurn(turnId, analysisId, outcome, opts));
+    return c.json<SendMessageResponse>({ messageId: body.messageId, turnId, disposition: "started" }, 202);
 }
 
 /** The JSON refusal of a turn that ended before it opened. */
-function refusalOf(c: Context, outcome: TurnOutcome): Response {
+function refusalOf(c: Context, outcome: Exclude<TurnOutcome, { kind: "queued" }>): Response {
     switch (outcome.kind) {
         case "prepare_failed":
             return internalError(c, outcome.cause, "prepare the chat turn");
@@ -572,8 +571,6 @@ function refusalOf(c: Context, outcome: TurnOutcome): Response {
             return threadNotFound(c);
         case "agent_unresolved":
             return apiError(c, "internal_error", `No agent is registered for "${outcome.threadType}" threads in this build.`);
-        case "queued":
-            return apiError(c, "conflict", "A turn runs on this thread. The message joined that turn.");
         case "ok":
         case "filtered":
         case "aborted":
@@ -588,42 +585,33 @@ function refusalOf(c: Context, outcome: TurnOutcome): Response {
 }
 
 /**
- * End a turn that ran: record its summary in the registry, send its one terminal frame, close the stream,
- * and start the sweep of the package adds that the turn queued. A failure of this tail goes to the log only,
- * because no client waits on a reply from it.
+ * End a turn that ran: record its summary in the registry, and start the sweep of the package adds that the turn
+ * queued. A failure of this tail goes to the log only, because no client waits on a reply from it.
  */
-async function closeTurn(turnId: string, analysisId: string, outcome: TurnOutcome, queue: FrameQueue, opts: TurnOpts): Promise<void> {
+async function closeTurn(turnId: string, analysisId: string, outcome: TurnOutcome, opts: TurnOpts): Promise<void> {
     const end = await ResultAsync.fromPromise(endingOf(outcome, opts), (cause) => cause);
     end.match(
-        ({ ending, frame }) => {
-            endTurn(turnId, ending, new Date());
-            queue.push(frame);
-        },
+        (ending) => endTurn(turnId, ending, new Date()),
         (cause) => {
             getLogger("server").error({ err: cause, turnId }, "could not record the end of a chat turn");
             endTurn(turnId, { status: "failed", failure: { message: "The server failed to record the end of the turn.", detailLines: [] } }, new Date());
-            queue.push({ type: "error", message: "The server failed to record the end of the turn.", source: ROOT_SOURCE });
         },
     );
     noteAnalysisActivity(analysisId, Date.now());
-    queue.close();
     // Each approved `store add` of the turn only queued its package. The sweep covers what the 10 s timer did
     // not take yet, thus no approved add outlives its turn unflushed. An empty queue starts nothing.
     opts.flushPendingAdds();
 }
 
-/** The summary fields and the terminal frame of a turn that ran. Cortex sends `finish` for `done` and `aborted`, and `error` for `failed`. */
-async function endingOf(outcome: TurnOutcome, opts: TurnOpts): Promise<{ ending: TurnEnding; frame: ChatFrame }> {
+/** The summary fields of a turn that ran. */
+async function endingOf(outcome: TurnOutcome, opts: TurnOpts): Promise<TurnEnding> {
     switch (outcome.kind) {
         case "ok":
             return {
-                ending: {
-                    status: "done",
-                    opened: outcome.opened,
-                    fallbackText: outcome.fallbackText === "" ? undefined : outcome.fallbackText,
-                    ...turnSpend(outcome),
-                },
-                frame: finishFrame(outcome),
+                status: "done",
+                opened: outcome.opened,
+                fallbackText: outcome.fallbackText === "" ? undefined : outcome.fallbackText,
+                ...turnSpend(outcome),
             };
         case "filtered": {
             // The endpoint's own word is the one detail of a refusal, thus the details view shows it.
@@ -633,45 +621,29 @@ async function endingOf(outcome: TurnOutcome, opts: TurnOpts): Promise<{ ending:
                 message: "The model declined this request and stopped the turn.",
             };
             return {
-                ending: {
-                    status: "filtered",
-                    opened: outcome.opened,
-                    fallbackText: outcome.fallbackText === "" ? undefined : outcome.fallbackText,
-                    ...turnSpend(outcome),
-                    failure: { message: cause.message, reason: "content_filter", detailLines: causeDetailLines(cause) },
-                },
-                frame: finishFrame(outcome),
+                status: "filtered",
+                opened: outcome.opened,
+                fallbackText: outcome.fallbackText === "" ? undefined : outcome.fallbackText,
+                ...turnSpend(outcome),
+                failure: { message: cause.message, reason: "content_filter", detailLines: causeDetailLines(cause) },
             };
         }
         case "aborted":
-            return { ending: { status: "aborted", opened: outcome.opened, ...turnSpend(outcome) }, frame: finishFrame(outcome) };
-        case "failed": {
-            const failure = await failureOf(outcome, opts);
-            return {
-                ending: { status: "failed", opened: outcome.opened, ...turnSpend(outcome), failure },
-                frame: { type: "error", message: failure.message, source: ROOT_SOURCE },
-            };
-        }
+            return { status: "aborted", opened: outcome.opened, ...turnSpend(outcome) };
+        case "failed":
+            return { status: "failed", opened: outcome.opened, ...turnSpend(outcome), failure: await failureOf(outcome, opts) };
         case "prepare_failed":
         case "thread_gone":
         case "agent_unresolved":
         case "queued":
             // A refusal that arrives after the turn opened is not possible, because the engine gives each
             // refusal before `onOpened`. A fake turn of a test can still give one, thus it ends as a failure.
-            return {
-                ending: { status: "failed", opened: false, failure: { message: `The turn did not start (${outcome.kind}).`, detailLines: [] } },
-                frame: { type: "error", message: `The turn did not start (${outcome.kind}).`, source: ROOT_SOURCE },
-            };
+            return { status: "failed", opened: false, failure: { message: `The turn did not start (${outcome.kind}).`, detailLines: [] } };
         default: {
             const exhaustive: never = outcome;
             throw new Error(`unhandled turn outcome: ${JSON.stringify(exhaustive)}`);
         }
     }
-}
-
-function finishFrame(outcome: Extract<TurnOutcome, { kind: "ok" | "filtered" | "aborted" }>): ChatFrame {
-    const finishReason = outcome.kind === "ok" ? outcome.finishReason : outcome.kind === "filtered" ? "content-filter" : "aborted";
-    return { type: "finish", source: ROOT_SOURCE, finishReason, turnUsage: turnSpend(outcome).turnUsage };
 }
 
 /**
@@ -732,54 +704,6 @@ function deadLoginMessage(provider: string): string {
     const kind = providerKindForSlug(provider);
     const relogin = kind ? ` (or \`inflexa setup --provider ${kind}\`)` : "";
     return `Your ${provider} login has expired or been revoked — run \`inflexa up\` in a terminal to sign in again${relogin}.`;
-}
-
-/** The frames of one turn, from the emit sink of the turn to the SSE writer of its response. */
-type FrameQueue = {
-    push(frame: ChatFrame): void;
-    /** The turn ended: the reader gets each frame that waits, then the end. */
-    close(): void;
-    /** The client left: the queue drops each frame that waits and each later one, thus it holds no memory. */
-    stop(): void;
-    /** The next frame, or `null` at the end. */
-    next(): Promise<ChatFrame | null>;
-};
-
-function createFrameQueue(): FrameQueue {
-    const buffer: ChatFrame[] = [];
-    let ended = false;
-    let wake: (() => void) | null = null;
-    const notify = (): void => {
-        const waiter = wake;
-        wake = null;
-        waiter?.();
-    };
-    return {
-        push(frame) {
-            if (ended) return;
-            buffer.push(frame);
-            notify();
-        },
-        close() {
-            ended = true;
-            notify();
-        },
-        stop() {
-            ended = true;
-            buffer.length = 0;
-            notify();
-        },
-        async next() {
-            for (;;) {
-                const frame = buffer.shift();
-                if (frame !== undefined) return frame;
-                if (ended) return null;
-                await new Promise<void>((resolve) => {
-                    wake = resolve;
-                });
-            }
-        },
-    };
 }
 
 /** The live thread of the analysis, or `null` when it is absent, archived, or of a different analysis. */

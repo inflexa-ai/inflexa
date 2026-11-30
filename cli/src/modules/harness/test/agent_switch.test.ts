@@ -23,7 +23,6 @@ import {
     type SwappableChatProvider,
 } from "../agent_switch.ts";
 import type { AgentEffort } from "../config.ts";
-import { present } from "../../../lib/present.ts";
 
 // A provider stub tagged (in `TAGS`) with its bound model and effort so a swap is observable by identity. The switch
 // only rebuilds and swaps handles, and never binds a model, thus `bind` refuses and names the inner that
@@ -371,28 +370,20 @@ describe("agent switch — busy schedules, then lands at settlement", () => {
         expect(pendingAgentSelections().has("utility")).toBe(false);
     });
 
-    // The gesture under test: switching the chat model WHILE a response streams. This drives the actual
-    // TUI turn engine (`runChatTurn`,
-    // which `conversation.send` awaits) — NOT a bare `enterChatTurn` — with a multi-chunk streaming
-    // provider, and requests the switch from INSIDE the stream. It proves the gauge bracket the real
-    // engine installs holds for the WHOLE streamed turn: the switch defers, the in-flight provider inner
-    // is never re-pointed mid-stream, every chunk is delivered untruncated, and the swap lands only after
-    // the turn settles. This is the level the (non-)defect lives at — the request path, not presentation.
-    test("switching mid-stream through the real runChatTurn never truncates the stream; the swap lands after the turn", async () => {
+    // The gesture under test: switching the chat model WHILE a turn runs. This drives the actual turn engine of the
+    // server (`runChatTurn`) — NOT a bare `enterChatTurn` — and requests the switch from INSIDE the turn. It proves the
+    // gauge bracket the real engine installs holds for the WHOLE turn: the switch defers, the in-flight provider inner
+    // is never re-pointed mid-turn, and the swap lands only after the turn settles.
+    test("switching mid-turn through the real runChatTurn schedules the swap; it lands after the turn", async () => {
         const h = setup();
 
-        const emitted: string[] = [];
-        // Snapshotted at the instant the switch is requested mid-stream, so the assertions can prove the
+        // Snapshotted at the instant the switch is requested mid-turn, so the assertions can prove the
         // gauge was busy and the provider inner untouched AT THAT MOMENT (not merely by the end). An array
         // (not a `let … | null`) so control-flow narrowing doesn't collapse the closure-written value to null.
-        const midStream: { status: string; idle: boolean; innerModel: string }[] = [];
+        const midTurn: { status: string; idle: boolean; innerModel: string }[] = [];
 
-        // Chat turns standing in for the harness: the read streams several text deltas with an await
-        // between each (a real network stream yields to the loop), and at the third delta requests the
-        // chat-model switch — the reported gesture. The awaits ensure the switch is requested while the
-        // turn is genuinely mid-flight, inside `runChatTurn`'s gauge bracket.
-        const chunks = ["Each ", "analysis ", "row ", "carries ", "a slug."];
-        const source = { agentId: "conv", callPath: ["conv"] };
+        // Chat turns standing in for the harness: the wait for the outcome yields to the loop, and requests the
+        // chat-model switch while the turn is genuinely mid-flight, inside `runChatTurn`'s gauge bracket.
         const conversationAgent: AgentDefinition = {
             id: "conv",
             systemPrompt: "",
@@ -404,53 +395,36 @@ describe("agent switch — busy schedules, then lands at settlement", () => {
             stopCall: () => Promise.resolve({ kind: "not_found" }),
             readCall: async function* () {},
             open: () => Promise.resolve({ kind: "started", turnId: "turn-1", agent: fixedTurnAgent(conversationAgent) }),
-            async *read() {
-                for (let i = 0; i < chunks.length; i++) {
-                    await Promise.resolve();
-                    yield { type: "text-delta", text: present(chunks[i]), source };
-                    emitted.push(present(chunks[i]));
-                    if (i === 2) {
-                        const result = requestAgentModelChange("conversation", sel("claude-mid-stream"));
-                        midStream.push({
-                            status: result.status,
-                            idle: isAgentWorkIdle(),
-                            innerModel: agentModel(h.swappable.conversation),
-                        });
-                    }
-                }
-            },
+            async *read() {},
             stop: () => Promise.resolve(),
             answer: () => Promise.resolve("not_found"),
-            outcome: () =>
-                Promise.resolve({
-                    status: "done",
-                    finishReason: "stop",
-                    opened: true,
-                    durationMs: 0,
-                    fallbackText: chunks.join(""),
-                }),
+            outcome: async () => {
+                await Promise.resolve();
+                const result = requestAgentModelChange("conversation", sel("claude-mid-stream"));
+                midTurn.push({ status: result.status, idle: isAgentWorkIdle(), innerModel: agentModel(h.swappable.conversation) });
+                await Promise.resolve();
+                return { status: "done", finishReason: "stop", opened: true, durationMs: 0, fallbackText: "done" };
+            },
         };
 
         const outcome = await runChatTurn(
             {
                 chatTurns,
                 session: buildChatSession("an-1", "t-1"),
-                emit: () => {},
                 signal: new AbortController().signal,
                 analysisId: "an-1",
                 threadId: "t-1",
+                messageId: "m-1",
                 userInput: "?",
             },
             // No identity: this case is about the model switch, thus the turn stamps no author.
             { readAuthor: () => null },
         );
 
-        // The stream ran to completion — every chunk delivered, none dropped.
-        expect(emitted).toEqual(chunks);
         expect(outcome.kind).toBe("ok");
-        // Mid-stream: the gauge was BUSY (the real bracket held), so the switch was SCHEDULED and the
+        // Mid-turn: the gauge was BUSY (the real bracket held), so the switch was SCHEDULED and the
         // in-flight provider inner was NEVER re-pointed — no request observed a mid-flight model change.
-        expect(midStream).toEqual([{ status: "scheduled", idle: false, innerModel: "claude-conv" }]);
+        expect(midTurn).toEqual([{ status: "scheduled", idle: false, innerModel: "claude-conv" }]);
         // The swap lands only once the turn's bracket settles, before any next turn.
         expect(isAgentWorkIdle()).toBe(true);
         expect(agentModel(h.swappable.conversation)).toBe("claude-mid-stream");

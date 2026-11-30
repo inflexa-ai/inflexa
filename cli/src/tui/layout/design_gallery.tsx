@@ -542,6 +542,16 @@ export function DesignGallery(props: { onClose: () => void }): JSX.Element {
                     <ToolBlock name="read_file" detail="src/db/types.ts :55-105" status="ok" durationMs={1240} inlineStatus={true} />
                     <ToolBlock name="write_file" detail="out/report.html" status="error" durationMs={320} inlineStatus={true} />
                     <ToolBlock name="execute_analysis" detail="plan_01J8F2QK" status="denied" durationMs={4} inlineStatus={true} />
+                    <text fg={theme().fgMuted}>a call that a message moved to the background — it runs apart from the turn, then ends:</text>
+                    <ToolBlock name="execute_command" detail="Rscript deseq2.R" status="background" background={{ state: "running" }} inlineStatus={true} />
+                    <ToolBlock
+                        name="execute_command"
+                        detail="Rscript deseq2.R"
+                        status="background"
+                        background={{ state: "done", endedTurn: 4 }}
+                        inlineStatus={true}
+                    />
+                    <ToolBlock name="execute_command" detail="Rscript deseq2.R" status="background" background={{ state: "canceled" }} inlineStatus={true} />
                     <text fg={theme().fgMuted}>the fit is width-dependent — a detail the name line cannot hold drops to its own row, never cut:</text>
                     {/* Near the harness's 120-character detail cap, so this exhibit reflows on any
                         terminal narrower than ~190 columns. A shorter path fits on a wide terminal and
@@ -854,6 +864,12 @@ export function DesignGallery(props: { onClose: () => void }): JSX.Element {
                         streamPartId={noStreamId}
                         streamText={noStreamText}
                     />
+                    <text fg={theme().fgMuted}>
+                        a message sent during a turn — its delivery state follows the header: queued, then taken, or not delivered:
+                    </text>
+                    <MessageBlock index={3} role="user" delivery="queued" parts={[mockUserText]} streamPartId={noStreamId} streamText={noStreamText} />
+                    <MessageBlock index={3} role="user" delivery="taken" parts={[mockUserText]} streamPartId={noStreamId} streamText={noStreamText} />
+                    <MessageBlock index={3} role="user" delivery="not_delivered" parts={[mockUserText]} streamPartId={noStreamId} streamText={noStreamText} />
                     {/* The footer hint sits after the mode word it describes. autoFocus={false} mounts the
                         NORMAL exhibits blurred so they never take the gallery pane's focus; the INSERT
                         exhibit seeds INSERT the same way, its seed being decoupled from a real focus-grab

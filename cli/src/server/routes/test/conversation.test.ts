@@ -22,7 +22,7 @@ import type { Querier } from "@inflexa-ai/harness/state/db.js";
 import { z } from "zod";
 
 import type { ServerBootState } from "../../../api/server.ts";
-import { TURN_ID_HEADER, type TurnSummary } from "../../../api/conversation.ts";
+import type { TurnSummary } from "../../../api/conversation.ts";
 import { readSseFrames } from "../../../client/api.ts";
 import { insertAnalysis, insertAnchor } from "../../../db/primary_mutation.ts";
 import { listAnalysisPage } from "../../../db/primary_query.ts";
@@ -628,7 +628,15 @@ describe("the thread routes", () => {
     });
 });
 
-describe("POST {A}/chat", () => {
+/** Send `message` to the thread `T` with the id `messageId`. */
+function sendTo(routes: ReturnType<typeof routesWith>, message = "hi", messageId = "m-1"): Promise<Response> {
+    return Promise.resolve(routes.request(`/${A}/threads/${T}/chat`, json("POST", { messageId, message })));
+}
+
+/** The 202 body of a send. */
+const sent = z.object({ messageId: z.string(), turnId: z.string(), disposition: z.enum(["started", "queued"]) });
+
+describe("POST {T}/chat", () => {
     test("a server that stops refuses a new turn with 503 `draining`, and starts no turn", async () => {
         let turns = 0;
         const routes = routesWith({
@@ -638,41 +646,45 @@ describe("POST {A}/chat", () => {
             },
         });
         refuseNewTurns();
-        const response = await routes.request(`/${A}/chat`, json("POST", { threadId: T, message: "hi" }));
+        const response = await sendTo(routes);
         expect(response.status).toBe(503);
         expect(await response.json()).toMatchObject({ error: "draining" });
         expect(turns).toBe(0);
         expect(hasRunningTurn(A)).toBe(false);
     });
 
-    test("streams the frames of the turn under the turn id, ends with one `finish`, and records the summary", async () => {
+    test("answers 202 `started` with the message id and the turn id, and records the summary at the end of the turn", async () => {
+        const finished = gate();
         let flushed = 0;
         const routes = routesWith({
-            flushPendingAdds: () => void flushed++,
+            flushPendingAdds: () => {
+                flushed++;
+                finished.open();
+            },
             runTurn: (args) =>
                 Promise.try(() => {
-                    args.onOpened?.(crypto.randomUUID());
-                    args.emit({ type: "text-delta", text: "Hello", source: { agentId: "chat", callPath: ["chat"] } });
-                    args.emit({ type: "iteration", source: { agentId: "planner", callPath: ["chat", "planner"] } });
+                    args.onOpened?.("turn-1");
                     return { kind: "ok", opened: true, finishReason: "stop", fallbackText: "Hello", turnUsage: { inputTokens: 10, outputTokens: 2 } };
                 }),
         });
-        const response = await routes.request(`/${A}/chat`, json("POST", { threadId: T, message: "hi" }));
-        expect(response.status).toBe(200);
-        expect(response.headers.get("Content-Type")).toBe("text/event-stream");
-        const turnId = present(response.headers.get(TURN_ID_HEADER));
-        expect(turnId).not.toBeNull();
+        const response = await sendTo(routes, "hi", "m-7");
+        expect(response.status).toBe(202);
+        expect(sent.parse(await response.json())).toEqual({ messageId: "m-7", turnId: "turn-1", disposition: "started" });
 
-        // The TUI draws the thinking line of a sub-agent from the frame of its `iteration`.
-        expect(await framesOf(response)).toEqual([
-            { type: "text-delta", text: "Hello", source: { agentId: "chat", callPath: ["chat"] } },
-            { type: "iteration", source: { agentId: "planner", callPath: ["chat", "planner"] } },
-            { type: "finish", source: { agentId: "chat", callPath: ["chat"] }, finishReason: "stop", turnUsage: { inputTokens: 10, outputTokens: 2 } },
-        ]);
-        const summary = turnSummary.parse(await jsonBody(routes.request(`/${A}/threads/${T}/turns/${turnId}`)));
-        expect(summary).toMatchObject({ turnId, threadId: T, analysisId: A, status: "done", opened: true, fallbackText: "Hello" });
+        await finished.wait;
+        const summary = turnSummary.parse(await jsonBody(routes.request(`/${A}/threads/${T}/turns/turn-1`)));
+        expect(summary).toMatchObject({ turnId: "turn-1", threadId: T, analysisId: A, status: "done", opened: true, fallbackText: "Hello" });
         expect(summary.durationMs).toBeGreaterThanOrEqual(0);
         expect(flushed).toBe(1);
+        expect(hasRunningTurn(A)).toBe(false);
+    });
+
+    test("answers 202 `queued` with the turn that runs, and the registry holds no turn of its own", async () => {
+        const routes = routesWith({ runTurn: () => Promise.resolve({ kind: "queued", turnId: "turn-running", itemId: "m-2" }) });
+        const response = await sendTo(routes, "and also this", "m-2");
+
+        expect(response.status).toBe(202);
+        expect(sent.parse(await response.json())).toEqual({ messageId: "m-2", turnId: "turn-running", disposition: "queued" });
         expect(hasRunningTurn(A)).toBe(false);
     });
 
@@ -682,7 +694,9 @@ describe("POST {A}/chat", () => {
             { kind: "ok", opened: true, finishReason: "stop", fallbackText: "Hello", storeFailed: false },
             { kind: "ok", opened: true, finishReason: "stop", fallbackText: "Hello", turnUsage, storeFailed: true },
         ];
+        let finished = gate();
         const routes = routesWith({
+            flushPendingAdds: () => finished.open(),
             runTurn: (args) => {
                 args.onOpened?.(crypto.randomUUID());
                 return Promise.resolve(outcomes.shift() ?? { kind: "failed", opened: true, reason: "no outcome left" });
@@ -690,10 +704,10 @@ describe("POST {A}/chat", () => {
         });
         const summaries: (TurnSummary | null)[] = [];
         for (let turn = 0; turn < 2; turn++) {
-            const response = await routes.request(`/${A}/chat`, json("POST", { threadId: T, message: "hi" }));
-            const turnId = response.headers.get(TURN_ID_HEADER);
-            await framesOf(response);
-            summaries.push(turnId === null ? null : findTurn(turnId));
+            const { turnId } = sent.parse(await (await sendTo(routes, "hi", `m-${turn}`)).json());
+            await finished.wait;
+            finished = gate();
+            summaries.push(findTurn(turnId));
         }
 
         const [bare, spent] = summaries;
@@ -701,13 +715,11 @@ describe("POST {A}/chat", () => {
         expect(Object.hasOwn(bare ?? {}, "turnUsage")).toBe(false);
         expect(Object.hasOwn(bare ?? {}, "storeFailed")).toBe(false);
         expect(spent).not.toBeNull();
-        expect(Object.hasOwn(spent ?? {}, "turnUsage")).toBe(true);
         expect(spent?.turnUsage).toEqual(turnUsage);
-        expect(Object.hasOwn(spent ?? {}, "storeFailed")).toBe(true);
         expect(spent?.storeFailed).toBe(true);
     });
 
-    test("gives the turn the chat turns of the runtime and the session of the thread", async () => {
+    test("gives the turn the chat turns of the runtime, the session of the thread, and the message id", async () => {
         const seen: RunChatTurnArgs[] = [];
         const boot = readyBoot();
         const routes = routesWith({
@@ -718,136 +730,113 @@ describe("POST {A}/chat", () => {
                 return Promise.resolve({ kind: "ok", opened: true, finishReason: "stop", fallbackText: "" });
             },
         });
-        await framesOf(await routes.request(`/${A}/chat`, json("POST", { threadId: T, message: "hello" })));
+        expect((await sendTo(routes, "hello", "m-9")).status).toBe(202);
         // The chat turns of the runtime carry its recorder and its gateway. Without them, the calls of the
         // conversation agent never reach the ledger, and its asks never reach the surface.
         const args = seen[0];
         expect(args?.chatTurns).toBe(present(boot.runtime()).chatTurns);
         expect(args?.session.scope).toEqual({ kind: "analysis", analysisId: A, threadId: T });
-        expect(args).toMatchObject({ analysisId: A, threadId: T, userInput: "hello" });
-    });
-
-    test("keeps the frames of a sub-agent, with their source", async () => {
-        const routes = routesWith({
-            runTurn: (args) =>
-                Promise.try(() => {
-                    args.onOpened?.(crypto.randomUUID());
-                    args.emit({ type: "tool-started", source: { agentId: "planner", callPath: ["chat", "planner"] }, toolUseId: "u1", name: "bash" });
-                    return { kind: "ok", opened: true, finishReason: "stop", fallbackText: "" };
-                }),
-        });
-        const frames = await framesOf(await routes.request(`/${A}/chat`, json("POST", { threadId: T, message: "hi" })));
-        expect(frames[0]).toEqual({ type: "tool-started", toolUseId: "u1", name: "bash", source: { agentId: "planner", callPath: ["chat", "planner"] } });
+        expect(args).toMatchObject({ analysisId: A, threadId: T, messageId: "m-9", userInput: "hello" });
     });
 
     test("a refusal before the turn opens is JSON: 404 for a thread of a different analysis, and the registry forgets the turn", async () => {
         const routes = routesWith({ runTurn: () => Promise.resolve({ kind: "thread_gone" }) });
-        const response = await routes.request(`/${A}/chat`, json("POST", { threadId: T, message: "hi" }));
+        const response = await sendTo(routes);
         expect(response.status).toBe(404);
-        expect(response.headers.get(TURN_ID_HEADER)).toBeNull();
         expect(await response.json()).toEqual({ error: "not_found", message: "Thread not found." });
         expect(turnList.parse(await jsonBody(routes.request(`/${A}/threads/${T}/turns`))).turns).toEqual([]);
     });
 
     test("500 `internal_error` for a thread type with no agent, and for a turn that could not prepare", async () => {
-        const unresolved = await routesWith({ runTurn: () => Promise.resolve({ kind: "agent_unresolved", threadType: "report" }) }).request(
-            `/${A}/chat`,
-            json("POST", { threadId: T, message: "hi" }),
-        );
+        const unresolved = await sendTo(routesWith({ runTurn: () => Promise.resolve({ kind: "agent_unresolved", threadType: "report" }) }));
         expect(unresolved.status).toBe(500);
         expect(await unresolved.json()).toEqual({ error: "internal_error", message: 'No agent is registered for "report" threads in this build.' });
 
-        const prepare = await routesWith({ runTurn: () => Promise.resolve({ kind: "prepare_failed", cause: new Error("pg down") }) }).request(
-            `/${A}/chat`,
-            json("POST", { threadId: T, message: "hi" }),
-        );
+        const prepare = await sendTo(routesWith({ runTurn: () => Promise.resolve({ kind: "prepare_failed", cause: new Error("pg down") }) }));
         expect(prepare.status).toBe(500);
         expect(await prepare.json()).toEqual({ error: "internal_error", message: "The server failed to handle the request." });
     });
 
-    test("409 `conflict` for a thread with a turn that runs, which took the message, and the registry holds no turn", async () => {
-        const response = await routesWith({ runTurn: () => Promise.resolve({ kind: "queued", turnId: "turn-running" }) }).request(
-            `/${A}/chat`,
-            json("POST", { threadId: T, message: "hi" }),
-        );
+    test("400 `validation_error` for an empty message and for a body with no message id", async () => {
+        const empty = await sendTo(routesWith(), "");
+        expect(empty.status).toBe(400);
+        expect(await empty.json()).toMatchObject({ error: "validation_error" });
 
-        expect(response.status).toBe(409);
-        expect(await response.json()).toEqual({ error: "conflict", message: "A turn runs on this thread. The message joined that turn." });
-        expect(hasRunningTurn(A)).toBe(false);
+        const anonymous = await routesWith().request(`/${A}/threads/${T}/chat`, json("POST", { message: "hi" }));
+        expect(anonymous.status).toBe(400);
     });
 
-    test("400 `validation_error` for an empty message", async () => {
-        const response = await routesWith().request(`/${A}/chat`, json("POST", { threadId: T, message: "" }));
-        expect(response.status).toBe(400);
-        expect(await response.json()).toMatchObject({ error: "validation_error" });
-    });
-
-    test("a failed turn ends with one `error` frame, and its summary carries the remedy and the detail lines", async () => {
+    test("the summary of a failed turn carries the remedy and the detail lines", async () => {
+        const finished = gate();
         const routes = routesWith({
+            flushPendingAdds: () => finished.open(),
             runTurn: (args) => {
-                args.onOpened?.(crypto.randomUUID());
+                args.onOpened?.("turn-1");
                 return Promise.resolve({ kind: "failed", opened: true, reason: "The model endpoint refused the credential.", code: "credential" });
             },
         });
-        const response = await routes.request(`/${A}/chat`, json("POST", { threadId: T, message: "hi" }));
-        const turnId = present(response.headers.get(TURN_ID_HEADER));
+        await sendTo(routes);
+        await finished.wait;
         // A detached server holds the port, thus `inflexa server start` cannot start a second one: the remedy stops the
         // server, and the next command starts one that reads the key again.
         const message =
             "The anthropic endpoint rejected your API key — check INFLEXA_MODEL_API_KEY, then run `inflexa server stop`. The next `inflexa` command starts the server with the new key.";
-        expect(await framesOf(response)).toEqual([{ type: "error", message, source: { agentId: "chat", callPath: ["chat"] } }]);
-        const summary = turnSummary.parse(await jsonBody(routes.request(`/${A}/threads/${T}/turns/${turnId}`)));
+        const summary = turnSummary.parse(await jsonBody(routes.request(`/${A}/threads/${T}/turns/turn-1`)));
         expect(summary.status).toBe("failed");
         expect(summary.failure).toMatchObject({ message, auth: { provider: "anthropic", envVar: "INFLEXA_MODEL_API_KEY" } });
         expect(summary.failure?.detailLines.length).toBeGreaterThan(0);
     });
 
     test("a refused `cliproxy` login names `inflexa up`, the command that signs in, and not `inflexa server start`", async () => {
+        const finished = gate();
         const routes = routesWith({
             connection: () => ({ provider: "anthropic", mode: "cliproxy" }),
+            flushPendingAdds: () => finished.open(),
             runTurn: (args) => {
-                args.onOpened?.(crypto.randomUUID());
+                args.onOpened?.("turn-1");
                 return Promise.resolve({ kind: "failed", opened: true, reason: "The model endpoint refused the credential.", code: "credential" });
             },
         });
-        const frames = await framesOf(await routes.request(`/${A}/chat`, json("POST", { threadId: T, message: "hi" })));
-        const error = frames.find((frame) => frame.type === "error");
-        const text = error?.type === "error" ? error.message : "";
+        await sendTo(routes);
+        await finished.wait;
+        const text = turnSummary.parse(await jsonBody(routes.request(`/${A}/threads/${T}/turns/turn-1`))).failure?.message ?? "";
         expect(text).toContain("run `inflexa up` in a terminal to sign in again");
         expect(text).not.toContain("inflexa server start");
     });
 
     test("a failed `cliproxy` turn names a rate limit that the proxy reports", async () => {
+        const finished = gate();
         const routes = routesWith({
             connection: () => ({ provider: "anthropic", mode: "cliproxy" }),
             readCredentialVerdict: () => Promise.resolve(ok({ kind: "rate_limited", retryAt: new Date("2026-10-02T12:00:00.000Z") })),
+            flushPendingAdds: () => finished.open(),
             runTurn: (args) => {
-                args.onOpened?.(crypto.randomUUID());
+                args.onOpened?.("turn-1");
                 return Promise.resolve({ kind: "failed", opened: true, reason: "The model request failed.", code: "outage" });
             },
         });
-        const response = await routes.request(`/${A}/chat`, json("POST", { threadId: T, message: "hi" }));
-        const turnId = present(response.headers.get(TURN_ID_HEADER));
-        await framesOf(response);
-        const summary = turnSummary.parse(await jsonBody(routes.request(`/${A}/threads/${T}/turns/${turnId}`)));
+        await sendTo(routes);
+        await finished.wait;
+        const summary = turnSummary.parse(await jsonBody(routes.request(`/${A}/threads/${T}/turns/turn-1`)));
         expect(summary.failure?.credential).toEqual({ kind: "rate_limited", retryAt: "2026-10-02T12:00:00.000Z" });
         expect(summary.failure?.message).toStartWith("anthropic is rate-limiting this account");
     });
 });
 
 describe("the turn registry routes", () => {
-    test("POST {T}/turns/:turnId/abort stops the turn through its signal; the turn ends `aborted` with a `finish` frame", async () => {
+    test("POST {T}/turns/:turnId/abort stops the turn through its signal, and the turn ends `aborted`", async () => {
         let sawAbort = false;
+        const finished = gate();
         const routes = routesWith({
+            flushPendingAdds: () => finished.open(),
             runTurn: async (args) => {
-                args.onOpened?.(crypto.randomUUID());
+                args.onOpened?.("turn-1");
                 await new Promise<void>((resolve) => args.signal.addEventListener("abort", () => resolve(), { once: true }));
                 sawAbort = args.signal.aborted;
                 return { kind: "aborted", opened: true };
             },
         });
-        const response = await routes.request(`/${A}/chat`, json("POST", { threadId: T, message: "hi" }));
-        const turnId = present(response.headers.get(TURN_ID_HEADER));
+        const { turnId } = sent.parse(await (await sendTo(routes)).json());
 
         const running = turnList.parse(await jsonBody(routes.request(`/${A}/threads/${T}/turns`)));
         expect(running.turns.map((t) => [t.turnId, t.status])).toEqual([[turnId, "running"]]);
@@ -855,7 +844,7 @@ describe("the turn registry routes", () => {
 
         const aborted = await routes.request(`/${A}/threads/${T}/turns/${turnId}/abort`, { method: "POST" });
         expect(await aborted.json()).toEqual({ turnId, outcome: "aborting" });
-        expect((await framesOf(response)).map((f) => f.type)).toEqual(["finish"]);
+        await finished.wait;
         expect(sawAbort).toBe(true);
         expect(turnSummary.parse(await jsonBody(routes.request(`/${A}/threads/${T}/turns/${turnId}`))).status).toBe("aborted");
 
@@ -863,50 +852,37 @@ describe("the turn registry routes", () => {
         expect(await again.json()).toEqual({ turnId, outcome: "already_ended" });
     });
 
-    test("a turn id that the registry does not hold, or of a different thread, gives 404", async () => {
+    test("GET {T}/turns/:turnId?wait=end answers at the end of a running turn", async () => {
+        const release = gate();
         const routes = routesWith({
+            runTurn: async (args) => {
+                args.onOpened?.("turn-1");
+                await release.wait;
+                return { kind: "ok", opened: true, finishReason: "stop", fallbackText: "" };
+            },
+        });
+        await sendTo(routes);
+        const waiting = routes.request(`/${A}/threads/${T}/turns/turn-1?wait=end`);
+        release.open();
+
+        expect(turnSummary.parse(await jsonBody(waiting)).status).toBe("done");
+    });
+
+    test("a turn id that the registry does not hold, or of a different thread, gives 404", async () => {
+        const finished = gate();
+        const routes = routesWith({
+            flushPendingAdds: () => finished.open(),
             runTurn: (args) => {
-                args.onOpened?.(crypto.randomUUID());
+                args.onOpened?.("turn-1");
                 return Promise.resolve({ kind: "ok", opened: true, finishReason: "stop", fallbackText: "" });
             },
         });
         expect((await routes.request(`/${A}/threads/${T}/turns/nope`)).status).toBe(404);
         expect((await routes.request(`/${A}/threads/${T}/turns/nope/abort`, { method: "POST" })).status).toBe(404);
 
-        const response = await routes.request(`/${A}/chat`, json("POST", { threadId: T, message: "hi" }));
-        const turnId = present(response.headers.get(TURN_ID_HEADER));
-        await framesOf(response);
-        expect((await routes.request(`/${A}/threads/other/turns/${turnId}`)).status).toBe(404);
-    });
-
-    test("a client disconnect does not stop the turn: it runs to its end, and the registry records it", async () => {
-        const proceed = gate();
-        const finished = gate();
-        let aborted = false;
-        const routes = routesWith({
-            flushPendingAdds: () => finished.open(),
-            runTurn: async (args) => {
-                args.onOpened?.(crypto.randomUUID());
-                args.emit({ type: "text-delta", text: "first", source: { agentId: "chat", callPath: ["chat"] } });
-                await proceed.wait;
-                aborted = args.signal.aborted;
-                args.emit({ type: "text-delta", text: "second", source: { agentId: "chat", callPath: ["chat"] } });
-                return { kind: "ok", opened: true, finishReason: "stop", fallbackText: "first second" };
-            },
-        });
-        const response = await routes.request(`/${A}/chat`, json("POST", { threadId: T, message: "hi" }));
-        const turnId = present(response.headers.get(TURN_ID_HEADER));
-        // The client reads the first frame, then leaves.
-        const reader = present(response.body).getReader();
-        await reader.read();
-        await reader.cancel();
-
-        proceed.open();
+        await sendTo(routes);
         await finished.wait;
-        expect(aborted).toBe(false);
-        const summary = turnSummary.parse(await jsonBody(routes.request(`/${A}/threads/${T}/turns/${turnId}`)));
-        expect(summary).toMatchObject({ status: "done", fallbackText: "first second" });
-        expect(hasRunningTurn(A)).toBe(false);
+        expect((await routes.request(`/${A}/threads/other/turns/turn-1`)).status).toBe(404);
     });
 
     test("GET {T}/turns/:turnId/stream reads the frames of a turn again, and a turn of a different thread gives 404", async () => {
@@ -1102,7 +1078,9 @@ describe("the activity time of the analysis", () => {
 
     test("a turn raises it when the turn opens and again when the turn ends", async () => {
         const release = gate();
+        const finished = gate();
         const routes = routesWith({
+            flushPendingAdds: () => finished.open(),
             runTurn: async (args) => {
                 args.onOpened?.(crypto.randomUUID());
                 await release.wait;
@@ -1110,20 +1088,20 @@ describe("the activity time of the analysis", () => {
             },
         });
 
-        const response = await routes.request(`/${A}/chat`, json("POST", { threadId: T, message: "hi" }));
+        expect((await sendTo(routes)).status).toBe(202);
         const opened = activityAt();
         expect(opened).toBeGreaterThan(SEEDED);
 
         await Bun.sleep(5);
         release.open();
-        await framesOf(response);
+        await finished.wait;
         expect(activityAt()).toBeGreaterThan(opened);
     });
 
     test("a refused turn changes nothing", async () => {
         const routes = routesWith({ runTurn: () => Promise.resolve({ kind: "thread_gone" }) });
 
-        const response = await routes.request(`/${A}/chat`, json("POST", { threadId: T, message: "hi" }));
+        const response = await sendTo(routes);
 
         expect(response.status).toBe(404);
         expect(activityAt()).toBe(SEEDED);
@@ -1132,7 +1110,7 @@ describe("the activity time of the analysis", () => {
     test("a turn that the draining server refuses changes nothing", async () => {
         refuseNewTurns();
 
-        const response = await routesWith().request(`/${A}/chat`, json("POST", { threadId: T, message: "hi" }));
+        const response = await sendTo(routesWith());
 
         expect(response.status).toBe(503);
         expect(activityAt()).toBe(SEEDED);
