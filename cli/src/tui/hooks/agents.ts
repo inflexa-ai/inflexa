@@ -1,6 +1,10 @@
 import { createSignal } from "solid-js";
+import type { ResultAsync } from "neverthrow";
 
-import type { AgentInstance } from "../../api/conversation.ts";
+import type { AgentInstance, AgentList } from "../../api/conversation.ts";
+import { describeClientError, type ClientError } from "../../client/api.ts";
+import { fetchAgents } from "../../client/conversation.ts";
+import { getLogger } from "../../lib/log.ts";
 
 // The agent instances of the open thread: the planner and the analogy agent, each a child thread with its own state.
 // One chat screen is mounted at a time, thus a module singleton is correct.
@@ -36,7 +40,30 @@ export function setAgentInstances(list: readonly AgentInstance[]): void {
     setInstances([...list]);
 }
 
+// The token of the newest swap. A read that a swap outlived must not write the instances of the old thread.
+let swapGeneration = 0;
+
 /** Forget the agent instances, for a swap of the open thread. */
 export function clearAgentInstances(): void {
+    swapGeneration += 1;
     setInstances([]);
+}
+
+/** The read of the agent list. Tests replace it. */
+export type AgentsOpts = {
+    /** `GET {T}/agents`. Real: {@link fetchAgents}. */
+    readonly fetchAgents: (analysisId: string, threadId: string) => ResultAsync<AgentList, ClientError>;
+};
+
+export const DEFAULT_AGENTS_OPTS: AgentsOpts = { fetchAgents: (analysisId, threadId) => fetchAgents(analysisId, threadId) };
+
+/** Read the agent instances of the open thread again. A failed read keeps the list that the rail shows. */
+export async function refreshAgentInstances(analysisId: string, threadId: string, opts: AgentsOpts = DEFAULT_AGENTS_OPTS): Promise<void> {
+    const mine = swapGeneration;
+    (await opts.fetchAgents(analysisId, threadId)).match(
+        (list) => {
+            if (mine === swapGeneration) setInstances(list.agents);
+        },
+        (e) => getLogger("chat").debug({ threadId, err: describeClientError(e) }, "the agent instances of the thread could not be read"),
+    );
 }

@@ -13,6 +13,7 @@ import type { PlanPart, RunCardPart, TextPart } from "@inflexa-ai/harness/contra
 import type { PausedWaitView } from "../../lib/pause_words.ts";
 import { formatTokenFigure } from "../../lib/usage_format.ts";
 import type { LiveAskPart, ThinkingPart, FileEditPart, Part, PlanCardStepView } from "../../types/session.ts";
+import type { AgentInstance } from "../../api/conversation.ts";
 import type { AnalogyReportView, AnalogyView } from "../components/analogy_report_block.tsx";
 import type { NestedCallView, ToolBlockProps } from "../components/tool_block.tsx";
 import type { ActiveProfileProgress, ActiveRunProgress } from "../hooks/sidebar_live.ts";
@@ -795,4 +796,11 @@ export const mockAgentNotices: Readonly<Record<"ask" | "report", { notification:
         parts: [{ type: "text", text: "planner asks\nWhich organism do the samples come from?" }],
     },
     report: { notification: { kind: "call.done", itemId: "call.done:1" }, parts: [{ type: "text", text: "generate_plan finished\n{}" }] },
+};
+
+/** The agent instances of a thread, one in each state. */
+export const mockAgentInstances: Readonly<Record<AgentInstance["state"], AgentInstance>> = {
+    working: { handle: "planner", kind: "planner", threadId: "planner-1", state: "working", generation: 1 },
+    asking: { handle: "planner", kind: "planner", threadId: "planner-1", state: "asking", generation: 1 },
+    idle: { handle: "analogy", kind: "analogy", threadId: "analogy-1", state: "idle", generation: 2 },
 };

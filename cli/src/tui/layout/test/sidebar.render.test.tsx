@@ -10,7 +10,8 @@ import { parseColor, rgbToHex, type RGBA, type TextareaRenderable } from "@opent
 import { createMockMouse } from "@opentui/core/testing";
 
 import { respondWith } from "../../../test_support/fake_fetch.ts";
-import { renderFrame } from "../../../test_support/tui.ts";
+import { renderFrame, spanFg } from "../../../test_support/tui.ts";
+import { clearAgentInstances, setAgentInstances } from "../../hooks/agents.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { DEFAULT_THEME_ID, GLYPHS, size, space, themes } from "../../../lib/design_system.ts";
 import type { AnchorView } from "../../../api/analyses.ts";
@@ -391,6 +392,7 @@ describe("Sidebar SESSION section", () => {
         void openThreadStream(SESSION_ANALYSIS_ID, THREAD_ID, {
             streamThread: () => okAsync(channel.frames),
             fetchBackground: () => okAsync({ items: [], total: 0, page: 0, perPage: 0, hasMore: false }),
+            fetchAgents: () => okAsync({ agents: [], total: 0, page: 0, perPage: 0, hasMore: false }),
             fetchTurn: () => errAsync(serverGone),
             sleep: (_ms, signal) => new Promise((resolve) => signal.addEventListener("abort", () => resolve(), { once: true })),
         });
@@ -802,6 +804,35 @@ describe("Sidebar TRANSFERS unpacking phase", () => {
         expect(frame).toContain("512 B/512 B");
         expect(frame).not.toContain("unpacking");
         expect(frame).not.toContain("active");
+    });
+});
+
+describe("Sidebar AGENTS section", () => {
+    afterEach(() => clearAgentInstances());
+
+    test("a thread with no agent instance has no AGENTS section", async () => {
+        const frame = await renderFrame(liveNode(), { width: 44, height: 24 });
+        expect(frame).not.toContain("AGENTS");
+    });
+
+    test("each instance shows its state and its generation, and the handle paints the foreground on a light theme", async () => {
+        setTheme("github-light");
+        setAgentInstances([
+            { handle: "analogy", kind: "analogy", threadId: "analogy-1", state: "idle", generation: 2 },
+            { handle: "planner", kind: "planner", threadId: "planner-1", state: "asking", generation: 1 },
+        ]);
+        const setup = await testRender(liveNode(), { width: 44, height: 30 });
+        try {
+            await setup.renderOnce();
+            const frame = setup.captureCharFrame();
+            expect(frame).toContain("AGENTS");
+            expect(lineContaining(frame, "analogy")).toContain(`${GLYPHS.circleHollow} analogy ${GLYPHS.middot} idle ${GLYPHS.middot} gen 2`);
+            expect(lineContaining(frame, "planner")).toContain(`${GLYPHS.warning} planner ${GLYPHS.middot} waits for answer ${GLYPHS.middot} gen 1`);
+            const fg = spanFg(setup, "planner");
+            expect(fg && parseColor(themes["github-light"].colors.fg).equals(fg)).toBe(true);
+        } finally {
+            setup.renderer.destroy();
+        }
     });
 });
 
