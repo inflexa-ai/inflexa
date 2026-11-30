@@ -170,6 +170,11 @@ export type ChatTurns = {
     stopCall(callId: string): Promise<CallStop>;
     /** The frames of a background call after its promote, live, until the call ends. A second read gives the same frames. */
     readCall(callId: string): AsyncGenerator<ChatFrame>;
+    /**
+     * Withdraw a message of a person that no turn took yet, for example a queued message that the person takes back. A
+     * message that a turn took gives `not_new`, and an id that names no message of the thread gives `not_found`.
+     */
+    withdraw(threadId: string, messageId: string): Promise<MessageWithdraw>;
     /** The running background items of a thread, then the items that ended in the last 24 hours, the newest start first. */
     backgroundOf(threadId: string): Promise<BackgroundItem[]>;
     /**
@@ -178,6 +183,8 @@ export type ChatTurns = {
      */
     readThread(threadId: string, options: ReadThreadOptions): AsyncGenerator<ThreadEvent>;
 };
+
+export type MessageWithdraw = { readonly kind: "withdrawn" } | { readonly kind: "not_new" } | { readonly kind: "not_found" };
 
 export type CallStop = { readonly kind: "stopped" } | { readonly kind: "ended"; readonly state: CallState } | { readonly kind: "not_found" };
 
@@ -570,6 +577,14 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
                 if (row === null || row.state !== "running") return;
                 await sleep(CALL_PART_POLL_MS);
             }
+        },
+
+        async withdraw(threadId, messageId) {
+            const state = unwrapOrThrow(await readItemState(deps.pool, messageId));
+            if (state === null || state.threadId !== threadId || state.kind !== "user.message") return { kind: "not_found" };
+            if (state.state !== "new") return { kind: "not_new" };
+            // A turn can take the message between the read and the withdraw, and then the withdraw changes nothing.
+            return unwrapOrThrow(await withdrawItem(deps.pool, threadId, messageId)) ? { kind: "withdrawn" } : { kind: "not_new" };
         },
 
         readThread(threadId, options) {

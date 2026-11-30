@@ -27,4 +27,4 @@ Base: the branch `feat/thread-inbox-and-background-calls` (the thread inbox and 
 
 - [ ] 5.1 Update the CLI composition root and the CLI server routes only as far as the typecheck needs (the CLI change does the rest). Done when: `cd cli && bun run typecheck` passes.
 - [ ] 5.2 Run `tsc -p tsconfig.build.json`, `bun run format`, and `bun test` one time. Done when: each passes.
-- [ ] 5.3 Update `harness/CLAUDE.md` and `harness/CONTEXT.md`: the thread stream, the cursor, the descriptor. Done when: the sections name the module and the cursor shape.
+- [x] 5.3 Update `harness/CLAUDE.md` and `harness/CONTEXT.md`: the thread stream, the cursor, the descriptor. Done when: the sections name the module and the cursor shape.

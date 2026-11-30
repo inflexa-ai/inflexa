@@ -33,7 +33,17 @@ One stream for each thread that a host keeps open across turns. It carries the t
 
 ### Requirement: A read continues from a cursor
 
-The cursor MUST hold the id of the turn, the record offset inside the turn, the index of the last frame inside that record, the length of the text of the current model attempt that the client got, the sequence of the last item event, and the sequence of the last background event. The frame offset after the `turn-ended` of a turn MUST be `-1`. A read with `after` MUST yield no event at or before the cursor, and it MUST yield each event after it. A read with `after` inside a turn MUST continue the stream of that turn at the record offset, also when the turn has no record. It MUST skip the frames of that record up to and including the frame index. When a recovery runs the model step of that text again, the read MUST remove that length of text with a `text-superseded` frame. A read with no `after` MUST start at the turn in flight or at the next turn, and it MUST yield the live background items first as a snapshot.
+The cursor MUST hold the id of the turn, the record offset inside the turn, the index of the last frame inside that record, the length of the text of the current model attempt that the client got, the sequence of the last item event, and the sequence of the last background event. The record offset after the `turn-ended` of a turn MUST be `-1`. A read with `after` MUST yield no event at or before the cursor, and it MUST yield each event after it.
+
+#### Scenario: A cursor from a closed turn
+
+- **GIVEN** a cursor at the `turn-ended` of a turn, and a later turn
+- **WHEN** a read starts with that cursor
+- **THEN** the read yields the `turn-started` of the later turn first
+
+### Requirement: A read continues inside a turn
+
+A read with `after` inside a turn MUST continue the stream of that turn at the record offset, also when the turn has no record. It MUST skip the frames of that record up to and including the frame index. When a recovery runs the model step of the shown text again, the read MUST remove that length of text with a `text-superseded` frame.
 
 #### Scenario: A reconnect replays nothing twice
 
@@ -53,11 +63,21 @@ The cursor MUST hold the id of the turn, the record offset inside the turn, the 
 - **WHEN** a read starts with that cursor
 - **THEN** the read yields the next frame of that turn, and no `turn-started`
 
-#### Scenario: A cursor from a closed turn
+#### Scenario: A removed text after a reconnect
 
-- **GIVEN** a cursor at the `turn-ended` of a turn, and a later turn
-- **WHEN** a read starts with that cursor
-- **THEN** the read yields the `turn-started` of the later turn first
+- **GIVEN** a cursor after 2 characters of the text of a model attempt
+- **WHEN** a recovery runs that model step again, and a read starts with that cursor
+- **THEN** the read yields `text-superseded` with the length 2 before the text of the new attempt
+
+### Requirement: A read with no cursor starts at the turn in flight
+
+A read with no `after` MUST start at the turn in flight or at the next turn, and it MUST yield the live background items first as a snapshot.
+
+#### Scenario: A first read during a turn
+
+- **GIVEN** a turn in flight
+- **WHEN** a read starts with no cursor
+- **THEN** the read yields the running background items, then the `turn-started` of the turn in flight
 
 ### Requirement: An item event gives the delivery state of a message
 

@@ -192,7 +192,8 @@ export function takeItems(pool: Connectable, threadId: string, key: TakeKey): Re
 }
 
 /** Withdraw an item that is still `new`, for example the message of an open that failed after its put. */
-export function withdrawItem(pool: Connectable, threadId: string, itemId: string, options: { readonly freeId?: boolean } = {}): ResultAsync<void, DbError> {
+/** Withdraw an item that is still `new`. True when the item was new and the withdraw changed it. */
+export function withdrawItem(pool: Connectable, threadId: string, itemId: string, options: { readonly freeId?: boolean } = {}): ResultAsync<boolean, DbError> {
     return withTransaction(pool, "inbox.withdraw", (client) =>
         lockThreadEvents(client, [threadId])
             .andThen(() =>
@@ -210,7 +211,9 @@ export function withdrawItem(pool: Connectable, threadId: string, itemId: string
                           () => undefined,
                       )
                     : okAsync(undefined)
-                ).andThen(() => signalIfChanged(client, threadId, result.rowCount)),
+                )
+                    .andThen(() => signalIfChanged(client, threadId, result.rowCount))
+                    .map(() => (result.rowCount ?? 0) > 0),
             ),
     );
 }
@@ -218,6 +221,7 @@ export function withdrawItem(pool: Connectable, threadId: string, itemId: string
 const ItemStateRowSchema = z.object({
     thread_id: z.string(),
     state: z.enum(["new", "taken", "withdrawn"]).nullable(),
+    kind: z.string().nullable(),
     taken_by_turn: z.string().nullable(),
     text: z.string().nullable(),
 });
@@ -226,6 +230,8 @@ export type ItemState = {
     /** The thread of the put that used the id. */
     readonly threadId: string;
     readonly state: "new" | "taken" | "withdrawn";
+    /** The kind of the item. Absent for the id of a merged notification. */
+    readonly kind?: string;
     readonly takenByTurn?: string;
     /** The text of a message. Absent for a notification. */
     readonly text?: string;
@@ -235,7 +241,7 @@ export type ItemState = {
 export function readItemState(pool: Querier, itemId: string): ResultAsync<ItemState | null, DbError> {
     return tryQuery("inbox.readItemState", async () => {
         const { rows } = await pool.query(
-            `SELECT ids.thread_id, items.state, items.taken_by_turn, items.payload->>'text' AS text
+            `SELECT ids.thread_id, items.state, items.kind, items.taken_by_turn, items.payload->>'text' AS text
                FROM cortex_inbox_item_ids ids LEFT JOIN cortex_inbox_items items ON items.item_id = ids.item_id
               WHERE ids.item_id = $1`,
             [itemId],
@@ -243,6 +249,12 @@ export function readItemState(pool: Querier, itemId: string): ResultAsync<ItemSt
         if (rows[0] === undefined) return null;
         const row = ItemStateRowSchema.parse(rows[0]);
         // Only the id of a notification that merged into a coalesced item has no row of its own, and a message never merges.
-        return { threadId: row.thread_id, state: row.state ?? "taken", takenByTurn: row.taken_by_turn ?? undefined, text: row.text ?? undefined };
+        return {
+            threadId: row.thread_id,
+            state: row.state ?? "taken",
+            kind: row.kind ?? undefined,
+            takenByTurn: row.taken_by_turn ?? undefined,
+            text: row.text ?? undefined,
+        };
     });
 }

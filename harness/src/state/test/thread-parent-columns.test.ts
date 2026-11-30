@@ -171,6 +171,10 @@ describe("initCortexState and an open transaction on cortex_analysis_threads", (
             "20261124120000_record_the_waiter_and_the_user_grants",
             "20261129120000_add_the_thread_inbox_and_the_background_calls",
             "20261129120100_mark_the_turn_starts",
+            "20261130120000_name_the_turn_of_a_turn_record",
+            "20261130120100_order_the_events_of_a_thread",
+            "20261130120200_list_the_background_items_of_a_thread",
+            "20261130120300_keep_the_mandate_of_a_thread",
         ]);
     }, 20_000);
 });

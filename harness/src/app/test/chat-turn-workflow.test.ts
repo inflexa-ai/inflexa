@@ -3012,6 +3012,36 @@ describe("the stream of a thread", () => {
         }
     });
 
+    it("withdraws a queued message with its item event, and keeps a taken message", async () => {
+        gateRunning = false;
+        provider = scriptedModel([callTools(toolCall("wg1", "gate", {})), reply([text("Done.")])]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        await newThreadOf(threadId);
+        const reader = threadReader(threadId);
+        try {
+            const opener = randomUUID();
+            const started = await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: opener, threadId, userInput: "wait for the gate" });
+            if (started.kind !== "started") throw new Error("the turn did not start");
+            await waitUntil(() => gateRunning);
+            const queued = randomUUID();
+            await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: queued, threadId, userInput: "never mind" });
+
+            expect(await turns.withdraw(threadId, queued)).toEqual({ kind: "withdrawn" });
+            expect(await turns.withdraw(threadId, queued)).toEqual({ kind: "not_new" });
+            expect(await turns.withdraw(threadId, opener)).toEqual({ kind: "not_new" });
+            expect(await turns.withdraw(threadId, randomUUID())).toEqual({ kind: "not_found" });
+            expect(await turns.withdraw(`${threadId}-other`, opener)).toEqual({ kind: "not_found" });
+            openGate();
+            await waitUntil(() => reader.events().some(endedOf(started.turnId)));
+
+            const states = reader.events().flatMap((event) => (event.type === "item" && event.itemId === queued ? [event.state] : []));
+            expect(states).toEqual(["queued", "withdrawn"]);
+            expect(JSON.stringify(await transcriptOf(threadId))).not.toContain("never mind");
+        } finally {
+            await reader.stop();
+        }
+    });
+
     it("wakes a reader of a second pool within 100 ms of the start of a turn", async () => {
         provider = scriptedModel([reply([text("Hello.")])]).provider;
         const threadId = `thread-${rig.nextWorkflowId()}`;
