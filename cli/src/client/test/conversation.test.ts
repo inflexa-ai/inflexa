@@ -1,7 +1,19 @@
 import { describe, expect, test } from "bun:test";
 import { ok } from "neverthrow";
 import type { ClientOpts } from "../api.ts";
-import { fetchBackground, fetchMessages, fetchThread, fetchThreads, interruptTurn, sendMessage, streamThread, withdrawMessage } from "../conversation.ts";
+import type { AgentList } from "../../api/conversation.ts";
+import {
+    fetchAgents,
+    fetchBackground,
+    fetchMessages,
+    fetchThread,
+    fetchThreads,
+    interruptTurn,
+    sendMessage,
+    streamThread,
+    streamThreadFromStart,
+    withdrawMessage,
+} from "../conversation.ts";
 import { stopWork } from "../paused_work.ts";
 
 const BASE = "http://127.0.0.1:8436";
@@ -50,6 +62,25 @@ describe("the routes of the thread stream", () => {
             ["GET", `${T}/stream`, "cursor-7"],
             ["GET", `${T}/stream`, null],
         ]);
+    });
+
+    test("streamThreadFromStart reads GET {T}/stream?from=start with no Last-Event-ID", async () => {
+        const { opts, sent } = recording(() => new Response("", { headers: { "Content-Type": "text/event-stream" } }));
+        (await streamThreadFromStart("a1", "t1", new AbortController().signal, opts))._unsafeUnwrap();
+        expect(sent.map((s) => [s.method, s.url, s.lastEventId])).toEqual([["GET", `${T}/stream?from=start`, null]]);
+    });
+
+    test("fetchAgents reads GET {T}/agents", async () => {
+        const agents: AgentList = {
+            agents: [{ handle: "planner", kind: "planner", threadId: "p1", state: "idle", generation: 2 }],
+            total: 1,
+            page: 0,
+            perPage: 1,
+            hasMore: false,
+        };
+        const { opts, sent } = recording(() => Response.json(agents));
+        expect((await fetchAgents("a 1", "t1", opts))._unsafeUnwrap()).toEqual(agents);
+        expect(sent.map((s) => [s.method, s.url])).toEqual([["GET", `${BASE}/api/v1/analyses/a%201/threads/t1/agents`]]);
     });
 
     test("fetchBackground reads GET {T}/background", async () => {

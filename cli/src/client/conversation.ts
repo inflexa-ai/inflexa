@@ -3,6 +3,7 @@ import { errAsync, okAsync, type Result, type ResultAsync } from "neverthrow";
 import type { PageQuery } from "../api/common.ts";
 import {
     type AbortTurnResponse,
+    type AgentList,
     type AnswerAskResponse,
     type AskList,
     type AskReply,
@@ -184,6 +185,25 @@ export function streamThread(
 ): ResultAsync<AsyncGenerator<Result<ThreadStreamEvent, ClientError>>, ClientError> {
     const req = after === null ? { signal } : { signal, headers: { "Last-Event-ID": after } };
     return streamRequest<ThreadStreamEvent>("GET", `${threadPath(analysisId, threadId)}/stream`, req, opts);
+}
+
+/**
+ * `GET {T}/stream?from=start`: the events of a thread from before its first event, live, until `signal` aborts. The
+ * conversation of an agent instance has no stored display, thus its view reads it here. After a break, a client
+ * continues with {@link streamThread} and the cursor of the last event.
+ */
+export function streamThreadFromStart(
+    analysisId: string,
+    threadId: string,
+    signal: AbortSignal,
+    opts: ClientOpts = DEFAULT_CLIENT_OPTS,
+): ResultAsync<AsyncGenerator<Result<ThreadStreamEvent, ClientError>>, ClientError> {
+    return streamRequest<ThreadStreamEvent>("GET", `${threadPath(analysisId, threadId)}/stream?from=start`, { signal }, opts);
+}
+
+/** `GET {T}/agents`: the agent instances of the thread with their state. A thread with no row has none. */
+export function fetchAgents(analysisId: string, threadId: string, opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<AgentList, ClientError> {
+    return request<AgentList>("GET", `${threadPath(analysisId, threadId)}/agents`, {}, opts);
 }
 
 /** `GET {T}/background`: the running background calls of the thread, then the calls that ended in the last 24 hours. */
