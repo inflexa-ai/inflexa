@@ -119,7 +119,7 @@ describe("the return of the items of a canceled turn", () => {
         unwrapOrThrow(await takeItems(pool, "t1", { turnId: "turn-1", step: "opening" }));
         await pool.query("UPDATE cortex_inbox_items SET stored_at = clock_timestamp() WHERE item_id = 'stored'");
 
-        unwrapOrThrow(await returnUnstoredItems(pool, "turn-1"));
+        unwrapOrThrow(await returnUnstoredItems(pool, "t1", "turn-1"));
 
         expect((await rowsOf()).map((row) => [row.item_id, row.state, row.wake])).toEqual([
             ["stored", "taken", true],

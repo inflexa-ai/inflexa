@@ -24,10 +24,11 @@ import { preemptMiddleware } from "../loop/preempt.js";
 import type { LoopInbox } from "../loop/run-loop.js";
 import { inboxItemMessage } from "../memory/ai-sdk-message-storage.js";
 import type { ConversationDisplayRecorder } from "../memory/conversation-display-recorder.js";
+import type { Connectable } from "../lib/db-result.js";
 import type { Querier } from "../state/db.js";
 
 export type TurnInboxDeps = {
-    readonly pool: Querier;
+    readonly pool: Querier & Connectable;
     readonly threadId: string;
     readonly turnId: string;
     /** The item of the message that opened the turn. The opening holds it already, thus a take marks it and shows nothing. */
