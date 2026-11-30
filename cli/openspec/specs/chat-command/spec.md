@@ -49,7 +49,7 @@ A turn that the server refuses MUST NOT start. Examples are a runtime that is no
 
 ### Requirement: The turn loop runs through the harness app-fn seam
 
-Each REPL turn MUST be one turn of the chat route of the local server (`POST {T}/chat`, then the stream of the thread until the end of that turn), the same route that the TUI chat sends to. The REPL MUST NOT run a turn in its own process, and it MUST NOT carry its own copy of the turn body.
+Each REPL turn MUST be one turn of the chat route of the local server, the same route that the TUI chat sends to. The REPL sends `POST {T}/chat`, and it reads the stream of the thread until the end of that turn. The REPL MUST NOT run a turn in its own process, and it MUST NOT carry its own copy of the turn body.
 
 The server runs each turn through ONE shared turn-engine module, which runs the chat turn of the harness:
 
