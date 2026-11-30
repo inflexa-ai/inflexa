@@ -581,7 +581,7 @@ At the end of each turn that a message opened, the server MUST record the summar
 
 ### Requirement: The stream of a thread carries its turns across their ends
 
-`GET {T}/stream` MUST give the events of the harness thread stream, live, until the client leaves. The events are `turn-started`, `frame`, `turn-ended`, `item`, and `background-item`. A wake turn, and a turn of each client, MUST come on the same stream. A thread with no row MUST stream, and a thread of a different analysis MUST get 404. A `Last-Event-ID` that is not a cursor of this stream MUST get 400 `validation_error`.
+`GET {T}/stream` MUST give the events of the harness thread stream, live, until the client leaves. The events are `turn-started`, `frame`, `turn-ended`, `item`, and `background-item`. A wake turn, and a turn of each client, MUST come on the same stream. A thread with no row MUST stream, and an archived thread or a thread of a different analysis MUST get 404. A `Last-Event-ID` that is not a cursor of this stream MUST get 400 `validation_error`.
 
 `GET {T}/turns/:turnId?wait=end` MUST wait for the summary of a turn that runs, at most 5 s. The server records the summary a moment after the stream gives the end of the turn. `POST {T}/turns/:turnId/abort` MUST stop the turn for each client, and the background calls of the turn MUST run on. `GET {T}/turns` and `GET {T}/turns/:turnId` MUST give the running turns and the newest 100 ended turns. The answer of an ask MUST reach the turn that waits for it, through the chat turns of the harness.
 

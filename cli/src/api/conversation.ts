@@ -209,6 +209,9 @@ export type BackgroundList = {
 /** The delivery state of a message in an `item` event of the stream of a thread. */
 export type ThreadItemState = ItemDelivery;
 
+/** What started a turn, in a `turn-started` event of the stream of a thread. */
+export type ThreadTurnOrigin = Extract<ThreadEvent, { type: "turn-started" }>["origin"];
+
 /** How a turn ended, in a `turn-ended` event of the stream of a thread. */
 export type ThreadTurnOutcome = HarnessTurnOutcome;
 

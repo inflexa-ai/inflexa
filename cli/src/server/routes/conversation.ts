@@ -415,11 +415,10 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
             return apiError(c, "validation_error", "`Last-Event-ID` is not a cursor of this stream.");
         }
         const pool = c.get("runtime").pool;
-        // A thread with no row is a new conversation, whose first message makes the row. A thread of a different
-        // analysis is absent for this one.
-        const owner = await opts.threadAnalysisId(pool, threadId);
-        if (owner.isErr()) return internalError(c, owner.error, "read the thread");
-        if (owner.value !== null && owner.value !== analysisId) return threadNotFound(c);
+        // A thread with no row is a new conversation, whose first message makes the row.
+        const known = await threadOfAnalysis(pool, analysisId, threadId, opts);
+        if (known.isErr()) return internalError(c, known.error, "read the thread");
+        if (known.value === "gone") return threadNotFound(c);
         const chatTurns = c.get("runtime").chatTurns;
         return sseResponse(async (writer) => {
             const read = after === undefined ? { signal: writer.signal } : { after, signal: writer.signal };
@@ -435,9 +434,9 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
     routes.delete("/:analysisId/threads/:threadId/inbox/:messageId", runtime, async (c) => {
         const { analysisId, threadId, messageId } = c.req.param();
         const runtimeHandle = c.get("runtime");
-        const owner = await opts.threadAnalysisId(runtimeHandle.pool, threadId);
-        if (owner.isErr()) return internalError(c, owner.error, "read the thread");
-        if (owner.value !== null && owner.value !== analysisId) return threadNotFound(c);
+        const known = await threadOfAnalysis(runtimeHandle.pool, analysisId, threadId, opts);
+        if (known.isErr()) return internalError(c, known.error, "read the thread");
+        if (known.value === "gone") return threadNotFound(c);
         const withdrawn = await ResultAsync.fromPromise(runtimeHandle.chatTurns.withdraw(threadId, messageId), (cause) => cause);
         return withdrawn.match(
             (outcome) => c.json<WithdrawResponse>({ kind: outcome.kind }),
@@ -448,9 +447,9 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
     routes.get("/:analysisId/threads/:threadId/background", runtime, async (c) => {
         const { analysisId, threadId } = c.req.param();
         const runtimeHandle = c.get("runtime");
-        const owner = await opts.threadAnalysisId(runtimeHandle.pool, threadId);
-        if (owner.isErr()) return internalError(c, owner.error, "read the thread");
-        if (owner.value !== null && owner.value !== analysisId) return threadNotFound(c);
+        const known = await threadOfAnalysis(runtimeHandle.pool, analysisId, threadId, opts);
+        if (known.isErr()) return internalError(c, known.error, "read the thread");
+        if (known.value === "gone") return threadNotFound(c);
         const items = await ResultAsync.fromPromise(runtimeHandle.chatTurns.backgroundOf(threadId), (cause) => cause);
         return items.match(
             (list) => c.json<BackgroundList>({ items: list }),
@@ -742,6 +741,24 @@ function deadLoginMessage(provider: string): string {
     const kind = providerKindForSlug(provider);
     const relogin = kind ? ` (or \`inflexa setup --provider ${kind}\`)` : "";
     return `Your ${provider} login has expired or been revoked — run \`inflexa up\` in a terminal to sign in again${relogin}.`;
+}
+
+/**
+ * Where a thread stands for an analysis: `live`, `absent` (no row: a new conversation, whose first message makes the
+ * row), or `gone` (archived, or of a different analysis).
+ */
+function threadOfAnalysis<P>(
+    pool: P,
+    analysisId: string,
+    threadId: string,
+    opts: Pick<ConversationRouteOpts<P>, "threads" | "threadAnalysisId">,
+): ResultAsync<"live" | "absent" | "gone", DbError> {
+    // The owner read sees an archived row, and the live read does not, thus the two tell an archive from an absence.
+    return opts.threadAnalysisId(pool, threadId).andThen((owner) => {
+        if (owner === null) return ResultAsync.fromSafePromise<"live" | "absent" | "gone", DbError>(Promise.resolve("absent"));
+        if (owner !== analysisId) return ResultAsync.fromSafePromise<"live" | "absent" | "gone", DbError>(Promise.resolve("gone"));
+        return liveThreadOf(opts.threads(pool), analysisId, threadId).map((thread) => (thread === null ? "gone" : "live"));
+    });
 }
 
 /** The live thread of the analysis, or `null` when it is absent, archived, or of a different analysis. */

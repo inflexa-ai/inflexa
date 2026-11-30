@@ -36,6 +36,7 @@ import {
     type SendOpts,
     type ThreadStreamOpts,
     openThreadStream,
+    openConversation,
     watchServerStateErrors,
 } from "../conversation.ts";
 import { dockedPause } from "../pauses.ts";
@@ -1859,9 +1860,6 @@ describe("a reload keeps the outcome and the detail of each call", () => {
     });
 });
 
-// A load fired at the boot-ready edge and superseded by that same edge's submit: the dropped load's
-// history would never remount until a manual session swap. `send` re-fires the load after the turn;
-// the thread now carries the appended turn, so the reload is convergent — history + the turn mount.
 describe("send() closes the frame sink at turn completion", () => {
     test("a frame applied after the turn settles is dropped, not applied to the finished message", async () => {
         // The server ends the stream after its terminal frame, thus a straggler can reach the hook only
@@ -2100,6 +2098,48 @@ describe("the stream of the thread is the one writer of the live state", () => {
         expect(messages.map((m) => m.role)).toEqual(["system", "assistant"]);
         const reply = messages[1]?.parts[0];
         expect(reply?.type === "text" ? reply.text : undefined).toBe("The run is done.");
+    });
+
+    test("the stream opens before the load, and a turn that ends during the load shows after the transcript", async () => {
+        const server = fakeServer(done());
+        let releaseLoad!: () => void;
+        const loadGate = new Promise<void>((resolve) => {
+            releaseLoad = resolve;
+        });
+        const load: LoadOpts = {
+            fetchMessages: () =>
+                ResultAsync.fromSafePromise(loadGate.then(() => messageList([{ id: "old", role: "user", parts: [{ type: "text", text: "earlier" }] }]))),
+        };
+        void openConversation(AID, SID, { load, stream: server });
+        const started = server.event({ type: "turn-started", turnId: "turn-x", origin: "user", openedAt: new Date().toISOString(), cursor: "c1" });
+        await Bun.sleep(5);
+        // The event waits for the load.
+        expect(chatStatus()).toBe("idle");
+        releaseLoad();
+        await started;
+        await server.event({ type: "frame", turnId: "turn-x", frame: { type: "text-delta", text: "new reply", source: ROUTE_SOURCE }, cursor: "c2" });
+        await server.event({ type: "turn-ended", turnId: "turn-x", outcome: "done", cursor: "c3" });
+
+        expect(messages.map((m) => m.id)[0]).toBe("old");
+        const reply = messages[1]?.parts[0];
+        expect(reply?.type === "text" ? reply.text : undefined).toBe("new reply");
+    });
+
+    test("a failed load keeps the stream, thus a later turn shows live", async () => {
+        const server = fakeServer(done());
+        void openConversation(AID, SID, { load: { fetchMessages: () => errAsync(PREPARE_FAILED) }, stream: server });
+        await server.event({ type: "turn-started", turnId: "turn-x", origin: "user", openedAt: new Date().toISOString(), cursor: "c1" });
+        await server.event({ type: "frame", turnId: "turn-x", frame: { type: "text-delta", text: "still live", source: ROUTE_SOURCE }, cursor: "c2" });
+        expect(messages.length).toBe(1);
+        expect(streamText()).toBe("still live");
+    });
+
+    test("the assistant message of a wake turn names its origin", async () => {
+        const server = fakeServer(done());
+        void openThreadStream(AID, SID, server);
+        await server.event({ type: "turn-started", turnId: "notify-1", origin: "notification", openedAt: new Date().toISOString(), cursor: "c1" });
+        await server.event({ type: "frame", turnId: "notify-1", frame: { type: "text-delta", text: "Done.", source: ROUTE_SOURCE }, cursor: "c2" });
+        expect(messages[0]?.origin).toBe("notification");
     });
 
     test("a background event writes the state of its call on the tool block, and the list of the panel", async () => {

@@ -105,6 +105,8 @@ export type MessageBlockProps = {
     interrupted?: boolean;
     /** The number of the turn with the id, when the transcript shows it. A background call names the turn that took its end. */
     turnNumberOf?: (turnId: string) => number | undefined;
+    /** Assistant-only: what started the turn when a person did not, as a muted suffix of the header. */
+    origin?: "notification";
     /** User-only: where a message of this client is on its way to a turn, as a muted suffix of the header. */
     delivery?: MessageDelivery;
     /** The turn's parts: the harness parts, plus the mock thinking/file-edit kinds of the gallery. */
@@ -448,6 +450,9 @@ export function MessageBlock(props: MessageBlockProps): JSX.Element {
                             meta uses; the enclosing <text> already resolves an explicit fg. */}
                             <Show when={props.interrupted}>
                                 <Fg role="fgMuted">{` ${GLYPHS.middot} interrupted`}</Fg>
+                            </Show>
+                            <Show when={props.origin === "notification"}>
+                                <Fg role="fgMuted">{` ${GLYPHS.middot} started by a notification`}</Fg>
                             </Show>
                             <Show when={props.delivery}>
                                 {(delivery: Accessor<MessageDelivery>) => (
