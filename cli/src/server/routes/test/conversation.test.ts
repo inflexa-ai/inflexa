@@ -26,7 +26,7 @@ import type { Querier } from "@inflexa-ai/harness/state/db.js";
 import { z } from "zod";
 
 import type { ServerBootState } from "../../../api/server.ts";
-import type { ThreadAttention, TurnSummary } from "../../../api/conversation.ts";
+import type { AgentInstance, ThreadAttention, TurnSummary } from "../../../api/conversation.ts";
 import { readSseFrames } from "../../../client/api.ts";
 import { insertAnalysis, insertAnchor } from "../../../db/primary_mutation.ts";
 import { listAnalysisPage } from "../../../db/primary_query.ts";
@@ -148,6 +148,7 @@ function readyBoot(
         readonly background?: readonly BackgroundItem[];
         readonly reads?: (ThreadCursor | undefined)[];
         readonly attention?: { readonly threadId: string; readonly attention: ThreadAttention }[];
+        readonly agents?: readonly AgentInstance[];
     } = {},
     stop: (turnId: string) => Promise<void> = () => Promise.reject(new Error("the route must not stop a turn through the harness")),
 ): ServerBoot<Handle> {
@@ -160,6 +161,7 @@ function readyBoot(
             return streamOf(thread.events ?? []);
         },
         backgroundOf: () => Promise.resolve([...(thread.background ?? [])]),
+        instancesOf: () => Promise.resolve([...(thread.agents ?? [])]),
         interrupt: (turnId) =>
             Promise.resolve(turnId === "turn-live" ? { kind: "interrupted" } : turnId === "turn-remote" ? { kind: "sent" } : { kind: "no_request" }),
         threadCursor: () => Promise.resolve({ turnId: "turn-9", frameOffset: -1, frameIndex: -1, shownChars: 0, itemSeq: 3, callSeq: 2, partSeq: 1 }),
@@ -961,6 +963,49 @@ describe("GET {T}/stream", () => {
         const fresh = await routes.request(`/${A}/threads/new-thread/stream`);
         expect(fresh.status).toBe(200);
         await sseText(fresh);
+    });
+
+    test("`from=start` reads from before the first event, and `Last-Event-ID` wins over it", async () => {
+        const reads: (ThreadCursor | undefined)[] = [];
+        const routes = routesWith({ boot: readyBoot(fakeGateway([]), { events: [], reads }) });
+        await sseText(await routes.request(`/${A}/threads/${T}/stream?from=start`));
+        await sseText(await routes.request(`/${A}/threads/${T}/stream?from=start`, { headers: { "Last-Event-ID": encodeThreadCursor(cursorAt(4)) } }));
+        expect(reads).toEqual([{ turnId: null, frameOffset: -1, frameIndex: -1, shownChars: 0, itemSeq: 0, callSeq: 0, partSeq: 0 }, cursorAt(4)]);
+
+        const bad = await routes.request(`/${A}/threads/${T}/stream?from=end`);
+        expect(bad.status).toBe(400);
+        expect(await bad.json()).toMatchObject({ error: "validation_error", details: { fieldErrors: { from: ["must be start"] } } });
+        expect(reads).toHaveLength(2);
+    });
+
+    test("an agent instance of the analysis streams", async () => {
+        const planner = conversationThread({ threadId: "planner-1", threadType: "planner", parentThreadId: T, parentSeq: 4 });
+        const routes = routesWith({
+            boot: readyBoot(fakeGateway([]), { events }),
+            store: memoryStore([conversationThread(), planner]),
+            threadAnalysisId: (_pool, id) => okAsync(id === T || id === "planner-1" ? A : null),
+        });
+        const frames = await framesOf(await routes.request(`/${A}/threads/planner-1/stream?from=start`));
+        expect(frames).toHaveLength(events.length);
+    });
+});
+
+describe("GET {T}/agents", () => {
+    const planner: AgentInstance = { handle: "planner", kind: "planner", threadId: "planner-1", state: "asking", generation: 1 };
+
+    test("gives the agent instances of the thread in one page", async () => {
+        const response = await routesWith({ boot: readyBoot(fakeGateway([]), { agents: [planner] }) }).request(`/${A}/threads/${T}/agents`);
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ agents: [planner], total: 1, page: 0, perPage: 1, hasMore: false });
+    });
+
+    test("a thread with no row has no agent, and a thread of a different analysis gives 404", async () => {
+        const routes = routesWith({
+            boot: readyBoot(fakeGateway([]), { agents: [planner] }),
+            threadAnalysisId: (_pool, id) => okAsync(id === T ? "other" : null),
+        });
+        expect(await (await routes.request(`/${A}/threads/new-thread/agents`)).json()).toEqual({ agents: [], total: 0, page: 0, perPage: 0, hasMore: false });
+        expect((await routes.request(`/${A}/threads/${T}/agents`)).status).toBe(404);
     });
 });
 

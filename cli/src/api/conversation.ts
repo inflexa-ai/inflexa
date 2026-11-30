@@ -4,14 +4,16 @@ import type { PendingAsk as HarnessPendingAsk } from "@inflexa-ai/harness/tools/
 import type { ItemDelivery, ThreadEvent, TurnOutcome as HarnessTurnOutcome } from "@inflexa-ai/harness/app/thread-stream.js";
 import type { BackgroundItem as HarnessBackgroundItem } from "@inflexa-ai/harness/background/descriptor.js";
 import type { Attention as HarnessAttention } from "@inflexa-ai/harness/app/attention.js";
+import type { InstanceView } from "@inflexa-ai/harness/app/chat-turn-workflow.js";
+import type { ThreadType as HarnessThreadType } from "@inflexa-ai/harness/memory/thread-store.js";
 
 import type { ListEnvelope } from "./common.ts";
 
 // The wire types of the conversation routes (draft 2.3): threads, turns, and asks. Each harness type here is
 // a type-only import of the file that defines it, because the root barrel of the harness loads its runtime.
 
-/** The kind of session that a thread holds. */
-export type ThreadType = "conversation" | "report";
+/** The kind of session that a thread holds. `planner` and `analogy` are the agent instances of a conversation. */
+export type ThreadType = HarnessThreadType;
 
 /** A thread on the wire: the Cortex `ThreadPayload`, plus `archivedAt`. An absent optional value omits its key. */
 export type ThreadSummary = {
@@ -43,6 +45,15 @@ export type ThreadSummary = {
  * or a pause, or an `ask` of an agent. `what` names the item, the ask, or the cause. `since` is ISO 8601.
  */
 export type ThreadAttention = HarnessAttention;
+
+/**
+ * An agent instance of a thread: its handle, its kind, the id of its own thread, its state, and its generation, the
+ * count of its reports. The state is `idle`, `working`, or `asking` (its turn waits for the answer of the parent).
+ */
+export type AgentInstance = InstanceView;
+
+/** The body of `GET {T}/agents`: the agent instances of the thread, in the order of the kind and the key. One page holds the list. */
+export type AgentList = ListEnvelope<"agents", AgentInstance>;
 
 /** The body of `GET {A}/threads`: the most recently active first. */
 export type ThreadList = ListEnvelope<"threads", ThreadSummary>;

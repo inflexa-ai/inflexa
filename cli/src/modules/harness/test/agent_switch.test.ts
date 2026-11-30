@@ -397,6 +397,7 @@ describe("agent switch — busy schedules, then lands at settlement", () => {
             open: () => Promise.resolve({ kind: "started", turnId: "turn-1", itemId: "m-1", agent: fixedTurnAgent(conversationAgent) }),
             async *read() {},
             backgroundOf: () => Promise.resolve([]),
+            instancesOf: () => Promise.resolve([]),
             async *readThread() {},
             withdraw: () => Promise.resolve({ kind: "not_found" }),
             interrupt: () => Promise.resolve({ kind: "not_found" }),
