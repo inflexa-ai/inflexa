@@ -206,6 +206,7 @@ function recordingSeams(calls: string[]): BootSeams {
                         list: () => Promise.resolve([]),
                         listByAnalyses: () => Promise.resolve([]),
                         threadsWaitingForPerson: () => Promise.resolve([]),
+                        attention: () => Promise.resolve([]),
                         stop: () => Promise.resolve({ kind: "not_found" }),
                         resume: () => Promise.resolve({ kind: "not_found" }),
                         hold: () => Promise.resolve({ kind: "not_found" }),

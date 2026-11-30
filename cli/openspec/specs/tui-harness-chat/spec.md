@@ -300,7 +300,7 @@ The TUI MUST read one stream of the open thread (`GET {T}/stream`), from the mou
 
 When the stream breaks, the TUI MUST open it again with the cursor of the last event as `Last-Event-ID`. It MUST wait 1 s, 2 s, 4 s, and then at most 10 s between the opens. Thus no event applies two times. A turn that is in flight at the open of the thread MUST rebuild its assistant messages from its frames: an assistant `message-start` for a message that the transcript mounted empties that message first.
 
-A transcript load (`loadMessages`) MUST claim a monotonic token at entry, and it MUST check the token after each `await`. A newer load wins, and `resetHotState` claims the token too. Thus a load for a session that the user left can never fill the cleared store again. The stream of the thread MUST open before its load, and its events MUST wait until the load is on screen. Thus a turn that ends during the load still shows. A failed load MUST keep the stream, and a load that a newer one superseded MUST stop it.
+A transcript load (`loadMessages`) MUST claim a monotonic token at entry, and it MUST check the token after each `await`. A newer load wins, and `resetHotState` claims the token too. Thus a load for a session that the user left can never fill the cleared store again. The stream of the thread MUST open after its load, from the cursor of the newest page, thus it gives what came after the page. A failed load MUST open the stream with no cursor, and a load that a newer one superseded MUST open no stream.
 
 The replay of the transcript (the harness `storedMessagesToChat`, which the local server runs on the rows of the thread) MUST be synchronous. It resolves no workspace root, builds no card or detail resolver, issues no query, and has no failure mode of its own. A row carrying no stored projection MUST contribute nothing, rather than being reconstructed from the model transcript.
 
@@ -326,6 +326,28 @@ The replay of the transcript (the harness `storedMessagesToChat`, which the loca
 - **GIVEN** two transcript loads for the same session, the older resolving last
 - **WHEN** both complete
 - **THEN** the store holds the newer transcript
+
+### Requirement: A queued message can be sent now
+
+A message of this client that waits in the inbox for 3 s MUST offer "send now". The action MUST send `POST {T}/turns/:turnId/interrupt` for the live turn. The turn then stops its model request and takes the message, and the stream removes the text of the stopped request. When the turn runs no model request, a notice MUST say that the turn takes the message at its next step.
+
+The action MUST have two bindings: Ctrl+Enter, and `<leader> enter`. Ctrl+Enter reaches the TUI only on a terminal with the kitty keyboard protocol, and each other terminal gives a plain Enter. The suffix of the queued message MUST name the binding that works on this terminal, and the withdraw key of the newest queued message. The help overlay MUST list the two bindings while a message can be sent now.
+
+#### Scenario: Send now on a terminal with no kitty protocol
+
+- **GIVEN** a message that waits in the inbox for 3 s, on tmux
+- **WHEN** the user pushes Ctrl+X, then Enter
+- **THEN** the TUI sends the interrupt of the turn, and the suffix named `ctrl+x enter` before
+
+### Requirement: The session rail shows why the thread waits for the person
+
+The stream of the thread gives the attention of the thread. The session rail MUST show it: a muted `new results, continue the conversation` for the reason `results`, and the attention glyph with the title for `approval` and `ask`. An attention of `null` MUST remove the line.
+
+#### Scenario: Results of a background call
+
+- **GIVEN** a background call that ended while the thread had no turn and no credential
+- **WHEN** the stream gives the attention `results`
+- **THEN** the rail shows `new results, continue the conversation`, with no attention glyph
 
 ### Requirement: A submit during a turn sends the message
 

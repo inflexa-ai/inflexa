@@ -56,7 +56,7 @@ function gatewayOf(pending: () => Promise<PendingAsk[]>): AskGateway {
 }
 
 function readyBoot(gateway: AskGateway): ServerBoot<Handle> {
-    const runtime: Handle = { pool: standInPool, askGateway: gateway };
+    const runtime: Handle = { pool: standInPool, askGateway: gateway, work: { attention: () => Promise.resolve([]) } };
     const state: ServerBootState = { ...identity, phase: "ready", connection: { provider: "anthropic", mode: "cliproxy", model: "m" } };
     return { state: () => state, runtime: () => runtime, start: () => Promise.resolve() };
 }

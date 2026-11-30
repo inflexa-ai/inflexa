@@ -74,7 +74,7 @@ async function openWithTurn(thread: FakeThread): Promise<void> {
 }
 
 function messageList(list: ChatMessage[]): MessageList {
-    return { messages: list, total: list.length, page: 0, perPage: list.length, hasMore: false, before: null };
+    return { messages: list, total: list.length, page: 0, perPage: list.length, hasMore: false, before: null, cursor: null };
 }
 
 beforeEach(() => {

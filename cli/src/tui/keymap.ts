@@ -266,6 +266,12 @@ export const KEYBIND_DEFAULTS = {
     // (scroll-pane-focused) layer only — never active while the composer holds focus.
     "artifact.open-latest": "o",
     "plan.explore-steps": "ctrl+g",
+    // Sends a queued message now: the turn stops its model request and takes the message. Ctrl+Enter reaches the TUI
+    // only on a terminal with the kitty keyboard protocol, and a different terminal gives a plain Enter, which sends a
+    // new message. Thus the same action also has a leader chord whose value is the FINAL stroke (see
+    // `session.open-parent`): the binding site composes `<leader> enter` with `leaderKeybind`.
+    "chat.send-now": "ctrl+enter",
+    "chat.send-now-leader": "enter",
     // Walk between a conversation and the report it spawned: left moves to the parent, right moves to
     // the child. The pair matches the arrow directions of a tree view, so neither id needs a mnemonic.
     //

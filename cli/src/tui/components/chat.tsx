@@ -1,6 +1,7 @@
-import { For, Show, createEffect, createMemo, on } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
 import type { JSX } from "solid-js";
-import type { ScrollBoxRenderable } from "@opentui/core";
+import { CliRenderEvents, type ScrollBoxRenderable } from "@opentui/core";
+import { useRenderer } from "@opentui/solid";
 
 import { theme } from "../theme.ts";
 import { MessageBlock, ReportSessionEntry } from "../layout/message_block.tsx";
@@ -14,6 +15,7 @@ import { bootState } from "../hooks/boot.ts";
 import { messages, streamText, streamPartId, errorMsg, openConversation, resetHotState } from "../hooks/conversation.ts";
 import { reportChildren, watchReportChildren } from "../hooks/report_children.ts";
 import { isKnownPart } from "../../modules/harness/chat_printer.ts";
+import { chordLabel, KEYS, leaderKeybind, resolveKeybind, sequenceLabel } from "../keymap.ts";
 
 /**
  * The live conversation: the sticky message stream plus the error banner. State (the message store,
@@ -100,6 +102,25 @@ export function Chat(props: ChatProps): JSX.Element {
         ),
     );
 
+    // The send-now key that reaches the TUI on this terminal. Ctrl+Enter needs the kitty keyboard protocol, which the
+    // terminal reports at the start or a moment later. Each other terminal gives a plain Enter, thus the leader chord.
+    const renderer = useRenderer();
+    const [kittyKeys, setKittyKeys] = createSignal(renderer.capabilities?.kitty_keyboard === true);
+    const onCapabilities = (): void => {
+        setKittyKeys(renderer.capabilities?.kitty_keyboard === true);
+    };
+    renderer.on(CliRenderEvents.CAPABILITIES, onCapabilities);
+    onCleanup(() => renderer.off(CliRenderEvents.CAPABILITIES, onCapabilities));
+    const sendNowLabel = (): string => (kittyKeys() ? chordLabel(resolveKeybind("chat.send-now")) : sequenceLabel(leaderKeybind("chat.send-now-leader")));
+    // The retract takes back the newest queued message alone, thus only that one names the withdraw key.
+    const newestQueuedId = createMemo((): string | null => {
+        for (let i = messages.length - 1; i >= 0; i--) {
+            const m = messages[i];
+            if (m?.delivery === "queued") return m.id;
+        }
+        return null;
+    });
+
     // Anchor for the welcome block, from the workspace store, which reads `GET {A}` at each swap.
     const anchor = (): AnchorView | null => ws.anchor;
 
@@ -138,6 +159,14 @@ export function Chat(props: ChatProps): JSX.Element {
                             turnUsage={msg.usage}
                             interrupted={msg.interrupted}
                             delivery={msg.delivery}
+                            queuedKeys={
+                                msg.delivery === "queued"
+                                    ? {
+                                          sendNow: msg.sendNow === true ? sendNowLabel() : undefined,
+                                          withdraw: msg.id === newestQueuedId() ? chordLabel(KEYS.up) : undefined,
+                                      }
+                                    : undefined
+                            }
                             origin={msg.origin}
                             turnNumberOf={(turnId) => turnNumberById().get(turnId)}
                             parts={msg.parts}

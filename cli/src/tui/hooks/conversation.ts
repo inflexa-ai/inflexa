@@ -22,8 +22,10 @@ import {
     MAX_TRANSCRIPT_TURNS,
     type BackgroundItem,
     type BackgroundList,
+    type InterruptTurnResponse,
     type MessageList,
     type SendMessageResponse,
+    type ThreadAttention,
     type ThreadItemState,
     type ThreadStreamEvent,
     type ThreadSummary,
@@ -39,6 +41,7 @@ import {
     fetchEndedTurn,
     fetchMessages,
     fetchThread,
+    interruptTurn,
     sendMessage,
     streamThread,
     withdrawMessage,
@@ -84,6 +87,8 @@ export type UIMessage = Omit<ChatMessage, "parts"> & {
     delivery?: MessageDelivery;
     /** The turn of an assistant message that the stream of the thread wrote. A reload gives none. */
     turnId?: string;
+    /** True when a message of this client waited long enough in the inbox to offer "send now". */
+    sendNow?: true;
     /** What started the turn of an assistant message, when a person did not: a wake turn names `notification`. */
     origin?: Exclude<ThreadTurnOrigin, "user">;
 };
@@ -109,6 +114,11 @@ const [errorMsg, setErrorMsg] = createSignal<string | null>(null);
 // the turn, and a refusal or a lost stream gives the one line of its client error. Cleared on every
 // new turn.
 const [lastTurnFailure, setLastTurnFailure] = createSignal<string[] | null>(null);
+// Why the open thread waits for a person, from the stream of the thread. `null`: it waits for nobody.
+const [threadAttention, setThreadAttention] = createSignal<ThreadAttention | null>(null);
+
+/** Why the open thread waits for a person, or `null` — read reactively for the session rail. */
+export const openThreadAttention = threadAttention;
 
 /** The conversation's messages — read in a tracking scope to react to appends/edits. */
 export { messages };
@@ -624,9 +634,35 @@ function setDelivery(id: string, delivery: MessageDelivery | null): void {
         produce((msgs) => {
             const msg = msgs.find((m) => m.id === id);
             if (msg === undefined || !isPending(msg)) return;
+            if (delivery === "queued" && msg.delivery !== "queued") offerSendNowLater(id);
             if (delivery === null) delete msg.delivery;
             else msg.delivery = delivery;
         }),
+    );
+}
+
+/** How long a message waits in the inbox before the TUI offers to send it now. A step boundary often comes sooner. */
+export const SEND_NOW_DELAY_MS = 3_000;
+
+let sendNowDelayMs = SEND_NOW_DELAY_MS;
+
+/** Test hook: the delay of the send-now offer, thus a case waits no 3 s. */
+export function __setSendNowDelayForTest(ms: number): void {
+    sendNowDelayMs = ms;
+}
+
+/** Offer "send now" for the message when it still waits after {@link SEND_NOW_DELAY_MS}. */
+function offerSendNowLater(id: string): void {
+    runAfter(
+        sendNowDelayMs,
+        () =>
+            setMessages(
+                produce((msgs) => {
+                    const msg = msgs.find((m) => m.id === id);
+                    if (msg?.delivery === "queued") msg.sendNow = true;
+                }),
+            ),
+        { unref: true },
     );
 }
 
@@ -958,21 +994,24 @@ let loadGeneration = 0;
  * parts, so a reloaded card renders through the same readers as the live one. The write goes through
  * `reconcile` by message id: a message that did not change keeps its object.
  *
- * Gives `mounted` when the transcript is on screen, `failed` for a failed read that raised the banner, and
- * `superseded` for a load that a newer one replaced.
+ * Gives `mounted` with the cursor of the stream when the transcript is on screen, `failed` for a failed read that
+ * raised the banner, and `superseded` for a load that a newer one replaced.
  */
 export async function loadMessages(analysisId: string, sessionId: string, opts: LoadOpts = DEFAULT_LOAD_OPTS): Promise<LoadResult> {
     const myLoad = ++loadGeneration;
     let replayed: ChatMessage[] = [];
     let failure: ClientError | null = null;
     let cursor: string | undefined;
+    // The cursor of the stream of the thread, which the newest page gives.
+    let streamCursor: string | null = null;
     while (replayed.length < MESSAGE_CAP) {
         const res = await opts.fetchMessages(analysisId, sessionId, cursor);
-        if (myLoad !== loadGeneration) return "superseded"; // a newer swap started while the read was in flight — drop it
+        if (myLoad !== loadGeneration) return { kind: "superseded" }; // a newer swap started while the read was in flight — drop it
         if (res.isErr()) {
             failure = res.error;
             break;
         }
+        if (cursor === undefined) streamCursor = res.value.cursor;
         replayed = [...res.value.messages, ...replayed];
         if (res.value.before === null) break;
         cursor = res.value.before;
@@ -982,15 +1021,18 @@ export async function loadMessages(analysisId: string, sessionId: string, opts: 
         if (isServerStateError(failure)) setServerStateError(text);
         else setErrorMsg(text);
         setChatStatus("error");
-        return "failed";
+        return { kind: "failed" };
     }
     // The cap is in MESSAGES, matching the unit the live append caps by.
     setMessages(reconcile(failure === null ? replayed.slice(-MESSAGE_CAP) : [], { key: "id" }));
-    return "mounted";
+    return { kind: "mounted", cursor: streamCursor };
 }
 
-/** How a transcript load ended. */
-export type LoadResult = "mounted" | "failed" | "superseded";
+/**
+ * How a transcript load ended. `mounted` carries the cursor of the stream of the thread from the newest page, or `null`
+ * for a thread with no row.
+ */
+export type LoadResult = { readonly kind: "mounted"; readonly cursor: string | null } | { readonly kind: "failed" } | { readonly kind: "superseded" };
 
 /** The reads of {@link pollOpenThread}. Tests replace each one. */
 export type ThreadPollOpts = {
@@ -1030,6 +1072,7 @@ export function resetHotState(): void {
     clearTurnAsks();
     clearTurnPause();
     clearBackground();
+    setThreadAttention(null);
     setStreamPartId(null);
     setStreamText("");
     setErrorMsg(null);
@@ -1106,29 +1149,24 @@ const STREAM_RETRY_FIRST_MS = 1_000;
 const STREAM_RETRY_MAX_MS = 10_000;
 
 /**
- * Open a conversation: open the stream of the thread, load its transcript, then apply the events of the stream, which
- * is the one writer of the live state from then on. The stream opens first and holds its events until the load is on
- * screen, thus a turn that starts and ends during the load still reaches the screen. A failed load keeps the stream,
- * thus a later turn shows live. A load that a newer one superseded stops the stream. Resolves when the stream stops:
- * at a swap ({@link resetHotState}), or at the open of a different thread.
+ * Open a conversation: load its transcript, then read the stream of the thread from the cursor of the newest page. The
+ * stream gives what came after the page, thus a turn that ends during the load still shows. A failed load reads the
+ * stream from the turn in flight, thus a later turn shows live. A load that a newer one superseded opens no stream.
+ * Resolves when the stream stops: at a swap ({@link resetHotState}), or at the open of a different thread.
  */
 export async function openConversation(
     analysisId: string,
     threadId: string,
     opts: { readonly load?: LoadOpts; readonly stream?: ThreadStreamOpts } = {},
 ): Promise<void> {
-    let loaded: (go: boolean) => void = () => undefined;
-    const gate = new Promise<boolean>((resolve) => {
-        loaded = resolve;
-    });
-    const streaming = openThreadStream(analysisId, threadId, opts.stream, gate);
     const result = await loadMessages(analysisId, threadId, opts.load);
-    loaded(result !== "superseded");
-    await streaming;
+    if (result.kind === "superseded") return;
+    await openThreadStream(analysisId, threadId, opts.stream, result.kind === "mounted" ? result.cursor : null);
 }
 
 /**
- * Read the stream of the thread until {@link closeThreadStream} or the open of a different thread. A break opens the
+ * Read the stream of the thread after the cursor `after` (`null`: from the turn in flight), until
+ * {@link closeThreadStream} or the open of a different thread. A break opens the
  * stream again from the cursor of the last event, after a wait of 1 s, 2 s, 4 s, up to 10 s, thus no event comes two
  * times. The background calls of the thread come first, from their list.
  */
@@ -1136,29 +1174,13 @@ export async function openThreadStream(
     analysisId: string,
     threadId: string,
     opts: ThreadStreamOpts = DEFAULT_THREAD_STREAM_OPTS,
-    gate: Promise<boolean> = Promise.resolve(true),
+    after: string | null = null,
 ): Promise<void> {
     closeThreadStream();
     const mine = { analysisId, threadId, controller: new AbortController() };
     threadStream = mine;
     const { signal } = mine.controller;
-    // The stream reads while the transcript loads. Its events wait here until the load is on screen, thus the load
-    // never replaces what an event applied.
-    let held: Promise<boolean> | null = gate;
-    const release = async (): Promise<boolean> => {
-        if (held === null) return true;
-        const go = await held;
-        held = null;
-        if (!go && threadStream === mine) closeThreadStream();
-        return go;
-    };
-    // A superseded load stops the stream also while no event comes.
-    void gate.then((go) => {
-        if (!go && threadStream === mine) closeThreadStream();
-    });
-    const background = await opts.fetchBackground(analysisId, threadId);
-    if (!(await release())) return;
-    background.match(
+    (await opts.fetchBackground(analysisId, threadId)).match(
         (list) => {
             if (threadStream === mine) setBackgroundItems(list.items);
         },
@@ -1166,7 +1188,7 @@ export async function openThreadStream(
     );
     // A function and not an inline test: a swap changes `threadStream` during each await below.
     const current = (): boolean => threadStream === mine && !signal.aborted;
-    let cursor: string | null = null;
+    let cursor = after;
     let breaks = 0;
     while (current()) {
         const opened = await opts.streamThread(analysisId, threadId, cursor, signal);
@@ -1179,7 +1201,6 @@ export async function openThreadStream(
                     continue;
                 }
                 breaks = 0;
-                if (!(await release())) return;
                 await applyThreadEvent(item.value, mine, opts);
                 cursor = item.value.cursor;
             }
@@ -1235,6 +1256,12 @@ async function applyThreadEvent(event: ThreadStreamEvent, stream: NonNullable<ty
             upsertBackgroundItem(event.item);
             noteBackgroundState(event.item);
             return;
+        case "call-part":
+            applyCallPart(event.callId, event.part);
+            return;
+        case "attention":
+            setThreadAttention(event.attention);
+            return;
         default: {
             const _exhaustive: never = event;
             throw new Error(`unhandled thread event: ${JSON.stringify(_exhaustive)}`);
@@ -1287,6 +1314,28 @@ function noteBackgroundState(item: BackgroundItem): void {
             }
         }),
     );
+}
+
+/**
+ * Write one live part of a background call as the activity line of its tool block: the progress of the call, or what
+ * its sub-agent does. The transcript holds no part of it, the same as for a call in a turn.
+ */
+function applyCallPart(callId: string, part: ChatFrame): void {
+    let label: string | null = null;
+    if (part.type === "data-tool-progress") {
+        const checked = checkChatPart(part);
+        if (checked.ok && isKnownPartFrame(checked.frame) && checked.frame.type === "data-tool-progress") label = checked.frame.text;
+    } else {
+        label = subAgentActivityLabel(part);
+    }
+    if (label === null) return;
+    for (const msg of messages) {
+        const call = msg.parts.find((p) => p.type === "tool-call" && p.backgroundCallId === callId);
+        if (call?.type === "tool-call") {
+            setToolActivity(msg.id, call.toolCallId, label);
+            return;
+        }
+    }
 }
 
 /** How {@link send} reaches the server. Tests replace it. Production callers omit the argument. */
@@ -1365,6 +1414,46 @@ export function stopPausedTurn(scope: { analysisId: string; threadId: string; tu
         () => undefined,
         (e) => notify({ kind: "error", text: `Could not stop the turn: ${describeClientError(e)}` }),
     );
+}
+
+/** How {@link sendNow} reaches the server. Tests replace it. */
+export type SendNowOpts = {
+    /** `POST {T}/turns/:turnId/interrupt`. Real: {@link interruptTurn}. */
+    readonly interruptTurn: (analysisId: string, threadId: string, turnId: string) => ResultAsync<InterruptTurnResponse, ClientError>;
+};
+
+/** The production {@link SendNowOpts}. */
+export const DEFAULT_SEND_NOW_OPTS: SendNowOpts = { interruptTurn: (analysisId, threadId, turnId) => interruptTurn(analysisId, threadId, turnId) };
+
+// True while a send-now request is in flight, thus a second press sends no second request.
+let sendNowInFlight = false;
+
+/** Whether a message of this client waited long enough in the inbox of the live turn to send it now. Read in a tracking scope. */
+export function canSendNow(): boolean {
+    return currentTurnId !== null && !sendNowInFlight && messages.some((m) => m.delivery === "queued" && m.sendNow === true);
+}
+
+/**
+ * Send the queued messages now: the live turn stops its model request and takes them. The text of the stopped request
+ * leaves the transcript through the `text-superseded` frame of the stream. A turn that runs no model request takes the
+ * messages at its next step boundary, and a notice says so.
+ */
+export async function sendNow(opts: SendNowOpts = DEFAULT_SEND_NOW_OPTS): Promise<void> {
+    const stream = threadStream;
+    const turnId = currentTurnId;
+    if (!canSendNow() || stream === null || turnId === null) return;
+    sendNowInFlight = true;
+    try {
+        (await opts.interruptTurn(stream.analysisId, stream.threadId, turnId)).match(
+            (answer) => {
+                if (answer.outcome === "no_request") notify({ kind: "info", text: "The turn runs a tool now. It takes your message at its next step." });
+                if (answer.outcome === "not_found") notify({ kind: "info", text: "The turn ended. Your message starts the next turn." });
+            },
+            (e) => notify({ kind: "error", text: `Could not send the message now: ${describeClientError(e)}` }),
+        );
+    } finally {
+        sendNowInFlight = false;
+    }
 }
 
 /** How {@link retract} takes a message back. Tests replace it. Production callers omit the argument. */

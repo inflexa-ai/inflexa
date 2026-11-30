@@ -97,6 +97,30 @@ describe("MessageBlock delivery suffix", () => {
         }
     });
 
+    test("a queued message names the keys that act on it", async () => {
+        const parts: Part[] = [{ type: "text", text: "also check the QC" }];
+        const setup = await testRender(
+            () => (
+                <MessageBlock
+                    index={2}
+                    role="user"
+                    parts={parts}
+                    delivery="queued"
+                    queuedKeys={{ sendNow: "ctrl+x enter", withdraw: "up" }}
+                    streamPartId={() => null}
+                    streamText={() => ""}
+                />
+            ),
+            { width: 90, height: 8 },
+        );
+        try {
+            await setup.renderOnce();
+            expect(setup.captureCharFrame()).toContain(`queued ${GLYPHS.middot} ctrl+x enter sends now ${GLYPHS.middot} up withdraws`);
+        } finally {
+            setup.renderer.destroy();
+        }
+    });
+
     test("a message with no delivery state carries no suffix", async () => {
         const setup = await renderUser(undefined);
         try {

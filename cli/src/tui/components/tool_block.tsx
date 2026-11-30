@@ -209,7 +209,9 @@ export function ToolBlock(props: ToolBlockProps): JSX.Element {
             {/* The sub-agent activity line: one line, indented under the call it belongs to, and gone
                 the moment the call finishes. Gated on `running` here rather than only at the source,
                 so a block handed a stale activity with a terminal status still renders honestly. */}
-            <Show when={props.status === "running" && props.activity}>
+            <Show
+                when={(props.status === "running" || (props.status === "background" && (props.background?.state ?? "running") === "running")) && props.activity}
+            >
                 {(activity: Accessor<string>) => (
                     // Same wrapping <box> as the detail row above, and for the same reason: opentui
                     // ignores padding on a text renderable, so both subordinate rows would otherwise

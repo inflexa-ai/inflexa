@@ -35,6 +35,8 @@ import type { DataProfileState, DataProfileView, RunDetail, RunStepSummary, RunS
 import { __setClipboardWriterForTest } from "../../../lib/clipboard.ts";
 import { __resetNoticesForTest, currentNotice } from "../../hooks/notice.ts";
 import { __resetOpenThreadForTest, refreshOpenThread, type ThreadOpts } from "../../hooks/thread.ts";
+import { openThreadStream, resetHotState } from "../../hooks/conversation.ts";
+import { channelOf } from "../../../test_support/stream.ts";
 import { __setAgentModelsForTest, __setBootStateForTest } from "../../hooks/boot.ts";
 import { __resetSandboxGateForTest, __setTransferReportsForTest } from "../../hooks/sandbox_gate.tsx";
 import type { TransferReportView } from "../../../api/store.ts";
@@ -43,7 +45,7 @@ import { setChatStatus } from "../../hooks/status.ts";
 import { entityFigureOf, Sidebar, usageSectionOf } from "../sidebar.tsx";
 import { tokenFigureDetail } from "../../../lib/usage_format.ts";
 import type { Analysis } from "../../../types/analysis.ts";
-import type { ThreadSummary } from "../../../api/conversation.ts";
+import type { ThreadAttention, ThreadStreamEvent, ThreadSummary } from "../../../api/conversation.ts";
 import { present } from "../../../lib/present.ts";
 import { hasNumberBefore } from "../../../test_support/text_shapes.ts";
 
@@ -320,6 +322,7 @@ describe("Sidebar SESSION section", () => {
             updatedAt: CREATED_AT.toISOString(),
             runningTurnId: null,
             pendingAsks: 0,
+            attention: null,
             ...over,
         };
     }
@@ -381,6 +384,38 @@ describe("Sidebar SESSION section", () => {
         const end = after.findIndex((l) => l.includes("ANALYSIS"));
         return (end < 0 ? after : after.slice(0, end)).some((l) => l.includes(needle));
     }
+
+    /** Open the stream of the thread over a channel, and send it one attention event. */
+    async function attentionOf(attention: ThreadAttention): Promise<void> {
+        const channel = channelOf<ThreadStreamEvent>();
+        void openThreadStream(SESSION_ANALYSIS_ID, THREAD_ID, {
+            streamThread: () => okAsync(channel.frames),
+            fetchBackground: () => okAsync({ items: [] }),
+            fetchTurn: () => errAsync(serverGone),
+            sleep: (_ms, signal) => new Promise((resolve) => signal.addEventListener("abort", () => resolve(), { once: true })),
+        });
+        await channel.send({ type: "attention", attention, cursor: "c1" });
+    }
+
+    test("new results of the thread read as a quiet line, and an approval carries the attention glyph and its title", async () => {
+        try {
+            await refreshOpenThread(
+                SESSION_ANALYSIS_ID,
+                THREAD_ID,
+                threadOpts(() => okAsync(threadRow())),
+            );
+            await attentionOf({ reason: "results", since: "2026-11-30T10:00:00.000Z", what: "execute_command ended" });
+            const quiet = await renderFrame(sessionNode(0), { width: 44, height: 24 });
+            expect(sessionHas(quiet, "new results")).toBe(true);
+            expect(sessionHas(quiet, GLYPHS.warning)).toBe(false);
+
+            await attentionOf({ reason: "approval", since: "2026-11-30T10:00:00.000Z", what: "Run a command" });
+            const loud = await renderFrame(sessionNode(0), { width: 44, height: 24 });
+            expect(sessionHas(loud, `${GLYPHS.warning} Run a command`)).toBe(true);
+        } finally {
+            resetHotState();
+        }
+    });
 
     test("no thread bound yet (pre-ready) shows the runtime placeholder", async () => {
         await refreshOpenThread(

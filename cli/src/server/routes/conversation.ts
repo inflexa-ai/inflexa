@@ -19,6 +19,7 @@ import {
     type Thread,
     type ThreadStore,
     type TurnPage,
+    type WorkSurface,
 } from "@inflexa-ai/harness";
 
 import {
@@ -30,12 +31,14 @@ import {
     type BackgroundList,
     type CredentialVerdictView,
     type DeletedThread,
+    type InterruptTurnResponse,
     type MessageList,
     type PurgedThread,
     type ReportPageFate,
     type RetractResponse,
     type SendMessageResponse,
     type ThreadList,
+    type ThreadAttention,
     type ThreadSummary,
     type WithdrawResponse,
     type TurnFailure,
@@ -104,6 +107,7 @@ export type ConversationRuntime<P = Pool> = {
     readonly pool: P;
     readonly chatTurns: ChatTurns;
     readonly askGateway: AskGateway;
+    readonly work: Pick<WorkSurface, "attention">;
 };
 
 /** What the conversation routes are built from. Tests replace each one, because no cli test reaches Postgres or a model. */
@@ -226,6 +230,7 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
             type,
             parentThreadId,
         });
+        const attentionRead = readThreadAttention(c.get("runtime").work, [analysisId]);
         const listed = threadRead.andThen((result) =>
             opts
                 .liveTurns(
@@ -234,9 +239,9 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
                 )
                 .map((live) => ({ result, live })),
         );
-        return Result.combine(await Promise.all([askRead, listed])).match(
-            ([pending, { result, live }]) => {
-                const activity = threadActivityOf(pending, runningTurnsOf(live));
+        return Result.combine(await Promise.all([askRead, listed, attentionRead])).match(
+            ([pending, { result, live }, attention]) => {
+                const activity = threadActivityOf(pending, runningTurnsOf(live), attention);
                 return c.json<ThreadList>(
                     listEnvelope(
                         "threads",
@@ -256,9 +261,12 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
         const askRead = readPendingAsks(c.get("runtime").askGateway);
         const threadRead = liveThreadOf(opts.threads(c.get("runtime").pool), analysisId, threadId);
         const turnRead = opts.liveTurns(c.get("runtime").pool, [threadId]);
-        return Result.combine(await Promise.all([askRead, threadRead, turnRead])).match(
-            ([pending, thread, live]) =>
-                thread === null ? threadNotFound(c) : c.json(toThreadSummary(thread, threadActivityOf(pending, runningTurnsOf(live))(thread.threadId))),
+        const attentionRead = readThreadAttention(c.get("runtime").work, [analysisId]);
+        return Result.combine(await Promise.all([askRead, threadRead, turnRead, attentionRead])).match(
+            ([pending, thread, live, attention]) =>
+                thread === null
+                    ? threadNotFound(c)
+                    : c.json(toThreadSummary(thread, threadActivityOf(pending, runningTurnsOf(live), attention)(thread.threadId))),
             (e) => internalError(c, e, "read a thread"),
         );
     });
@@ -270,11 +278,13 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
         const title = body.value.title.trim();
         if (title === "") return apiError(c, "validation_error", "The title must not be blank.", { fieldErrors: { title: ["must not be blank"] } });
         const store = opts.threads(c.get("runtime").pool);
-        // The ask read and the turn read come first: a failed read gives 500 before the write, and the title stays.
+        // The ask, turn, and attention reads come first: a failed read gives 500 before the write, and the title stays.
         const asks = await readPendingAsks(c.get("runtime").askGateway);
         if (asks.isErr()) return internalError(c, asks.error, "rename a thread");
         const live = await opts.liveTurns(c.get("runtime").pool, [threadId]);
         if (live.isErr()) return internalError(c, live.error, "rename a thread");
+        const attention = await readThreadAttention(c.get("runtime").work, [analysisId]);
+        if (attention.isErr()) return internalError(c, attention.error, "rename a thread");
         const renamed = await liveThreadOf(store, analysisId, threadId).andThen((thread) =>
             thread === null ? ResultAsync.fromSafePromise<Thread | null, DbError>(Promise.resolve(null)) : store.updateTitle(threadId, title),
         );
@@ -282,7 +292,7 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
             (thread) =>
                 thread === null
                     ? threadNotFound(c)
-                    : c.json(toThreadSummary(thread, threadActivityOf(asks.value, runningTurnsOf(live.value))(thread.threadId))),
+                    : c.json(toThreadSummary(thread, threadActivityOf(asks.value, runningTurnsOf(live.value), attention.value)(thread.threadId))),
             (e) => internalError(c, e, "rename a thread"),
         );
     });
@@ -303,11 +313,13 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
         const { analysisId, threadId } = c.req.param();
         const pool = c.get("runtime").pool;
         const store = opts.threads(pool);
-        // The ask read and the turn read come first: a failed read gives 500 before the write, and the thread stays archived.
+        // The ask, turn, and attention reads come first: a failed read gives 500 before the write, and the thread stays archived.
         const asks = await readPendingAsks(c.get("runtime").askGateway);
         if (asks.isErr()) return internalError(c, asks.error, "restore a thread");
         const live = await opts.liveTurns(pool, [threadId]);
         if (live.isErr()) return internalError(c, live.error, "restore a thread");
+        const attention = await readThreadAttention(c.get("runtime").work, [analysisId]);
+        if (attention.isErr()) return internalError(c, attention.error, "restore a thread");
         // The live read cannot see an archived row, thus the scope comes from a read that can.
         const restored = await opts
             .threadAnalysisId(pool, threadId)
@@ -320,7 +332,7 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
             (thread) =>
                 thread === null
                     ? threadNotFound(c)
-                    : c.json(toThreadSummary(thread, threadActivityOf(asks.value, runningTurnsOf(live.value))(thread.threadId))),
+                    : c.json(toThreadSummary(thread, threadActivityOf(asks.value, runningTurnsOf(live.value), attention.value)(thread.threadId))),
             (e) => internalError(c, e, "restore a thread"),
         );
     });
@@ -347,6 +359,14 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
         if (!query.success) return apiError(c, "validation_error", "`before` must be the cursor of an earlier page.", z.flattenError(query.error));
         const limit = parseCount(c.req.query("limit"), DEFAULT_TRANSCRIPT_TURNS, MAX_TRANSCRIPT_TURNS);
         const options: LoadPageOptions = query.data.before === undefined ? { limit } : { before: Number(query.data.before), limit };
+        // The cursor of the newest page is read before the page: an event after it can repeat what the page holds, and a
+        // client keys each message by its id, thus no event is lost and a repeat changes nothing.
+        let cursor: string | null = null;
+        if (query.data.before === undefined) {
+            const read = await ResultAsync.fromPromise(c.get("runtime").chatTurns.threadCursor(threadId), (cause) => cause);
+            if (read.isErr()) return internalError(c, read.error, "read the cursor of the thread");
+            cursor = encodeThreadCursor(read.value);
+        }
         const page = await liveThreadOf(opts.threads(pool), analysisId, threadId).andThen((thread) =>
             thread === null ? ResultAsync.fromSafePromise<TurnPage | null, DbError>(Promise.resolve(null)) : opts.loadPage(pool, threadId, options),
         );
@@ -361,6 +381,7 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
                     perPage: limit,
                     hasMore: loaded.before !== null,
                     before: loaded.before === null ? null : String(loaded.before),
+                    cursor,
                 });
             },
             (e) => internalError(c, e, "read the transcript"),
@@ -476,6 +497,19 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
         const stopped = await ResultAsync.fromPromise(harness.chatTurns.stop(turnId), (cause) => cause);
         if (stopped.isErr()) return internalError(c, stopped.error, "stop a chat turn");
         return c.json<AbortTurnResponse>({ turnId, outcome: "aborting" });
+    });
+
+    routes.post("/:analysisId/threads/:threadId/turns/:turnId/interrupt", runtime, async (c) => {
+        const { analysisId, threadId, turnId } = c.req.param();
+        const harness = c.get("runtime");
+        const holder = await opts.activeTurnId(harness.pool, analysisId, threadId);
+        if (holder.isErr()) return internalError(c, holder.error, "read the turn of a thread");
+        if (holder.value !== turnId) return turnNotFound(c);
+        const interrupted = await ResultAsync.fromPromise(harness.chatTurns.interrupt(turnId), (cause) => cause);
+        return interrupted.match(
+            (outcome) => c.json<InterruptTurnResponse>({ turnId, outcome: outcome.kind }),
+            (cause) => internalError(c, cause, "interrupt a chat turn"),
+        );
     });
 
     routes.post("/:analysisId/threads/:threadId/chat", runtime, async (c) => {
@@ -789,20 +823,50 @@ export function runningTurnsOf(live: readonly LiveTurn[]): Map<string, string> {
     return turns;
 }
 
-/** The turn and ask fields that a thread on the wire carries. */
-export type ThreadActivity = Pick<ThreadSummary, "runningTurnId" | "pendingAsks">;
+/** The turn, ask, and attention fields that a thread on the wire carries. */
+export type ThreadActivity = Pick<ThreadSummary, "runningTurnId" | "pendingAsks" | "attention">;
+
+/** The width of the reads of the attention of a list of analyses. */
+const ATTENTION_READ_WIDTH = 4;
+
+/**
+ * The attention of each thread of the analyses that waits for a person, by thread id. One read for each analysis, at
+ * most {@link ATTENTION_READ_WIDTH} at one time. The work surface rejects when a read fails.
+ */
+export function readThreadAttention(work: Pick<WorkSurface, "attention">, analysisIds: readonly string[]): ResultAsync<Map<string, ThreadAttention>, unknown> {
+    const queue = [...new Set(analysisIds)];
+    const found = new Map<string, ThreadAttention>();
+    const worker = async (): Promise<void> => {
+        for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
+            for (const entry of await work.attention(next)) found.set(entry.threadId, entry.attention);
+        }
+    };
+    const workers = Array.from({ length: Math.min(ATTENTION_READ_WIDTH, queue.length) }, () => worker());
+    return ResultAsync.fromPromise(
+        Promise.all(workers).then(() => found),
+        (cause) => cause,
+    );
+}
 
 /**
  * The reader of the {@link ThreadActivity} of any thread, from the running turns of the registry
  * (`runningTurnsByThread`) and the pending asks of the ledger. It counts `pending` one time, thus a response
  * over many threads costs one ask read and no read for each thread.
  */
-export function threadActivityOf(pending: readonly PendingAsk[], runningTurns: ReadonlyMap<string, string>): (threadId: string) => ThreadActivity {
+export function threadActivityOf(
+    pending: readonly PendingAsk[],
+    runningTurns: ReadonlyMap<string, string>,
+    attention: ReadonlyMap<string, ThreadAttention>,
+): (threadId: string) => ThreadActivity {
     const asksByThread = new Map<string, number>();
     for (const ask of pending) {
         if (ask.threadId !== null) asksByThread.set(ask.threadId, (asksByThread.get(ask.threadId) ?? 0) + 1);
     }
-    return (threadId) => ({ runningTurnId: runningTurns.get(threadId) ?? null, pendingAsks: asksByThread.get(threadId) ?? 0 });
+    return (threadId) => ({
+        runningTurnId: runningTurns.get(threadId) ?? null,
+        pendingAsks: asksByThread.get(threadId) ?? 0,
+        attention: attention.get(threadId) ?? null,
+    });
 }
 
 /** A thread on the wire. An absent value omits its key, as the Cortex `ThreadPayload` does. */

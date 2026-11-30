@@ -80,6 +80,7 @@ function fakePausedWork(
         },
         listByAnalyses: () => Promise.resolve([]),
         threadsWaitingForPerson: () => Promise.resolve([]),
+        attention: () => Promise.resolve([]),
         stop: (session, workId) => {
             const work = items.find((item) => item.workId === workId && item.analysisId === session.scope.analysisId);
             if (work === undefined) return Promise.resolve({ kind: "not_found" });
@@ -214,6 +215,7 @@ describe("GET {A}/paused-work", () => {
             list: () => Promise.reject(new Error("relation cortex_paused_work does not exist")),
             listByAnalyses: () => Promise.resolve([]),
             threadsWaitingForPerson: () => Promise.resolve([]),
+            attention: () => Promise.resolve([]),
             stop: () => Promise.resolve({ kind: "not_found" }),
             resume: () => Promise.resolve({ kind: "not_found" }),
             hold: () => Promise.resolve({ kind: "not_found" }),
@@ -315,6 +317,7 @@ describe("GET /api/v1/paused-work", () => {
             list: () => Promise.reject(new Error("relation cortex_paused_work does not exist")),
             listByAnalyses: () => Promise.resolve([]),
             threadsWaitingForPerson: () => Promise.resolve([]),
+            attention: () => Promise.resolve([]),
             stop: () => Promise.resolve({ kind: "not_found" }),
             resume: () => Promise.resolve({ kind: "not_found" }),
             hold: () => Promise.resolve({ kind: "not_found" }),
@@ -355,6 +358,7 @@ describe("POST {A}/paused-work/:workId/resume", () => {
             list: () => Promise.resolve([PAUSED_RUN]),
             listByAnalyses: () => Promise.resolve([]),
             threadsWaitingForPerson: () => Promise.resolve([]),
+            attention: () => Promise.resolve([]),
             stop: () => Promise.resolve({ kind: "not_found" }),
             resume: () => Promise.resolve({ kind: "refused", reason: "only the subject can renew" }),
             hold: () => Promise.resolve({ kind: "not_found" }),
