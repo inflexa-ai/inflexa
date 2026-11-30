@@ -51,6 +51,7 @@ function fakeThread(withdraw: WithdrawResponse["kind"] = "withdrawn"): FakeThrea
         event: (event) => channel.send(event),
         streamThread: () => okAsync(channel.frames),
         fetchBackground: () => okAsync({ items: [], total: 0, page: 0, perPage: 0, hasMore: false }),
+        fetchAgents: () => okAsync({ agents: [], total: 0, page: 0, perPage: 0, hasMore: false }),
         fetchTurn: () => errAsync({ type: "http", status: 404, body: { error: "not_found", message: "Turn not found." } }),
         sleep: (_ms, signal) => new Promise((resolve) => signal.addEventListener("abort", () => resolve(), { once: true })),
         postMessage: (_analysisId, _threadId, messageId) => okAsync({ messageId, turnId: "turn-1", disposition: "queued" as const }),

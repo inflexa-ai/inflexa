@@ -51,7 +51,7 @@ import { getLogger } from "../../lib/log.ts";
 import { runAfter } from "../../lib/timer.ts";
 import { isKnownPart, isSubAgentEvent, readFileReference, readPlanCard, readPresentation, subAgentActivityLabel } from "../../modules/harness/chat_printer.ts";
 import { leaderSeq, sequenceLabel } from "../keymap.ts";
-import { agentInstances, agentKindOfTool, clearAgentInstances } from "./agents.ts";
+import { agentInstances, agentKindOfTool, clearAgentInstances, DEFAULT_AGENTS_OPTS, refreshAgentInstances, type AgentsOpts } from "./agents.ts";
 import { clearTurnAsks, pushAsk, settleAsk } from "./asks.ts";
 import { clearBackground, setBackgroundItems, upsertBackgroundItem } from "./background.ts";
 import { clearTurnPause, notePausePart, pausePartOf } from "./pauses.ts";
@@ -1036,21 +1036,24 @@ export async function loadMessages(analysisId: string, sessionId: string, opts: 
 export type LoadResult = { readonly kind: "mounted"; readonly cursor: string | null } | { readonly kind: "failed" } | { readonly kind: "superseded" };
 
 /** The reads of {@link pollOpenThread}. Tests replace each one. */
-export type ThreadPollOpts = {
+export type ThreadPollOpts = AgentsOpts & {
     /** The row of a thread, or `null` when it has no live row. Real: {@link fetchThread}. */
     readonly fetchThread: (analysisId: string, threadId: string) => ResultAsync<ThreadSummary | null, ClientError>;
 };
 
 /** The production {@link ThreadPollOpts}. */
-export const DEFAULT_THREAD_POLL_OPTS: ThreadPollOpts = { fetchThread: (analysisId, threadId) => fetchThread(analysisId, threadId) };
+export const DEFAULT_THREAD_POLL_OPTS: ThreadPollOpts = { ...DEFAULT_AGENTS_OPTS, fetchThread: (analysisId, threadId) => fetchThread(analysisId, threadId) };
 
 /**
- * Read the row of the open thread at a tick of the poll, for the rail: its title and its activity. The stream of
- * the thread carries the turns, thus the poll reads no transcript.
+ * Read the row and the agent instances of the open thread at a tick of the poll, for the rail: its title, its
+ * activity, and the state of each instance. The stream of the thread carries the turns, thus the poll reads no
+ * transcript. The two reads start together.
  */
 export async function pollOpenThread(analysisId: string, threadId: string, opts: ThreadPollOpts = DEFAULT_THREAD_POLL_OPTS): Promise<void> {
+    const agents = refreshAgentInstances(analysisId, threadId, opts);
     const row = await opts.fetchThread(analysisId, threadId);
     if (row.isOk()) publishThreadRow(threadId, row.value);
+    await agents;
 }
 
 // True from the moment an in-flight `retract` passes its entry gate until its `finally`. Folded into
@@ -1099,7 +1102,7 @@ function closeTurnState(): void {
 }
 
 /** How the stream of the open thread reaches the server. Tests replace each call. Production callers omit the argument. */
-export type ThreadStreamOpts = {
+export type ThreadStreamOpts = AgentsOpts & {
     /** The events of the thread after `after`: `GET {T}/stream` with `Last-Event-ID`. Real: {@link streamThread}. */
     readonly streamThread: (
         analysisId: string,
@@ -1117,6 +1120,7 @@ export type ThreadStreamOpts = {
 
 /** The production {@link ThreadStreamOpts}. */
 export const DEFAULT_THREAD_STREAM_OPTS: ThreadStreamOpts = {
+    ...DEFAULT_AGENTS_OPTS,
     streamThread: (analysisId, threadId, after, signal) => streamThread(analysisId, threadId, after, signal),
     fetchBackground: (analysisId, threadId) => fetchBackground(analysisId, threadId),
     fetchTurn: (analysisId, threadId, turnId) => fetchEndedTurn(analysisId, threadId, turnId),
@@ -1252,10 +1256,14 @@ async function applyThreadEvent(event: ThreadStreamEvent, stream: NonNullable<ty
             return;
         }
         case "item":
+            // An item from an instance changes its state, for example an ask. The poll reads the rest.
+            if (event.source.startsWith(INSTANCE_SOURCE_PREFIX)) void refreshAgentInstances(stream.analysisId, stream.threadId, opts);
             if (event.kind === AGENT_PROGRESS_KIND) applyAgentProgress(event.source, event.state, event.display.detail ?? event.display.title);
             else applyItemState(event.itemId, event.state);
             return;
         case "background-item":
+            // A call that sends to an instance starts or ends the turn of the instance.
+            if (agentKindOfTool(event.item.title) !== undefined) void refreshAgentInstances(stream.analysisId, stream.threadId, opts);
             upsertBackgroundItem(event.item);
             noteBackgroundState(event.item);
             return;

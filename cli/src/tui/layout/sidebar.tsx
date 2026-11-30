@@ -46,6 +46,8 @@ import { useWorkspace } from "../contexts/workspace.ts";
 import type { AnchorView } from "../../api/analyses.ts";
 import type { ThreadAttention, ThreadSummary } from "../../api/conversation.ts";
 import { openThreadAttention } from "../hooks/conversation.ts";
+import { agentInstances } from "../hooks/agents.ts";
+import type { AgentInstance } from "../../api/conversation.ts";
 import type { RunSummary, StagingProgress } from "../../api/runs.ts";
 import { formatIecBytes } from "../../lib/bytes.ts";
 
@@ -575,6 +577,28 @@ function Section(props: { label: string; value?: string; children: JSX.Element; 
     );
 }
 
+/** The glyph, the role, and the word of each state of an agent instance. An instance that asks waits for an answer of the chat agent. */
+const AGENT_STATE_VIEW: Readonly<Record<AgentInstance["state"], { glyph: string; role: keyof ThemeColors; word: string }>> = {
+    working: { glyph: GLYPHS.circleHalf, role: "warning", word: "works" },
+    asking: { glyph: GLYPHS.warning, role: "warning", word: "waits for answer" },
+    idle: { glyph: GLYPHS.circleHollow, role: "fgMuted", word: "idle" },
+};
+
+/** One agent instance of the open thread: its state, its handle, and its generation, the count of its reports. */
+export function AgentRow(props: { agent: AgentInstance }): JSX.Element {
+    const view = (): { glyph: string; role: keyof ThemeColors; word: string } => AGENT_STATE_VIEW[props.agent.state];
+    return (
+        <text>
+            <Fg role={view().role}>{`${view().glyph} `}</Fg>
+            <Fg role="fg">{props.agent.handle}</Fg>
+            <Sep />
+            <Fg role="fgMuted">{view().word}</Fg>
+            <Sep />
+            <Fg role="fgMuted">{`gen ${props.agent.generation}`}</Fg>
+        </text>
+    );
+}
+
 /**
  * The toggleable sidebar (full-height; spans the main row beside both the stream and the input).
  * Fixed width (`size.railWidth`), NOT mouse-resizable. Six sections in fixed order — SESSION,
@@ -856,6 +880,14 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                         )}
                     </Show>
                 </Section>
+
+                {/* AGENTS: the agent instances of the open thread, each a child thread of the conversation.
+                    The section disappears while the thread has none. */}
+                <Show when={agentInstances().length > 0}>
+                    <Section label="AGENTS">
+                        <For each={agentInstances()}>{(agent) => <AgentRow agent={agent} />}</For>
+                    </Section>
+                </Show>
 
                 <Section label="ANALYSIS" value={ws.analysis?.name}>
                     {/* The name rides the label row (or stacks under it, both via Section); only the

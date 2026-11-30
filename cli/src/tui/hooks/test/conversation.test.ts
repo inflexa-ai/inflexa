@@ -49,7 +49,7 @@ import { __resetBootForTest, __setBootStateForTest, type BootState } from "../bo
 import { activeAsk, queuedCount } from "../asks.ts";
 import { __resetNoticesForTest, currentNotice } from "../notice.ts";
 import { backgroundItems } from "../background.ts";
-import { setAgentInstances } from "../agents.ts";
+import { agentInstances, refreshAgentInstances, setAgentInstances } from "../agents.ts";
 import { chatStatus, modelRetry, type ModelRetryStatus } from "../status.ts";
 import { isKnownPart, readFileReference, readPlanCard, readPresentation } from "../../../modules/harness/chat_printer.ts";
 import type { LiveAskPart, LiveTextPart, LiveToolCallPart, Part } from "../../../types/session.ts";
@@ -193,6 +193,7 @@ function fakeServer(end: End, drive: (emit: Emit, sendFrame: SendFrame) => void 
         },
         streamThread: () => okAsync(channel.frames),
         fetchBackground: () => okAsync({ items: [], total: 0, page: 0, perPage: 0, hasMore: false }),
+        fetchAgents: () => okAsync({ agents: [], total: 0, page: 0, perPage: 0, hasMore: false }),
         fetchTurn: (analysisId, threadId, turnId) => okAsync({ turnId, threadId, analysisId, startedAt: "2026-10-02T00:00:00.000Z", ...end }),
         // The fake stream never breaks, thus a wait ends only with the stream.
         sleep: (_ms, signal) => new Promise((resolve) => signal.addEventListener("abort", () => resolve(), { once: true })),
@@ -2217,7 +2218,11 @@ describe("the stream of the thread is the one writer of the live state", () => {
     });
 
     test("a progress note of an instance is the activity line of the call that sends to it, and a later note replaces it", async () => {
-        const server = fakeServer(done(), async (emit) => {
+        const agents = [
+            { handle: "analogy", kind: "analogy" as const, threadId: "analogy-1", state: "working" as const, generation: 0 },
+            { handle: "planner", kind: "planner" as const, threadId: "planner-1", state: "working" as const, generation: 0 },
+        ];
+        const base = fakeServer(done(), async (emit) => {
             await emit({ type: "tool-started", source: ROOT, toolUseId: "tool-plan", name: "generate_plan" });
             await emit({
                 type: "tool-finished",
@@ -2237,11 +2242,9 @@ describe("the stream of the thread is the one writer of the live state", () => {
                 backgroundCallId: "call-2",
             });
         });
+        const server: FakeServer = { ...base, fetchAgents: () => okAsync({ agents, total: 2, page: 0, perPage: 2, hasMore: false }) };
         await run(server, "plan it");
-        setAgentInstances([
-            { handle: "analogy", kind: "analogy", threadId: "analogy-1", state: "working", generation: 0 },
-            { handle: "planner", kind: "planner", threadId: "planner-1", state: "working", generation: 0 },
-        ]);
+        setAgentInstances(agents);
         const progress = (text: string, cursor: string): ThreadStreamEvent => ({
             type: "item",
             itemId: "agent.progress:planner-1:1",
@@ -2346,10 +2349,57 @@ describe("the stream of the thread is the one writer of the live state", () => {
         expect(messages[0]?.delivery).toBe("not_delivered");
     });
 
-    test("the poll of the open thread gives its row to the rail and reads no transcript", async () => {
+    test("the poll of the open thread gives its row and its agent instances to the rail and reads no transcript", async () => {
         const row = conversationSummary({ id: SID, title: "Renamed" });
-        await pollOpenThread(AID, SID, { fetchThread: () => okAsync(row) });
+        const planner = { handle: "planner", kind: "planner" as const, threadId: "planner-1", state: "asking" as const, generation: 1 };
+        await pollOpenThread(AID, SID, {
+            fetchThread: () => okAsync(row),
+            fetchAgents: () => okAsync({ agents: [planner], total: 1, page: 0, perPage: 1, hasMore: false }),
+        });
         expect(messages.length).toBe(0);
+        expect(agentInstances()).toEqual([planner]);
+    });
+
+    test("an item from an instance reads the agent list again, and a swap drops a read of the old thread", async () => {
+        const planner = { handle: "planner", kind: "planner" as const, threadId: "planner-1", state: "asking" as const, generation: 0 };
+        const reads: string[] = [];
+        const server: FakeServer = {
+            ...fakeServer(done()),
+            fetchAgents: (_analysisId, threadId) => {
+                reads.push(threadId);
+                return okAsync({ agents: [planner], total: 1, page: 0, perPage: 1, hasMore: false });
+            },
+        };
+        void openThreadStream(AID, SID, server);
+        await server.event({
+            type: "item",
+            itemId: "agent.ask:1",
+            kind: "agent.ask",
+            source: "instance:planner-1",
+            display: { title: "planner asks", detail: "Which organism?" },
+            state: "queued",
+            cursor: "c1",
+        });
+        // The read runs beside the stream, thus it lands one task later.
+        await Promise.sleep(0);
+        expect(reads).toEqual([SID]);
+        expect(agentInstances()).toEqual([planner]);
+
+        let release: () => void = () => undefined;
+        const late = refreshAgentInstances(AID, SID, {
+            fetchAgents: () =>
+                ResultAsync.fromSafePromise(new Promise<void>((resolve) => (release = resolve))).map(() => ({
+                    agents: [planner],
+                    total: 1,
+                    page: 0,
+                    perPage: 1,
+                    hasMore: false,
+                })),
+        });
+        resetHotState();
+        release();
+        await late;
+        expect(agentInstances()).toEqual([]);
     });
 
     test("a swap stops the stream, and a late event of the old thread writes nothing", async () => {
