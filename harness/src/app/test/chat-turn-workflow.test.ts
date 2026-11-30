@@ -1245,6 +1245,13 @@ describe("a chat turn as a workflow", () => {
             expect((await readAll(next))[0]).toMatchObject({ type: "message-start", role: "user", messageId, origin: "user" });
             expect(reader.events().find((event) => event.type === "turn-started" && event.turnId === next)).toMatchObject({ origin: "user" });
             expect(startedTurns.filter((turn) => turn.turnId === next).map((turn) => turn.origin)).toEqual(["user"]);
+            // A reload shows the queued message one time, the same as the live view.
+            const stored = await transcriptOf(threadId);
+            expect(stored.filter((message) => message.role === "user" && textPartsOf(message) === "the queued question")).toHaveLength(1);
+            expect(rowsOfModel((await createThreadHistory(rig.pool).loadAll(threadId))._unsafeUnwrap())).toEqual([
+                "user:the first question",
+                "user:the queued question",
+            ]);
         } finally {
             await reader.stop();
         }
@@ -3696,3 +3703,13 @@ describe("the attention of a thread", () => {
         }
     }, 30_000);
 });
+
+/** The text of each stored user row of a thread that a person wrote, in order. */
+function rowsOfModel(groups: readonly (readonly { readonly message: { readonly role: string; readonly content: unknown } }[])[]): string[] {
+    return groups.flat().flatMap((row) => {
+        if (row.message.role !== "user") return [];
+        const content = row.message.content;
+        const text = typeof content === "string" ? content : Array.isArray(content) ? content.map((part: { text?: string }) => part.text ?? "").join("") : "";
+        return text.startsWith("[") || text.startsWith("This is a system") || text.length === 0 ? [] : [`user:${text}`];
+    });
+}
