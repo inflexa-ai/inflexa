@@ -1,18 +1,28 @@
 # Spec Delta
 
+## Purpose
+
+Analysis plans are produced by the planner agent instance of a thread. `generate_plan`
+(`src/tools/research/generate-plan.ts`) sends a message to the instance and runs its turn
+as a background call. The planner drives its loop through `runWithSalvage`, and it
+communicates its result only through tool calls. Its text reply is discarded, and the
+tool selects the outcome from the recorded results of the terminal tool calls. The
+terminal set is `submit_plan` and `report_blocker`. `ask` and `progress` send to the
+parent thread and record no outcome. The whole turn is bounded by one wall-clock guard,
+merged with the abort signal of the caller.
+
 ## MODIFIED Requirements
 
 ### Requirement: The tool returns a typed outcome and never throws
 
-The tool SHALL translate the recorded outcome into a `PlanningAgentOutput` whose
-`event` is one of `"plan_complete"` or `"error"`, and
-SHALL return it as a data result (`ok(...)`) in every case — it SHALL NOT throw.
+The planner turn SHALL translate the recorded outcome into a `PlanningAgentOutput` whose
+`event` is one of `"plan_complete"` or `"error"`, and it SHALL NOT throw. The
+`PlanningAgentOutput` is the report that the `call.done` item of the parent call carries
+(see the agent-instances capability).
 
 The tool SHALL also **record** that outcome through an injected `Logger`, exactly once per
 invocation, carrying the outcome kind, the elapsed wall-clock of the invocation, and the
-`analysisId`. Returning the outcome is not recording it: `generate_plan` is a conversation-layer
-tool that runs outside a workflow, so it writes no ledger row and owns no durable stream, and the returned
-string is otherwise the entire evidence that the tool ran at all.
+`analysisId`.
 
 The record's level SHALL follow the outcome rather than the return type, which is uniformly
 `ok(...)`: a submitted plan is the tool working as designed and
@@ -28,7 +38,7 @@ without any other context.
 #### Scenario: Successful plan
 
 - **WHEN** the planner submits a valid plan
-- **THEN** the output is `{ event: "plan_complete", planId, plan, claims? }`
+- **THEN** the report in the `call.done` item of the parent call is `{ event: "plan_complete", planId, plan, claims? }`
 - **AND** the `plan` of the output is the outline of the plan that `read_plan` gives with no step id
 - **AND** the `plan` of the output has no `grounding.settings` on a step, because the stored plan and the plan card hold them
 - **AND** `claims` gives the id, the title, and the strength of each claim view that the stored plan keeps
@@ -36,8 +46,8 @@ without any other context.
 
 #### Scenario: Clarification needed
 
-- **WHEN** the planner needs a fact that it cannot infer
-- **THEN** it calls `ask`, its run waits for the answer, and the output has no clarification event
+- **WHEN** the planner calls `ask`
+- **THEN** the inbox of the parent holds one `agent.ask` item, and the turn of the instance waits for the answer
 
 #### Scenario: Blocker or failure
 

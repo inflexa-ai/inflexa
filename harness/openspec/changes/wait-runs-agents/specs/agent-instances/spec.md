@@ -34,7 +34,7 @@ The handle of an instance is its kind, and `kind:key` for a key that is not `def
 
 ### Requirement: A message to an instance runs its turn as a background call
 
-`generate_plan` and `generate_analogy_report` MUST put an `agent.message` item into the inbox of the instance, with the sender and the text. They MUST then run one turn of the instance as a child workflow. The call MUST move to the background at once, and the model reads the placeholder of the call. A message to an instance whose turn runs and does not ask MUST be refused, and the refusal names the running call.
+`generate_plan` and `generate_analogy_report` MUST put an `agent.message` item with no wake flag into the inbox of the instance, with the sender and the text. They MUST then run one turn of the instance as a child workflow. The call MUST move to the background at once, and the model reads the placeholder of the call. A message to an instance whose turn runs and does not ask MUST be refused, and the refusal names the running call.
 
 #### Scenario: The call moves to the background at once
 
@@ -70,13 +70,30 @@ The result of the terminal tool of an instance (`submit_plan` with an accepted p
 
 ### Requirement: An ask blocks the instance until its parent answers
 
-The instance tool `ask({ question })` MUST put one `agent.ask` item with the wake flag into the inbox of the parent thread, with the handle, the generation, and the question. The call MUST then wait until an `agent.answer` item arrives in the inbox of the instance, and it MUST give the answer as its result. A message of the parent to an instance that asks, for example `generate_plan({ message })`, MUST become the `agent.answer` item.
+The instance tool `ask({ question })` MUST put one `agent.ask` item with the wake flag into the inbox of the parent thread, with the handle, the generation, and the question. The call MUST then wait until an `agent.answer` item arrives in the inbox of the instance, and it MUST give the answer as its result.
+
+#### Scenario: An ask wakes the parent
+
+- **GIVEN** a free conversation thread whose planner runs
+- **WHEN** the planner calls `ask` with "Which organism?"
+- **THEN** the inbox of the conversation holds one `agent.ask` item with the question, and a wake turn starts
+
+### Requirement: A message to an instance that asks is the answer
+
+A message of the parent to an instance that asks, for example `generate_plan({ message })`, MUST become the `agent.answer` item, with no wake flag. That call MUST return an acknowledgment, and it MUST start no background call.
+
+#### Scenario: The answering call is no background call
+
+- **GIVEN** a planner that waits in `ask`
+- **WHEN** the chat agent calls `generate_plan` with a message
+- **THEN** the call returns an acknowledgment at once, and the thread has no new background call
 
 #### Scenario: An answer ends the ask
 
 - **GIVEN** a planner that called `ask` with "Which organism?"
 - **WHEN** the chat agent calls `generate_plan` with the message "Mouse"
-- **THEN** the call of `ask` gives "Mouse", the planner continues in the same turn, and the second `generate_plan` call starts no turn
+- **THEN** the call of `ask` gives "Mouse", and the planner continues in the same turn
+- **AND** the second `generate_plan` call returns an acknowledgment, and it starts no turn and no background call
 
 ### Requirement: An ask takes one answer
 
@@ -108,11 +125,11 @@ Each item that an instance puts into its parent MUST render with a header: the h
 
 ### Requirement: The roster of a thread enters the conversation when it changes
 
-A turn of a thread with instances MUST give the roster of the thread as a context record: each instance with its handle and its state (`idle`, `working`, or `asking`). The turn MUST store the record only when its text differs from the latest roster record in the window. A thread with no instance gets no roster record.
+A turn of a thread with instances MUST give the roster of the thread as a context record of the kind `agent-roster` (see the chat-turn capability): each instance with its handle and its state (`idle`, `working`, or `asking`). The turn MUST store the record only when its text differs from the latest roster record in the window. A thread with no instance gets no roster record.
 
 #### Scenario: A new instance changes the roster
 
-- **GIVEN** a conversation with a roster record that names no instance
+- **GIVEN** a conversation with no roster record
 - **WHEN** the planner instance exists, and the next turn of the conversation starts
 - **THEN** the turn stores a roster record that names `planner`
 
