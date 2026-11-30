@@ -49,7 +49,8 @@ the tables.
   approved a plan means that its run started already.
 - **A computation that only you suggest** → ask first.
 
-Runs are asynchronous. Read their results on a later turn with \`inspect_run\`.
+Runs are asynchronous. The end of a run arrives as a notification, and
+\`inspect_run\` gives the details.
 
 ## Interpreting Results
 

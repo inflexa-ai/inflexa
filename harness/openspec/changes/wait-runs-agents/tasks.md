@@ -15,8 +15,8 @@ Base: the branch `feat/thread-stream` (PR #940, which holds PR #939). The coordi
 
 ## 2. `wait`
 
-- [ ] 2.1 The tool (inline), the subscription to the thread signal and the hub, the cap, the result shape, the items left `new`. Done when: a test shows a wait that ends on a put from another pool, a timeout, and a user message.
-- [ ] 2.2 Remove the wait mode of `inspect_run`, update its description and the spec `run-inspection`. Done when: the tool tests pass.
+- [x] 2.1 The tool (inline), the subscription to the thread signal and the hub, the cap, the result shape, the items left `new`. Done when: a test shows a wait that ends on a put from another pool, a timeout, and a user message.
+- [x] 2.2 Remove the wait mode of `inspect_run`, update its description and the spec `run-inspection`. Done when: the tool tests pass.
 
 ## 3. Run and profile events
 

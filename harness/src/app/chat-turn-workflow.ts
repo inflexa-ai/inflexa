@@ -48,7 +48,15 @@ import { firstItemKind, hasNewItems, putItem, readItemState, returnUnstoredItems
 import { allWithConcurrency } from "../lib/async-utils.js";
 import { defaultKindRegistry, type KindRegistry } from "../inbox/kinds.js";
 import { sendSignal, type SignalListener } from "../inbox/signals.js";
-import { createThreadWatches, readThread, readThreadCursor, type ReadThreadOptions, type ThreadCursor, type ThreadEvent } from "./thread-stream.js";
+import {
+    createThreadWatches,
+    readThread,
+    readThreadCursor,
+    type ReadThreadOptions,
+    type ThreadCursor,
+    type ThreadEvent,
+    type ThreadWatches,
+} from "./thread-stream.js";
 import { readAttention, type Attention } from "./attention.js";
 import { createTurnInbox } from "./turn-inbox.js";
 import { chatFrameOfPart, readCallParts } from "../background/call-parts.js";
@@ -243,6 +251,8 @@ export type ChatTurnWorkflowDeps = RunChatTurnDeps & {
     readonly signals?: () => SignalListener;
     /** The kinds of the inbox. Absent: the kinds of the harness. */
     readonly inboxKinds?: KindRegistry;
+    /** The watches of the threads, which the assembly shares with `wait`. Absent: the turns make their own. */
+    readonly watches?: ThreadWatches;
     /** The lease of a background call. Absent: the default of the background calls. */
     readonly backgroundLeaseMs?: number;
     /** The time limit of a background call. Absent: a background call has no time limit. */
@@ -301,7 +311,7 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
     const interrupts = createInterruptHub();
     // The thread of each turn that this process runs.
     const threadsOfTurns = new Map<string, string>();
-    const watches = createThreadWatches(deps.signals);
+    const watches = deps.watches ?? createThreadWatches(deps.signals);
     const kinds = deps.inboxKinds ?? defaultKindRegistry();
     const background = createBackgroundCalls({
         pool: deps.pool,

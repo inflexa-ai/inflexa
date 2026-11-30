@@ -23,6 +23,8 @@ import { approvePlan, type ApprovePlanInput, type ApprovePlanRefusal, type PlanA
 import { registerChatTurns, type ChatTurns, type OnTurnStarted } from "../app/chat-turn-workflow.js";
 import type { CredentialFor } from "../loop/turn-credentials.js";
 import { createSignalListener, type SignalListener } from "../inbox/signals.js";
+import { defaultKindRegistry } from "../inbox/kinds.js";
+import { createThreadWatches } from "../app/thread-stream.js";
 import { createWork, type WorkSurface } from "../app/work.js";
 import { createRunCanceler, type RunCanceler } from "../execution/run-canceler.js";
 import { createReportSessionRuntime, type ReportSessionRuntime } from "../app/report-session-runtime.js";
@@ -137,6 +139,7 @@ export type ConversationAssemblyDeps = Omit<
     | "registerSubAgent"
     | "syncSessionFile"
     | "referenceDownloads"
+    | "inbox"
 > & {
     /** The web-search engine of the host. The `web-search` connector uses it when its settings name no endpoint. */
     readonly webSearch?: WebSearchEngine;
@@ -502,6 +505,11 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
     // the tool that starts a session read one answer. No tool reads the precedence again.
     const eyes = resolveCompositionEyes(deps.eyes, conversation.chrome);
 
+    // The listener holds one connection of the pool, thus it opens at the first use in the process and not at the assembly.
+    let signalListener: SignalListener | undefined;
+    const signals = (): SignalListener => (signalListener ??= createSignalListener(conversation.pool, { logger: conversation.logger }));
+    const inboxKinds = defaultKindRegistry();
+    const threadWatches = createThreadWatches(signals);
     const conversationAgent = createConversationAgent({
         ...conversation,
         executeAnalysisWorkflow: executeAnalysis,
@@ -516,6 +524,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         syncSessionFile: deps.syncSessionFile,
         registerSubAgent: registerPausingSubAgent,
         referenceDownloads: deps.referenceDownloads,
+        inbox: { kinds: inboxKinds, watches: threadWatches },
     });
 
     // The report agent is a singleton over the conversation deps, the same way the
@@ -579,14 +588,14 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         report: reportAgent,
     };
     const agentResolver = createThreadAgentResolver(agents);
-    // The listener holds one connection of the pool, thus it opens at the first turn of the process and not at the assembly.
-    let signalListener: SignalListener | undefined;
     const {
         background: callsOfProcess,
         wakeWaiting,
         ...chatTurns
     } = registerChatTurns({
-        signals: () => (signalListener ??= createSignalListener(conversation.pool, { logger: conversation.logger })),
+        signals,
+        inboxKinds,
+        watches: threadWatches,
         pool: conversation.pool,
         logger: conversation.logger,
         provenance: deps.provenance,

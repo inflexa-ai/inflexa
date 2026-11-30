@@ -10,23 +10,6 @@ import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import { readFixture } from "../../lib/__fixtures__/fixture-runner.js";
 import { resolveLibraryIdTool } from "../context7-docs.js";
 import { createInspectRunTool, type InspectRunQuerier } from "../inspect-run.js";
-import { presentAt } from "../../../lib/present.js";
-
-/** A fake inspect clock: it starts at zero, and every wait adds the asked milliseconds without delay. */
-function steppedClock(): { readonly value: number; now: () => number; wait: (ms: number) => Promise<void> } {
-    const state = { value: 0 };
-    return {
-        get value() {
-            return state.value;
-        },
-        now: () => state.value,
-        wait: (ms) => {
-            state.value += ms;
-
-            return Promise.resolve();
-        },
-    };
-}
 
 const realFetch = globalThis.fetch;
 
@@ -149,13 +132,17 @@ describe("inspectRun (dependency-bearing factory)", () => {
         expect(result).toMatchObject({ total: 2, page: 2, pageSize: 1, hasMore: false });
     });
 
-    it("rejects targeted pagination and list-mode waits in its input contract", () => {
+    it("rejects targeted pagination in its input contract", () => {
         const tool = createInspectRunTool(poolReturning([]));
 
         expect(tool.inputSchema.safeParse({ runId: "run-1", page: 1 }).success).toBe(false);
-        expect(tool.inputSchema.safeParse({ waitForTerminalSeconds: 1 }).success).toBe(false);
-        expect(tool.inputSchema.safeParse({ runId: "run-1", waitForTerminalSeconds: 0 }).success).toBe(false);
-        expect(tool.inputSchema.safeParse({ runId: "run-1", waitForTerminalSeconds: 31 }).success).toBe(false);
+    });
+
+    it("has no wait mode", () => {
+        const tool = createInspectRunTool(poolReturning([]));
+
+        expect(tool.jsonSchema).not.toHaveProperty("properties.waitForTerminalSeconds");
+        expect(tool.description).toContain("call wait");
     });
 
     it("advertises synthesisPath for a run whose synthesis was produced", async () => {
@@ -306,9 +293,7 @@ describe("inspectRun (dependency-bearing factory)", () => {
         const pool = poolForRunDetail(runRow({ status: "running", synthesis_status: "produced", completed_at: null }), [stepRow({ status: "completed" })]);
         const { ctx } = makeToolContext();
 
-        const result = (
-            await createInspectRunTool(pool, { now: () => Date.parse("2026-01-01T00:00:05.000Z"), wait: async () => {} }).execute({ runId: "run-1" }, ctx)
-        )._unsafeUnwrap();
+        const result = (await createInspectRunTool(pool, () => Date.parse("2026-01-01T00:00:05.000Z")).execute({ runId: "run-1" }, ctx))._unsafeUnwrap();
         if (!("elapsedMs" in result)) throw new Error("expected the running-state variant");
 
         expect(result.inspectionState).toBe("in_progress");
@@ -348,112 +333,10 @@ describe("inspectRun (dependency-bearing factory)", () => {
         expect(paused.steps.map((step) => step.summaryPath)).toEqual([undefined, undefined]);
     });
 
-    it("returns at once from a wait on a run that waits in a pause", async () => {
-        let waits = 0;
-        const pool = poolForRunDetail(runRow({ status: "running", completed_at: null }), [], [pauseRow()]);
-        const { ctx } = makeToolContext();
-
-        const result = (
-            await createInspectRunTool(pool, {
-                now: () => 0,
-                wait: () => {
-                    waits++;
-
-                    return Promise.resolve();
-                },
-            }).execute({ runId: "run-1", waitForTerminalSeconds: 30 }, ctx)
-        )._unsafeUnwrap();
-
-        expect(result).toMatchObject({ inspectionState: "paused", wait: { requestedSeconds: 30, cutoffReached: false } });
-        expect(waits).toBe(0);
-    });
-
-    it("ends a wait when a workflow of the running run pauses", async () => {
-        let pauseReads = 0;
-        const clock = steppedClock();
-        const pool: InspectRunQuerier = {
-            query: (queryOrConfig) => {
-                const text = typeof queryOrConfig === "string" ? queryOrConfig : queryOrConfig.text;
-                if (text.includes("cortex_step_executions")) return Promise.resolve({ rows: [], rowCount: 0 });
-                if (text.includes("cortex_paused_work")) {
-                    pauseReads += 1;
-                    const rows = pauseReads === 1 ? [] : [pauseRow()];
-                    return Promise.resolve({ rows, rowCount: rows.length });
-                }
-                return Promise.resolve({ rows: [runRow({ status: "running", completed_at: null })], rowCount: 1 });
-            },
-        };
-        const { ctx } = makeToolContext();
-
-        const result = (
-            await createInspectRunTool(pool, { now: clock.now, wait: clock.wait }).execute({ runId: "run-1", waitForTerminalSeconds: 30 }, ctx)
-        )._unsafeUnwrap();
-
-        expect(result).toMatchObject({ inspectionState: "paused", wait: { requestedSeconds: 30, cutoffReached: false } });
-        expect(pauseReads).toBe(2);
-        expect(clock.value).toBeLessThan(30_000);
-    });
-
     it("reports a missing run as an explicit success state", async () => {
         const { ctx } = makeToolContext();
         const missingPool: Querier = { query: () => Promise.resolve({ rows: [], rowCount: 0 }) };
         const missing = (await createInspectRunTool(missingPool).execute({ runId: "missing" }, ctx))._unsafeUnwrap();
         expect(missing).toMatchObject({ inspectionState: "not_found" });
-    });
-
-    it("waits until a running run becomes terminal", async () => {
-        const rows = [runRow({ status: "running", completed_at: null }), runRow({ status: "completed" })];
-        let reads = 0;
-        const clock = steppedClock();
-        const pool: InspectRunQuerier = {
-            query: (queryOrConfig) => {
-                const text = typeof queryOrConfig === "string" ? queryOrConfig : queryOrConfig.text;
-                if (text.includes("cortex_step_executions") || text.includes("cortex_paused_work") || text.includes("cortex_artifacts"))
-                    return Promise.resolve({ rows: [], rowCount: 0 });
-                const row = presentAt(rows, Math.min(reads++, rows.length - 1));
-                return Promise.resolve({ rows: [row], rowCount: 1 });
-            },
-        };
-        const { ctx } = makeToolContext();
-
-        const result = (
-            await createInspectRunTool(pool, { now: clock.now, wait: clock.wait }).execute({ runId: "run-1", waitForTerminalSeconds: 30 }, ctx)
-        )._unsafeUnwrap();
-
-        expect(result).toMatchObject({
-            inspectionState: "terminal",
-            wait: { requestedSeconds: 30, cutoffReached: false },
-        });
-        expect(reads).toBe(2);
-    });
-
-    it("returns in progress when the bounded wait reaches its cutoff", async () => {
-        const clock = steppedClock();
-        const pool = poolForRunDetail(runRow({ status: "running", completed_at: null }), []);
-        const { ctx } = makeToolContext();
-
-        const result = (
-            await createInspectRunTool(pool, { now: clock.now, wait: clock.wait }).execute({ runId: "run-1", waitForTerminalSeconds: 2 }, ctx)
-        )._unsafeUnwrap();
-
-        expect(result).toMatchObject({
-            inspectionState: "in_progress",
-            wait: { requestedSeconds: 2, cutoffReached: true },
-        });
-    });
-
-    it("propagates cancellation from a bounded wait", async () => {
-        const aborted = new DOMException("aborted", "AbortError");
-        const pool = poolForRunDetail(runRow({ status: "running", completed_at: null }), []);
-        const { ctx } = makeToolContext();
-
-        await expect(
-            createInspectRunTool(pool, {
-                now: () => 0,
-                wait: () => {
-                    return Promise.reject(aborted);
-                },
-            }).execute({ runId: "run-1", waitForTerminalSeconds: 2 }, ctx),
-        ).rejects.toBe(aborted);
     });
 });

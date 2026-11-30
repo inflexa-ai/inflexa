@@ -84,6 +84,9 @@ import type { ScriptRuntime } from "../tools/script/run-script.js";
 import { createScriptFileTools } from "../tools/script/file-tools.js";
 import { createScriptScratch } from "../tools/script/scratch.js";
 import { conversationSessionDir } from "../workspace/paths.js";
+import type { ThreadWatches } from "../app/thread-stream.js";
+import type { KindRegistry } from "../inbox/kinds.js";
+import { createWaitTool } from "../tools/wait.js";
 
 /** Canonical agent id — the single source of truth. */
 export const CONVERSATION_AGENT_ID = "conversation-agent" as const;
@@ -202,6 +205,10 @@ export type ConversationAgentDeps = EnvironmentStorePaths & {
      * it, the link pass returns at once.
      */
     readonly extendAnalysisFarm?: ExtendAnalysisFarm;
+    /** The inbox of the threads, which `wait` reads. The assembly gives it. Absent: the agent has no `wait`. */
+    readonly inbox?: { readonly kinds: KindRegistry; readonly watches: ThreadWatches };
+    /** The cap of one `wait` in seconds. Absent: `WAIT_CAP_SECONDS`. */
+    readonly waitCapSeconds?: number;
 };
 
 /**
@@ -289,6 +296,7 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
         },
         deps.registerSubAgent,
     );
+    const waitTool = deps.inbox === undefined ? undefined : createWaitTool({ pool, ...deps.inbox, capSeconds: deps.waitCapSeconds });
     const executeAnalysisDeps = {
         pool,
         services,
@@ -338,6 +346,7 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
             }),
             // Execution.
             createInspectRunTool(pool),
+            ...(waitTool === undefined ? [] : [waitTool]),
             // The dataset's own record. No file backs it — the DB row is the only copy.
             createInspectDataProfileTool(pool),
             generatePlanTool,
