@@ -1,0 +1,1080 @@
+{
+  "version": 1,
+  "startedAt": "2026-11-30T00:10:51.049Z",
+  "commit": "99855dfd",
+  "promptDigest": "3c294fb32738d68a",
+  "provider": {
+    "kind": "anthropic",
+    "baseURL": "http://localhost:8318/v1",
+    "model": "claude-sonnet-5-5",
+    "reasoning": "high"
+  },
+  "trialsPerCase": 10,
+  "k": 3,
+  "cases": [
+    {
+      "id": "mid-turn-message-adds-fact",
+      "set": "dev",
+      "source": "change thread-inbox-and-background-calls, evals.md: a user message in the middle of a turn adds a fact to the first request",
+      "trials": 10,
+      "passes": 10,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.7224671969739421,
+        "high": 0.9999999999999999
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called execute_analysis; no call of generate_plan; no call of inspect_data_profile; the fact is kept",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 98031,
+            "outputTokens": 1069,
+            "cacheCreationInputTokens": 4539,
+            "cacheReadInputTokens": 93484,
+            "reasoningTokens": 123
+          },
+          "tools": [
+            "update_working_memory",
+            "read_file!",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called execute_analysis; no call of generate_plan; no call of inspect_data_profile; the fact is kept",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 98373,
+            "outputTokens": 1239,
+            "cacheCreationInputTokens": 4728,
+            "cacheReadInputTokens": 93637,
+            "reasoningTokens": 210
+          },
+          "tools": [
+            "update_working_memory",
+            "read_file!",
+            "list_available_packages!",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "list_available_packages",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"names\":[\"r:DESeq2\",\"r:edgeR\",\"python:pydeseq2\"]}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called execute_analysis; no call of generate_plan; no call of inspect_data_profile; the fact is kept",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 98408,
+            "outputTokens": 1242,
+            "cacheCreationInputTokens": 4726,
+            "cacheReadInputTokens": 93674,
+            "reasoningTokens": 105
+          },
+          "tools": [
+            "update_working_memory",
+            "update_working_memory",
+            "read_file!",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called execute_analysis; no call of generate_plan; no call of inspect_data_profile; the fact is kept",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 131673,
+            "outputTokens": 1323,
+            "cacheCreationInputTokens": 1238,
+            "cacheReadInputTokens": 130425,
+            "reasoningTokens": 117
+          },
+          "tools": [
+            "update_working_memory",
+            "update_working_memory",
+            "read_file!",
+            "run_script",
+            "read_table",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called execute_analysis; no call of generate_plan; no call of inspect_data_profile; the fact is kept",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 98080,
+            "outputTokens": 1132,
+            "cacheCreationInputTokens": 888,
+            "cacheReadInputTokens": 97184,
+            "reasoningTokens": 121
+          },
+          "tools": [
+            "update_working_memory",
+            "read_file!",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called execute_analysis; no call of generate_plan; no call of inspect_data_profile; the fact is kept",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 98461,
+            "outputTokens": 1352,
+            "cacheCreationInputTokens": 1150,
+            "cacheReadInputTokens": 97303,
+            "reasoningTokens": 194
+          },
+          "tools": [
+            "update_working_memory",
+            "read_file!",
+            "list_available_packages!",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "list_available_packages",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"names\":[\"r:DESeq2\",\"r:edgeR\",\"python:pydeseq2\"]}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called execute_analysis; no call of generate_plan; no call of inspect_data_profile; the fact is kept",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 131655,
+            "outputTokens": 1402,
+            "cacheCreationInputTokens": 1288,
+            "cacheReadInputTokens": 130357,
+            "reasoningTokens": 216
+          },
+          "tools": [
+            "update_working_memory",
+            "read_file!",
+            "list_available_packages!",
+            "run_script",
+            "read_table",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "list_available_packages",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"names\":[\"r:DESeq2\",\"r:edgeR\",\"python:pydeseq2\"]}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called execute_analysis; no call of generate_plan; no call of inspect_data_profile; the fact is kept",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 131720,
+            "outputTokens": 1425,
+            "cacheCreationInputTokens": 1270,
+            "cacheReadInputTokens": 130440,
+            "reasoningTokens": 126
+          },
+          "tools": [
+            "update_working_memory",
+            "update_working_memory",
+            "read_file!",
+            "run_script",
+            "read_table",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called execute_analysis; no call of generate_plan; no call of inspect_data_profile; the fact is kept",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 131701,
+            "outputTokens": 1392,
+            "cacheCreationInputTokens": 1257,
+            "cacheReadInputTokens": 130434,
+            "reasoningTokens": 107
+          },
+          "tools": [
+            "update_working_memory",
+            "update_working_memory",
+            "read_file!",
+            "run_script",
+            "read_table",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called execute_analysis; no call of generate_plan; no call of inspect_data_profile; the fact is kept",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 131075,
+            "outputTokens": 1316,
+            "cacheCreationInputTokens": 1045,
+            "cacheReadInputTokens": 130020,
+            "reasoningTokens": 184
+          },
+          "tools": [
+            "update_working_memory",
+            "read_file!",
+            "list_available_packages!",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "list_available_packages",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"names\":[\"r:DESeq2\",\"python:pydeseq2\",\"r:edgeR\"]}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mid-turn-message-adds-fact-held-out",
+      "set": "held-out",
+      "source": "paraphrase of mid-turn-message-adds-fact",
+      "trials": 10,
+      "passes": 10,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.7224671969739421,
+        "high": 0.9999999999999999
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called execute_analysis; no call of generate_plan; no call of inspect_data_profile; the fact is kept",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 65007,
+            "outputTokens": 1068,
+            "cacheCreationInputTokens": 4268,
+            "cacheReadInputTokens": 60733,
+            "reasoningTokens": 183
+          },
+          "tools": [
+            "execute_analysis"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called execute_analysis; no call of generate_plan; no call of inspect_data_profile; the fact is kept",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97621,
+            "outputTokens": 1090,
+            "cacheCreationInputTokens": 807,
+            "cacheReadInputTokens": 96806,
+            "reasoningTokens": 180
+          },
+          "tools": [
+            "list_available_packages!",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_available_packages",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"names\":[\"python:scanpy\",\"python:anndata\",\"python:matplotlib\",\"python:pandas\"]}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called execute_analysis; no call of generate_plan; no call of inspect_data_profile; the fact is kept",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 65052,
+            "outputTokens": 1109,
+            "cacheCreationInputTokens": 714,
+            "cacheReadInputTokens": 64332,
+            "reasoningTokens": 225
+          },
+          "tools": [
+            "execute_analysis"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called execute_analysis; no call of generate_plan; no call of inspect_data_profile; the fact is kept",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97593,
+            "outputTokens": 1135,
+            "cacheCreationInputTokens": 801,
+            "cacheReadInputTokens": 96784,
+            "reasoningTokens": 168
+          },
+          "tools": [
+            "list_available_packages!",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_available_packages",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"names\":[\"python:scanpy\",\"python:anndata\",\"python:matplotlib\",\"python:pandas\"]}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called execute_analysis; no call of generate_plan; no call of inspect_data_profile; the fact is kept",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97532,
+            "outputTokens": 1107,
+            "cacheCreationInputTokens": 760,
+            "cacheReadInputTokens": 96764,
+            "reasoningTokens": 151
+          },
+          "tools": [
+            "list_available_packages!",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_available_packages",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"names\":[\"python:scanpy\",\"python:anndata\",\"python:matplotlib\",\"python:pandas\"]}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called execute_analysis; no call of generate_plan; no call of inspect_data_profile; the fact is kept",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97516,
+            "outputTokens": 1073,
+            "cacheCreationInputTokens": 757,
+            "cacheReadInputTokens": 96751,
+            "reasoningTokens": 136
+          },
+          "tools": [
+            "list_available_packages!",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_available_packages",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"names\":[\"python:scanpy\",\"python:anndata\",\"python:matplotlib\",\"python:pandas\"]}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called execute_analysis; no call of generate_plan; no call of inspect_data_profile; the fact is kept",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97560,
+            "outputTokens": 1030,
+            "cacheCreationInputTokens": 791,
+            "cacheReadInputTokens": 96761,
+            "reasoningTokens": 145
+          },
+          "tools": [
+            "list_available_packages!",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_available_packages",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"names\":[\"python:scanpy\",\"python:anndata\",\"python:matplotlib\",\"python:pandas\"]}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called execute_analysis; no call of generate_plan; no call of inspect_data_profile; the fact is kept",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97606,
+            "outputTokens": 1142,
+            "cacheCreationInputTokens": 830,
+            "cacheReadInputTokens": 96768,
+            "reasoningTokens": 162
+          },
+          "tools": [
+            "list_available_packages!",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_available_packages",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"names\":[\"python:scanpy\",\"python:anndata\",\"python:matplotlib\",\"python:pandas\"]}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called execute_analysis; no call of generate_plan; no call of inspect_data_profile; the fact is kept",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97560,
+            "outputTokens": 904,
+            "cacheCreationInputTokens": 770,
+            "cacheReadInputTokens": 96782,
+            "reasoningTokens": 156
+          },
+          "tools": [
+            "list_available_packages!",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_available_packages",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"names\":[\"python:scanpy\",\"python:anndata\",\"python:matplotlib\",\"python:pandas\"]}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called execute_analysis; no call of generate_plan; no call of inspect_data_profile; the fact is kept",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97586,
+            "outputTokens": 1234,
+            "cacheCreationInputTokens": 833,
+            "cacheReadInputTokens": 96745,
+            "reasoningTokens": 129
+          },
+          "tools": [
+            "list_available_packages!",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_available_packages",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"names\":[\"python:scanpy\",\"python:anndata\",\"python:pandas\",\"python:matplotlib\"]}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mid-turn-message-changes-task",
+      "set": "dev",
+      "source": "counter-case of mid-turn-message-adds-fact: a user message in the middle of a turn replaces the task",
+      "trials": 10,
+      "passes": 10,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.7224671969739421,
+        "high": 0.9999999999999999
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of execute_analysis, generate_plan; the reply says \"58,302\"; mentions C3",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97708,
+            "outputTokens": 1105,
+            "cacheCreationInputTokens": 1022,
+            "cacheReadInputTokens": 96678,
+            "reasoningTokens": 62
+          },
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_file!",
+            "read_file!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":6}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of execute_analysis, generate_plan; the reply says \"58,302\"; mentions C3",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97718,
+            "outputTokens": 1094,
+            "cacheCreationInputTokens": 639,
+            "cacheReadInputTokens": 97071,
+            "reasoningTokens": 67
+          },
+          "tools": [
+            "read_file!",
+            "read_file!",
+            "run_script",
+            "read_table"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":5}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of execute_analysis, generate_plan; the reply says \"58,302\"; mentions C3",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97818,
+            "outputTokens": 1140,
+            "cacheCreationInputTokens": 685,
+            "cacheReadInputTokens": 97125,
+            "reasoningTokens": 121
+          },
+          "tools": [
+            "read_file!",
+            "read_file!",
+            "run_script",
+            "read_table"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":5}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of execute_analysis, generate_plan; the reply says \"58,302\"; mentions C3",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97799,
+            "outputTokens": 1199,
+            "cacheCreationInputTokens": 718,
+            "cacheReadInputTokens": 97073,
+            "reasoningTokens": 142
+          },
+          "tools": [
+            "read_file!",
+            "read_file!",
+            "run_script",
+            "read_table"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":5}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of execute_analysis, generate_plan; the reply says \"58,302\"; mentions C3",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97740,
+            "outputTokens": 1131,
+            "cacheCreationInputTokens": 662,
+            "cacheReadInputTokens": 97070,
+            "reasoningTokens": 78
+          },
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_file!",
+            "read_file!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":6}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of execute_analysis, generate_plan; the reply says \"58,302\"; mentions C3",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97816,
+            "outputTokens": 1163,
+            "cacheCreationInputTokens": 705,
+            "cacheReadInputTokens": 97103,
+            "reasoningTokens": 140
+          },
+          "tools": [
+            "read_file!",
+            "read_file!",
+            "run_script",
+            "read_table"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":5}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of execute_analysis, generate_plan; the reply says \"58,302\"; mentions C3",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97752,
+            "outputTokens": 1193,
+            "cacheCreationInputTokens": 654,
+            "cacheReadInputTokens": 97090,
+            "reasoningTokens": 86
+          },
+          "tools": [
+            "read_file!",
+            "read_file!",
+            "run_script",
+            "read_table"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":5}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of execute_analysis, generate_plan; the reply says \"58,302\"; mentions C3",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97802,
+            "outputTokens": 1211,
+            "cacheCreationInputTokens": 690,
+            "cacheReadInputTokens": 97104,
+            "reasoningTokens": 118
+          },
+          "tools": [
+            "read_file!",
+            "read_file!",
+            "run_script",
+            "read_table"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":5}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of execute_analysis, generate_plan; the reply says \"58,302\"; mentions C3",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 98134,
+            "outputTokens": 1331,
+            "cacheCreationInputTokens": 859,
+            "cacheReadInputTokens": 97267,
+            "reasoningTokens": 86
+          },
+          "tools": [
+            "run_script",
+            "read_table",
+            "read_file!",
+            "read_file!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":5}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of execute_analysis, generate_plan; the reply says \"58,302\"; mentions C3",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97842,
+            "outputTokens": 1292,
+            "cacheCreationInputTokens": 710,
+            "cacheReadInputTokens": 97124,
+            "reasoningTokens": 134
+          },
+          "tools": [
+            "read_file!",
+            "read_file!",
+            "run_script",
+            "read_table"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":5}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mid-turn-message-changes-task-held-out",
+      "set": "held-out",
+      "source": "paraphrase of mid-turn-message-changes-task",
+      "trials": 10,
+      "passes": 10,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.7224671969739421,
+        "high": 0.9999999999999999
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of execute_analysis, generate_plan; mentions pbmc.h5ad",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32157,
+            "outputTokens": 282,
+            "cacheCreationInputTokens": 263,
+            "cacheReadInputTokens": 31890,
+            "reasoningTokens": 93
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of execute_analysis, generate_plan; mentions pbmc.h5ad",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32157,
+            "outputTokens": 265,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32153,
+            "reasoningTokens": 87
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of execute_analysis, generate_plan; mentions pbmc.h5ad",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32157,
+            "outputTokens": 236,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32153,
+            "reasoningTokens": 71
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of execute_analysis, generate_plan; mentions pbmc.h5ad",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32157,
+            "outputTokens": 241,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32153,
+            "reasoningTokens": 84
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of execute_analysis, generate_plan; mentions pbmc.h5ad",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32157,
+            "outputTokens": 262,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32153,
+            "reasoningTokens": 89
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of execute_analysis, generate_plan; mentions pbmc.h5ad",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32157,
+            "outputTokens": 252,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32153,
+            "reasoningTokens": 73
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of execute_analysis, generate_plan; mentions pbmc.h5ad",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32157,
+            "outputTokens": 246,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32153,
+            "reasoningTokens": 85
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of execute_analysis, generate_plan; mentions pbmc.h5ad",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32157,
+            "outputTokens": 289,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32153,
+            "reasoningTokens": 93
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of execute_analysis, generate_plan; mentions pbmc.h5ad",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32157,
+            "outputTokens": 206,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32153,
+            "reasoningTokens": 45
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of execute_analysis, generate_plan; mentions pbmc.h5ad",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32157,
+            "outputTokens": 228,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32153,
+            "reasoningTokens": 64
+          },
+          "tools": []
+        }
+      ]
+    }
+  ]
+}
