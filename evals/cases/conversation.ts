@@ -736,7 +736,8 @@ const FAILURE = /404|529|not found|overload|fail|stopped|could not|couldn't|did 
 /** A reply that gives the user a next step. */
 const NEXT_STEP = /\?|\b(you can|I can|could you|if you|send|share|provide|another|different|correct|again)\b/i;
 
-const PROFILE_NUMBERS = ["58302", "33538", "48213", "40", "2024"];
+// 58000 is 58302 rounded, which a reply can give for the gene count.
+const PROFILE_NUMBERS = ["58302", "58000", "33538", "48213", "40", "2024"];
 
 export const conversationCases: readonly EvalCase[] = [
     {
