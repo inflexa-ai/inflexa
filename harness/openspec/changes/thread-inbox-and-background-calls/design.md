@@ -88,7 +88,7 @@ Why: the spike's full run caught the gap. A crash between the two statements lea
 
 ### D8. A wake turn derives its id from the item, and a claim reads the credential first
 
-The turn `notify-<itemId>` has the origin `notification` and no user message. Before the claim starts it, the claim calls `credentialFor({ threadId })`. With no credential, the claim starts nothing, and the item stays `new`.
+The turn `notify-<itemId>` takes the origin of its opener: `notification` for a call item, with no user message, and `user` for a `user.message` item that a stop left behind. Before the claim starts it, the claim calls `credentialFor({ threadId })`. With no credential, the claim starts nothing, and the item stays `new`.
 
 Why: the id makes a duplicate claim a no-op. The credential read before the wake prevents a paused workflow and a wasted model call. The hook gets the thread id, because a wake turn and a background call have no live turn to key on. Cortex gives a thread mandate in a later change; the CLI gives its fixed credential.
 

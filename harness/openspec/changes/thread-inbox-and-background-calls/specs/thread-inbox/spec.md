@@ -72,7 +72,7 @@ The release of a thread by its turn MUST lock the row of the thread, then read t
 
 ### Requirement: An item on a free thread starts a turn
 
-A new item with the wake flag on a thread with no turn MUST claim the thread and start a turn. The id of the turn MUST derive from the id of the item, thus a second claim for the same item starts no second turn. The turn MUST carry the origin `notification`, and it MUST hold no user message. A new item without the wake flag MUST stay `new` until a turn takes it. An item whose wake turn ended without it stays new with no wake flag, and the thread waits for a person.
+A new item with the wake flag on a thread with no turn MUST claim the thread and start a turn. The id of the turn MUST derive from the id of the item, thus a second claim for the same item starts no second turn. A new item without the wake flag MUST stay `new` until a turn takes it. An item whose wake turn ended without it stays new with no wake flag, and the thread waits for a person.
 
 #### Scenario: A notification wakes a free thread
 
@@ -91,6 +91,16 @@ A new item with the wake flag on a thread with no turn MUST claim the thread and
 - **GIVEN** a thread with no turn
 - **WHEN** a writer puts an item without the wake flag
 - **THEN** no turn starts, and the next user turn takes the item with the message
+
+### Requirement: The item that starts a turn gives the origin of the turn
+
+The origin of the turn MUST come from the kind of the item that started it. A `user.message` item gives the origin `user`, and the turn opens with that message as its user message. Each other kind gives the origin `notification`, and the turn holds no user message.
+
+#### Scenario: A message that a stop left behind starts a turn of the user
+
+- **GIVEN** a free thread with a new `user.message` item with the wake flag
+- **WHEN** the claim starts the turn
+- **THEN** the turn has the origin `user`, and its first frame is the user `message-start` with the id of the item
 
 ### Requirement: A burst of items gives one wake turn
 
