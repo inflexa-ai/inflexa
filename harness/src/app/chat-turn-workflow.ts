@@ -43,8 +43,8 @@ import {
 } from "../inbox/claim.js";
 import { inboxItemOf, messageAuthorOf, withTurnStart, type TurnOrigin } from "../memory/ai-sdk-message-storage.js";
 import type { LoopMessage } from "../loop/types.js";
-import { createInboxHub, type InboxHub } from "../inbox/hub.js";
-import { putItem, readItemState, returnUnstoredItems, withdrawItem, type WithdrawCause } from "../inbox/items.js";
+import { createInboxHub, createInterruptHub, type InboxHub, type InterruptHub } from "../inbox/hub.js";
+import { hasNewItems, putItem, readItemState, returnUnstoredItems, withdrawItem, type WithdrawCause } from "../inbox/items.js";
 import { allWithConcurrency } from "../lib/async-utils.js";
 import { defaultKindRegistry, type KindRegistry } from "../inbox/kinds.js";
 import { sendSignal, type SignalListener } from "../inbox/signals.js";
@@ -169,6 +169,13 @@ export type ChatTurns = {
      * frames. Each frame carries the offset of its record, and a read from that offset gives the frame again.
      */
     read(turnId: string, options?: { readonly offset?: number }): AsyncGenerator<TurnFrame>;
+    /**
+     * Interrupt the model request in flight of a turn, at any point before its first tool call, when the inbox of the
+     * thread holds a new item. The turn takes the items and sends the request again in the same recorded step, and the
+     * text of the interrupted request goes. The tools of the turn continue. A turn of a different process gets the
+     * interrupt through its signal, and the result is then `interrupted` when the turn runs.
+     */
+    interrupt(turnId: string): Promise<TurnInterrupt>;
     /** Stop a turn. The turn closes as `aborted`. */
     stop(turnId: string): Promise<void>;
     /** Answer an ask. The turn that waits for it gets the answer, in the process that runs it. */
@@ -200,6 +207,8 @@ export type ChatTurns = {
      */
     threadCursor(threadId: string): Promise<ThreadCursor>;
 };
+
+export type TurnInterrupt = { readonly kind: "interrupted" } | { readonly kind: "no_request" } | { readonly kind: "not_found" };
 
 export type MessageWithdraw = { readonly kind: "withdrawn" } | { readonly kind: "not_new" } | { readonly kind: "not_found" };
 
@@ -280,6 +289,9 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
     const controls = new Map<string, AbortController>();
     turnCredentials.setHostCredential(deps.credentialFor, deps.logger);
     const hub = createInboxHub();
+    const interrupts = createInterruptHub();
+    // The thread of each turn that this process runs.
+    const threadsOfTurns = new Map<string, string>();
     const watches = createThreadWatches(deps.signals);
     const kinds = deps.inboxKinds ?? defaultKindRegistry();
     const background = createBackgroundCalls({
@@ -306,13 +318,21 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             let unsubscribe: (() => void) | undefined;
             try {
                 controls.set(input.turnId, controller);
-                // A message from an open in another process reaches the turn through the listener of this process.
-                unsubscribe = await deps.signals?.().subscribe(signalTargetOfTurn(input.turnId), () => messageFor(input.turnId));
-                return await withRootTurn(input.turnId, () => runTurnWorkflow({ ...deps, hub, kinds, background, wakeThread }, input, controller.signal));
+                threadsOfTurns.set(input.turnId, input.threadId);
+                // A message or an interrupt from another process reaches the turn through the listener of this process.
+                unsubscribe = await deps
+                    .signals?.()
+                    .subscribe(signalTargetOfTurn(input.turnId), (signal) =>
+                        signal.kind === "interrupt" ? interrupts.interrupt(input.turnId) : messageFor(input.turnId),
+                    );
+                return await withRootTurn(input.turnId, () =>
+                    runTurnWorkflow({ ...deps, hub, interrupts, kinds, background, wakeThread }, input, controller.signal),
+                );
             } finally {
                 unsubscribe?.();
                 background.promotes.clear(input.turnId);
                 controls.delete(input.turnId);
+                threadsOfTurns.delete(input.turnId);
             }
         },
         { name: CHAT_TURN_WORKFLOW },
@@ -609,6 +629,18 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             }
         },
 
+        async interrupt(turnId) {
+            const local = threadsOfTurns.get(turnId);
+            const status = local === undefined ? await DBOS.getWorkflowStatus(turnId) : null;
+            const input = StoredTurnInputSchema.safeParse(status?.input);
+            const threadId = local ?? (status !== null && ACTIVE_STATUSES.has(status.status) && input.success ? input.data[0].threadId : undefined);
+            if (threadId === undefined) return { kind: "not_found" };
+            if (!unwrapOrThrow(await hasNewItems(deps.pool, threadId))) return { kind: "no_request" };
+            if (local !== undefined) return interrupts.interrupt(turnId) ? { kind: "interrupted" } : { kind: "no_request" };
+            unwrapOrThrow(await sendSignal(deps.pool, { target: signalTargetOfTurn(turnId), kind: "interrupt" }));
+            return { kind: "interrupted" };
+        },
+
         async withdraw(threadId, messageId) {
             // The message that opened a turn stays new until the first take of the turn, and the turn holds it already.
             if ((await DBOS.getWorkflowStatus(turnIdOfMessage(threadId, messageId))) !== null) return { kind: "not_new" };
@@ -660,6 +692,7 @@ function signalTargetOfTurn(turnId: string): string {
 
 type TurnWorkflowDeps = ChatTurnWorkflowDeps & {
     readonly hub: InboxHub;
+    readonly interrupts: InterruptHub;
     readonly kinds: KindRegistry;
     readonly background: BackgroundCalls;
     readonly wakeThread: (threadId: string) => Promise<void>;
@@ -748,6 +781,7 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
               rootSource,
               hub: deps.hub,
               promotes: deps.background.promotes,
+              interrupts: deps.interrupts,
           })
         : undefined;
     let wakeOpening: readonly LoopMessage[] | undefined;

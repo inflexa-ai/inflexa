@@ -3395,3 +3395,44 @@ describe("the credential of a sub-agent child", () => {
         }
     });
 });
+
+describe("the interrupt of a model request", () => {
+    it("stops a request with text in flight, removes its text, and sends the request again with the message, in one recorded step", async () => {
+        let streaming = false;
+        const controlled = controlledModel([
+            async function* (call) {
+                yield { type: "stream-start", warnings: [] };
+                yield { type: "text-start", id: "t" };
+                yield { type: "text-delta", id: "t", delta: "A partial answer" };
+                streaming = true;
+                await new Promise<void>((resolve) => call.abortSignal?.addEventListener("abort", () => resolve(), { once: true }));
+            },
+            () => textParts("The whole answer."),
+        ]);
+        provider = controlled.provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+
+        const turnId = await startTurn(threadId, "first question");
+        await waitUntil(() => streaming);
+        expect(await turns.interrupt(turnId)).toEqual({ kind: "no_request" });
+        const queued = await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "send it now" });
+        expect(queued.kind).toBe("queued");
+        expect(await turns.interrupt(turnId)).toEqual({ kind: "interrupted" });
+        await DBOS.retrieveWorkflow(turnId).getResult();
+
+        expect(controlled.calls).toHaveLength(2);
+        expect(promptTexts(controlled.calls[1]).at(-1)).toBe("user:send it now");
+        const steps = (await DBOS.listWorkflowSteps(turnId)) ?? [];
+        expect(steps.filter((step) => step.name === "conversation-agent.model")).toHaveLength(1);
+        const frames = await readAll(turnId);
+        expect(frames.some((frame) => frame.type === "text-superseded" && frame.length === "A partial answer".length)).toBe(true);
+        expect(textPartsOf(foldedAssistantOf(frames))).toBe("The whole answer.");
+        const stored = await transcriptOf(threadId);
+        expect(shapeOf(stored)).toEqual([
+            ["user", "first question"],
+            ["user", "send it now"],
+            ["assistant", "The whole answer."],
+        ]);
+        expect(await turns.interrupt(turnId)).toEqual({ kind: "not_found" });
+    });
+});

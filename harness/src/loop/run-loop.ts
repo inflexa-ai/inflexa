@@ -81,7 +81,7 @@ import { READ_TOOL_OUTPUT_TOOL_ID, type ToolOutputStore } from "./tool-output.js
 import { textToolValue } from "./tool-value.js";
 import type { ToolCallValue } from "../contracts/chat-events.js";
 import type { AgentDefinition, EmitFn, EventSource, LoopMessage } from "./types.js";
-import { PREEMPT_PART_KIND, preemptedMessagesOf } from "./preempt.js";
+import { INTERRUPT_MEDIA_TYPE, interruptLengthOf, PREEMPT_PART_KIND, preemptedMessagesOf } from "./preempt.js";
 
 export type AgentFinish = {
     /**
@@ -160,6 +160,11 @@ export type LoopInbox = {
      * that holds them. A replay of the step gives them again.
      */
     adopt?(messages: readonly LoopMessage[]): void | Promise<void>;
+    /**
+     * Receives the length of the text that an interrupt removed from the reply in flight. The durable stream of the
+     * turn holds the marker already, thus this reaches only the display of the turn. A replay of the step gives it again.
+     */
+    superseded?(length: number): void | Promise<void>;
 };
 
 export type LoopOptions = {
@@ -1129,6 +1134,13 @@ async function runSeries(
                     if (chunk.providerExecuted !== true)
                         open.calls.push({ type: "tool-call", toolCallId: chunk.toolCallId, toolName: chunk.toolName, input: chunk.input });
                     return;
+                case "file": {
+                    const removed = interruptLengthOf(chunk.file.mediaType, Buffer.from(chunk.file.base64, "base64").toString("utf8"));
+                    if (removed === undefined) return;
+                    open.text = "";
+                    await opts.inbox?.superseded?.(removed);
+                    return;
+                }
                 case "custom": {
                     const preempted = preemptedMessagesOf(chunk);
                     if (preempted === undefined) return;
@@ -1345,6 +1357,13 @@ function withoutReasoningBeforeFallback<T extends { readonly type: string; reado
     return parts.filter((part, index) => index >= boundary || (part.type !== "reasoning" && part.type !== "reasoning-file"));
 }
 
+/** The parts of a reply after its last interrupt marker. An interrupt stopped each request before the marker, and only the request after it answers. */
+function afterLastInterrupt<T extends { readonly type: string; readonly mediaType?: string }>(parts: readonly T[]): readonly T[] {
+    let last = -1;
+    for (const [index, part] of parts.entries()) if (part.type === "file" && part.mediaType === INTERRUPT_MEDIA_TYPE) last = index;
+    return last === -1 ? parts : parts.slice(last + 1);
+}
+
 /** The custom part that carries the messages of a preempt. The loop puts the messages before the reply, and the reply keeps no copy. */
 function isPreemptPart(part: { readonly type: string; readonly kind?: string }): boolean {
     return part.type === "custom" && part.kind === PREEMPT_PART_KIND;
@@ -1371,7 +1390,9 @@ function recordedMessagesOf(step: StepResult<ToolSet>, loopStep: LoopStep): Loop
             const content =
                 typeof message.content === "string"
                     ? message.content
-                    : withoutReasoningBeforeFallback(message.content.filter((part) => part.type !== "tool-approval-request" && !isPreemptPart(part)));
+                    : withoutReasoningBeforeFallback(
+                          afterLastInterrupt(message.content).filter((part) => part.type !== "tool-approval-request" && !isPreemptPart(part)),
+                      );
             if (content.length === 0) continue;
             const assistant: AssistantModelMessage = { ...message, content };
             recorded.push(inputTokens === undefined ? assistant : withRequestInputTokens(assistant, inputTokens));

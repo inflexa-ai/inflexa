@@ -271,3 +271,11 @@ export function readItemState(pool: Querier, itemId: string): ResultAsync<ItemSt
         };
     });
 }
+
+/** Whether the inbox of a thread holds a new item. The partial index on the new items serves it. */
+export function hasNewItems(pool: Querier, threadId: string): ResultAsync<boolean, DbError> {
+    return tryQuery("inbox.hasNewItems", async () => {
+        const { rows } = await pool.query("SELECT 1 FROM cortex_inbox_items WHERE thread_id = $1 AND state = 'new' LIMIT 1", [threadId]);
+        return rows.length > 0;
+    });
+}

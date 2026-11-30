@@ -15,7 +15,7 @@ import type { LanguageModelMiddleware, ModelMessage } from "ai";
 import type { EventSource } from "../contracts/chat-events.js";
 import { toChatFrame } from "../contracts/chat-frame.js";
 import type { PromoteHub } from "../background/promote.js";
-import type { InboxHub } from "../inbox/hub.js";
+import type { InboxHub, InterruptHub } from "../inbox/hub.js";
 import { takeItems, type InboxItem, type TakeKey } from "../inbox/items.js";
 import { renderItems, type KindRegistry } from "../inbox/kinds.js";
 import { unwrapOrThrow } from "../lib/result.js";
@@ -40,6 +40,8 @@ export type TurnInboxDeps = {
     readonly hub: InboxHub;
     /** The promote of the calls of the turn. A take at a boundary ends it. */
     readonly promotes?: PromoteHub;
+    /** The interrupts of the requests of the turn. Absent: no host can interrupt a request of the turn. */
+    readonly interrupts?: InterruptHub;
 };
 
 export type TurnInbox = {
@@ -76,6 +78,7 @@ export function createTurnInbox(deps: TurnInboxDeps): TurnInbox {
 
     const take = async (key: TakeKey): Promise<InboxItem[]> => unwrapOrThrow(await takeItems(deps.pool, deps.threadId, key));
 
+    const hub = deps.interrupts;
     const preempt = preemptMiddleware({
         wait: (signal) => deps.hub.wait(deps.turnId, signal),
         take: async (stepKey) => {
@@ -83,6 +86,7 @@ export function createTurnInbox(deps: TurnInboxDeps): TurnInbox {
             deps.promotes?.clear(deps.turnId);
             return messagesOf(await take({ turnId: deps.turnId, step: `preempt:${stepKey}` }));
         },
+        interrupts: hub === undefined ? undefined : (interrupt) => hub.register(deps.turnId, interrupt),
         announce: async (messages) => {
             // The step writes the frames to the stream before the request that holds the messages. The record of the step
             // holds the messages, and `adopt` gives them to the recorder on a replay.
@@ -113,6 +117,9 @@ export function createTurnInbox(deps: TurnInboxDeps): TurnInbox {
                 },
                 adopt(messages) {
                     deps.recorder.takeLater(messages);
+                },
+                superseded(length) {
+                    deps.recorder.observe({ type: "text-superseded", length, source: deps.rootSource });
                 },
             };
         },
