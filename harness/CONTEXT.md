@@ -851,6 +851,56 @@ requirements.
   `cortex_call_parts`. The display of the thread puts each kept part after the
   card of the call.
 
+### Thread stream
+
+The OpenSpec capability `thread-stream` holds the requirements.
+
+- **Thread stream** — `ChatTurns.readThread(threadId, { after?, signal })`
+  (`app/thread-stream.ts`) gives the events of a thread across its turns:
+  `turn-started`, each `frame` of a turn, `turn-ended`, `item`, and
+  `background-item`. The turn records give the turns in their order, keyed by
+  `turn_id`. A turn opens its record only at its first write, thus the claim of
+  the thread gives the turn in flight before its record.
+- **Thread cursor** — each event carries the cursor after it:
+  `{ turnId, frameOffset, frameIndex, shownChars, itemSeq, callSeq, partSeq }`.
+  `frameOffset` is a record offset of the stream of the turn, or `-1` after its
+  `turn-ended`. `frameIndex` is the index of the last frame in that record, and
+  `shownChars` is the length of the shown text of the current model attempt.
+  `itemSeq`, `callSeq`, and `partSeq` are values of one event sequence
+  (`cortex_thread_event_seq`). A host puts `encodeThreadCursor` in the SSE `id`.
+  `ChatTurns.threadCursor` gives the cursor after the latest turn record, and a
+  host reads it before the page of the thread.
+- **Latest state** — an `item` or a `background-item` event gives the state of
+  the row when the reader reads it. A reader that reads after two changes gets
+  the latest state one time. A `call-part` event gives each part of a promoted
+  call.
+- **Thread signal** — each change of an item, a call, a claim, or a turn record
+  sends the signal `thread:<threadId>` in its transaction
+  (`inbox/thread-events.ts`). Each writer of an item or a call takes the event
+  lock of the thread first, thus the values of a thread commit in their order.
+  A reader wakes on the signal, with a fallback read each 2 s.
+- **Background item** — the descriptor of a call row
+  (`background/descriptor.ts`): the id, the short id, the kind, the state, the
+  title, the detail, the times, the tool call, the turn, the turn that took its
+  end, and the actions. `ChatTurns.backgroundOf` gives the running items and the
+  items that ended in the last 24 hours, at most 50. `Work.call` holds the same
+  descriptor.
+- **Attention** — `app/attention.ts` gives why a thread waits for a person:
+  `approval` for a pending ask or a paused work, and `results` for a wake item
+  that waits for the next conversation of a person. `ChatTurns.attentionOf`,
+  `WorkSurface.attention`, and the `attention` event give it.
+- **Interrupt** — `ChatTurns.interrupt` stops the model request in flight when
+  the inbox holds a new item, before the first tool call of the request. The
+  step gives an interrupt marker in the model stream, takes the items, and sends
+  the request again. The reader gives the marker as `text-superseded`.
+- **Withdraw** — `ChatTurns.withdraw` withdraws a queued message of a person.
+  Each withdrawn item keeps its cause.
+- **Message id** — `ChatTurns.open` takes the id of the user message from the
+  host. It is the id of the inbox item and of the user message of the turn, and
+  the turn id derives from the thread and the message id. A resend gives the
+  result of the first open. An id of a different thread or text gives
+  `message_id_in_use`.
+
 ### Request headers at the wire boundary
 
 - The session is the compile-time obligation. `ChatProvider.bind({ session, ... })`
