@@ -42,7 +42,7 @@ import { createReadToolOutputTool } from "../../tools/read-tool-output.js";
 import { createToolOutputStore } from "../../state/tool-outputs.js";
 import { queryPausesOfWork } from "../../state/paused-work.js";
 import { workPause } from "../../workflows/pause.js";
-import { registerChatTurns } from "../chat-turn-workflow.js";
+import { registerChatTurns, type ChatTurnStart } from "../chat-turn-workflow.js";
 import { sweepInterrupted } from "../../background/call-rows.js";
 import { placeholderText } from "../../background/kinds.js";
 import { defaultKindRegistry } from "../../inbox/kinds.js";
@@ -1672,6 +1672,37 @@ describe("the background calls of a chat turn workflow", () => {
     });
 });
 
+/**
+ * A turn with the sub-agent calls `a1` and `a2`. A message promotes `a1` while its child waits for `releaseFirst`, and
+ * the child of `a2` then waits for its stop.
+ */
+async function promotedAndWaitingChildren(): Promise<{ threadId: string; turnId: string; opened: ChatTurnStart; releaseFirst: () => void }> {
+    let firstWaiting = false;
+    let secondWaiting = false;
+    let releaseFirst: () => void = () => undefined;
+    childProvider = scriptedModel([
+        async () => {
+            firstWaiting = true;
+            await new Promise<void>((resolve) => (releaseFirst = resolve));
+            return reply([text("the first report")]);
+        },
+        (call) => {
+            secondWaiting = true;
+            return new Promise<ScriptEntry>((resolve) =>
+                call.abortSignal?.addEventListener("abort", () => resolve({ fail: call.abortSignal?.reason }), { once: true }),
+            );
+        },
+    ]).provider;
+    provider = scriptedModel([callTools(toolCall("a1", "research", { brief: "first" })), callTools(toolCall("a2", "research", { brief: "second" }))]).provider;
+    const threadId = `thread-${rig.nextWorkflowId()}`;
+
+    const turnId = await startTurn(threadId, "research two things");
+    await waitUntil(() => firstWaiting);
+    const opened = await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "and the second one" });
+    await waitUntil(() => secondWaiting);
+    return { threadId, turnId, opened, releaseFirst: () => releaseFirst() };
+}
+
 describe("the promoted sub-agents of a chat turn workflow", () => {
     it("gives the result of a child to a call of a run as one recorded message, with no wait for the result of the workflow", async () => {
         childProvider = scriptedModel([reply([text("a run report")])]).provider;
@@ -1745,32 +1776,8 @@ describe("the promoted sub-agents of a chat turn workflow", () => {
     });
 
     it("cancels a child that is not promoted at the stop of the turn, and keeps a promoted child", async () => {
-        let firstWaiting = false;
-        let secondWaiting = false;
-        let releaseFirst: () => void = () => undefined;
-        childProvider = scriptedModel([
-            async () => {
-                firstWaiting = true;
-                await new Promise<void>((resolve) => (releaseFirst = resolve));
-                return reply([text("the first report")]);
-            },
-            (call) => {
-                secondWaiting = true;
-                return new Promise<ScriptEntry>((resolve) =>
-                    call.abortSignal?.addEventListener("abort", () => resolve({ fail: call.abortSignal?.reason }), { once: true }),
-                );
-            },
-        ]).provider;
-        provider = scriptedModel([
-            callTools(toolCall("a1", "research", { brief: "first" })),
-            callTools(toolCall("a2", "research", { brief: "second" })),
-        ]).provider;
-        const threadId = `thread-${rig.nextWorkflowId()}`;
-
-        const turnId = await startTurn(threadId, "research two things");
-        await waitUntil(() => firstWaiting);
-        expect((await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "and the second one" })).kind).toBe("queued");
-        await waitUntil(() => secondWaiting);
+        const { threadId, turnId, opened, releaseFirst } = await promotedAndWaitingChildren();
+        expect(opened.kind).toBe("queued");
         await turns.stop(turnId);
         await DBOS.retrieveWorkflow(turnId).getResult();
 
@@ -1812,32 +1819,7 @@ describe("the promoted sub-agents of a chat turn workflow", () => {
     }, 30_000);
 
     it("stops the turn of a different process, cancels its waiting child, and keeps a promoted child with its own children", async () => {
-        let firstWaiting = false;
-        let secondWaiting = false;
-        let releaseFirst: () => void = () => undefined;
-        childProvider = scriptedModel([
-            async () => {
-                firstWaiting = true;
-                await new Promise<void>((resolve) => (releaseFirst = resolve));
-                return reply([text("the first report")]);
-            },
-            (call) => {
-                secondWaiting = true;
-                return new Promise<ScriptEntry>((resolve) =>
-                    call.abortSignal?.addEventListener("abort", () => resolve({ fail: call.abortSignal?.reason }), { once: true }),
-                );
-            },
-        ]).provider;
-        provider = scriptedModel([
-            callTools(toolCall("a1", "research", { brief: "first" })),
-            callTools(toolCall("a2", "research", { brief: "second" })),
-        ]).provider;
-        const threadId = `thread-${rig.nextWorkflowId()}`;
-
-        const turnId = await startTurn(threadId, "research two things");
-        await waitUntil(() => firstWaiting);
-        await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "and the second one" });
-        await waitUntil(() => secondWaiting);
+        const { threadId, turnId, releaseFirst } = await promotedAndWaitingChildren();
         const grandchild = await DBOS.startWorkflow(parkedGrandchild, { workflowID: `${turnId}-a1-g1` })();
         // The host of the turn goes away: its body leaves this process, and the workflow stays PENDING with no host here.
         await DBOS.cancelWorkflow(turnId);
