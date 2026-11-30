@@ -260,6 +260,9 @@ const CallRowSchema = z.object({
     started_at: z.date(),
     class: z.enum(["memory", "child"]),
     child_workflow_id: z.string().nullable(),
+    deadline_at: z.date().nullable(),
+    ended_at: z.date().nullable(),
+    updated_seq: z.coerce.number(),
 });
 
 export type CallRow = {
@@ -277,12 +280,18 @@ export type CallRow = {
     readonly class: "memory" | "child";
     /** The child workflow of a promoted sub-agent. */
     readonly childWorkflowId?: string;
+    readonly deadlineAt?: Date;
+    readonly endedAt?: Date;
+    /** The value of the event sequence of the thread at the last change of the row. */
+    readonly updatedSeq: number;
 };
 
-const CALL_COLUMNS = `cortex_background_calls.call_id, short_id, cortex_background_calls.thread_id, turn_id, tool_call_id, tool,
-    cortex_background_calls.state, incarnation, executor_id, lease_expires_at > clock_timestamp() AS lease_live, started_at, class, child_workflow_id`;
+/** The columns of a call row, which {@link callRowOf} reads. */
+export const CALL_COLUMNS = `cortex_background_calls.call_id, short_id, cortex_background_calls.thread_id, turn_id, tool_call_id, tool,
+    cortex_background_calls.state, incarnation, executor_id, lease_expires_at > clock_timestamp() AS lease_live, started_at, class, child_workflow_id,
+    deadline_at, ended_at, cortex_background_calls.updated_seq`;
 
-function callRowOf(row: unknown): CallRow {
+export function callRowOf(row: unknown): CallRow {
     const parsed = CallRowSchema.parse(row);
     return {
         callId: parsed.call_id,
@@ -298,6 +307,9 @@ function callRowOf(row: unknown): CallRow {
         startedAt: parsed.started_at,
         class: parsed.class,
         childWorkflowId: parsed.child_workflow_id ?? undefined,
+        deadlineAt: parsed.deadline_at ?? undefined,
+        endedAt: parsed.ended_at ?? undefined,
+        updatedSeq: parsed.updated_seq,
     };
 }
 

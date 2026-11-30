@@ -18,6 +18,7 @@ import type { Logger } from "../lib/logger.js";
 import { unwrapOrThrow } from "../lib/result.js";
 import { turnCredentials } from "../loop/turn-credentials.js";
 import { runningCallsOfAnalysis } from "../background/call-rows.js";
+import { backgroundItemOf, type BackgroundItem } from "../background/descriptor.js";
 import { queryThreadsWaitingForPerson } from "../inbox/claim.js";
 import { queryTurns } from "../state/active-turns.js";
 import { queryWorkByAnalyses, type WorkByAnalysesInput } from "../state/active-work.js";
@@ -58,8 +59,8 @@ export type Work = {
     readonly userId: string | null;
     /** Each waiting workflow of the work. Empty for a work that runs. */
     readonly waiting: readonly PausedWorkflow[];
-    /** The facts of a background call: its tool, the turn that promoted it, and its start. Present for the kind `call` only. */
-    readonly call?: { readonly tool: string; readonly turnId: string; readonly startedAt: string };
+    /** The background item of a call, with its tool. Present for the kind `call` only. */
+    readonly call?: BackgroundItem & { readonly tool: string };
 };
 
 /** A thread whose inbox holds an item that waits for a person, because the host gives no credential for the thread. */
@@ -235,7 +236,7 @@ export function createWork(deps: WorkDeps): WorkSurface {
                 threadId: call.threadId,
                 userId: null,
                 waiting: waitingOf.get(call.callId) ?? [],
-                call: { tool: call.tool, turnId: call.turnId, startedAt: call.startedAt.toISOString() },
+                call: { ...backgroundItemOf(call), tool: call.tool },
             });
         }
         for (const record of records) {

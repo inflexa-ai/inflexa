@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { fixedTurnAgent } from "../../agents/turn-agent.js";
 import { textOf } from "../../lib/unknown-text.js";
@@ -629,7 +630,12 @@ describe("the run of a chat turn", () => {
         const chatTurns = inProcessChatTurns(depsFor(resolverFor(agentWith([echoTool()])), model));
         const { session } = params();
 
-        const started = await chatTurns.open(session, { analysisId: ANALYSIS_A, threadId: THREAD, userInput: "compare the two groups" });
+        const started = await chatTurns.open(session, {
+            analysisId: ANALYSIS_A,
+            messageId: randomUUID(),
+            threadId: THREAD,
+            userInput: "compare the two groups",
+        });
         if (started.kind !== "started") throw new Error(`expected a started turn, got ${started.kind}`);
         const read = async (): Promise<string[]> => {
             const types: string[] = [];
@@ -647,7 +653,12 @@ describe("the run of a chat turn", () => {
     /** The frames of one turn of the test kit over `model`, from its open to its end. */
     async function kitFrames(model: ScriptedModel): Promise<ChatFrame[]> {
         const chatTurns = inProcessChatTurns(depsFor(resolverFor(agentWith([echoTool()])), model));
-        const started = await chatTurns.open(params().session, { analysisId: ANALYSIS_A, threadId: THREAD, userInput: "compare the two groups" });
+        const started = await chatTurns.open(params().session, {
+            analysisId: ANALYSIS_A,
+            messageId: randomUUID(),
+            threadId: THREAD,
+            userInput: "compare the two groups",
+        });
         if (started.kind !== "started") throw new Error(`expected a started turn, got ${started.kind}`);
         const frames: ChatFrame[] = [];
         for await (const frame of chatTurns.read(started.turnId)) frames.push(frame);

@@ -376,6 +376,8 @@ export { DATA_PROFILE_STOPPED } from "./tasks/data-profile.js";
 export { prepareChatTurn } from "./app/chat-turn.js";
 export type { ChatTurnRefusal, ChatTurnSession, PrepareChatTurnDeps, PrepareChatTurnParams, PrepareChatTurnResult } from "./app/chat-turn.js";
 export type { ChatTurnEnd, ChatTurns, ChatTurnStart, OpenChatTurnRequest } from "./app/chat-turn-workflow.js";
+export type { BackgroundItem, BackgroundItemAction } from "./background/descriptor.js";
+export type { TurnFrame } from "./loop/chat-stream.js";
 export { createThreadStore } from "./memory/thread-store.js";
 // `ThreadType` and `ThreadInputError` ride out with the shapes that carry them:
 // `Thread.threadType` and `CreateThreadInput.type` are unwritable by an embedder

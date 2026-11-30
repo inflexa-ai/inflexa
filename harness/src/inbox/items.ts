@@ -8,7 +8,8 @@
 import { okAsync, type ResultAsync } from "neverthrow";
 import { z } from "zod";
 
-import { tryMutation, withTransaction, type Connectable, type DbError, type TransactionQuerier } from "../lib/db-result.js";
+import { tryMutation, tryQuery, withTransaction, type Connectable, type DbError, type TransactionQuerier } from "../lib/db-result.js";
+import type { Querier } from "../state/db.js";
 import { lockThreadEvents, NEXT_EVENT_SEQ, signalThreads } from "./thread-events.js";
 
 export const ItemPayloadSchema = z.record(z.string(), z.json());
@@ -199,4 +200,19 @@ export function withdrawItem(pool: Connectable, threadId: string, itemId: string
             )
             .andThen((result) => signalIfChanged(client, threadId, result.rowCount)),
     );
+}
+
+const ItemStateRowSchema = z.object({ state: z.enum(["new", "taken", "withdrawn"]), taken_by_turn: z.string().nullable() });
+
+/** The state of one item and the turn that took it. `null` for an item that does not exist. */
+export function readItemState(
+    pool: Querier,
+    itemId: string,
+): ResultAsync<{ readonly state: "new" | "taken" | "withdrawn"; readonly takenByTurn?: string } | null, DbError> {
+    return tryQuery("inbox.readItemState", async () => {
+        const { rows } = await pool.query("SELECT state, taken_by_turn FROM cortex_inbox_items WHERE item_id = $1", [itemId]);
+        if (rows[0] === undefined) return null;
+        const row = ItemStateRowSchema.parse(rows[0]);
+        return { state: row.state, takenByTurn: row.taken_by_turn ?? undefined };
+    });
 }
