@@ -32,6 +32,8 @@ export type AgentInstance = {
     /** The turn that holds the thread of the instance. */
     readonly activeTurnId?: string;
     readonly pendingAsk?: { readonly askId: string; readonly question: string };
+    /** The reference of the last report, for example the plan id of the last plan. */
+    readonly lastReportRef?: string;
     readonly state: InstanceState;
 };
 
@@ -55,10 +57,11 @@ const InstanceRowSchema = z.object({
     active_turn_id: z.string().nullable(),
     pending_ask_id: z.string().nullable(),
     pending_ask_question: z.string().nullable(),
+    instance_last_report_ref: z.string().nullable(),
 });
 
 const INSTANCE_COLUMNS =
-    "thread_id, parent_thread_id, analysis_id, thread_type, instance_key, instance_generation, active_turn_id, pending_ask_id, pending_ask_question";
+    "thread_id, parent_thread_id, analysis_id, thread_type, instance_key, instance_generation, active_turn_id, pending_ask_id, pending_ask_question, instance_last_report_ref";
 
 function instanceOf(row: unknown): AgentInstance {
     const parsed = InstanceRowSchema.parse(row);
@@ -73,6 +76,7 @@ function instanceOf(row: unknown): AgentInstance {
         generation: parsed.instance_generation,
         activeTurnId: parsed.active_turn_id ?? undefined,
         pendingAsk,
+        lastReportRef: parsed.instance_last_report_ref ?? undefined,
         state: pendingAsk !== undefined ? "asking" : parsed.active_turn_id !== null ? "working" : "idle",
     };
 }
@@ -105,12 +109,13 @@ export function ensureInstance(
     );
 }
 
-/** The instance of a thread id, or `null` for a thread that is no instance. */
-export function readInstance(pool: Querier, threadId: string): ResultAsync<AgentInstance | null, DbError> {
+/** The instance of a thread id, or `null` for a thread that is no instance. `lock` locks the row until the end of the transaction. */
+export function readInstance(pool: Querier, threadId: string, options: { readonly lock?: boolean } = {}): ResultAsync<AgentInstance | null, DbError> {
     return tryQuery("agentInstances.read", async () => {
-        const { rows } = await pool.query(`SELECT ${INSTANCE_COLUMNS} FROM cortex_analysis_threads WHERE thread_id = $1 AND instance_key IS NOT NULL`, [
-            threadId,
-        ]);
+        const { rows } = await pool.query(
+            `SELECT ${INSTANCE_COLUMNS} FROM cortex_analysis_threads WHERE thread_id = $1 AND instance_key IS NOT NULL${options.lock === true ? " FOR UPDATE" : ""}`,
+            [threadId],
+        );
         return rows[0] === undefined ? null : instanceOf(rows[0]);
     });
 }

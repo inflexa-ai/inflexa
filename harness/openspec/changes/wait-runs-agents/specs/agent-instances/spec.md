@@ -78,6 +78,22 @@ The instance tool `ask({ question })` MUST put one `agent.ask` item with the wak
 - **WHEN** the planner calls `ask` with "Which organism?"
 - **THEN** the inbox of the conversation holds one `agent.ask` item with the question, and a wake turn starts
 
+### Requirement: An ask waits with a cap, and only while its turn runs
+
+The wait of an ask MUST end at its cap of 24 hours, and the call then gives no answer, thus the agent continues. The wait MUST end at once when the turn of the instance no longer runs, for example after a cancel. The time of the wait MUST NOT count toward the wall-clock guard of the agent. Each end of a turn MUST clear the ask of the instance, and a send MUST ignore the ask of a turn that no longer runs.
+
+#### Scenario: An ask that nobody answers
+
+- **GIVEN** a planner that asks, and a parent that does not answer
+- **WHEN** the cap of the ask passes
+- **THEN** the call of `ask` gives no answer, the planner continues, and the ask of the instance is clear
+
+#### Scenario: A message after a turn that ended in an ask
+
+- **GIVEN** a planner whose turn ended while it asked
+- **WHEN** the chat agent calls `generate_plan` again
+- **THEN** the message starts a new turn of the planner, and it is no answer
+
 ### Requirement: A message to an instance that asks is the answer
 
 A message of the parent to an instance that asks, for example `generate_plan({ message })`, MUST become the `agent.answer` item, with no wake flag. That call MUST return an acknowledgment, and it MUST start no background call.

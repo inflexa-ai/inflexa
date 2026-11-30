@@ -18,6 +18,7 @@ import { withSchema } from "../../../__tests__/setup/postgres.js";
 import type { CatalogServices } from "../../../catalog/equip.js";
 import { createInMemoryCatalog } from "../../../catalog/memory.js";
 import { TOOL_RESULT_CAP, type ToolOutputStore } from "../../../loop/tool-output.js";
+import type { LoopStep } from "../../../loop/run-loop.js";
 import { makeSession } from "../../../providers/__fixtures__/session.js";
 import type { ChatProvider } from "../../../providers/types.js";
 import { GeneratePlanOutputSchema, PlanOutlineSchema, PlannerPlanSchema, type GeneratePlanOutput } from "../../../schemas/plan-schemas.js";
@@ -39,6 +40,7 @@ import {
     plannerAgentOf,
     plannerSetupOf,
     plannerTerminalTools,
+    selectedOutcomeOf,
     type GeneratePlanDeps,
 } from "../generate-plan.js";
 import { presentAt, presentFind, presentFirst } from "../../../lib/present.js";
@@ -1731,5 +1733,29 @@ describe("plannerAgentOf", () => {
         for (const id of ["read_file", "list_files", "file_stat", "grep", "inspect_data_profile"]) expect(tools).toContain(id);
         expect(tools).not.toContain("write_file");
         expect((agent.scriptTools ?? []).map((tool) => tool.id)).toEqual(["read_table", "read_pdf", "list_archive"]);
+    });
+});
+
+describe("the outcome of an older planner call", () => {
+    it("reads a recorded request_clarification as a blocker that gives the question", () => {
+        const steps: LoopStep[] = [
+            {
+                finishReason: "tool-calls",
+                calls: [
+                    {
+                        toolCallId: "t1",
+                        toolName: "request_clarification",
+                        input: {},
+                        output: { outcome: "ok", value: { kind: "clarification", question: "Which organism?" } },
+                        refused: false,
+                        answered: true,
+                    },
+                ],
+            },
+        ];
+        expect(selectedOutcomeOf(steps)).toEqual({
+            kind: "blocker",
+            reason: "The planner needs an answer before it can plan: Which organism?",
+        });
     });
 });

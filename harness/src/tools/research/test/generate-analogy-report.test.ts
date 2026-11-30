@@ -370,3 +370,14 @@ describe("the shape of the report lives in the schema", () => {
         expect(analogicalReasonerPrompt).not.toContain('"schemaVersion"');
     });
 });
+
+describe("the input of generate_analogy_report", () => {
+    it("takes a message alone, as the answer to a question of the analogy agent", () => {
+        const tool = createGenerateAnalogyReportTool(
+            { provider: scriptedModel([]).provider, model: "m", services: { catalog: createInMemoryCatalog(), connectorBase: {} } },
+            inProcessSubAgent,
+        );
+        expect(tool.inputSchema.safeParse({ message: "Mouse" }).success).toBe(true);
+        expect(tool.inputSchema.safeParse({}).success).toBe(false);
+    });
+});
