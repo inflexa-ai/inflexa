@@ -191,8 +191,9 @@ export function adaptTools(tools: readonly Tool[], run: ToolRunContext): ToolSet
 
 function adaptToolSet(tools: readonly Tool[], run: ToolRunContext, callLock: CallLock): ToolSet {
     const set: ToolSet = {};
-    // The AI SDK calls `execute` in the order of the reply, and the durable step of a call awaits before it runs the
-    // call. Thus each call takes its place in the lock at the start of its `execute`, and the call runs there later.
+    // The AI SDK starts the calls in the order of the reply, with the same awaits before each `execute`. The durable step
+    // of a call then awaits again before it runs the call. Thus each call takes its place in the lock synchronously at
+    // the start of its `execute`, and that place keeps the order of the reply.
     const tickets = new Map<string, CallTicket>();
     const byId = new Map(tools.map((tool) => [tool.id, tool]));
     for (const harnessTool of tools) {

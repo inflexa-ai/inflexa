@@ -31,6 +31,7 @@ import {
     type ConversationTurn,
     type StoredMessage,
     type ThreadHistory,
+    type TurnWriteResult,
 } from "../thread-history.js";
 import { createThreadStore } from "../thread-store.js";
 import { presentAt, presentFind, presentLast } from "../../lib/present.js";
@@ -147,6 +148,12 @@ afterEach(async () => {
 });
 
 // --- round-trip -------------------------------------------------------------
+
+/** The start of a written turn. A write that found its turn gone fails the test. */
+function startSeqOf(result: TurnWriteResult): number {
+    if (result.kind !== "written") throw new Error("the write found its turn gone");
+    return result.startSeq;
+}
 
 describe("appendTurn / loadRecent round-trip", () => {
     it("returns appended messages oldest-first with monotonic seq", async () => {
@@ -1069,7 +1076,7 @@ describe("writeTurn", () => {
     it("adds the rows of an opening and an open record, keyed by the seq of the user row", async () => {
         (await append(THREAD, [userText("an earlier question"), assistantText("an earlier answer")]))._unsafeUnwrap();
 
-        const { startSeq } = (await history.writeTurn(THREAD, { opening: opening(), rounds: [] }))._unsafeUnwrap();
+        const startSeq = startSeqOf((await history.writeTurn(THREAD, { opening: opening(), rounds: [] }))._unsafeUnwrap());
 
         expect(startSeq).toBe(2);
         const rows = (await history.loadAll(THREAD))._unsafeUnwrap().flat();
@@ -1080,7 +1087,7 @@ describe("writeTurn", () => {
     });
 
     it("appends each later round after the opening, with the display envelope of the round on its first row", async () => {
-        const { startSeq } = (await history.writeTurn(THREAD, { opening: opening(), rounds: [] }))._unsafeUnwrap();
+        const startSeq = startSeqOf((await history.writeTurn(THREAD, { opening: opening(), rounds: [] }))._unsafeUnwrap());
         (await history.writeTurn(THREAD, { startSeq, rounds: [round("a", "first round")] }))._unsafeUnwrap();
         (await history.writeTurn(THREAD, { startSeq, rounds: [round("b", "second round")] }))._unsafeUnwrap();
 
@@ -1105,7 +1112,7 @@ describe("writeTurn", () => {
     });
 
     it("sets the status, the reason, the rollup, and the duration at the close, and stores the note last", async () => {
-        const { startSeq } = (await history.writeTurn(THREAD, { opening: opening(), rounds: [round("a", "first round")] }))._unsafeUnwrap();
+        const startSeq = startSeqOf((await history.writeTurn(THREAD, { opening: opening(), rounds: [round("a", "first round")] }))._unsafeUnwrap());
         const note = conversationRecordTurn("[Turn Failed]\nThe turn stopped before it finished. Reason: The model request failed.");
 
         (
@@ -1124,9 +1131,9 @@ describe("writeTurn", () => {
     });
 
     it("stores a rollup with no quantity as absent, and a second close changes nothing", async () => {
-        const { startSeq } = (
-            await history.writeTurn(THREAD, { opening: opening(), rounds: [], close: { status: "done", turnUsage: {}, turnDurationMs: 0 } })
-        )._unsafeUnwrap();
+        const startSeq = startSeqOf(
+            (await history.writeTurn(THREAD, { opening: opening(), rounds: [], close: { status: "done", turnUsage: {}, turnDurationMs: 0 } }))._unsafeUnwrap(),
+        );
 
         (await history.writeTurn(THREAD, { startSeq, rounds: [], close: { status: "failed", reason: "The model request failed." } }))._unsafeUnwrap();
 
