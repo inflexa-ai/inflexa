@@ -80,6 +80,8 @@ let credentialAfterRestart: AuthContext | undefined = makeLocalAuth();
 let credentialThrows = false;
 let credentialAsync = false;
 let refuseTurnStart = false;
+let dropCredentialBeforeChild = false;
+let credentialDelayMs = 10;
 const startedTurns: { readonly analysisId: string; readonly threadId: string; readonly turnId: string; readonly origin: string }[] = [];
 let signalListener: SignalListener | undefined;
 let askWaitSeconds = 60;
@@ -299,6 +301,8 @@ const research = defineTool({
     concurrent: true,
     execute: async (input, ctx) => {
         try {
+            // A child that a recovery runs in a new process finds no credential in the cache of that process.
+            if (dropCredentialBeforeChild && ctx.session.scope.threadId !== undefined) turnCredentials.drop(ctx.session.scope.threadId);
             const report = await researcher(input, ctx);
             researchResultAt = Date.now();
             return ok({ report });
@@ -422,7 +426,7 @@ const turns = registerChatTurns({
     credentialFor: () => {
         if (credentialThrows) throw new Error("the host lost its keys");
         const credential = credentialAfterRestart;
-        return credentialAsync ? Bun.sleep(10).then(() => credential) : credential;
+        return credentialAsync ? Bun.sleep(credentialDelayMs).then(() => credential) : credential;
     },
     onTurnStarted: (turn) => {
         startedTurns.push(turn);
@@ -3050,6 +3054,67 @@ describe("the stream of a thread", () => {
         }
     });
 
+    it("ends a turn that failed before its first write as failed, and a read from its end gives the later turn", async () => {
+        credentialAfterRestart = makeLocalAuth();
+        provider = scriptedModel([reply([text("Later answer.")])]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        await newThreadOf(threadId);
+        // The agents of the test resolve no agent for a report thread, thus its turn fails before it writes anything.
+        await rig.pool.query("UPDATE cortex_analysis_threads SET thread_type = 'report' WHERE thread_id = $1", [threadId]);
+        const reader = threadReader(threadId);
+        let ended: ThreadEvent | undefined;
+        try {
+            const callId = `${threadId}-fails`;
+            (await putItem(rig.pool, doneItemOf(threadId, callId)))._unsafeUnwrap();
+            await turns.background.wake(threadId);
+            const failed = `notify-call.done:${callId}`;
+            await waitUntil(() => reader.events().some(endedOf(failed)), 10_000);
+            ended = reader.events().find(endedOf(failed));
+            expect(ended).toMatchObject({ outcome: "failed" });
+            expect(await turnRecords(threadId)).toEqual([]);
+        } finally {
+            await reader.stop();
+        }
+
+        await rig.pool.query("UPDATE cortex_analysis_threads SET thread_type = 'conversation', active_turn_id = NULL WHERE thread_id = $1", [threadId]);
+        await rig.pool.query("UPDATE cortex_inbox_items SET state = 'withdrawn' WHERE thread_id = $1", [threadId]);
+        const later = await startTurn(threadId, "a later question");
+        await DBOS.retrieveWorkflow(later).getResult();
+        const again = threadReader(threadId, ended?.cursor);
+        try {
+            await waitUntil(() => again.events().some(endedOf(later)));
+            expect(again.events().find((event) => event.type === "turn-started")).toMatchObject({ turnId: later });
+        } finally {
+            await again.stop();
+        }
+    });
+
+    it("gives the start of a turn before the take of its opener to a reader that reads on its fallback only", async () => {
+        provider = scriptedModel([reply([text("Hello.")])]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        await newThreadOf(threadId);
+        const reader = threadReader(threadId, undefined, (options) =>
+            readThread({ pool: rig.pool, watches: createThreadWatches(), fallbackMs: 1_000 }, threadId, options),
+        );
+        try {
+            // The reader reads on its fallback before the turn starts, thus its next read finds the claim and the take.
+            await Bun.sleep(100);
+            const messageId = randomUUID();
+            const started = await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId, threadId, userInput: "hello" });
+            if (started.kind !== "started") throw new Error("the turn did not start");
+            await DBOS.retrieveWorkflow(started.turnId).getResult();
+            await waitUntil(() => reader.events().some(endedOf(started.turnId)), 10_000);
+
+            const events = reader.events();
+            const taken = indexOf(events, (event) => event.type === "item" && event.itemId === messageId && event.state === "taken");
+            expect(taken).toBeGreaterThan(indexOf(events, (event) => event.type === "turn-started" && event.turnId === started.turnId));
+        } finally {
+            await reader.stop();
+        }
+    });
+
+    // The bound of 100 ms comes from the thread-stream spec. A slow machine or a loaded Postgres can pass it, thus the
+    // test can fail with no defect.
     it("wakes a reader of a second pool within 100 ms of the start of a turn", async () => {
         provider = scriptedModel([reply([text("Hello.")])]).provider;
         const threadId = `thread-${rig.nextWorkflowId()}`;
@@ -3097,6 +3162,28 @@ describe("the hooks of the host at the start of a turn", () => {
         }
     });
 
+    it("runs a wake turn with the credential of the host, and not with the credential of the last open in the cache", async () => {
+        const fromHost = "token-of-the-host";
+        credentialAfterRestart = Object.assign(makeLocalAuth(), { token: fromHost });
+        credentialAsync = true;
+        try {
+            const scripted = scriptedModel([reply([text("Seen.")])], { resolveRequestHeaders: tokenHeaders });
+            provider = scripted.provider;
+            const threadId = `thread-${rig.nextWorkflowId()}`;
+            await newThreadOf(threadId);
+            turnCredentials.put(threadId, Object.assign(makeLocalAuth(), { token: "token-of-the-last-open" }));
+            const callId = `${threadId}-cached`;
+            (await putItem(rig.pool, doneItemOf(threadId, callId)))._unsafeUnwrap();
+            await turns.background.wake(threadId);
+
+            expect(await DBOS.retrieveWorkflow<ChatTurnEnd>(`notify-call.done:${callId}`).getResult()).toMatchObject({ status: "done" });
+            expect(scripted.calls[0]?.headers?.[TOKEN_HEADER]).toBe(fromHost);
+        } finally {
+            credentialAsync = false;
+            credentialAfterRestart = makeLocalAuth();
+        }
+    });
+
     it("keeps a thread waiting for a person when the async function of the host gives no credential", async () => {
         credentialAfterRestart = undefined;
         credentialAsync = true;
@@ -3138,6 +3225,30 @@ describe("the hooks of the host at the start of a turn", () => {
             expect((await readAll(started.turnId)).at(-1)).toMatchObject({ type: "error", reason: TURN_START_REFUSED });
         } finally {
             refuseTurnStart = false;
+        }
+    });
+});
+
+describe("the credential of a sub-agent child", () => {
+    it("reads the credential from an async function of the host when the cache of its process holds none", async () => {
+        credentialAfterRestart = makeLocalAuth();
+        credentialAsync = true;
+        dropCredentialBeforeChild = true;
+        // The model request of the child comes before a slow answer, unless the child waits for the answer.
+        credentialDelayMs = 500;
+        try {
+            childProvider = scriptedModel([reply([text("a report with the credential")])]).provider;
+            provider = scriptedModel([callTools(toolCall("cr1", "research", { brief: "read" })), reply([text("Done.")])]).provider;
+            const threadId = `thread-${rig.nextWorkflowId()}`;
+
+            const turnId = await startTurn(threadId);
+
+            expect(await DBOS.retrieveWorkflow<ChatTurnEnd>(turnId).getResult()).toMatchObject({ status: "done" });
+            expect(JSON.stringify(await readAll(turnId))).not.toContain("data-pause");
+        } finally {
+            credentialAsync = false;
+            dropCredentialBeforeChild = false;
+            credentialDelayMs = 10;
         }
     });
 });

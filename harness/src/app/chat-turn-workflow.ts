@@ -339,7 +339,7 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
         // The function of the host can be async, thus the claim reads its answer from before the transaction.
         let credential = false;
         try {
-            credential = (await turnCredentials.resolve({ threadId })) !== undefined;
+            credential = (await turnCredentials.resolve({ threadId }, { hostFirst: true })) !== undefined;
         } catch (error) {
             logger.warn("the credential of a thread could not be read", { threadId, ...logger.errorFields(error) });
         }
@@ -659,7 +659,7 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
     // The sync reads of the turn, its tools, and its background calls take the credential from the cache of the process.
     // A host whose function is async fills that cache here. The read is not durable, thus a recovery reads it again.
     try {
-        await turnCredentials.resolve({ threadId: input.threadId, turnId: input.turnId });
+        await turnCredentials.resolve({ threadId: input.threadId, turnId: input.turnId }, { hostFirst: input.origin === "notification" });
     } catch (error) {
         const logger = (deps.logger ?? createNoopLogger()).named("harness.chat");
         logger.warn("the credential of a turn could not be read", { threadId: input.threadId, turnId: input.turnId, ...logger.errorFields(error) });
