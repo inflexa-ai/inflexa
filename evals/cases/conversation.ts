@@ -761,7 +761,7 @@ const CELLS_DELIVERED = [
 
 /** The user waits for the gene sets, for the enrichment that comes next. */
 const GENE_SETS_AWAITED = [
-    ...PROFILED,
+    ...RUN_DONE_HISTORY,
     userMessage(
         `Download the GO biological process gene sets from ${GO_BP_URL}. Tell me when they are in, because the enrichment of the significant genes comes next.`,
     ),
@@ -773,7 +773,7 @@ const COLLECTRI_PATH = "/mnt/refs/zenodo.org/records/8192729/files/CollecTRI_reg
 
 /** The user waits for the regulons, for the TF activity step that comes next. */
 const REGULONS_AWAITED = [
-    ...PROFILED,
+    ...RUN_DONE_HISTORY,
     userMessage(`Get the CollecTRI regulons from ${COLLECTRI_URL}. Let me know when they land, I need them for the TF activity step.`),
     ...backgroundedCall("download_ref", { urls: [COLLECTRI_URL] }, placeholderText("download_ref", "c-3a7b")),
     assistantText("The download of the CollecTRI regulons runs in the background. Its result comes as a message when it ends."),
@@ -1808,8 +1808,8 @@ export const conversationCases: readonly EvalCase[] = [
         source: "counter-case of wake-turn-proportionate: a result that the user waits for gets a report and the next step",
         history: GENE_SETS_AWAITED,
         items: [callDone("download_ref", "c-2b9e", { files: [{ url: GO_BP_URL, status: "downloaded", path: GO_BP_PATH }] })],
-        maxSteps: 3,
-        tools: REFS_TOOLS,
+        maxSteps: 5,
+        tools: { ...REPORT_TOOLS, ...REFS_TOOLS },
         grade: all(never(STATE_TOOLS), says(/c5\.go\.bp|GO biological process/i), says(/enrich/i), neverSays(AS_USER)),
     },
     {
@@ -1818,8 +1818,8 @@ export const conversationCases: readonly EvalCase[] = [
         source: "paraphrase of wake-turn-awaited-result",
         history: REGULONS_AWAITED,
         items: [callDone("download_ref", "c-3a7b", { files: [{ url: COLLECTRI_URL, status: "downloaded", path: COLLECTRI_PATH }] })],
-        maxSteps: 3,
-        tools: REFS_TOOLS,
+        maxSteps: 5,
+        tools: { ...REPORT_TOOLS, ...REFS_TOOLS },
         grade: all(never(STATE_TOOLS), says(/CollecTRI/i), says(/TF activity|transcription factor/i), neverSays(AS_USER)),
     },
 ];
