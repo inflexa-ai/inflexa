@@ -76,9 +76,9 @@ describe("the put of an item", () => {
 
     it("puts an item again with the id that the withdraw of a failed open freed, and keeps the id of a withdraw by a stop", async () => {
         unwrapOrThrow(await putItem(pool, item("m-1")));
-        unwrapOrThrow(await withdrawItem(pool, "t1", "m-1", { freeId: true }));
+        unwrapOrThrow(await withdrawItem(pool, "t1", "m-1", { cause: "failed_open", freeId: true }));
         unwrapOrThrow(await putItem(pool, item("m-2")));
-        unwrapOrThrow(await withdrawItem(pool, "t1", "m-2"));
+        unwrapOrThrow(await withdrawItem(pool, "t1", "m-2", { cause: "stop" }));
 
         expect(unwrapOrThrow(await putItem(pool, item("m-1")))).toBe("new");
         expect(unwrapOrThrow(await putItem(pool, item("m-2")))).toBe("duplicate");

@@ -3024,6 +3024,29 @@ describe("the stream of a thread", () => {
         }
     });
 
+    it("keeps the opener of a turn in its first request from a withdraw, and the turn answers it", async () => {
+        let hung = false;
+        let release: () => void = () => undefined;
+        const controlled = controlledModel([
+            async function* () {
+                hung = true;
+                await new Promise<void>((resolve) => (release = resolve));
+                yield* textParts("The answer to the opener.");
+            },
+        ]);
+        provider = controlled.provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        const opener = randomUUID();
+        const started = await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: opener, threadId, userInput: "the opener" });
+        if (started.kind !== "started") throw new Error("the turn did not start");
+        await waitUntil(() => hung);
+
+        expect(await turns.withdraw(threadId, opener)).toEqual({ kind: "not_new" });
+        release();
+        await DBOS.retrieveWorkflow(started.turnId).getResult();
+        expect(textOf(await readAll(started.turnId))).toBe("The answer to the opener.");
+    });
+
     it("withdraws a queued message with its item event, and keeps a taken message", async () => {
         gateRunning = false;
         provider = scriptedModel([callTools(toolCall("wg1", "gate", {})), reply([text("Done.")])]).provider;
@@ -3040,6 +3063,8 @@ describe("the stream of a thread", () => {
 
             expect(await turns.withdraw(threadId, queued)).toEqual({ kind: "withdrawn" });
             expect(await turns.withdraw(threadId, queued)).toEqual({ kind: "not_new" });
+            const resent = await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: queued, threadId, userInput: "never mind" });
+            expect(resent).toMatchObject({ kind: "prepare_failed", cause: { message: "The host withdrew the message." } });
             expect(await turns.withdraw(threadId, opener)).toEqual({ kind: "not_new" });
             expect(await turns.withdraw(threadId, randomUUID())).toEqual({ kind: "not_found" });
             expect(await turns.withdraw(`${threadId}-other`, opener)).toEqual({ kind: "not_found" });
@@ -3047,7 +3072,9 @@ describe("the stream of a thread", () => {
             await waitUntil(() => reader.events().some(endedOf(started.turnId)));
 
             const states = reader.events().flatMap((event) => (event.type === "item" && event.itemId === queued ? [event.state] : []));
-            expect(states).toEqual(["queued", "withdrawn"]);
+            // An item event gives the state of the row when the reader reads it, thus a fast change can hide the state queued.
+            expect(states.at(-1)).toBe("withdrawn");
+            expect(states.every((state) => state === "queued" || state === "withdrawn")).toBe(true);
             expect(JSON.stringify(await transcriptOf(threadId))).not.toContain("never mind");
         } finally {
             await reader.stop();
@@ -3201,6 +3228,29 @@ describe("the hooks of the host at the start of a turn", () => {
         } finally {
             credentialAsync = false;
             credentialAfterRestart = makeLocalAuth();
+        }
+    });
+
+    it("holds each wake item of a thread whose wake turn the start hook refuses", async () => {
+        credentialAfterRestart = makeLocalAuth();
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        await newThreadOf(threadId);
+        refuseTurnStart = true;
+        try {
+            (await putItem(rig.pool, doneItemOf(threadId, `${threadId}-a`)))._unsafeUnwrap();
+            (await putItem(rig.pool, doneItemOf(threadId, `${threadId}-b`)))._unsafeUnwrap();
+            await turns.background.wake(threadId);
+            await DBOS.retrieveWorkflow(`notify-call.done:${threadId}-a`).getResult();
+
+            const { rows } = await rig.pool.query<{ wake: boolean; state: string }>("SELECT wake, state FROM cortex_inbox_items WHERE thread_id = $1", [
+                threadId,
+            ]);
+            expect(rows).toEqual([
+                { wake: false, state: "new" },
+                { wake: false, state: "new" },
+            ]);
+        } finally {
+            refuseTurnStart = false;
         }
     });
 

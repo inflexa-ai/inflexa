@@ -1,6 +1,7 @@
 /**
  * The mandate of a thread: the credential reference of a managed host for the turns of a thread, with its expiry, its
- * organization, and its subject. The harness keeps it and never reads it. oss-core-managed-ok: thread-mandate ledger
+ * organization, and its subject. The harness stores it for the host, and no code of the harness acts on it.
+ * oss-core-managed-ok: thread-mandate ledger
  * (nullable; OSS leaves null)
  */
 

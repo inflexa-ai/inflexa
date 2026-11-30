@@ -15,6 +15,8 @@ import type { LanguageModelMiddleware } from "ai";
 import { z } from "zod";
 
 import type { AuthContext } from "../auth/types.js";
+import { createNoopLogger } from "../lib/console-logger.js";
+import type { Logger } from "../lib/logger.js";
 import { errorNameOf } from "../lib/thrown.js";
 
 /** What a credential is for: a thread, and the turn of the thread that asks, when one asks. */
@@ -35,6 +37,7 @@ const KEPT_THREAD_CREDENTIALS = 1_000;
 
 const credentials = new Map<string, AuthContext>();
 let hostCredential: CredentialFor | undefined;
+let logger: Logger = createNoopLogger();
 const rootTurn = new AsyncLocalStorage<string>();
 
 export const turnCredentials = {
@@ -63,7 +66,7 @@ export const turnCredentials = {
             (auth) => {
                 if (auth !== undefined && !credentials.has(key.threadId)) turnCredentials.put(key.threadId, auth);
             },
-            () => undefined,
+            (error: unknown) => logger.warn("the credential of a thread could not be read", { threadId: key.threadId, ...logger.errorFields(error) }),
         );
         return undefined;
     },
@@ -76,13 +79,17 @@ export const turnCredentials = {
         const live = credentials.get(key.threadId);
         if (live !== undefined && options.hostFirst !== true) return live;
         const given = await hostCredential?.(key);
-        if (given === undefined) return live;
+        if (given === undefined) return credentials.get(key.threadId) ?? live;
+        // An open of a person can put a credential during the wait, and that credential wins, unless the host must win.
+        const opened = credentials.get(key.threadId);
+        if (opened !== undefined && options.hostFirst !== true) return opened;
         turnCredentials.put(key.threadId, given);
         return given;
     },
-    /** The function of the host for a thread that this process holds no credential for. */
-    setHostCredential(credentialFor: CredentialFor | undefined): void {
+    /** The function of the host for a thread that this process holds no credential for, and the log of its failures. */
+    setHostCredential(credentialFor: CredentialFor | undefined, log?: Logger): void {
         hostCredential = credentialFor;
+        logger = (log ?? createNoopLogger()).named("harness.credentials");
     },
 };
 

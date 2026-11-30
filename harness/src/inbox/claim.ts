@@ -49,6 +49,18 @@ export function holdWakeItem(pool: Connectable, threadId: string, turnId: string
     );
 }
 
+/**
+ * Keep each new item of a thread that wakes as an item that wakes nothing, and mark that the thread waits for a person.
+ * A turn that the host refused must not start again for the next item of the same thread.
+ */
+export function holdWakeItems(pool: Connectable, threadId: string): ResultAsync<void, DbError> {
+    return withTransaction(pool, "inbox.holdWakeItems", (client) =>
+        tryMutation("inbox.holdWakeItems.items", () =>
+            client.query("UPDATE cortex_inbox_items SET wake = false WHERE thread_id = $1 AND state = 'new' AND wake", [threadId]),
+        ).andThen(() => markWaitsForPerson(client, threadId)),
+    );
+}
+
 /** The threads with a new item that wakes. The partial index on the new items serves it, thus its cost grows with the new items only. */
 export function threadsWithWakeItems(pool: Querier): ResultAsync<string[], DbError> {
     return tryQuery("inbox.threadsWithWakeItems", async () => {
