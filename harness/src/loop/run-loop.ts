@@ -295,10 +295,10 @@ function partialReplyText(partial: readonly LoopMessage[]): string {
     return reply.content.map((part) => (part.type === "text" ? part.text : "")).join("");
 }
 
-/** Run an agent over `initial` until its reply ends the run. */
 /** The change of the body after which a sub-agent call waits for the message of its child. */
 export const SUB_AGENT_REPLY_PATCH = "sub-agent-reply";
 
+/** Run an agent over `initial` until its reply ends the run. */
 export async function runLoop(agent: AgentDefinition, initial: readonly LoopMessage[], session: AgentSession, opts: LoopOptions): Promise<LoopResult> {
     const conversation = openConversation(agent, initial, session, opts, agent.id);
     return conversation.guard(async () => {

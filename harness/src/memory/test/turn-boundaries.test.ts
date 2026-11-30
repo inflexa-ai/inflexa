@@ -265,4 +265,23 @@ describe("the items of a turn in its writes", () => {
         expect(stored.flatMap((row) => inboxItemOf(row.message)?.id ?? [])).toEqual(["kept"]);
         expect(stored.map((row) => textOf(row.message))).toContain("two");
     });
+
+    it("stores nothing for a turn whose opening message a stop returned before the first write", async () => {
+        (await putItem(pool, { ...itemOf("opener"), kind: "user.message", source: "user" }))._unsafeUnwrap();
+        (await takeItems(pool, "items-thread", { turnId: "turn-2", step: "opening" }))._unsafeUnwrap();
+        (await returnUnstoredItems(pool, "turn-2"))._unsafeUnwrap();
+
+        const written = (
+            await history.writeTurn("items-thread", {
+                opening: group(withTurnStart(user("the opening message"), "user"), assistant("late")),
+                rounds: [],
+                items: { turnId: "turn-2", openingItemId: "opener" },
+            })
+        )._unsafeUnwrap();
+
+        expect(written).toEqual({ kind: "turn_gone" });
+        expect((await history.loadAll("items-thread"))._unsafeUnwrap().flat()).toEqual([]);
+        expect((await pool.query("SELECT 1 FROM cortex_thread_turns WHERE thread_id = 'items-thread'")).rowCount).toBe(0);
+        expect(await statesOf()).toEqual([["opener", "new", "false"]]);
+    });
 });

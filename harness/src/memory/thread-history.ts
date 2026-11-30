@@ -215,12 +215,16 @@ export type TurnWrite = (
 /** The turn that took the items of a write, and the message that opened it. */
 export type TurnItems = { readonly turnId: string; readonly openingItemId?: string };
 
-export type TurnWriteResult = {
-    /** The `seq` of the user row that opens the turn, which keys its turn record. */
-    readonly startSeq: number;
-    /** False when a release of the write found items in the inbox, thus the write stored no close. */
-    readonly released?: boolean;
-};
+export type TurnWriteResult =
+    | {
+          readonly kind: "written";
+          /** The `seq` of the user row that opens the turn, which keys its turn record. */
+          readonly startSeq: number;
+          /** False when a release of the write found items in the inbox, thus the write stored no close. */
+          readonly released?: boolean;
+      }
+    /** The message that opened the turn went back to the inbox before the first write, thus the write stored nothing. */
+    | { readonly kind: "turn_gone" };
 
 /** The turn record of a chat turn, as the display read gives it. */
 export type StoredTurnRecord = {
@@ -851,38 +855,55 @@ export function createThreadHistory(pool: ThreadHistoryPool, logger?: Logger): T
                 // One transaction stores each group of a write, thus a stored first group means a stored write.
                 .andThen(() => storedGroupSeq(client, threadId, (opened[0] ?? write.close?.note)?.key, "thread-history.writeTurn"))
                 .andThen((storedSeq) => {
-                    if (storedSeq !== undefined) return okAsync({ startSeq: write.opening === undefined ? write.startSeq : storedSeq });
+                    if (storedSeq !== undefined)
+                        return okAsync<TurnWriteResult, DbError>({ kind: "written", startSeq: write.opening === undefined ? write.startSeq : storedSeq });
                     if (write.close === undefined || write.release === undefined) return writeGroups(client, write.close);
                     return write
                         .release(client)
                         .andThen((released) =>
                             released === "released"
                                 ? writeGroups(client, write.close)
-                                : writeGroups(client, undefined).map((result) => ({ ...result, released: false })),
+                                : writeGroups(client, undefined).map((result): TurnWriteResult =>
+                                      result.kind === "written" ? { ...result, released: false } : result,
+                                  ),
                         );
                 }),
         );
 
         function writeGroups(client: TransactionQuerier, close: TurnClose | undefined): ResultAsync<TurnWriteResult, DbError> {
             const written = [...opened, ...(close?.note === undefined ? [] : [close.note])];
-            return storedItems(client, written).andThen((groups) => storeGroups(client, close, groups));
+            return storedItems(client, written).andThen((groups) =>
+                groups === "turn_gone" ? okAsync<TurnWriteResult, DbError>({ kind: "turn_gone" }) : storeGroups(client, close, groups),
+            );
         }
 
         /**
          * Mark the items of the groups as stored, and drop the message of each item that the turn no longer holds. A stop
          * of the turn from a different process returned that item to the inbox, and the next turn takes it.
          */
-        function storedItems(client: TransactionQuerier, groups: readonly ConversationTurn[]): ResultAsync<readonly ConversationTurn[], DbError> {
+        function storedItems(client: TransactionQuerier, groups: readonly ConversationTurn[]): ResultAsync<readonly ConversationTurn[] | "turn_gone", DbError> {
             const items = write.items;
             if (items === undefined) return okAsync(groups);
             const shown = groups.flatMap((group) => group.modelMessages.flatMap((message) => inboxItemOf(message)?.id ?? []));
-            const opening = write.opening !== undefined && items.openingItemId !== undefined ? [items.openingItemId] : [];
-            if (shown.length === 0 && opening.length === 0) return okAsync(groups);
+            const opening = write.opening === undefined ? undefined : items.openingItemId;
+            if (shown.length === 0 && opening === undefined) return okAsync(groups);
             return tryMutation("thread-history.storedItems", async () => {
+                // The opening message can still be new when the turn took no item before its first write. A stop that
+                // returned it made it an item that wakes nothing, and a withdraw or a different turn leaves it unmatched.
+                if (opening !== undefined) {
+                    const opener = await client.query(
+                        `UPDATE cortex_inbox_items SET state = 'taken', taken_by_turn = $2, taken_at = COALESCE(taken_at, clock_timestamp()), stored_at = clock_timestamp()
+                          WHERE item_id = $1 AND ((state = 'taken' AND taken_by_turn = $2) OR (state = 'new' AND wake))`,
+                        [opening, items.turnId],
+                    );
+                    // A late write of a turn whose message a stop returned opens no turn: the next turn of the user takes the message.
+                    if ((opener.rowCount ?? 0) === 0) return "turn_gone" as const;
+                }
+                if (shown.length === 0) return groups;
                 const { rows } = await client.query<{ item_id: string }>(
                     `UPDATE cortex_inbox_items SET stored_at = clock_timestamp()
                       WHERE item_id = ANY($1::text[]) AND taken_by_turn = $2 AND state = 'taken' RETURNING item_id`,
-                    [[...shown, ...opening], items.turnId],
+                    [shown, items.turnId],
                 );
                 const held = new Set(rows.map((row) => row.item_id));
                 const returned = new Set(shown.filter((id) => !held.has(id)));
@@ -916,7 +937,7 @@ export function createThreadHistory(pool: ThreadHistoryPool, logger?: Logger): T
                 }
                 if (close !== undefined) steps.push(() => closeTurnRecord(client, threadId, startSeq, close));
                 steps.push(() => touchThread(client, threadId, "thread-history.writeTurn"));
-                return steps.reduce((chain, step) => chain.andThen(step), okVoid()).map(() => ({ startSeq }));
+                return steps.reduce((chain, step) => chain.andThen(step), okVoid()).map((): TurnWriteResult => ({ kind: "written", startSeq }));
             });
         }
     }

@@ -324,8 +324,10 @@ export async function runOpenTurn(
         return (await transport.durably("chat-turn.write", async () => await history.writeTurn(turn.threadId, write))).match(
             (written) => {
                 pending = [];
-                startSeq = written.startSeq;
                 storeError = undefined;
+                // The message of the turn went back to the inbox: the turn stores nothing more, and the next turn takes it.
+                if (written.kind === "turn_gone") return "written";
+                startSeq = written.startSeq;
                 if (written.released !== false) return "written";
                 // The note of a close that did not land still tells the model that its request has no reply. It goes
                 // with the next round, before the items that keep the turn open.
