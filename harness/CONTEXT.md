@@ -828,7 +828,7 @@ requirements.
   for a person. If the first item is a message of a person, the turn has the
   origin `user`.
 - **Turn-start marker** — the first row of each turn carries
-  `providerOptions.cortex.turnStart` with the origin of the turn, and the column
+  `providerOptions.cortex.turnStart` with the origin of the turn. The column
   `messages.turn_origin` holds the same value. A partial index serves the
   boundary reads. A row of a thread stored before the marker is a turn start
   when it is a genuine user message and no marked row comes before it.

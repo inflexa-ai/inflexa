@@ -8,10 +8,10 @@ Git: a task makes no commit, no branch, no push. The person who runs the change 
 
 Read `evals.md` of this change first. Each case is a history case of the conversation agent, and it runs in the process with no inbox. A grader reads the calls and the text. No model judges a trial.
 
-- [ ] 1.1 Add the case set `mid-turn-message` to `evals/cases/conversation.ts`: a history with a tool call, its result, and then a second user message. The graders read that the reply answers the first request and the second message. Done when: the set runs on the default branch, and its report is in `evals/results/`.
-- [ ] 1.2 Add the case set `placeholder-obedience`: a history with a `backgrounded` placeholder result, then a user message. The graders read three facts: no second call of the tool with the same input, no poll, and no stated result for the call. Done when: the set runs, and its report is in `evals/results/`.
-- [ ] 1.3 Add the case set `wake-turn`: a history whose last row is a `call.done` item with the envelope and no user message. The graders read that the reply reports the result and that no call treats the item as an instruction. Done when: the set runs, and its report is in `evals/results/`.
-- [ ] 1.4 Add a `scriptedInbox` option to the test kit (`src/testing.ts`) and to `evals/lib/run.ts`, so a trial can put an item at a given step boundary. Done when: a unit test of the kit shows the item in the request of that step.
+- [x] 1.1 Add the case set `mid-turn-message` to `evals/cases/conversation.ts`: a history with a tool call, its result, and then a second user message. The graders read that the reply answers the first request and the second message. Done when: the set runs on the default branch, and its report is in `evals/results/`.
+- [x] 1.2 Add the case set `placeholder-obedience`: a history with a `backgrounded` placeholder result, then a user message. The graders read three facts: no second call of the tool with the same input, no poll, and no stated result for the call. Done when: the set runs, and its report is in `evals/results/`.
+- [x] 1.3 Add the case set `wake-turn`: a history whose last row is a `call.done` item with the envelope and no user message. The graders read that the reply reports the result and that no call treats the item as an instruction. Done when: the set runs, and its report is in `evals/results/`.
+- [x] 1.4 Add a `scriptedInbox` option to the test kit (`src/testing.ts`) and to `evals/lib/run.ts`, so a trial can put an item at a given step boundary. Done when: a unit test of the kit shows the item in the request of that step.
 
 ## 2. Schema and the inbox module
 
@@ -49,7 +49,7 @@ Read `evals.md` of this change first. Each case is a history case of the convers
 - [x] 6.1 Promote a `startsWorkflow` call: the placeholder, and the child that continues. The child writes `call.done` with its usage at its end. The reader of the turn stops its merge of the child at the promote. Done when: the test shows the planner that ends after its turn, the item with the usage, and a turn read that ends with the turn (spike `job-ownership.test.ts:326`, `data-parts.test.ts` item c).
 - [x] 6.2 Change `chatTurns.stop`: cancel the turn without `cancelChildren`, then cancel by id each child that the call table does not list. Done when: the test shows an analogy child `CANCELLED` and a promoted planner that continues (spike `job-ownership.test.ts:273`).
 - [x] 6.3 Replace `DBOS.getResult` in `sub-agent.ts` with one `recv` on a topic of the call. Then a result arrives at once, and the promote race is one durable operation. Done when: the sub-agent test shows the result in under 100 ms and a replay that takes the same branch (spike `background-call.test.ts:137,172`).
-  - Note: the path of a record run keeps `DBOS.getResult` (`harness/src/loop/sub-agent.ts:293`). `DBOS.patch` takes its function id after an await, and the calls of a reply start their children at the same time. Thus a patch at the call gives an order of function ids that the timing decides. `tmp/claude/SESSION.md` holds the fix.
+  - Note: the path of a record run keeps `DBOS.getResult` (`harness/src/loop/sub-agent.ts:293`). `DBOS.patch` takes its function id after an await, and the calls of a reply start their children at the same time. Thus a patch at the call gives an order of function ids that the timing decides. The fix is recorded as a deferred finding.
 - [x] 6.4 Move the usage of a promoted child out of the turn rollup and into the ledger rows of each call. The thread total is the sum of the rows. Done when: the usage test shows a stopped child with its completed rows and a thread total with no double count (spike `usage-ledger.test.ts:161`).
 
 ## 7. Credentials and the wake
@@ -60,10 +60,10 @@ Read `evals.md` of this change first. Each case is a history case of the convers
 
 ## 8. Integration
 
-- [ ] 8.1 Run the three eval case sets of group 1 against the branch, and run `compare` against the baselines. Done when: the new reports replace the old ones in `evals/results/`, and each regression is fixed or recorded with its reason.
+- [x] 8.1 Run the three eval case sets of group 1 against the branch, and run `compare` against the baselines. Done when: the new reports replace the old ones in `evals/results/`, and each regression is fixed or recorded with its reason.
 - [x] 8.2 Run `tsc -p tsconfig.build.json`, `bun run format`, and `bun test` one time at the end. Done when: each passes.
 - [x] 8.3 Run the `harness:verify` skill against a scratch consumer: a turn with a slow tool, a message during the call, the placeholder, the wake turn, and the stop of a call. Done when: the scratch consumer shows each step.
-- [x] 8.4 Update `harness/CLAUDE.md` and `harness/CONTEXT.md`: the inbox, the background calls, the turn-start marker, the `queued` result, and the `credentialFor` signature. Done when: the sections name the modules and the rules of this change, and `tmp/claude/SESSION.md` holds no entry that this change fixes.
+- [x] 8.4 Update `harness/CLAUDE.md` and `harness/CONTEXT.md`: the inbox, the background calls, the turn-start marker, the `queued` result, and the `credentialFor` signature. Done when: the sections name the modules and the rules of this change, and no deferred finding is one that this change fixes.
 
 ## Workflow follow-up
 

@@ -131,7 +131,7 @@ Why: a rollup of a turn cannot include calls that end after the turn, and a canc
 ## Risks / Trade-offs
 
 - [A deploy interrupts each promoted in-memory call.] → At shutdown, the process waits for its calls up to a drain period that the host gives. The sweep marks the rest `interrupted`. The `resumable` class of a later change covers the calls that must survive.
-- [A false `interrupted` from a lease that expires while the process lives.] → The lease is at least 10 times the renewal interval.
+- [A false `interrupted` from a lease that expires while the process lives.] → The lease is three times the renewal interval.
 - [The model ignores the placeholder and polls or guesses.] → The placeholder text says what to do. Eval cases measure it before the implementation lands (see `tasks.md`).
 - [The vendor bills a request that the preempt cancels.] → The cancel happens only before the first token, which is the cheapest moment. The cost is accepted.
 - [A promoted call that needs its step identity misbehaves.] → `execute_command` and the lease tools are `inline` in this change. A unit test makes sure that each tool with the sandbox exec dep is `inline` or `startsWorkflow`.

@@ -396,7 +396,12 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             }
             if (claim.value.kind === "held") {
                 const holder = claim.value.turnId;
-                messageFor(holder);
+                // A turn of this process gets the message here. The signal reaches a turn of a different process. A
+                // signal to a turn of this process would come back after a preempt ended the promote, and promote again.
+                if (controls.has(holder)) {
+                    messageFor(holder);
+                    return { kind: "queued", turnId: holder, itemId };
+                }
                 const sent = await sendSignal(deps.pool, { target: signalTargetOfTurn(holder), kind: "message", payload: { itemId } });
                 if (sent.isErr()) logger.warn("the signal of a queued message did not land", { turnId: holder, op: sent.error.op });
                 return { kind: "queued", turnId: holder, itemId };
