@@ -103,6 +103,7 @@ import {
     listEnvelope,
     parsePage,
     readBody,
+    readOptionalBody,
     requireRuntime,
     sseResponse,
     type PoolRuntime,
@@ -112,7 +113,7 @@ import { profileWorkPending, serializeProfileWork } from "../profile_queue.ts";
 import { stagingProgress } from "../../modules/staging/staging.ts";
 import { readSandboxReadiness, sandboxRefusal } from "../sandbox_gate.ts";
 import { newTurnsRefused, runningTurnsByThread } from "../turns.ts";
-import { workspaceRoot } from "./conversation.ts";
+import { threadAnalysisId, workspaceRoot } from "./conversation.ts";
 
 /**
  * How many plans one runs page loads at the same time. A page holds up to 200 runs, and each distinct plan is
@@ -166,10 +167,12 @@ export type RunRoutesOpts<R extends PoolRuntime = HarnessRuntime> = {
     readonly subscribeRun: (pool: R["pool"], options: RunEventSubscribeOptions) => Promise<void>;
     /** Cancel the run and its children, and converge the ledgers. Rejects with {@link UnknownRunError} for an unknown run. */
     readonly cancelRun: (runtime: R, runId: string, session: AgentSession) => Promise<CancelRunResult>;
-    /** The parity drive of a chat open. */
-    readonly ensureParity: (runtime: R, analysis: Analysis) => Promise<ProfileOutcome>;
-    /** The deliberate re-profile. */
-    readonly forceReprofile: (runtime: R, analysis: Analysis) => Promise<ProfileOutcome>;
+    /** The parity drive of a chat open. A profile that it starts for the thread `threadId` ends with an item in the inbox of the thread. */
+    readonly ensureParity: (runtime: R, analysis: Analysis, threadId?: string) => Promise<ProfileOutcome>;
+    /** The deliberate re-profile. A profile that it starts for the thread `threadId` ends with an item in the inbox of the thread. */
+    readonly forceReprofile: (runtime: R, analysis: Analysis, threadId?: string) => Promise<ProfileOutcome>;
+    /** The analysis of a thread, archived or live, or `null` when no row has the id. Real: one primary-key read. */
+    readonly threadAnalysisId: (pool: Querier, threadId: string) => ResultAsync<string | null, DbError>;
     /** Approve a stored plan and start its run with no model call. Each outcome rides the `Result`. */
     readonly approvePlan: (runtime: R, input: ApprovePlanInput) => ResultAsync<PlanApproval, ApprovePlanRefusal>;
     /** The image, the store, and the farm verdict for a sandbox of the analysis. */
@@ -214,8 +217,9 @@ export const DEFAULT_RUN_ROUTES_OPTS = {
     loadProfile: loadDataProfileStatus,
     subscribeRun: (pool, options) => createRunEventStream({ pool }).subscribe(options),
     cancelRun: (runtime: Pick<HarnessRuntime, "runCanceler">, runId, session) => runtime.runCanceler.cancel(runId, session),
-    ensureParity: ensureProfileAtParity,
-    forceReprofile,
+    ensureParity: (runtime, analysis, threadId) => ensureProfileAtParity(runtime, analysis, threadId),
+    forceReprofile: (runtime, analysis, threadId) => forceReprofile(runtime, analysis, threadId),
+    threadAnalysisId,
     readiness: readSandboxReadiness,
     sandboxRefusal,
     healFarm: healAnalysisFarm,
@@ -434,11 +438,13 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
         if (analysis.value === null) return analysisNotFound(c, analysisId);
         const target = analysis.value;
 
+        const thread = await profileThread(c, runtime.pool, analysisId, c.req.query("threadId"), opts);
+        if (thread.isErr()) return thread.error;
         // A refusal is the outcome of the drive, not an error of the route: the chat opens, and the client shows the reason.
         const refusal = await opts.sandboxRefusal(analysisId);
         const parity: Result<ProfileOutcome, unknown> =
             refusal === null
-                ? await queuedDrive(analysisId, () => opts.ensureParity(runtime, target))
+                ? await queuedDrive(analysisId, () => opts.ensureParity(runtime, target, thread.value))
                 : ok({ kind: "failed", reason: refusal, materialized: false });
         if (parity.isErr()) return internalError(c, parity.error, "drive the profile parity");
         const view = await loadProfileView(runtime.pool, analysisId, opts);
@@ -463,10 +469,14 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
         if (analysis.isErr()) return internalError(c, analysis.error, "read the analysis");
         if (analysis.value === null) return analysisNotFound(c, analysisId);
         const target = analysis.value;
+        const request = await readOptionalBody(c, rerunBody);
+        if (request.isErr()) return request.error;
+        const thread = await profileThread(c, runtime.pool, analysisId, request.value.threadId, opts);
+        if (thread.isErr()) return thread.error;
 
         const refusal = await opts.sandboxRefusal(analysisId);
         if (refusal !== null) return apiError(c, "conflict", refusal);
-        const outcome = await queuedDrive(analysisId, () => opts.forceReprofile(runtime, target));
+        const outcome = await queuedDrive(analysisId, () => opts.forceReprofile(runtime, target, thread.value));
         if (outcome.isErr()) return internalError(c, outcome.error, "re-profile the analysis");
         const body: ProfileRerunResult = { outcome: outcome.value };
         return c.json(body, 202);
@@ -488,6 +498,28 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
     });
 
     return routes;
+}
+
+/** The body of `POST {A}/data-profile/rerun`. An empty body names no thread. */
+const rerunBody = z.object({ threadId: z.string().min(1).optional() });
+
+/**
+ * The thread that a profile drive reports to: the thread of the request when it is a thread of the analysis. A thread
+ * with no row is a new conversation, and its profile reports to nobody. A thread of a different analysis is 404.
+ */
+async function profileThread(
+    c: Context,
+    pool: Querier,
+    analysisId: string,
+    threadId: string | undefined,
+    opts: Pick<RunRoutesOpts<PoolRuntime>, "threadAnalysisId">,
+): Promise<Result<string | undefined, Response>> {
+    if (threadId === undefined || threadId === "") return ok(undefined);
+    const owner = await opts.threadAnalysisId(pool, threadId);
+    if (owner.isErr()) return err(internalError(c, owner.error, "read the thread"));
+    if (owner.value === null) return ok(undefined);
+    if (owner.value !== analysisId) return err(apiError(c, "not_found", "Thread not found."));
+    return ok(threadId);
 }
 
 /** True for a status that a run keeps once it ended. */

@@ -121,6 +121,7 @@ const UNEXPECTED: RunRoutesOpts<Runtime> = {
     cancelRun: failing("cancelRun"),
     ensureParity: failing("ensureParity"),
     forceReprofile: failing("forceReprofile"),
+    threadAnalysisId: failing("threadAnalysisId"),
     readiness: failing("readiness"),
     sandboxRefusal: failing("sandboxRefusal"),
     healFarm: failing("healFarm"),
@@ -1350,6 +1351,61 @@ describe("GET {A}/chat-context", () => {
         const response = await app.request(`/api/v1/analyses/${analysisId}/chat-context`);
         expect(response.status).toBe(200);
         expect(await jsonBody(response)).toHaveProperty("parity", { kind: "failed", reason: IMAGE_REFUSAL, materialized: false });
+    });
+});
+
+describe("the thread of a profile drive", () => {
+    /** The routes over a thread store that knows `thread-mine` in the analysis and `thread-other` in a different one. */
+    function threadApp(analysisId: string, threads: string[]): ReturnType<typeof appWith> {
+        return appWith({
+            ensureParity: (_runtime, _analysis, threadId) => {
+                threads.push(`parity:${threadId ?? "none"}`);
+                return Promise.resolve({ kind: "triggered", restarted: false, materialized: true });
+            },
+            forceReprofile: (_runtime, _analysis, threadId) => {
+                threads.push(`force:${threadId ?? "none"}`);
+                return Promise.resolve({ kind: "triggered", restarted: true, materialized: true });
+            },
+            threadAnalysisId: (_pool, threadId) => okAsync(threadId === "thread-mine" ? analysisId : threadId === "thread-other" ? "other" : null),
+            loadProfile: () => okAsync(null),
+        });
+    }
+
+    test("GET {A}/chat-context gives the thread of the query to the parity drive", async () => {
+        const analysisId = seedAnalysis();
+        const threads: string[] = [];
+        const app = threadApp(analysisId, threads);
+        expect((await app.request(`/api/v1/analyses/${analysisId}/chat-context?threadId=thread-mine`)).status).toBe(200);
+        expect((await app.request(`/api/v1/analyses/${analysisId}/chat-context?threadId=thread-new`)).status).toBe(200);
+        expect((await app.request(`/api/v1/analyses/${analysisId}/chat-context`)).status).toBe(200);
+        // A thread with no row is a new conversation: its profile reports to nobody.
+        expect(threads).toEqual(["parity:thread-mine", "parity:none", "parity:none"]);
+
+        const other = await app.request(`/api/v1/analyses/${analysisId}/chat-context?threadId=thread-other`);
+        expect(other.status).toBe(404);
+        expect(await jsonBody(other)).toEqual({ error: "not_found", message: "Thread not found." });
+        expect(threads).toHaveLength(3);
+    });
+
+    test("POST {A}/data-profile/rerun gives the thread of the body to the force drive, and an empty body names none", async () => {
+        const analysisId = seedAnalysis();
+        const threads: string[] = [];
+        const app = threadApp(analysisId, threads);
+        const post = (body?: string): Promise<Response> =>
+            Promise.resolve(
+                app.request(`/api/v1/analyses/${analysisId}/data-profile/rerun`, { method: "POST", headers: { "Content-Type": "application/json" }, body }),
+            );
+        expect((await post(JSON.stringify({ threadId: "thread-mine" }))).status).toBe(202);
+        expect((await post()).status).toBe(202);
+        expect((await post("{}")).status).toBe(202);
+        expect(threads).toEqual(["force:thread-mine", "force:none", "force:none"]);
+
+        expect((await post(JSON.stringify({ threadId: "thread-other" }))).status).toBe(404);
+        const bad = await post(JSON.stringify({ threadId: 7 }));
+        expect(bad.status).toBe(400);
+        expect(await jsonBody(bad)).toMatchObject({ error: "validation_error", details: { fieldErrors: { threadId: [expect.any(String)] } } });
+        expect(await jsonBody(await post("not json"))).toMatchObject({ error: "invalid_json" });
+        expect(threads).toHaveLength(3);
     });
 });
 

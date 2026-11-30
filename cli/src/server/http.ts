@@ -101,6 +101,19 @@ export async function readBody<T>(c: Context, schema: ZodType<T>): Promise<Resul
 }
 
 /**
+ * The JSON body of a request that can send none, validated by `schema`. An empty body reads as `{}`. Each other
+ * body gives the responses of {@link readBody}.
+ */
+export async function readOptionalBody<T>(c: Context, schema: ZodType<T>): Promise<Result<T, Response>> {
+    const text = await ResultAsync.fromPromise(c.req.text(), () => null);
+    if (text.isErr()) return err(apiError(c, "invalid_json", "The body is not JSON."));
+    const parsed = JSON.parseResult(text.value.trim() === "" ? "{}" : text.value, schema);
+    if (parsed.isOk()) return ok(parsed.value);
+    if (parsed.error.type === "malformed") return err(apiError(c, "invalid_json", "The body is not JSON."));
+    return err(apiError(c, "validation_error", "A field of the body is not correct.", z.flattenError(parsed.error.error)));
+}
+
+/**
  * A count from a query value: a positive integer, at most `max` ({@link MAX_PER_PAGE} when the caller names
  * none). A value that is absent, or that is not a positive integer, gives `fallback`.
  */
