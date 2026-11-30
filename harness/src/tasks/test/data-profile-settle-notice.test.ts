@@ -167,20 +167,19 @@ describe("the settle notice of the data profile", () => {
         expect((await loadDataProfileStatus(pool, analysisId))._unsafeUnwrap()?.status).toBe("completed");
     });
 
+    /** The deps of a profile whose end goes to the inbox of its thread, and the threads that its end woke. */
+    function depsWithItems(): { deps: DataProfileDeps; woken: string[] } {
+        const woken: string[] = [];
+        const wake = (threadId: string): Promise<void> => {
+            woken.push(threadId);
+            return Promise.resolve();
+        };
+        return { deps: { ...depsWith(unusedSandbox, undefined), profileItems: { pool, kinds: defaultKindRegistry(), wake } }, woken };
+    }
+
     it("puts profile.ended into the thread of the trigger, and wakes it", async () => {
         const analysisId = await seedAnalysis(true);
-        const woken: string[] = [];
-        const deps: DataProfileDeps = {
-            ...depsWith(unusedSandbox, undefined),
-            profileItems: {
-                pool,
-                kinds: defaultKindRegistry(),
-                wake: (threadId) => {
-                    woken.push(threadId);
-                    return Promise.resolve();
-                },
-            },
-        };
+        const { deps, woken } = depsWithItems();
 
         await runDataProfileBody({ analysisId, runSession: runSession(analysisId), inputSummary: emptySummary, threadId: `chat-${analysisId}` }, deps);
 
@@ -196,6 +195,17 @@ describe("the settle notice of the data profile", () => {
             },
         ]);
         expect(woken).toEqual([`chat-${analysisId}`]);
+    });
+
+    it("puts no item when the guard refuses the stamp", async () => {
+        const analysisId = await seedAnalysis(false);
+        const { deps, woken } = depsWithItems();
+
+        await runDataProfileBody({ analysisId, runSession: runSession(analysisId), inputSummary: emptySummary, threadId: `chat-${analysisId}` }, deps);
+
+        const { rows } = await pool.query("SELECT 1 FROM cortex_inbox_items WHERE thread_id = $1", [`chat-${analysisId}`]);
+        expect(rows).toEqual([]);
+        expect(woken).toEqual([]);
     });
 
     it("puts no item for a profile with no thread", async () => {

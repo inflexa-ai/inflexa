@@ -231,7 +231,9 @@ function fakeContext(invocationId = "tool-call-1", emitted: unknown[] = []): Too
 function statefulAdHocPool(): { pool: Pool; plans: Map<string, unknown>; runs: Map<string, Row> } {
     const plans = new Map<string, unknown>();
     const runs = new Map<string, Row>();
-    const query = (q: { text: string; values?: unknown[] }) => {
+    // A transaction of the reservation sends its statements as text with values, and the reads send a config.
+    const query = (config: string | { text: string; values?: unknown[] }, positional?: unknown[]) => {
+        const q = typeof config === "string" ? { text: config, values: positional } : config;
         const values = q.values ?? [];
         if (q.text.includes("SELECT plan FROM cortex_plans")) {
             const plan = plans.get(textOf(values[0]));
@@ -272,7 +274,8 @@ function statefulAdHocPool(): { pool: Pool; plans: Map<string, unknown>; runs: M
         // No persisted data profile.
         return Promise.resolve({ rows: [], rowCount: 0 });
     };
-    return { pool: Object.assign(new Pool(), { query }), plans, runs };
+    const connect = () => Promise.resolve({ query, release: () => {} });
+    return { pool: Object.assign(new Pool(), { query, connect }), plans, runs };
 }
 
 function setEnv(): void {

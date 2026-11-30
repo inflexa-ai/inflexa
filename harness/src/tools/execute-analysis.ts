@@ -543,8 +543,6 @@ async function launchReservedRun(deps: LaunchPlanRunDeps, args: LaunchTailArgs):
         return reservation;
     }
     const runId = args.runId;
-    // The subscription lands before the start, thus the end of a short run finds the thread.
-    await subscribeLauncher(deps, session, runId);
 
     const authorized = await passGate(
         "RunAuthorizer.authorize",
@@ -600,6 +598,11 @@ async function launchReservedRun(deps: LaunchPlanRunDeps, args: LaunchTailArgs):
 
     logger.info("analysis launched", { analysisId, runId, planId, mode: args.mode, packageQueries });
     return ok({ runId, started: true });
+}
+
+/** Subscribe the thread of a launch to its run with the mode `wake`, in the transaction of the reservation. */
+function subscribeLaunchingThread(client: TransactionQuerier, runId: string, threadId: string | null): ResultAsync<void, DbError> {
+    return threadId === null ? okAsync(undefined) : subscribeThread(client, { runId, threadId, mode: "wake" });
 }
 
 /**
@@ -671,7 +674,9 @@ async function reservePlanRun(
                             }).map((): PlanSlot => ({ type: "reserved" }));
                         },
                     );
-                }),
+                })
+                // The subscription of the thread commits with the row of the run, thus the run never ends unseen.
+                .andThen((slot) => (slot.type === "reserved" ? subscribeLaunchingThread(client, runId, args.threadId).map(() => slot) : okAsync(slot))),
         );
         if (reserved.isErr()) return err({ type: "store_failed", cause: reserved.error });
         if (reserved.value.type === "stale") return refuseStaleView(reserved.value.view);
@@ -697,14 +702,16 @@ async function reserveAdHocRun(
     args: { analysisId: string; threadId: string | null; userId: string; planId: string; runId: string },
 ): Promise<Result<PlanLaunch, LaunchPlanRunRefusal>> {
     try {
-        const reservation = await reserveRunById(deps.pool, {
-            runId: args.runId,
-            analysisId: args.analysisId,
-            threadId: args.threadId,
-            workflowName: "executeAnalysis",
-            planId: args.planId,
-            userId: args.userId,
-        });
+        const reservation = await withTransaction(deps.pool, "execute-analysis.reserveAdHocRun", (client) =>
+            reserveRunById(client, {
+                runId: args.runId,
+                analysisId: args.analysisId,
+                threadId: args.threadId,
+                workflowName: "executeAnalysis",
+                planId: args.planId,
+                userId: args.userId,
+            }).andThen((reserved) => subscribeLaunchingThread(client, reserved.row.runId, args.threadId).map(() => reserved)),
+        );
         if (reservation.isErr()) return err({ type: "store_failed", cause: reservation.error });
         return ok({ runId: reservation.value.row.runId, started: reservation.value.inserted });
     } catch (cause) {
