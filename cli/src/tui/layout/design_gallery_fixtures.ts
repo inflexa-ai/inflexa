@@ -12,7 +12,7 @@ import type { PlanPart, RunCardPart, TextPart } from "@inflexa-ai/harness/contra
 
 import type { PausedWaitView } from "../../lib/pause_words.ts";
 import { formatTokenFigure } from "../../lib/usage_format.ts";
-import type { LiveAskPart, ThinkingPart, FileEditPart, PlanCardStepView } from "../../types/session.ts";
+import type { LiveAskPart, ThinkingPart, FileEditPart, Part, PlanCardStepView } from "../../types/session.ts";
 import type { AnalogyReportView, AnalogyView } from "../components/analogy_report_block.tsx";
 import type { NestedCallView, ToolBlockProps } from "../components/tool_block.tsx";
 import type { ActiveProfileProgress, ActiveRunProgress } from "../hooks/sidebar_live.ts";
@@ -772,3 +772,27 @@ export const mockAnalogyReports = {
     },
     failed: { kind: "failed", message: "The problem is empty or incoherent, thus the reasoner could not extract its objects." },
 } satisfies Record<string, AnalogyReportView>;
+
+/** The calls of the chat agent that send to an agent instance: a turn that works, an answer, and a turn that reported. */
+export const mockAgentCalls: Part[] = [
+    {
+        type: "tool-call",
+        toolCallId: "agent-call-1",
+        toolName: "generate_plan",
+
+        outcome: "backgrounded",
+        backgroundState: "running",
+        activity: "reads the data profile of the cohort",
+    },
+    { type: "tool-call", toolCallId: "agent-call-2", toolName: "generate_plan", outcome: "ok" },
+    { type: "tool-call", toolCallId: "agent-call-3", toolName: "generate_analogy_report", outcome: "backgrounded", backgroundState: "done" },
+];
+
+/** The notifications from an agent instance that the transcript shows as quiet lines: an ask, and a report. */
+export const mockAgentNotices: Readonly<Record<"ask" | "report", { notification: { kind: string; itemId: string }; parts: Part[] }>> = {
+    ask: {
+        notification: { kind: "agent.ask", itemId: "agent.ask:1" },
+        parts: [{ type: "text", text: "planner asks\nWhich organism do the samples come from?" }],
+    },
+    report: { notification: { kind: "call.done", itemId: "call.done:1" }, parts: [{ type: "text", text: "generate_plan finished\n{}" }] },
+};

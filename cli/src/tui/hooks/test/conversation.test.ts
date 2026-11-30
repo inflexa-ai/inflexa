@@ -49,6 +49,7 @@ import { __resetBootForTest, __setBootStateForTest, type BootState } from "../bo
 import { activeAsk, queuedCount } from "../asks.ts";
 import { __resetNoticesForTest, currentNotice } from "../notice.ts";
 import { backgroundItems } from "../background.ts";
+import { setAgentInstances } from "../agents.ts";
 import { chatStatus, modelRetry, type ModelRetryStatus } from "../status.ts";
 import { isKnownPart, readFileReference, readPlanCard, readPresentation } from "../../../modules/harness/chat_printer.ts";
 import type { LiveAskPart, LiveTextPart, LiveToolCallPart, Part } from "../../../types/session.ts";
@@ -2213,6 +2214,50 @@ describe("the stream of the thread is the one writer of the live state", () => {
             cursor: "c9",
         });
         expect(requirePart(isToolCall).activity).toBe("step 3 of 7");
+    });
+
+    test("a progress note of an instance is the activity line of the call that sends to it, and a later note replaces it", async () => {
+        const server = fakeServer(done(), async (emit) => {
+            await emit({ type: "tool-started", source: ROOT, toolUseId: "tool-plan", name: "generate_plan" });
+            await emit({
+                type: "tool-finished",
+                source: ROOT,
+                toolUseId: "tool-plan",
+                name: "generate_plan",
+                outcome: "backgrounded",
+                backgroundCallId: "call-1",
+            });
+            await emit({ type: "tool-started", source: ROOT, toolUseId: "tool-analogy", name: "generate_analogy_report" });
+            await emit({
+                type: "tool-finished",
+                source: ROOT,
+                toolUseId: "tool-analogy",
+                name: "generate_analogy_report",
+                outcome: "backgrounded",
+                backgroundCallId: "call-2",
+            });
+        });
+        await run(server, "plan it");
+        setAgentInstances([
+            { handle: "analogy", kind: "analogy", threadId: "analogy-1", state: "working", generation: 0 },
+            { handle: "planner", kind: "planner", threadId: "planner-1", state: "working", generation: 0 },
+        ]);
+        const progress = (text: string, cursor: string): ThreadStreamEvent => ({
+            type: "item",
+            itemId: "agent.progress:planner-1:1",
+            kind: "agent.progress",
+            source: "instance:planner-1",
+            display: { title: "planner works", detail: text },
+            state: "queued",
+            cursor,
+        });
+        await server.event(progress("reads the data profile", "c9"));
+        await server.event(progress("writes the plan", "c10"));
+        const calls = messages.flatMap((m) => m.parts).filter(isToolCall);
+        expect(calls.map((call) => [call.toolName, call.activity])).toEqual([
+            ["generate_plan", "writes the plan"],
+            ["generate_analogy_report", undefined],
+        ]);
     });
 
     test("an attention event names why the open thread waits, and null clears it", async () => {

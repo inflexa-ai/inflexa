@@ -22,13 +22,14 @@ import { AnalogyReportBlock, type AnalogyReportView } from "../components/analog
 import { Bold, Fg, Italic } from "../components/emphasis.tsx";
 import { useWorkspace } from "../contexts/workspace.ts";
 import { reportChildren } from "../hooks/report_children.ts";
+import { agentKindOfTool } from "../hooks/agents.ts";
 import { isKnownPart, readFileReference, readPlanCard, readPresentation, type FileReferenceReadout } from "../../modules/harness/chat_printer.ts";
 import type { ResolvedArtifact } from "../../api/artifacts.ts";
 import { resolveArtifacts } from "../../client/artifacts.ts";
 import { openArtifact, openArtifactFolder } from "../hooks/artifacts.ts";
 import { activeRunProgress, runsSnapshot, RUN_STATUS_TERMINAL } from "../hooks/sidebar_live.ts";
 import type { ThreadSummary } from "../../api/conversation.ts";
-import type { LiveAskPart, MessageDelivery, OpenableEntry, Part } from "../../types/session.ts";
+import type { LiveAskPart, LiveToolCallPart, MessageDelivery, OpenableEntry, Part } from "../../types/session.ts";
 
 /**
  * Resolve a run card's settled state from the sidebar's ledger snapshots, by the `runId` the card
@@ -114,6 +115,8 @@ export type MessageBlockProps = {
      * long enough, and the withdraw. Absent: the suffix names no key.
      */
     queuedKeys?: { readonly sendNow?: string; readonly withdraw?: string };
+    /** System-only: the inbox item that the message shows. An item between the chat agent and an agent instance renders as one quiet line. */
+    notification?: ChatMessage["notification"];
     /** The turn's parts: the harness parts, plus the mock thinking/file-edit kinds of the gallery. */
     parts: Part[];
     /** The key of the text part currently streaming, or null — read reactively. */
@@ -236,6 +239,82 @@ function MarkdownBody(props: { content: string; paddingLeft: number }): JSX.Elem
     );
 }
 
+/** One message between the chat agent and an agent instance, as one quiet line. `out` goes to the instance, and `in` comes from it. */
+export type AgentLineView = {
+    readonly way: "out" | "in";
+    readonly text: string;
+    /** What the instance does with the message: it works on it, it reported, or the call ended in a different way. */
+    readonly state?: string;
+    /** The latest progress note of the instance, or what it does now, while it works. */
+    readonly activity?: string;
+};
+
+/** What an instance did with the call that started its turn, by the state of the background call. */
+const AGENT_CALL_STATE: Readonly<Record<NonNullable<LiveToolCallPart["backgroundState"]>, string>> = {
+    running: "works",
+    done: "reported",
+    failed: "failed",
+    canceled: "stopped",
+    interrupted: "interrupted",
+};
+
+/**
+ * The line of a call of the chat agent that sends to an agent instance, or `undefined` for each other call. A call
+ * that ended at once answered a question of the instance. Each other call started a turn of the instance in the
+ * background. A refused or a failed call keeps its tool block, because its error is the information.
+ */
+export function agentCallLine(part: LiveToolCallPart): AgentLineView | undefined {
+    const kind = agentKindOfTool(part.toolName);
+    if (kind === undefined || part.outcome === "error" || part.outcome === "denied") return undefined;
+    if (part.outcome === "ok") return { way: "out", text: `answered the ${kind}` };
+    const state = AGENT_CALL_STATE[part.backgroundState ?? "running"];
+    return { way: "out", text: `asked the ${kind}`, state, activity: state === "works" ? part.activity : undefined };
+}
+
+/**
+ * The line of a notification from an agent instance: `null` for a note that the line of its call shows already, and
+ * `undefined` for each other notification. The text of a notification is the title of its item, then its detail.
+ */
+export function agentNotificationLine(notification: ChatMessage["notification"], text: string): AgentLineView | null | undefined {
+    if (notification === undefined) return undefined;
+    const [title = "", ...rest] = text.split("\n");
+    const detail = rest.join(" ").trim();
+    switch (notification.kind) {
+        case "agent.ask":
+            return { way: "in", text: detail === "" ? `the ${title}` : `the ${title}: ${detail}` };
+        case "agent.progress":
+            return null;
+        case "call.done": {
+            // The harness titles the end of a call `<tool> finished`.
+            const suffix = " finished";
+            const kind = title.endsWith(suffix) ? agentKindOfTool(title.slice(0, -suffix.length)) : undefined;
+            return kind === undefined ? undefined : { way: "in", text: `the ${kind} reported` };
+        }
+        default:
+            return undefined;
+    }
+}
+
+/** One quiet line of a message between the chat agent and an agent instance, with the latest note of a working instance under it. */
+export function AgentLine(props: { view: AgentLineView }): JSX.Element {
+    return (
+        <box flexDirection="column" paddingBottom={space.sm}>
+            <text fg={theme().fgMuted}>
+                <Fg role="accent">{props.view.way === "out" ? GLYPHS.arrowRight : GLYPHS.arrowLeft}</Fg>
+                {` ${props.view.text}`}
+                <Show when={props.view.state}>{(state: Accessor<string>) => ` ${GLYPHS.middot} ${state()}`}</Show>
+            </text>
+            <Show when={props.view.activity}>
+                {(activity: Accessor<string>) => (
+                    <box paddingLeft={space.md}>
+                        <text fg={theme().fgSubtle}>{activity()}</text>
+                    </box>
+                )}
+            </Show>
+        </box>
+    );
+}
+
 /**
  * One chat turn: a role-colored gutter marker (`>` you / `<` assistant) and label, then each part
  * rendered as its own gutter-marked block under it. This is the bridge from the harness parts to the
@@ -306,7 +385,9 @@ export function MessageBlock(props: MessageBlockProps): JSX.Element {
                         }
                         case "thinking":
                             return <ThinkingBlock text={part.text} durationMs={part.durationMs} />;
-                        case "tool-call":
+                        case "tool-call": {
+                            const agentLine = agentCallLine(part);
+                            if (agentLine !== undefined) return <AgentLine view={agentLine} />;
                             return (
                                 <ToolBlock
                                     name={part.toolName}
@@ -329,6 +410,7 @@ export function MessageBlock(props: MessageBlockProps): JSX.Element {
                                     nestedDropped={nestedByCall().get(part.toolCallId)?.dropped}
                                 />
                             );
+                        }
                         case "file-edit":
                             return <DiffBlock path={part.path} diff={part.diff} added={part.added} removed={part.removed} />;
                         default:
@@ -443,56 +525,62 @@ export function MessageBlock(props: MessageBlockProps): JSX.Element {
             }}
         </For>
     );
+    const agentNotice = (): AgentLineView | null | undefined => {
+        const first = props.parts[0];
+        return props.role === "system" && first?.type === "text" ? agentNotificationLine(props.notification, first.text) : undefined;
+    };
     return (
-        <box width="100%" flexDirection="column" paddingBottom={space.sm}>
-            {/* An event entry carries NEITHER turn marker and no turn number: it is not a turn, and the
+        <Show when={agentNotice() === undefined} fallback={<Show when={agentNotice()}>{(view: Accessor<AgentLineView>) => <AgentLine view={view()} />}</Show>}>
+            <box width="100%" flexDirection="column" paddingBottom={space.sm}>
+                {/* An event entry carries NEITHER turn marker and no turn number: it is not a turn, and the
             transcript's turn-scoped affordances must not count it. Its whole body renders behind a
             subtle rule — the visual register of "the system noted this", distinct at a glance from the
             user's bordered quote and the assistant's unindented prose, so nobody can read it as either
             party speaking. A `<Show>` rather than an early return: Solid components run once, and an
             early return would break the block's reactivity outright. */}
-            <Show
-                when={props.role === "system"}
-                fallback={
-                    <>
-                        <text fg={theme()[props.role === "user" ? MARKERS.you.role : MARKERS.assistant.role]}>
-                            <Bold>{props.role === "user" ? `${MARKERS.you.glyph} You` : `${MARKERS.assistant.glyph} Inflexa`}</Bold>
-                            <Fg role="fgMuted">{meta()}</Fg>
-                            {/* Muted suffix marking a turn the user interrupted after it began streaming. It rides the
+                <Show
+                    when={props.role === "system"}
+                    fallback={
+                        <>
+                            <text fg={theme()[props.role === "user" ? MARKERS.you.role : MARKERS.assistant.role]}>
+                                <Bold>{props.role === "user" ? `${MARKERS.you.glyph} You` : `${MARKERS.assistant.glyph} Inflexa`}</Bold>
+                                <Fg role="fgMuted">{meta()}</Fg>
+                                {/* Muted suffix marking a turn the user interrupted after it began streaming. It rides the
                             header row, never the fixed gutter, so its separator can be the same registry middot the
                             meta uses; the enclosing <text> already resolves an explicit fg. */}
-                            <Show when={props.interrupted}>
-                                <Fg role="fgMuted">{` ${GLYPHS.middot} interrupted`}</Fg>
-                            </Show>
-                            <Show when={props.origin === "notification"}>
-                                <Fg role="fgMuted">{` ${GLYPHS.middot} started by a notification`}</Fg>
-                            </Show>
-                            <Show when={props.delivery}>
-                                {(delivery: Accessor<MessageDelivery>) => (
-                                    <Fg
-                                        role={delivery() === "not_delivered" ? "error" : "fgMuted"}
-                                    >{` ${GLYPHS.middot} ${DELIVERY_LABEL[delivery()]}${queuedHint(delivery())}`}</Fg>
-                                )}
-                            </Show>
-                        </text>
-                        {/* The user turn's body rides a left border rule in the user color (the quoted-content idiom
+                                <Show when={props.interrupted}>
+                                    <Fg role="fgMuted">{` ${GLYPHS.middot} interrupted`}</Fg>
+                                </Show>
+                                <Show when={props.origin === "notification"}>
+                                    <Fg role="fgMuted">{` ${GLYPHS.middot} started by a notification`}</Fg>
+                                </Show>
+                                <Show when={props.delivery}>
+                                    {(delivery: Accessor<MessageDelivery>) => (
+                                        <Fg
+                                            role={delivery() === "not_delivered" ? "error" : "fgMuted"}
+                                        >{` ${GLYPHS.middot} ${DELIVERY_LABEL[delivery()]}${queuedHint(delivery())}`}</Fg>
+                                    )}
+                                </Show>
+                            </text>
+                            {/* The user turn's body rides a left border rule in the user color (the quoted-content idiom
                         shared with the thinking / plan-card / run blocks). The header sits OUTSIDE this box so its
                         gutter marker column never shifts; only the body is indented under the rule. */}
-                        <Show when={props.role === "user"} fallback={parts()}>
-                            <box flexDirection="column" border={["left"]} borderColor={theme().user}>
-                                {parts()}
-                            </box>
-                        </Show>
-                    </>
-                }
-            >
-                <Show when={!dividerOnly()} fallback={parts()}>
-                    <box flexDirection="column" border={["left"]} borderColor={theme().fgSubtle} paddingLeft={space.sm}>
-                        {parts()}
-                    </box>
+                            <Show when={props.role === "user"} fallback={parts()}>
+                                <box flexDirection="column" border={["left"]} borderColor={theme().user}>
+                                    {parts()}
+                                </box>
+                            </Show>
+                        </>
+                    }
+                >
+                    <Show when={!dividerOnly()} fallback={parts()}>
+                        <box flexDirection="column" border={["left"]} borderColor={theme().fgSubtle} paddingLeft={space.sm}>
+                            {parts()}
+                        </box>
+                    </Show>
                 </Show>
-            </Show>
-        </box>
+            </box>
+        </Show>
     );
 }
 

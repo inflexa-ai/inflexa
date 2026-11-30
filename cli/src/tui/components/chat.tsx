@@ -168,6 +168,7 @@ export function Chat(props: ChatProps): JSX.Element {
                                     : undefined
                             }
                             origin={msg.origin}
+                            notification={msg.notification}
                             turnNumberOf={(turnId) => turnNumberById().get(turnId)}
                             parts={msg.parts}
                             streamPartId={streamPartId}

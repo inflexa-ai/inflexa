@@ -89,6 +89,8 @@ import {
     mockUsageSnapshotEmpty,
     mockReportSession,
     mockAnalogyReports,
+    mockAgentCalls,
+    mockAgentNotices,
 } from "./design_gallery_fixtures.ts";
 
 // Nothing streams in the gallery — MessageBlock's streaming accessors are constant stubs.
@@ -552,6 +554,26 @@ export function DesignGallery(props: { onClose: () => void }): JSX.Element {
                         inlineStatus={true}
                     />
                     <ToolBlock name="execute_command" detail="Rscript deseq2.R" status="background" background={{ state: "canceled" }} inlineStatus={true} />
+                    <text fg={theme().fgMuted}>
+                        the messages between the chat agent and an agent instance — one quiet line each, with the latest note while it works:
+                    </text>
+                    <MessageBlock index={1} role="assistant" parts={mockAgentCalls} streamPartId={noStreamId} streamText={noStreamText} />
+                    <MessageBlock
+                        index={0}
+                        role="system"
+                        notification={mockAgentNotices.ask.notification}
+                        parts={mockAgentNotices.ask.parts}
+                        streamPartId={noStreamId}
+                        streamText={noStreamText}
+                    />
+                    <MessageBlock
+                        index={0}
+                        role="system"
+                        notification={mockAgentNotices.report.notification}
+                        parts={mockAgentNotices.report.parts}
+                        streamPartId={noStreamId}
+                        streamText={noStreamText}
+                    />
                     <text fg={theme().fgMuted}>the fit is width-dependent — a detail the name line cannot hold drops to its own row, never cut:</text>
                     {/* Near the harness's 120-character detail cap, so this exhibit reflows on any
                         terminal narrower than ~190 columns. A shorter path fits on a wide terminal and

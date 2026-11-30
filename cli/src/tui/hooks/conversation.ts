@@ -51,6 +51,7 @@ import { getLogger } from "../../lib/log.ts";
 import { runAfter } from "../../lib/timer.ts";
 import { isKnownPart, isSubAgentEvent, readFileReference, readPlanCard, readPresentation, subAgentActivityLabel } from "../../modules/harness/chat_printer.ts";
 import { leaderSeq, sequenceLabel } from "../keymap.ts";
+import { agentInstances, agentKindOfTool, clearAgentInstances } from "./agents.ts";
 import { clearTurnAsks, pushAsk, settleAsk } from "./asks.ts";
 import { clearBackground, setBackgroundItems, upsertBackgroundItem } from "./background.ts";
 import { clearTurnPause, notePausePart, pausePartOf } from "./pauses.ts";
@@ -1072,6 +1073,7 @@ export function resetHotState(): void {
     clearTurnAsks();
     clearTurnPause();
     clearBackground();
+    clearAgentInstances();
     setThreadAttention(null);
     setStreamPartId(null);
     setStreamText("");
@@ -1250,7 +1252,8 @@ async function applyThreadEvent(event: ThreadStreamEvent, stream: NonNullable<ty
             return;
         }
         case "item":
-            applyItemState(event.itemId, event.state);
+            if (event.kind === AGENT_PROGRESS_KIND) applyAgentProgress(event.source, event.state, event.display.detail ?? event.display.title);
+            else applyItemState(event.itemId, event.state);
             return;
         case "background-item":
             upsertBackgroundItem(event.item);
@@ -1296,6 +1299,35 @@ function applyItemState(itemId: string, state: ThreadItemState): void {
         default: {
             const _exhaustive: never = state;
             throw new Error(`unhandled item state: ${JSON.stringify(_exhaustive)}`);
+        }
+    }
+}
+
+/** The kind of the item that an agent instance puts into its parent to tell how its task goes. */
+const AGENT_PROGRESS_KIND = "agent.progress";
+
+/** The prefix of the source of an item that an agent instance wrote. The id of the instance thread follows it. */
+const INSTANCE_SOURCE_PREFIX = "instance:";
+
+/**
+ * Write the progress of an agent instance as the activity line of the newest call that sends to it. A later note
+ * replaces the line, the same as the harness merges the notes into one item. The kind of the sender comes from the
+ * agent list of the thread. A sender that the list does not hold yet goes to the newest call to any instance.
+ */
+function applyAgentProgress(source: string, state: ThreadItemState, text: string): void {
+    if (state !== "queued" && state !== "returned") return;
+    const instanceThreadId = source.startsWith(INSTANCE_SOURCE_PREFIX) ? source.slice(INSTANCE_SOURCE_PREFIX.length) : undefined;
+    const kind = agentInstances().find((instance) => instance.threadId === instanceThreadId)?.kind;
+    for (let mi = messages.length - 1; mi >= 0; mi--) {
+        const msg = messages[mi];
+        if (msg === undefined) continue;
+        for (let pi = msg.parts.length - 1; pi >= 0; pi--) {
+            const part = msg.parts[pi];
+            if (part?.type !== "tool-call") continue;
+            const target = agentKindOfTool(part.toolName);
+            if (target === undefined || (kind !== undefined && target !== kind)) continue;
+            setToolActivity(msg.id, part.toolCallId, text);
+            return;
         }
     }
 }
