@@ -125,12 +125,17 @@ export type ThreadWatches = {
 };
 
 export type ThreadWatch = {
-    /** Resolves at the next signal of the thread after the last `next`, or after `timeoutMs`, or when the signal aborts. */
-    next(timeoutMs: number, signal: AbortSignal): Promise<void>;
+    /**
+     * Resolves at the next signal of the thread after the last `next`, or after `timeoutMs`, or when the signal aborts.
+     * Gives the kind of each signal since the last `next`. A timeout gives none.
+     */
+    next(timeoutMs: number, signal: AbortSignal): Promise<ReadonlySet<string>>;
+    /** False when the watch has no subscription of a signal listener, thus only its timer wakes it. */
+    readonly listens: boolean;
     close(): void;
 };
 
-type Watcher = { dirty: boolean; wake?: () => void };
+type Watcher = { kinds: Set<string>; wake?: () => void };
 
 export function createThreadWatches(signals?: () => SignalListener): ThreadWatches {
     const threads = new Map<string, { readonly watchers: Set<Watcher>; readonly unsubscribe: Promise<(() => void) | undefined> }>();
@@ -140,9 +145,9 @@ export function createThreadWatches(signals?: () => SignalListener): ThreadWatch
             if (entry === undefined) {
                 const watchers = new Set<Watcher>();
                 const subscribed = signals?.()
-                    .subscribe(signalTargetOfThread(threadId), () => {
+                    .subscribe(signalTargetOfThread(threadId), (received) => {
                         for (const watcher of watchers) {
-                            watcher.dirty = true;
+                            watcher.kinds.add(received.kind);
                             watcher.wake?.();
                         }
                     })
@@ -153,20 +158,23 @@ export function createThreadWatches(signals?: () => SignalListener): ThreadWatch
             }
             const { watchers, unsubscribe } = entry;
             // The watcher joins before the wait, thus a close of the last other reader during the wait keeps the entry.
-            const watcher: Watcher = { dirty: false };
+            const watcher: Watcher = { kinds: new Set() };
             watchers.add(watcher);
-            await unsubscribe;
+            const listens = (await unsubscribe) !== undefined;
+            const taken = (): ReadonlySet<string> => {
+                const kinds = watcher.kinds;
+                watcher.kinds = new Set();
+                return kinds;
+            };
             return {
+                listens,
                 async next(timeoutMs, signal) {
-                    if (watcher.dirty || signal.aborted) {
-                        watcher.dirty = false;
-                        return;
-                    }
+                    if (watcher.kinds.size > 0 || signal.aborted) return taken();
                     const woken = new AbortController();
                     watcher.wake = () => woken.abort();
                     await sleep(timeoutMs, undefined, { signal: AbortSignal.any([signal, woken.signal]) }).catch(() => undefined);
                     watcher.wake = undefined;
-                    watcher.dirty = false;
+                    return taken();
                 },
                 close() {
                     watchers.delete(watcher);
@@ -212,7 +220,7 @@ function recordOf(row: unknown): TurnRecord {
 function readRecord(
     pool: Querier,
     threadId: string,
-    where: { readonly turnId: string } | { readonly after: number } | { readonly openedAfter: Date } | "first" | "latest",
+    where: { readonly turnId: string } | { readonly after: number } | { readonly before: number } | { readonly openedAfter: Date } | "first" | "latest",
 ): ResultAsync<TurnRecord | undefined, DbError> {
     return tryQuery("threadStream.record", async () => {
         const base = `SELECT ${RECORD_COLUMNS} FROM cortex_thread_turns WHERE thread_id = $1 AND turn_id IS NOT NULL`;
@@ -223,9 +231,11 @@ function readRecord(
                   ? await pool.query(`${base} ORDER BY start_seq DESC LIMIT 1`, [threadId])
                   : "turnId" in where
                     ? await pool.query(`${base} AND turn_id = $2 ORDER BY start_seq DESC LIMIT 1`, [threadId, where.turnId])
-                    : "openedAfter" in where
-                      ? await pool.query(`${base} AND opened_at > $2 ORDER BY start_seq LIMIT 1`, [threadId, where.openedAfter])
-                      : await pool.query(`${base} AND start_seq > $2 ORDER BY start_seq LIMIT 1`, [threadId, where.after]);
+                    : "before" in where
+                      ? await pool.query(`${base} AND start_seq < $2 ORDER BY start_seq DESC LIMIT 1`, [threadId, where.before])
+                      : "openedAfter" in where
+                        ? await pool.query(`${base} AND opened_at > $2 ORDER BY start_seq LIMIT 1`, [threadId, where.openedAfter])
+                        : await pool.query(`${base} AND start_seq > $2 ORDER BY start_seq LIMIT 1`, [threadId, where.after]);
         return rows[0] === undefined ? undefined : recordOf(rows[0]);
     });
 }
@@ -343,6 +353,11 @@ export async function* readThread(deps: ThreadStreamDeps, threadId: string, opti
     let deferredSeq: number | undefined;
     // The attention that the reader gave last. `undefined` before the first read: a first read gives only an attention.
     let lastAttention: string | undefined;
+    // The attention changes only with a pause, an ask, a turn, or an item. A watch with no listener reads it at each tick.
+    let attentionDue = true;
+    const noteWake = (kinds: ReadonlySet<string>): void => {
+        if (!watch.listens || ["pause", "ask", "turn", "item"].some((kind) => kinds.has(kind))) attentionDue = true;
+    };
     const attentionChange = async (): Promise<ThreadEvent | undefined> => {
         const attention = unwrapOrThrow(await readAttention(pool, deps.kinds, threadId));
         const key = JSON.stringify(attention);
@@ -352,6 +367,8 @@ export async function* readThread(deps: ThreadStreamDeps, threadId: string, opti
     };
     const changes = async function* (): AsyncGenerator<ThreadEvent> {
         yield* changesOfRows();
+        if (!attentionDue) return;
+        attentionDue = false;
         const attention = await attentionChange();
         if (attention !== undefined) yield attention;
     };
@@ -439,12 +456,12 @@ export async function* readThread(deps: ThreadStreamDeps, threadId: string, opti
             };
             let pending = stream.next();
             // A take that waited for the start of this turn reads at once, after the frames that the turn stored before it.
-            let wake = ahead.taken ? Promise.resolve() : watch.next(fallbackMs, signal);
+            let wake: Promise<ReadonlySet<string>> = ahead.taken ? Promise.resolve(new Set(["item"])) : watch.next(fallbackMs, signal);
             try {
                 for (;;) {
                     const won = await Promise.race([
                         pending.then((result) => ({ kind: "frame" as const, result })),
-                        wake.then(() => ({ kind: "wake" as const })),
+                        wake.then((kinds) => ({ kind: "wake" as const, kinds })),
                     ]);
                     if (signal.aborted) return;
                     if (won.kind === "frame") {
@@ -454,6 +471,7 @@ export async function* readThread(deps: ThreadStreamDeps, threadId: string, opti
                         if (event !== undefined) yield event;
                         continue;
                     }
+                    noteWake(won.kinds);
                     wake = watch.next(fallbackMs, signal);
                     // The frames that the turn stored before a change come before the change.
                     let ended = false;
@@ -506,7 +524,7 @@ export async function* readThread(deps: ThreadStreamDeps, threadId: string, opti
             }
             const next = await nextTurn(cursor.turnId);
             if (next === "starting") {
-                await watch.next(CLAIM_START_POLL_MS, signal);
+                noteWake(await watch.next(CLAIM_START_POLL_MS, signal));
                 continue;
             }
             if (next !== undefined) {
@@ -514,7 +532,7 @@ export async function* readThread(deps: ThreadStreamDeps, threadId: string, opti
                 continue;
             }
             if (ahead.taken) continue;
-            await watch.next(fallbackMs, signal);
+            noteWake(await watch.next(fallbackMs, signal));
         }
     } finally {
         watch.close();
@@ -525,16 +543,16 @@ export async function* readThread(deps: ThreadStreamDeps, threadId: string, opti
  * The cursor after the latest turn record of a thread, with the latest values of the event sequence. A client that
  * reads the page of a thread first, and then opens the stream with this cursor, misses no turn that ended between.
  */
-export function readThreadCursor(pool: Querier, threadId: string): ResultAsync<ThreadCursor, DbError> {
-    return readLastSeqs(pool, threadId).andThen((seqs) =>
-        readRecord(pool, threadId, "latest").map((latest): ThreadCursor => ({
-            turnId: latest?.turnId ?? null,
-            frameOffset: -1,
-            frameIndex: -1,
-            shownChars: 0,
-            ...seqs,
-        })),
-    );
+export async function readThreadCursor(pool: Querier, threadId: string, client: ChatStreamSource = DBOS): Promise<ThreadCursor> {
+    const seqs = unwrapOrThrow(await readLastSeqs(pool, threadId));
+    const claimed = unwrapOrThrow(await readClaim(pool, threadId));
+    const status = claimed === undefined ? null : await client.retrieveWorkflow(claimed).getStatus();
+    const inFlight = claimed !== undefined && status !== null && ACTIVE_STATUSES.has(status.status) ? claimed : undefined;
+    // A turn in flight comes after the cursor, thus a read from the cursor gives the turn from its start.
+    const inFlightRecord = inFlight === undefined ? undefined : unwrapOrThrow(await readRecord(pool, threadId, { turnId: inFlight }));
+    const before = unwrapOrThrow(await readRecord(pool, threadId, inFlightRecord === undefined ? "latest" : { before: inFlightRecord.startSeq }));
+    const turnId = before?.turnId === inFlight ? null : (before?.turnId ?? null);
+    return { turnId, frameOffset: -1, frameIndex: -1, shownChars: 0, ...seqs };
 }
 
 /**

@@ -106,7 +106,7 @@ function fakeDb(
     const pool = Object.assign(new Pool(), {
         query: (config: string | { text: string; values?: unknown[] }, params?: unknown[]) => {
             const { text, values } = typeof config === "string" ? { text: config, values: params } : config;
-            if (text.startsWith("DELETE FROM cortex_paused_work WHERE work_id = $1")) {
+            if (text.includes("DELETE FROM cortex_paused_work WHERE work_id = $1")) {
                 const before = state.pauses.length;
                 state.pauses = state.pauses.filter((row) => row.work_id !== values?.[0]);
                 return Promise.resolve({ rowCount: before - state.pauses.length });

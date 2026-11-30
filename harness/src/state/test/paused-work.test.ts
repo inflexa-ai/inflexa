@@ -223,7 +223,12 @@ describe("the migration of the paused work", () => {
         const { rows } = await pool.query<{ indexname: string }>(
             "SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'cortex_paused_work' ORDER BY indexname",
         );
-        expect(rows.map((row) => row.indexname)).toEqual(["cortex_paused_work_pkey", "idx_cortex_paused_work_analysis", "idx_cortex_paused_work_work"]);
+        expect(rows.map((row) => row.indexname)).toEqual([
+            "cortex_paused_work_pkey",
+            "idx_cortex_paused_work_analysis",
+            "idx_cortex_paused_work_thread",
+            "idx_cortex_paused_work_work",
+        ]);
         await record(pause({ workflowId: "wf-1" }));
         expect(await workflowsOf("run-1")).toEqual(["wf-1"]);
     });

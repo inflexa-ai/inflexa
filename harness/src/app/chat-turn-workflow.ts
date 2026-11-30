@@ -174,7 +174,7 @@ export type ChatTurns = {
      * Interrupt the model request in flight of a turn, at any point before its first tool call, when the inbox of the
      * thread holds a new item. The turn takes the items and sends the request again in the same recorded step, and the
      * text of the interrupted request goes. The tools of the turn continue. A turn of a different process gets the
-     * interrupt through its signal, and the result is then `interrupted` when the turn runs.
+     * interrupt through its signal, and the result is then `sent`.
      */
     interrupt(turnId: string): Promise<TurnInterrupt>;
     /** Stop a turn. The turn closes as `aborted`. */
@@ -211,7 +211,8 @@ export type ChatTurns = {
     attentionOf(threadId: string): Promise<Attention | null>;
 };
 
-export type TurnInterrupt = { readonly kind: "interrupted" } | { readonly kind: "no_request" } | { readonly kind: "not_found" };
+/** `sent`: a different process runs the turn, and it decides. The stream of the thread shows the result. */
+export type TurnInterrupt = { readonly kind: "interrupted" } | { readonly kind: "sent" } | { readonly kind: "no_request" } | { readonly kind: "not_found" };
 
 export type MessageWithdraw = { readonly kind: "withdrawn" } | { readonly kind: "not_new" } | { readonly kind: "not_found" };
 
@@ -336,6 +337,7 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
                 background.promotes.clear(input.turnId);
                 controls.delete(input.turnId);
                 threadsOfTurns.delete(input.turnId);
+                interrupts.clear(input.turnId);
             }
         },
         { name: CHAT_TURN_WORKFLOW },
@@ -641,7 +643,7 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             if (!unwrapOrThrow(await hasNewItems(deps.pool, threadId))) return { kind: "no_request" };
             if (local !== undefined) return interrupts.interrupt(turnId) ? { kind: "interrupted" } : { kind: "no_request" };
             unwrapOrThrow(await sendSignal(deps.pool, { target: signalTargetOfTurn(turnId), kind: "interrupt" }));
-            return { kind: "interrupted" };
+            return { kind: "sent" };
         },
 
         async withdraw(threadId, messageId) {
@@ -659,7 +661,7 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
         },
 
         async threadCursor(threadId) {
-            return unwrapOrThrow(await readThreadCursor(deps.pool, threadId));
+            return readThreadCursor(deps.pool, threadId);
         },
 
         readThread(threadId, options) {

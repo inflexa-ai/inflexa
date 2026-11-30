@@ -1,17 +1,16 @@
 /**
  * The attention of a thread: why the thread waits for a person, derived from the rows that exist. An approval comes
  * first: a pending ask of a turn, then a paused work of the thread. Results come next: a thread whose wake waits for the
- * next conversation of a person, because the host gave no credential or the cap of the hour held it. The reason `ask` belongs to the
- * messages between agents, and nothing gives it yet.
+ * next conversation of a person, because the host gave no credential or the cap of the hour held it. The reason `ask`
+ * belongs to the messages between agents, and nothing gives it yet.
  */
 
-import { okAsync, type ResultAsync } from "neverthrow";
+import type { ResultAsync } from "neverthrow";
 import { z } from "zod";
 
-import { newestNewItem } from "../inbox/items.js";
+import { itemOf } from "../inbox/items.js";
 import type { KindRegistry } from "../inbox/kinds.js";
 import { tryQuery, type DbError } from "../lib/db-result.js";
-import { PauseCauseSchema } from "../state/paused-work.js";
 import type { Querier } from "../state/db.js";
 
 export type AttentionReason = "results" | "approval" | "ask";
@@ -24,70 +23,77 @@ export type Attention = {
     readonly what: string;
 };
 
-const AskRowSchema = z.object({ title: z.string(), created_at: z.string() });
-const PauseRowSchema = z.object({ state: z.enum(["retrying", "paused"]), cause: PauseCauseSchema, paused_at: z.date() });
-const WaitRowSchema = z.object({ waits_for_person_since: z.date().nullable() });
+/** The threads that the attention of an analysis gives at most. */
+export const ATTENTION_THREADS_LIMIT = 50;
 
-/** The attention of one thread, or `null` when the thread waits for nobody. */
-type Found = { readonly kind: "found"; readonly attention: Attention } | { readonly kind: "waits"; readonly since: Date } | { readonly kind: "none" };
+/**
+ * The attention row of the thread `thread`: the candidates in the order of their priority, then of their time. The
+ * partial index on the pending asks, the index on the thread of the paused work, and the key of the thread serve it.
+ */
+function attentionSql(thread: string): string {
+    return `SELECT reason, since, what, item FROM (
+        SELECT 1 AS rank, 'approval' AS reason, asks.created_at::timestamptz AS since, asks.title AS what, NULL::json AS item
+          FROM cortex_asks asks WHERE asks.status = 'pending' AND asks.thread_id = ${thread}
+        UNION ALL
+        SELECT 2, 'approval', pauses.paused_at,
+               CASE WHEN pauses.state = 'retrying' THEN 'retry' WHEN pauses.cause->>'kind' = 'host' THEN pauses.cause->>'reason' ELSE pauses.cause->>'kind' END,
+               NULL::json
+          FROM cortex_paused_work pauses WHERE pauses.thread_id = ${thread}
+        UNION ALL
+        SELECT 3, 'results', marks.waits_for_person_since, NULL,
+               (SELECT row_to_json(newest) FROM (
+                    SELECT item_id, thread_id, seq, kind, source, wake, priority, coalesce_key, payload, payload_ref, count
+                      FROM cortex_inbox_items WHERE thread_id = ${thread} AND state = 'new' ORDER BY seq DESC LIMIT 1) newest)
+          FROM cortex_analysis_threads marks WHERE marks.thread_id = ${thread} AND marks.waits_for_person_since IS NOT NULL
+      ) candidates ORDER BY rank, since LIMIT 1`;
+}
 
+const AttentionRowSchema = z.object({
+    reason: z.enum(["approval", "results"]),
+    since: z.date(),
+    what: z.string().nullable(),
+    item: z.looseObject({}).nullable(),
+});
+
+function attentionOf(row: unknown, kinds: KindRegistry): Attention {
+    const parsed = AttentionRowSchema.parse(row);
+    if (parsed.reason === "approval") return { reason: "approval", since: parsed.since.toISOString(), what: parsed.what ?? "" };
+    const item = parsed.item === null ? undefined : itemOf(parsed.item);
+    const entry = item === undefined ? undefined : kinds.entryOf(item.kind);
+    const what = item === undefined ? "" : entry === undefined ? item.kind : entry.display(item).title;
+    return { reason: "results", since: parsed.since.toISOString(), what };
+}
+
+/** The attention of one thread, or `null` when the thread waits for nobody. One statement reads it. */
 export function readAttention(pool: Querier, kinds: KindRegistry, threadId: string): ResultAsync<Attention | null, DbError> {
-    return tryQuery("attention.approval", async (): Promise<Found> => {
-        const asks = await pool.query("SELECT title, created_at FROM cortex_asks WHERE status = 'pending' AND thread_id = $1 ORDER BY created_at LIMIT 1", [
-            threadId,
-        ]);
-        if (asks.rows[0] !== undefined) {
-            const ask = AskRowSchema.parse(asks.rows[0]);
-            return { kind: "found", attention: { reason: "approval", since: new Date(ask.created_at).toISOString(), what: ask.title } };
-        }
-        const pauses = await pool.query("SELECT state, cause, paused_at FROM cortex_paused_work WHERE thread_id = $1 ORDER BY paused_at LIMIT 1", [threadId]);
-        if (pauses.rows[0] !== undefined) {
-            const pause = PauseRowSchema.parse(pauses.rows[0]);
-            const what = pause.state === "retrying" ? "retry" : pause.cause.kind === "host" ? pause.cause.reason : pause.cause.kind;
-            return { kind: "found", attention: { reason: "approval", since: pause.paused_at.toISOString(), what } };
-        }
-        const waits = await pool.query("SELECT waits_for_person_since FROM cortex_analysis_threads WHERE thread_id = $1", [threadId]);
-        const since = waits.rows[0] === undefined ? null : WaitRowSchema.parse(waits.rows[0]).waits_for_person_since;
-        return since === null ? { kind: "none" } : { kind: "waits", since };
-    }).andThen((found): ResultAsync<Attention | null, DbError> => {
-        if (found.kind === "none") return okAsync(null);
-        if (found.kind === "found") return okAsync(found.attention);
-        return newestNewItem(pool, threadId).map((item): Attention => {
-            const entry = item === null ? undefined : kinds.entryOf(item.kind);
-            const what = item === null ? "" : entry === undefined ? item.kind : entry.display(item).title;
-            return { reason: "results", since: found.since.toISOString(), what };
-        });
+    return tryQuery("attention.thread", async () => {
+        const { rows } = await pool.query(attentionSql("$1"), [threadId]);
+        return rows[0] === undefined ? null : attentionOf(rows[0], kinds);
     });
 }
 
-const ThreadRowSchema = z.object({ thread_id: z.string() });
+const ThreadAttentionRowSchema = z.looseObject({ thread_id: z.string() });
 
 /**
- * The threads of an analysis that wait for a person, each with its attention. The reads touch only the pending asks,
- * the paused work, and the threads with the mark, thus their cost does not grow with the history.
+ * The threads of an analysis that wait for a person, each with its attention, at most {@link ATTENTION_THREADS_LIMIT}.
+ * One statement reads them, and it touches only the pending asks, the paused work, and the threads with the mark.
  */
 export function attentionOfAnalysis(
     pool: Querier,
     kinds: KindRegistry,
     analysisId: string,
 ): ResultAsync<{ readonly threadId: string; readonly attention: Attention }[], DbError> {
-    return tryQuery("attention.threads", async () => {
+    return tryQuery("attention.analysis", async () => {
         const { rows } = await pool.query(
-            `SELECT thread_id FROM cortex_asks WHERE status = 'pending' AND analysis_id = $1 AND thread_id IS NOT NULL
-             UNION SELECT thread_id FROM cortex_paused_work WHERE analysis_id = $1 AND thread_id IS NOT NULL
-             UNION SELECT thread_id FROM cortex_analysis_threads WHERE analysis_id = $1 AND waits_for_person_since IS NOT NULL AND deleted_at IS NULL
-             ORDER BY thread_id`,
-            [analysisId],
+            `SELECT waiting.thread_id, attention.* FROM (
+                 SELECT thread_id FROM cortex_asks WHERE status = 'pending' AND analysis_id = $1 AND thread_id IS NOT NULL
+                 UNION SELECT thread_id FROM cortex_paused_work WHERE analysis_id = $1 AND thread_id IS NOT NULL
+                 UNION SELECT thread_id FROM cortex_analysis_threads WHERE analysis_id = $1 AND waits_for_person_since IS NOT NULL AND deleted_at IS NULL
+                 ORDER BY thread_id LIMIT $2
+             ) waiting CROSS JOIN LATERAL (${attentionSql("waiting.thread_id")}) attention
+             ORDER BY waiting.thread_id`,
+            [analysisId, ATTENTION_THREADS_LIMIT],
         );
-        return rows.map((row) => ThreadRowSchema.parse(row).thread_id);
-    }).andThen((threadIds) =>
-        // One read at a time, thus the reads of a long list hold one connection of the pool.
-        threadIds.reduce<ResultAsync<{ readonly threadId: string; readonly attention: Attention }[], DbError>>(
-            (chain, threadId) =>
-                chain.andThen((found) =>
-                    readAttention(pool, kinds, threadId).map((attention) => (attention === null ? found : [...found, { threadId, attention }])),
-                ),
-            okAsync([]),
-        ),
-    );
+        return rows.map((row) => ({ threadId: ThreadAttentionRowSchema.parse(row).thread_id, attention: attentionOf(row, kinds) }));
+    });
 }

@@ -41,6 +41,8 @@ export type InterruptHub = {
     register(turnId: string, interrupt: () => boolean): () => void;
     /** Interrupt the request in flight of a turn. False when the turn has none, or when its request cannot stop. */
     interrupt(turnId: string): boolean;
+    /** Remove the request of a turn that ended. */
+    clear(turnId: string): void;
 };
 
 export function createInterruptHub(): InterruptHub {
@@ -54,6 +56,9 @@ export function createInterruptHub(): InterruptHub {
         },
         interrupt(turnId) {
             return requests.get(turnId)?.() ?? false;
+        },
+        clear(turnId) {
+            requests.delete(turnId);
         },
     };
 }

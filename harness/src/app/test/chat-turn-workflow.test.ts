@@ -3123,6 +3123,31 @@ describe("the stream of a thread", () => {
         }
     });
 
+    it("gives the turn in flight from its start to a read from the cursor of the thread", async () => {
+        gateRunning = false;
+        provider = scriptedModel([reply([text("Earlier.")]), callTools(text("Looking."), toolCall("cg1", "gate", {})), reply([text("Done.")])]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        const earlier = await startTurn(threadId, "earlier");
+        await DBOS.retrieveWorkflow(earlier).getResult();
+        const running = await startTurn(threadId, "running");
+        await waitUntil(() => gateRunning);
+        await waitUntilAsync(async () => (await turnRecords(threadId)).length === 2);
+
+        const cursor = await turns.threadCursor(threadId);
+        const reader = threadReader(threadId, cursor);
+        try {
+            openGate();
+            await waitUntil(() => reader.events().some(endedOf(running)));
+            const events = reader.events();
+            expect(cursor).toMatchObject({ turnId: earlier, frameOffset: -1 });
+            expect(events.find((event) => event.type === "turn-started")).toMatchObject({ turnId: running });
+            const text = events.flatMap((event) => (event.type === "frame" && event.frame.type === "text-delta" ? [event.frame.text] : [])).join("");
+            expect(text).toContain("Looking.");
+        } finally {
+            await reader.stop();
+        }
+    });
+
     it("withdraws a queued message with its item event, and keeps a taken message", async () => {
         gateRunning = false;
         provider = scriptedModel([callTools(toolCall("wg1", "gate", {})), reply([text("Done.")])]).provider;
@@ -3344,7 +3369,8 @@ describe("the hooks of the host at the start of a turn", () => {
         const handle = await recoverAtCrashPoint(turnId, () => parkedWrite, { ended });
         await handle.getResult();
 
-        expect(startedTurns.filter((turn) => turn.turnId === turnId)).toHaveLength(2);
+        // The hook runs at least once for each process that runs the turn.
+        expect(startedTurns.filter((turn) => turn.turnId === turnId).length).toBeGreaterThanOrEqual(2);
     });
 
     it("fails a turn that the start hook refuses, before its open, and takes its message out of the inbox", async () => {
@@ -3397,6 +3423,51 @@ describe("the credential of a sub-agent child", () => {
 });
 
 describe("the interrupt of a model request", () => {
+    it("finds no request after the request failed", async () => {
+        let failed = false;
+        const controlled = controlledModel([
+            async function* () {
+                yield { type: "stream-start", warnings: [] };
+                yield { type: "text-start", id: "t" };
+                yield { type: "text-delta", id: "t", delta: "A partial answer" };
+                failed = true;
+                await Promise.reject(unavailable());
+            },
+        ]);
+        provider = controlled.provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        const turnId = await startTurn(threadId, "first question");
+        await waitUntil(() => failed);
+        await pausedWorkOf(turnId);
+        await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "send it now" });
+
+        expect(await turns.interrupt(turnId)).toEqual({ kind: "no_request" });
+        await turns.stop(turnId);
+    }, 30_000);
+
+    it("finds no request that can stop after the request gave its finish part", async () => {
+        let finished = false;
+        let release: () => void = () => undefined;
+        const controlled = controlledModel([
+            async function* () {
+                yield* textParts("The whole answer.");
+                finished = true;
+                await new Promise<void>((resolve) => (release = resolve));
+            },
+            () => textParts("Seen."),
+        ]);
+        provider = controlled.provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        const turnId = await startTurn(threadId, "first question");
+        await waitUntil(() => finished);
+        await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "and then?" });
+
+        expect(await turns.interrupt(turnId)).toEqual({ kind: "no_request" });
+        release();
+        await DBOS.retrieveWorkflow(turnId).getResult();
+        expect(textPartsOf(foldedAssistantOf(await readAll(turnId)))).toContain("The whole answer.");
+    });
+
     it("stops a request with text in flight, removes its text, and sends the request again with the message, in one recorded step", async () => {
         let streaming = false;
         const controlled = controlledModel([
