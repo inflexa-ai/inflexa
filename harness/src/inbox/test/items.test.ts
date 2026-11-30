@@ -112,7 +112,7 @@ describe("the take of the items", () => {
 });
 
 describe("the return of the items of a canceled turn", () => {
-    it("gives back each notification that no row of the turn holds, as an item that wakes nothing, and keeps a message of a person", async () => {
+    it("returns each item that no row of the turn holds, as an item that wakes nothing", async () => {
         unwrapOrThrow(await putItem(pool, item("stored")));
         unwrapOrThrow(await putItem(pool, item("unstored")));
         unwrapOrThrow(await putItem(pool, item("message", { kind: "user.message", source: "user" })));
@@ -128,7 +128,7 @@ describe("the return of the items of a canceled turn", () => {
         expect((await rowsOf()).map((row) => [row.item_id, row.state, row.wake])).toEqual([
             ["stored", "taken", true],
             ["unstored", "new", false],
-            ["message", "taken", true],
+            ["message", "new", false],
         ]);
     });
 });

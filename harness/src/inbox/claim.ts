@@ -36,14 +36,16 @@ export function wakeTurnIdOf(itemId: string): string {
 }
 
 /**
- * Keep the item of a wake turn whose workflow already ended, as an item that wakes nothing. A start with the id of an
- * ended workflow runs nothing, thus the item would claim the thread again and again for no turn. The next turn of a
- * person takes it.
+ * Keep the item of a wake turn whose workflow already ended, as an item that wakes nothing, and mark that the thread
+ * waits for a person. A start with the id of an ended workflow runs nothing, thus the item would claim the thread again
+ * and again for no turn. The next turn of a person takes it.
  */
-export function holdWakeItem(pool: Querier, turnId: string): ResultAsync<void, DbError> {
-    return tryMutation("inbox.holdWakeItem", () =>
-        pool.query("UPDATE cortex_inbox_items SET wake = false WHERE item_id = $1 AND state = 'new'", [turnId.slice(WAKE_TURN_PREFIX.length)]),
-    ).map(() => undefined);
+export function holdWakeItem(pool: Connectable, threadId: string, turnId: string): ResultAsync<void, DbError> {
+    return withTransaction(pool, "inbox.holdWakeItem", (client) =>
+        tryMutation("inbox.holdWakeItem.item", () =>
+            client.query("UPDATE cortex_inbox_items SET wake = false WHERE item_id = $1 AND state = 'new'", [turnId.slice(WAKE_TURN_PREFIX.length)]),
+        ).andThen(() => markWaitsForPerson(client, threadId)),
+    );
 }
 
 /** The threads with a new item that wakes. The partial index on the new items serves it, thus its cost grows with the new items only. */
@@ -137,12 +139,7 @@ export function claimThreadForWake(
             }).andThen((firstId): ResultAsync<WakeClaim, DbError> => {
                 if (firstId === undefined) return okAsync({ kind: "idle" });
                 if (!request.hasCredential(request.threadId)) {
-                    return tryMutation("inbox.waitForPerson", () =>
-                        client.query(
-                            "UPDATE cortex_analysis_threads SET waits_for_person_since = COALESCE(waits_for_person_since, clock_timestamp()) WHERE thread_id = $1",
-                            [request.threadId],
-                        ),
-                    ).map((): WakeClaim => ({ kind: "no_credential" }));
+                    return markWaitsForPerson(client, request.threadId).map((): WakeClaim => ({ kind: "no_credential" }));
                 }
                 return wakesOfTheHour(client, request.threadId).andThen((wakes): ResultAsync<WakeClaim, DbError> => {
                     if (wakes >= request.capPerHour) return okAsync({ kind: "capped" });
@@ -154,6 +151,14 @@ export function claimThreadForWake(
             });
         }),
     );
+}
+
+function markWaitsForPerson(client: TransactionQuerier, threadId: string): ResultAsync<void, DbError> {
+    return tryMutation("inbox.waitForPerson", () =>
+        client.query("UPDATE cortex_analysis_threads SET waits_for_person_since = COALESCE(waits_for_person_since, clock_timestamp()) WHERE thread_id = $1", [
+            threadId,
+        ]),
+    ).map(() => undefined);
 }
 
 /** The wake turns of the thread in the last hour. The claim drops the older records, thus the table stays small. */
