@@ -260,10 +260,10 @@ describe("the planner instance", () => {
             display: { title: "planner asks", detail: "Which organism?" },
         });
         // The instance stream has no message frames of the parent, thus each item carries the display of its kind.
-        expect(instanceEvents.flatMap((event) => (event.type === "item" ? [event.display] : []))).toEqual([
-            { title: "Message to planner", detail: expect.stringContaining("Which genes differ?") },
-            { title: "Answer to planner", detail: "Mouse" },
-        ]);
+        const displays = instanceEvents.flatMap((event) => (event.type === "item" ? [event.display] : []));
+        expect(displays.map((display) => display.title)).toEqual(["Message to planner", "Answer to planner"]);
+        expect(displays[0]?.detail).toContain("Which genes differ?");
+        expect(displays[1]?.detail).toBe("Mouse");
     });
 });
 
