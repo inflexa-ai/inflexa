@@ -202,7 +202,7 @@ async function runTurn(printer: ChatPrinter, sink: ChatSink, analysisId: string,
     try {
         const sent = await sendMessage(analysisId, threadId, { messageId: randomUUIDv7(), message: userInput });
         if (sent.isOk() && sent.value.disposition === "queued") {
-            sink.errLine("A turn runs on this thread. The message joined that turn.");
+            sink.errLine("A turn runs on this thread. The message waits in its inbox, and that turn takes it at its next step.");
             printer.finishTurn();
             return forceStop ? "stop" : "continue";
         }

@@ -1572,7 +1572,7 @@ async function queueMessage(turn: { sessionId: string; analysisId: string; userT
     pushUserMessage(messageId, turn.userText, "sending");
     const sent = await opts.postMessage(turn.analysisId, turn.sessionId, messageId, turn.userText);
     // A swap cleared the store, and the message of the old thread is gone with it.
-    if (myLoad !== loadGeneration && currentSessionId !== turn.sessionId) return;
+    if (myLoad !== loadGeneration || currentSessionId !== turn.sessionId) return;
     sent.match(
         (answer) => setDelivery(messageId, answer.disposition === "queued" ? "queued" : null),
         (e) => {
