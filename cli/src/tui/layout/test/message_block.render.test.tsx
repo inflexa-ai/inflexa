@@ -121,6 +121,22 @@ describe("MessageBlock delivery suffix", () => {
         }
     });
 
+    test("the reply of a wake turn names its origin in a muted suffix", async () => {
+        setTheme(LIGHT);
+        const parts: Part[] = [{ type: "text", text: "The run ended." }];
+        const setup = await testRender(
+            () => <MessageBlock index={5} role="assistant" origin="notification" parts={parts} streamPartId={() => null} streamText={() => ""} />,
+            { width: 80, height: 8 },
+        );
+        try {
+            await setup.renderOnce();
+            const fg = spanFg(setup, "started by a notification");
+            expect(fg && parseColor(themes[LIGHT].colors.fgMuted).equals(fg)).toBe(true);
+        } finally {
+            setup.renderer.destroy();
+        }
+    });
+
     test("a message with no delivery state carries no suffix", async () => {
         const setup = await renderUser(undefined);
         try {

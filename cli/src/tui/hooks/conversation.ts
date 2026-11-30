@@ -1451,7 +1451,7 @@ export async function sendNow(opts: SendNowOpts = DEFAULT_SEND_NOW_OPTS): Promis
                     case "sent":
                         return;
                     case "no_request":
-                        notify({ kind: "info", text: "The turn runs a tool now. It takes your message at its next step." });
+                        notify({ kind: "info", text: "The turn takes your message at its next step." });
                         return;
                     case "not_found":
                         notify({ kind: "info", text: "The turn ended. Your message starts the next turn." });

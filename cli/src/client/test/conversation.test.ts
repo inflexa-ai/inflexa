@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { ok } from "neverthrow";
 import type { ClientOpts } from "../api.ts";
-import { fetchMessages, fetchThread, fetchThreads, sendMessage } from "../conversation.ts";
+import { fetchBackground, fetchMessages, fetchThread, fetchThreads, interruptTurn, sendMessage, streamThread, withdrawMessage } from "../conversation.ts";
+import { stopWork } from "../paused_work.ts";
 
 const BASE = "http://127.0.0.1:8436";
 
@@ -19,6 +20,62 @@ function withFetch(respond: () => Response): { opts: ClientOpts; urls: string[] 
         urls,
     };
 }
+
+/** One request that the client sent: its method, its URL, and its `Last-Event-ID` header. */
+type Sent = { method: string; url: string; lastEventId: string | null };
+
+/** Client opts whose fetch gives `respond()` and records each request. */
+function recording(respond: () => Response): { opts: ClientOpts; sent: Sent[] } {
+    const sent: Sent[] = [];
+    return {
+        opts: {
+            discover: () => ok({ baseUrl: BASE, token: "tok" }),
+            fetch: (url, init) => {
+                sent.push({ method: init.method ?? "GET", url, lastEventId: new Headers(init.headers).get("Last-Event-ID") });
+                return Promise.resolve(respond());
+            },
+        },
+        sent,
+    };
+}
+
+describe("the routes of the thread stream", () => {
+    const T = `${BASE}/api/v1/analyses/a1/threads/t1`;
+
+    test("streamThread reads GET {T}/stream, and sends the cursor as Last-Event-ID", async () => {
+        const { opts, sent } = recording(() => new Response("", { headers: { "Content-Type": "text/event-stream" } }));
+        (await streamThread("a1", "t1", "cursor-7", new AbortController().signal, opts))._unsafeUnwrap();
+        (await streamThread("a1", "t1", null, new AbortController().signal, opts))._unsafeUnwrap();
+        expect(sent.map((s) => [s.method, s.url, s.lastEventId])).toEqual([
+            ["GET", `${T}/stream`, "cursor-7"],
+            ["GET", `${T}/stream`, null],
+        ]);
+    });
+
+    test("fetchBackground reads GET {T}/background", async () => {
+        const { opts, sent } = recording(() => Response.json({ items: [], total: 0, page: 0, perPage: 0, hasMore: false }));
+        (await fetchBackground("a1", "t1", opts))._unsafeUnwrap();
+        expect(sent.map((s) => [s.method, s.url])).toEqual([["GET", `${T}/background`]]);
+    });
+
+    test("withdrawMessage sends DELETE {T}/inbox/:messageId", async () => {
+        const { opts, sent } = recording(() => Response.json({ kind: "withdrawn" }));
+        expect((await withdrawMessage("a1", "t1", "m 1", opts))._unsafeUnwrap()).toEqual({ kind: "withdrawn" });
+        expect(sent.map((s) => [s.method, s.url])).toEqual([["DELETE", `${T}/inbox/m%201`]]);
+    });
+
+    test("interruptTurn sends POST {T}/turns/:turnId/interrupt", async () => {
+        const { opts, sent } = recording(() => Response.json({ turnId: "turn-1", outcome: "sent" }, { status: 202 }));
+        expect((await interruptTurn("a1", "t1", "turn-1", opts))._unsafeUnwrap()).toEqual({ turnId: "turn-1", outcome: "sent" });
+        expect(sent.map((s) => [s.method, s.url])).toEqual([["POST", `${T}/turns/turn-1/interrupt`]]);
+    });
+
+    test("stopWork sends POST {A}/work/:workId/stop", async () => {
+        const { opts, sent } = recording(() => Response.json({ workId: "call-1", kind: "call" }));
+        expect((await stopWork("a1", "call-1", opts))._unsafeUnwrap()).toEqual({ workId: "call-1", kind: "call" });
+        expect(sent.map((s) => [s.method, s.url])).toEqual([["POST", `${BASE}/api/v1/analyses/a1/work/call-1/stop`]]);
+    });
+});
 
 describe("sendMessage", () => {
     test("posts the message id and the text to the chat route of the thread, and gives the disposition", async () => {

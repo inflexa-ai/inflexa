@@ -257,7 +257,7 @@ afterEach(() => {
     expect(driveFailures.splice(0)).toEqual([]);
 });
 
-describe("send() drives the adapter over the turn stream", () => {
+describe("the thread stream drives the adapter", () => {
     test("pushes user + assistant messages and starts the turn on the analysis and the thread = sessionId", async () => {
         const server = fakeServer(done({ fallbackText: "a table of samples" }));
         await run(server, "what's the schema?");
@@ -1633,9 +1633,6 @@ describe("loadMessages staleness guard between two page reads", () => {
     });
 });
 
-// One generation token orders BOTH store writers. `Chat` fires `loadMessages` the instant boot reaches
-// `ready` — the same instant `handleSubmit`'s gate opens — so a message pre-typed during the boot
-// animation is submitted while that load is still awaiting the server. A turn must supersede a load.
 describe("a delta-less final segment renders after a mid-turn part", () => {
     test("deltas -> tool -> no further deltas: the fallback renders as a trailing part", async () => {
         const server = fakeServer(done({ fallbackText: "THE FINAL ANSWER" }), (emit) => {
@@ -1866,11 +1863,10 @@ describe("a reload keeps the outcome and the detail of each call", () => {
     });
 });
 
-describe("send() closes the frame sink at turn completion", () => {
+describe("the thread stream closes the frame sink at turn-ended", () => {
     test("a frame applied after the turn settles is dropped, not applied to the finished message", async () => {
-        // The server ends the stream after its terminal frame, thus a straggler can reach the hook only
-        // through a frame the adapter still applies. The settled turn cleared its adapter state, so the
-        // straggler finds no message to land in.
+        // A frame after `turn-ended` can reach the hook only through a frame the adapter still applies. The
+        // settled turn cleared its adapter state, so the straggler finds no message to land in.
         await run(
             fakeServer(done({ fallbackText: "done" }), (emit) => void emit({ type: "text-delta", text: "answer" })),
             "?",
@@ -2250,7 +2246,7 @@ describe("the stream of the thread is the one writer of the live state", () => {
             },
         });
         expect(interrupted).toEqual(["turn-x"]);
-        expect(currentNotice()?.text).toContain("next step");
+        expect(currentNotice()?.text).toBe("The turn takes your message at its next step.");
         __setSendNowDelayForTest(SEND_NOW_DELAY_MS);
     });
 
