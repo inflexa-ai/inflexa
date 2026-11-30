@@ -58,6 +58,7 @@ import {
     type ThreadWatches,
 } from "./thread-stream.js";
 import { readAttention, type Attention } from "./attention.js";
+import { instancesOf, type AgentInstance } from "../state/agent-instances.js";
 import { createTurnInbox } from "./turn-inbox.js";
 import { chatFrameOfPart, readCallParts } from "../background/call-parts.js";
 import { backgroundOf, type BackgroundItem } from "../background/descriptor.js";
@@ -222,7 +223,12 @@ export type ChatTurns = {
     threadCursor(threadId: string): Promise<ThreadCursor>;
     /** Why the thread waits for a person: an approval, or a message that waits for a turn. `null`: it waits for nobody. */
     attentionOf(threadId: string): Promise<Attention | null>;
+    /** The agent instances of a thread: the handle, the kind, the thread of each one, and its state. */
+    instancesOf(threadId: string): Promise<InstanceView[]>;
 };
+
+/** An agent instance of a thread, as a host lists it. */
+export type InstanceView = Pick<AgentInstance, "handle" | "kind" | "threadId" | "state" | "generation">;
 
 /** `sent`: a different process runs the turn, and it decides. The stream of the thread shows the result. */
 export type TurnInterrupt = { readonly kind: "interrupted" } | { readonly kind: "sent" } | { readonly kind: "no_request" } | { readonly kind: "not_found" };
@@ -678,6 +684,16 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             return unwrapOrThrow(await withdrawItem(deps.pool, threadId, messageId, { cause: "host" })) ? { kind: "withdrawn" } : { kind: "not_new" };
         },
 
+        async instancesOf(threadId) {
+            return unwrapOrThrow(await instancesOf(deps.pool, threadId)).map(({ handle, kind, threadId: instanceThreadId, state, generation }) => ({
+                handle,
+                kind,
+                threadId: instanceThreadId,
+                state,
+                generation,
+            }));
+        },
+
         async attentionOf(threadId) {
             return unwrapOrThrow(await readAttention(deps.pool, kinds, threadId));
         },
@@ -754,7 +770,7 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
                 threadType: input.threadType,
                 analysisId: input.analysisId,
                 userInput: input.userText,
-                ...(await readTurnContext(deps.pool, input.analysisId)),
+                ...(await readTurnContext(deps.pool, input.analysisId, input.threadId)),
                 history,
                 workingMemory: createWorkingMemory(deps.pool),
                 logger: deps.logger,

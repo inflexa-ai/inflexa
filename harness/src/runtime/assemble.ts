@@ -25,6 +25,7 @@ import type { CredentialFor } from "../loop/turn-credentials.js";
 import { createSignalListener, type SignalListener } from "../inbox/signals.js";
 import { defaultKindRegistry } from "../inbox/kinds.js";
 import { createThreadWatches } from "../app/thread-stream.js";
+import { createAgentInstances } from "../agents/instances.js";
 import { createWork, type WorkSurface } from "../app/work.js";
 import { createRunCanceler, type RunCanceler } from "../execution/run-canceler.js";
 import { createReportSessionRuntime, type ReportSessionRuntime } from "../app/report-session-runtime.js";
@@ -140,6 +141,7 @@ export type ConversationAssemblyDeps = Omit<
     | "syncSessionFile"
     | "referenceDownloads"
     | "inbox"
+    | "instances"
 > & {
     /** The web-search engine of the host. The `web-search` connector uses it when its settings name no endpoint. */
     readonly webSearch?: WebSearchEngine;
@@ -448,7 +450,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
             run: runSession === undefined ? undefined : { session: runSession, authorizer: conversation.runAuthorizer },
             logger: conversation.logger,
         }).afterFailure;
-    const registerPausingSubAgent: SubAgentRegistrar = (name, body) => registerSubAgent(name, body, subAgentPauses);
+    const registerPausingSubAgent: SubAgentRegistrar = (name, body, options) => registerSubAgent(name, body, subAgentPauses, options);
 
     // One sandbox module for each runtime: one budget, one lease workflow, and one reconciler.
     const leases = createSandboxLeases({
@@ -536,6 +538,13 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         registerSubAgent: registerPausingSubAgent,
         referenceDownloads: deps.referenceDownloads,
         inbox: { kinds: inboxKinds, watches: threadWatches },
+        instances: createAgentInstances({
+            pool: conversation.pool,
+            kinds: inboxKinds,
+            watches: threadWatches,
+            wake: async (threadId) => await threadWaker.wake?.(threadId),
+            logger: conversation.logger,
+        }),
     });
 
     // The report agent is a singleton over the conversation deps, the same way the

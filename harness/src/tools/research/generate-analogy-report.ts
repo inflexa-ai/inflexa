@@ -13,7 +13,8 @@ import { resolveCatalog } from "../../catalog/resolve.js";
 import { createSkillTools } from "../sandbox/skills.js";
 import { errorMessageOf } from "../../lib/thrown.js";
 import { textOf } from "../../lib/unknown-text.js";
-import { ok } from "neverthrow";
+import { DBOS } from "@dbos-inc/dbos-sdk";
+import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
 import {
@@ -24,19 +25,26 @@ import {
     type AnalogyReport,
 } from "@inflexa-ai/harness/contracts/analogy-report.js";
 
+import { beginInstanceTurn, durablyInBody, replyOfSend, type AgentInstances, type AnswerSent } from "../../agents/instances.js";
 import { composeSystemPrompt } from "../../agents/system-prompt.js";
-import { forSubAgent } from "../../auth/types.js";
+import { putCallPart } from "../../background/call-parts.js";
+import { toChatFrame } from "../../contracts/chat-frame.js";
+import type { Connectable } from "../../lib/db-result.js";
+import { unwrapOrThrow } from "../../lib/result.js";
+import { readInstance } from "../../state/agent-instances.js";
+import type { Querier } from "../../state/db.js";
+import { forSubAgent, scopeResource, type AgentSession } from "../../auth/types.js";
 import { createNoopLogger } from "../../lib/console-logger.js";
 import type { Logger } from "../../lib/logger.js";
 import { runWithSalvage, type LoopStep } from "../../loop/run-loop.js";
-import type { SubAgentRegistrar } from "../../loop/sub-agent.js";
+import type { SubAgentLoopOptions, SubAgentRegistrar } from "../../loop/sub-agent.js";
 import { recordedInputOf } from "../../loop/tool-adapter.js";
 import type { ToolOutputStore } from "../../loop/tool-output.js";
-import type { AgentDefinition } from "../../loop/types.js";
+import type { AgentDefinition, LoopMessage } from "../../loop/types.js";
 import type { ScriptRuntime } from "../script/run-script.js";
 import type { ChatProvider } from "../../providers/types.js";
 import type { UsageRecorder } from "../../billing/usage-recorder.js";
-import { defineTool, type Tool } from "../define-tool.js";
+import { defineTool, type Tool, type ToolError } from "../define-tool.js";
 import { createReadToolOutputTool } from "../read-tool-output.js";
 import { blockerOf, createReportBlockerToolFor, REPORT_BLOCKER_TOOL_ID } from "../sandbox/report-blocker.js";
 
@@ -173,9 +181,18 @@ export const generateAnalogyReportInputSchema = z.object({
                 'cross-domain search (e.g., `["biology"]` when the source problem is ' +
                 "biological).",
         ),
+    message: z
+        .string()
+        .optional()
+        .describe(
+            "A message to the analogy agent of this conversation, which keeps the context of its earlier reports: a change to its last report, or the answer to its question.",
+        ),
 });
 
 export type GenerateAnalogyReportInput = z.infer<typeof generateAnalogyReportInputSchema>;
+
+/** The payload of the reasoner: the input, and the instance thread of a reasoner that is an instance. */
+type AnalogyPayload = GenerateAnalogyReportInput & { readonly instanceThreadId?: string };
 
 /**
  * Render the structured input as a brief that maps 1-to-1 to the
@@ -224,11 +241,22 @@ export type GenerateAnalogyReportDeps = {
     readonly logger?: Logger;
     /** Where the VM of `run_script` comes from. See {@link ScriptRuntime}. */
     readonly scriptRuntime?: ScriptRuntime;
+    /**
+     * The agent instances of the runtime. Bound, the reasoner of a thread is its `analogy` instance: a call sends a
+     * message to it, and its turn runs as a background call. Absent, each call runs a fresh reasoner in the call.
+     */
+    readonly instances?: AgentInstances;
+    /** The pool of the instance threads and of the channel of a call. Required with `instances`. */
+    readonly pool?: Querier & Connectable;
 };
 
 /** Build the `generate_analogy_report` delegation tool bound to its provider. */
 /** The analogical reasoner: its searches run in a script, and it records its report and a blocker directly. */
-export function analogyAgentOf(deps: Pick<GenerateAnalogyReportDeps, "model" | "toolOutputStore" | "scriptRuntime">, setup: RoleSetup): AgentDefinition {
+export function analogyAgentOf(
+    deps: Pick<GenerateAnalogyReportDeps, "model" | "toolOutputStore" | "scriptRuntime">,
+    setup: RoleSetup,
+    instanceTools: readonly Tool[] = [],
+): AgentDefinition {
     const { equipment } = setup;
     const prompt = equipment.skillIndex === undefined ? setup.agent.prompt : `${setup.agent.prompt}\n\n${equipment.skillIndex}`;
     return {
@@ -243,6 +271,7 @@ export function analogyAgentOf(deps: Pick<GenerateAnalogyReportDeps, "model" | "
             createAnalogyBlockerTool(),
             ...Object.values(createSkillTools({ store: equipment.skillStore, skills: equipment.skills })),
             ...equipment.mcp.direct,
+            ...instanceTools,
         ],
         scriptTools: [...equipment.connectorTools, ...equipment.mcp.script],
         scriptRuntime: deps.scriptRuntime,
@@ -253,15 +282,52 @@ export function analogyAgentOf(deps: Pick<GenerateAnalogyReportDeps, "model" | "
 export function createGenerateAnalogyReportTool(deps: GenerateAnalogyReportDeps, registerSubAgent: SubAgentRegistrar): Tool {
     const logger = (deps.logger ?? createNoopLogger()).named("generate-analogy-report");
 
-    const research = registerSubAgent<GenerateAnalogyReportInput, AnalogicalReasonerOutput>(AGENT_ID, async ({ payload: input, ctx, loop }) => {
+    const research = registerSubAgent<AnalogyPayload, AnalogicalReasonerOutput>(AGENT_ID, async ({ payload: input, ctx, loop, durably, call }) => {
         const childSession = forSubAgent(ctx.session, AGENT_ID);
-        const agent = analogyAgentOf(deps, await requiredRoleSetup(deps.services, await resolveCatalog(deps.services.catalog), "analogy"));
+        const { instances, pool } = deps;
+        const turnId = DBOS.isInWorkflow() ? (DBOS.workflowID ?? ctx.invocationId) : ctx.invocationId;
+        const turn =
+            instances === undefined || pool === undefined || input.instanceThreadId === undefined
+                ? undefined
+                : await beginInstanceTurn({
+                      instances,
+                      instanceThreadId: input.instanceThreadId,
+                      turnId,
+                      answerTool: "generate_analogy_report",
+                      durably,
+                      readInstance: async (threadId) => unwrapOrThrow(await readInstance(pool, threadId)),
+                  });
+        const agent = analogyAgentOf(deps, await requiredRoleSetup(deps.services, await resolveCatalog(deps.services.catalog), "analogy"), turn?.tools);
+        const history = turn?.history ?? [];
+        const opening: readonly LoopMessage[] =
+            turn === undefined ? [{ role: "user", content: buildResearchPrompt(input) }] : turn.openingWith(buildResearchPrompt(input));
+        const reasoned = await reason(agent, childSession, [...history, ...opening], loop);
+        if (turn === undefined || pool === undefined) return reasoned.output;
+        const generation = await turn.end({ opening, messages: reasoned.messages.slice(history.length + opening.length), reported: reasoned.reported });
+        // The call moved to the background at once, thus the report goes to the channel of the call.
+        if (call !== undefined) {
+            const frame = toChatFrame(
+                { type: "data-analogy-report", source: ctx.session.provenance, data: { id: ctx.invocationId, report: reasoned.output } },
+                ctx.session.provenance,
+            );
+            if (frame !== null) await durably("analogy.card", async () => unwrapOrThrow(await putCallPart(pool, call.threadId, call.callId, 0, frame)));
+        }
+        return { ...reasoned.output, from: turn.instance.handle, generation };
+    });
 
+    /** One run of the reasoner over its messages: the envelope, the messages of the run, and whether a terminal tool reported. */
+    async function reason(
+        agent: AgentDefinition,
+        childSession: AgentSession,
+        messages: readonly LoopMessage[],
+        loop: SubAgentLoopOptions,
+    ): Promise<{ readonly output: AnalogicalReasonerOutput; readonly messages: readonly LoopMessage[]; readonly reported: boolean }> {
         let steps: readonly LoopStep[];
+        let ran: readonly LoopMessage[] = messages;
         try {
             const run = await runWithSalvage(
                 agent,
-                [{ role: "user", content: buildResearchPrompt(input) }],
+                [...messages],
                 childSession,
                 {
                     ...loop,
@@ -279,35 +345,39 @@ export function createGenerateAnalogyReportTool(deps: GenerateAnalogyReportDeps,
                 },
             );
             steps = run.steps;
+            ran = run.messages;
         } catch (err) {
             const message = errorMessageOf(err) ?? textOf(err);
             return {
-                schemaVersion: "1",
-                error: {
-                    kind: "extraction-failed",
-                    message: `Analogy research failed: ${message}`.slice(0, 240),
-                },
+                output: { schemaVersion: "1", error: { kind: "extraction-failed", message: `Analogy research failed: ${message}`.slice(0, 240) } },
+                messages: ran,
+                reported: false,
             };
         }
 
         // A report wins over a blocker.
         const report = assembledReportOf(steps);
-        if (report !== undefined) return report;
+        if (report !== undefined) return { output: report, messages: ran, reported: true };
         const blocker = blockerOf(steps);
-        if (blocker !== null) return { schemaVersion: "1", error: { kind: "extraction-failed", message: blocker.reason } };
+        if (blocker !== null)
+            return { output: { schemaVersion: "1", error: { kind: "extraction-failed", message: blocker.reason } }, messages: ran, reported: true };
         if (steps.some((step) => step.finishReason === "content-filter")) {
             logger.warn("the content filter of the provider stopped the analogical reasoner", { steps: steps.length });
             return {
-                schemaVersion: "1",
-                error: {
-                    kind: "extraction-failed",
-                    message:
-                        "The content filter of the model provider stopped the reasoner before it recorded the problem. A different wording of the problem can pass the filter.",
+                output: {
+                    schemaVersion: "1",
+                    error: {
+                        kind: "extraction-failed",
+                        message:
+                            "The content filter of the model provider stopped the reasoner before it recorded the problem. A different wording of the problem can pass the filter.",
+                    },
                 },
+                messages: ran,
+                reported: false,
             };
         }
-        return buildExtractionFailedEnvelope();
-    });
+        return { output: buildExtractionFailedEnvelope(), messages: ran, reported: false };
+    }
 
     return defineTool({
         id: "generate_analogy_report",
@@ -341,7 +411,27 @@ export function createGenerateAnalogyReportTool(deps: GenerateAnalogyReportDeps,
         view: "none",
         describeCall: "none",
         startsWorkflow: true,
-        execute: async (input, ctx) => {
+        execute: async (input, ctx): Promise<Result<AnalogicalReasonerOutput | AnswerSent, ToolError>> => {
+            const threadId = ctx.session.scope.threadId;
+            const { instances, pool } = deps;
+            if (instances !== undefined && pool !== undefined && threadId !== undefined) {
+                const analysisId = scopeResource(ctx.session.scope).resourceId;
+                const { sent, reply } = await durablyInBody("generate_analogy_report.send", async () => {
+                    const outcome = await instances.send({
+                        analysisId,
+                        parentThreadId: threadId,
+                        kind: "analogy",
+                        text: input.message ?? buildResearchPrompt(input),
+                        callId: ctx.invocationId,
+                    });
+                    return { sent: outcome, reply: await replyOfSend(pool, outcome) };
+                });
+                if (reply?.kind === "answer_sent") return ok({ event: "answer_sent", message: reply.message });
+                if (reply?.kind === "refused") return err({ error: reply.error, retryable: false });
+                // The turn of an instance is a background call from its start: the promote does not wait for a message of the user.
+                const background = ctx.background === undefined ? undefined : { ...ctx.background, whenPromoted: () => Promise.resolve() };
+                return ok(await research({ ...input, instanceThreadId: sent.instance.threadId }, { ...ctx, background }));
+            }
             const report = await research(input, ctx);
             // The execute runs in the body of the turn, where a stream write is checkpointed, thus a replay gives no second
             // part. The root session keeps the part in the stored display, which drops each frame of a sub-agent.

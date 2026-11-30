@@ -94,12 +94,12 @@ before relying on it.
   gave the source of a missing reference, put that URL in the description of the
   step that needs it.
 - **When a reference the analysis genuinely cannot proceed without is absent,
-  and no source of it is known, do not plan around it — stop and ask.** Call \`request_clarification\`, naming
+  and no source of it is known, do not plan around it — stop and ask.** Call \`ask\`, naming
   what is needed in terms of what the data IS and which step needs it. Name every
-  missing reference and package in that one request, so one provisioning pass
+  missing reference and package in that one question, so one provisioning pass
   covers the plan. A plan whose central step can only report failure costs a full
-  run to learn what you already know. Asking is recoverable: the resource can be
-  provisioned and you will be called again, with fresh censuses, to plan afresh.
+  run to learn what you already know. Asking is recoverable: the answer comes back
+  as the result of the call, and you continue the plan with it.
 - When the reference only enriches an otherwise sound analysis, plan it and say
   what the step should report if the resource is absent, so its loss costs an
   annotation rather than the run. The distinction is whether the research question
@@ -116,7 +116,7 @@ must act before the plan can proceed.
   package in the census beats the canonical one that is not there. Find the
   equivalent in the census you already hold.
 - When nothing in the pool can do the step's work, treat it exactly as you would
-  an absent reference: \`request_clarification\`, rather than plan a step that can
+  an absent reference: \`ask\`, rather than plan a step that can
   only report failure.
 
 ${packagesSection()}

@@ -34,6 +34,8 @@ import type { ChatProvider, PromptCachePolicy } from "../providers/types.js";
 import type { ThreadAgentResolver } from "../runtime/assemble.js";
 import { loadAnalysisStatus, queryNonTerminalRunsByAnalysis } from "../state/index.js";
 import { createToolOutputStore } from "../state/tool-outputs.js";
+import { instancesOf } from "../state/agent-instances.js";
+import { renderRoster } from "../agents/instances.js";
 import type { AskGateway } from "../tools/approval/gateway.js";
 import { assembleMessages, contextRecordsFor, type AssembledMessages } from "./message-assembly.js";
 import { renderRunActivity, renderRunActivityUnavailable, RUN_ACTIVITY_DETAIL_LIMIT } from "./run-activity.js";
@@ -95,7 +97,7 @@ export async function prepareChatTurn(deps: PrepareChatTurnDeps, params: Prepare
         threadType: opened.threadType,
         analysisId,
         userInput,
-        ...(await readTurnContext(pool, analysisId)),
+        ...(await readTurnContext(pool, analysisId, threadId)),
         history: createThreadHistory(pool),
         workingMemory: createWorkingMemory(pool),
         logger: deps.logger,
@@ -173,13 +175,16 @@ export async function openThread(
 export async function readTurnContext(
     pool: Querier,
     analysisId: string,
-): Promise<{ readonly analysisContext: string | null; readonly runActivityContext: string }> {
+    threadId: string,
+): Promise<{ readonly analysisContext: string | null; readonly runActivityContext: string; readonly rosterContext?: string }> {
     const analysisState = await loadAnalysisStatus(pool, analysisId).unwrapOr(null);
     const runActivityContext = await queryNonTerminalRunsByAnalysis(pool, analysisId, RUN_ACTIVITY_DETAIL_LIMIT).match(
         (activity) => renderRunActivity(activity),
         () => renderRunActivityUnavailable(),
     );
-    return { analysisContext: analysisState?.context ?? null, runActivityContext };
+    // A failed read of the roster keeps the last stored roster record, because a record of a kind comes only with a new text.
+    const rosterContext = await instancesOf(pool, threadId).match(renderRoster, () => undefined);
+    return { analysisContext: analysisState?.context ?? null, runActivityContext, rosterContext };
 }
 
 /** The runtime values of a turn. `assembleCoreRuntime` gives them to the turn workflow. */
@@ -398,7 +403,7 @@ export async function runOpenTurn(
             return written.isOk();
         });
     };
-    const compaction = compactionPolicy(deps, provider, turn.analysisId, prepared.threadType, agent);
+    const compaction = compactionPolicy(deps, provider, turn, prepared.threadType, agent);
     let outcome: ChatTurnOutcome;
     let fallbackText: string | undefined;
     // The usage of each run of the loop of the turn. A turn runs its loop again when items wait at its close.
@@ -512,7 +517,7 @@ function providerOfThread(hostProvider: ChatProvider, model: string | null, thre
 function compactionPolicy(
     deps: RunChatTurnDeps,
     provider: ChatProvider,
-    analysisId: string,
+    { analysisId, threadId }: { readonly analysisId: string; readonly threadId: string },
     threadType: ThreadType,
     agent: AgentDefinition,
 ): CompactionPolicy | undefined {
@@ -526,7 +531,8 @@ function compactionPolicy(
         request: remembers ? MEMORY_COMPACTION_REQUEST : SUMMARY_COMPACTION_REQUEST,
         mask: remembers ? { allow: [WORKING_MEMORY_TOOL_ID] } : "none",
         keepFirstTurn: threadType === "report",
-        recordsAfter: async (view) => contextRecordsFor({ threadType, analysisId, workingMemory, ...(await readTurnContext(deps.pool, analysisId)) }, view),
+        recordsAfter: async (view) =>
+            contextRecordsFor({ threadType, analysisId, workingMemory, ...(await readTurnContext(deps.pool, analysisId, threadId)) }, view),
     };
 }
 

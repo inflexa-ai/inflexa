@@ -48,7 +48,7 @@ import { createCallLock } from "../../../loop/call-lock.js";
 /** The catalog services of the planner. An empty catalog gives the built-in agents, with no credential. */
 const TEST_SERVICES: CatalogServices = { catalog: createInMemoryCatalog(), connectorBase: {} };
 
-const TERMINAL_TOOLS = ["submit_plan", "request_clarification", "report_blocker"];
+const TERMINAL_TOOLS = ["submit_plan", "report_blocker"];
 
 /** A ToolContext whose session scopes the tool to `analysisId` — where it reads the profile from. */
 function toolContext(analysisId = "analysis-001", options: { readonly emitted?: unknown[]; readonly invocationId?: string } = {}): ToolContext {
@@ -328,7 +328,7 @@ describe("generatePlan loop-driving tool", () => {
             return parsed.success ? [parsed.data] : [];
         });
         expect(presentAt(iteration, 0).source).toMatchObject({ agentId: "planner", callPath: ["conversation-agent", "planner"] });
-        expect(toolNamesOf(presentAt(model.calls, 0)).slice(-4)).toEqual([...TERMINAL_TOOLS, "run_script"]);
+        expect(toolNamesOf(presentAt(model.calls, 0)).slice(-3)).toEqual([...TERMINAL_TOOLS, "run_script"]);
     });
 
     // The planner has no sandbox, so reference discovery is only attachable because it
@@ -358,7 +358,7 @@ describe("generatePlan loop-driving tool", () => {
         await awaitOk(toolFor(model.provider, { toolOutputStore }).execute(INPUT, toolContext()));
 
         const ids = toolNamesOf(presentAt(model.calls, 0));
-        expect(ids.slice(-7)).toEqual(["read_tool_output", "skill_search", "skill_read", ...TERMINAL_TOOLS, "run_script"]);
+        expect(ids.slice(-6)).toEqual(["read_tool_output", "skill_search", "skill_read", ...TERMINAL_TOOLS, "run_script"]);
         // The read surface of the workspace follows the search tools, and its last tool precedes read_tool_output.
         expect(ids.indexOf("list_available_packages")).toBe(ids.indexOf("read_file") - 1);
         expect(ids.indexOf("inspect_data_profile")).toBe(ids.indexOf("read_tool_output") - 1);
@@ -371,7 +371,7 @@ describe("generatePlan loop-driving tool", () => {
         await awaitOk(toolFor(model.provider, { knowledge: client }).execute(INPUT, toolContext()));
 
         const ids = toolNamesOf(presentAt(model.calls, 0));
-        expect(ids.slice(-4)).toEqual([...TERMINAL_TOOLS, "run_script"]);
+        expect(ids.slice(-3)).toEqual([...TERMINAL_TOOLS, "run_script"]);
         expect(ids.indexOf("knowledge_recommend")).toBeGreaterThan(-1);
         expect(ids.indexOf("knowledge_claims")).toBe(ids.indexOf("knowledge_recommend") + 1);
         expect(ids.indexOf("knowledge_check")).toBe(ids.indexOf("knowledge_claims") + 1);
@@ -392,34 +392,6 @@ describe("generatePlan loop-driving tool", () => {
         await awaitOk(toolFor(model.provider).execute(INPUT, toolContext()));
 
         expect(transcript(model)).toContain("No reference store is provisioned");
-    });
-
-    it("surfaces request_clarification as a clarification outcome", async () => {
-        const model = scriptedModel([
-            callTools(toolCall("t1", "request_clarification", { question: "Which two conditions should be contrasted?" })),
-            reply([text("Asked.")]),
-        ]);
-
-        const result = planResultOf((await toolFor(model.provider).execute(INPUT, toolContext()))._unsafeUnwrap());
-
-        expect(result.event).toBe("clarification_needed");
-        expect(result.question).toBe("Which two conditions should be contrasted?");
-    });
-
-    it("refuses a placeholder clarification and records the real question that follows", async () => {
-        const model = scriptedModel([
-            callTools(toolCall("t1", "request_clarification", { question: "Placeholder, not used" })),
-            callTools(toolCall("t2", "request_clarification", { question: "Which two conditions should be contrasted?" })),
-            reply([text("Asked.")]),
-        ]);
-
-        const result = planResultOf((await toolFor(model.provider).execute(INPUT, toolContext()))._unsafeUnwrap());
-
-        expect(result.event).toBe("clarification_needed");
-        expect(result.question).toBe("Which two conditions should be contrasted?");
-        const refusal = errorTextIn(presentAt(model.calls, 1), "t1");
-        expect(refusal).toContain("input validation failed");
-        expect(refusal).toContain("placeholder");
     });
 
     it("errors when the planner ends without a terminal tool call", async () => {
@@ -617,8 +589,15 @@ describe("generatePlan loop-driving tool", () => {
                 .parse(toolFor(scriptedModel([]).provider).jsonSchema);
 
             expect(Object.keys(schema.properties)).not.toContain("dataContext");
-            expect(Object.keys(schema.properties).sort()).toEqual(["analystNotes", "parentPlanId", "priorRuns", "researchQuestion", "userConstraints"]);
-            expect(schema.required).toEqual(["researchQuestion"]);
+            expect(Object.keys(schema.properties).sort()).toEqual([
+                "analystNotes",
+                "message",
+                "parentPlanId",
+                "priorRuns",
+                "researchQuestion",
+                "userConstraints",
+            ]);
+            expect(schema.required).toBeUndefined();
         });
 
         it("seeds the planner with the persisted profile's facts, none of which the caller supplied", async () => {
@@ -1412,7 +1391,7 @@ describe("generatePlan loop-driving tool", () => {
             expect(model.calls).toHaveLength(3);
             const salvage = presentAt(model.calls, 2);
             expect(errorTextIn(salvage, "r9")).toContain(
-                "The tool list_available_refs is not available for this request, thus it did not run. The tools that can run now: submit_plan, request_clarification, report_blocker.",
+                "The tool list_available_refs is not available for this request, thus it did not run. The tools that can run now: submit_plan, report_blocker.",
             );
             const finished = presentAt(
                 logger.records.filter((r) => r.msg.endsWith("plan generation finished")),
@@ -1454,18 +1433,6 @@ describe("generatePlan loop-driving tool", () => {
             expect(record.level).toBe("info");
             expect(record.fields).toMatchObject({ outcome: "plan_submitted", analysisId });
             expect(typeof record.fields.elapsedMs).toBe("number");
-        });
-
-        it("records a clarification request at info — the tool working as designed", async () => {
-            const { tool, logger } = loggedToolFor(
-                scriptedModel([callTools(toolCall("t1", "request_clarification", { question: "Which contrast?" })), reply([text("Asked.")])]),
-            );
-
-            await awaitOk(tool.execute(INPUT, toolContext()));
-
-            const record = outcomeRecord(logger);
-            expect(record.level).toBe("info");
-            expect(record.fields).toMatchObject({ outcome: "clarification" });
         });
 
         it("records a blocker at warn — a real answer that cost the user their plan", async () => {

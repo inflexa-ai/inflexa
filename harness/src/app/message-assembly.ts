@@ -33,6 +33,8 @@ export type AssembleMessagesArgs = {
     readonly analysisContext: string | null;
     /** The analysis-wide run activity that chat-turn preparation rendered for this turn. */
     readonly runActivityContext: string;
+    /** The roster of the agent instances of the thread. Absent: the thread has no instance. */
+    readonly rosterContext?: string;
     /** The conversation message store — supplies the view of the thread. */
     readonly history: ThreadHistory;
     /** The working-memory store — rendered into a context record. */
@@ -95,7 +97,7 @@ export async function loadHistoryView(
 
 /** The context records of one turn, in the order analysis context, run activity, working memory. */
 export async function contextRecordsFor(
-    args: Pick<AssembleMessagesArgs, "threadType" | "analysisId" | "analysisContext" | "runActivityContext" | "workingMemory">,
+    args: Pick<AssembleMessagesArgs, "threadType" | "analysisId" | "analysisContext" | "runActivityContext" | "rosterContext" | "workingMemory">,
     history: readonly ModelMessage[],
 ): Promise<ModelMessage[]> {
     const texts: [ContextKind, string][] = [];
@@ -103,6 +105,7 @@ export async function contextRecordsFor(
         texts.push(["analysis-context", `[Analysis Context]\n${args.analysisContext}`]);
     }
     texts.push(["run-activity", args.runActivityContext]);
+    if (args.rosterContext !== undefined) texts.push(["agent-roster", args.rosterContext]);
     // A `report` thread reads the frozen copy in its seed, because a live render sees state past its anchor.
     if (args.threadType !== "report") {
         const render = unwrapOrThrow(await args.workingMemory.render(args.analysisId));
