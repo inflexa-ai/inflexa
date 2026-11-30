@@ -850,6 +850,42 @@ requirements.
 - **Call parts** — a part that a promoted call emits goes to
   `cortex_call_parts`. The display of the thread puts each kept part after the
   card of the call.
+- **Wait** — the tool `wait` (`tools/wait.ts`) blocks a turn until a new item
+  arrives in the inbox of its thread, or until its timeout. The cap of the host
+  is 600 seconds by default. The tool takes no item, thus the turn takes the
+  items at its next step boundary.
+- **Run items** — the thread that launches a run subscribes to it
+  (`cortex_run_subscriptions`, `state/run-subscriptions.ts`). The run puts
+  `run.step.done`, `run.step.blocked`, `run.done`, and `run.failed` into the
+  inbox of each subscribed thread (`inbox/run-items.ts`). A profile whose
+  trigger gave a thread id puts `profile.ended` into that thread.
+
+### Agent instances
+
+The OpenSpec capability `agent-instances` holds the requirements.
+
+- **Agent instance** — a persistent sub-agent of a thread, for example the
+  planner. It is a child thread with the type `planner` or `analogy` and a key
+  (`state/agent-instances.ts`). The handle of an instance is its kind, and
+  `kind:key` for a key that is not `default`.
+- **Instance turn** — `generate_plan` and `generate_analogy_report` send an
+  `agent.message` item to the instance (`agents/instances.ts`). The turn of the
+  instance is the child workflow of the call, and the call moves to the
+  background at once. The turn reads the history of the instance thread, and it
+  stores its messages with a turn record.
+- **Report** — the result of the terminal tool of an instance is its report. The
+  `call.done` item of the call carries it, with the handle and the generation.
+  The generation is the count of the reports of the instance.
+- **Ask and progress** — the instance tools `ask` and `progress` put
+  `agent.ask` and `agent.progress` into the inbox of the parent
+  (`inbox/agent-kinds.ts`). Each item starts with a header that names the
+  sender and states that it approves nothing. An ask waits for the
+  `agent.answer` item. A message of the parent to an instance that asks is that
+  answer.
+- **Strict tree** — an instance sends only to its parent, and a parent sends
+  only to its instances. A refused send goes to `cortex_agent_dead_letters`.
+- **Roster** — the context record `agent-roster` of a parent turn lists the
+  instances of the thread with their state.
 
 ### Thread stream
 

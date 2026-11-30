@@ -31,7 +31,7 @@ Why: every mechanism of this work applies to a thread. The visibility comes with
 
 ### D4. The terminal tool is the report
 
-The instance agent keeps its terminal tool (`submit_plan`, `record_analogy`). The harness turns the result of the terminal tool into the report that the `call.done` item of the parent call carries, with the handle and the generation. No separate report item exists. An agent with no terminal tool gets the explicit `report` tool.
+The instance agent keeps its terminal tool (`submit_plan`, `record_analogy`). The harness turns the result of the terminal tool into the report that the `call.done` item of the parent call carries, with the handle and the generation. No separate report item exists. Each instance agent of this change has a terminal tool, thus no explicit `report` tool exists.
 
 Why: no prompt change, no double call, the loop already stops on the terminal tool.
 
