@@ -502,6 +502,22 @@ export async function* readThread(deps: ThreadStreamDeps, threadId: string, opti
 }
 
 /**
+ * The cursor after the latest turn record of a thread, with the latest values of the event sequence. A client that
+ * reads the page of a thread first, and then opens the stream with this cursor, misses no turn that ended between.
+ */
+export function readThreadCursor(pool: Querier, threadId: string): ResultAsync<ThreadCursor, DbError> {
+    return readLastSeqs(pool, threadId).andThen((seqs) =>
+        readRecord(pool, threadId, "latest").map((latest): ThreadCursor => ({
+            turnId: latest?.turnId ?? null,
+            frameOffset: -1,
+            frameIndex: -1,
+            shownChars: 0,
+            ...seqs,
+        })),
+    );
+}
+
+/**
  * The outcome of a turn: its record when the record closed, else the end frame of its stream, else the status of its
  * workflow. A workflow that failed or that a cancel ended before its first write has no record and no end frame.
  */

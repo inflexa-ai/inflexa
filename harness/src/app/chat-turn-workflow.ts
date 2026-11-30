@@ -48,7 +48,7 @@ import { putItem, readItemState, returnUnstoredItems, withdrawItem, type Withdra
 import { allWithConcurrency } from "../lib/async-utils.js";
 import { defaultKindRegistry, type KindRegistry } from "../inbox/kinds.js";
 import { sendSignal, type SignalListener } from "../inbox/signals.js";
-import { createThreadWatches, readThread, type ReadThreadOptions, type ThreadEvent } from "./thread-stream.js";
+import { createThreadWatches, readThread, readThreadCursor, type ReadThreadOptions, type ThreadCursor, type ThreadEvent } from "./thread-stream.js";
 import { createTurnInbox } from "./turn-inbox.js";
 import { chatFrameOfPart, readCallParts } from "../background/call-parts.js";
 import { backgroundOf, type BackgroundItem } from "../background/descriptor.js";
@@ -194,6 +194,11 @@ export type ChatTurns = {
      * state of each inbox item, and each change of a background call. Each event carries the cursor after it.
      */
     readThread(threadId: string, options: ReadThreadOptions): AsyncGenerator<ThreadEvent>;
+    /**
+     * The cursor after the latest turn record of a thread. A client reads it before the page of the thread, and it opens
+     * the stream with it, thus it misses no turn that ended between the page and the stream.
+     */
+    threadCursor(threadId: string): Promise<ThreadCursor>;
 };
 
 export type MessageWithdraw = { readonly kind: "withdrawn" } | { readonly kind: "not_new" } | { readonly kind: "not_found" };
@@ -612,6 +617,10 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             if (state.state !== "new") return { kind: "not_new" };
             // A turn can take the message between the read and the withdraw, and then the withdraw changes nothing.
             return unwrapOrThrow(await withdrawItem(deps.pool, threadId, messageId, { cause: "host" })) ? { kind: "withdrawn" } : { kind: "not_new" };
+        },
+
+        async threadCursor(threadId) {
+            return unwrapOrThrow(await readThreadCursor(deps.pool, threadId));
         },
 
         readThread(threadId, options) {
