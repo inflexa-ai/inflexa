@@ -503,7 +503,7 @@ The live data of the sidebar MUST refresh at these edges:
 - a profile drive that this client asked for changes the ledger state outside these edges (a trigger, a restart, or a clear pokes the store, see `tui-harness-chat`)
 - an input change of this client, because the server starts the re-profile after it
 
-The sidebar MUST also keep one poll interval while an analysis is open. The interval MUST be 5 s while the last snapshot shows active work. Otherwise it MUST be 15 s. The stream of the open thread gives its turns, thus a turn on that thread needs no fast cadence. Active work is a pending or running profile, profile work that the server holds (`workPending`), or a non-terminal run. The interval MUST arm again only when the analysis or the cadence changes.
+The sidebar MUST also keep one poll interval while an analysis is open. The interval MUST be 5 s while the last snapshot shows active work. Otherwise it MUST be 15 s. The stream of the open thread gives its turns, thus a turn on that thread gets no fast cadence. Active work is a pending or running profile, profile work that the server holds (`workPending`), or a non-terminal run. The interval MUST arm again only when the analysis or the cadence changes.
 
 The local server sends no event when a run or a profile changes. The idle poll is the bound on how late the sidebar shows a run or a profile that a different client started. The same bound holds for a re-profile that the server starts after an input change. Each tick also reads the shared state of `local-server`, "Polls take the place of the bus".
 

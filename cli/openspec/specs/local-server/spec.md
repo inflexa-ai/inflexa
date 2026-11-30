@@ -553,7 +553,7 @@ A refusal MUST be a JSON error:
 - 409 `conflict` for a message id that names a different message
 - 500 for a turn that cannot prepare or has no agent
 
-At the end of each turn that a message opened, the server MUST record the summary of the turn, and it MUST start the flush of the package adds that the turn queued. A client that disconnects MUST NOT stop a turn.
+At the end of each turn that a message opened, the server MUST record the summary of the turn. It MUST also start the flush of the package adds that the turn queued. A client that disconnects MUST NOT stop a turn.
 
 #### Scenario: The first message makes its thread
 
@@ -585,7 +585,7 @@ At the end of each turn that a message opened, the server MUST record the summar
 
 The newest page of `GET {T}/messages` MUST carry the cursor of the stream of the thread in `cursor`, read before the page. An older page MUST carry `null`. A client opens the stream from that cursor, thus no turn falls between the page and the stream.
 
-`POST {T}/turns/:turnId/interrupt` MUST stop the model request of the turn that holds the thread, and give `interrupted`, `no_request`, or `not_found`. A turn that a different process runs MUST give 202 `sent`. A turn that ended, or that does not hold the thread, MUST give the outcome `not_found`, because a turn can end between the offer and the key.
+`POST {T}/turns/:turnId/interrupt` MUST stop the model request of the turn that holds the thread, and give `interrupted`, `no_request`, or `not_found`. A turn that a different process runs MUST give 202 `sent`. A turn that ended, or that does not hold the thread, MUST give the outcome `not_found`. A turn can end between the offer and the key.
 
 `GET {T}/turns/:turnId?wait=end` MUST wait for the summary of a turn that runs, at most 5 s. The server records the summary a moment after the stream gives the end of the turn. `POST {T}/turns/:turnId/abort` MUST stop the turn for each client, and the background calls of the turn MUST run on. `GET {T}/turns` and `GET {T}/turns/:turnId` MUST give the running turns and the newest 100 ended turns. The answer of an ask MUST reach the turn that waits for it, through the chat turns of the harness.
 
@@ -603,7 +603,7 @@ The newest page of `GET {T}/messages` MUST carry the cursor of the stream of the
 
 ### Requirement: The server gives the background calls and the inbox of a thread
 
-`GET {T}/background` MUST give the descriptors of the background calls of the thread: the calls that run, then the calls that ended in the last 24 hours. The harness caps the list at 50 items. Thus the answer MUST be one page of the list shape, with the key `items`, the page 0, and `perPage` equal to the count of the items. `POST {A}/work/:workId/stop` MUST stop one active work of the analysis. For a background call, the stop MUST end the call and not its turn. `DELETE {T}/inbox/:messageId` MUST withdraw a message that waits in the inbox, and it MUST give `withdrawn`, `not_new`, or `not_found`.
+`GET {T}/background` MUST give the descriptors of the background calls of the thread: the calls that run, then the calls that ended in the last 24 hours. The harness caps the list at 50 items. Thus the answer MUST be one page of the list shape, with the key `items` and the page 0. Its `perPage` MUST be the count of the items. `POST {A}/work/:workId/stop` MUST stop one active work of the analysis. For a background call, the stop MUST end the call and not its turn. `DELETE {T}/inbox/:messageId` MUST withdraw a message that waits in the inbox, and it MUST give `withdrawn`, `not_new`, or `not_found`.
 
 #### Scenario: The stop of a background call
 

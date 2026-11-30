@@ -133,7 +133,7 @@ The `Chat` component SHALL load and reset its state by reacting to `workspace.se
 `src/tui/app.tsx` SHALL NOT declare the `messages` store, the streaming/error signals, the reducer,
 or `loadMessages`. It SHALL render `<Chat />` in the chat column, source
 `<Sidebar messageCount={…} />` from the conversation store, reduce `handleSubmit` to read/clear the
-textarea (refusing while the boot store is not `ready`), handle `/quit`, and
+textarea (refusing while the boot store is not `ready`), act on `/quit`, and
 delegate sending to `conversation.send`, pointing the abort keybinding at `conversation.abort`.
 
 #### Scenario: Submitting delegates to the store

@@ -123,7 +123,7 @@ The frame reducer of the TUI MUST consume the harness `contracts/` vocabulary di
 - `tool-started` and `tool-finished` become one tool-call part. The part carries the call detail of the harness and the outcome of the call: `ok`, `error`, or `denied`. The reducer MUST treat the detail as opaque display text, and it MUST NOT parse it.
 - `data-compaction` becomes one compaction part of the turn. A later emission with the same id replaces that part in place.
 - Each other data part stays in the message as the harness gives it. The renderer shows a part with no renderer as a tagged mention, thus the reducer hides no part.
-- A user `message-start` and a notification `message-start` end the assistant message before them. A message of this client with the same id moves to that place, and a message of a different client or of the inbox lands there. An assistant `message-start` names the next assistant message.
+- A user `message-start` and a notification `message-start` end the assistant message before them. A message of this client with the same id moves to that place. A message of a different client or of the inbox lands there. An assistant `message-start` names the next assistant message.
 - The server also sends the frames of a sub-agent. A sub-agent frame, whose call path is deeper than the top-level agent, becomes the activity line of the running tool call. It never becomes a part.
 
 Each frame that the reducer applies is a fresh object that the client parsed from the stream, thus the Solid store shares no reference with the agent loop. The agent session MUST carry the thread id in its scope, thus a run that the chat starts stamps `cortex_runs.thread_id`. The harness stamps the provenance of the agent that the thread resolves to, with a `callPath` of length 1.
@@ -248,7 +248,7 @@ marker, or no assistant bubble for a no-output abort (which persists no assistan
 
 ### Requirement: A message that waits in the inbox can be retracted for editing
 
-The TUI MUST let the user retract the newest message of this client while it waits in the inbox, that is, while its delivery state is `queued`. The retract MUST send `DELETE {T}/inbox/:messageId`. When the answer is `withdrawn`, the TUI MUST remove the message from the transcript and put its text in the composer, with the cursor at the end. It MUST NOT put the text in a composer that holds text.
+The TUI MUST let the user retract the newest message of this client while it waits in the inbox. Then its delivery state is `queued`. The retract MUST send `DELETE {T}/inbox/:messageId`. When the answer is `withdrawn`, the TUI MUST remove the message from the transcript. It MUST put the text in the composer, with the cursor at the end. It MUST NOT put the text in a composer that holds text.
 
 A message that a turn took is context of that turn, thus it MUST NOT come back. When the answer is `not_new`, the message MUST stay, with a notice. A failed request MUST keep the message, with an error notice. The retract affordance MUST be inert while no message waits, and while a retract is in flight.
 
@@ -300,7 +300,7 @@ The TUI MUST read one stream of the open thread (`GET {T}/stream`), from the mou
 
 When the stream breaks, the TUI MUST open it again with the cursor of the last event as `Last-Event-ID`. It MUST wait 1 s, 2 s, 4 s, and then at most 10 s between the opens. Thus no event applies two times. A turn that is in flight at the open of the thread MUST rebuild its assistant messages from its frames: an assistant `message-start` for a message that the transcript mounted empties that message first.
 
-A transcript load (`loadMessages`) MUST claim a monotonic token at entry, and it MUST check the token after each `await`. A newer load wins, and `resetHotState` claims the token too. Thus a load for a session that the user left can never fill the cleared store again. The stream of the thread MUST open after its load, from the cursor of the newest page, thus it gives what came after the page. A failed load MUST open the stream with no cursor, and a load that a newer one superseded MUST open no stream.
+A transcript load (`loadMessages`) MUST claim a monotonic token at entry, and it MUST make sure of the token after each `await`. A newer load wins, and `resetHotState` claims the token too. Thus a load for a session that the user left can never fill the cleared store again. The stream of the thread MUST open after its load, from the cursor of the newest page, thus it gives what came after the page. A failed load MUST open the stream with no cursor, and a load that a newer one superseded MUST open no stream.
 
 The replay of the transcript (the harness `storedMessagesToChat`, which the local server runs on the rows of the thread) MUST be synchronous. It resolves no workspace root, builds no card or detail resolver, issues no query, and has no failure mode of its own. A row carrying no stored projection MUST contribute nothing, rather than being reconstructed from the model transcript.
 
