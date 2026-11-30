@@ -42,3 +42,49 @@ The record of a turn in `cortex_thread_turns` MUST hold the id of the turn workf
 - **GIVEN** a message that a turn took at a boundary
 - **WHEN** the host withdraws it
 - **THEN** the result is `not_new`
+
+### Requirement: The host refuses the start of a turn with a hook
+
+The process that runs a turn MUST call the hook `onTurnStarted` of the host with the analysis, the thread, the turn, and the origin, before the first model request of the turn. A recovery of the turn in another process MUST call it again, and it MUST take the answer of the first call. A throw of the first call MUST fail the turn before its open with the code `turn_start_refused`. The turn MUST write no row, it MUST withdraw the message of a person, and it MUST hold each wake item of the thread.
+
+#### Scenario: A refused turn
+
+- **GIVEN** a hook that throws
+- **WHEN** a person opens a turn
+- **THEN** the turn ends `failed` with the code `turn_start_refused`, it has no turn record, and its message is withdrawn
+
+#### Scenario: A recovery calls the hook again
+
+- **GIVEN** a turn whose process stops after a tool step
+- **WHEN** a recovery runs the turn
+- **THEN** the hook ran at least two times for the turn, and the turn ends `done`
+
+### Requirement: The function of the host gives the credential of a thread, also async
+
+`credentialFor` MUST be able to give a promise. The claim of a wake turn, the start of a turn, and the start of a sub-agent child MUST await it, and they MUST put a credential that it gives into the cache of the process. A wake turn MUST ask the host before the cache. A sync function MUST work as before.
+
+#### Scenario: An async credential
+
+- **GIVEN** a function of the host that gives the credential after 10 ms
+- **WHEN** a wake item starts a turn
+- **THEN** the turn runs, and a function that gives no credential leaves the thread waiting for a person
+
+### Requirement: The host keeps a mandate for each thread
+
+The thread MUST keep the nullable columns of a mandate of the host: the id, the expiry, the organization, and the subject. `setThreadMandate` MUST write them, and `readThreadMandate` MUST give them, or `null` when one of them is absent. The harness MUST NOT act on them.
+
+#### Scenario: A set and a read
+
+- **GIVEN** a thread with no mandate
+- **WHEN** the host sets a mandate and reads it
+- **THEN** the read gives `null` before the set, and the same mandate after it
+
+### Requirement: A message id names one message on one thread
+
+The turn of an open MUST take its id from the thread id and the message id, thus a resend on the same thread names the same turn. An open with the id of a message of a different thread, or with a different text, MUST give the refusal `message_id_in_use`, and it MUST change nothing.
+
+#### Scenario: The same id on another thread
+
+- **GIVEN** an open with the message id `m-1` on a thread
+- **WHEN** the host opens with `m-1` on a different thread, or with a different text
+- **THEN** the result is `message_id_in_use`

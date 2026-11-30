@@ -279,13 +279,3 @@ export function hasNewItems(pool: Querier, threadId: string): ResultAsync<boolea
         return rows.length > 0;
     });
 }
-
-/** The newest new item of a thread, or `null`. The partial index on the new items serves it. */
-export function newestNewItem(pool: Querier, threadId: string): ResultAsync<InboxItem | null, DbError> {
-    return tryQuery("inbox.newestNewItem", async () => {
-        const { rows } = await pool.query(`SELECT ${ITEM_COLUMNS} FROM cortex_inbox_items WHERE thread_id = $1 AND state = 'new' ORDER BY seq DESC LIMIT 1`, [
-            threadId,
-        ]);
-        return rows[0] === undefined ? null : itemOf(rows[0]);
-    });
-}

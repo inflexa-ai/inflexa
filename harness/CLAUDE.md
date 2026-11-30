@@ -423,14 +423,15 @@ is an embedder concern.
   its inbox item. A free thread starts the workflow of the turn. A thread with
   a turn gives `queued`: the message joins the turn that runs. A refusal comes
   back before the turn writes a row. `read` gives the frames of the turn from
-  its start or from a record offset. `stop` ends the turn, and `stopCall` ends a background call. `answer`
-  sends the answer of an ask to the turn, and `outcome` gives how the turn ended. The
-  workflow input holds ids and settings, and no credential. The function
+  its start or from a record offset. `stop` ends the turn, and `stopCall` ends
+  a background call. `answer` sends the answer of an ask to the turn, and
+  `outcome` gives how the turn ended. The workflow input holds ids and
+  settings, and no credential. The function
   `credentialFor({ threadId, turnId })` of the host gives the credential of a
   thread, and it can be async. A turn that a recovery runs, a wake turn, and a
   promoted sub-agent read it before each model request. The hook
-  `onTurnStarted` of the host runs at the start of each turn. A turn with no credential pauses until a
-  resume gives one. A
+  `onTurnStarted` of the host runs at the start of each turn. A turn with no
+  credential pauses until a resume gives one. A
   failure that a person or time can repair pauses the turn, and
   `CoreRuntime.work` lists, stops, and resumes it. The body runs `runOpenTurn`: the
   root loop runs with a round sink that stores each round in a keyed step, and
@@ -445,8 +446,8 @@ is an embedder concern.
   wakes a free thread. Refer to [`CONTEXT.md`](CONTEXT.md), under
   `Thread inbox and background calls`.
 - **Thread stream** (`app/thread-stream.ts`): `ChatTurns.readThread` gives one
-  stream for each thread across its turns, with the frames of each turn, the
-  delivery state of each message, and each background item
+  stream for each thread across its turns. The stream gives the frames of each
+  turn, the delivery state of each message, and each background item
   (`background/descriptor.ts`). Each event carries the cursor
   `{ turnId, frameOffset, frameIndex, shownChars, itemSeq, callSeq, partSeq }`,
   and a read continues after it. The stream also gives the parts of a promoted

@@ -1,6 +1,6 @@
 # Tasks
 
-Base: the branch `feat/thread-inbox-and-background-calls` (the thread inbox and the background calls). Git: commit after each group with the sign-off option, limited to the paths of the group. No push.
+Base: the branch `feat/thread-inbox-and-background-calls` (the thread inbox and the background calls). Archive this change after `thread-inbox-and-background-calls`, because the MODIFIED delta of `work-pause` needs the base requirement of that change. Git: commit after each group with the sign-off option, limited to the paths of the group. No push.
 
 ## 1. The turn record and the offsets
 
