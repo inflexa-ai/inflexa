@@ -231,6 +231,27 @@ const slowLookup = defineTool({
     },
 });
 
+/** A promotable tool that emits one file card at each of its two gates. */
+const partsLookup = defineTool({
+    id: "parts_lookup",
+    description: "A lookup with two progress cards.",
+    inputSchema: z.object({}),
+    view: "none",
+    describeCall: "none",
+    execute: async (_input, ctx) => {
+        lookupStarted.add(ctx.invocationId);
+        for (const gate of [1, 2]) {
+            await new Promise<void>((resolve) => lookupGates.set(`${ctx.invocationId}:${gate}`, resolve));
+            await ctx.emit({
+                type: "data-file-reference",
+                source: ctx.session.provenance,
+                data: { id: `${ctx.invocationId}-part-${gate}`, files: [{ path: `part-${gate}.tsv` }] },
+            });
+        }
+        return ok({ parts: 2 });
+    },
+});
+
 /** A promotable tool whose output passes the cap of a tool result, once its gate opens. */
 const bigLookup = defineTool({
     id: "big_lookup",
@@ -381,6 +402,7 @@ const agent = {
         gateTool,
         signalProbe,
         slowLookup,
+        partsLookup,
         bigLookup,
         countedLookup,
         // The loop keeps the text of a cut result only for an agent that can read it again.
@@ -3047,6 +3069,41 @@ describe("the stream of a thread", () => {
         expect(textOf(await readAll(started.turnId))).toBe("The answer to the opener.");
     });
 
+    it("gives the parts of a promoted call as call-part events, and a read from the first part gives the second", async () => {
+        provider = scriptedModel([callTools(toolCall("pl1", "parts_lookup", {})), reply([text("It runs.")]), reply([text("Seen.")])]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        await newThreadOf(threadId);
+        const reader = threadReader(threadId);
+        const partsOf = (events: readonly ThreadEvent[]) =>
+            events.flatMap((event) => (event.type === "call-part" && event.part.type === "data-file-reference" ? [event] : []));
+        try {
+            const turnId = await startTurn(threadId, "look it up");
+            await waitUntil(() => lookupStarted.has("pl1"));
+            await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "meanwhile" });
+            const callId = `${turnId}:pl1`;
+            await waitUntil(() => reader.events().some((event) => event.type === "background-item" && event.item.id === callId));
+            lookupGates.get("pl1:1")?.();
+            await waitUntil(() => partsOf(reader.events()).length === 1);
+            const first = partsOf(reader.events())[0];
+            lookupGates.get("pl1:2")?.();
+            await waitUntil(() => partsOf(reader.events()).length === 2);
+
+            expect(partsOf(reader.events()).map((event): unknown[] => [event.callId, event.part.type, Reflect.get(event.part, "id")])).toEqual([
+                [callId, "data-file-reference", "pl1-part-1"],
+                [callId, "data-file-reference", "pl1-part-2"],
+            ]);
+            const again = threadReader(threadId, first?.cursor);
+            try {
+                await waitUntil(() => partsOf(again.events()).length > 0);
+                expect(partsOf(again.events())[0]?.part).toMatchObject({ id: "pl1-part-2" });
+            } finally {
+                await again.stop();
+            }
+        } finally {
+            await reader.stop();
+        }
+    });
+
     it("withdraws a queued message with its item event, and keeps a taken message", async () => {
         gateRunning = false;
         provider = scriptedModel([callTools(toolCall("wg1", "gate", {})), reply([text("Done.")])]).provider;
@@ -3252,6 +3309,23 @@ describe("the hooks of the host at the start of a turn", () => {
         } finally {
             refuseTurnStart = false;
         }
+    });
+
+    it("calls the start hook again in the recovery of a turn", async () => {
+        toolRuns = 0;
+        parkedWrite = false;
+        credentialAfterRestart = makeLocalAuth();
+        provider = scriptedModel([callTools(toolCall("hc1", "crash_after", {})), reply([text("Done after the crash.")])]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+
+        const turnId = await startTurn(threadId);
+        const ended = DBOS.retrieveWorkflow(turnId)
+            .getResult()
+            .catch(() => undefined);
+        const handle = await recoverAtCrashPoint(turnId, () => parkedWrite, { ended });
+        await handle.getResult();
+
+        expect(startedTurns.filter((turn) => turn.turnId === turnId)).toHaveLength(2);
     });
 
     it("fails a turn that the start hook refuses, before its open, and takes its message out of the inbox", async () => {

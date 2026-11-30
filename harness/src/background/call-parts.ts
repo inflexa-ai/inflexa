@@ -4,12 +4,15 @@
  * marked durable, and the display read of the thread puts it after the tool card of the call.
  */
 
-import type { ResultAsync } from "neverthrow";
+import { okAsync, type ResultAsync } from "neverthrow";
 import { z } from "zod";
 
 import type { ChatFrame } from "../contracts/chat-events.js";
 import { isKnownPartType, PART_REGISTRY } from "../contracts/part-registry.js";
-import { tryMutation, tryQuery, type DbError } from "../lib/db-result.js";
+import { checkChatPart } from "../contracts/chat-frame.js";
+import { ChatEventSchema } from "../contracts/schemas/chat-events.js";
+import { lockThreadEvents, signalThreads } from "../inbox/thread-events.js";
+import { tryMutation, tryQuery, withTransaction, type Connectable, type DbError } from "../lib/db-result.js";
 import type { Querier } from "../state/db.js";
 
 /** A frame that the display of a conversation keeps: a part of the registry with the consumer `conversation` that is not transient. */
@@ -17,16 +20,54 @@ export function isKeptFrame(frame: ChatFrame): boolean {
     return isKnownPartType(frame.type) && PART_REGISTRY[frame.type].consumer === "conversation" && !PART_REGISTRY[frame.type].transient;
 }
 
-/** Put one part of a call. The sequence is the key, thus a second put of the same part changes nothing. */
-export function putCallPart(pool: Querier, callId: string, seq: number, frame: ChatFrame): ResultAsync<void, DbError> {
-    return tryMutation("background.putCallPart", () =>
-        pool.query("INSERT INTO cortex_call_parts (call_id, seq, frame, durable) VALUES ($1, $2, $3::jsonb, $4) ON CONFLICT DO NOTHING", [
-            callId,
-            seq,
-            JSON.stringify(frame),
-            isKeptFrame(frame),
-        ]),
-    ).map(() => undefined);
+/**
+ * Put one part of a call of a thread, with the signal of the thread. The sequence is the key, thus a second put of the
+ * same part changes nothing.
+ */
+export function putCallPart(pool: Connectable, threadId: string, callId: string, seq: number, frame: ChatFrame): ResultAsync<void, DbError> {
+    return withTransaction(pool, "background.putCallPart", (client) =>
+        lockThreadEvents(client, [threadId])
+            .andThen(() =>
+                tryMutation("background.putCallPart.row", () =>
+                    client.query(
+                        "INSERT INTO cortex_call_parts (call_id, seq, frame, durable, thread_id) VALUES ($1, $2, $3::jsonb, $4, $5) ON CONFLICT DO NOTHING",
+                        [callId, seq, JSON.stringify(frame), isKeptFrame(frame), threadId],
+                    ),
+                ),
+            )
+            .andThen((result) => ((result.rowCount ?? 0) > 0 ? signalThreads(client, [threadId], "call") : okAsync(undefined))),
+    );
+}
+
+const ThreadPartRowSchema = z.object({ call_id: z.string(), frame: z.looseObject({ type: z.string() }), updated_seq: z.coerce.number() });
+
+/** The parts of the calls of a thread after a value of the event sequence, in its order, at most `limit` of them. */
+export function callPartsOfThreadAfter(
+    pool: Querier,
+    threadId: string,
+    afterSeq: number,
+    limit: number,
+): ResultAsync<{ readonly callId: string; readonly frame: ChatFrame | undefined; readonly seq: number }[], DbError> {
+    return tryQuery("background.callPartsOfThread", async () => {
+        const { rows } = await pool.query(
+            "SELECT call_id, frame, updated_seq FROM cortex_call_parts WHERE thread_id = $1 AND updated_seq > $2 ORDER BY updated_seq LIMIT $3",
+            [threadId, afterSeq, limit],
+        );
+        return rows.map((row) => {
+            const parsed = ThreadPartRowSchema.parse(row);
+            return { callId: parsed.call_id, frame: chatFrameOfPart(parsed.frame), seq: parsed.updated_seq };
+        });
+    });
+}
+
+/** The frame that one stored part of a call holds, checked as a frame from outside the process. */
+export function chatFrameOfPart(stored: { readonly type: string }): ChatFrame | undefined {
+    if (stored.type.startsWith("data-")) {
+        const part = checkChatPart(stored);
+        return part.ok ? part.frame : undefined;
+    }
+    const event = ChatEventSchema.safeParse(stored);
+    return event.success ? event.data : undefined;
 }
 
 const PartRowSchema = z.object({ call_id: z.string(), seq: z.number(), frame: z.looseObject({ type: z.string() }) });

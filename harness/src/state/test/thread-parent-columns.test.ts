@@ -175,6 +175,7 @@ describe("initCortexState and an open transaction on cortex_analysis_threads", (
             "20261130120100_order_the_events_of_a_thread",
             "20261130120200_list_the_background_items_of_a_thread",
             "20261130120300_keep_the_mandate_of_a_thread",
+            "20261130120400_order_the_parts_of_a_call",
         ]);
     }, 20_000);
 });

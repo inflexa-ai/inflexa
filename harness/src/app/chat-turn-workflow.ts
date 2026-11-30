@@ -50,13 +50,11 @@ import { defaultKindRegistry, type KindRegistry } from "../inbox/kinds.js";
 import { sendSignal, type SignalListener } from "../inbox/signals.js";
 import { createThreadWatches, readThread, type ReadThreadOptions, type ThreadEvent } from "./thread-stream.js";
 import { createTurnInbox } from "./turn-inbox.js";
-import { readCallParts } from "../background/call-parts.js";
+import { chatFrameOfPart, readCallParts } from "../background/call-parts.js";
 import { backgroundOf, type BackgroundItem } from "../background/descriptor.js";
 import { endCall, PROCESS_INCARNATION, promotedChildrenOf, readCall as readCallRow, type CallState } from "../background/call-rows.js";
 import { createBackgroundCalls, runOutside, signalTargetOfCall, type BackgroundCalls } from "../background/promote.js";
 import { setSubAgentCalls } from "../loop/sub-agent.js";
-import { checkChatPart } from "../contracts/chat-frame.js";
-import { ChatEventSchema } from "../contracts/schemas/chat-events.js";
 import { clearPausesOfWork } from "../state/paused-work.js";
 import { workPause } from "../workflows/pause.js";
 import type { AskReply } from "../tools/approval/contract.js";
@@ -125,8 +123,9 @@ export type ChatTurnEnd = {
 
 /**
  * The hook of the host at the start of a turn, a turn of a person and a wake turn alike. The process that runs the turn
- * calls it at least one time, before the first model request: a crash before the record of its step runs it again. A
- * throw fails the turn before its open, and the turn writes no row.
+ * calls it at least once, and once for each process that runs the turn, before the first model request. A throw at
+ * the first call fails the turn before its open, and the turn writes no row. A recovery keeps the answer of the first
+ * call.
  */
 export type OnTurnStarted = (turn: {
     readonly analysisId: string;
@@ -596,7 +595,7 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
                 const parts = unwrapOrThrow(await readCallParts(deps.pool, callId, seq, CALL_PART_PAGE));
                 for (const part of parts) {
                     seq = part.seq;
-                    const frame = chatFrameOf(part.frame);
+                    const frame = chatFrameOfPart(part.frame);
                     if (frame !== undefined) yield frame;
                 }
                 if (parts.length === CALL_PART_PAGE) continue;
@@ -638,16 +637,6 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             }
         },
     };
-}
-
-/** The frame that one stored part of a call holds, checked as a frame from outside the process. */
-function chatFrameOf(stored: { readonly type: string }): ChatFrame | undefined {
-    if (stored.type.startsWith("data-")) {
-        const part = checkChatPart(stored);
-        return part.ok ? part.frame : undefined;
-    }
-    const event = ChatEventSchema.safeParse(stored);
-    return event.success ? event.data : undefined;
 }
 
 /** The turn that the message of an open starts. A second open of the same message on the same thread names the same turn. */
@@ -718,9 +707,11 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
     });
     const writer = createTurnStreamWriter(rootSource, (frame) => recorder.observe(frame));
     const woken = input.origin === "notification";
-    // The hook runs in a step, thus a recovery reads its recorded answer and takes the same branch.
+    // The hook runs in the body, thus each process that runs the turn calls it. The step records the answer of the
+    // first call, thus a recovery takes the branch of the first run, whatever the hook gives then.
     if (await DBOS.patch(TURN_STARTED_PATCH)) {
-        const refusal = await DBOS.runStep(() => turnStartRefusal(deps, input), { name: "chat-turn.started" });
+        const answer = await turnStartRefusal(deps, input);
+        const refusal = await DBOS.runStep(() => Promise.resolve(answer), { name: "chat-turn.started" });
         if (refusal !== undefined) return refuseTurn(deps, input, writer, rootSource, refusal);
     }
     // A wake turn writes no user message: its first frame is the assistant message, and it carries the origin.
