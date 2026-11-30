@@ -279,3 +279,14 @@ export function hasNewItems(pool: Querier, threadId: string): ResultAsync<boolea
         return rows.length > 0;
     });
 }
+
+/** The kind of the first new item of a thread in the order of a take, or `undefined`. The partial index on the new items serves it. */
+export function firstItemKind(pool: Querier, threadId: string): ResultAsync<string | undefined, DbError> {
+    return tryQuery("inbox.firstItemKind", async () => {
+        const { rows } = await pool.query<{ kind: string }>(
+            "SELECT kind FROM cortex_inbox_items WHERE thread_id = $1 AND state = 'new' ORDER BY priority, seq LIMIT 1",
+            [threadId],
+        );
+        return rows[0]?.kind;
+    });
+}

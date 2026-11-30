@@ -1220,6 +1220,36 @@ describe("a chat turn as a workflow", () => {
         expect((await readAll(first)).at(-1)?.type).toBe("finish");
     });
 
+    it("gives the turn that a stop starts for a queued message the origin user, in its record, its first frame, and its start event", async () => {
+        gateRunning = false;
+        provider = scriptedModel([callTools(toolCall("sg1", "gate", {})), reply([text("The queued message has its answer.")])]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        await newThreadOf(threadId);
+        const reader = threadReader(threadId);
+        try {
+            const first = await startTurn(threadId, "the first question");
+            // The gate is inline, thus the queued message stays new until the next boundary, and the stop comes first.
+            await waitUntil(() => gateRunning);
+            const messageId = randomUUID();
+            await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId, threadId, userInput: "the queued question" });
+            await turns.stop(first);
+            openGate();
+            await DBOS.retrieveWorkflow(first).getResult();
+            const next = `notify-${messageId}`;
+            await waitUntilAsync(async () => (await DBOS.getWorkflowStatus(next)) !== null);
+            await DBOS.retrieveWorkflow(next).getResult();
+            await waitUntil(() => reader.events().some(endedOf(next)));
+
+            const { rows } = await rig.pool.query<{ origin: string | null }>("SELECT origin FROM cortex_thread_turns WHERE turn_id = $1", [next]);
+            expect(rows).toEqual([{ origin: "user" }]);
+            expect((await readAll(next))[0]).toMatchObject({ type: "message-start", role: "user", messageId, origin: "user" });
+            expect(reader.events().find((event) => event.type === "turn-started" && event.turnId === next)).toMatchObject({ origin: "user" });
+            expect(startedTurns.filter((turn) => turn.turnId === next).map((turn) => turn.origin)).toEqual(["user"]);
+        } finally {
+            await reader.stop();
+        }
+    }, 30_000);
+
     it("makes a resend of an open with the same message id a no-op with the same result, and a queued open names its item", async () => {
         let hung = false;
         provider = scriptedModel([hanging(() => (hung = true))]).provider;

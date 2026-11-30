@@ -44,7 +44,7 @@ import {
 import { inboxItemOf, messageAuthorOf, withTurnStart, type TurnOrigin } from "../memory/ai-sdk-message-storage.js";
 import type { LoopMessage } from "../loop/types.js";
 import { createInboxHub, createInterruptHub, type InboxHub, type InterruptHub } from "../inbox/hub.js";
-import { hasNewItems, putItem, readItemState, returnUnstoredItems, withdrawItem, type WithdrawCause } from "../inbox/items.js";
+import { firstItemKind, hasNewItems, putItem, readItemState, returnUnstoredItems, withdrawItem, type WithdrawCause } from "../inbox/items.js";
 import { allWithConcurrency } from "../lib/async-utils.js";
 import { defaultKindRegistry, type KindRegistry } from "../inbox/kinds.js";
 import { sendSignal, type SignalListener } from "../inbox/signals.js";
@@ -94,8 +94,13 @@ export type ChatTurnInput = {
     readonly promptCache?: PromptCachePolicy;
     /** The inbox item of the user message. Absent in the input of a turn that started before the inbox. */
     readonly openingItemId?: string;
-    /** What started the turn. Absent: a message of a person. A wake turn has no user message, and `userText` is empty. */
+    /** What started the turn. Absent: a message of a person. A wake turn whose first item is a message of a person has `user`. */
     readonly origin?: TurnOrigin;
+    /**
+     * True for a wake turn: an item of the inbox opens it, with no user message in its input, and `userText` is empty.
+     * Absent in the input of a wake turn that started before the flag, whose origin is `notification`.
+     */
+    readonly wake?: boolean;
 };
 
 /** How a turn workflow ended. */
@@ -416,6 +421,9 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             await releaseThread(deps.pool, threadId, turnId, "always").unwrapOr(undefined);
             return;
         }
+        // The turn takes its items in the order of the take, thus the first of them names the origin of the turn.
+        const opener = await firstItemKind(deps.pool, threadId);
+        if (opener.isErr()) logger.warn("the first item of a wake turn could not be read", { threadId, turnId, op: opener.error.op });
         const input: ChatTurnInput = {
             turnId,
             analysisId: thread.value.analysisId,
@@ -424,7 +432,8 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             userText: "",
             userId: thread.value.userId ?? "",
             startedAtMs: Date.now(),
-            origin: "notification",
+            origin: opener.isOk() && opener.value === "user.message" ? "user" : "notification",
+            wake: true,
         };
         try {
             await DBOS.startWorkflow(workflow, { workflowID: turnId })(input);
@@ -711,7 +720,7 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
     // The sync reads of the turn, its tools, and its background calls take the credential from the cache of the process.
     // A host whose function is async fills that cache here. The read is not durable, thus a recovery reads it again.
     try {
-        await turnCredentials.resolve({ threadId: input.threadId, turnId: input.turnId }, { hostFirst: input.origin === "notification" });
+        await turnCredentials.resolve({ threadId: input.threadId, turnId: input.turnId }, { hostFirst: isWakeTurn(input) });
     } catch (error) {
         const logger = (deps.logger ?? createNoopLogger()).named("harness.chat");
         logger.warn("the credential of a turn could not be read", { threadId: input.threadId, turnId: input.turnId, ...logger.errorFields(error) });
@@ -757,7 +766,7 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
         messageIds: { user: input.openingItemId ?? stepUuid(`${input.turnId}:user`), assistant: (index) => stepUuid(`${input.turnId}:assistant:${index}`) },
     });
     const writer = createTurnStreamWriter(rootSource, (frame) => recorder.observe(frame));
-    const woken = input.origin === "notification";
+    const woken = isWakeTurn(input);
     // The hook runs in the body, thus each process that runs the turn calls it. The step records the answer of the
     // first call, thus a recovery takes the branch of the first run, whatever the hook gives then.
     if (await DBOS.patch(TURN_STARTED_PATCH)) {
@@ -918,6 +927,11 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
     return chatTurnEndOf(ran);
 }
 
+/** Whether the inbox opens the turn. A wake turn that started before the flag has the origin `notification`. */
+function isWakeTurn(input: ChatTurnInput): boolean {
+    return input.wake === true || input.origin === "notification";
+}
+
 /** The answer of the turn-start hook of the host: `undefined` when the turn can start, else the text of the refusal. */
 async function turnStartRefusal(deps: TurnWorkflowDeps, input: ChatTurnInput): Promise<string | undefined> {
     if (deps.onTurnStarted === undefined) return undefined;
@@ -944,7 +958,7 @@ async function refuseTurn(
 ): Promise<ChatTurnEnd> {
     await DBOS.runStep(
         async () => {
-            if (input.origin === "notification") unwrapOrThrow(await holdWakeItems(deps.pool, input.threadId));
+            if (isWakeTurn(input)) unwrapOrThrow(await holdWakeItems(deps.pool, input.threadId));
             else if (input.openingItemId !== undefined) unwrapOrThrow(await withdrawItem(deps.pool, input.threadId, input.openingItemId, { cause: "refused" }));
         },
         { name: "chat-turn.refused" },
