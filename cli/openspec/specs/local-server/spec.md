@@ -583,6 +583,10 @@ At the end of each turn that a message opened, the server MUST record the summar
 
 `GET {T}/stream` MUST give the events of the harness thread stream, live, until the client leaves. The events are `turn-started`, `frame`, `turn-ended`, `item`, and `background-item`. A wake turn, and a turn of each client, MUST come on the same stream. A thread with no row MUST stream, and an archived thread or a thread of a different analysis MUST get 404. A `Last-Event-ID` that is not a cursor of this stream MUST get 400 `validation_error`.
 
+The newest page of `GET {T}/messages` MUST carry the cursor of the stream of the thread in `cursor`, read before the page. An older page MUST carry `null`. A client opens the stream from that cursor, thus no turn falls between the page and the stream.
+
+`POST {T}/turns/:turnId/interrupt` MUST stop the model request of the turn that holds the thread, and give `interrupted`, `no_request`, or `not_found`. A different turn id MUST get 404.
+
 `GET {T}/turns/:turnId?wait=end` MUST wait for the summary of a turn that runs, at most 5 s. The server records the summary a moment after the stream gives the end of the turn. `POST {T}/turns/:turnId/abort` MUST stop the turn for each client, and the background calls of the turn MUST run on. `GET {T}/turns` and `GET {T}/turns/:turnId` MUST give the running turns and the newest 100 ended turns. The answer of an ask MUST reach the turn that waits for it, through the chat turns of the harness.
 
 #### Scenario: A client continues after a break
@@ -3503,3 +3507,13 @@ The server MUST read at most one `stat` for each input of a response, in a queue
 - **GIVEN** the file `/data/counts.csv` of 1204 bytes
 - **WHEN** a client sends `POST {A}/inputs` with that path
 - **THEN** the added input has `size` 1204 and `kind` `table`
+
+### Requirement: A thread on the wire carries its attention
+
+Each thread that `GET {A}/threads`, `GET {T}`, and the attention read give MUST carry `attention`: why the thread waits for a person, with the reason `results`, `approval`, or `ask`, the time, and the title. A thread that waits for nobody MUST carry `null`. A list MUST read the attention one time for each analysis, at most 4 reads at one time.
+
+#### Scenario: A thread with a pending approval
+
+- **GIVEN** a thread whose turn waits for the answer of an ask
+- **WHEN** a client lists the threads of the analysis
+- **THEN** the thread carries the attention `approval` with the title of the ask

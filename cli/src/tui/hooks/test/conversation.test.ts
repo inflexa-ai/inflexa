@@ -37,6 +37,11 @@ import {
     type ThreadStreamOpts,
     openThreadStream,
     openConversation,
+    openThreadAttention,
+    canSendNow,
+    sendNow,
+    SEND_NOW_DELAY_MS,
+    __setSendNowDelayForTest,
     watchServerStateErrors,
 } from "../conversation.ts";
 import { dockedPause } from "../pauses.ts";
@@ -217,7 +222,7 @@ const PREPARE_FAILED: ClientError = { type: "http", status: 500, body: { error: 
 
 /** A transcript as `GET {T}/messages` gives it. */
 function messageList(list: ChatMessage[]): MessageList {
-    return { messages: list, total: list.length, page: 0, perPage: list.length, hasMore: false, before: null };
+    return { messages: list, total: list.length, page: 0, perPage: list.length, hasMore: false, before: null, cursor: null };
 }
 
 /** Load options whose read gives `list`. */
@@ -1389,6 +1394,7 @@ function pagingLoad(turns: ChatMessage[][], pageTurns: number): LoadOpts & { cur
                 perPage: pageTurns,
                 hasMore: start > 0,
                 before: start > 0 ? String(start) : null,
+                cursor: before === undefined ? "cursor-of-page" : null,
             });
         },
     };
@@ -1603,10 +1609,10 @@ describe("loadMessages staleness guard between two page reads", () => {
             fetchMessages: (_analysisId, _threadId, before) => {
                 cursors.push(before);
                 if (before === undefined) {
-                    return okAsync({ ...messageList(chatText("old-new", "old-newest-page")), hasMore: true, before: "5" });
+                    return okAsync({ ...messageList(chatText("old-new", "old-newest-page")), hasMore: true, before: "5", cursor: null });
                 }
                 return ResultAsync.fromSafePromise(
-                    olderGate.then(() => ({ ...messageList(chatText("old-old", "old-older-page")), hasMore: true, before: "2" })),
+                    olderGate.then(() => ({ ...messageList(chatText("old-old", "old-older-page")), hasMore: true, before: "2", cursor: null })),
                 );
             },
         };
@@ -2100,29 +2106,49 @@ describe("the stream of the thread is the one writer of the live state", () => {
         expect(reply?.type === "text" ? reply.text : undefined).toBe("The run is done.");
     });
 
-    test("the stream opens before the load, and a turn that ends during the load shows after the transcript", async () => {
-        const server = fakeServer(done());
+    test("the stream opens after the load, from the cursor of the newest page", async () => {
+        const afters: (string | null)[] = [];
+        const base = fakeServer(done());
+        const server: FakeServer = {
+            ...base,
+            streamThread: (analysisId, threadId, after, signal) => {
+                afters.push(after);
+                return base.streamThread(analysisId, threadId, after, signal);
+            },
+        };
+        const load: LoadOpts = {
+            fetchMessages: () =>
+                okAsync({ ...messageList([{ id: "old", role: "user", parts: [{ type: "text", text: "earlier" }] }]), cursor: "cursor-of-page" }),
+        };
+        void openConversation(AID, SID, { load, stream: server });
+        await server.event({ type: "turn-started", turnId: "turn-x", origin: "user", openedAt: new Date().toISOString(), cursor: "c1" });
+
+        expect(afters).toEqual(["cursor-of-page"]);
+        expect(messages[0]?.id).toBe("old");
+        expect(chatStatus()).toBe("busy");
+    });
+
+    test("a load that a newer one superseded opens no stream", async () => {
+        const afters: (string | null)[] = [];
         let releaseLoad!: () => void;
         const loadGate = new Promise<void>((resolve) => {
             releaseLoad = resolve;
         });
-        const load: LoadOpts = {
-            fetchMessages: () =>
-                ResultAsync.fromSafePromise(loadGate.then(() => messageList([{ id: "old", role: "user", parts: [{ type: "text", text: "earlier" }] }]))),
+        const server: FakeServer = {
+            ...fakeServer(done()),
+            streamThread: (_analysisId, _threadId, after) => {
+                afters.push(after);
+                return okAsync(streamOf<Result<ThreadStreamEvent, ClientError>>([]));
+            },
         };
-        void openConversation(AID, SID, { load, stream: server });
-        const started = server.event({ type: "turn-started", turnId: "turn-x", origin: "user", openedAt: new Date().toISOString(), cursor: "c1" });
-        await Bun.sleep(5);
-        // The event waits for the load.
-        expect(chatStatus()).toBe("idle");
+        const opening = openConversation(AID, SID, {
+            load: { fetchMessages: () => ResultAsync.fromSafePromise(loadGate.then(() => messageList([]))) },
+            stream: server,
+        });
+        resetHotState();
         releaseLoad();
-        await started;
-        await server.event({ type: "frame", turnId: "turn-x", frame: { type: "text-delta", text: "new reply", source: ROUTE_SOURCE }, cursor: "c2" });
-        await server.event({ type: "turn-ended", turnId: "turn-x", outcome: "done", cursor: "c3" });
-
-        expect(messages.map((m) => m.id)[0]).toBe("old");
-        const reply = messages[1]?.parts[0];
-        expect(reply?.type === "text" ? reply.text : undefined).toBe("new reply");
+        await opening;
+        expect(afters).toEqual([]);
     });
 
     test("a failed load keeps the stream, thus a later turn shows live", async () => {
@@ -2140,6 +2166,63 @@ describe("the stream of the thread is the one writer of the live state", () => {
         await server.event({ type: "turn-started", turnId: "notify-1", origin: "notification", openedAt: new Date().toISOString(), cursor: "c1" });
         await server.event({ type: "frame", turnId: "notify-1", frame: { type: "text-delta", text: "Done.", source: ROUTE_SOURCE }, cursor: "c2" });
         expect(messages[0]?.origin).toBe("notification");
+    });
+
+    test("a part of a background call is the activity line of its tool block", async () => {
+        const server = fakeServer(done(), async (emit) => {
+            await emit({ type: "tool-started", source: ROOT, toolUseId: "tool-1", name: "execute_command" });
+            await emit({
+                type: "tool-finished",
+                source: ROOT,
+                toolUseId: "tool-1",
+                name: "execute_command",
+                outcome: "backgrounded",
+                backgroundCallId: "call-1",
+            });
+        });
+        await run(server, "run it");
+        await server.event({
+            type: "call-part",
+            callId: "call-1",
+            part: { type: "data-tool-progress", id: "p1", toolUseId: "tool-1", text: "step 3 of 7", source: ROUTE_SOURCE },
+            cursor: "c9",
+        });
+        expect(requirePart(isToolCall).activity).toBe("step 3 of 7");
+    });
+
+    test("an attention event names why the open thread waits, and null clears it", async () => {
+        const server = fakeServer(done());
+        void openThreadStream(AID, SID, server);
+        const attention = { reason: "approval" as const, since: "2026-11-30T10:00:00.000Z", what: "Run a command" };
+        await server.event({ type: "attention", attention, cursor: "c1" });
+        expect(openThreadAttention()).toEqual(attention);
+        await server.event({ type: "attention", attention: null, cursor: "c2" });
+        expect(openThreadAttention()).toBeNull();
+    });
+
+    test("a queued message offers the send now after the delay, and the send now interrupts the live turn", async () => {
+        __setSendNowDelayForTest(1);
+        const interrupted: string[] = [];
+        const server: FakeServer = {
+            ...fakeServer(done()),
+            postMessage: (_analysisId, _threadId, messageId) => okAsync({ messageId, turnId: "turn-x", disposition: "queued" as const }),
+        };
+        void openThreadStream(AID, SID, server);
+        await server.event({ type: "turn-started", turnId: "turn-x", origin: "user", openedAt: new Date().toISOString(), cursor: "c1" });
+        await send({ sessionId: SID, analysisId: AID, userText: "also this" }, server);
+        expect(canSendNow()).toBe(false);
+        await Bun.sleep(10);
+        expect(canSendNow()).toBe(true);
+
+        await sendNow({
+            interruptTurn: (_analysisId, _threadId, turnId) => {
+                interrupted.push(turnId);
+                return okAsync({ turnId, outcome: "no_request" as const });
+            },
+        });
+        expect(interrupted).toEqual(["turn-x"]);
+        expect(currentNotice()?.text).toContain("next step");
+        __setSendNowDelayForTest(SEND_NOW_DELAY_MS);
     });
 
     test("a background event writes the state of its call on the tool block, and the list of the panel", async () => {

@@ -1140,6 +1140,18 @@ export function App(props: AppProps): JSX.Element {
         ],
     }));
 
+    // The send now of a queued message, live once a message waited long enough. Ctrl+Enter reaches the TUI only on a
+    // terminal with the kitty keyboard protocol, thus the leader chord gives the same action on each terminal. The
+    // layer wins over the submit of the composer, because the root dispatches before the focused editor.
+    useBindings(() => ({
+        mode: MODE_BASE,
+        enabled: conversation.canSendNow(),
+        bindings: [
+            { chord: resolveKeybind("chat.send-now"), run: () => void conversation.sendNow(), desc: "Send the queued message now", group: "Chat" },
+            { chord: leaderKeybind("chat.send-now-leader"), run: () => void conversation.sendNow(), desc: "Send the queued message now", group: "Chat" },
+        ],
+    }));
+
     // The stop of the background call the panel shows, on the chord of the run abort. Its turn runs on.
     useBindings(() => ({
         mode: MODE_BASE,

@@ -7,6 +7,7 @@ import {
     type AnswerOutcome,
     type AskGateway,
     type AskReply,
+    decodeThreadCursor,
     encodeThreadCursor,
     type BackgroundItem,
     type ChatTurns,
@@ -25,7 +26,7 @@ import type { Querier } from "@inflexa-ai/harness/state/db.js";
 import { z } from "zod";
 
 import type { ServerBootState } from "../../../api/server.ts";
-import type { TurnSummary } from "../../../api/conversation.ts";
+import type { ThreadAttention, TurnSummary } from "../../../api/conversation.ts";
 import { readSseFrames } from "../../../client/api.ts";
 import { insertAnalysis, insertAnchor } from "../../../db/primary_mutation.ts";
 import { listAnalysisPage } from "../../../db/primary_query.ts";
@@ -51,6 +52,7 @@ const threadList = z.looseObject({ threads: z.array(threadSummary) });
 const messageList = z.looseObject({
     messages: z.array(z.looseObject({ parts: z.array(z.looseObject({ type: z.string(), text: z.string().optional() })) })),
     before: z.string().nullable(),
+    cursor: z.string().nullable().optional(),
     perPage: z.number(),
 });
 const turnSummary = z.looseObject({
@@ -141,7 +143,12 @@ function fakeGateway(pending: PendingAsk[], outcome: AnswerOutcome = "applied"):
  */
 function readyBoot(
     gateway: AskGateway = fakeGateway([]),
-    thread: { readonly events?: readonly ThreadEvent[]; readonly background?: readonly BackgroundItem[]; readonly reads?: (ThreadCursor | undefined)[] } = {},
+    thread: {
+        readonly events?: readonly ThreadEvent[];
+        readonly background?: readonly BackgroundItem[];
+        readonly reads?: (ThreadCursor | undefined)[];
+        readonly attention?: { readonly threadId: string; readonly attention: ThreadAttention }[];
+    } = {},
     stop: (turnId: string) => Promise<void> = () => Promise.reject(new Error("the route must not stop a turn through the harness")),
 ): ServerBoot<Handle> {
     const chatTurns: ChatTurns = {
@@ -153,13 +160,16 @@ function readyBoot(
             return streamOf(thread.events ?? []);
         },
         backgroundOf: () => Promise.resolve([...(thread.background ?? [])]),
+        interrupt: (turnId) => Promise.resolve(turnId === "turn-live" ? { kind: "interrupted" } : { kind: "no_request" }),
+        threadCursor: () => Promise.resolve({ turnId: "turn-9", frameOffset: -1, frameIndex: -1, shownChars: 0, itemSeq: 3, callSeq: 2, partSeq: 1 }),
+        attentionOf: () => Promise.resolve(null),
         withdraw: (_threadId, messageId) => Promise.resolve(messageId === "m-new" ? { kind: "withdrawn" } : { kind: "not_new" }),
         stop,
         outcome: () => Promise.resolve(null),
         stopCall: () => Promise.resolve({ kind: "not_found" }),
         readCall: async function* () {},
     };
-    const runtime: Handle = { pool: standInPool, chatTurns, askGateway: gateway };
+    const runtime: Handle = { pool: standInPool, chatTurns, askGateway: gateway, work: { attention: () => Promise.resolve(thread.attention ?? []) } };
     const state: ServerBootState = {
         version: "0.0.0-test",
         apiVersion: 1,
@@ -281,9 +291,26 @@ describe("the thread routes", () => {
             updatedAt: "2026-07-08T01:00:00.000Z",
             runningTurnId: null,
             pendingAsks: 0,
+            attention: null,
         });
         expect(report).toMatchObject({ id: "thread-report", parentThreadId: T, parentSeq: 2, archivedAt: "2026-07-09T00:00:00.000Z" });
         expect(store.listed).toEqual([{ analysisId: A, page: 0, perPage: 5, includeArchived: true, type: "conversation", parentThreadId: "p1" }]);
+    });
+
+    test("a thread that waits for the person carries its attention, and the list reads it one time for the analysis", async () => {
+        const attention: ThreadAttention = { reason: "results", since: "2026-11-30T10:00:00.000Z", what: "execute_command ended" };
+        const routes = routesWith({ boot: readyBoot(fakeGateway([]), { attention: [{ threadId: T, attention }] }) });
+        const list = threadList.parse(await jsonBody(routes.request(`/${A}/threads`)));
+        expect(list.threads.find((thread) => thread.id === T)).toMatchObject({ attention });
+        expect(await jsonBody(routes.request(`/${A}/threads/${T}`))).toMatchObject({ attention });
+    });
+
+    test("GET {T}/messages gives the cursor of the stream on the newest page alone", async () => {
+        const routes = routesWith({ loadPage: turnStore(30).loadPage });
+        const newest = messageList.parse(await jsonBody(routes.request(`/${A}/threads/${T}/messages`)));
+        expect(decodeThreadCursor(present(newest.cursor))).toMatchObject({ turnId: "turn-9", itemSeq: 3 });
+        const older = messageList.parse(await jsonBody(routes.request(`/${A}/threads/${T}/messages?before=${present(newest.before)}`)));
+        expect(older.cursor).toBeNull();
     });
 
     test("GET {A}/threads refuses a type outside the closed set with 400 `validation_error`", async () => {
@@ -559,7 +586,7 @@ describe("the thread routes", () => {
 
     test("GET {T}/messages gives a page of no turns for a thread that holds none", async () => {
         const list = messageList.parse(await jsonBody(routesWith().request(`/${A}/threads/${T}/messages`)));
-        expect(list).toEqual({ messages: [], total: 0, page: 0, perPage: 20, hasMore: false, before: null });
+        expect(list).toMatchObject({ messages: [], total: 0, page: 0, perPage: 20, hasMore: false, before: null });
     });
 
     test("GET {T}/messages gives the store a limit of 20 by default, caps it at 100, and falls back to 20 for a bad value", async () => {
@@ -846,6 +873,21 @@ describe("POST {T}/chat", () => {
     });
 });
 
+describe("POST {T}/turns/:turnId/interrupt", () => {
+    test("interrupts the turn that holds the thread, and gives 404 for a different turn", async () => {
+        const routes = routesWith({ activeTurnId: () => okAsync("turn-live") });
+        const response = await routes.request(`/${A}/threads/${T}/turns/turn-live/interrupt`, { method: "POST" });
+        expect(await response.json()).toEqual({ turnId: "turn-live", outcome: "interrupted" });
+        expect((await routes.request(`/${A}/threads/${T}/turns/turn-other/interrupt`, { method: "POST" })).status).toBe(404);
+    });
+
+    test("a turn with no model request gives `no_request`", async () => {
+        const routes = routesWith({ activeTurnId: () => okAsync("turn-tools") });
+        const response = await routes.request(`/${A}/threads/${T}/turns/turn-tools/interrupt`, { method: "POST" });
+        expect(await response.json()).toEqual({ turnId: "turn-tools", outcome: "no_request" });
+    });
+});
+
 describe("POST {T}/chat with a message id in use", () => {
     test("409 `conflict` when the id names a different message", async () => {
         const response = await sendTo(routesWith({ runTurn: () => Promise.resolve({ kind: "message_id_in_use" }) }));
@@ -856,7 +898,7 @@ describe("POST {T}/chat with a message id in use", () => {
 
 /** The cursor after the event `n` of one turn. */
 function cursorAt(n: number): ThreadCursor {
-    return { turnId: "turn-1", frameOffset: 0, frameIndex: n, shownChars: 0, itemSeq: 0, callSeq: 0 };
+    return { turnId: "turn-1", frameOffset: 0, frameIndex: n, shownChars: 0, itemSeq: 0, callSeq: 0, partSeq: 0 };
 }
 
 /** The raw SSE text of a response, until the stream closes. */

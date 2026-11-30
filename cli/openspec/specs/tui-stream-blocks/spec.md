@@ -20,6 +20,8 @@ The chat stream SHALL render the eight canonical block states of the design syst
 
 Each block SHALL map to a single built-in opentui renderable (no custom drawing), read all colors via `theme().<role>`, all non-ASCII glyphs via `GLYPHS`, and all spacing/dimension/stroke via the design tokens. Markers SHALL come from the shared marker set (`MARKERS`) in `src/lib/design_system.ts`.
 
+A call in the background that runs MUST show the live parts of its call as its activity line: the progress of the call, or what its sub-agent does.
+
 #### Scenario: A call in the background shows its state
 
 - **GIVEN** a tool call that a message moved to the background

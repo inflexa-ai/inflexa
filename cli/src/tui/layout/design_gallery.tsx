@@ -867,7 +867,15 @@ export function DesignGallery(props: { onClose: () => void }): JSX.Element {
                     <text fg={theme().fgMuted}>
                         a message sent during a turn — its delivery state follows the header: queued, then taken, or not delivered:
                     </text>
-                    <MessageBlock index={3} role="user" delivery="queued" parts={[mockUserText]} streamPartId={noStreamId} streamText={noStreamText} />
+                    <MessageBlock
+                        index={3}
+                        role="user"
+                        delivery="queued"
+                        queuedKeys={{ sendNow: "ctrl+x enter", withdraw: GLYPHS.arrowUp }}
+                        parts={[mockUserText]}
+                        streamPartId={noStreamId}
+                        streamText={noStreamText}
+                    />
                     <MessageBlock index={3} role="user" delivery="taken" parts={[mockUserText]} streamPartId={noStreamId} streamText={noStreamText} />
                     <MessageBlock index={3} role="user" delivery="not_delivered" parts={[mockUserText]} streamPartId={noStreamId} streamText={noStreamText} />
                     {/* The footer hint sits after the mode word it describes. autoFocus={false} mounts the

@@ -10,6 +10,7 @@ import {
     type Pool,
     type RunProgressSummary,
     type Thread,
+    type WorkSurface,
 } from "@inflexa-ai/harness";
 import { Hono } from "hono";
 import { okAsync, Result, ResultAsync } from "neverthrow";
@@ -22,7 +23,7 @@ import { getLogger } from "../../lib/log.ts";
 import type { ServerBoot } from "../boot.ts";
 import { listLiveRunIds, listLiveTurns, type LiveTurn } from "../durable_work.ts";
 import { internalError, parseCount, requireRuntime, type ServerEnv } from "../http.ts";
-import { runningTurnsOf, threadActivityOf, toThreadSummary } from "./conversation.ts";
+import { readThreadAttention, runningTurnsOf, threadActivityOf, toThreadSummary } from "./conversation.ts";
 import { isTerminalRunStatus } from "./runs.ts";
 
 /** The count of `recentThreads` when the request names none. */
@@ -35,6 +36,7 @@ const DEFAULT_RECENT_THREADS_LIMIT = 10;
 export type AttentionRuntime<P = Pool> = {
     readonly pool: P;
     readonly askGateway: AskGateway;
+    readonly work: Pick<WorkSurface, "attention">;
 };
 
 /** Each read of an attention request. Tests replace each one, because the reads need Postgres or the SQLite file. */
@@ -122,11 +124,17 @@ export function attentionRoutes<P>(boot: ServerBoot<AttentionRuntime<P>>, opts: 
         const turns = await opts.liveTurns(pool, [...threadIds]);
         if (turns.isErr()) return internalError(c, turns.error, "read the live turns");
         const runningTurns = runningTurnsOf(turns.value);
+        // One attention read for each analysis of the recent threads, a bounded set: the thread list has a limit.
+        const attention = await readThreadAttention(
+            runtime.work,
+            recent.map((thread) => thread.analysisId),
+        );
+        if (attention.isErr()) return internalError(c, attention.error, "read the attention of the threads");
         // An ask with no thread is the ask of a sandbox step, and the run of the step keeps it open.
         const runningAnalyses = new Set(running.map((entry) => entry.analysisId));
 
         // An analysis with no SQLite row has no name, and no `{A}` route opens it, thus its items drop.
-        const activityOf = threadActivityOf(pending, runningTurns);
+        const activityOf = threadActivityOf(pending, runningTurns, attention.value);
         const body: Attention = {
             asks: pending.flatMap((ask): AttentionAsk[] => {
                 const analysisName = names.value.get(ask.analysisId);

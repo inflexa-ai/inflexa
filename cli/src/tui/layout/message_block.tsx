@@ -109,6 +109,11 @@ export type MessageBlockProps = {
     origin?: "notification";
     /** User-only: where a message of this client is on its way to a turn, as a muted suffix of the header. */
     delivery?: MessageDelivery;
+    /**
+     * User-only: the keys that act on a queued message, as labels of the bindings: the send now, when the message waited
+     * long enough, and the withdraw. Absent: the suffix names no key.
+     */
+    queuedKeys?: { readonly sendNow?: string; readonly withdraw?: string };
     /** The turn's parts: the harness parts, plus the mock thinking/file-edit kinds of the gallery. */
     parts: Part[];
     /** The key of the text part currently streaming, or null — read reactively. */
@@ -267,6 +272,14 @@ export function MessageBlock(props: MessageBlockProps): JSX.Element {
     // body text in the SAME column. This sum is the invariant: change one term and the other must move
     // to match, or the two roles misalign under their headers.
     const bodyPadLeft = (): number => (props.role === "user" ? space.sm : space.md);
+    // The keys of a queued message follow its state: `ctrl+enter sends now · ↑ withdraws`.
+    const queuedHint = (delivery: MessageDelivery): string => {
+        const keys = props.queuedKeys;
+        if (delivery !== "queued" || keys === undefined) return "";
+        const sendNow = keys.sendNow === undefined ? "" : ` ${GLYPHS.middot} ${keys.sendNow} sends now`;
+        const withdraw = keys.withdraw === undefined ? "" : ` ${GLYPHS.middot} ${keys.withdraw} withdraws`;
+        return `${sendNow}${withdraw}`;
+    };
     // A reloaded compaction divider spans the transcript on its own, thus it takes no event rule.
     const dividerOnly = (): boolean => props.role === "system" && props.parts.length === 1 && props.parts[0]?.type === "data-compaction";
     // A part object never changes in place: each edit of the store gives a fresh object, which `<For>`
@@ -456,7 +469,9 @@ export function MessageBlock(props: MessageBlockProps): JSX.Element {
                             </Show>
                             <Show when={props.delivery}>
                                 {(delivery: Accessor<MessageDelivery>) => (
-                                    <Fg role={delivery() === "not_delivered" ? "error" : "fgMuted"}>{` ${GLYPHS.middot} ${DELIVERY_LABEL[delivery()]}`}</Fg>
+                                    <Fg
+                                        role={delivery() === "not_delivered" ? "error" : "fgMuted"}
+                                    >{` ${GLYPHS.middot} ${DELIVERY_LABEL[delivery()]}${queuedHint(delivery())}`}</Fg>
                                 )}
                             </Show>
                         </text>

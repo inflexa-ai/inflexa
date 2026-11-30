@@ -15,6 +15,7 @@ function thread(overrides: Partial<ThreadSummary> = {}): ThreadSummary {
         updatedAt: new Date(0).toISOString(),
         runningTurnId: null,
         pendingAsks: 0,
+        attention: null,
         ...overrides,
     };
 }

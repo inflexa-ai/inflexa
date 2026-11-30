@@ -86,6 +86,7 @@ export function conversationSummary(over: Partial<ThreadSummary> = {}): ThreadSu
         updatedAt: "2026-07-08T01:00:00.000Z",
         runningTurnId: null,
         pendingAsks: 0,
+        attention: null,
         ...over,
     };
 }
@@ -107,6 +108,7 @@ export function reportSummary(over: Partial<ThreadSummary> = {}): ThreadSummary 
         updatedAt: "2026-07-08T03:00:00.000Z",
         runningTurnId: null,
         pendingAsks: 0,
+        attention: null,
         ...over,
     };
 }

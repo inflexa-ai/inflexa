@@ -202,7 +202,8 @@ describe("synthetic record entries in the transcript", () => {
             chatMessage("a1", "assistant", "on it"),
         ];
         await loadMessages("analysis-1", "s1", {
-            fetchMessages: () => okAsync({ messages: replayed, total: replayed.length, page: 0, perPage: replayed.length, hasMore: false, before: null }),
+            fetchMessages: () =>
+                okAsync({ messages: replayed, total: replayed.length, page: 0, perPage: replayed.length, hasMore: false, before: null, cursor: null }),
         });
 
         expect(messages.map((m) => m.role)).toEqual(["user", "system", "assistant"]);

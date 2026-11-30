@@ -44,7 +44,8 @@ import { TokenFigure } from "../components/token_figure.tsx";
 import { Sep } from "../components/separator.tsx";
 import { useWorkspace } from "../contexts/workspace.ts";
 import type { AnchorView } from "../../api/analyses.ts";
-import type { ThreadSummary } from "../../api/conversation.ts";
+import type { ThreadAttention, ThreadSummary } from "../../api/conversation.ts";
+import { openThreadAttention } from "../hooks/conversation.ts";
 import type { RunSummary, StagingProgress } from "../../api/runs.ts";
 import { formatIecBytes } from "../../lib/bytes.ts";
 
@@ -842,6 +843,18 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                             )}
                         </Match>
                     </Switch>
+                    {/* Why the thread waits for the person, from the stream of the thread. New results ask for
+                    nothing, thus they stay quiet. An approval and an ask wait for an answer, thus the glyph. */}
+                    <Show when={openThreadAttention()} keyed>
+                        {(attention: ThreadAttention) => (
+                            <Show when={attention.reason !== "results"} fallback={<text fg={theme().fgMuted}>new results, continue the conversation</text>}>
+                                <text>
+                                    <Fg role="warning">{`${GLYPHS.warning} `}</Fg>
+                                    <Fg role="fg">{attention.what}</Fg>
+                                </text>
+                            </Show>
+                        )}
+                    </Show>
                 </Section>
 
                 <Section label="ANALYSIS" value={ws.analysis?.name}>

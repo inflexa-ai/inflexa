@@ -8,6 +8,7 @@ import {
     type AskReply,
     type BackgroundList,
     type DeletedThread,
+    type InterruptTurnResponse,
     type MessageList,
     type MessagePageQuery,
     type PurgedThread,
@@ -140,6 +141,19 @@ export function fetchEndedTurn(
     opts: ClientOpts = DEFAULT_CLIENT_OPTS,
 ): ResultAsync<TurnSummary, ClientError> {
     return request<TurnSummary>("GET", `${threadPath(analysisId, threadId)}/turns/${encodeURIComponent(turnId)}?wait=end`, {}, opts);
+}
+
+/**
+ * `POST {T}/turns/:turnId/interrupt`: stop the model request of the turn, thus it takes the queued messages now. The
+ * turn runs on. 404 `not_found` for a turn that does not hold the thread.
+ */
+export function interruptTurn(
+    analysisId: string,
+    threadId: string,
+    turnId: string,
+    opts: ClientOpts = DEFAULT_CLIENT_OPTS,
+): ResultAsync<InterruptTurnResponse, ClientError> {
+    return request<InterruptTurnResponse>("POST", `${threadPath(analysisId, threadId)}/turns/${encodeURIComponent(turnId)}/interrupt`, {}, opts);
 }
 
 /** `POST {T}/turns/:turnId/abort`: stop a turn. Any client can send it. */

@@ -399,6 +399,9 @@ describe("agent switch — busy schedules, then lands at settlement", () => {
             backgroundOf: () => Promise.resolve([]),
             async *readThread() {},
             withdraw: () => Promise.resolve({ kind: "not_found" }),
+            interrupt: () => Promise.resolve({ kind: "not_found" }),
+            threadCursor: () => Promise.resolve({ turnId: null, frameOffset: -1, frameIndex: -1, shownChars: 0, itemSeq: 0, callSeq: 0, partSeq: 0 }),
+            attentionOf: () => Promise.resolve(null),
             stop: () => Promise.resolve(),
             answer: () => Promise.resolve("not_found"),
             outcome: async () => {

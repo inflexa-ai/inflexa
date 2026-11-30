@@ -3,6 +3,7 @@ import type { AskReply as HarnessAskReply } from "@inflexa-ai/harness/tools/appr
 import type { PendingAsk as HarnessPendingAsk } from "@inflexa-ai/harness/tools/approval/queries.js";
 import type { ItemDelivery, ThreadEvent, TurnOutcome as HarnessTurnOutcome } from "@inflexa-ai/harness/app/thread-stream.js";
 import type { BackgroundItem as HarnessBackgroundItem } from "@inflexa-ai/harness/background/descriptor.js";
+import type { Attention as HarnessAttention } from "@inflexa-ai/harness/app/attention.js";
 
 import type { ListEnvelope } from "./common.ts";
 
@@ -33,7 +34,15 @@ export type ThreadSummary = {
     runningTurnId: string | null;
     /** The count of the open asks of this thread. */
     pendingAsks: number;
+    /** Why the thread waits for a person, or `null` when it waits for nobody. */
+    attention: ThreadAttention | null;
 };
+
+/**
+ * Why a thread waits for a person: `results` of background work that the next message reads, an `approval` of an ask
+ * or a pause, or an `ask` of an agent. `what` names the item, the ask, or the cause. `since` is ISO 8601.
+ */
+export type ThreadAttention = HarnessAttention;
 
 /** The body of `GET {A}/threads`: the most recently active first. */
 export type ThreadList = ListEnvelope<"threads", ThreadSummary>;
@@ -90,6 +99,11 @@ export type MessageList = Omit<ListEnvelope<"messages", ChatMessage>, "total"> &
     total: number;
     /** The cursor of the next older page, as an opaque string. `null` when this page holds the start of the session. */
     before: string | null;
+    /**
+     * The cursor of the stream of the thread, read before the newest page, for `Last-Event-ID`: the stream then gives
+     * what came after the page. `null` on an older page.
+     */
+    cursor: string | null;
 };
 
 /** The body of `POST {T}/chat`. The client mints `messageId`, thus a send again of the same message changes nothing. */
@@ -157,6 +171,15 @@ export type TurnList = ListEnvelope<"turns", TurnSummary>;
 export type AbortTurnResponse = {
     turnId: string;
     outcome: "aborting" | "already_ended";
+};
+
+/**
+ * The body of `POST {T}/turns/:turnId/interrupt`. `interrupted`: the model request of the turn stops, and the turn takes
+ * the queued messages now. `no_request`: the turn runs no model request now, and it takes them at its next boundary.
+ */
+export type InterruptTurnResponse = {
+    turnId: string;
+    outcome: "interrupted" | "no_request" | "not_found";
 };
 
 /** The body of `POST {T}/retract`. With `ifOrphan`, the server removes the tail turn only when it has no assistant row. */
