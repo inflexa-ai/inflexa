@@ -122,7 +122,7 @@ describe("the events of a thread", () => {
         expect(got).toEqual(expected);
     });
 
-    it("sends no signal for a take that finds no new item, and for a second take with the same key", async () => {
+    it("sends no signal for a take that finds no new item, for a second take with the same key, and for a second claim", async () => {
         unwrapOrThrow(await putItem(writer, userItem("m-1")));
         unwrapOrThrow(await takeItems(writer, THREAD, { turnId: "turn-1", step: "0:0" }));
         const got: string[] = [];
@@ -130,6 +130,11 @@ describe("the events of a thread", () => {
 
         const again = unwrapOrThrow(await takeItems(writer, THREAD, { turnId: "turn-1", step: "0:0" }));
         unwrapOrThrow(await takeItems(writer, THREAD, { turnId: "turn-1", step: "0:1" }));
+        // A second claim of the turn that holds the thread changes no holder.
+        await pool.query("UPDATE cortex_analysis_threads SET active_turn_id = 'turn-1', active_turn_claimed_at = clock_timestamp() WHERE thread_id = $1", [
+            THREAD,
+        ]);
+        unwrapOrThrow(await claimThreadForUser(writer, { threadId: THREAD, turnId: "turn-1", userId: null, stillRuns: () => Promise.resolve(true) }));
 
         await sleep(400);
         expect(again.map((item) => item.id)).toEqual(["m-1"]);

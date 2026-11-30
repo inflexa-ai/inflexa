@@ -7,7 +7,7 @@ import type { Pool } from "pg";
 
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { unwrapOrThrow } from "../../lib/result.js";
-import { putItem, returnUnstoredItems, takeItems, type InboxItemInput } from "../items.js";
+import { putItem, returnUnstoredItems, takeItems, withdrawItem, type InboxItemInput } from "../items.js";
 import { createKindRegistry, defaultKindRegistry, NOTIFICATION_ENVELOPE, renderItems } from "../kinds.js";
 
 const str = (value: unknown): string => (typeof value === "string" ? value : JSON.stringify(value));
@@ -72,6 +72,20 @@ describe("the put of an item", () => {
         unwrapOrThrow(await takeItems(pool, "t1", { turnId: "turn-1", step: "0" }));
         expect(unwrapOrThrow(await putItem(pool, item("done:c1")))).toBe("duplicate");
         expect((await rowsOf()).map((row) => [row.item_id, row.state])).toEqual([["done:c1", "taken"]]);
+    });
+
+    it("puts an item again with the id that the withdraw of a failed open freed, and keeps the id of a withdraw by a stop", async () => {
+        unwrapOrThrow(await putItem(pool, item("m-1")));
+        unwrapOrThrow(await withdrawItem(pool, "t1", "m-1", { freeId: true }));
+        unwrapOrThrow(await putItem(pool, item("m-2")));
+        unwrapOrThrow(await withdrawItem(pool, "t1", "m-2"));
+
+        expect(unwrapOrThrow(await putItem(pool, item("m-1")))).toBe("new");
+        expect(unwrapOrThrow(await putItem(pool, item("m-2")))).toBe("duplicate");
+        expect((await rowsOf()).map((row) => [row.item_id, row.state])).toEqual([
+            ["m-1", "new"],
+            ["m-2", "withdrawn"],
+        ]);
     });
 
     it("merges a burst with one coalesce key into one item with its count", async () => {

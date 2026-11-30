@@ -88,7 +88,8 @@ function lockHolder(client: TransactionQuerier, threadId: string, stillRuns: Sti
     });
 }
 
-function take(client: TransactionQuerier, threadId: string, turnId: string, userId: string | null): ResultAsync<ThreadClaim, DbError> {
+/** Take the thread for a turn. A turn that holds the thread already takes it again, and that changes no holder: no signal. */
+function take(client: TransactionQuerier, threadId: string, turnId: string, userId: string | null, signal = true): ResultAsync<ThreadClaim, DbError> {
     return tryMutation("inbox.takeThread", () =>
         client.query(
             `UPDATE cortex_analysis_threads
@@ -97,7 +98,7 @@ function take(client: TransactionQuerier, threadId: string, turnId: string, user
             [threadId, turnId, userId],
         ),
     )
-        .andThen(() => signalThreads(client, [threadId], "turn"))
+        .andThen(() => (signal ? signalThreads(client, [threadId], "turn") : okAsync(undefined)))
         .map((): ThreadClaim => ({ kind: "claimed", turnId }));
 }
 
@@ -109,7 +110,7 @@ export function claimThreadForUser(
     return withTransaction(pool, "inbox.claimForUser", (client) =>
         lockHolder(client, request.threadId, request.stillRuns).andThen((holder): ResultAsync<ThreadClaim, DbError> => {
             if (holder.kind === "no_thread" || (holder.kind === "held" && holder.turnId !== request.turnId)) return okAsync(holder);
-            return take(client, request.threadId, request.turnId, request.userId);
+            return take(client, request.threadId, request.turnId, request.userId, holder.kind === "free");
         }),
     );
 }

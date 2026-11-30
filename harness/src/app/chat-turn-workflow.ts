@@ -277,17 +277,22 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
     /**
      * The result of an earlier open of the same message: its turn when the open started one, or the turn that took the
      * message. `undefined` for a message that is still new, thus the open continues with the claim, as the first open
-     * did. A message that a failed open withdrew gives the failure again.
+     * did. An id that names a message of a different thread or with a different text is in use.
      */
-    const resentOpen = async (
-        turnId: string,
-        itemId: string,
-    ): Promise<{ readonly kind: "started"; readonly turnId: string; readonly itemId: string } | ChatTurnStart | undefined> => {
-        if ((await DBOS.getWorkflowStatus(turnId)) !== null) return { kind: "started", turnId, itemId };
+    const resentOpen = async (request: {
+        readonly turnId: string;
+        readonly itemId: string;
+        readonly threadId: string;
+        readonly text: string;
+    }): Promise<{ readonly kind: "started"; readonly turnId: string; readonly itemId: string } | ChatTurnStart | undefined> => {
+        const { turnId, itemId } = request;
         const state = await readItemState(deps.pool, itemId);
         if (state.isErr()) return { kind: "prepare_failed", cause: state.error };
-        if (state.value === null || state.value.state === "new") return undefined;
-        if (state.value.state === "withdrawn") return { kind: "prepare_failed", cause: new Error("An earlier open of the message failed.") };
+        if (state.value === null) return undefined;
+        if (state.value.threadId !== request.threadId || state.value.text !== request.text) return { kind: "message_id_in_use" };
+        if ((await DBOS.getWorkflowStatus(turnId)) !== null) return { kind: "started", turnId, itemId };
+        if (state.value.state === "new") return undefined;
+        if (state.value.state === "withdrawn") return { kind: "prepare_failed", cause: new Error("A stop withdrew the message.") };
         return { kind: "queued", turnId: state.value.takenByTurn ?? turnId, itemId };
     };
 
@@ -396,7 +401,7 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             if (agent.isErr()) return { kind: "agent_unresolved", threadType };
 
             const itemId = request.messageId;
-            const turnId = turnIdOfMessage(itemId);
+            const turnId = turnIdOfMessage(request.threadId, itemId);
             const userText = userTextOf(sanitizedUserMessage(request.userInput));
             // The message goes into the inbox before the claim. Thus a turn that releases the thread at the same time
             // finds the message, or the claim finds a free thread.
@@ -407,13 +412,15 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             });
             const put = await putItem(deps.pool, item);
             if (put.isErr()) return { kind: "prepare_failed", cause: put.error };
-            if (put.value === "duplicate") {
-                const earlier = await resentOpen(turnId, itemId);
+            const resent = put.value === "duplicate";
+            if (resent) {
+                const earlier = await resentOpen({ turnId, itemId, threadId: request.threadId, text: userText });
                 if (earlier !== undefined) return earlier.kind === "started" ? { ...earlier, agent: agent.value } : earlier;
             }
-            // An open that fails after the put takes its message back, thus no later turn takes it.
+            // An open that fails after the put takes its message back, thus no later turn takes it. The id is free again,
+            // thus the host can open the message again with the same id.
             const withdraw = async (): Promise<void> => {
-                const withdrawn = await withdrawItem(deps.pool, request.threadId, itemId);
+                const withdrawn = await withdrawItem(deps.pool, request.threadId, itemId, { freeId: true });
                 if (withdrawn.isErr()) logger.warn("the message of a failed open stayed in the inbox", { threadId: request.threadId, op: withdrawn.error.op });
             };
             const claim = await claimThreadForUser(deps.pool, { threadId: request.threadId, turnId, userId: session.identity.user, stillRuns });
@@ -427,6 +434,8 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             }
             if (claim.value.kind === "held") {
                 const holder = claim.value.turnId;
+                // The holder got the message of a resend at the first open.
+                if (resent) return { kind: "queued", turnId: holder, itemId };
                 // A turn of this process gets the message here. The signal reaches a turn of a different process. A
                 // signal to a turn of this process would come back after a preempt ended the promote, and promote again.
                 if (controls.has(holder)) {
@@ -587,9 +596,9 @@ function chatFrameOf(stored: { readonly type: string }): ChatFrame | undefined {
     return event.success ? event.data : undefined;
 }
 
-/** The turn that the message of an open starts. A second open of the same message names the same turn. */
-export function turnIdOfMessage(messageId: string): string {
-    return stepUuid(`turn:${messageId}`);
+/** The turn that the message of an open starts. A second open of the same message on the same thread names the same turn. */
+export function turnIdOfMessage(threadId: string, messageId: string): string {
+    return stepUuid(`turn:${threadId}:${messageId}`);
 }
 
 /** The target of the signals of a turn: a message for it from an open in another process. */
@@ -642,7 +651,8 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
         ...author,
         agentId: agent.value.id,
         sink: () => undefined,
-        messageIds: { user: stepUuid(`${input.turnId}:user`), assistant: (index) => stepUuid(`${input.turnId}:assistant:${index}`) },
+        // The user message of a turn takes the id of its inbox item, thus a client merges the live frame and the stored row by that id.
+        messageIds: { user: input.openingItemId ?? stepUuid(`${input.turnId}:user`), assistant: (index) => stepUuid(`${input.turnId}:assistant:${index}`) },
     });
     const writer = createTurnStreamWriter(rootSource, (frame) => recorder.observe(frame));
     const woken = input.origin === "notification";
