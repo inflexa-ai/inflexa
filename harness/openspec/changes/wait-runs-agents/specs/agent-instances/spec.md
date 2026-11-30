@@ -60,7 +60,7 @@ The turn of an instance MUST read the history of the instance thread, take the n
 
 ### Requirement: The terminal tool of an instance is its report
 
-The result of the terminal tool of an instance (`submit_plan` with an accepted plan, `report_blocker`, `record_analogy`) MUST be the report of the turn. An agent with no terminal tool MUST get the tool `report({ text })`, whose call is its terminal tool. The end of the turn MUST put the `call.done` item of the parent call, and that item MUST carry the report, the handle of the instance, and the generation. The generation is the count of the reports of the instance.
+The result of the terminal tool of an instance (`submit_plan` with an accepted plan, `report_blocker`, `record_analogy`) MUST be the report of the turn. The end of the turn MUST put the `call.done` item of the parent call, and that item MUST carry the report, the handle of the instance, and the generation. The generation is the count of the reports of the instance.
 
 #### Scenario: A plan and a revision have two generations
 

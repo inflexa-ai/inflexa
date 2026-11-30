@@ -367,7 +367,7 @@ is an embedder concern.
 
 - **Conversation Agent** (`agents/conversation-agent.ts`): the single user-facing
   agent. It has the workspace search, the two file tools
-  (`write_file`, `edit_file`), `inspectRun`,
+  (`write_file`, `edit_file`), `inspectRun`, `wait`,
   `inspectDataProfile`, `updateWorkingMemory`, `generatePlan`, `executePlan`,
   `runEphemeral`, `startReportSession`, `generateAnalogyReport`, and `showUser`.
   Its bio-lookup tools and its table tools (`read_table`, `write_derived`,
@@ -398,10 +398,18 @@ is an embedder concern.
   launches.
 - **`generatePlan` Tool** (`tools/research/generate-plan.ts`): an internal-LLM
   tool. It selects the planner outcome from the recorded results of the terminal
-  tools: the last accepted plan, else the last clarification, else the first
-  blocker. After the run, it persists an accepted plan with `upsertPlan`. The
-  planning prompt is in `prompts/`, with an `{{AGENT_CATALOG}}` placeholder that
-  the sandbox-agent metadata fills.
+  tools: the last accepted plan, else the first blocker. After the run, it
+  persists an accepted plan with `upsertPlan`. The planning prompt is in
+  `prompts/`, with an `{{AGENT_CATALOG}}` placeholder that the sandbox-agent
+  metadata fills.
+- **Agent instances** (`agents/instances.ts`, `state/agent-instances.ts`): the
+  planner and the analogy agent of a thread are persistent instances. An
+  instance is a child thread with its own inbox, turns, and history. A call of
+  `generate_plan` or `generate_analogy_report` sends a message to the instance,
+  and the turn of the instance runs as the background call of the call. The
+  instance can `ask` its parent and wait for the answer. Its report is the
+  `call.done` item of the call. Refer to [`CONTEXT.md`](CONTEXT.md), under
+  `Agent instances`.
 - **`executeAnalysis` Workflow** (`workflows/execute-analysis.ts`, with the
   scheduler in `execute-analysis-scheduler.ts`): it validates the plan, gates the
   steps on their dependencies, and starts one child workflow for each step. For
@@ -443,8 +451,10 @@ is an embedder concern.
   boundary. A message during a model request, before its first output part,
   starts the request again with the message. A message during a tool call moves the call to the background, and
   the model reads a placeholder. The end of a background call puts an item that
-  wakes a free thread. Refer to [`CONTEXT.md`](CONTEXT.md), under
-  `Thread inbox and background calls`.
+  wakes a free thread. The tool `wait` (`tools/wait.ts`) blocks a turn until a
+  new item arrives. A run and a profile put their events into the inbox of the
+  threads that follow them (`inbox/run-items.ts`). Refer to
+  [`CONTEXT.md`](CONTEXT.md), under `Thread inbox and background calls`.
 - **Thread stream** (`app/thread-stream.ts`): `ChatTurns.readThread` gives one
   stream for each thread across its turns. The stream gives the frames of each
   turn, the delivery state of each message, and each background item
