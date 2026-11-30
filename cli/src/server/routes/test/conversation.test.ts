@@ -160,7 +160,8 @@ function readyBoot(
             return streamOf(thread.events ?? []);
         },
         backgroundOf: () => Promise.resolve([...(thread.background ?? [])]),
-        interrupt: (turnId) => Promise.resolve(turnId === "turn-live" ? { kind: "interrupted" } : { kind: "no_request" }),
+        interrupt: (turnId) =>
+            Promise.resolve(turnId === "turn-live" ? { kind: "interrupted" } : turnId === "turn-remote" ? { kind: "sent" } : { kind: "no_request" }),
         threadCursor: () => Promise.resolve({ turnId: "turn-9", frameOffset: -1, frameIndex: -1, shownChars: 0, itemSeq: 3, callSeq: 2, partSeq: 1 }),
         attentionOf: () => Promise.resolve(null),
         withdraw: (_threadId, messageId) => Promise.resolve(messageId === "m-new" ? { kind: "withdrawn" } : { kind: "not_new" }),
@@ -881,6 +882,13 @@ describe("POST {T}/turns/:turnId/interrupt", () => {
         const ended = await routes.request(`/${A}/threads/${T}/turns/turn-ended/interrupt`, { method: "POST" });
         expect(ended.status).toBe(200);
         expect(await ended.json()).toEqual({ turnId: "turn-ended", outcome: "not_found" });
+    });
+
+    test("a turn of a different process gives 202 `sent`", async () => {
+        const routes = routesWith({ activeTurnId: () => okAsync("turn-remote") });
+        const response = await routes.request(`/${A}/threads/${T}/turns/turn-remote/interrupt`, { method: "POST" });
+        expect(response.status).toBe(202);
+        expect(await response.json()).toEqual({ turnId: "turn-remote", outcome: "sent" });
     });
 
     test("a turn with no model request gives `no_request`", async () => {

@@ -585,7 +585,7 @@ At the end of each turn that a message opened, the server MUST record the summar
 
 The newest page of `GET {T}/messages` MUST carry the cursor of the stream of the thread in `cursor`, read before the page. An older page MUST carry `null`. A client opens the stream from that cursor, thus no turn falls between the page and the stream.
 
-`POST {T}/turns/:turnId/interrupt` MUST stop the model request of the turn that holds the thread, and give `interrupted`, `no_request`, or `not_found`. A turn that ended, or that does not hold the thread, MUST give the outcome `not_found`, because a turn can end between the offer and the key.
+`POST {T}/turns/:turnId/interrupt` MUST stop the model request of the turn that holds the thread, and give `interrupted`, `no_request`, or `not_found`. A turn that a different process runs MUST give 202 `sent`. A turn that ended, or that does not hold the thread, MUST give the outcome `not_found`, because a turn can end between the offer and the key.
 
 `GET {T}/turns/:turnId?wait=end` MUST wait for the summary of a turn that runs, at most 5 s. The server records the summary a moment after the stream gives the end of the turn. `POST {T}/turns/:turnId/abort` MUST stop the turn for each client, and the background calls of the turn MUST run on. `GET {T}/turns` and `GET {T}/turns/:turnId` MUST give the running turns and the newest 100 ended turns. The answer of an ask MUST reach the turn that waits for it, through the chat turns of the harness.
 
