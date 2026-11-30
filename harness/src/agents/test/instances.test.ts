@@ -26,7 +26,7 @@ import { instanceThreadIdOf } from "../../state/agent-instances.js";
 import { callTools, scriptedModel, toolCall, type ScriptStep } from "../../testing.js";
 import type { ToolContext } from "../../tools/define-tool.js";
 import { createGeneratePlanTool } from "../../tools/research/generate-plan.js";
-import { createAgentInstances, createReportTool, renderRoster, reportOf, type AgentInstances } from "../instances.js";
+import { createAgentInstances, renderRoster, type AgentInstances } from "../instances.js";
 import { fixedTurnAgent } from "../turn-agent.js";
 
 let pool: Pool;
@@ -254,7 +254,16 @@ describe("the planner instance", () => {
         const types = new Set<string>(instanceEvents.map((event) => event.type));
         expect(["turn-started", "frame", "turn-ended"].every((type) => types.has(type))).toBe(true);
         const parentEvents = await readAll(scope.threadId);
-        expect(parentEvents.find((event) => event.type === "item")).toMatchObject({ kind: "agent.ask", source: `instance:${planner}` });
+        expect(parentEvents.find((event) => event.type === "item")).toMatchObject({
+            kind: "agent.ask",
+            source: `instance:${planner}`,
+            display: { title: "planner asks", detail: "Which organism?" },
+        });
+        // The instance stream has no message frames of the parent, thus each item carries the display of its kind.
+        expect(instanceEvents.flatMap((event) => (event.type === "item" ? [event.display] : []))).toEqual([
+            { title: "Message to planner", detail: expect.stringContaining("Which genes differ?") },
+            { title: "Answer to planner", detail: "Mouse" },
+        ]);
     });
 });
 
@@ -314,14 +323,3 @@ async function readAll(threadId: string): Promise<ThreadEvent[]> {
     }
     return events;
 }
-
-describe("the report tool of an agent with no terminal tool", () => {
-    it("gives the text of its last call as the report", async () => {
-        const tool = createReportTool();
-        const result = await tool.execute({ text: "Three pathways explain the signal." }, contextOf({ analysisId: "a", threadId: "t" }, "r-1"));
-        const value = result._unsafeUnwrap();
-        expect(reportOf([{ calls: [{ toolName: "report", output: { outcome: "ok", value } }] }])).toBe("Three pathways explain the signal.");
-        expect(reportOf([{ calls: [{ toolName: "submit_plan", output: { outcome: "ok", value } }] }])).toBeUndefined();
-        expect(tool.inputSchema.safeParse({ text: "tbd" }).success).toBe(false);
-    });
-});

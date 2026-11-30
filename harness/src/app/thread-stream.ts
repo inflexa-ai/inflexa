@@ -20,7 +20,8 @@ import { z } from "zod";
 
 import type { ChatFrame } from "../contracts/chat-events.js";
 import { CLAIM_START_GRACE_SECONDS } from "../inbox/claim.js";
-import type { KindRegistry } from "../inbox/kinds.js";
+import { ITEM_COLUMNS, itemOf } from "../inbox/items.js";
+import type { ItemDisplay, KindRegistry } from "../inbox/kinds.js";
 import { readAttention, type Attention } from "./attention.js";
 import { callPartsOfThreadAfter } from "../background/call-parts.js";
 import { backgroundChangesAfter, backgroundOf, type BackgroundItem } from "../background/descriptor.js";
@@ -66,6 +67,8 @@ export type ThreadEvent = (
           readonly kind: string;
           /** Who wrote the item, for example `user`, `call:<callId>`, `run:<runId>`, or `instance:<threadId>`. */
           readonly source: string;
+          /** How the display shows the item: the title and the detail of its kind. */
+          readonly display: ItemDisplay;
           readonly state: ItemDelivery;
           /** The turn and the step boundary that took the item. Present for the state `taken`. */
           readonly turnId?: string;
@@ -278,26 +281,29 @@ type ItemChange = {
     readonly itemId: string;
     readonly kind: string;
     readonly source: string;
+    readonly display: ItemDisplay;
     readonly state: ItemDelivery;
     readonly turnId?: string;
     readonly step?: string;
     readonly seq: number;
 };
 
-function readItemChanges(pool: Querier, threadId: string, afterSeq: number): ResultAsync<ItemChange[], DbError> {
+function readItemChanges(pool: Querier, kinds: KindRegistry, threadId: string, afterSeq: number): ResultAsync<ItemChange[], DbError> {
     return tryQuery("threadStream.items", async () => {
         const { rows } = await pool.query(
-            `SELECT item_id, kind, source, state, taken_by_turn, taken_at_step, returned_at IS NOT NULL AS returned, updated_seq FROM cortex_inbox_items
+            `SELECT ${ITEM_COLUMNS}, state, taken_by_turn, taken_at_step, returned_at IS NOT NULL AS returned, updated_seq FROM cortex_inbox_items
               WHERE thread_id = $1 AND updated_seq > $2 ORDER BY updated_seq LIMIT $3`,
             [threadId, afterSeq, CHANGES_PAGE],
         );
         return rows.map((row): ItemChange => {
             const parsed = ItemChangeRowSchema.parse(row);
             const state: ItemDelivery = parsed.state === "new" ? (parsed.returned ? "returned" : "queued") : parsed.state;
+            const item = itemOf(row);
             return {
                 itemId: parsed.item_id,
                 kind: parsed.kind,
                 source: parsed.source,
+                display: kinds.entryOf(item.kind)?.display(item) ?? { title: item.kind },
                 state,
                 turnId: parsed.state === "taken" ? (parsed.taken_by_turn ?? undefined) : undefined,
                 step: parsed.state === "taken" ? (parsed.taken_at_step ?? undefined) : undefined,
@@ -380,7 +386,7 @@ export async function* readThread(deps: ThreadStreamDeps, threadId: string, opti
     const changesOfRows = async function* (): AsyncGenerator<ThreadEvent> {
         ahead.taken = false;
         for (;;) {
-            const items = unwrapOrThrow(await readItemChanges(pool, threadId, cursor.itemSeq));
+            const items = unwrapOrThrow(await readItemChanges(pool, deps.kinds, threadId, cursor.itemSeq));
             const calls = unwrapOrThrow(await backgroundChangesAfter(pool, threadId, cursor.callSeq, CHANGES_PAGE));
             const parts = unwrapOrThrow(await callPartsOfThreadAfter(pool, threadId, cursor.partSeq, CHANGES_PAGE));
             // A full page can hold rows past the end of another page, thus the merge stops at the end of each full page.
