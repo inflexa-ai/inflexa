@@ -32,6 +32,7 @@ import {
     createTurnStreamWriter,
     framesOfChunk,
     readChatTurn,
+    type TurnFrame,
     SUB_AGENT_STREAM_PART,
     type ChatStreamSource,
 } from "../chat-stream.js";
@@ -97,6 +98,20 @@ const concurrentWritesWorkflow = DBOS.registerWorkflow(
         await closeDurableStream(CHAT_STREAM_KEY, "stop");
     },
     { name: "chat-stream-concurrent-writes" },
+);
+
+const MANY_IDS = Array.from({ length: 20 }, (_, index) => `m${index + 1}`);
+
+/** Twenty body writes, one record each, then the end. */
+const manyFramesWorkflow = DBOS.registerWorkflow(
+    async (): Promise<void> => {
+        const writer = createTurnStreamWriter(ROOT, () => undefined);
+        for (const toolUseId of MANY_IDS) await writer.write({ type: "tool-started", source: ROOT, toolUseId, name: "lookup" });
+        await writer.write({ type: "finish", source: ROOT, finishReason: "stop" });
+        await writer.settle();
+        await closeDurableStream(CHAT_STREAM_KEY, "stop");
+    },
+    { name: "chat-stream-many-frames" },
 );
 
 const RETRY_ATTEMPTS = Array.from({ length: 12 }, (_, index) => index + 1);
@@ -238,6 +253,22 @@ describe("the durable stream of a chat turn", () => {
         const serialized = JSON.stringify(frames);
         expect(serialized).not.toContain(SECRET_INPUT);
         expect(serialized).not.toContain(SECRET_OUTPUT);
+    });
+
+    it("reads from the offset of a frame, with no earlier frame, and each frame carries its offset", async () => {
+        const turnId = rig.nextWorkflowId("chat-stream-offset-");
+        await (await DBOS.startWorkflow(manyFramesWorkflow, { workflowID: turnId })()).getResult();
+        const all: TurnFrame[] = [];
+        for await (const frame of readChatTurn(turnId, {})) all.push(frame);
+        const twelfth = all[11];
+        expect(twelfth).toMatchObject({ type: "tool-started", toolUseId: "m12" });
+
+        const later: TurnFrame[] = [];
+        for await (const frame of readChatTurn(turnId, { offset: twelfth?.offset })) later.push(frame);
+
+        expect(later.map((frame) => (frame.type === "tool-started" ? frame.toolUseId : frame.type))).toEqual([...MANY_IDS.slice(11), "finish"]);
+        expect(later).toEqual(all.slice(11));
+        expect(later[0]?.source).toEqual(ROOT);
     });
 
     it("gives the same frames on a second read", async () => {

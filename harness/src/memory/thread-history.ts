@@ -210,6 +210,8 @@ export type TurnWrite = (
     readonly release?: (client: TransactionQuerier) => ResultAsync<"released" | "items_waiting", DbError>;
     /** The inbox items of the turn. The write marks each one that it stores. Absent: the rows hold no item of a turn. */
     readonly items?: TurnItems;
+    /** The id of the turn workflow, which the record of the turn keeps from its open. Absent: a turn with no workflow. */
+    readonly turnId?: string;
 };
 
 /** The turn that took the items of a write, and the message that opened it. */
@@ -231,6 +233,8 @@ export type StoredTurnRecord = {
     readonly status: TurnStatus;
     /** What started the turn: `user` or `notification`. Absent for a turn stored before the origin. */
     readonly origin?: string;
+    /** The id of the turn workflow. Absent for a turn with no workflow, and for a turn stored before the id. */
+    readonly turnId?: string;
     readonly reason?: string;
     readonly usage?: TokenUsageRollup;
     readonly durationMs?: number;
@@ -612,15 +616,21 @@ function storedGroupSeq(client: TransactionQuerier, threadId: string, key: strin
 }
 
 /** Add the `open` record of a turn. The upsert replaces a record whose rows are gone, because the opening row holds its key now. */
-function openTurnRecord(client: TransactionQuerier, threadId: string, startSeq: number, origin: string | undefined): ResultAsync<void, DbError> {
+function openTurnRecord(
+    client: TransactionQuerier,
+    threadId: string,
+    startSeq: number,
+    origin: string | undefined,
+    turnId: string | undefined,
+): ResultAsync<void, DbError> {
     return tryMutation("thread-history.writeTurn.openRecord", () =>
         client.query(
-            `INSERT INTO cortex_thread_turns (thread_id, start_seq, status, origin)
-             VALUES ($1, $2, 'open', $3)
+            `INSERT INTO cortex_thread_turns (thread_id, start_seq, status, origin, turn_id)
+             VALUES ($1, $2, 'open', $3, $4)
              ON CONFLICT (thread_id, start_seq) DO UPDATE
                SET status = 'open', reason = NULL, reported_usage = NULL, turn_duration_ms = NULL, opened_at = NOW(), closed_at = NULL,
-                   origin = EXCLUDED.origin`,
-            [threadId, startSeq, origin ?? null],
+                   origin = EXCLUDED.origin, turn_id = EXCLUDED.turn_id`,
+            [threadId, startSeq, origin ?? null, turnId ?? null],
         ),
     ).map(() => undefined);
 }
@@ -643,6 +653,7 @@ function closeTurnRecord(client: TransactionQuerier, threadId: string, startSeq:
 const STORED_ROW_COLUMNS = `messages.seq::text AS seq, messages.message_envelope, messages.display_envelope, messages.reported_usage,
                 messages.turn_duration_ms::text AS turn_duration_ms, messages.author, messages.created_at,
                 turns.status AS turn_status, turns.reason AS turn_reason, turns.reported_usage AS turn_usage, turns.origin AS turn_origin_record,
+                turns.turn_id AS turn_record_id,
                 turns.turn_duration_ms::text AS turn_record_duration_ms`;
 function storedRowFrom(turnJoinBounds = ""): string {
     return `FROM messages
@@ -669,6 +680,7 @@ type StoredRow = {
     // The CHECK constraint of the column holds the value to the four statuses.
     turn_status: TurnStatus | null;
     turn_origin_record: string | null;
+    turn_record_id: string | null;
     turn_reason: string | null;
     turn_usage: TokenUsageRollup | null;
     turn_record_duration_ms: string | null;
@@ -932,7 +944,7 @@ export function createThreadHistory(pool: ThreadHistoryPool, logger?: Logger): T
                     if (index === 0 && write.opening !== undefined) {
                         const first = write.opening.modelMessages[0];
                         const origin = first === undefined ? undefined : turnStartOf(first);
-                        steps.push(() => openTurnRecord(client, threadId, startSeq, origin));
+                        steps.push(() => openTurnRecord(client, threadId, startSeq, origin, write.turnId));
                     }
                 }
                 if (close !== undefined) steps.push(() => closeTurnRecord(client, threadId, startSeq, close));
@@ -1009,7 +1021,7 @@ export function createThreadHistory(pool: ThreadHistoryPool, logger?: Logger): T
             usage?: TokenUsageRollup;
             durationMs?: number;
             author?: string;
-            turn?: { status: TurnStatus; origin?: string; reason?: string; usage?: TokenUsageRollup; durationMs?: number };
+            turn?: { status: TurnStatus; origin?: string; turnId?: string; reason?: string; usage?: TokenUsageRollup; durationMs?: number };
         } = {
             seq: Number(r.seq),
             envelope,
@@ -1021,8 +1033,11 @@ export function createThreadHistory(pool: ThreadHistoryPool, logger?: Logger): T
         if (r.turn_duration_ms !== null) row.durationMs = Number(r.turn_duration_ms);
         if (r.author !== null) row.author = r.author;
         if (r.turn_status !== null) {
-            const turn: { status: TurnStatus; origin?: string; reason?: string; usage?: TokenUsageRollup; durationMs?: number } = { status: r.turn_status };
+            const turn: { status: TurnStatus; origin?: string; turnId?: string; reason?: string; usage?: TokenUsageRollup; durationMs?: number } = {
+                status: r.turn_status,
+            };
             if (r.turn_origin_record !== null) turn.origin = r.turn_origin_record;
+            if (r.turn_record_id !== null) turn.turnId = r.turn_record_id;
             if (r.turn_reason !== null) turn.reason = r.turn_reason;
             if (r.turn_usage !== null) turn.usage = r.turn_usage;
             if (r.turn_record_duration_ms !== null) turn.durationMs = Number(r.turn_record_duration_ms);

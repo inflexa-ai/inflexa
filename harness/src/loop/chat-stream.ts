@@ -201,7 +201,7 @@ export function createTurnStreamWriter(rootSource: EventSource, observe: (frame:
 }
 
 /** The frame that one harness chunk carries, checked as a frame from outside the process. */
-function harnessFrameOf(chunk: UIMessageChunk): ChatFrame | undefined {
+function harnessFrameOf(chunk: unknown): ChatFrame | undefined {
     const carried = HarnessFrameChunkSchema.safeParse(chunk);
     if (!carried.success) return undefined;
     if (carried.data.data.type.startsWith("data-")) {
@@ -311,16 +311,67 @@ async function* childChunks(workflowID: string, source: DurableStreamSource, sig
     yield* readDurableStream({ workflowID, key: CHAT_STREAM_KEY, client: source, sendReasoning: false });
 }
 
+/** The chunk that the library reader gives after each record of the stream: the offset of the next record. */
+const OffsetChunkSchema = z.object({ type: z.literal("data-dbos-offset"), data: z.object({ offset: z.number() }) });
+
+/** The records at the start of a turn stream that a read from an offset looks at for the source of the root agent. */
+const ROOT_SOURCE_SCAN = 4;
+
+/** A frame of a turn with the offset of the record of the turn stream that holds it. A read from that offset gives the frame again. */
+export type TurnFrame = ChatFrame & { readonly offset: number };
+
 /**
- * Read the frames of a turn from its start, live, until the turn ends. A second read gives the same frames.
+ * One event of the read of a turn stream: a frame with the offset of its record, or the offset of the next record after
+ * the end of a record. A record can hold more than one frame, and a record can hold none.
+ */
+export type TurnStreamEvent =
+    | { readonly kind: "frame"; readonly frame: ChatFrame; readonly offset: number }
+    | { readonly kind: "offset"; readonly next: number };
+
+/** The source of the root agent of a turn, from the first harness frames of its stream. */
+async function rootSourceOf(turnId: string, source: ChatStreamSource): Promise<EventSource | undefined> {
+    for (let offset = 0; offset < ROOT_SOURCE_SCAN; offset++) {
+        let record: unknown;
+        try {
+            record = await source.readStreamOffset(turnId, CHAT_STREAM_KEY, offset, { timeoutSeconds: 0 });
+        } catch (error) {
+            if (DBOSErrors.isStreamTimeoutError(error)) return undefined;
+            throw error;
+        }
+        const chunks = z.object({ kind: z.literal("ui"), chunks: z.array(z.unknown()) }).safeParse(record);
+        if (!chunks.success) continue;
+        for (const chunk of chunks.data.chunks) {
+            const frame = harnessFrameOf(chunk);
+            if (frame !== undefined) return frame.source;
+        }
+    }
+    return undefined;
+}
+
+/**
+ * Read the frames of a turn from its start, live, until the turn ends. A second read gives the same frames. Each
+ * frame carries the offset of its record, and a read from an offset gives no frame of an earlier record.
+ */
+export async function* readChatTurn(turnId: string, options: ReadChatTurnOptions & { readonly offset?: number }): AsyncGenerator<TurnFrame> {
+    for await (const event of readTurnStream(turnId, options)) {
+        if (event.kind === "frame") yield { ...event.frame, offset: event.offset };
+    }
+}
+
+/**
+ * Read the events of a turn stream from an offset, live, until the turn ends.
  *
  * The read merges the stream of each sub-agent child that the turn names, in the order of arrival. A child stream
  * gives only the frames of the harness: the child ends before its caller continues, and the result of its tool call
- * tells its outcome. The end frame of the turn comes last.
+ * tells its outcome. A frame of a child carries the offset of the record that names the child, thus a read from that
+ * offset merges the child again from its start. A part of a child is folded by its id, thus a repeat does no harm.
+ * The end frame of the turn comes last.
  */
-export async function* readChatTurn(turnId: string, options: ReadChatTurnOptions): AsyncGenerator<ChatFrame> {
+export async function* readTurnStream(turnId: string, options: ReadChatTurnOptions & { readonly offset?: number }): AsyncGenerator<TurnStreamEvent> {
     const stop = new AbortController();
-    const source = stoppableSource(options.client ?? DBOS, stop.signal);
+    const client = options.client ?? DBOS;
+    const source = stoppableSource(client, stop.signal);
+    const start = options.offset ?? 0;
     const readers: ChunkReader[] = [];
     const reads = new Map<ChunkReader, Promise<StreamRead>>();
     const pull = (reader: ChunkReader): void => {
@@ -335,12 +386,17 @@ export async function* readChatTurn(turnId: string, options: ReadChatTurnOptions
         pull(reader);
         return reader;
     };
-    const root = open(readDurableStream({ workflowID: turnId, key: CHAT_STREAM_KEY, client: source, sendReasoning: false }));
-    let rootSource = options.rootSource;
+    // A read from an offset passes the first frames of the harness, thus it reads the source of the root agent from them.
+    let rootSource = options.rootSource ?? (start > 0 ? await rootSourceOf(turnId, client) : undefined);
+    const root = open(readDurableStream({ workflowID: turnId, key: CHAT_STREAM_KEY, client: source, sendReasoning: false, offset: start }));
+    // The offset of the record of the root stream that the read is in.
+    let recordOffset = start;
     // The length of the text that the read gave for each attempt of a model step, in UTF-16 code units.
     const shownText = new Map<string, number>();
-    const ends: ChatFrame[] = [];
+    const ends: { readonly frame: ChatFrame; readonly offset: number }[] = [];
     const children = new Map<string, ChunkReader>();
+    // The offset of the record that named each child.
+    const childOffsets = new Map<ChunkReader, number>();
     try {
         while (reads.size > 0) {
             const { reader, next } = await Promise.race(reads.values());
@@ -352,7 +408,9 @@ export async function* readChatTurn(turnId: string, options: ReadChatTurnOptions
             const frame = harnessFrameOf(next.value);
             const child = SubAgentStreamFrameSchema.safeParse(frame);
             if (child.success) {
-                children.set(child.data.workflowId, open(childChunks(child.data.workflowId, source, stop.signal)));
+                const childReader = open(childChunks(child.data.workflowId, source, stop.signal));
+                children.set(child.data.workflowId, childReader);
+                childOffsets.set(childReader, recordOffset);
                 continue;
             }
             const detached = SubAgentDetachedFrameSchema.safeParse(frame);
@@ -366,7 +424,13 @@ export async function* readChatTurn(turnId: string, options: ReadChatTurnOptions
                 continue;
             }
             if (reader !== root) {
-                if (frame !== undefined) yield frame;
+                if (frame !== undefined) yield { kind: "frame", frame, offset: childOffsets.get(reader) ?? recordOffset };
+                continue;
+            }
+            const offsetChunk = OffsetChunkSchema.safeParse(next.value);
+            if (offsetChunk.success) {
+                recordOffset = offsetChunk.data.data.offset;
+                yield { kind: "offset", next: recordOffset };
                 continue;
             }
             rootSource ??= frame?.source;
@@ -375,7 +439,7 @@ export async function* readChatTurn(turnId: string, options: ReadChatTurnOptions
                 const attempt = superseded.data.data.attempt;
                 const length = attempt === undefined ? 0 : (shownText.get(attempt) ?? 0);
                 if (attempt !== undefined) shownText.delete(attempt);
-                if (length > 0) yield { type: "text-superseded", length, source: rootSource ?? UNKNOWN_SOURCE };
+                if (length > 0) yield { kind: "frame", frame: { type: "text-superseded", length, source: rootSource ?? UNKNOWN_SOURCE }, offset: recordOffset };
                 continue;
             }
             if (next.value.type === "text-delta") {
@@ -383,11 +447,11 @@ export async function* readChatTurn(turnId: string, options: ReadChatTurnOptions
                 shownText.set(attempt, (shownText.get(attempt) ?? 0) + next.value.delta.length);
             }
             for (const rootFrame of framesOfChunk(next.value, rootSource ?? UNKNOWN_SOURCE)) {
-                if (rootFrame.type === "finish" || rootFrame.type === "error") ends.push(rootFrame);
-                else yield rootFrame;
+                if (rootFrame.type === "finish" || rootFrame.type === "error") ends.push({ frame: rootFrame, offset: recordOffset });
+                else yield { kind: "frame", frame: rootFrame, offset: recordOffset };
             }
         }
-        yield* ends;
+        for (const end of ends) yield { kind: "frame", ...end };
     } finally {
         // A reader that waits for its next value closes only after that value, thus the close is not awaited. The stop
         // ends each read of the stream within one window, and the readers then close in the background.

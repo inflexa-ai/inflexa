@@ -265,6 +265,8 @@ export type TurnTransport = {
     readonly release?: (client: TransactionQuerier, mode: "if-empty" | "always") => ResultAsync<"released" | "items_waiting", DbError>;
     /** The inbox items of the turn, which each write marks as stored. Absent: the turn takes no item. */
     readonly items?: TurnItems;
+    /** The id of the turn workflow, which the record of the turn keeps. Absent: a turn with no workflow. */
+    readonly turnId?: string;
 };
 
 /** The values of a turn that its run reads. */
@@ -319,8 +321,15 @@ export async function runOpenTurn(
                 : { release: (client: TransactionQuerier) => transport.release?.(client, release) ?? okAsync<"released", DbError>("released") };
         const write =
             startSeq === undefined
-                ? { opening: presentFirst(pending, "the pending turn"), rounds: pending.slice(1), items: transport.items, ...closing, ...releasing }
-                : { startSeq, rounds: pending, items: transport.items, ...closing, ...releasing };
+                ? {
+                      opening: presentFirst(pending, "the pending turn"),
+                      rounds: pending.slice(1),
+                      items: transport.items,
+                      turnId: transport.turnId,
+                      ...closing,
+                      ...releasing,
+                  }
+                : { startSeq, rounds: pending, items: transport.items, turnId: transport.turnId, ...closing, ...releasing };
         return (await transport.durably("chat-turn.write", async () => await history.writeTurn(turn.threadId, write))).match(
             (written) => {
                 pending = [];

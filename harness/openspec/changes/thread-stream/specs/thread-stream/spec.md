@@ -1,0 +1,94 @@
+# Thread Stream
+
+## Purpose
+
+One stream for each thread that a host keeps open across turns. It carries the turns of the thread with their frames, the delivery state of each inbox item, and the state of each background call. A reader continues from a cursor after a reconnect.
+
+## ADDED Requirements
+
+### Requirement: A host reads the events of a thread in order
+
+`ChatTurns.readThread(threadId, { after?, signal })` MUST yield the events of the thread in order: `turn-started`, each frame of the turn, `turn-ended`, `item`, and `background-item`. Each event MUST carry the turn id when it belongs to a turn, and the cursor after it. The read MUST take a turn in flight from the claim of the thread before the turn has a record. The read MUST follow a turn in flight live, it MUST wait for the next turn after a turn ends, and it MUST end when the signal aborts.
+
+#### Scenario: A reader sees a wake turn live
+
+- **GIVEN** a reader of a thread with no turn in flight
+- **WHEN** a `call.done` item starts the turn `notify-<itemId>`
+- **THEN** the reader yields `turn-started` with the origin `notification`, then the frames of that turn, then `turn-ended`
+
+#### Scenario: A reader sees two turns in order
+
+- **GIVEN** a reader that started before a user turn
+- **WHEN** the user turn ends and a second user turn starts
+- **THEN** the reader yields the events of the first turn, then `turn-started` of the second turn, with no frame of the second turn before the `turn-ended` of the first
+
+### Requirement: Each turn event names its turn
+
+`turn-started` MUST carry the turn id, its origin, and its open time. `turn-ended` MUST carry the turn id and the outcome of the turn. A frame event MUST carry the turn id and the frame as the turn stream holds it.
+
+#### Scenario: The start and the end of a turn
+
+- **WHEN** a user turn opens and later ends with `ok`
+- **THEN** the reader yields `turn-started` with the origin `user` and the open time, and `turn-ended` with the outcome `ok`
+
+### Requirement: A read continues from a cursor
+
+The cursor MUST hold the id of the turn, the frame offset inside the turn, the sequence of the last item event, and the sequence of the last background event. The frame offset after the `turn-ended` of a turn MUST be `-1`. A read with `after` MUST yield no event at or before the cursor, and it MUST yield each event after it. A read with `after` inside a turn MUST continue the stream of that turn at the frame offset, also when the turn has no record. A read with no `after` MUST start at the turn in flight or at the next turn, and it MUST yield the live background items first as a snapshot.
+
+#### Scenario: A reconnect replays nothing twice
+
+- **GIVEN** a reader that received 10 frames of a turn and stopped
+- **WHEN** a new read starts with the cursor of the tenth frame
+- **THEN** the read yields the eleventh frame first
+
+#### Scenario: A reconnect inside a turn with no record
+
+- **GIVEN** a cursor inside the first request of a turn, before its record exists
+- **WHEN** a read starts with that cursor
+- **THEN** the read yields the next frame of that turn, and no `turn-started`
+
+#### Scenario: A cursor from a closed turn
+
+- **GIVEN** a cursor at the `turn-ended` of a turn, and a later turn
+- **WHEN** a read starts with that cursor
+- **THEN** the read yields the `turn-started` of the later turn first
+
+### Requirement: An item event gives the delivery state of a message
+
+The stream MUST yield `item` with the item id, its kind, and its state for each change: `queued` when the put lands, `taken` with the turn id and the step when a turn takes it, `withdrawn` when a stop withdraws it, `returned` when a stop returns it to the inbox.
+
+#### Scenario: A queued message is taken at a boundary
+
+- **GIVEN** a running turn, and a message that `open` queued
+- **WHEN** the turn takes the message at its next step boundary
+- **THEN** the stream yields `item` with the state `taken`, the turn id, and the step, after the frames of the request before the boundary
+
+### Requirement: A background event gives the descriptor of a call
+
+The stream MUST yield `background-item` with the descriptor of a background call when its row changes: at the promote, at each end state, and at a stop. The descriptor MUST hold the id, the short id, the kind (`call` or `child`), the state, the title, the start time, the deadline when one exists, the end time when ended, the tool call id, the turn id, the id of the turn that took its end item when known, and the permitted actions.
+
+#### Scenario: A promote and an end
+
+- **GIVEN** a reader of a thread, and a turn with a running call
+- **WHEN** a message promotes the call, and later the call ends
+- **THEN** the stream yields `background-item` with the state `running`, then `background-item` with the state `done`, the end time, and the summary as the detail
+
+### Requirement: A host lists the background items of a thread
+
+`ChatTurns.backgroundOf(threadId)` MUST give the descriptors of the running calls of the thread and of the calls that ended in the last 24 hours, newest first, at most 50. The read MUST be bounded by an index on the thread.
+
+#### Scenario: The first paint of a thread
+
+- **GIVEN** a thread with two running calls and one call that ended an hour ago
+- **WHEN** the host lists the background items
+- **THEN** the list holds the three descriptors, the running ones first
+
+### Requirement: The thread signal wakes a reader
+
+A thread signal MUST go out after the commit of a turn record open, a turn record close, an item state change, and a background call change. A reader of the thread MUST wake on the signal, and it MUST run a fallback read on a timer.
+
+#### Scenario: A reader in another process wakes
+
+- **GIVEN** a reader of a thread in one process
+- **WHEN** a turn starts on the thread in another process
+- **THEN** the reader yields `turn-started` within 100 ms
