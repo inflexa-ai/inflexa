@@ -200,6 +200,8 @@ export function inProcessChatTurns(deps: RunChatTurnDeps): ChatTurns {
         stopCall: () => Promise.resolve({ kind: "not_found" }),
         readCall: async function* () {},
         backgroundOf: () => Promise.resolve([]),
+        // A turn in the process of a test takes its message at the open, thus no message waits.
+        withdraw: () => Promise.resolve({ kind: "not_found" }),
         // The thread stream reads the durable stream of each turn, and a turn in the process of a test has none.
         readThread: () => {
             throw new Error("A turn in the process of a test has no thread stream.");

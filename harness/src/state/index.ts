@@ -39,6 +39,8 @@ export type {
     RunArtifactCount,
 } from "./artifacts.js";
 
+export { readThreadMandate, setThreadMandate, type ThreadMandate } from "./thread-mandate.js"; // oss-core-managed-ok: thread-mandate ledger (nullable; OSS leaves null)
+
 export {
     insertRun,
     reserveRunById,

@@ -20,9 +20,25 @@
 
 ### Requirement: The turn record names its turn
 
-The record of a turn in `cortex_thread_turns` MUST hold the id of the turn workflow from its open. A record stored before this change has no turn id, and a thread reader MUST give its frames from the stored display.
+The record of a turn in `cortex_thread_turns` MUST hold the id of the turn workflow from its open. A record stored before this change has no turn id. A thread reader starts at the turn in flight or at the next turn, thus it never yields such a record.
 
 #### Scenario: The record of a wake turn
 
 - **WHEN** the turn `notify-<itemId>` opens
 - **THEN** its turn record holds the turn id and the origin `notification`
+
+### Requirement: The host withdraws a queued message
+
+`ChatTurns.withdraw(threadId, messageId)` MUST withdraw a message of a person that is still new in the inbox of the thread, and it MUST send the signal of the thread. A message that a turn took MUST give `not_new`, and an id that names no message of the thread MUST give `not_found`.
+
+#### Scenario: The person takes back a queued message
+
+- **GIVEN** a running turn, and a message `m-2` that `open` queued
+- **WHEN** the host withdraws `m-2`
+- **THEN** the result is `withdrawn`, the thread stream yields `item` with the state `withdrawn`, and no turn takes `m-2`
+
+#### Scenario: A taken message stays
+
+- **GIVEN** a message that a turn took at a boundary
+- **WHEN** the host withdraws it
+- **THEN** the result is `not_new`
