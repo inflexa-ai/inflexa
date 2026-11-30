@@ -185,7 +185,7 @@ export function readChatTurn(
 /**
  * `POST {T}/chat`: send a message to a thread. The answer comes when the message opened a turn (`started`) or joined the
  * inbox of the turn that runs (`queued`), and it carries no frame. The first message on an absent thread id makes the
- * thread, and no other route makes one. A resend with the same `messageId` changes nothing. A refusal is an error: 404
+ * thread, and no other route makes one. A refusal is an error: 404
  * `not_found` for a thread of a different analysis or for an archived thread, 500 for a turn that could not start.
  */
 export function sendMessage(

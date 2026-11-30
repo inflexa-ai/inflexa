@@ -90,7 +90,7 @@ export type MessageList = Omit<ListEnvelope<"messages", ChatMessage>, "total"> &
     before: string | null;
 };
 
-/** The body of `POST {T}/chat`. The client mints `messageId`, thus a resend of the same message changes nothing. */
+/** The body of `POST {T}/chat`. The client mints `messageId`. */
 export type SendMessageRequest = {
     messageId: string;
     message: string;
