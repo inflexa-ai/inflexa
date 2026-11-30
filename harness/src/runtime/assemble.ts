@@ -20,7 +20,7 @@ import { err, ok, type Result, type ResultAsync } from "neverthrow";
 import { createConversationAgent, type ConversationAgentDeps } from "../agents/conversation-agent.js";
 import { createReportSessionAgent } from "../agents/report-session-agent.js";
 import { approvePlan, type ApprovePlanInput, type ApprovePlanRefusal, type PlanApproval } from "../app/approve-plan.js";
-import { registerChatTurns, type ChatTurns } from "../app/chat-turn-workflow.js";
+import { registerChatTurns, type ChatTurns, type OnTurnStarted } from "../app/chat-turn-workflow.js";
 import type { CredentialFor } from "../loop/turn-credentials.js";
 import { createSignalListener, type SignalListener } from "../inbox/signals.js";
 import { createWork, type WorkSurface } from "../app/work.js";
@@ -269,6 +269,8 @@ export type CoreRuntimeDeps = {
      * with the cause `credential` before its next model call, until a resume gives a credential.
      */
     readonly credentialFor?: CredentialFor;
+    /** The hook at the start of each chat turn. Absent: each turn starts. */
+    readonly onTurnStarted?: OnTurnStarted;
     /** The delays of the timer of an outage, for each kind of work. Absent: the default of the pause. */
     readonly pauseRetryDelaysMs?: readonly number[];
     /**
@@ -593,6 +595,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         usageRecorder,
         askGateway,
         credentialFor: deps.credentialFor,
+        onTurnStarted: deps.onTurnStarted,
         pauseRetryDelaysMs,
     });
 

@@ -73,7 +73,7 @@ import {
     type RunChatTurnDeps,
     type TurnTransport,
 } from "./chat-turn.js";
-import { CHAT_STREAM_KEY, createTurnStreamWriter, readChatTurn, type TurnFrame } from "../loop/chat-stream.js";
+import { CHAT_STREAM_KEY, createTurnStreamWriter, readChatTurn, type TurnFrame, type TurnStreamWriter } from "../loop/chat-stream.js";
 import { credentialGuard, liveAuth, turnCredentials, withRootTurn, type CredentialFor } from "../loop/turn-credentials.js";
 import { assembleMessages, loadHistoryView, sanitizedUserMessage } from "./message-assembly.js";
 
@@ -121,6 +121,17 @@ export type ChatTurnEnd = {
     /** True when rows of the turn or its close did not land. */
     readonly storeFailed?: boolean;
 };
+
+/**
+ * The hook of the host at the start of a turn, a turn of a person and a wake turn alike. The process that runs the turn
+ * calls it one time, before the first model request. A throw fails the turn before its open, and the turn writes no row.
+ */
+export type OnTurnStarted = (turn: {
+    readonly analysisId: string;
+    readonly threadId: string;
+    readonly turnId: string;
+    readonly origin: TurnOrigin;
+}) => void | Promise<void>;
 
 /** The values of a turn that a host opens. */
 export type OpenChatTurnRequest = {
@@ -214,10 +225,15 @@ export type ChatTurnWorkflowDeps = RunChatTurnDeps & {
     readonly backgroundDeadlineMs?: number;
     /** The cap of the wake turns of a thread in each hour. Absent: {@link DEFAULT_WAKE_CAP_PER_HOUR}. */
     readonly wakeCapPerHour?: number;
+    /** See {@link OnTurnStarted}. Absent: each turn starts. */
+    readonly onTurnStarted?: OnTurnStarted;
 };
 
 /** The wait of a wake turn before its first take, thus a burst of items gives one turn. */
 const WAKE_COALESCE_MS = 300;
+
+/** The patch of the turn body that calls the turn-start hook. A turn that started before it replays with no call. */
+const TURN_STARTED_PATCH = "turn-started-hook";
 
 /** The patch of the turn body that takes the inbox. A turn that started before it replays with no take. */
 const THREAD_INBOX_PATCH = "thread-inbox";
@@ -320,14 +336,14 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
      * the hour first. It runs outside each DBOS context, thus the turn is no child of the work that woke it.
      */
     async function wakeThread(threadId: string): Promise<void> {
-        const hasCredential = (thread: string): boolean => {
-            try {
-                return turnCredentials.of({ threadId: thread }) !== undefined;
-            } catch (error) {
-                logger.warn("the credential of a thread could not be read", { threadId: thread, ...logger.errorFields(error) });
-                return false;
-            }
-        };
+        // The function of the host can be async, thus the claim reads its answer from before the transaction.
+        let credential = false;
+        try {
+            credential = (await turnCredentials.resolve({ threadId })) !== undefined;
+        } catch (error) {
+            logger.warn("the credential of a thread could not be read", { threadId, ...logger.errorFields(error) });
+        }
+        const hasCredential = (): boolean => credential;
         let turnId: string | undefined;
         for (let pass = 0; pass < WAKE_CLAIM_PASSES && turnId === undefined; pass += 1) {
             const claim = await claimThreadForWake(deps.pool, {
@@ -640,6 +656,14 @@ type TurnWorkflowDeps = ChatTurnWorkflowDeps & {
 };
 
 async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, signal: AbortSignal): Promise<ChatTurnEnd> {
+    // The sync reads of the turn, its tools, and its background calls take the credential from the cache of the process.
+    // A host whose function is async fills that cache here. The read is not durable, thus a recovery reads it again.
+    try {
+        await turnCredentials.resolve({ threadId: input.threadId, turnId: input.turnId });
+    } catch (error) {
+        const logger = (deps.logger ?? createNoopLogger()).named("harness.chat");
+        logger.warn("the credential of a turn could not be read", { threadId: input.threadId, turnId: input.turnId, ...logger.errorFields(error) });
+    }
     const turnAgent = deps.agents.forThread(input.threadType);
     if (turnAgent.isErr()) throw new Error(`No agent is registered for the thread type "${input.threadType}".`);
     // The tools of the turn come from the catalog of the moment. A recovery builds them again from the catalog of
@@ -682,6 +706,11 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
     });
     const writer = createTurnStreamWriter(rootSource, (frame) => recorder.observe(frame));
     const woken = input.origin === "notification";
+    // The hook runs in a step, thus a recovery reads its recorded answer and takes the same branch.
+    if (await DBOS.patch(TURN_STARTED_PATCH)) {
+        const refusal = await DBOS.runStep(() => turnStartRefusal(deps, input), { name: "chat-turn.started" });
+        if (refusal !== undefined) return refuseTurn(deps, input, writer, rootSource, refusal);
+    }
     // A wake turn writes no user message: its first frame is the assistant message, and it carries the origin.
     if (!woken) {
         await writer.write({
@@ -833,6 +862,53 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
     if (inboxOn) await runOutside(() => deps.wakeThread(input.threadId));
     return chatTurnEndOf(ran);
 }
+
+/** The answer of the turn-start hook of the host: `undefined` when the turn can start, else the text of the refusal. */
+async function turnStartRefusal(deps: TurnWorkflowDeps, input: ChatTurnInput): Promise<string | undefined> {
+    if (deps.onTurnStarted === undefined) return undefined;
+    try {
+        await deps.onTurnStarted({ analysisId: input.analysisId, threadId: input.threadId, turnId: input.turnId, origin: input.origin ?? "user" });
+        return undefined;
+    } catch (cause) {
+        const logger = (deps.logger ?? createNoopLogger()).named("harness.chat");
+        logger.warn("the host refused the start of a turn", { threadId: input.threadId, turnId: input.turnId, ...logger.errorFields(cause) });
+        return "The host refused the start of the turn.";
+    }
+}
+
+/**
+ * End a turn that the host refused before its open: the turn wrote no row. The message of a person goes out of the
+ * inbox, and the items of a wake turn wait for the next turn of a person, thus no wake starts the refused turn again.
+ */
+async function refuseTurn(
+    deps: TurnWorkflowDeps,
+    input: ChatTurnInput,
+    writer: TurnStreamWriter,
+    rootSource: EventSource,
+    reason: string,
+): Promise<ChatTurnEnd> {
+    await DBOS.runStep(
+        async () => {
+            if (input.origin === "notification") unwrapOrThrow(await holdWakeItem(deps.pool, input.threadId, input.turnId));
+            else if (input.openingItemId !== undefined) unwrapOrThrow(await withdrawItem(deps.pool, input.threadId, input.openingItemId));
+        },
+        { name: "chat-turn.refused" },
+    );
+    const ran: ChatTurnRan = {
+        kind: "ran",
+        outcome: { status: "failed", reason, code: TURN_START_REFUSED, cause: undefined },
+        opened: false,
+        durationMs: Date.now() - input.startedAtMs,
+    };
+    await writer.write(endFrameOf(ran, rootSource));
+    await writer.settle();
+    await closeDurableStream(CHAT_STREAM_KEY, "error");
+    await DBOS.runStep(async () => void unwrapOrThrow(await releaseThread(deps.pool, input.threadId, input.turnId, "always")), { name: "chat-turn.release" });
+    return chatTurnEndOf(ran);
+}
+
+/** The code of a turn that the turn-start hook of the host refused. */
+export const TURN_START_REFUSED = "turn_start_refused";
 
 /** The last frame of a turn that ran: `error` for a failed turn, else `finish` with the stop reason of the turn. */
 export function endFrameOf(ran: ChatTurnRan, rootSource: EventSource): ChatErrorEvent | FinishEvent {
