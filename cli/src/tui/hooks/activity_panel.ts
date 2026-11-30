@@ -9,6 +9,7 @@ import { getLogger } from "../../lib/log.ts";
 import type { Workspace } from "../contexts/workspace.ts";
 import type { Notice } from "../theme.ts";
 import { bootState } from "./boot.ts";
+import { stopBackgroundItem, type BackgroundOpts } from "./background.ts";
 import { notify, type NotifyOptions } from "./notice.ts";
 import { activeSubjects, refreshSidebarData, RUN_STATUS_TERMINAL, type PanelSubject } from "./sidebar_live.ts";
 import { isKnownPart } from "../../modules/harness/chat_printer.ts";
@@ -36,7 +37,18 @@ import { present } from "../../lib/present.ts";
  * focused profile out from under the reader mid-flight; the analysis is the thing the reader focused.
  */
 function subjectKey(subject: PanelSubject): string {
-    return subject.kind === "run" ? `run:${subject.run.runId}` : `profile:${subject.profile.analysisId}`;
+    switch (subject.kind) {
+        case "run":
+            return `run:${subject.run.runId}`;
+        case "call":
+            return `call:${subject.call.id}`;
+        case "profile":
+            return `profile:${subject.profile.analysisId}`;
+        default: {
+            const exhaustive: never = subject;
+            throw new Error(`unhandled panel subject: ${JSON.stringify(exhaustive)}`);
+        }
+    }
 }
 
 /** The focused subject's key, or null before the user has chosen one (the panel then shows the first active subject). */
@@ -101,9 +113,19 @@ export const focusedSubject = createMemo((): PanelSubject | null => {
 const focusedStreamId = createMemo((): string | null => {
     const subject = focusedSubject();
     if (!subject) return null;
-    // A ternary rather than a switch so a third subject kind is a compile error here (the profile arm
-    // would stop narrowing) instead of silently resolving to no stream.
-    return subject.kind === "run" ? subject.run.runId : subject.profile.workflowId;
+    switch (subject.kind) {
+        case "run":
+            return subject.run.runId;
+        case "profile":
+            return subject.profile.workflowId;
+        // A background call reports no step activity: its tool block in the transcript shows what it does.
+        case "call":
+            return null;
+        default: {
+            const exhaustive: never = subject;
+            throw new Error(`unhandled panel subject: ${JSON.stringify(exhaustive)}`);
+        }
+    }
 });
 
 /**
@@ -337,6 +359,18 @@ export function watchActivityPanel(workspace: Workspace, opts: ActivityPanelOpts
     createEffect(() => {
         if (activeSubjectCount() === 0) setDismissed(false);
     });
+}
+
+/**
+ * Stop the background call that the panel shows. Its turn runs on. Returns at once when no analysis is open or when
+ * the panel shows a different kind of work. A stop needs no confirmation: the call ends as `canceled`, and its turn
+ * reads that end.
+ */
+export async function stopFocusedCall(analysisId: string | null, opts?: BackgroundOpts): Promise<void> {
+    if (analysisId === null) return;
+    const subject = focusedSubject();
+    if (subject?.kind !== "call") return;
+    await stopBackgroundItem(analysisId, subject.call, opts);
 }
 
 /** The run an abort names: captured when the action starts, so the confirmation and the cancel use these values only. */

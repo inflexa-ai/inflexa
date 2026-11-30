@@ -1,4 +1,5 @@
 import type { TurnStatus, TurnSummary } from "../api/conversation.ts";
+import { runAfter } from "../lib/timer.ts";
 
 // The turn registry of the server (draft section 3): each chat turn that runs, with the controller that
 // stops it, and the summaries of the newest ended turns. It is process memory: the harness keeps the turn
@@ -28,6 +29,8 @@ const ended = new Map<string, TurnSummary>();
 // The stop of the server sets it, and nothing clears it: a server that stops takes no new turn.
 let refusing = false;
 const idleWaiters: (() => void)[] = [];
+// The waiters for the end of each running turn, by turn id.
+const endWaiters = new Map<string, (() => void)[]>();
 
 /**
  * Hold the place of a turn that opens now, thus a stop of the server waits for it. Call the release one time, after
@@ -69,7 +72,26 @@ export function endTurn(turnId: string, ending: TurnEnding, endedAt: Date): void
         if (ended.size <= ENDED_TURN_LIMIT) break;
         ended.delete(oldest);
     }
+    for (const release of endWaiters.get(turnId) ?? []) release();
+    endWaiters.delete(turnId);
     releaseIdleWaiters();
+}
+
+/**
+ * Settles when the running turn `turnId` ends, or after `timeoutMs`. At once when the registry holds no running turn
+ * with this id. A client reads the end of a turn from the harness, and the registry records it a moment later.
+ */
+export function whenTurnEnds(turnId: string, timeoutMs: number): Promise<void> {
+    if (!running.has(turnId)) return Promise.resolve();
+    return new Promise((resolve) => {
+        const waiters = endWaiters.get(turnId) ?? [];
+        endWaiters.set(turnId, waiters);
+        const stopTimer = runAfter(timeoutMs, resolve, { unref: true });
+        waiters.push(() => {
+            stopTimer();
+            resolve();
+        });
+    });
 }
 
 /** From now on, the chat route refuses each new turn. The stop of the server calls it. */
@@ -163,6 +185,7 @@ export function hasRunningTurn(analysisId: string): boolean {
 export function __resetTurnsForTest(): void {
     running.clear();
     ended.clear();
+    endWaiters.clear();
     opening = 0;
     refusing = false;
     releaseIdleWaiters();

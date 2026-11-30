@@ -9,7 +9,7 @@ import type { DbError } from "../../../db/errors.ts";
 import { jsonBody } from "../../../test_support/response_body.ts";
 import { idleBoot } from "../../../test_support/server.ts";
 import type { ServerBoot } from "../../boot.ts";
-import { DEFAULT_PAUSED_WORK_ROUTE_OPTS, pausedWorkCollectionRoutes, pausedWorkRoutes, type PausedWorkRouteOpts } from "../paused_work.ts";
+import { DEFAULT_PAUSED_WORK_ROUTE_OPTS, pausedWorkCollectionRoutes, pausedWorkRoutes, workRoutes, type PausedWorkRouteOpts } from "../paused_work.ts";
 
 // The routes alone, mounted under the path of the app, with no bearer check: `app.test.ts` covers that. No cli test
 // reaches Postgres, thus the paused work of the runtime is a fake over items in memory. A test that computes on a
@@ -64,13 +64,15 @@ const PAUSED_RUN: Work = {
 /** A fake of the paused work of the runtime, with each resume that it got. */
 function fakePausedWork(
     items: Work[],
-): WorkSurface & { resumed: { session: ChatTurnSession; workId: string }[]; held: string[]; listed: (string | undefined)[] } {
+): WorkSurface & { resumed: { session: ChatTurnSession; workId: string }[]; held: string[]; stopped: string[]; listed: (string | undefined)[] } {
     const resumed: { session: ChatTurnSession; workId: string }[] = [];
     const held: string[] = [];
+    const stopped: string[] = [];
     const listed: (string | undefined)[] = [];
     return {
         resumed,
         held,
+        stopped,
         listed,
         list: (analysisId) => {
             listed.push(analysisId);
@@ -78,7 +80,12 @@ function fakePausedWork(
         },
         listByAnalyses: () => Promise.resolve([]),
         threadsWaitingForPerson: () => Promise.resolve([]),
-        stop: () => Promise.resolve({ kind: "not_found" }),
+        stop: (session, workId) => {
+            const work = items.find((item) => item.workId === workId && item.analysisId === session.scope.analysisId);
+            if (work === undefined) return Promise.resolve({ kind: "not_found" });
+            stopped.push(workId);
+            return Promise.resolve({ kind: "stopped", work });
+        },
         resume: (session, workId) => {
             resumed.push({ session, workId });
             const work = items.find((item) => item.workId === workId && item.analysisId === session.scope.analysisId);
@@ -386,5 +393,65 @@ describe("with no runtime", () => {
         const app = appWith(idleBoot());
         expect((await app.request("")).status).toBe(503);
         expect((await app.request("/run-1/resume", { method: "POST" })).status).toBe(503);
+    });
+});
+
+/** A background call that a message moved out of its turn. */
+const BACKGROUND_CALL: Work = {
+    workId: "call-1",
+    kind: "call",
+    analysisId: A,
+    threadId: "thread-1",
+    userId: null,
+    waiting: [],
+    call: { tool: "execute_command", turnId: "turn-1", startedAt: PAUSED_AT },
+};
+
+/** The work routes under the mount path of the app. */
+function workAppWith(boot: ServerBoot<Handle>): { request: (path: string, init?: RequestInit) => Promise<Response> } {
+    const app = new Hono();
+    app.route("/api/v1/analyses/:analysisId/work", workRoutes(boot, DEFAULT_PAUSED_WORK_ROUTE_OPTS));
+    return { request: async (path, init) => app.request(`/api/v1/analyses/${A}/work${path}`, init) };
+}
+
+const workBody = z.looseObject({ total: z.number(), work: z.array(z.looseObject({ workId: z.string(), kind: z.string() })) });
+
+describe("GET {A}/work", () => {
+    test("gives each active work of the analysis, the work that runs and the work that waits", async () => {
+        const running: Work = { workId: "run-running", kind: "run", analysisId: A, userId: null, waiting: [] };
+        const work = fakePausedWork([BACKGROUND_CALL, running, PAUSED_RUN, { ...PAUSED_RUN, workId: "run-elsewhere", analysisId: "analysis-2" }]);
+        const body = workBody.parse(await jsonBody(workAppWith(readyBoot(work)).request("")));
+
+        expect(body.work.map((item) => [item.workId, item.kind])).toEqual([
+            ["call-1", "call"],
+            ["run-running", "run"],
+            ["run-1", "run"],
+        ]);
+        expect(body.total).toBe(3);
+        expect(work.listed).toEqual([A]);
+    });
+});
+
+describe("POST {A}/work/:workId/stop", () => {
+    test("stops a background call and names its kind", async () => {
+        const work = fakePausedWork([BACKGROUND_CALL]);
+        const response = await workAppWith(readyBoot(work)).request("/call-1/stop", { method: "POST" });
+
+        expect(response.status).toBe(200);
+        expect(await jsonBody(response)).toEqual({ workId: "call-1", kind: "call" });
+        expect(work.stopped).toEqual(["call-1"]);
+    });
+
+    test("an id that no active work of the analysis has gives 404 `not_found`", async () => {
+        const work = fakePausedWork([{ ...BACKGROUND_CALL, analysisId: "analysis-2" }]);
+        const response = await workAppWith(readyBoot(work)).request("/call-1/stop", { method: "POST" });
+
+        expect(response.status).toBe(404);
+        expect(await response.json()).toMatchObject({ error: "not_found" });
+        expect(work.stopped).toEqual([]);
+    });
+
+    test("gives 503 `unavailable` with no runtime", async () => {
+        expect((await workAppWith(idleBoot()).request("/call-1/stop", { method: "POST" })).status).toBe(503);
     });
 });

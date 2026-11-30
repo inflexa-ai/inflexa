@@ -73,10 +73,10 @@ async function chatTurn(analysisId: string, threadId: string, script: readonly S
                 usageRecorder: createUsageRecorder(),
             }),
             session: buildChatSession(analysisId, threadId),
-            emit: () => {},
             signal: new AbortController().signal,
             analysisId,
             threadId,
+            messageId: "m-1",
             userInput: "go",
         },
         // No identity: these cases are about the usage ledger, thus the turn stamps no author.

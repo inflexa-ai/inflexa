@@ -234,3 +234,37 @@ describe("ToolBlock resize subscription", () => {
         expect(await resizeListeners(12)).toBe(await resizeListeners(1));
     });
 });
+
+describe("ToolBlock background states", () => {
+    test("a call in the background reads `runs in the background`", async () => {
+        const frame = await frameWith(
+            () => <ToolBlock name="execute_command" status="background" background={{ state: "running" }} />,
+            80,
+            4,
+            "execute_command",
+        );
+        expect(frame).toContain("runs in the background");
+    });
+
+    test("a background call that ended names the turn that took its end", async () => {
+        const frame = await frameWith(
+            () => <ToolBlock name="execute_command" status="background" background={{ state: "done", endedTurn: 4 }} />,
+            80,
+            4,
+            "execute_command",
+        );
+        expect(frame).toContain("ended, see turn 4");
+        expect(frame).not.toContain("runs in the background");
+    });
+
+    test("a background call that failed says so, with no turn when the transcript does not show it", async () => {
+        const frame = await frameWith(
+            () => <ToolBlock name="execute_command" status="background" background={{ state: "failed" }} />,
+            80,
+            4,
+            "execute_command",
+        );
+        expect(frame).toContain("failed");
+        expect(frame).not.toContain("see turn");
+    });
+});

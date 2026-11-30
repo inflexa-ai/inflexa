@@ -1,10 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { ok } from "neverthrow";
-import type { ChatFrame } from "@inflexa-ai/harness/contracts/index.js";
-
-import { TURN_ID_HEADER } from "../../api/conversation.ts";
 import type { ClientOpts } from "../api.ts";
-import { createChatTurn, fetchMessages, fetchThread, fetchThreads } from "../conversation.ts";
+import { fetchMessages, fetchThread, fetchThreads, sendMessage } from "../conversation.ts";
 
 const BASE = "http://127.0.0.1:8436";
 
@@ -23,32 +20,17 @@ function withFetch(respond: () => Response): { opts: ClientOpts; urls: string[] 
     };
 }
 
-function sse(frames: unknown[], headers: Record<string, string>): Response {
-    const body = frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join("");
-    return new Response(body, { headers: { "Content-Type": "text/event-stream", ...headers } });
-}
-
-describe("createChatTurn", () => {
-    test("gives the turn id of the response header and the frames of the stream", async () => {
-        const finish: ChatFrame = { type: "finish", source: { agentId: "chat", callPath: ["chat"] }, finishReason: "stop" };
-        const { opts, urls } = withFetch(() => sse([finish], { [TURN_ID_HEADER]: "turn-1" }));
-        const stream = (await createChatTurn("a 1", { threadId: "t1", message: "hi" }, opts))._unsafeUnwrap();
-        expect(stream.turnId).toBe("turn-1");
-        const frames = [];
-        for await (const item of stream.frames) frames.push(item._unsafeUnwrap());
-        expect(frames).toEqual([finish]);
-        expect(urls).toEqual([`${BASE}/api/v1/analyses/a%201/chat`]);
+describe("sendMessage", () => {
+    test("posts the message id and the text to the chat route of the thread, and gives the disposition", async () => {
+        const { opts, urls } = withFetch(() => Response.json({ messageId: "m-1", turnId: "turn-1", disposition: "queued" }, { status: 202 }));
+        const sent = (await sendMessage("a 1", "t1", { messageId: "m-1", message: "hi" }, opts))._unsafeUnwrap();
+        expect(sent).toEqual({ messageId: "m-1", turnId: "turn-1", disposition: "queued" });
+        expect(urls).toEqual([`${BASE}/api/v1/analyses/a%201/threads/t1/chat`]);
     });
 
-    test("a stream with no turn id is a `bad_json` error, because no client could abort the turn", async () => {
-        const { opts } = withFetch(() => sse([], {}));
-        const e = (await createChatTurn("a1", { threadId: "t1", message: "hi" }, opts))._unsafeUnwrapErr();
-        expect(e).toMatchObject({ type: "bad_json", detail: `the chat stream has no ${TURN_ID_HEADER} header` });
-    });
-
-    test("a refusal before the turn opens is the `http` error of its JSON body", async () => {
+    test("a refusal is the `http` error of its JSON body", async () => {
         const { opts } = withFetch(() => Response.json({ error: "not_found", message: "Thread not found." }, { status: 404 }));
-        const e = (await createChatTurn("a1", { threadId: "t1", message: "hi" }, opts))._unsafeUnwrapErr();
+        const e = (await sendMessage("a1", "t1", { messageId: "m-1", message: "hi" }, opts))._unsafeUnwrapErr();
         expect(e).toEqual({ type: "http", status: 404, body: { error: "not_found", message: "Thread not found." } });
     });
 });

@@ -3,7 +3,6 @@ import {
     createThreadHistory,
     makeLocalAuth,
     type AgentFinish,
-    type ChatFrame,
     type ChatTurnEnd,
     type ChatTurns,
     type ChatTurnSession,
@@ -20,7 +19,7 @@ import { currentUserEmail } from "../auth/whoami.ts";
 import { enterChatTurn } from "./agent_switch.ts";
 
 // The headless chat turn engine that the chat route of the local server runs. It opens the turn workflow of the
-// harness, gives the frames of the turn to the surface, and maps the outcome. It does no terminal output.
+// harness, waits for its end, and maps the outcome. A client reads the frames from the stream of the thread.
 
 /**
  * What one whole turn spent, per quantity — the harness's own rollup shape, carried
@@ -77,8 +76,8 @@ export type TurnOutcome =
     | { readonly kind: "prepare_failed"; readonly cause: unknown }
     | { readonly kind: "thread_gone" }
     | { readonly kind: "agent_unresolved"; readonly threadType: ThreadType }
-    /** A turn runs on the thread, and the harness gave the message to that turn. */
-    | { readonly kind: "queued"; readonly turnId: string };
+    /** A turn runs on the thread, and the harness put the message into the inbox of that turn. */
+    | { readonly kind: "queued"; readonly turnId: string; readonly itemId: string };
 
 /** The values of one chat turn. */
 export type RunChatTurnArgs = {
@@ -89,19 +88,19 @@ export type RunChatTurnArgs = {
      * sets the provenance from the agent of the thread.
      */
     readonly session: ChatTurnSession;
-    /** The live frame sink of the surface. The end frame of the turn does not reach it, because the caller sends its own. */
-    readonly emit: (frame: ChatFrame) => void;
     /** The abort of the turn, which the caller owns. It stops the turn. */
     readonly signal: AbortSignal;
     /** The resolved analysis this turn is scoped to (ownership check + context load). */
     readonly analysisId: string;
     /** The conversation thread this turn appends to. */
     readonly threadId: string;
+    /** The id that the client minted for the message. */
+    readonly messageId: string;
     /** The sanitized user input opening the turn. */
     readonly userInput: string;
     /**
      * Runs one time when the turn is open, with the id of the turn. A refusal never calls it. The chat route of
-     * the server registers the turn and sends its stream headers at this moment.
+     * the server registers the turn and answers the client at this moment.
      */
     readonly onOpened?: (turnId: string) => void;
 };
@@ -135,7 +134,7 @@ export function buildChatSession(analysisId: string, threadId?: string): ChatTur
  * caller renders the outcome.
  */
 export async function runChatTurn(args: RunChatTurnArgs, seams: ChatTurnSeams = realTurnSeams): Promise<TurnOutcome> {
-    const { chatTurns, session, emit, signal, analysisId, threadId, userInput, onOpened } = args;
+    const { chatTurns, session, signal, analysisId, threadId, userInput, onOpened } = args;
 
     // An agent switch requested during the turn waits for this token, and the `finally` lands it.
     const leaveChatTurn = enterChatTurn();
@@ -166,7 +165,7 @@ export async function runChatTurn(args: RunChatTurnArgs, seams: ChatTurnSeams = 
                 getLogger("harness").error({ threadType: started.threadType }, "chat turn agent unresolved");
                 return { kind: "agent_unresolved", threadType: started.threadType };
             case "queued":
-                return { kind: "queued", turnId: started.turnId };
+                return { kind: "queued", turnId: started.turnId, itemId: started.itemId };
             case "started":
                 break;
             default: {
@@ -183,15 +182,10 @@ export async function runChatTurn(args: RunChatTurnArgs, seams: ChatTurnSeams = 
         if (signal.aborted) stop();
         else signal.addEventListener("abort", stop, { once: true });
         try {
-            for await (const frame of chatTurns.read(turnId)) {
-                // The caller sends the end frame of the turn, with the remedy of a failure that it knows.
-                if (frame.type === "finish" || frame.type === "error") continue;
-                emit(frame);
-            }
+            return outcomeOfEnd(await chatTurns.outcome(turnId));
         } finally {
             signal.removeEventListener("abort", stop);
         }
-        return outcomeOfEnd(await chatTurns.outcome(turnId));
     } finally {
         leaveChatTurn();
     }

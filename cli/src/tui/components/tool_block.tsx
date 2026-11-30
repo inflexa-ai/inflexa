@@ -53,8 +53,13 @@ export type ToolBlockProps = {
     result?: string;
     /** Source filetype for syntax highlighting of `result` (e.g. `ts`). Absent for live harness tool events. */
     filetype?: string;
-    /** Lifecycle of the call. */
-    status: "running" | "ok" | "error" | "denied";
+    /** Lifecycle of the call. `background`: a message moved the call out of its turn, and {@link ToolBlockProps.background} tells its state. */
+    status: "running" | "ok" | "error" | "denied" | "background";
+    /**
+     * The state of a call with the status `background`: `running` until the call ends, then its end state. Absent: the
+     * call runs. `endedTurn` is the number of the turn that took the end of the call, when the transcript shows it.
+     */
+    background?: { readonly state: BackgroundCallState; readonly endedTurn?: number };
     /** Wall-clock duration in ms, shown beside a finished outcome; absent while running. */
     durationMs?: number;
     /**
@@ -83,8 +88,25 @@ export type ToolBlockProps = {
     inlineStatus?: boolean;
 };
 
+/** The state of a background call, as the harness descriptor names it. */
+export type BackgroundCallState = "running" | "done" | "failed" | "canceled" | "interrupted";
+
+/** The glyph, color role, and label of a call in the background: the work goes on apart from the turn, then it ends. */
+function backgroundView(background: ToolBlockProps["background"]): { glyph: string; role: "success" | "warning" | "error"; label: string } {
+    const state = background?.state ?? "running";
+    if (state === "running") return { glyph: GLYPHS.circleHalf, role: "warning", label: "runs in the background" };
+    const see = background?.endedTurn === undefined ? "" : `, see turn ${background.endedTurn}`;
+    if (state === "done") return { glyph: GLYPHS.check, role: "success", label: `ended${see}` };
+    if (state === "failed") return { glyph: GLYPHS.cross, role: "error", label: `failed${see}` };
+    return { glyph: GLYPHS.warning, role: "warning", label: `${state}${see}` };
+}
+
 /** The glyph, color role, and label for a tool call's lifecycle state. */
-function statusView(status: ToolBlockProps["status"]): { glyph: string; role: "success" | "warning" | "error"; label: string } {
+function statusView(
+    status: ToolBlockProps["status"],
+    background?: ToolBlockProps["background"],
+): { glyph: string; role: "success" | "warning" | "error"; label: string } {
+    if (status === "background") return backgroundView(background);
     if (status === "error") return { glyph: GLYPHS.cross, role: "error", label: "error" };
     // A refused approval takes the soft glyph, not the cross: nothing failed, the user declined.
     // Painting a decision as a fault tells them their own choice went wrong.
@@ -134,7 +156,7 @@ export function ToolBlock(props: ToolBlockProps): JSX.Element {
     const contentWidth = (): number => Math.max(MIN_CONTENT_WIDTH, dims().width - size.railWidth - space.md - size.gutter);
     const statusWidth = (): number => {
         if (!inline()) return 0;
-        const view = statusView(props.status);
+        const view = statusView(props.status, props.background);
         // space.md lead + single-cell glyph + separating space + label + duration. The glyph counts 1
         // because GLYPHS is curated to single-cell shapes — that is what keeps the gutter aligned.
         return space.md + 1 + 1 + cells(view.label) + cells(duration());
@@ -164,7 +186,9 @@ export function ToolBlock(props: ToolBlockProps): JSX.Element {
                         the whole line while the gutter stays intact. This holds on the reflowed form too —
                         moving the detail off the line shortens it but does not make right-alignment safe.
                         The two-space (space.md) lead sets it off from the preceding detail (or the name). */}
-                    <Fg role={statusView(props.status).role}>{`${" ".repeat(space.md)}${statusView(props.status).glyph} ${statusView(props.status).label}`}</Fg>
+                    <Fg role={statusView(props.status, props.background).role}>
+                        {`${" ".repeat(space.md)}${statusView(props.status, props.background).glyph} ${statusView(props.status, props.background).label}`}
+                    </Fg>
                     <Fg role="fgMuted">{duration()}</Fg>
                 </Show>
             </text>
@@ -235,7 +259,9 @@ export function ToolBlock(props: ToolBlockProps): JSX.Element {
             </Show>
             <Show when={!inline()}>
                 <text>
-                    <Fg role={statusView(props.status).role}>{`${statusView(props.status).glyph} ${statusView(props.status).label}`}</Fg>
+                    <Fg
+                        role={statusView(props.status, props.background).role}
+                    >{`${statusView(props.status, props.background).glyph} ${statusView(props.status, props.background).label}`}</Fg>
                     <Fg role="fgMuted">{duration()}</Fg>
                 </text>
             </Show>

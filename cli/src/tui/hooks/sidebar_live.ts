@@ -17,6 +17,7 @@ import { formatTokenFigure, formatTokenFigureLabelled } from "../../lib/usage_fo
 import type { Workspace } from "../contexts/workspace.ts";
 import type { RunStepView } from "../components/run_block.tsx";
 import { bootState, checkServer } from "./boot.ts";
+import { backgroundItems, refreshBackground, type BackgroundItem } from "./background.ts";
 import { otherClientTurn, pollOpenThread, watchPausedTurn } from "./conversation.ts";
 import { refreshPolledAsks } from "./asks.ts";
 import { refreshPausedWork } from "./pauses.ts";
@@ -161,7 +162,10 @@ export type ActiveRunProgressMap = ReadonlyMap<string, ActiveRunProgress>;
  * denominator, and making those optional on one shape would push a guard into every consumer while
  * leaving "a profile with three running steps" representable.
  */
-export type PanelSubject = { readonly kind: "run"; readonly run: ActiveRunProgress } | { readonly kind: "profile"; readonly profile: ActiveProfileProgress };
+export type PanelSubject =
+    | { readonly kind: "run"; readonly run: ActiveRunProgress }
+    | { readonly kind: "call"; readonly call: BackgroundItem }
+    | { readonly kind: "profile"; readonly profile: ActiveProfileProgress };
 
 const [profile, setProfile] = createSignal<ProfileSnapshot>({ kind: "not_ready" });
 const [runs, setRuns] = createSignal<RunsSnapshot>({ kind: "not_ready" });
@@ -182,7 +186,8 @@ export const activeRunProgress = activeRun;
 export const activeProfileProgress = activeProfile;
 
 /**
- * The live subjects the activity panel can show: every active run, then the running profile.
+ * The live subjects the activity panel can show: every active run, then each background call of the open thread that
+ * runs, then the running profile.
  *
  * Runs come FIRST, and that ordering is deliberate — it is the one place this module departs from
  * ordering by recency. The two kinds differ in PROVENANCE, not in recency: a profile is auto-triggered
@@ -196,6 +201,9 @@ export const activeProfileProgress = activeProfile;
  */
 export const activeSubjects = createMemo((): readonly PanelSubject[] => {
     const subjects: PanelSubject[] = [...activeRun().values()].map((run) => ({ kind: "run", run }));
+    for (const call of backgroundItems()) {
+        if (call.state === "running") subjects.push({ kind: "call", call });
+    }
     const profile = activeProfile();
     if (profile) subjects.push({ kind: "profile", profile });
     return subjects;
@@ -932,7 +940,10 @@ const realWatchSeams: WatchSeams = {
     refresh: refreshSidebarData,
     checkServer: () => checkServer(),
     pollThread: (analysisId, threadId) => pollOpenThread(analysisId, threadId),
-    pollPaused: (analysisId, threadId) => pollPausedWork(analysisId, threadId),
+    // The background calls ride the read of the paused work: both read the work of the analysis, at the same edges.
+    pollPaused: async (analysisId, threadId) => {
+        await Promise.all([pollPausedWork(analysisId, threadId), refreshBackground(analysisId, threadId)]);
+    },
     pollAsks: (analysisId) => refreshPolledAsks(analysisId),
     arm: (fn, ms) => runEvery(ms, fn),
 };

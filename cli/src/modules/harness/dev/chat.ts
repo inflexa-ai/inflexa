@@ -25,7 +25,7 @@ import type { AskReply, ThreadSummary, TurnSummary } from "../../../api/conversa
 import { DEFAULT_CLIENT_OPTS, describeClientError, type ClientError, type ClientOpts } from "../../../client/api.ts";
 import { resolveArtifacts } from "../../../client/artifacts.ts";
 import { resolveSingleAnalysisOrFail, type ContextFlags } from "../../../client/commands/analyses.ts";
-import { abortTurn, answerAsk, createChatTurn, fetchThread, fetchTurn } from "../../../client/conversation.ts";
+import { abortTurn, answerAsk, fetchEndedTurn, fetchThread, readChatTurn, sendMessage } from "../../../client/conversation.ts";
 import { fail } from "../../../lib/cli.ts";
 import { readChatTail } from "../../../lib/chat_tail.ts";
 import { getLogger } from "../../../lib/log.ts";
@@ -200,9 +200,16 @@ async function runTurn(printer: ChatPrinter, sink: ChatSink, analysisId: string,
     };
     process.on("SIGINT", onSigint);
     try {
-        const started = await createChatTurn(analysisId, { threadId, message: userInput });
-        if (started.isErr()) {
-            const e = started.error;
+        const sent = await sendMessage(analysisId, threadId, { messageId: randomUUIDv7(), message: userInput });
+        if (sent.isOk() && sent.value.disposition === "queued") {
+            sink.errLine("A turn runs on this thread. The message joined that turn.");
+            printer.finishTurn();
+            return forceStop ? "stop" : "continue";
+        }
+        const started = sent.asyncAndThen((answer) => readChatTurn(analysisId, threadId, answer.turnId).map((frames) => ({ turnId: answer.turnId, frames })));
+        const opened = await started;
+        if (opened.isErr()) {
+            const e = opened.error;
             sink.errLine(
                 e.type === "http" && e.status === 404
                     ? "This conversation thread is no longer available."
@@ -211,9 +218,9 @@ async function runTurn(printer: ChatPrinter, sink: ChatSink, analysisId: string,
             printer.finishTurn();
             return forceStop ? "stop" : "continue";
         }
-        turnId = started.value.turnId;
+        turnId = opened.value.turnId;
         if (aborting) sendAbort(turnId);
-        for await (const item of started.value.frames) {
+        for await (const item of opened.value.frames) {
             if (item.isErr()) {
                 if (item.error.type === "bad_json") getLogger("chat").warn({ detail: item.error.detail }, "chat frame dropped: it is not JSON");
                 else sink.errLine(`The stream of the turn broke: ${describeClientError(item.error)}`);
@@ -224,7 +231,7 @@ async function runTurn(printer: ChatPrinter, sink: ChatSink, analysisId: string,
             // The turn waits on the ask, thus the prompt holds the stream until the user answers.
             if (ask !== null) await answerPendingAsk(analysisId, ask, sink);
         }
-        (await fetchTurn(analysisId, threadId, turnId)).match(
+        (await fetchEndedTurn(analysisId, threadId, turnId)).match(
             (summary) => reportOutcome(summary, printer, sink),
             (e) => {
                 sink.errLine(`Could not read the outcome of the turn: ${describeClientError(e)}`);

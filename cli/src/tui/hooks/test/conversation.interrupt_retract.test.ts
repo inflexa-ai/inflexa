@@ -4,7 +4,6 @@ import { toChatFrame, type ChatMessage } from "@inflexa-ai/harness/contracts/ind
 
 import type { MessageList, RetractResponse, TurnSummary } from "../../../api/conversation.ts";
 import type { ClientError } from "../../../client/api.ts";
-import type { ChatTurnStream } from "../../../client/conversation.ts";
 import {
     abort,
     armInterrupt,
@@ -20,6 +19,7 @@ import {
     type RetractOpts,
     send,
     type SendOpts,
+    type TurnOpening,
 } from "../conversation.ts";
 import { frameChannel } from "../../../test_support/stream.ts";
 import { chatStatus } from "../status.ts";
@@ -75,8 +75,9 @@ function fakeServer(end: End, drive: (emit: Emit) => void | Promise<void> = () =
                 );
                 channel.close();
             })();
-            return okAsync({ turnId: "turn-1", frames: channel.frames });
+            return okAsync({ kind: "started" as const, turnId: "turn-1", frames: channel.frames });
         },
+        postMessage: (_analysisId, _threadId, messageId) => okAsync({ messageId, turnId: "turn-running", disposition: "queued" as const }),
         abortTurn: (_analysisId, _threadId, turnId) => {
             aborted.push(turnId);
             return okAsync({ turnId, outcome: "aborting" });
@@ -226,7 +227,8 @@ describe("the abort reaches the server by the turn id", () => {
         // The open of the turn waits, thus the abort below comes before the hook knows the turn id.
         const slowServer: SendOpts = {
             ...server,
-            startTurn: (analysisId, threadId, message) => ResultAsync.fromSafePromise(opened).andThen(() => server.startTurn(analysisId, threadId, message)),
+            startTurn: (analysisId, threadId, messageId, message) =>
+                ResultAsync.fromSafePromise(opened).andThen(() => server.startTurn(analysisId, threadId, messageId, message)),
         };
         const sendP = send({ sessionId: SID, analysisId: AID, userText: "original text" }, slowServer);
         abort();
@@ -563,7 +565,7 @@ describe("a rejecting transport still settles the turn", () => {
         // an unhandled rejection.
         const server: SendOpts = {
             ...fakeServer(ABORTED),
-            startTurn: () => new ResultAsync<ChatTurnStream, ClientError>(Promise.reject(new Error("transport exploded"))),
+            startTurn: () => new ResultAsync<TurnOpening, ClientError>(Promise.reject(new Error("transport exploded"))),
         };
         await send({ sessionId: SID, analysisId: AID, userText: "?" }, server);
 
@@ -576,7 +578,7 @@ describe("a rejecting transport still settles the turn", () => {
         // settle-on-throw guard `settleTurn` would never fire and this retract would await forever. With
         // it, the promise settles as lost and the retract completes (a hang here fails the test by timeout).
         let reject!: (e: unknown) => void;
-        const gate = new Promise<Result<ChatTurnStream, ClientError>>((_resolve, rej) => {
+        const gate = new Promise<Result<TurnOpening, ClientError>>((_resolve, rej) => {
             reject = rej;
         });
         const server: SendOpts = { ...fakeServer(ABORTED), startTurn: () => new ResultAsync(gate) };

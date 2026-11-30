@@ -66,6 +66,49 @@ describe("MessageBlock interrupted marker", () => {
     });
 });
 
+describe("MessageBlock delivery suffix", () => {
+    afterEach(() => setTheme(DEFAULT_THEME_ID));
+
+    function renderUser(delivery: "sending" | "queued" | "taken" | "not_delivered" | undefined): ReturnType<typeof testRender> {
+        const parts: Part[] = [{ type: "text", text: "also check the QC" }];
+        return testRender(() => <MessageBlock index={2} role="user" parts={parts} delivery={delivery} streamPartId={() => null} streamText={() => ""} />, {
+            width: 60,
+            height: 8,
+        });
+    }
+
+    test("a queued message carries a muted `queued` suffix, and a failed post a `not delivered` suffix in the error role", async () => {
+        setTheme(LIGHT);
+        const queued = await renderUser("queued");
+        try {
+            await queued.renderOnce();
+            const fg = spanFg(queued, "queued");
+            expect(fg && parseColor(themes[LIGHT].colors.fgMuted).equals(fg)).toBe(true);
+        } finally {
+            queued.renderer.destroy();
+        }
+        const failed = await renderUser("not_delivered");
+        try {
+            await failed.renderOnce();
+            const fg = spanFg(failed, "not delivered");
+            expect(fg && parseColor(themes[LIGHT].colors.error).equals(fg)).toBe(true);
+        } finally {
+            failed.renderer.destroy();
+        }
+    });
+
+    test("a message with no delivery state carries no suffix", async () => {
+        const setup = await renderUser(undefined);
+        try {
+            await setup.renderOnce();
+            const frame = setup.captureCharFrame();
+            for (const word of ["sending", "queued", "taken", "delivered"]) expect(frame).not.toContain(word);
+        } finally {
+            setup.renderer.destroy();
+        }
+    });
+});
+
 // What the turn cost sits on the same header line as its elapsed time. The fixture's cache and
 // reasoning counts are the point of every case here: they are breakdowns OF the two headline counts,
 // so any surface that added them in would report an inflated figure — 22.2k in / 4.0k out instead of

@@ -28,7 +28,7 @@ import { resolveArtifacts } from "../../client/artifacts.ts";
 import { openArtifact, openArtifactFolder } from "../hooks/artifacts.ts";
 import { activeRunProgress, runsSnapshot, RUN_STATUS_TERMINAL } from "../hooks/sidebar_live.ts";
 import type { ThreadSummary } from "../../api/conversation.ts";
-import type { LiveAskPart, OpenableEntry, Part } from "../../types/session.ts";
+import type { LiveAskPart, MessageDelivery, OpenableEntry, Part } from "../../types/session.ts";
 
 /**
  * Resolve a run card's settled state from the sidebar's ledger snapshots, by the `runId` the card
@@ -68,6 +68,9 @@ export function resolveRunCardState(runId: string): RunCardState | undefined {
     };
 }
 
+/** The header suffix of each delivery state of a message. */
+const DELIVERY_LABEL: Record<MessageDelivery, string> = { sending: "sending", queued: "queued", taken: "taken", not_delivered: "not delivered" };
+
 /** Props for {@link MessageBlock}. */
 export type MessageBlockProps = {
     /** 1-based position of this turn in the rendered conversation, shown beside the role label. */
@@ -100,6 +103,8 @@ export type MessageBlockProps = {
      * assistant message to carry it (that empty shell is dropped rather than marked).
      */
     interrupted?: boolean;
+    /** User-only: where a message of this client is on its way to a turn, as a muted suffix of the header. */
+    delivery?: MessageDelivery;
     /** The turn's parts: the harness parts, plus the mock thinking/file-edit kinds of the gallery. */
     parts: Part[];
     /** The key of the text part currently streaming, or null — read reactively. */
@@ -116,6 +121,8 @@ export type MessageBlockProps = {
  * about what a call did, and the `never` branch makes a state added later a build failure here
  * rather than a silent mis-render.
  *
+ * `backgrounded` — a message moved the call out of its turn — shows the state of the background call.
+ *
  * An absent outcome is a live call still in flight. `incomplete` — a reloaded call that the turn cut
  * off — maps to the same `running`, which is what actually happened. It does not read as live because
  * the message carries the interruption badge; the marker and that badge together say "in flight when
@@ -128,7 +135,7 @@ function toolStatus(outcome: ToolCallOutcome | undefined): ToolBlockProps["statu
         case "denied":
             return outcome;
         case "backgrounded":
-            return "running";
+            return "background";
         case "incomplete":
         case undefined:
             return "running";
@@ -288,6 +295,7 @@ export function MessageBlock(props: MessageBlockProps): JSX.Element {
                                     name={part.toolName}
                                     detail={part.detail}
                                     status={toolStatus(part.outcome)}
+                                    background={part.outcome === "backgrounded" ? { state: part.backgroundState ?? "running" } : undefined}
                                     durationMs={part.durationMs}
                                     activity={part.activity}
                                     nested={nestedByCall().get(part.toolCallId)?.nested}
@@ -428,6 +436,11 @@ export function MessageBlock(props: MessageBlockProps): JSX.Element {
                             meta uses; the enclosing <text> already resolves an explicit fg. */}
                             <Show when={props.interrupted}>
                                 <Fg role="fgMuted">{` ${GLYPHS.middot} interrupted`}</Fg>
+                            </Show>
+                            <Show when={props.delivery}>
+                                {(delivery: Accessor<MessageDelivery>) => (
+                                    <Fg role={delivery() === "not_delivered" ? "error" : "fgMuted"}>{` ${GLYPHS.middot} ${DELIVERY_LABEL[delivery()]}`}</Fg>
+                                )}
                             </Show>
                         </text>
                         {/* The user turn's body rides a left border rule in the user color (the quoted-content idiom

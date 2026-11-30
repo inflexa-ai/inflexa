@@ -25,6 +25,7 @@ import { usePromptRecall } from "./hooks/prompt_recall.ts";
 import { openThread, watchOpenThread, type ThreadSnapshot } from "./hooks/thread.ts";
 import {
     abortFocusedRun,
+    stopFocusedCall,
     activeSubjectCount,
     focusedSubject,
     focusedSubjectActivity,
@@ -424,7 +425,7 @@ export function askSubmitAction(text: string, askDocked: boolean, answerBusy: bo
  * animation, or into the window before the thread bind resolves, must not vanish.
  */
 export type TurnSubmitAction =
-    /** A turn is already running, or the runtime has not finished booting: a silent no-op. */
+    /** The runtime has not finished booting: a silent no-op. */
     | { readonly kind: "wait" }
     /** No analysis is open — unreachable in practice, so it earns the error banner rather than a notice. */
     | { readonly kind: "no-analysis" }
@@ -434,22 +435,19 @@ export type TurnSubmitAction =
     | { readonly kind: "send"; readonly sessionId: string; readonly analysisId: string };
 
 /**
- * The normal-turn submit gates, in precedence order: busy/booting → no analysis → no bound thread →
- * send. Pure over the four inputs the gates actually read, so the whole precedence — in particular the
+ * The normal-turn submit gates, in precedence order: booting → no analysis → no bound thread → send. A
+ * running turn is no gate: the message goes to the inbox of that turn. Pure over the three inputs the gates
+ * actually read, so the whole precedence — in particular the
  * unbound-thread refusal, which is otherwise reachable only inside a real race between the `ready` edge
  * and the Postgres round-trip that binds the thread — is unit-testable without mounting the App, a
  * runtime, or a database. `App`'s `handleSubmit` executes the verdict and owns the wording of each
  * refusal, exactly as it does for {@link askSubmitAction}.
  *
- * `busy` and `booting` collapse into one outcome deliberately: both are silent no-ops at the call site
- * (the chat status and the gated input affordance already explain why), so distinguishing them here
- * would be a distinction the caller cannot act on.
- *
  * Takes `analysisId`/`sessionId` rather than the workspace object because the ids are all the decision
  * (and all the send) needs — keeping the input primitive is what keeps this callable from a test.
  */
-export function turnSubmitAction(opts: { busy: boolean; ready: boolean; analysisId: string | null; sessionId: string | null }): TurnSubmitAction {
-    if (opts.busy || !opts.ready) return { kind: "wait" };
+export function turnSubmitAction(opts: { ready: boolean; analysisId: string | null; sessionId: string | null }): TurnSubmitAction {
+    if (!opts.ready) return { kind: "wait" };
     if (opts.analysisId === null) return { kind: "no-analysis" };
     if (opts.sessionId === null) return { kind: "unbound" };
     return { kind: "send", sessionId: opts.sessionId, analysisId: opts.analysisId };
@@ -1140,6 +1138,20 @@ export function App(props: AppProps): JSX.Element {
         ],
     }));
 
+    // The stop of the background call the panel shows, on the chord of the run abort. Its turn runs on.
+    useBindings(() => ({
+        mode: MODE_BASE,
+        enabled: activityPanelVisible() && focusedSubject()?.kind === "call",
+        bindings: [
+            {
+                chord: leaderKeybind("app.activity-panel-abort"),
+                run: () => void stopFocusedCall(workspace.analysis?.id ?? null),
+                desc: "Stop the background call",
+                group: "View",
+            },
+        ],
+    }));
+
     // A focus-`target` layer: clear-input (ctrl+u) is live only while the chat textarea is focused —
     // the fine-grained complement to `mode`, so it never fires when a dialog input owns focus. esc
     // FOCUSES the stream's ScrollPane (NORMAL mode) — never a bare blur, so focus always lands on a
@@ -1265,7 +1277,6 @@ export function App(props: AppProps): JSX.Element {
         // refusal below returns BEFORE the buffer clear, so the typed text survives to be re-sent —
         // that retention is why each gate is a `return` and not a fall-through.
         const turn = turnSubmitAction({
-            busy: chatStatus() === "busy",
             // Before boot completes there is no conversation agent to drive. The boot animation + gated
             // input affordance already tell the user why, so the refusal is silent. Quit still works —
             // the three-way ctrl+c chord and the /quit alias above both bypass this gate.
@@ -1297,9 +1308,9 @@ export function App(props: AppProps): JSX.Element {
         }
         composer.setText("");
         // Only an accepted submit reaches here — every refusal above returned with focus and text intact.
-        // The resting state of a running turn is NORMAL on the pane: the composer cannot submit again
-        // mid-turn, while esc-esc interrupt, up-arrow retract, and the scroll keys all live on the pane. Move
-        // focus now, at submit time — the `await` below resolves only when the whole turn ends, far too late.
+        // The resting state of a running turn is NORMAL on the pane: esc-esc interrupt, up-arrow retract, and
+        // the scroll keys all live on the pane. Move focus now, at submit time — the `await` below resolves
+        // only when the whole turn ends, far too late.
         scrollPaneRef?.focus();
 
         // The conversation store owns the request lifecycle (the turn-scoped AbortController + the

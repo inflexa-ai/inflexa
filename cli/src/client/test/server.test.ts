@@ -193,6 +193,15 @@ describe("ensureServer: version skew", () => {
         expect(world.starts).toBe(0);
     });
 
+    test("a server of API version 2 stops the command with both versions", async () => {
+        const { opts, world } = machine();
+        runServer(world, { ...DISCOVERY, apiVersion: 2 }, { ...STARTING, apiVersion: 2 });
+        const e = (await ensureServer(opts))._unsafeUnwrapErr();
+        expect(e.type).toBe("api_mismatch");
+        expect(describeServerError(e)).toContain(`inflexa ${pkg.version} with API version 3`);
+        expect(world.starts).toBe(0);
+    });
+
     test("an older server with no active work is stopped, and the server of this version starts", async () => {
         const { opts, world } = machine();
         runServer(world, { ...DISCOVERY, pid: 7000, version: "0.0.1" }, { ...STARTING, version: "0.0.1" });

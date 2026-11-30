@@ -59,7 +59,8 @@ describe("streamed assistant text survives finalization (rendered)", () => {
                 yield ok({ type: "finish", source: ROUTE_SOURCE, finishReason: "stop" });
             }
             const server: SendOpts = {
-                startTurn: () => okAsync({ turnId: "turn-1", frames: frames() }),
+                startTurn: () => okAsync({ kind: "started" as const, turnId: "turn-1", frames: frames() }),
+                postMessage: () => errAsync({ type: "unreachable", reason: "not_running", baseUrl: "http://127.0.0.1:1", cause: null }),
                 abortTurn: (_analysisId, _threadId, turnId) => okAsync({ turnId, outcome: "aborting" }),
                 fetchTurn: (analysisId, threadId, turnId) =>
                     okAsync({ turnId, threadId, analysisId, startedAt: "2026-10-02T00:00:00.000Z", status: "done", opened: true }),

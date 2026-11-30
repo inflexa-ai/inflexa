@@ -203,3 +203,10 @@ export type FileEditPart = {
  * state.
  */
 export type Part = LiveTextPart | LiveToolCallPart | LiveAskPart | Exclude<MessagePart, TextPart | ToolCallPart | AskPart> | ThinkingPart | FileEditPart;
+
+/**
+ * Where a message of this client is on its way to a turn. `sending`: the post is in flight. `queued`: the message waits
+ * in the inbox of the turn that runs. `taken`: a turn took the message after its opening. `not_delivered`: the post
+ * failed. A message that opened its turn, and each message of a reload, has none.
+ */
+export type MessageDelivery = "sending" | "queued" | "taken" | "not_delivered";

@@ -79,7 +79,9 @@ describe("plan.explore-steps", () => {
             ],
         } satisfies ChatFrame;
         const opts: SendOpts = {
-            startTurn: () => okAsync({ turnId: "turn-1", frames: framesOf([plan, { type: "finish", source, finishReason: "stop" }]) }),
+            startTurn: () =>
+                okAsync({ kind: "started" as const, turnId: "turn-1", frames: framesOf([plan, { type: "finish", source, finishReason: "stop" }]) }),
+            postMessage: unexpected("postMessage"),
             abortTurn: unexpected("abortTurn"),
             rereadTurn: unexpected("rereadTurn"),
             fetchTurn: () =>

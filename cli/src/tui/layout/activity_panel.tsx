@@ -6,6 +6,7 @@ import { theme } from "../theme.ts";
 import { GLYPHS, space, stroke } from "../../lib/design_system.ts";
 import { runEvery } from "../../lib/timer.ts";
 import { Fg } from "../components/emphasis.tsx";
+import type { BackgroundItem } from "../hooks/background.ts";
 import type { ActiveProfileProgress, ActiveRunProgress, PanelSubject } from "../hooks/sidebar_live.ts";
 import type { RunStepView } from "../components/run_block.tsx";
 
@@ -41,7 +42,7 @@ export type ActivityPanelProps = {
     nextKeyLabel: string;
     /** Label for the chord that dismisses the panel. */
     dismissKeyLabel: string;
-    /** Label for the chord sequence that aborts the focused run. A profile has no abort, so its legend never shows it. */
+    /** Label for the chord sequence that aborts the focused run or stops the focused call. A profile has no abort, so its legend never shows it. */
     abortKeyLabel: string;
     /** Advance to the next active subject. */
     onNext: () => void;
@@ -73,7 +74,7 @@ const TITLE_RULE_COST = 4;
  * A total map rather than a ternary at the call site: a third subject kind then fails to compile here
  * instead of silently inheriting a run's legend.
  */
-const REGION_NAME: Record<PanelSubject["kind"], string> = { run: "RUN", profile: "PROFILE" };
+const REGION_NAME: Record<PanelSubject["kind"], string> = { run: "RUN", call: "BACKGROUND", profile: "PROFILE" };
 
 /**
  * The legend a panel of `width` columns should carry: the widest of a fixed ladder that opentui will
@@ -109,9 +110,10 @@ export function fitPanelLegend(opts: {
     const multi = opts.activeCount > 1;
     const named = multi ? `${opts.region} ${opts.position}/${opts.activeCount}` : opts.region;
     const hide = `${opts.dismissKeyLabel} hide`;
-    // Only a run can be aborted: the run canceler cancels analysis runs, and no canceler exists for the
-    // data profile, so its legend must not advertise a chord that the binding layer leaves disabled.
-    const abort = opts.kind === "run" ? ` ${GLYPHS.middot} ${opts.abortKeyLabel} abort` : "";
+    // A run aborts and a background call stops, on the same chord. No canceler exists for the data profile, so
+    // its legend must not advertise a chord that the binding layer leaves disabled.
+    const abort =
+        opts.kind === "run" ? ` ${GLYPHS.middot} ${opts.abortKeyLabel} abort` : opts.kind === "call" ? ` ${GLYPHS.middot} ${opts.abortKeyLabel} stop` : "";
     const chords = multi ? `${opts.nextKeyLabel} next ${GLYPHS.middot} ${hide}${abort}` : `${hide}${abort}`;
     const bare = ` ${opts.region} `;
     // Every rung is padded so the label breathes inside the rule rather than butting against its
@@ -153,6 +155,7 @@ export function ActivityPanel(props: ActivityPanelProps): JSX.Element {
     // Narrowed once each, so every arm's JSX reads its own kind's fields without re-testing the tag.
     const run = createMemo((): ActiveRunProgress | null => (props.subject?.kind === "run" ? props.subject.run : null));
     const profile = createMemo((): ActiveProfileProgress | null => (props.subject?.kind === "profile" ? props.subject.profile : null));
+    const call = createMemo((): BackgroundItem | null => (props.subject?.kind === "call" ? props.subject.call : null));
     // Empty for a profile by construction, not by a case handled here: the union gives a profile no
     // steps at all, so "a profile shows no frontier rows" is a property the compiler holds.
     const frontier = createMemo((): RunStepView[] => {
@@ -165,6 +168,8 @@ export function ActivityPanel(props: ActivityPanelProps): JSX.Element {
     const stale = createMemo((): boolean => {
         const s = props.subject;
         if (!s) return false;
+        // A background call comes from the last read of the work, which keeps its items on a failed read.
+        if (s.kind === "call") return false;
         return s.kind === "run" ? s.run.stale : s.profile.stale;
     });
 
@@ -327,6 +332,18 @@ export function ActivityPanel(props: ActivityPanelProps): JSX.Element {
                             borrowing the run's marker would make a profile read as a run in the one place
                             the two sit side by side in a single navigable set. Staleness mutes it exactly as
                             it mutes a run's. */}
+                        {/* A background call: the tool that a message moved out of its turn, and how long it runs. Its
+                            tool block in the transcript holds the detail of the call. */}
+                        <Show when={call()}>
+                            {(c: Accessor<BackgroundItem>) => (
+                                <text>
+                                    <Fg role="warning">{`${GLYPHS.circleHalf} `}</Fg>
+                                    <Fg role="fg">{c().title}</Fg>
+                                    <Fg role="fgMuted">{`  runs in the background ${GLYPHS.middot} ${age(c().startedAt) ?? GLYPHS.emDash}`}</Fg>
+                                </text>
+                            )}
+                        </Show>
+
                         <Show when={profile()}>
                             {(p: Accessor<ActiveProfileProgress>) => (
                                 <text>

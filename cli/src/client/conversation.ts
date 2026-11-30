@@ -3,12 +3,10 @@ import type { ChatFrame } from "@inflexa-ai/harness/contracts/index.js";
 
 import type { PageQuery } from "../api/common.ts";
 import {
-    TURN_ID_HEADER,
     type AbortTurnResponse,
     type AnswerAskResponse,
     type AskList,
     type AskReply,
-    type ChatRequest,
     type DeletedThread,
     type MessageList,
     type MessagePageQuery,
@@ -17,6 +15,8 @@ import {
     type ReportSessionAccess,
     type RetractRequest,
     type RetractResponse,
+    type SendMessageRequest,
+    type SendMessageResponse,
     type ThreadList,
     type ThreadSummary,
     type ThreadType,
@@ -24,7 +24,7 @@ import {
     type TurnSummary,
     type UpdateThreadRequest,
 } from "../api/conversation.ts";
-import { DEFAULT_CLIENT_OPTS, openStream, request, streamRequest, type ClientError, type ClientOpts } from "./api.ts";
+import { DEFAULT_CLIENT_OPTS, request, streamRequest, type ClientError, type ClientOpts } from "./api.ts";
 
 function analysisPath(analysisId: string): string {
     return `/api/v1/analyses/${encodeURIComponent(analysisId)}`;
@@ -138,6 +138,19 @@ export function fetchTurn(analysisId: string, threadId: string, turnId: string, 
     return request<TurnSummary>("GET", `${threadPath(analysisId, threadId)}/turns/${encodeURIComponent(turnId)}`, {}, opts);
 }
 
+/**
+ * `GET {T}/turns/:turnId?wait=end`: the summary of a turn after its end. The server records the end a moment after the
+ * stream of the turn ends, thus the answer waits for that record, at most 5 s. A turn that still runs then reads `running`.
+ */
+export function fetchEndedTurn(
+    analysisId: string,
+    threadId: string,
+    turnId: string,
+    opts: ClientOpts = DEFAULT_CLIENT_OPTS,
+): ResultAsync<TurnSummary, ClientError> {
+    return request<TurnSummary>("GET", `${threadPath(analysisId, threadId)}/turns/${encodeURIComponent(turnId)}?wait=end`, {}, opts);
+}
+
 /** `POST {T}/turns/:turnId/abort`: stop a turn. Any client can send it. */
 export function abortTurn(
     analysisId: string,
@@ -169,27 +182,19 @@ export function readChatTurn(
     );
 }
 
-/** A chat turn that the server started: its id, and its frames as they arrive. */
-export type ChatTurnStream = {
-    readonly turnId: string;
-    readonly frames: AsyncGenerator<Result<ChatFrame, ClientError>>;
-};
-
 /**
- * `POST {A}/chat`: run one turn, and give its stream. The first turn on an absent thread id makes the thread, and
- * no other route makes one. A refusal before the turn opens is an error: 404 `not_found` for a thread of a
- * different analysis or for an archived thread, 500 for a turn that could not start. The stream ends after its one
- * `finish` or `error` frame. The turn does not stop when the stream is dropped: send the abort for that.
+ * `POST {T}/chat`: send a message to a thread. The answer comes when the message opened a turn (`started`) or joined the
+ * inbox of the turn that runs (`queued`), and it carries no frame. The first message on an absent thread id makes the
+ * thread, and no other route makes one. A resend with the same `messageId` changes nothing. A refusal is an error: 404
+ * `not_found` for a thread of a different analysis or for an archived thread, 500 for a turn that could not start.
  */
-export function createChatTurn(analysisId: string, body: ChatRequest, opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<ChatTurnStream, ClientError> {
-    return openStream<ChatFrame>("POST", `${analysisPath(analysisId)}/chat`, { body }, opts).andThen((stream) => {
-        const turnId = stream.headers.get(TURN_ID_HEADER);
-        if (turnId === null) {
-            void stream.frames.return(undefined);
-            return errAsync<ChatTurnStream, ClientError>({ type: "bad_json", status: 200, detail: `the chat stream has no ${TURN_ID_HEADER} header` });
-        }
-        return okAsync({ turnId, frames: stream.frames });
-    });
+export function sendMessage(
+    analysisId: string,
+    threadId: string,
+    body: SendMessageRequest,
+    opts: ClientOpts = DEFAULT_CLIENT_OPTS,
+): ResultAsync<SendMessageResponse, ClientError> {
+    return request<SendMessageResponse>("POST", `${threadPath(analysisId, threadId)}/chat`, { body }, opts);
 }
 
 /** `GET {A}/asks`: the pending asks of an analysis. */

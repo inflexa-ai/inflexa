@@ -4,7 +4,7 @@ import { turnSubmitAction } from "../app.tsx";
 
 // The normal-turn submit gates are derived by the pure `turnSubmitAction` (app.tsx) and executed by
 // `handleSubmit`. Booting the whole chat App to pin them would drag in a runtime, Postgres, and
-// providers for what is a four-way precedence — so, exactly as ask_answer.test.ts and
+// providers for what is a three-way precedence — so, exactly as ask_answer.test.ts and
 // interrupt_hint.test.ts do for the other two derivations, the decision is exercised directly.
 //
 // The unbound-thread case is the one this file exists for: it is reachable only inside a real race
@@ -12,7 +12,7 @@ import { turnSubmitAction } from "../app.tsx";
 // against a live runtime. Keeping the decision pure is what makes that window assertable at all.
 
 /** A ready runtime with both ids bound: the only state from which a turn may run. */
-const READY = { busy: false, ready: true, analysisId: "ana1", sessionId: "thr1" };
+const READY = { ready: true, analysisId: "ana1", sessionId: "thr1" };
 
 describe("turnSubmitAction — the normal-turn submit gates", () => {
     test("ready + a bound thread → send, carrying both ids", () => {
@@ -38,11 +38,6 @@ describe("turnSubmitAction — the normal-turn submit gates", () => {
         expect(turnSubmitAction({ ...READY, ready: false })).toEqual({ kind: "wait" });
         expect(turnSubmitAction({ ...READY, ready: false, sessionId: null })).toEqual({ kind: "wait" });
         expect(turnSubmitAction({ ...READY, ready: false, analysisId: null })).toEqual({ kind: "wait" });
-    });
-
-    test("a turn already running → wait, outranking every later gate", () => {
-        expect(turnSubmitAction({ ...READY, busy: true })).toEqual({ kind: "wait" });
-        expect(turnSubmitAction({ ...READY, busy: true, sessionId: null })).toEqual({ kind: "wait" });
     });
 
     test("an empty-string id is a bound id — only null refuses", () => {
