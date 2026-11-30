@@ -17,6 +17,7 @@ import {
     type PendingAsk,
     type Pool,
     type Thread,
+    type ThreadCursor,
     type ThreadStore,
     type TurnPage,
     type WorkSurface,
@@ -26,6 +27,7 @@ import {
     DEFAULT_TRANSCRIPT_TURNS,
     MAX_TRANSCRIPT_TURNS,
     type AbortTurnResponse,
+    type AgentList,
     type AnswerAskResponse,
     type AskList,
     type BackgroundList,
@@ -162,6 +164,9 @@ export const DEFAULT_CONVERSATION_ROUTE_OPTS: ConversationRouteOpts = {
     removeDir: (dir) => rmResultAsync(dir, "remove a report page folder"),
     sse: DEFAULT_SSE_OPTS,
 };
+
+/** The cursor before the first event of a thread. */
+const THREAD_START: ThreadCursor = { turnId: null, frameOffset: -1, frameIndex: -1, shownChars: 0, itemSeq: 0, callSeq: 0, partSeq: 0 };
 
 /** The body of `POST {T}/chat`. Both values must be non-empty. */
 const chatBody = z.object({ messageId: z.string().min(1), message: z.string().min(1) });
@@ -430,11 +435,18 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
 
     routes.get("/:analysisId/threads/:threadId/stream", runtime, async (c) => {
         const { analysisId, threadId } = c.req.param();
+        const from = c.req.query("from");
+        if (from !== undefined && from !== "start") {
+            return apiError(c, "validation_error", "`from` must be `start`.", { fieldErrors: { from: ["must be start"] } });
+        }
         const lastId = c.req.header("Last-Event-ID");
-        const after = lastId === undefined || lastId === "" ? undefined : decodeThreadCursor(lastId);
-        if (lastId !== undefined && lastId !== "" && after === undefined) {
+        const resumed = lastId === undefined || lastId === "" ? undefined : decodeThreadCursor(lastId);
+        if (lastId !== undefined && lastId !== "" && resumed === undefined) {
             return apiError(c, "validation_error", "`Last-Event-ID` is not a cursor of this stream.");
         }
+        // A cursor before each event: the read gives each item, each call, and each turn of the thread from its first.
+        // The stored display of an agent instance holds no message, thus its stream is the one source of its conversation.
+        const after = resumed ?? (from === "start" ? THREAD_START : undefined);
         const pool = c.get("runtime").pool;
         // A thread with no row is a new conversation, whose first message makes the row.
         const known = await threadOfAnalysis(pool, analysisId, threadId, opts);
@@ -450,6 +462,22 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
                 writer.send({ ...body, cursor: id }, id);
             }
         }, opts.sse);
+    });
+
+    routes.get("/:analysisId/threads/:threadId/agents", runtime, async (c) => {
+        const { analysisId, threadId } = c.req.param();
+        const runtimeHandle = c.get("runtime");
+        const known = await threadOfAnalysis(runtimeHandle.pool, analysisId, threadId, opts);
+        if (known.isErr()) return internalError(c, known.error, "read the thread");
+        if (known.value === "gone") return threadNotFound(c);
+        // A thread with no row has no instance yet.
+        if (known.value === "absent") return c.json<AgentList>(listEnvelope("agents", [], 0, { page: 0, perPage: 0 }));
+        const agents = await ResultAsync.fromPromise(runtimeHandle.chatTurns.instancesOf(threadId), (cause) => cause);
+        return agents.match(
+            // A thread has at most one instance of each kind and key, thus one page holds the whole list.
+            (list) => c.json<AgentList>(listEnvelope("agents", list, list.length, { page: 0, perPage: list.length })),
+            (cause) => internalError(c, cause, "list the agent instances"),
+        );
     });
 
     routes.delete("/:analysisId/threads/:threadId/inbox/:messageId", runtime, async (c) => {

@@ -67,6 +67,7 @@ function fakeChatTurns(
         },
         async *read() {},
         backgroundOf: () => Promise.resolve([]),
+        instancesOf: () => Promise.resolve([]),
         async *readThread() {},
         withdraw: () => Promise.resolve({ kind: "not_found" }),
         interrupt: () => Promise.resolve({ kind: "not_found" }),

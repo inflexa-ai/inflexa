@@ -42,7 +42,8 @@ function pageParams(page: PageQuery): URLSearchParams {
 
 /** The filters of `GET {A}/threads`. Each one that is absent narrows nothing. */
 export type ThreadQuery = {
-    readonly type?: ThreadType;
+    /** The list holds no agent instance, thus only these two types narrow it. */
+    readonly type?: Extract<ThreadType, "conversation" | "report">;
     readonly parentThreadId?: string;
     /** Add the archived threads to the live ones. */
     readonly includeArchived?: boolean;
