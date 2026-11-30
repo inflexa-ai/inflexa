@@ -47,7 +47,7 @@ A synthetic message that carries the turn-start marker is the exception. It open
 
 ### Requirement: The turn-start marker and the inbox item are keys of the harness namespace
 
-The harness MUST mark the first row of a turn with a turn-start key in its `providerOptions` namespace. The key MUST hold the origin of the turn. A row that holds a rendered notification item MUST carry the synthetic marker, the kind, and the id of the item in the same namespace. A later user message of a turn is stored as a user row with its author and the id of its item, and it MUST NOT carry the synthetic marker. Thus the display can show the item as a notification, and a retry never stores the same item two times.
+The harness MUST mark the first row of a turn with a turn-start key in its `providerOptions` namespace. The key MUST hold the origin of the turn. A row that holds a rendered notification item MUST carry the synthetic marker, the kind, and the id of the item in the same namespace. A later user message of a turn is stored as a user row with its author and the id of its item, and it MUST NOT carry the synthetic marker.
 
 #### Scenario: The first row carries the origin
 
