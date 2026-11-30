@@ -512,13 +512,16 @@ export function createReportSessionSpawn(deps: ReportSessionSpawnDeps): ReportSe
         // The kind comes from the row and not from the input, because the insert
         // is idempotent and the store tells a caller to read the type back.
         return spawned.map((child) => {
-            observe({
-                type: "create-session",
-                analysisId: child.analysisId,
-                threadId: child.threadId,
-                sessionKind: child.threadType,
-                parentThreadId,
-            });
+            // A provenance session is a conversation or a report. An agent instance is no session of a person.
+            if (child.threadType === "conversation" || child.threadType === "report") {
+                observe({
+                    type: "create-session",
+                    analysisId: child.analysisId,
+                    threadId: child.threadId,
+                    sessionKind: child.threadType,
+                    parentThreadId,
+                });
+            }
             return child;
         });
     }

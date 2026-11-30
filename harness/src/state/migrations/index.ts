@@ -46,6 +46,7 @@ import { listTheBackgroundItemsOfAThread } from "./20261130120200_list_the_backg
 import { keepTheMandateOfAThread } from "./20261130120300_keep_the_mandate_of_a_thread.js";
 import { orderThePartsOfACall } from "./20261130120400_order_the_parts_of_a_call.js";
 import { subscribeTheThreadsToARun } from "./20261201120000_subscribe_the_threads_to_a_run.js";
+import { addTheAgentInstances } from "./20261201120100_add_the_agent_instances.js";
 
 export function cortexMigrations(logger: Logger): Record<string, Migration> {
     return {
@@ -90,5 +91,6 @@ export function cortexMigrations(logger: Logger): Record<string, Migration> {
         "20261130120300_keep_the_mandate_of_a_thread": keepTheMandateOfAThread,
         "20261130120400_order_the_parts_of_a_call": orderThePartsOfACall,
         "20261201120000_subscribe_the_threads_to_a_run": subscribeTheThreadsToARun,
+        "20261201120100_add_the_agent_instances": addTheAgentInstances,
     };
 }

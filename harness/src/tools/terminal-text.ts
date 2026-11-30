@@ -1,5 +1,5 @@
 /**
- * The text of a terminal call: a clarification question or a blocker reason.
+ * The text of a terminal call or of an ask: a question or a blocker reason.
  *
  * A terminal call whose text is a placeholder ends a run with nothing. A small
  * model emits such a call when it drafts several calls at once and fills the

@@ -13,7 +13,7 @@
  *
  * `execute_analysis` is wired here — it launches the DBOS `executeAnalysis` parent
  * workflow under `workflowId = runId` (the bare run UUID) through the
- * `RunLauncher` seam and returns the runId. The run puts its events into the inbox of the
+ * `RunLauncher` and returns the runId. The run puts its events into the inbox of the
  * thread that launched it. `start_report_session` is the one report path.
  * It starts a report thread as a child of the conversation, and the Report
  * Builder composes the report in that thread.
@@ -87,6 +87,7 @@ import { conversationSessionDir } from "../workspace/paths.js";
 import type { ThreadWatches } from "../app/thread-stream.js";
 import type { KindRegistry } from "../inbox/kinds.js";
 import { createWaitTool } from "../tools/wait.js";
+import type { AgentInstances } from "./instances.js";
 
 /** Canonical agent id — the single source of truth. */
 export const CONVERSATION_AGENT_ID = "conversation-agent" as const;
@@ -209,6 +210,8 @@ export type ConversationAgentDeps = EnvironmentStorePaths & {
     readonly inbox?: { readonly kinds: KindRegistry; readonly watches: ThreadWatches };
     /** The cap of one `wait` in seconds. Absent: `WAIT_CAP_SECONDS`. */
     readonly waitCapSeconds?: number;
+    /** The agent instances: the planner and the analogy agent of each thread. The assembly gives them. Absent: each call runs a fresh sub-agent. */
+    readonly instances?: AgentInstances;
 };
 
 /**
@@ -275,6 +278,7 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
             workspace: { workspaceFs, pool, embedding, resolveWorkspaceRoot: deps.resolveWorkspaceRoot },
             scriptRuntime: deps.scriptRuntime,
             knowledge: deps.knowledge,
+            instances: deps.instances,
             refStorePath,
             farmLockFile,
             imagePackagesFile,
@@ -293,6 +297,8 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
             toolOutputStore,
             logger: deps.logger,
             scriptRuntime: deps.scriptRuntime,
+            instances: deps.instances,
+            pool,
         },
         deps.registerSubAgent,
     );

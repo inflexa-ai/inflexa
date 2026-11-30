@@ -69,7 +69,7 @@ import { appendTurnIn, type ConversationTurn } from "./thread-history.js";
  * outside the compiler's reach — cannot drift from the type callers program
  * against.
  */
-const THREAD_TYPES = ["conversation", "report"] as const;
+const THREAD_TYPES = ["conversation", "report", "planner", "analogy"] as const;
 
 export type ThreadType = (typeof THREAD_TYPES)[number];
 
@@ -743,7 +743,8 @@ export function createThreadStore(pool: ThreadStorePool): ThreadStore {
         // changed. A listing narrowed by parent is indexed either way: the
         // `parent_thread_id` index carries no predicate, for the subtree walk's sake.
         const scopeValues: unknown[] = [input.analysisId];
-        const predicates = ["analysis_id = $1"];
+        // An agent instance is a thread of an agent, not a session of a person, thus no list of the sessions gives it.
+        const predicates = ["analysis_id = $1", "instance_key IS NULL"];
         if (!input.includeArchived) predicates.push("deleted_at IS NULL");
         if (input.type !== undefined) {
             scopeValues.push(input.type);
@@ -794,7 +795,7 @@ export function createThreadStore(pool: ThreadStorePool): ThreadStore {
     function listRecentThreads(input: ListRecentThreadsInput): ResultAsync<Thread[], DbError> {
         if (input.analysisIds?.length === 0) return okAsync([]);
         const values: unknown[] = [Math.min(Math.max(input.limit, 1), MAX_PER_PAGE)];
-        const predicates = ["deleted_at IS NULL"];
+        const predicates = ["deleted_at IS NULL", "instance_key IS NULL"];
         if (input.type !== undefined) {
             values.push(input.type);
             predicates.push(`thread_type = $${values.length}`);

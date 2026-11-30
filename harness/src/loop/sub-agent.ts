@@ -63,6 +63,14 @@ export type SubAgentCall<P> = {
      * before the change replays its old operations, thus it gets false. A plain call in a process gets true.
      */
     readonly patched: (name: string) => Promise<boolean>;
+    /** The background call of the caller, when the call can move to the background. Absent in a process and in a run. */
+    readonly call?: { readonly callId: string; readonly threadId: string };
+};
+
+/** The options of a sub-agent. */
+export type SubAgentOptions<R> = {
+    /** The text of the `call.done` item of a promoted call. Absent: the JSON of the result. */
+    readonly summaryOf?: (result: R) => string;
 };
 
 export type SubAgentBody<P, R> = (call: SubAgentCall<P>) => Promise<R>;
@@ -71,7 +79,7 @@ export type SubAgentBody<P, R> = (call: SubAgentCall<P>) => Promise<R>;
 export type SubAgent<P, R> = (payload: P, ctx: ToolContext) => Promise<R>;
 
 /** Make the function of a sub-agent from its name and its body: {@link registerSubAgent}, or {@link inProcessSubAgent}. */
-export type SubAgentRegistrar = <P, R>(name: string, body: SubAgentBody<P, R>) => SubAgent<P, R>;
+export type SubAgentRegistrar = <P, R>(name: string, body: SubAgentBody<P, R>, options?: SubAgentOptions<R>) => SubAgent<P, R>;
 
 type SubAgentInput<P> = {
     readonly payload: P;
@@ -158,7 +166,7 @@ const CHILD_WAIT_SECONDS = 7 * 24 * 3600;
  * Register a sub-agent as a child workflow, and give the function that its tool calls. Call it one time for each
  * process, before DBOS launches, because DBOS finds the workflow of a recovery by its registered name.
  */
-export function registerSubAgent<P, R>(name: string, body: SubAgentBody<P, R>, pauses?: SubAgentPauses): SubAgent<P, R> {
+export function registerSubAgent<P, R>(name: string, body: SubAgentBody<P, R>, pauses?: SubAgentPauses, options?: SubAgentOptions<R>): SubAgent<P, R> {
     const workflow = DBOS.registerWorkflow(
         async (input: SubAgentInput<P>): Promise<ChildEnd<R>> => {
             // A child of a chat turn reads the credential of its thread, thus a promoted child keeps it after its turn ended.
@@ -217,6 +225,7 @@ export function registerSubAgent<P, R>(name: string, body: SubAgentBody<P, R>, p
                     },
                     durably: (stepName, step) => DBOS.runStep(step, { name: stepName }),
                     patched: (patchName) => DBOS.patch(patchName),
+                    call: input.call === undefined ? undefined : { callId: input.call.callId, threadId: input.call.threadId },
                 });
             const call = input.call;
             const childId = DBOS.workflowID;
@@ -257,7 +266,7 @@ export function registerSubAgent<P, R>(name: string, body: SubAgentBody<P, R>, p
                 await writer.settle();
                 await closeDurableStream(CHAT_STREAM_KEY, "stop");
                 const end: ChildEnd<R> = { result, turnUsage, activity };
-                await report({ outcome: "ok", summary: { text: JSON.stringify(result ?? null) } }, { kind: "done", end });
+                await report({ outcome: "ok", summary: { text: options?.summaryOf?.(result) ?? JSON.stringify(result ?? null) } }, { kind: "done", end });
                 return end;
             } catch (err) {
                 // A child that ends on an error with no message sent, also when its end step throws, still ends the wait of its parent.

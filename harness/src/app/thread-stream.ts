@@ -64,6 +64,8 @@ export type ThreadEvent = (
           readonly type: "item";
           readonly itemId: string;
           readonly kind: string;
+          /** Who wrote the item, for example `user`, `call:<callId>`, `run:<runId>`, or `instance:<threadId>`. */
+          readonly source: string;
           readonly state: ItemDelivery;
           /** The turn and the step boundary that took the item. Present for the state `taken`. */
           readonly turnId?: string;
@@ -264,6 +266,7 @@ function readLastSeqs(pool: Querier, threadId: string): ResultAsync<{ readonly i
 const ItemChangeRowSchema = z.object({
     item_id: z.string(),
     kind: z.string(),
+    source: z.string(),
     state: z.enum(["new", "taken", "withdrawn"]),
     taken_by_turn: z.string().nullable(),
     taken_at_step: z.string().nullable(),
@@ -274,6 +277,7 @@ const ItemChangeRowSchema = z.object({
 type ItemChange = {
     readonly itemId: string;
     readonly kind: string;
+    readonly source: string;
     readonly state: ItemDelivery;
     readonly turnId?: string;
     readonly step?: string;
@@ -283,7 +287,7 @@ type ItemChange = {
 function readItemChanges(pool: Querier, threadId: string, afterSeq: number): ResultAsync<ItemChange[], DbError> {
     return tryQuery("threadStream.items", async () => {
         const { rows } = await pool.query(
-            `SELECT item_id, kind, state, taken_by_turn, taken_at_step, returned_at IS NOT NULL AS returned, updated_seq FROM cortex_inbox_items
+            `SELECT item_id, kind, source, state, taken_by_turn, taken_at_step, returned_at IS NOT NULL AS returned, updated_seq FROM cortex_inbox_items
               WHERE thread_id = $1 AND updated_seq > $2 ORDER BY updated_seq LIMIT $3`,
             [threadId, afterSeq, CHANGES_PAGE],
         );
@@ -293,6 +297,7 @@ function readItemChanges(pool: Querier, threadId: string, afterSeq: number): Res
             return {
                 itemId: parsed.item_id,
                 kind: parsed.kind,
+                source: parsed.source,
                 state,
                 turnId: parsed.state === "taken" ? (parsed.taken_by_turn ?? undefined) : undefined,
                 step: parsed.state === "taken" ? (parsed.taken_at_step ?? undefined) : undefined,

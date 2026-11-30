@@ -79,6 +79,7 @@ const THREAD_KEYED_DELETES: readonly { readonly op: string; readonly sql: string
     { op: "purgeAnalysis.inboxItemIds", sql: `DELETE FROM cortex_inbox_item_ids WHERE thread_id IN ${OF_THREADS}` },
     { op: "purgeAnalysis.threadWakes", sql: `DELETE FROM cortex_thread_wakes WHERE thread_id IN ${OF_THREADS}` },
     { op: "purgeAnalysis.runSubscriptions", sql: `DELETE FROM cortex_run_subscriptions WHERE thread_id IN ${OF_THREADS}` },
+    { op: "purgeAnalysis.agentDeadLetters", sql: `DELETE FROM cortex_agent_dead_letters WHERE thread_id IN ${OF_THREADS}` },
     {
         op: "purgeAnalysis.callParts",
         sql: `DELETE FROM cortex_call_parts WHERE call_id IN (SELECT call_id FROM cortex_background_calls WHERE thread_id IN ${OF_THREADS})`,

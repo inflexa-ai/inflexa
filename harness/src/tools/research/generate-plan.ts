@@ -11,16 +11,21 @@
  * database already holds, and it would lose fidelity at every hop.
  *
  * The tool drives an internal "planner" agent that gives its outcome through
- * three terminal tools. Only an accepted plan ends the run, and none writes:
+ * two terminal tools. Only an accepted plan ends the run, and none writes:
  *
  *   - submit_plan(plan)         → checks a candidate; an accepted plan ends the
  *                                 run, and a refusal gives structured issues
- *   - request_clarification(…)  → the planner needs more context
  *   - report_blocker(reason)    → no viable plan
  *
  * After the run, the tool selects the outcome from the recorded calls — the
- * last accepted plan, else the last clarification, else the first blocker —
- * and persists an accepted plan under an id that a rerun of the call gives again.
+ * last accepted plan, else the first blocker — and persists an accepted plan
+ * under an id that a rerun of the call gives again.
+ *
+ * With the agent instances of the runtime, the planner is the `planner` instance
+ * of the thread. A call sends a message to the instance, and the turn of the
+ * instance runs as the background call of the call: it reads the history of the
+ * instance, it can `ask` its parent, and its outcome is the report of the
+ * `call.done` item. A message to an instance that asks is the answer of the ask.
  */
 
 import type { ResolveWorkspaceRoot } from "../../workspace/paths.js";
@@ -31,7 +36,13 @@ import { errorMessageOf } from "../../lib/thrown.js";
 import { textOf } from "../../lib/unknown-text.js";
 import { createHash } from "node:crypto";
 
-import { ok, type Result } from "neverthrow";
+import { DBOS } from "@dbos-inc/dbos-sdk";
+import { err, ok, type Result } from "neverthrow";
+
+import { beginInstanceTurn, durablyInBody, replyOfSend, type AgentInstances, type AnswerSent } from "../../agents/instances.js";
+import { putCallPart } from "../../background/call-parts.js";
+import { toChatFrame } from "../../contracts/chat-frame.js";
+import { readInstance } from "../../state/agent-instances.js";
 import type { Pool } from "pg";
 import { z } from "zod";
 
@@ -50,14 +61,13 @@ import { effectiveDeadlineMs, type ChatProvider } from "../../providers/types.js
 import type { UsageRecorder } from "../../billing/usage-recorder.js";
 import { isUnknownArray } from "../../lib/unknown-array.js";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
-import { defineTool, withToolCallRecord, type Tool, type ToolError, type WithToolCallRecord } from "../define-tool.js";
+import { defineTool, withToolCallRecord, type Tool, type ToolContext, type ToolError, type WithToolCallRecord } from "../define-tool.js";
 import { createReadToolOutputTool } from "../read-tool-output.js";
 import type { EnvironmentStorePaths } from "../../config/environment-stores.js";
 import { censusResolver, createListAvailablePackagesTool, readInventorySections } from "../sandbox/list-available-packages.js";
 import { formatQuery, parseQuery, type PackageQuery, type QueryResolution } from "../../sandbox/package-identity.js";
 import { createListAvailableRefsTool } from "../sandbox/list-available-refs.js";
 import { blockerOf, createReportBlockerToolFor } from "../sandbox/report-blocker.js";
-import { terminalTextSchema } from "../terminal-text.js";
 import { createKnowledgeTools, type KnowledgeClient, type KnowledgeRecommendAnswer, type SkeletonStep } from "../knowledge/index.js";
 
 import { DATA_PROFILE_ORIENTATION_MAX_CHARS, buildDataProfileOrientation } from "../../app/data-profile-orientation.js";
@@ -258,7 +268,6 @@ export async function plannerSetupOf(services: CatalogServices): Promise<Planner
 /** The outcome of an invocation: the selection from the recorded calls, then the persist of a plan. */
 type PlannerOutcome =
     | { kind: "plan_submitted"; planId: string; plan: PlannerPlan; claims: readonly ClaimView[] }
-    | { kind: "clarification"; question: string; questionContext?: string }
     | { kind: "blocker"; reason: string }
     | { kind: "persist_error"; message: string };
 
@@ -302,9 +311,6 @@ const SubmitPlanOutputSchema = z.discriminatedUnion("accepted", [
 ]);
 
 const SUBMIT_PLAN_TOOL_ID = "submit_plan";
-const REQUEST_CLARIFICATION_TOOL_ID = "request_clarification";
-
-const ClarificationSchema = z.object({ kind: z.literal("clarification"), question: z.string(), questionContext: z.string().optional() });
 
 /** The issues of a refused submission, or `undefined` for an accepted one and for an output that is no submission. */
 function submitIssuesOf(output: NonNullable<LoopStep["calls"][number]["output"]>): readonly ValidationIssue[] | undefined {
@@ -335,26 +341,17 @@ function endsWithAcceptedPlan(steps: readonly LoopStep[]): boolean {
 
 /**
  * The outcome of a run, selected from its recorded calls: the last accepted
- * plan, else the last clarification, else the first blocker.
+ * plan, else the first blocker.
  */
-function selectedOutcomeOf(
-    steps: readonly LoopStep[],
-): { kind: "plan"; plan: PlannerPlan } | Extract<PlannerOutcome, { kind: "clarification" | "blocker" }> | null {
+function selectedOutcomeOf(steps: readonly LoopStep[]): { kind: "plan"; plan: PlannerPlan } | Extract<PlannerOutcome, { kind: "blocker" }> | null {
     let plan: PlannerPlan | undefined;
-    let clarification: Extract<PlannerOutcome, { kind: "clarification" }> | undefined;
     for (const step of steps) {
         for (const call of step.calls) {
             if (call.output?.outcome !== "ok") continue;
-            if (call.toolName === SUBMIT_PLAN_TOOL_ID) {
-                plan = acceptedPlanOf(call.output) ?? plan;
-            } else if (call.toolName === REQUEST_CLARIFICATION_TOOL_ID) {
-                const parsed = ClarificationSchema.safeParse(call.output.value);
-                if (parsed.success) clarification = { kind: "clarification", question: parsed.data.question, questionContext: parsed.data.questionContext };
-            }
+            if (call.toolName === SUBMIT_PLAN_TOOL_ID) plan = acceptedPlanOf(call.output) ?? plan;
         }
     }
     if (plan !== undefined) return { kind: "plan", plan };
-    if (clarification !== undefined) return clarification;
     const blocker = blockerOf(steps);
     return blocker === null ? null : { kind: "blocker", reason: blocker.reason };
 }
@@ -450,8 +447,7 @@ function classifyGrounding(status: DataProfileStatus | null): DataGrounding {
 
 /** What a seed says when it has no dataset facts to give the planner. */
 const NO_FACTS_GUIDANCE =
-    "Plan from the research question alone, do not invent dataset specifics, and call " +
-    "`request_clarification` if a specific fact about the data is essential to the plan.";
+    "Plan from the research question alone, do not invent dataset specifics, and call " + "`ask` if a specific fact about the data is essential to the plan.";
 
 /**
  * Render the seed's `## Data Context` from the grounding.
@@ -879,7 +875,7 @@ function fullyValidate(candidate: unknown, executorIds: ReadonlySet<string>): { 
 
 /**
  * The planner's inner tools. Only terminal tools enter the loop
- * (`submit_plan`, `request_clarification`, `report_blocker`); environment
+ * (`submit_plan`, `report_blocker`); environment
  * inventories are read before the loop and injected into its seed message.
  * The ids of the terminal list make the mask of the salvage, if one is needed.
  */
@@ -887,8 +883,14 @@ type InnerTools = {
     readonly terminal: Tool[];
 };
 
-/** The planner agent over its search tools and its terminal tools. */
-export function plannerAgentOf(deps: GeneratePlanDeps, setup: PlannerSetup, searchTools: readonly Tool[], terminal: readonly Tool[]): AgentDefinition {
+/** The planner agent over its search tools, the tools of its instance, and its terminal tools. */
+export function plannerAgentOf(
+    deps: GeneratePlanDeps,
+    setup: PlannerSetup,
+    searchTools: readonly Tool[],
+    terminal: readonly Tool[],
+    instanceTools: readonly Tool[] = [],
+): AgentDefinition {
     const readTools = deps.toolOutputStore ? [createReadToolOutputTool(deps.toolOutputStore)] : [];
     const { equipment } = setup;
     const instructions = [plannerInstructions(setup), ...(equipment.skillIndex === undefined ? [] : [equipment.skillIndex])].join("\n\n");
@@ -899,7 +901,7 @@ export function plannerAgentOf(deps: GeneratePlanDeps, setup: PlannerSetup, sear
         model: deps.conversation.model,
         // The search tools come first, and the terminal tools come last. The order is the order of the prompt, and it
         // is stable across every invocation, thus the cached request prefix holds.
-        tools: [...searchTools, ...createReadSurfaceTools(deps.workspace), ...readTools, ...skillTools, ...terminal],
+        tools: [...searchTools, ...createReadSurfaceTools(deps.workspace), ...readTools, ...skillTools, ...instanceTools, ...terminal],
         scriptTools: [...createReadScriptTools(deps.workspace), ...equipment.mcp.script],
         scriptRuntime: deps.scriptRuntime,
         maxIterations: PLANNER_MAX_ITERATIONS,
@@ -915,6 +917,7 @@ export function plannerOfInvocation(
     deps: GeneratePlanDeps,
     logger: Logger,
     setup: PlannerSetup,
+    instanceTools: readonly Tool[] = [],
 ): {
     readonly agent: AgentDefinition;
     readonly searchTools: readonly Tool[];
@@ -935,7 +938,12 @@ export function plannerOfInvocation(
             memory.checked = true;
         },
     });
-    return { agent: plannerAgentOf(deps, setup, searchTools, terminal), searchTools, terminal, claimViews: (plan) => claimViewsOf(plan, memory) };
+    return {
+        agent: plannerAgentOf(deps, setup, searchTools, terminal, instanceTools),
+        searchTools,
+        terminal,
+        claimViews: (plan) => claimViewsOf(plan, memory),
+    };
 }
 
 function executorIdsOf(setup: Pick<PlannerSetup, "catalog">): ReadonlySet<string> {
@@ -1053,29 +1061,6 @@ function buildInnerTools(
         },
     });
 
-    const requestClarificationTool = defineTool({
-        id: REQUEST_CLARIFICATION_TOOL_ID,
-        description:
-            "Terminal. Use when a specific fact you need is missing from the " +
-            "input and cannot be inferred. The question reaches the user through " +
-            "the conversation agent, and no plan is saved. Stop after this call.",
-        inputSchema: z.object({
-            question: terminalTextSchema("One short question that names each missing fact, and the step that needs it."),
-            questionContext: z.string().optional().describe("Optional context: why the plan needs the fact, and what the inputs already say about it."),
-        }),
-        view: "none",
-        describeCall: "none",
-        execute: (input) =>
-            Promise.resolve(
-                ok({
-                    kind: "clarification" as const,
-                    question: input.question,
-                    questionContext: input.questionContext,
-                    message: "Clarification recorded. Stop now.",
-                }),
-            ),
-    });
-
     const reportBlockerTool = createReportBlockerToolFor({
         blockedWhen:
             "Ends plan generation with no plan saved. Use it when no valid plan can " +
@@ -1084,7 +1069,7 @@ function buildInnerTools(
             "could fix and submit.",
     });
 
-    const terminal = [submitPlanTool, requestClarificationTool, reportBlockerTool];
+    const terminal = [submitPlanTool, reportBlockerTool];
     return { terminal };
 }
 
@@ -1202,7 +1187,6 @@ type ShapeOutcomeArgs = {
  */
 type OutcomeKind =
     | "plan_submitted"
-    | "clarification"
     | "blocker"
     | "persist_error"
     | "timeout"
@@ -1250,16 +1234,6 @@ function shapeOutcome(args: ShapeOutcomeArgs): ShapedOutcome {
             claimViews: outcome.claims.length > 0 ? outcome.claims : undefined,
         };
     }
-    if (outcome?.kind === "clarification") {
-        return {
-            output: {
-                event: "clarification_needed",
-                question: outcome.question,
-                questionContext: outcome.questionContext ? outcome.questionContext : undefined,
-            },
-            kind: "clarification",
-        };
-    }
     if (outcome?.kind === "blocker") {
         return { output: { event: "error", error: outcome.reason }, kind: "blocker" };
     }
@@ -1287,8 +1261,7 @@ function shapeOutcome(args: ShapeOutcomeArgs): ShapedOutcome {
     return {
         output: {
             event: "error",
-            error:
-                "Plan generation completed without a terminal outcome — the planner " + "did not call submit_plan, request_clarification, or report_blocker.",
+            error: "Plan generation completed without a terminal outcome — the planner " + "did not call submit_plan or report_blocker.",
         },
         kind: "no_outcome",
     };
@@ -1296,13 +1269,11 @@ function shapeOutcome(args: ShapeOutcomeArgs): ShapedOutcome {
 
 /**
  * Severity follows the ending, not the return type — which is uniformly `ok(...)`,
- * so it distinguishes nothing. A submitted plan and a clarification request are
- * both this tool working as designed; a blocker is a real answer that cost the
+ * so it distinguishes nothing. A submitted plan is this tool working as designed; a blocker is a real answer that cost the
  * user their plan; the rest are failures.
  */
 const OUTCOME_LEVEL: Record<OutcomeKind, "info" | "warn" | "error"> = {
     plan_submitted: "info",
-    clarification: "info",
     blocker: "warn",
     persist_error: "error",
     timeout: "error",
@@ -1346,6 +1317,11 @@ export type GeneratePlanDeps = EnvironmentStorePaths & {
      * the open-source host.
      */
     readonly knowledge?: KnowledgeClient;
+    /**
+     * The agent instances of the runtime. Bound, the planner of a thread is its `planner` instance: a call sends a
+     * message to it, and its turn runs as a background call. Absent, each call runs a fresh planner in the call.
+     */
+    readonly instances?: AgentInstances;
 };
 
 /**
@@ -1407,7 +1383,7 @@ export function composePlannerSeed(parts: {
     readonly priorPlanBlock: string | null;
     readonly dataContextBlock: string;
     readonly groundingBlock: string;
-    readonly input: Pick<z.infer<typeof generatePlanInputSchema>, "researchQuestion" | "analystNotes" | "priorRuns" | "userConstraints">;
+    readonly input: Pick<PlannerPayload, "researchQuestion" | "analystNotes" | "priorRuns" | "userConstraints">;
 }): string {
     const { priorPlanBlock, dataContextBlock, groundingBlock, input } = parts;
     return [
@@ -1426,8 +1402,15 @@ export function composePlannerSeed(parts: {
 const generatePlanInputSchema = z.object({
     researchQuestion: z
         .string()
+        .optional()
         .describe(
-            "The request of the user, in the words of the user: the goal, the questions, and each deliverable that the user named, with its format. The plan stores it, and each step of the run reads it.",
+            "The request of the user, in the words of the user: the goal, the questions, and each deliverable that the user named, with its format. The plan stores it, and each step of the run reads it. Required for the first plan of this conversation.",
+        ),
+    message: z
+        .string()
+        .optional()
+        .describe(
+            "A message to the planner of this conversation, which keeps the context of its earlier plans: a change to its last plan, or the answer to its question.",
         ),
     analystNotes: z
         .string()
@@ -1458,6 +1441,25 @@ const generatePlanInputSchema = z.object({
 
 type GeneratePlanInput = z.infer<typeof generatePlanInputSchema>;
 
+/** The payload of the planner: the input with its request, and the instance thread of a planner that is an instance. */
+type PlannerPayload = Omit<GeneratePlanInput, "researchQuestion"> & { readonly researchQuestion: string; readonly instanceThreadId?: string };
+
+/** The text of the message of a call to the planner instance. */
+function messageOfInput(input: GeneratePlanInput): string {
+    if (input.message !== undefined) return input.message;
+    return composePlannerRequest(input);
+}
+
+/** The request part of a seed, as a message to an instance that has a history. */
+function composePlannerRequest(input: GeneratePlanInput): string {
+    return [
+        ...(input.researchQuestion === undefined ? [] : ["## Research Question", input.researchQuestion]),
+        ...(input.analystNotes ? ["", "## Analyst Notes", input.analystNotes] : []),
+        ...(input.priorRuns ? ["", "## Prior Run Results", input.priorRuns] : []),
+        ...(input.userConstraints ? ["", "## User Constraints", input.userConstraints] : []),
+    ].join("\n");
+}
+
 /** What the planner reads before its loop: the seed, or the outcome of a call that cannot plan. */
 type PlannerSeed =
     | { readonly early: ShapedOutcome }
@@ -1470,268 +1472,337 @@ type PlannerSeed =
 /** Build the `generate_plan` tool bound to its provider and pool. */
 export function createGeneratePlanTool(deps: GeneratePlanDeps, registerSubAgent: SubAgentRegistrar): Tool {
     const baseLogger = (deps.logger ?? createNoopLogger()).named("generate-plan");
-    const plan = registerSubAgent<GeneratePlanInput, PlannerResult>(PLANNER_AGENT_ID, async ({ payload: input, ctx, loop, durably, patched }) => {
-        const analysisId = scopeResource(ctx.session.scope).resourceId;
-        // Bound per invocation: `analysisId` comes from the call-time session, not from
-        // the construction-time deps the factory closes over.
-        const logger = baseLogger.with({ analysisId });
-        const startedAt = Date.now();
-        let trace: PlannerTrace = { submitAttempts: 0, rejectedAttempts: 0, rejections: [] };
+    const plan = registerSubAgent<PlannerPayload, PlannerResult>(
+        PLANNER_AGENT_ID,
+        async ({ payload: input, ctx, loop, durably, patched, call }) => {
+            const analysisId = scopeResource(ctx.session.scope).resourceId;
+            // Bound per invocation: `analysisId` comes from the call-time session, not from
+            // the construction-time deps the factory closes over.
+            const logger = baseLogger.with({ analysisId });
+            const startedAt = Date.now();
+            let trace: PlannerTrace = { submitAttempts: 0, rejectedAttempts: 0, rejections: [] };
 
-        // Every exit routes through here, so "recorded exactly once per invocation" holds
-        // by construction rather than by remembering. `elapsedMs` is what separates a
-        // planner that gave up early from one still working when the guard cut it — the
-        // fixed budget above makes the number readable without any other context.
-        //
-        // `extra` carries the loop account on the paths that reached the loop. The two
-        // parent-plan early returns never do, and a record claiming `loop.finishReason`
-        // for a run that never started would be worse than one that omits the field.
-        const finish = (shaped: ShapedOutcome, extra: LogFields = {}): PlannerResult => {
-            logger[OUTCOME_LEVEL[shaped.kind]]("plan generation finished", {
-                outcome: shaped.kind,
-                elapsedMs: Date.now() - startedAt,
-                submitAttempts: trace.submitAttempts,
-                rejectedAttempts: trace.rejectedAttempts,
-                rejections: trace.rejections,
-                rejectionsTruncated: trace.rejectedAttempts > trace.rejections.length ? true : undefined,
-                ...extra,
-            });
-            return shaped.claimViews === undefined ? shaped.output : { ...shaped.output, claimViews: shaped.claimViews };
-        };
+            // Every exit routes through here, so "recorded exactly once per invocation" holds
+            // by construction rather than by remembering. `elapsedMs` is what separates a
+            // planner that gave up early from one still working when the guard cut it — the
+            // fixed budget above makes the number readable without any other context.
+            //
+            // `extra` carries the loop account on the paths that reached the loop. The two
+            // parent-plan early returns never do, and a record claiming `loop.finishReason`
+            // for a run that never started would be worse than one that omits the field.
+            const finish = (shaped: ShapedOutcome, extra: LogFields = {}): PlannerResult => {
+                logger[OUTCOME_LEVEL[shaped.kind]]("plan generation finished", {
+                    outcome: shaped.kind,
+                    elapsedMs: Date.now() - startedAt,
+                    submitAttempts: trace.submitAttempts,
+                    rejectedAttempts: trace.rejectedAttempts,
+                    rejections: trace.rejections,
+                    rejectionsTruncated: trace.rejectedAttempts > trace.rejections.length ? true : undefined,
+                    ...extra,
+                });
+                return shaped.claimViews === undefined ? shaped.output : { ...shaped.output, claimViews: shaped.claimViews };
+            };
 
-        const seed = await durably("planner.seed", async (): Promise<PlannerSeed> => {
-            // If iterating, load the parent plan so the planner sees what it is
-            // revising. Fails fast with the sanitized message submit_plan would
-            // have surfaced — saves a wasted planner run.
-            let priorPlanBlock: string | null = null;
-            if (input.parentPlanId) {
-                try {
-                    const priorPlan = unwrapOrThrow(
-                        await loadPlan(deps.pool, input.parentPlanId, {
-                            analysisId,
-                        }),
-                    );
-                    if (!priorPlan) {
+            // A planner instance claims its thread, takes its new messages, and reads its history. The turn id is the id of
+            // the child workflow, thus a replay claims and takes the same.
+            const instances = deps.instances;
+            const turnId = DBOS.isInWorkflow() ? (DBOS.workflowID ?? ctx.invocationId) : ctx.invocationId;
+            const turn =
+                instances === undefined || input.instanceThreadId === undefined
+                    ? undefined
+                    : await beginInstanceTurn({
+                          instances,
+                          instanceThreadId: input.instanceThreadId,
+                          turnId,
+                          answerTool: "generate_plan",
+                          durably,
+                          readInstance: async (threadId) => unwrapOrThrow(await readInstance(deps.pool, threadId)),
+                      });
+            const history = turn?.history ?? [];
+            /** End the turn of an instance with what it said, and give the result with the handle and the generation. */
+            const reportOf = async (
+                result: PlannerResult,
+                end: { readonly opening: readonly LoopMessage[]; readonly messages: readonly LoopMessage[]; readonly reported: boolean },
+            ): Promise<PlannerResult> => {
+                if (turn === undefined) return result;
+                const generation = await turn.end(end);
+                const reported: PlannerResult = { ...result, from: turn.instance.handle, generation };
+                // The call moved to the background at once, thus the card of the plan goes to the channel of the call.
+                if (call !== undefined && reported.event === "plan_complete" && reported.planId !== undefined && reported.plan !== undefined) {
+                    const card = planCardOf({
+                        planId: reported.planId,
+                        plan: { ...hydratePlanSteps(reported.plan), claims: reported.claimViews },
+                        parentPlanId: input.parentPlanId ?? null,
+                    });
+                    const frame = card === null ? null : toChatFrame({ type: "data-plan", source: ctx.session.provenance, data: card }, ctx.session.provenance);
+                    if (frame !== null)
+                        await durably("planner.card", async () => unwrapOrThrow(await putCallPart(deps.pool, call.threadId, call.callId, 0, frame)));
+                }
+                return reported;
+            };
+
+            const seed = await durably("planner.seed", async (): Promise<PlannerSeed> => {
+                // If iterating, load the parent plan so the planner sees what it is
+                // revising. Fails fast with the sanitized message submit_plan would
+                // have surfaced — saves a wasted planner run.
+                let priorPlanBlock: string | null = null;
+                if (input.parentPlanId) {
+                    try {
+                        const priorPlan = unwrapOrThrow(
+                            await loadPlan(deps.pool, input.parentPlanId, {
+                                analysisId,
+                            }),
+                        );
+                        if (!priorPlan) {
+                            return {
+                                early: {
+                                    output: { event: "error", error: "parentPlanId is not a valid plan for this analysis" },
+                                    kind: "invalid_parent_plan",
+                                },
+                            };
+                        }
+                        priorPlanBlock = formatPriorPlan(input.parentPlanId, priorPlan);
+                        // `formatPriorPlan` returns null on a stored plan that no longer parses as an
+                        // `AnalysisPlan`. Iteration then silently becomes generation-from-scratch, and
+                        // the user gets a plan that ignored everything they asked to keep.
+                        if (priorPlanBlock === null) {
+                            logger.warn("prior plan did not parse — iterating without it", { parentPlanId: input.parentPlanId });
+                        }
+                    } catch (err) {
+                        logger.error("parent plan could not be loaded", { parentPlanId: input.parentPlanId, ...logger.errorFields(err) });
                         return {
                             early: {
-                                output: { event: "error", error: "parentPlanId is not a valid plan for this analysis" },
-                                kind: "invalid_parent_plan",
+                                output: { event: "error", error: "Plan iteration failed — parent plan could not be loaded." },
+                                kind: "parent_plan_load_failed",
                             },
                         };
                     }
-                    priorPlanBlock = formatPriorPlan(input.parentPlanId, priorPlan);
-                    // `formatPriorPlan` returns null on a stored plan that no longer parses as an
-                    // `AnalysisPlan`. Iteration then silently becomes generation-from-scratch, and
-                    // the user gets a plan that ignored everything they asked to keep.
-                    if (priorPlanBlock === null) {
-                        logger.warn("prior plan did not parse — iterating without it", { parentPlanId: input.parentPlanId });
-                    }
-                } catch (err) {
-                    logger.error("parent plan could not be loaded", { parentPlanId: input.parentPlanId, ...logger.errorFields(err) });
-                    return {
-                        early: {
-                            output: { event: "error", error: "Plan iteration failed — parent plan could not be loaded." },
-                            kind: "parent_plan_load_failed",
+                }
+
+                // The dataset's facts come from the ledger, not from a string a model
+                // typed: the profile is the only durable record of what the input data
+                // is, and every re-transcription of it loses fidelity.
+                //
+                // A read failure degrades to "no profile" rather than throwing. Planning
+                // without dataset facts is a real, supported state (see `renderDataContext`),
+                // so a ledger read that fails must cost the planner its grounding — never
+                // the user their plan.
+                const profileStatus = await loadDataProfileStatus(deps.pool, analysisId).match(
+                    (status) => status,
+                    (error) => {
+                        // Degrading to "no profile" is correct behaviour and indistinguishable, from
+                        // the outcome, from an analysis that genuinely has none — so the read failure
+                        // is reported here or it is never known to have happened.
+                        const fields = { dbErrorType: error.type, dbOp: error.op };
+                        if ("cause" in error) Object.assign(fields, logger.errorFields(error.cause));
+                        logger.warn("data profile read failed — planning without dataset facts", fields);
+                        return null;
+                    },
+                );
+                const grounding = classifyGrounding(profileStatus);
+                const dataContextBlock = renderDataContext(grounding, analysisId);
+
+                // Reference data and package availability are mandatory grounding,
+                // not optional planner lookups. Read both inventories host-side before
+                // the loop and put their rendered content in the planner's seed.
+                const listAvailableRefs = createListAvailableRefsTool({ refStorePath: deps.refStorePath, canDownload: deps.referenceDownloads !== undefined });
+                const listAvailablePackages = createListAvailablePackagesTool({
+                    farmLockFile: deps.farmLockFile,
+                    imagePackagesFile: deps.imagePackagesFile,
+                    readPoolInventory: deps.readPoolInventory,
+                });
+                // A path-separator query matches every reference path and selects the
+                // tool's recursive leaf scan, so the seed contains usable file paths,
+                // not only top-level directory summaries.
+                const [refsResult, packagesResult] = await Promise.all([
+                    listAvailableRefs.execute({ query: "/" }, ctx),
+                    listAvailablePackages.execute({}, ctx),
+                ]);
+                const refsBlock = inventoryContent("Available Reference Data", refsResult, logger);
+                const packagesBlock = inventoryContent("Available Packages", packagesResult, logger);
+                const groundingBlock = [refsBlock, packagesBlock].join("\n\n");
+
+                const prompt = composePlannerSeed({ priorPlanBlock, dataContextBlock, groundingBlock, input });
+                return {
+                    prompt,
+                    grounding: grounding.kind,
+                    chars: {
+                        priorPlan: priorPlanBlock?.length ?? 0,
+                        dataContext: dataContextBlock.length,
+                        referenceData: refsBlock.length,
+                        packages: packagesBlock.length,
+                    },
+                };
+            });
+            if ("early" in seed) return reportOf(finish(seed.early), { opening: turn?.openingWith("") ?? [], messages: [], reported: false });
+            // The first turn of an instance, and a planner with no instance, start from the seed. A later turn of an instance
+            // continues its history with its new messages.
+            const opening: readonly LoopMessage[] = turn === undefined ? [{ role: "user", content: seed.prompt }] : turn.openingWith(seed.prompt);
+            const { prompt } = seed;
+
+            const planTimeoutMs = effectiveDeadlineMs(deps.conversation.provider, PLAN_TIMEOUT_MS);
+
+            // Opens the invocation. Two things are only knowable here and both are
+            // first-order suspects when a planner runs long and returns nothing: the size
+            // of the seed it was handed, and which of its blocks made it that size. The
+            // reference inventory in particular is a recursive leaf scan of whatever this
+            // install has staged — a quantity the harness does not control and no other
+            // record reports. The census is sizes only: the seed carries the user's
+            // research question and dataset facts, which belong in the model's context and
+            // not in a log file.
+            logger.info("plan generation started", {
+                model: deps.conversation.model,
+                maxIterations: PLANNER_MAX_ITERATIONS,
+                salvageRequests: DEFAULT_SALVAGE_REQUESTS,
+                timeoutMs: planTimeoutMs,
+                grounding: seed.grounding,
+                parentPlanId: input.parentPlanId,
+                seedChars: {
+                    total: prompt.length,
+                    ...seed.chars,
+                    researchQuestion: input.researchQuestion.length,
+                    analystNotes: input.analystNotes?.length ?? 0,
+                    priorRuns: input.priorRuns?.length ?? 0,
+                    userConstraints: input.userConstraints?.length ?? 0,
+                },
+            });
+
+            const persistCtx: PersistContext = {
+                analysisId,
+                parentPlanId: input.parentPlanId ?? null,
+                invocationId: ctx.invocationId,
+                request: input.researchQuestion,
+            };
+            // The last recommend answer of this invocation, thus `submit_plan`
+            // stamps the snapshot digest, restores a template the model dropped,
+            // and repairs or refuses a claim id the answer did not return. The loop
+            // folds each answer after its round, on the first run and on a replay.
+            // Built here rather than at construction: a `describeCall` hook reads no
+            // dep, thus the tool must stay constructible from an empty bag. The tool
+            // definitions are identical across invocations, thus the request prefix
+            // that the cache keys on does not move.
+            const instanceTools = turn?.tools ?? [];
+            const { agent: planner, searchTools, terminal, claimViews } = plannerOfInvocation(deps, logger, await plannerSetupOf(deps.services), instanceTools);
+
+            // Merge the outer abort signal with a wall-clock timeout — either
+            // cancels the planner promptly.
+            const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(planTimeoutMs)]);
+
+            // The guard bounds the repeated calls of one plan: the third call with
+            // an input the plan already sent, or the call past the budget of one
+            // tool, answers a refusal that says to continue. The terminal tools
+            // stay outside it, because a refused submit would strand the plan.
+            let refusals = 0;
+            let runError: unknown = null;
+            let run: SalvagedResult | null = null;
+            // A run that started before this change made one more request after its accepted plan, and its replay makes it again.
+            const stopsAtPlan = await patched("planner-stops-at-accepted-plan");
+            try {
+                run = await runWithSalvage(
+                    planner,
+                    [...history, ...opening],
+                    forSubAgent(ctx.session, PLANNER_AGENT_ID),
+                    {
+                        ...loop,
+                        provider: deps.conversation.provider,
+                        signal,
+                        policy: {
+                            guard: {
+                                tools: searchTools.map((tool) => tool.id),
+                                onRefusal: (refusal) => {
+                                    refusals += 1;
+                                    logger.warn("planner call refused by the guard", { ...refusal, refusals });
+                                },
+                            },
                         },
-                    };
+                        // A planner the guard refused too many times is looping:
+                        // the early cap ends the search, and the salvage request
+                        // submits the plan it has.
+                        capWhen: () => refusals >= PLANNER_REFUSAL_LIMIT,
+                        // An accepted plan is the outcome. One more request would give prose that no surface reads.
+                        stopWhen: stopsAtPlan ? endsWithAcceptedPlan : undefined,
+                        // No forced tool choice: some Claude models reject it with a
+                        // 400. The prompt names the terminal tools, and the salvage
+                        // request below recovers a run that ends on prose.
+                        logger,
+                        usageRecorder: deps.usageRecorder,
+                        toolOutputStore: deps.toolOutputStore,
+                    },
+                    {
+                        tools: terminal.map((tool) => tool.id),
+                        nudge:
+                            "You ended without a terminal outcome. Call submit_plan with " +
+                            "your final plan now, or report_blocker " +
+                            "if you cannot. Do not reply with prose.",
+                        hasOutcome: (steps) => selectedOutcomeOf(steps) !== null,
+                        stopWhen: stopsAtPlan ? endsWithAcceptedPlan : undefined,
+                    },
+                );
+            } catch (err) {
+                runError = err;
+            }
+
+            let outcome: PlannerOutcome | null = null;
+            if (run !== null) {
+                trace = traceOf(run.steps);
+                const selected = selectedOutcomeOf(run.steps);
+                if (selected?.kind === "plan") {
+                    // The memory folds each answer on a replay too, thus the views are the same on each run of the body.
+                    const claims = claimViews(selected.plan);
+                    const persisted = await durably("planner.persist", () => persistPlan(selected.plan, claims, persistCtx, deps.pool, logger));
+                    outcome = persisted.ok
+                        ? { kind: "plan_submitted", planId: persisted.planId, plan: selected.plan, claims }
+                        : { kind: "persist_error", message: persisted.message };
+                } else {
+                    outcome = selected;
+                }
+                if (selected?.kind === "blocker") {
+                    // A blocker after several rejected submits is a planner giving up on a plan it
+                    // could not make valid — a validation problem wearing a blocker's clothes. The
+                    // attempt count is what tells those apart, and only this record carries both.
+                    logger.warn("planner reported a blocker", {
+                        submitAttempts: trace.submitAttempts,
+                        ...modelAuthored({ blockerReason: bounded(selected.reason, MAX_LOGGED_PROSE_CHARS) }),
+                    });
                 }
             }
 
-            // The dataset's facts come from the ledger, not from a string a model
-            // typed: the profile is the only durable record of what the input data
-            // is, and every re-transcription of it loses fidelity.
-            //
-            // A read failure degrades to "no profile" rather than throwing. Planning
-            // without dataset facts is a real, supported state (see `renderDataContext`),
-            // so a ledger read that fails must cost the planner its grounding — never
-            // the user their plan.
-            const profileStatus = await loadDataProfileStatus(deps.pool, analysisId).match(
-                (status) => status,
-                (error) => {
-                    // Degrading to "no profile" is correct behaviour and indistinguishable, from
-                    // the outcome, from an analysis that genuinely has none — so the read failure
-                    // is reported here or it is never known to have happened.
-                    const fields = { dbErrorType: error.type, dbOp: error.op };
-                    if ("cause" in error) Object.assign(fields, logger.errorFields(error.cause));
-                    logger.warn("data profile read failed — planning without dataset facts", fields);
-                    return null;
-                },
-            );
-            const grounding = classifyGrounding(profileStatus);
-            const dataContextBlock = renderDataContext(grounding, analysisId);
-
-            // Reference data and package availability are mandatory grounding,
-            // not optional planner lookups. Read both inventories host-side before
-            // the loop and put their rendered content in the planner's seed.
-            const listAvailableRefs = createListAvailableRefsTool({ refStorePath: deps.refStorePath, canDownload: deps.referenceDownloads !== undefined });
-            const listAvailablePackages = createListAvailablePackagesTool({
-                farmLockFile: deps.farmLockFile,
-                imagePackagesFile: deps.imagePackagesFile,
-                readPoolInventory: deps.readPoolInventory,
+            const shaped = shapeOutcome({
+                outcome,
+                runError,
+                timedOut: signal.aborted && !ctx.signal.aborted,
+                outerAborted: ctx.signal.aborted,
             });
-            // A path-separator query matches every reference path and selects the
-            // tool's recursive leaf scan, so the seed contains usable file paths,
-            // not only top-level directory summaries.
-            const [refsResult, packagesResult] = await Promise.all([listAvailableRefs.execute({ query: "/" }, ctx), listAvailablePackages.execute({}, ctx)]);
-            const refsBlock = inventoryContent("Available Reference Data", refsResult, logger);
-            const packagesBlock = inventoryContent("Available Packages", packagesResult, logger);
-            const groundingBlock = [refsBlock, packagesBlock].join("\n\n");
-
-            const prompt = composePlannerSeed({ priorPlanBlock, dataContextBlock, groundingBlock, input });
-            return {
-                prompt,
-                grounding: grounding.kind,
-                chars: {
-                    priorPlan: priorPlanBlock?.length ?? 0,
-                    dataContext: dataContextBlock.length,
-                    referenceData: refsBlock.length,
-                    packages: packagesBlock.length,
-                },
-            };
-        });
-        if ("early" in seed) return finish(seed.early);
-        const { prompt } = seed;
-
-        const planTimeoutMs = effectiveDeadlineMs(deps.conversation.provider, PLAN_TIMEOUT_MS);
-
-        // Opens the invocation. Two things are only knowable here and both are
-        // first-order suspects when a planner runs long and returns nothing: the size
-        // of the seed it was handed, and which of its blocks made it that size. The
-        // reference inventory in particular is a recursive leaf scan of whatever this
-        // install has staged — a quantity the harness does not control and no other
-        // record reports. The census is sizes only: the seed carries the user's
-        // research question and dataset facts, which belong in the model's context and
-        // not in a log file.
-        logger.info("plan generation started", {
-            model: deps.conversation.model,
-            maxIterations: PLANNER_MAX_ITERATIONS,
-            salvageRequests: DEFAULT_SALVAGE_REQUESTS,
-            timeoutMs: planTimeoutMs,
-            grounding: seed.grounding,
-            parentPlanId: input.parentPlanId,
-            seedChars: {
-                total: prompt.length,
-                ...seed.chars,
-                researchQuestion: input.researchQuestion.length,
-                analystNotes: input.analystNotes?.length ?? 0,
-                priorRuns: input.priorRuns?.length ?? 0,
-                userConstraints: input.userConstraints?.length ?? 0,
-            },
-        });
-
-        const persistCtx: PersistContext = {
-            analysisId,
-            parentPlanId: input.parentPlanId ?? null,
-            invocationId: ctx.invocationId,
-            request: input.researchQuestion,
-        };
-        // The last recommend answer of this invocation, thus `submit_plan`
-        // stamps the snapshot digest, restores a template the model dropped,
-        // and repairs or refuses a claim id the answer did not return. The loop
-        // folds each answer after its round, on the first run and on a replay.
-        // Built here rather than at construction: a `describeCall` hook reads no
-        // dep, thus the tool must stay constructible from an empty bag. The tool
-        // definitions are identical across invocations, thus the request prefix
-        // that the cache keys on does not move.
-        const { agent: planner, searchTools, terminal, claimViews } = plannerOfInvocation(deps, logger, await plannerSetupOf(deps.services));
-
-        // Merge the outer abort signal with a wall-clock timeout — either
-        // cancels the planner promptly.
-        const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(planTimeoutMs)]);
-
-        // The guard bounds the repeated calls of one plan: the third call with
-        // an input the plan already sent, or the call past the budget of one
-        // tool, answers a refusal that says to continue. The terminal tools
-        // stay outside it, because a refused submit would strand the plan.
-        let refusals = 0;
-        let runError: unknown = null;
-        let run: SalvagedResult | null = null;
-        // A run that started before this change made one more request after its accepted plan, and its replay makes it again.
-        const stopsAtPlan = await patched("planner-stops-at-accepted-plan");
-        try {
-            run = await runWithSalvage(
-                planner,
-                [{ role: "user", content: prompt }],
-                forSubAgent(ctx.session, PLANNER_AGENT_ID),
-                {
-                    ...loop,
-                    provider: deps.conversation.provider,
-                    signal,
-                    policy: {
-                        guard: {
-                            tools: searchTools.map((tool) => tool.id),
-                            onRefusal: (refusal) => {
-                                refusals += 1;
-                                logger.warn("planner call refused by the guard", { ...refusal, refusals });
-                            },
-                        },
-                    },
-                    // A planner the guard refused too many times is looping:
-                    // the early cap ends the search, and the salvage request
-                    // submits the plan it has.
-                    capWhen: () => refusals >= PLANNER_REFUSAL_LIMIT,
-                    // An accepted plan is the outcome. One more request would give prose that no surface reads.
-                    stopWhen: stopsAtPlan ? endsWithAcceptedPlan : undefined,
-                    // No forced tool choice: some Claude models reject it with a
-                    // 400. The prompt names the terminal tools, and the salvage
-                    // request below recovers a run that ends on prose.
-                    logger,
-                    usageRecorder: deps.usageRecorder,
-                    toolOutputStore: deps.toolOutputStore,
-                },
-                {
-                    tools: terminal.map((tool) => tool.id),
-                    nudge:
-                        "You ended without a terminal outcome. Call submit_plan with " +
-                        "your final plan now, or request_clarification / report_blocker " +
-                        "if you cannot. Do not reply with prose.",
-                    hasOutcome: (steps) => selectedOutcomeOf(steps) !== null,
-                    stopWhen: stopsAtPlan ? endsWithAcceptedPlan : undefined,
-                },
-            );
-        } catch (err) {
-            runError = err;
+            const extra: LogFields = {};
+            if (run) Object.assign(extra, loopFields(run, shaped.kind));
+            // A throw leaves no result to read the transcript off, so the cause takes its
+            // place — `shapeOutcome` folds it into one prose sentence for the model, and
+            // this is the only place its type and stack survive.
+            if (runError) Object.assign(extra, logger.errorFields(runError));
+            return reportOf(finish(shaped, extra), {
+                opening,
+                messages: run === null ? [] : run.messages.slice(history.length + opening.length),
+                reported: shaped.kind === "plan_submitted" || shaped.kind === "blocker",
+            });
+        },
+        { summaryOf: (result) => JSON.stringify(modelViewOf(result)) },
+    );
+    /** A planner with no instance runs in the call, and the call shows the card of its plan. */
+    const directPlan = async (input: PlannerPayload, ctx: ToolContext): Promise<GeneratePlanOutput> => {
+        const { claimViews, ...output } = await plan(input, ctx);
+        // The card comes from the result of the planner, with no read of the store, thus a replay of the body
+        // gives the same card under the same id, and a reader keeps one card. The claim views go on the card
+        // only: the model gets their titles in `claims`.
+        if (output.event === "plan_complete" && output.planId !== undefined && output.plan !== undefined) {
+            const card = planCardOf({
+                planId: output.planId,
+                plan: { ...hydratePlanSteps(output.plan), claims: claimViews },
+                parentPlanId: input.parentPlanId ?? null,
+            });
+            if (card !== null) await ctx.emit({ type: "data-plan", source: ctx.session.provenance, data: card });
         }
-
-        let outcome: PlannerOutcome | null = null;
-        if (run !== null) {
-            trace = traceOf(run.steps);
-            const selected = selectedOutcomeOf(run.steps);
-            if (selected?.kind === "plan") {
-                // The memory folds each answer on a replay too, thus the views are the same on each run of the body.
-                const claims = claimViews(selected.plan);
-                const persisted = await durably("planner.persist", () => persistPlan(selected.plan, claims, persistCtx, deps.pool, logger));
-                outcome = persisted.ok
-                    ? { kind: "plan_submitted", planId: persisted.planId, plan: selected.plan, claims }
-                    : { kind: "persist_error", message: persisted.message };
-            } else {
-                outcome = selected;
-            }
-            if (selected?.kind === "blocker") {
-                // A blocker after several rejected submits is a planner giving up on a plan it
-                // could not make valid — a validation problem wearing a blocker's clothes. The
-                // attempt count is what tells those apart, and only this record carries both.
-                logger.warn("planner reported a blocker", {
-                    submitAttempts: trace.submitAttempts,
-                    ...modelAuthored({ blockerReason: bounded(selected.reason, MAX_LOGGED_PROSE_CHARS) }),
-                });
-            }
-        }
-
-        const shaped = shapeOutcome({
-            outcome,
-            runError,
-            timedOut: signal.aborted && !ctx.signal.aborted,
-            outerAborted: ctx.signal.aborted,
-        });
-        const extra: LogFields = {};
-        if (run) Object.assign(extra, loopFields(run, shaped.kind));
-        // A throw leaves no result to read the transcript off, so the cause takes its
-        // place — `shapeOutcome` folds it into one prose sentence for the model, and
-        // this is the only place its type and stack survive.
-        if (runError) Object.assign(extra, logger.errorFields(runError));
-        return finish(shaped, extra);
-    });
+        return { ...output, plan: output.plan === undefined ? undefined : planOutline(output.plan) };
+    };
     return defineTool({
         id: "generate_plan",
         concurrent: true,
@@ -1746,30 +1817,51 @@ export function createGeneratePlanTool(deps: GeneratePlanDeps, registerSubAgent:
             "The result carries an `event`: `plan_complete` with {planId, plan, claims?} — the plan is saved, the call shows its plan card to the user, " +
             "and it does not run it (execute_analysis plan mode does, after the approval). `plan` is the outline of the plan; `read_plan` gives one step in full. " +
             "`claims` gives the title and the strength of each knowledge rule that a step cites by id; when you describe the plan, name a rule by its title, not by its id. " +
-            "`clarification_needed` with {question, questionContext?} " +
-            "when the planner is missing a fact it cannot infer; or `error` with {error} when no plan was saved (the planner reported " +
-            "a blocker, the save failed, the call timed out or was cancelled, or parentPlanId is not a plan of this analysis).",
+            "`error` with {error} when no plan was saved (the planner reported " +
+            "a blocker, the save failed, the call timed out or was cancelled, or parentPlanId is not a plan of this analysis). " +
+            "The planner of this conversation keeps its context: send a change to its last plan, or the answer to its question, in `message`. " +
+            "When the planner works in the background, its result comes later as a notification with the same fields, and an answer to its question gives `answer_sent`.",
         inputSchema: generatePlanInputSchema,
         view: {
             input: (input) => input,
             error: true,
         },
-        describeCall: ({ researchQuestion }) => researchQuestion,
+        describeCall: ({ researchQuestion, message }) => researchQuestion ?? message,
         startsWorkflow: true,
-        execute: async (input, ctx): Promise<Result<GeneratePlanOutput, ToolError>> => {
-            const { claimViews, ...output } = await plan(input, ctx);
-            // The card comes from the result of the planner, with no read of the store, thus a replay of the body
-            // gives the same card under the same id, and a reader keeps one card. The claim views go on the card
-            // only: the model gets their titles in `claims`.
-            if (output.event === "plan_complete" && output.planId !== undefined && output.plan !== undefined) {
-                const card = planCardOf({
-                    planId: output.planId,
-                    plan: { ...hydratePlanSteps(output.plan), claims: claimViews },
-                    parentPlanId: input.parentPlanId ?? null,
-                });
-                if (card !== null) await ctx.emit({ type: "data-plan", source: ctx.session.provenance, data: card });
+        execute: async (input, ctx): Promise<Result<GeneratePlanOutput | AnswerSent, ToolError>> => {
+            const threadId = ctx.session.scope.threadId;
+            const instances = deps.instances;
+            if (instances === undefined || threadId === undefined) {
+                if (input.researchQuestion === undefined) return err({ error: "researchQuestion is required.", retryable: false });
+                return ok(await directPlan({ ...input, researchQuestion: input.researchQuestion }, ctx));
             }
+            const analysisId = scopeResource(ctx.session.scope).resourceId;
+            const { sent, reply } = await durablyInBody("generate_plan.send", async () => {
+                const outcome = await instances.send({
+                    analysisId,
+                    parentThreadId: threadId,
+                    kind: "planner",
+                    text: messageOfInput(input),
+                    callId: ctx.invocationId,
+                });
+                return { sent: outcome, reply: await replyOfSend(deps.pool, outcome) };
+            });
+            if (reply?.kind === "answer_sent") return ok({ event: "answer_sent", message: reply.message });
+            if (reply?.kind === "refused") return err({ error: reply.error, retryable: false });
+            const researchQuestion = input.researchQuestion ?? messageOfInput(input);
+            // The turn of an instance is a background call from its start: the promote does not wait for a message of the user.
+            const background = ctx.background === undefined ? undefined : { ...ctx.background, whenPromoted: () => Promise.resolve() };
+            const { claimViews: _views, ...output } = await plan(
+                { ...input, researchQuestion, instanceThreadId: sent.instance.threadId },
+                { ...ctx, background },
+            );
             return ok({ ...output, plan: output.plan === undefined ? undefined : planOutline(output.plan) });
         },
     });
+}
+
+/** What the model reads of a planner result: no claim views, and the outline of the plan. */
+function modelViewOf(result: PlannerResult): GeneratePlanOutput {
+    const { claimViews: _views, ...output } = result;
+    return { ...output, plan: output.plan === undefined ? undefined : planOutline(output.plan) };
 }

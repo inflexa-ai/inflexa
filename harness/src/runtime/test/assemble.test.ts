@@ -578,6 +578,7 @@ describe("the chat turns of the composition", () => {
                 "answer",
                 "attentionOf",
                 "backgroundOf",
+                "instancesOf",
                 "interrupt",
                 "open",
                 "outcome",

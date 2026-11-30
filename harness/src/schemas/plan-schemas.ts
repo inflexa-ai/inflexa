@@ -67,13 +67,15 @@ export type PlanClaimTitle = z.infer<typeof PlanClaimTitleSchema>;
 
 /** Schema for the planning agent's structured output. */
 export const PlanningAgentOutputSchema = z.object({
-    event: z.enum(["plan_complete", "clarification_needed", "error"]),
+    event: z.enum(["plan_complete", "error"]),
     planId: z.string().optional(),
     plan: PlannerPlanSchema.optional(),
     claims: z.array(PlanClaimTitleSchema).optional(),
-    question: z.string().optional(),
-    questionContext: z.string().optional(),
     error: z.string().optional(),
+    /** The handle of the instance that reported. Absent for a planner with no instance. */
+    from: z.string().optional(),
+    /** The count of the reports of the instance with this report. Absent for a planner with no instance. */
+    generation: z.number().optional(),
 });
 
 export type PlanningAgentOutput = z.infer<typeof PlanningAgentOutputSchema>;
