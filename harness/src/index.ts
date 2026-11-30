@@ -375,7 +375,7 @@ export { DATA_PROFILE_STOPPED } from "./tasks/data-profile.js";
 // record of a host. `createThreadStore` owns thread metadata (create/list/title).
 export { prepareChatTurn } from "./app/chat-turn.js";
 export type { ChatTurnRefusal, ChatTurnSession, PrepareChatTurnDeps, PrepareChatTurnParams, PrepareChatTurnResult } from "./app/chat-turn.js";
-export type { ChatTurnEnd, ChatTurns, ChatTurnStart, MessageWithdraw, OnTurnStarted, OpenChatTurnRequest } from "./app/chat-turn-workflow.js";
+export type { ChatTurnEnd, ChatTurns, ChatTurnStart, MessageWithdraw, OnTurnStarted, OpenChatTurnRequest, TurnInterrupt } from "./app/chat-turn-workflow.js";
 export { TURN_START_REFUSED } from "./app/chat-turn-workflow.js";
 export type { BackgroundItem, BackgroundItemAction } from "./background/descriptor.js";
 export { decodeThreadCursor, encodeThreadCursor } from "./app/thread-stream.js";

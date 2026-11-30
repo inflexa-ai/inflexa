@@ -34,3 +34,26 @@ export function createInboxHub(): InboxHub {
         },
     };
 }
+
+/** The interrupts of the model requests in flight in this process, by their turn. A turn has one request in flight at most. */
+export type InterruptHub = {
+    /** Register the interrupt of the request in flight of a turn. Gives its removal. */
+    register(turnId: string, interrupt: () => boolean): () => void;
+    /** Interrupt the request in flight of a turn. False when the turn has none, or when its request cannot stop. */
+    interrupt(turnId: string): boolean;
+};
+
+export function createInterruptHub(): InterruptHub {
+    const requests = new Map<string, () => boolean>();
+    return {
+        register(turnId, interrupt) {
+            requests.set(turnId, interrupt);
+            return () => {
+                if (requests.get(turnId) === interrupt) requests.delete(turnId);
+            };
+        },
+        interrupt(turnId) {
+            return requests.get(turnId)?.() ?? false;
+        },
+    };
+}

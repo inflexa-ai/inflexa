@@ -5,7 +5,10 @@
  * The step then records one call: a custom part that carries the taken messages, and the parts of the second request.
  * A replay gives the same parts from the record, thus the loop puts the same messages into its transcript.
  *
- * After the first output part, the middleware stops to wait. A message then waits for the step boundary.
+ * After the first output part, the middleware stops to wait. A message then waits for the step boundary, unless the
+ * host interrupts the request. An interrupt aborts the request at any point before its first tool call, and the step
+ * gives an interrupt marker, the taken messages, and the parts of the next request. The marker is a part of the stream
+ * of the model, thus the durable stream of the turn holds it in the order of the text that it removes.
  */
 
 import type { LanguageModelV4Message, LanguageModelV4StreamPart } from "@ai-sdk/provider";
@@ -19,6 +22,24 @@ import { HARNESS_PROVIDER_NAMESPACE } from "../memory/ai-sdk-message-storage.js"
 /** The kind of the custom part that carries the messages that a preempt took. */
 export const PREEMPT_PART_KIND = "cortex.preempt";
 
+/**
+ * The media type of the file part that marks an interrupt. Its data is the length of the text that the interrupt
+ * removes, in UTF-16 code units. A custom part does not reach the durable stream of the turn, and a file part does.
+ */
+export const INTERRUPT_MEDIA_TYPE = "application/vnd.cortex.interrupt";
+
+/** The length that an interrupt marker removes, from the decimal text of its data, or `undefined` for another part. */
+export function interruptLengthOf(mediaType: string, text: string): number | undefined {
+    if (mediaType !== INTERRUPT_MEDIA_TYPE) return undefined;
+    const length = Number(text);
+    return Number.isInteger(length) && length >= 0 ? length : 0;
+}
+
+/** The marker part of an interrupt that removes `length` code units of text. */
+function interruptMarker(length: number): LanguageModelV4StreamPart {
+    return { type: "file", mediaType: INTERRUPT_MEDIA_TYPE, data: { type: "data", data: Buffer.from(String(length)).toString("base64") } };
+}
+
 const PreemptMessagesSchema = z.array(modelMessageSchema);
 
 export type PreemptOptions = {
@@ -28,7 +49,16 @@ export type PreemptOptions = {
     readonly take: (stepKey: string) => Promise<readonly ModelMessage[]>;
     /** Announce the taken messages to the stream of the turn, before the second request starts. */
     readonly announce: (messages: readonly ModelMessage[]) => Promise<void>;
+    /**
+     * Register the interrupt of the request in flight. The function that the registration gets gives `false` when the
+     * request cannot stop, because it gave a tool call. The registration gives its removal.
+     */
+    readonly interrupts?: (interrupt: () => boolean) => () => void;
 };
+
+/** A part after which an interrupt cannot stop the request, because the SDK runs the tool of a call that the step gave. */
+const isToolPart = (part: LanguageModelV4StreamPart): boolean =>
+    part.type === "tool-input-start" || part.type === "tool-call" || part.type === "tool-result" || part.type === "tool-approval-request";
 
 const isOutput = (part: LanguageModelV4StreamPart): boolean => part.type !== "stream-start" && part.type !== "response-metadata";
 
@@ -107,7 +137,57 @@ export function preemptMiddleware(options: PreemptOptions): LanguageModelMiddlew
                     providerMetadata: { [HARNESS_PROVIDER_NAMESPACE]: { messages: parseJsonAs(JSON.stringify(taken), z.json()) } },
                 });
             }
-            const rest = reader;
+            const allTaken = [...taken];
+            let current = attempt;
+            let rest = reader;
+            // The state of the request in flight that an interrupt reads: its shown text, its open parts, and its tool calls.
+            let shown = 0;
+            const openParts = new Map<string, "text" | "reasoning">();
+            let interruptible = true;
+            const track = (part: LanguageModelV4StreamPart): void => {
+                if (part.type === "text-delta") shown += part.delta.length;
+                if (part.type === "text-start" || part.type === "reasoning-start") openParts.set(part.id, part.type === "text-start" ? "text" : "reasoning");
+                if (part.type === "text-end" || part.type === "reasoning-end") openParts.delete(part.id);
+                if (isToolPart(part)) interruptible = false;
+            };
+            for (const part of head) track(part);
+            let interrupted: () => void = () => undefined;
+            let interruption = new Promise<"interrupt">((resolve) => (interrupted = () => resolve("interrupt")));
+            const unregister = options.interrupts?.(() => {
+                if (!interruptible) return false;
+                interrupted();
+                return true;
+            });
+            let interrupts = 0;
+            /** Stop the request in flight, take the messages, and start the next request with them. */
+            const restart = async (controller: ReadableStreamDefaultController<LanguageModelV4StreamPart>): Promise<void> => {
+                current.abort(new DOMException("The host interrupted the request.", "AbortError"));
+                void Promise.resolve(rest?.cancel()).catch(() => undefined);
+                for (const [id, kind] of openParts) controller.enqueue({ type: kind === "text" ? "text-end" : "reasoning-end", id });
+                controller.enqueue(interruptMarker(shown));
+                interrupts += 1;
+                const more = await options.take(`${stepKey}:interrupt:${interrupts}`);
+                if (more.length > 0) {
+                    await options.announce(more);
+                    controller.enqueue({
+                        type: "custom",
+                        kind: PREEMPT_PART_KIND,
+                        providerMetadata: { [HARNESS_PROVIDER_NAMESPACE]: { messages: parseJsonAs(JSON.stringify(more), z.json()) } },
+                    });
+                }
+                allTaken.push(...more);
+                current = new AbortController();
+                const again = await model.doStream({
+                    ...params,
+                    prompt: [...params.prompt, ...allTaken.flatMap(promptMessageOf)],
+                    abortSignal: outer === undefined ? current.signal : AbortSignal.any([outer, current.signal]),
+                });
+                rest = again.stream.getReader();
+                shown = 0;
+                openParts.clear();
+                interruptible = true;
+                interruption = new Promise<"interrupt">((resolve) => (interrupted = () => resolve("interrupt")));
+            };
             return {
                 ...opened,
                 stream: new ReadableStream<LanguageModelV4StreamPart>({
@@ -115,15 +195,31 @@ export function preemptMiddleware(options: PreemptOptions): LanguageModelMiddlew
                         for (const part of head) controller.enqueue(part);
                     },
                     async pull(controller) {
-                        if (rest === undefined) {
-                            controller.close();
+                        for (;;) {
+                            if (rest === undefined) {
+                                unregister?.();
+                                controller.close();
+                                return;
+                            }
+                            const next = await Promise.race([rest.read(), interruption]);
+                            if (next === "interrupt") {
+                                await restart(controller);
+                                continue;
+                            }
+                            if (next.done) {
+                                unregister?.();
+                                controller.close();
+                                return;
+                            }
+                            track(next.value);
+                            controller.enqueue(next.value);
                             return;
                         }
-                        const next = await rest.read();
-                        if (next.done) controller.close();
-                        else controller.enqueue(next.value);
                     },
-                    cancel: () => rest?.cancel().catch(() => undefined),
+                    cancel: () => {
+                        unregister?.();
+                        return rest?.cancel().catch(() => undefined);
+                    },
                 }),
             };
         },

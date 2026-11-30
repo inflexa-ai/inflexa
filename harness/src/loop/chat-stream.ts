@@ -21,6 +21,7 @@ import type { ChatFrame, EventSource } from "../contracts/chat-events.js";
 import { checkChatPart, isRootFrame, toChatFrame } from "../contracts/chat-frame.js";
 import { isKnownPartType, PART_REGISTRY } from "../contracts/part-registry.js";
 import { ChatEventSchema } from "../contracts/schemas/chat-events.js";
+import { INTERRUPT_MEDIA_TYPE, interruptLengthOf } from "./preempt.js";
 import type { EmitFn } from "./types.js";
 
 /** The key of the durable stream of a chat turn. */
@@ -219,6 +220,10 @@ function harnessFrameOf(chunk: unknown): ChatFrame | undefined {
  */
 export function framesOfChunk(chunk: UIMessageChunk, rootSource: EventSource): ChatFrame[] {
     switch (chunk.type) {
+        case "file": {
+            const removed = interruptLengthOfChunk(chunk);
+            return removed === undefined ? [] : [{ type: "text-superseded", length: removed, source: rootSource }];
+        }
         case "text-delta":
             return chunk.delta.length === 0 ? [] : [{ type: "text-delta", text: chunk.delta, source: rootSource }];
         case "error":
@@ -384,7 +389,20 @@ async function earlierRecords(turnId: string, end: number, client: ChatStreamSou
 
 /** Whether a chunk is content of its record that can give a frame. Only such a chunk takes an index in the record. */
 function isContentChunk(chunk: UIMessageChunk): boolean {
-    return chunk.type === "text-delta" || chunk.type === "error" || chunk.type === "abort" || HarnessFrameChunkSchema.safeParse(chunk).success;
+    return (
+        chunk.type === "text-delta" ||
+        chunk.type === "error" ||
+        chunk.type === "abort" ||
+        interruptLengthOfChunk(chunk) !== undefined ||
+        HarnessFrameChunkSchema.safeParse(chunk).success
+    );
+}
+
+/** The length of text that the interrupt marker of a file chunk removes, or `undefined` for each other chunk. */
+function interruptLengthOfChunk(chunk: UIMessageChunk): number | undefined {
+    if (chunk.type !== "file" || chunk.mediaType !== INTERRUPT_MEDIA_TYPE) return undefined;
+    const data = chunk.url.slice(chunk.url.indexOf(",") + 1);
+    return interruptLengthOf(chunk.mediaType, Buffer.from(data, "base64").toString("utf8"));
 }
 
 /**
@@ -535,6 +553,8 @@ export async function* readTurnStream(turnId: string, options: ReadChatTurnOptio
                 currentAttempt = attempt;
                 shownText.set(attempt, (shownText.get(attempt) ?? 0) + chunk.delta.length);
             }
+            const removed = interruptLengthOfChunk(chunk);
+            if (removed !== undefined && currentAttempt !== undefined) shownText.set(currentAttempt, Math.max(0, shownChars() - removed));
             for (const rootFrame of framesOfChunk(chunk, rootSource ?? UNKNOWN_SOURCE)) {
                 const event: TurnStreamEvent = { kind: "frame", frame: rootFrame, offset: recordOffset, index, shownChars: shownChars() };
                 if (rootFrame.type === "finish" || rootFrame.type === "error") ends.push(event);
