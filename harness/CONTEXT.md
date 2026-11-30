@@ -549,9 +549,9 @@ Other facts:
   latest-wins by `id` on read. Thus the read stays bounded although the storage is
   append-only. The coalescence (no heartbeats, and an on-change tree only) keeps
   the volume tractable on a run of many hours.
-- **A run result is pull-only.** The workflow writes nothing to the conversation
-  thread on completion. The UI run tracker shows the completion from the stream,
-  and the conversation agent fetches the results on demand with `inspectRun`. The
+- **A run puts its events into the inbox of each subscribed thread**: the done
+  steps, a blocked step, and the end of the run. The conversation agent reads the
+  details with `inspectRun`. The
   DAG schedule is dependency-gated and budget-admitted, not wave-batched. Refer to
   [harness-durable-runtime](openspec/specs/harness-durable-runtime/spec.md) and
   [resource-budgeted-scheduling](openspec/specs/resource-budgeted-scheduling/spec.md).

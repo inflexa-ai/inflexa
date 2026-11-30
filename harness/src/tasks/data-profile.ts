@@ -598,8 +598,8 @@ export async function runDataProfileBody(input: DataProfileWorkflowInput, deps: 
                 unwrapOrThrow(await completeDataProfile(deps.pool, analysisId)),
                 "completed",
                 deps.notifyDataProfileSettled,
+                () => ended({ state: "ready", summary: "The analysis has no input files." }),
             );
-            await ended({ state: "ready", summary: "The analysis has no input files." });
             await revoke("data-profile-completed");
             // This is a terminal completion like any other, so it reports one — a consumer watching
             // an empty-set profile sees it settle rather than seeing the stream simply stop.
@@ -665,8 +665,8 @@ export async function runDataProfileBody(input: DataProfileWorkflowInput, deps: 
                 unwrapOrThrow(await completeDataProfile(deps.pool, analysisId, record)),
                 "completed",
                 deps.notifyDataProfileSettled,
+                () => ended({ state: "ready", summary: record.summary }),
             );
-            await ended({ state: "ready", summary: record.summary });
             await revoke("data-profile-completed");
             await activity.complete();
             return;
@@ -699,8 +699,8 @@ export async function runDataProfileBody(input: DataProfileWorkflowInput, deps: 
                 unwrapOrThrow(await completeDataProfile(deps.pool, analysisId, absorbed)),
                 "completed",
                 deps.notifyDataProfileSettled,
+                () => ended({ state: "ready", summary: absorbed.summary }),
             );
-            await ended({ state: "ready", summary: absorbed.summary });
             await revoke("data-profile-completed");
             await activity.complete();
             return;
@@ -839,8 +839,8 @@ export async function runDataProfileBody(input: DataProfileWorkflowInput, deps: 
                 unwrapOrThrow(await completeDataProfile(deps.pool, analysisId, profileRecord)),
                 "completed",
                 deps.notifyDataProfileSettled,
+                () => ended({ state: "ready", summary: profileRecord.summary }),
             );
-            await ended({ state: "ready", summary: profileRecord.summary });
             await revoke("data-profile-completed");
             // LAST statement of the success path, and that placement is the guarantee that exactly
             // one terminal activity is ever emitted. Everything that could still throw — the ledger
@@ -872,8 +872,8 @@ export async function runDataProfileBody(input: DataProfileWorkflowInput, deps: 
             unwrapOrThrow(await failDataProfile(deps.pool, analysisId, reason)),
             "failed",
             deps.notifyDataProfileSettled,
+            () => ended({ state: "failed", error: reason }),
         );
-        await ended({ state: "failed", error: reason });
         await revoke("data-profile-failed");
         // The same bounded, user-safe line the ledger receives — never the raw error, whose paths and
         // stack frames stay in the log record above. This is the only other terminal emission, so
@@ -898,6 +898,7 @@ async function putProfileEnded(
     const items = deps.profileItems;
     const threadId = input.threadId;
     if (items === undefined || threadId === undefined) return;
+    // Only a body outside a workflow, which a test drives, has no workflow id: its profiles of one analysis share the id.
     const profileId = DBOS.workflowID ?? DATA_PROFILE_RUN_LITERAL;
     const item = items.kinds.itemOf("profile.ended", {
         threadId,
@@ -945,12 +946,15 @@ async function settleTerminalWrite(
     write: DataProfileTerminalWrite,
     status: "completed" | "failed",
     notify: NotifyDataProfileSettled | undefined,
+    ended?: () => Promise<void>,
 ): Promise<void> {
     if (!write.stamped) {
         logTerminalNoop(logger, analysisId, status === "completed" ? "completion" : "failure");
         return;
     }
     recordRunCompleted({ workflow: "data_profile", status, durationMs: elapsedSinceIso(write.startedAt) });
+    // The item of the thread shares the gate of the notice: a profile whose row left `running` tells nobody.
+    await ended?.();
     if (notify === undefined) return;
     await deliverNotice(logger, "notifyDataProfileSettled", notify({ analysisId, status, completedAt: write.completedAt }));
 }

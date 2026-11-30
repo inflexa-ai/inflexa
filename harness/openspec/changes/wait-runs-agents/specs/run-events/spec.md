@@ -59,7 +59,7 @@ The id of each run item MUST derive from the kind, the run, and the step when on
 
 ### Requirement: The end of a data profile is an item of the thread that started it
 
-The trigger of a data profile MUST take an optional thread id, and the profile MUST store it. When the profile settles, a profile with a thread id MUST put one `profile.ended` item into the inbox of that thread, in a step behind `DBOS.patch`. The item MUST wake the thread, and it MUST carry the outcome. A profile with no thread id puts no item.
+The trigger of a data profile MUST take an optional thread id, and the profile workflow MUST keep it in its input. When the profile settles, a profile with a thread id MUST put one `profile.ended` item into the inbox of that thread, in a step behind `DBOS.patch`. The item MUST wake the thread, and it MUST carry the outcome. A profile with no thread id puts no item.
 
 #### Scenario: A profile with no thread
 
