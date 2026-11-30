@@ -135,6 +135,32 @@ The stream MUST yield `call-part` with the call id and the part for each part th
 - **WHEN** the call emits two parts, and a second read starts with the cursor of the first part
 - **THEN** the first read yields both parts as `call-part`, and the second read yields the second part first
 
+### Requirement: The attention of a thread gives why it waits for a person
+
+`ChatTurns.attentionOf(threadId)` MUST give the attention of the thread, derived from the rows that exist, or `null`. The reason `approval` MUST come first: a pending ask of the thread, or a paused work of the thread, with the cause of the pause as `what`. The reason `message` MUST come next: a thread whose wake waits for a person, with the title of its newest new item as `what`. The reason `ask` is reserved for messages between agents, and nothing gives it yet.
+
+#### Scenario: A held wake item
+
+- **GIVEN** a wake item on a thread with no credential
+- **WHEN** the host reads the attention of the thread
+- **THEN** the attention is `message` with the title of the item, and a later turn of a person clears it
+
+#### Scenario: A credential pause
+
+- **GIVEN** a turn that pauses on its credential
+- **WHEN** the host reads the attention of the thread
+- **THEN** the attention is `approval` with the cause `credential`
+
+### Requirement: The stream and the work give the attention
+
+The stream MUST yield `attention` when the attention of the thread changes. `WorkSurface.attention(analysisId)` MUST give the same attention for each thread of the analysis that waits.
+
+#### Scenario: The needs-you section
+
+- **GIVEN** a thread of an analysis whose attention is `message`
+- **WHEN** the host lists the attention of the analysis
+- **THEN** the list holds the thread with the same attention, and a reader of the thread got the event `attention`
+
 ### Requirement: A host lists the background items of a thread
 
 `ChatTurns.backgroundOf(threadId)` MUST give the descriptors of the running calls of the thread and of the calls that ended in the last 24 hours, newest first, at most 50. The read MUST be bounded by an index on the thread.

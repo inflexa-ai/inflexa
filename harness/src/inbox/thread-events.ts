@@ -12,7 +12,7 @@ import { okAsync, type ResultAsync } from "neverthrow";
 
 import type { DbError, TransactionQuerier } from "../lib/db-result.js";
 import { tryMutation } from "../lib/db-result.js";
-import { sendSignal } from "./signals.js";
+import { sendSignal, SIGNAL_CHANNEL } from "./signals.js";
 
 /** The next value of the event sequence, as an SQL expression. Use it only after {@link lockThreadEvents}. */
 export const NEXT_EVENT_SEQ = "nextval('cortex_thread_event_seq')";
@@ -20,7 +20,7 @@ export const NEXT_EVENT_SEQ = "nextval('cortex_thread_event_seq')";
 /** The first key of the event lock of a thread. The second key is the hash of the thread id. */
 const EVENT_LOCK_SPACE = 7_310_215;
 
-export type ThreadEventKind = "item" | "call" | "turn";
+export type ThreadEventKind = "item" | "call" | "turn" | "pause" | "ask";
 
 export function signalTargetOfThread(threadId: string): string {
     return `thread:${threadId}`;
@@ -42,6 +42,17 @@ export function lockThreadEvents(client: TransactionQuerier, threadIds: readonly
                 ),
             okAsync(undefined),
         );
+}
+
+/**
+ * One statement that runs a change and sends the signal of each thread that it changed, thus the signal commits with
+ * the change. `change` is an INSERT, an UPDATE, or a DELETE with no RETURNING clause, of a table with a `thread_id`.
+ */
+export function withThreadSignalSql(change: string, kind: ThreadEventKind): string {
+    return `WITH changed AS (${change} RETURNING thread_id),
+       sent AS (INSERT INTO cortex_signals (target, kind, payload)
+                SELECT DISTINCT 'thread:' || thread_id, '${kind}', 'null'::jsonb FROM changed WHERE thread_id IS NOT NULL RETURNING target)
+  SELECT pg_notify('${SIGNAL_CHANNEL}', target) FROM sent`;
 }
 
 /** Send the signal of each thread that changed, in the transaction of the change. */

@@ -3197,7 +3197,7 @@ describe("the stream of a thread", () => {
         const threadId = `thread-${rig.nextWorkflowId()}`;
         await newThreadOf(threadId);
         const reader = threadReader(threadId, undefined, (options) =>
-            readThread({ pool: rig.pool, watches: createThreadWatches(), fallbackMs: 1_000 }, threadId, options),
+            readThread({ pool: rig.pool, kinds: defaultKindRegistry(), watches: createThreadWatches(), fallbackMs: 1_000 }, threadId, options),
         );
         try {
             // The reader reads on its fallback before the turn starts, thus its next read finds the claim and the take.
@@ -3225,7 +3225,7 @@ describe("the stream of a thread", () => {
         const otherPool = new Pool(rig.pool.options);
         const otherListener = createSignalListener(otherPool);
         const reader = threadReader(threadId, undefined, (options) =>
-            readThread({ pool: otherPool, watches: createThreadWatches(() => otherListener) }, threadId, options),
+            readThread({ pool: otherPool, kinds: defaultKindRegistry(), watches: createThreadWatches(() => otherListener) }, threadId, options),
         );
         try {
             // The reader subscribes before the open, as a host does before it sends.
@@ -3435,4 +3435,52 @@ describe("the interrupt of a model request", () => {
         ]);
         expect(await turns.interrupt(turnId)).toEqual({ kind: "not_found" });
     });
+});
+
+describe("the attention of a thread", () => {
+    it("gives message for a held wake item, in the stream and in the work, and a message of a person clears it", async () => {
+        credentialAfterRestart = undefined;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        await newThreadOf(threadId);
+        const reader = threadReader(threadId);
+        try {
+            (await putItem(rig.pool, doneItemOf(threadId, `${threadId}-held`)))._unsafeUnwrap();
+            await turns.background.wake(threadId);
+
+            const attention = await turns.attentionOf(threadId);
+            expect(attention).toMatchObject({ reason: "message", what: "slow_lookup finished" });
+            expect((await work.attention(ANALYSIS)).find((entry) => entry.threadId === threadId)?.attention).toEqual(attention ?? undefined);
+            await waitUntil(() => reader.events().some((event) => event.type === "attention" && event.attention?.reason === "message"));
+
+            credentialAfterRestart = makeLocalAuth();
+            provider = scriptedModel([reply([text("Seen.")])]).provider;
+            const turnId = await startTurn(threadId, "what happened?");
+            await DBOS.retrieveWorkflow(turnId).getResult();
+            expect(await turns.attentionOf(threadId)).toBeNull();
+            await waitUntil(() => reader.events().some((event) => event.type === "attention" && event.attention === null));
+        } finally {
+            credentialAfterRestart = makeLocalAuth();
+            await reader.stop();
+        }
+    });
+
+    it("gives approval for a turn that pauses on its credential, with the cause", async () => {
+        const scripted = scriptedModel([reply([text("never")])], {
+            resolveRequestHeaders: () => errAsync({ reason: "the passport expired", suspend: false, credential: true }),
+        });
+        provider = scripted.provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        await newThreadOf(threadId);
+        const reader = threadReader(threadId);
+        try {
+            const turnId = await startTurn(threadId);
+            await pausedWorkOf(turnId);
+
+            expect(await turns.attentionOf(threadId)).toMatchObject({ reason: "approval", what: "credential" });
+            await waitUntil(() => reader.events().some((event) => event.type === "attention" && event.attention?.reason === "approval"));
+            await turns.stop(turnId);
+        } finally {
+            await reader.stop();
+        }
+    }, 30_000);
 });
