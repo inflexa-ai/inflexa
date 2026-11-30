@@ -9,6 +9,7 @@ import { fixedTurnAgent } from "../agents/turn-agent.js";
 import { randomUUID } from "node:crypto";
 
 import type { ChatFrame } from "../contracts/chat-events.js";
+import type { TurnFrame } from "../loop/chat-stream.js";
 import { toChatFrame } from "../contracts/chat-frame.js";
 import { chatTurnEndOf, endFrameOf, type ChatTurnEnd, type ChatTurns } from "./chat-turn-workflow.js";
 
@@ -109,7 +110,7 @@ export async function runInProcessTurn(deps: RunChatTurnDeps, params: InProcessT
 type FrameLog = {
     push(frame: ChatFrame): void;
     close(): void;
-    read(): AsyncGenerator<ChatFrame>;
+    read(offset?: number): AsyncGenerator<TurnFrame>;
 };
 
 function createFrameLog(): FrameLog {
@@ -130,14 +131,14 @@ function createFrameLog(): FrameLog {
             closed = true;
             wake();
         },
-        async *read() {
-            for (let index = 0; ; index += 1) {
+        async *read(offset = 0) {
+            for (let index = offset; ; index += 1) {
                 while (index >= frames.length) {
                     if (closed) return;
                     await new Promise<void>((resolve) => waiters.push(resolve));
                 }
                 const frame = frames[index];
-                if (frame !== undefined) yield frame;
+                if (frame !== undefined) yield { ...frame, offset: index };
             }
         },
     };
@@ -184,10 +185,10 @@ export function inProcessChatTurns(deps: RunChatTurnDeps): ChatTurns {
             turns.set(turnId, { log, controller, end });
             return { kind: "started", turnId, agent: fixedTurnAgent(opened.agent) };
         },
-        read(turnId) {
+        read(turnId, options) {
             const turn = turns.get(turnId);
             if (turn === undefined) throw new Error(`No turn ${turnId} runs in this process.`);
-            return turn.log.read();
+            return turn.log.read(options?.offset);
         },
         stop(turnId) {
             turns.get(turnId)?.controller.abort(new DOMException("The user stopped the turn.", "AbortError"));

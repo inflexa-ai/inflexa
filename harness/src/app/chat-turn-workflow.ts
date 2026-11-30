@@ -72,7 +72,7 @@ import {
     type RunChatTurnDeps,
     type TurnTransport,
 } from "./chat-turn.js";
-import { CHAT_STREAM_KEY, createTurnStreamWriter, readChatTurn } from "../loop/chat-stream.js";
+import { CHAT_STREAM_KEY, createTurnStreamWriter, readChatTurn, type TurnFrame } from "../loop/chat-stream.js";
 import { credentialGuard, liveAuth, turnCredentials, withRootTurn, type CredentialFor } from "../loop/turn-credentials.js";
 import { assembleMessages, loadHistoryView, sanitizedUserMessage } from "./message-assembly.js";
 
@@ -146,8 +146,11 @@ export type ChatTurns = {
      * runs gets the message through its inbox, and the open gives `queued`.
      */
     open(session: ChatTurnSession, request: OpenChatTurnRequest): Promise<ChatTurnStart>;
-    /** The frames of a turn from its start, live, until the turn ends. A second read gives the same frames. */
-    read(turnId: string): AsyncGenerator<ChatFrame>;
+    /**
+     * The frames of a turn from its start or from an offset, live, until the turn ends. A second read gives the same
+     * frames. Each frame carries the offset of its record, and a read from that offset gives the frame again.
+     */
+    read(turnId: string, options?: { readonly offset?: number }): AsyncGenerator<TurnFrame>;
     /** Stop a turn. The turn closes as `aborted`. */
     stop(turnId: string): Promise<void>;
     /** Answer an ask. The turn that waits for it gets the answer, in the process that runs it. */
@@ -430,8 +433,8 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             return { kind: "started", turnId, agent: agent.value };
         },
 
-        read(turnId) {
-            return readChatTurn(turnId, {});
+        read(turnId, options) {
+            return readChatTurn(turnId, { offset: options?.offset });
         },
 
         async stop(turnId) {
@@ -682,6 +685,7 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
         background: inbox === undefined ? undefined : { calls: deps.background, turn: { turnId: input.turnId, threadId: input.threadId, rootSource } },
         release: inbox === undefined ? undefined : (client, mode) => releaseThreadWith(client, input.threadId, input.turnId, mode),
         items: inbox === undefined ? undefined : { turnId: input.turnId, openingItemId: input.openingItemId },
+        turnId: input.turnId,
         approve:
             deps.askGateway === undefined
                 ? undefined

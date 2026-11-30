@@ -20,6 +20,7 @@ import {
     summaryMarkerMessage,
     syntheticRecordMessage,
     syntheticUserMessage,
+    withTurnStart,
 } from "../ai-sdk-message-storage.js";
 import { countTokens } from "../count-tokens.js";
 import { storedMessagesToChat } from "../conversation-display-replay.js";
@@ -37,6 +38,7 @@ import { createThreadStore } from "../thread-store.js";
 import { presentAt, presentFind, presentLast } from "../../lib/present.js";
 
 const THREAD = "analysis-thread-1";
+const OTHER_THREAD = "analysis-thread-2";
 const ANALYSIS = "analysis-1";
 
 // --- message builders -------------------------------------------------------
@@ -1175,6 +1177,29 @@ describe("writeTurn", () => {
         expect(outcome).toEqual({ kind: "retracted", messages: 5 });
         expect(await storedRowTexts()).toEqual(earlierRows);
         expect(await turnRecords()).toEqual(earlierRecords);
+    });
+
+    it("keeps the turn id on the record of a user turn and of a wake turn, and reads an older record with no id", async () => {
+        (await history.writeTurn(THREAD, { opening: opening(), rounds: [], turnId: "turn-user", close: { status: "done" } }))._unsafeUnwrap();
+        const wake: ConversationTurn = {
+            modelMessages: [withTurnStart(syntheticUserMessage("[call c-1a2b done] lookup finished."), "notification")],
+            displayMessages: [],
+        };
+        (await history.writeTurn(THREAD, { opening: wake, rounds: [], turnId: "notify-item-1", close: { status: "done" } }))._unsafeUnwrap();
+        (await history.writeTurn(OTHER_THREAD, { opening: opening(), rounds: [], close: { status: "done" } }))._unsafeUnwrap();
+
+        const turns = (await history.loadAll(THREAD))
+            ._unsafeUnwrap()
+            .flat()
+            .flatMap((row) => (row.turn === undefined ? [] : [row.turn]));
+        expect(turns.map((turn) => [turn.turnId, turn.origin])).toEqual([
+            ["turn-user", undefined],
+            ["notify-item-1", "notification"],
+        ]);
+        const older = (await history.loadAll(OTHER_THREAD))._unsafeUnwrap().flat();
+        expect(presentAt(older, 0).turn?.turnId).toBeUndefined();
+        const { rows } = await pool.query<{ turn_id: string | null }>("SELECT turn_id FROM cortex_thread_turns WHERE thread_id = $1", [OTHER_THREAD]);
+        expect(rows).toEqual([{ turn_id: null }]);
     });
 
     it("gives the record on the user row only, and a host record makes no record", async () => {
