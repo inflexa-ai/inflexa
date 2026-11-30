@@ -508,7 +508,8 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
         if (holder.value !== turnId) return c.json<InterruptTurnResponse>({ turnId, outcome: "not_found" });
         const interrupted = await ResultAsync.fromPromise(harness.chatTurns.interrupt(turnId), (cause) => cause);
         return interrupted.match(
-            (outcome) => c.json<InterruptTurnResponse>({ turnId, outcome: outcome.kind }),
+            // A different process runs the turn: the signal went out, and the stream of the thread shows the result.
+            (outcome) => c.json<InterruptTurnResponse>({ turnId, outcome: outcome.kind }, outcome.kind === "sent" ? 202 : 200),
             (cause) => internalError(c, cause, "interrupt a chat turn"),
         );
     });
