@@ -418,19 +418,30 @@ is an embedder concern.
   `submit_synthesis` refuses each cited PMID that no lookup of the run returned.
 - **Chat turn** (`app/chat-turn-workflow.ts`, `app/chat-turn.ts`): a host uses
   `CoreRuntime.chatTurns`. `open` checks the thread, resolves the agent of the
-  thread type, claims the thread, and starts the workflow of the turn. A refusal
-  comes back before the turn writes a row. `read` gives the frames of the turn
-  from its start, `stop` ends the turn, `answer` sends the answer of an ask to the
-  turn, and `outcome` gives how the turn ended. The workflow input holds ids and
-  settings, and no credential. The function `credentialFor` of the host gives the
-  credential of a turn that a recovery runs, and the turn reads it before each
-  model request. A turn with no credential pauses until a resume gives one. A
+  thread type, puts the message into the inbox of the thread, and claims the
+  thread. A free thread starts the workflow of the turn. A thread with a turn
+  gives `queued`: the message joins the turn that runs. A refusal comes back
+  before the turn writes a row. `read` gives the frames of the turn from its
+  start, `stop` ends the turn, `stopCall` ends a background call, `answer` sends
+  the answer of an ask to the turn, and `outcome` gives how the turn ended. The
+  workflow input holds ids and settings, and no credential. The function
+  `credentialFor({ threadId, turnId })` of the host gives the credential of a
+  thread. A turn that a recovery runs, a wake turn, and a promoted sub-agent
+  read it before each model request. A turn with no credential pauses until a
+  resume gives one. A
   failure that a person or time can repair pauses the turn, and
   `CoreRuntime.work` lists, stops, and resumes it. The body runs `runOpenTurn`: the
   root loop runs with a round sink that stores each round in a keyed step, and
   the turn closes with its outcome. The root loop compacts its view at the
   conversation budget. The host wraps this in its own request handler, because
   the harness ships no HTTP route layer.
+- **Thread inbox and background calls** (`inbox/`, `background/`): each item
+  for a thread goes into the inbox, and the turn takes the items at a step
+  boundary. A message during a model request starts the request again with the
+  message. A message during a tool call moves the call to the background, and
+  the model reads a placeholder. The end of a background call puts an item that
+  wakes a free thread. Refer to [`CONTEXT.md`](CONTEXT.md), under
+  `Thread inbox and background calls`.
 - **Run-event stream**: a single DBOS-backed stream for each workflow. The
   workflow bodies produce it, and a reader of the typed run-event parts of the
   harness (`harness/src/contracts/`) consumes it. There is no standalone route file
