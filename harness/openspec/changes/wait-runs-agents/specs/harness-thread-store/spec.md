@@ -22,5 +22,5 @@ The set is closed rather than free-form because the thread's type selects the ag
 
 #### Scenario: A type outside the set is rejected
 
-- **WHEN** `createThread` is called with a `type` that is in neither set member
+- **WHEN** `createThread` is called with a `type` that is in no member of the set
 - **THEN** the create fails and no row is written

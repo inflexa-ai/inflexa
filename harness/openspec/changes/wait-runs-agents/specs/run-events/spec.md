@@ -23,7 +23,7 @@ The harness MUST keep the subscriptions of a run in `cortex_run_subscriptions (r
 
 ### Requirement: A run puts its events into the inbox of each subscribed thread
 
-The run workflow MUST put these items into the inbox of each subscribed thread, each one in a durable step after the ledger write:
+The run workflow MUST put these items into each subscribed inbox, each one in a step after the ledger write, behind `DBOS.patch`:
 
 - `run.step.done` for each step that completes, with no wake, and the coalesce key `run:<runId>:steps`.
 - `run.step.blocked` for each step that ends with a blocker, with the wake flag.
@@ -59,11 +59,17 @@ The id of each run item MUST derive from the kind, the run, and the step when on
 
 ### Requirement: The end of a data profile is an item of the thread that started it
 
-The data profile MUST put one `profile.ended` item into the inbox of the thread that started the profile, when the profile settles. The item MUST wake the thread. It MUST carry the outcome of the profile. A profile that no thread started puts no item.
+The trigger of a data profile MUST take an optional thread id, and the profile MUST store it. When the profile settles, a profile with a thread id MUST put one `profile.ended` item into the inbox of that thread, in a step behind `DBOS.patch`. The item MUST wake the thread, and it MUST carry the outcome. A profile with no thread id puts no item.
+
+#### Scenario: A profile with no thread
+
+- **GIVEN** a profile whose trigger gave no thread id
+- **WHEN** the profile settles
+- **THEN** no inbox holds a `profile.ended` item of the profile
 
 #### Scenario: A profile ends
 
-- **GIVEN** a profile that a thread started
+- **GIVEN** a profile whose trigger gave a thread id
 - **WHEN** the profile settles as ready
 - **THEN** the inbox of the thread holds one `profile.ended` item with the outcome, and a wake turn starts
 

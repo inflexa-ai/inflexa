@@ -4,7 +4,7 @@
 
 ### Requirement: A placeholder text gets a refusal
 
-A terminal tool that takes a text MUST refuse a text that is a placeholder or shorter than a few characters. The question of the `ask` tool and the reason of the blocker tool are such texts. The refusal names the fault, it records no outcome, and the run continues.
+A terminal tool or `ask` that takes a text MUST refuse a text that is a placeholder or shorter than a few characters. The question of the `ask` tool and the reason of the blocker tool are such texts. The refusal names the fault, it records no outcome, and the run continues.
 
 #### Scenario: A placeholder clarification
 

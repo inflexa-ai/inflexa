@@ -28,8 +28,8 @@ Base: the branch `feat/thread-stream` (PR #940, which holds PR #939). The coordi
 ## 4. Agent instances
 
 - [ ] 4.1 The instance thread: `thread_type` planner and analogy, `key`, the handle resolution, the roster view. Done when: the state tests pass.
-- [ ] 4.2 `generate_plan` and `generate_analogy_report` send `agent.message` to the instance and run its turn as the background call of the `agent` class; the terminal tool result becomes `agent.report` and the parent's `call.done`. Done when: the test shows a plan, a revision that continues the same instance with its history, and the report items with generations.
-- [ ] 4.3 `ask`, `progress`, and the explicit `report` for the instance agents; the header and the roster message; the dead-letter table and the send log. Done when: the tests show a blocking ask answered by a message, a second answer refused, a coalesced progress, and a refused send in the dead-letter table.
+- [ ] 4.2 `generate_plan` and `generate_analogy_report` send `agent.message` to the instance and run its turn as the background call of the `agent` class; the terminal tool result becomes the report in the `call.done` item of the parent call, with the handle and the generation. Done when: the test shows a plan, a revision that continues the same instance with its history, and the report items with generations.
+- [ ] 4.3 `ask`, `progress`, and the explicit `report` for the instance agents; the header and the roster context record; the dead-letter table and the send log. Done when: the tests show a blocking ask answered by a message, a second answer refused, a coalesced progress, and a refused send in the dead-letter table.
 - [ ] 4.4 The thread stream of an instance and the `agent.*` items in the parent stream (the client draws the lines and the tree). Done when: the stream test shows the exchange.
 
 ## 5. Integration
