@@ -326,8 +326,10 @@ export function createConversationDisplayRecorder(options: ConversationDisplayRe
             const text = assistantText(messages);
             if (text.length > 0) round = applyChatFrame(round, { type: "text-delta", text, source: rootSource }, replies[0]?.id ?? assistantMessageId).messages;
         }
-        // The `message-start` of the opening reaches the record too, and the opening has its own take.
-        const taken = round.flatMap((message) => (message.id === userMessageId ? [] : (storedMessageOf(message) ?? [])));
+        // The `message-start` of the opening reaches the record too, and the opening has its own take. The user message
+        // of a wake turn that a person opened has the id of its item.
+        const opening = (message: ChatMessage): boolean => message.id === userMessageId || (openingItems?.some((item) => item.id === message.id) ?? false);
+        const taken = round.flatMap((message) => (opening(message) ? [] : (storedMessageOf(message) ?? [])));
         round = [];
         const marker = messages.map(compactionMarkerOf).find((found) => found !== undefined);
         if (marker !== undefined) {
