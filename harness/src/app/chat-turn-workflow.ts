@@ -47,6 +47,7 @@ import { putItem, readItemState, returnUnstoredItems, withdrawItem } from "../in
 import { allWithConcurrency } from "../lib/async-utils.js";
 import { defaultKindRegistry, type KindRegistry } from "../inbox/kinds.js";
 import { sendSignal, type SignalListener } from "../inbox/signals.js";
+import { createThreadWatches, readThread, type ReadThreadOptions, type ThreadEvent } from "./thread-stream.js";
 import { createTurnInbox } from "./turn-inbox.js";
 import { readCallParts } from "../background/call-parts.js";
 import { backgroundOf, type BackgroundItem } from "../background/descriptor.js";
@@ -171,6 +172,11 @@ export type ChatTurns = {
     readCall(callId: string): AsyncGenerator<ChatFrame>;
     /** The running background items of a thread, then the items that ended in the last 24 hours, the newest start first. */
     backgroundOf(threadId: string): Promise<BackgroundItem[]>;
+    /**
+     * The events of a thread across its turns, live, until the signal aborts: each turn with its frames, the delivery
+     * state of each inbox item, and each change of a background call. Each event carries the cursor after it.
+     */
+    readThread(threadId: string, options: ReadThreadOptions): AsyncGenerator<ThreadEvent>;
 };
 
 export type CallStop = { readonly kind: "stopped" } | { readonly kind: "ended"; readonly state: CallState } | { readonly kind: "not_found" };
@@ -237,6 +243,7 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
     const controls = new Map<string, AbortController>();
     turnCredentials.setHostCredential(deps.credentialFor);
     const hub = createInboxHub();
+    const watches = createThreadWatches(deps.signals);
     const kinds = deps.inboxKinds ?? defaultKindRegistry();
     const background = createBackgroundCalls({
         pool: deps.pool,
@@ -563,6 +570,10 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
                 if (row === null || row.state !== "running") return;
                 await sleep(CALL_PART_POLL_MS);
             }
+        },
+
+        readThread(threadId, options) {
+            return readThread({ pool: deps.pool, watches }, threadId, options);
         },
 
         async backgroundOf(threadId) {

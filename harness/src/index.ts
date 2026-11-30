@@ -377,6 +377,8 @@ export { prepareChatTurn } from "./app/chat-turn.js";
 export type { ChatTurnRefusal, ChatTurnSession, PrepareChatTurnDeps, PrepareChatTurnParams, PrepareChatTurnResult } from "./app/chat-turn.js";
 export type { ChatTurnEnd, ChatTurns, ChatTurnStart, OpenChatTurnRequest } from "./app/chat-turn-workflow.js";
 export type { BackgroundItem, BackgroundItemAction } from "./background/descriptor.js";
+export { decodeThreadCursor, encodeThreadCursor } from "./app/thread-stream.js";
+export type { ItemDelivery, ReadThreadOptions, ThreadCursor, ThreadEvent, TurnOutcome } from "./app/thread-stream.js";
 export type { TurnFrame } from "./loop/chat-stream.js";
 export { createThreadStore } from "./memory/thread-store.js";
 // `ThreadType` and `ThreadInputError` ride out with the shapes that carry them:

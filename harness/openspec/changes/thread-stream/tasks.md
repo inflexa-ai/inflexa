@@ -4,24 +4,24 @@ Base: the branch `feat/thread-inbox-and-background-calls` (the thread inbox and 
 
 ## 1. The turn record and the offsets
 
-- [ ] 1.1 Add `turn_id` to `cortex_thread_turns` in a new migration, write it in `openTurnRecord`, and read it in `StoredTurnRecord`. Done when: the storage test shows the id on a user turn and on a wake turn, and an old record reads with a null id.
-- [ ] 1.2 Give `ChatTurns.read(turnId, { offset? })` the offset, and put the offset of each frame on the yielded event. Done when: the stream test reads from the middle and gets no earlier frame.
+- [x] 1.1 Add `turn_id` to `cortex_thread_turns` in a new migration, write it in `openTurnRecord`, and read it in `StoredTurnRecord`. Done when: the storage test shows the id on a user turn and on a wake turn, and an old record reads with a null id.
+- [x] 1.2 Give `ChatTurns.read(turnId, { offset? })` the offset, and put the offset of each frame on the yielded event. Done when: the stream test reads from the middle and gets no earlier frame.
 
 ## 2. The thread signal and the item events
 
-- [ ] 2.1 Send the signal `thread:<threadId>` after the commit of a turn record open and close, of each item state change in `src/inbox/items.ts`, and of each call row change in `src/background/call-rows.ts`. Done when: the signal test sees one signal for each change from a second pool.
-- [ ] 2.2 Add an event sequence to the inbox items and the call rows (`updated_seq` from one sequence of the thread), so a cursor can name the last event. Done when: the migration test shows the columns and the index on `(thread_id, updated_seq)`.
+- [x] 2.1 Send the signal `thread:<threadId>` after the commit of a turn record open and close, of each item state change in `src/inbox/items.ts`, and of each call row change in `src/background/call-rows.ts`. Done when: the signal test sees one signal for each change from a second pool.
+- [x] 2.2 Add an event sequence to the inbox items and the call rows (`updated_seq` from one sequence of the thread), so a cursor can name the last event. Done when: the migration test shows the columns and the index on `(thread_id, updated_seq)`.
 
 ## 3. The thread reader
 
-- [ ] 3.1 Add `ChatTurns.readThread(threadId, { after?, signal })` in `src/app/thread-stream.ts`: the turn records after the cursor, the frames of each turn from its offset, the item and background events after their sequences, the wait on the thread signal with the 2 s fallback, the end on abort. Done when: the tests show a wake turn live, two turns in order, a reconnect from a cursor with no repeat, a cursor at a turn end, and a reader in another process within 100 ms.
-- [ ] 3.2 Add the snapshot of the live background items at the start of a read with no cursor. Done when: the test shows the snapshot before the first turn event.
+- [x] 3.1 Add `ChatTurns.readThread(threadId, { after?, signal })` in `src/app/thread-stream.ts`: the turn records after the cursor, the frames of each turn from its offset, the item and background events after their sequences, the wait on the thread signal with the 2 s fallback, the end on abort. Done when: the tests show a wake turn live, two turns in order, a reconnect from a cursor with no repeat, a cursor at a turn end, and a reader in another process within 100 ms.
+- [x] 3.2 Add the snapshot of the live background items at the start of a read with no cursor. Done when: the test shows the snapshot before the first turn event.
 
 ## 4. The descriptors and the open
 
-- [ ] 4.1 Add the background descriptor and `ChatTurns.backgroundOf(threadId)` in `src/background/descriptor.ts`, bounded by an index on `(thread_id, state, ended_at)`, at most 50, ended in the last 24 h. Done when: the test shows the running items first and the cap.
-- [ ] 4.2 Expose the state, the short id, and the deadline on `Work.call`, from the same descriptor. Done when: the work test shows them.
-- [ ] 4.3 Make `open` take the message id, make a resend a no-op with the same result, and carry the item id on `started`. Done when: the open test shows the no-op and the ids.
+- [x] 4.1 Add the background descriptor and `ChatTurns.backgroundOf(threadId)` in `src/background/descriptor.ts`, bounded by an index on `(thread_id, state, ended_at)`, at most 50, ended in the last 24 h. Done when: the test shows the running items first and the cap.
+- [x] 4.2 Expose the state, the short id, and the deadline on `Work.call`, from the same descriptor. Done when: the work test shows them.
+- [x] 4.3 Make `open` take the message id, make a resend a no-op with the same result, and carry the item id on `started`. Done when: the open test shows the no-op and the ids.
 
 ## 5. Integration
 

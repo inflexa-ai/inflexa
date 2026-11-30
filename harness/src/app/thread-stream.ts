@@ -1,0 +1,470 @@
+/**
+ * The stream of a thread: the turns of the thread with their frames, the delivery state of each inbox item, and the
+ * state of each background call, in one read that stays open across turns. A host continues it from a cursor.
+ *
+ * The turns come from two sources. The turn records give the turns in their order, keyed by the turn id. A turn opens
+ * its record only at its first write, thus the claim of the thread gives the turn in flight before its record. A
+ * claimed turn with no record is the latest turn. The frames of a turn come from its durable stream, from the record
+ * offset of the cursor.
+ *
+ * The reader waits on the signal of the thread, which each change sends at its commit, with a fallback read on a
+ * timer. A change of an item while the reader follows a turn waits for the frames that the turn stored before it,
+ * thus an item that a turn takes at a step boundary comes after the frames of the request before the boundary.
+ */
+
+import { setTimeout as sleep } from "node:timers/promises";
+
+import { DBOS, Error as DBOSErrors } from "@dbos-inc/dbos-sdk";
+import type { ResultAsync } from "neverthrow";
+import { z } from "zod";
+
+import type { ChatFrame } from "../contracts/chat-events.js";
+import { CLAIM_START_GRACE_SECONDS } from "../inbox/claim.js";
+import { backgroundChangesAfter, backgroundOf, type BackgroundItem } from "../background/descriptor.js";
+import { signalTargetOfThread } from "../inbox/thread-events.js";
+import type { SignalListener } from "../inbox/signals.js";
+import { tryQuery, type DbError } from "../lib/db-result.js";
+import { safeParseJsonAs } from "../lib/parse-json.js";
+import { unwrapOrThrow } from "../lib/result.js";
+import { CHAT_STREAM_KEY, readTurnStream, type ChatStreamSource, type TurnStreamEvent } from "../loop/chat-stream.js";
+import type { TurnOrigin } from "../memory/ai-sdk-message-storage.js";
+import type { Querier } from "../state/db.js";
+
+/**
+ * Where a client is in the stream of a thread. `turnId` is the last turn that the client started, or `null` before the
+ * first turn. `frameOffset` is a record offset of the stream of that turn, or `-1` after its `turn-ended`. `frameIndex`
+ * is the index of the last frame that the client got in that record, or `-1` for none. `shownChars` is the length of
+ * the text of the current model attempt that the client got. `itemSeq` and `callSeq` are the last values of the event
+ * sequence of the items and of the calls that the client got.
+ */
+export type ThreadCursor = {
+    readonly turnId: string | null;
+    readonly frameOffset: number;
+    readonly frameIndex: number;
+    readonly shownChars: number;
+    readonly itemSeq: number;
+    readonly callSeq: number;
+};
+
+export type ItemDelivery = "queued" | "taken" | "withdrawn" | "returned";
+
+export type TurnOutcome = "done" | "aborted" | "failed";
+
+/** One event of the stream of a thread, with the cursor after it. */
+export type ThreadEvent = (
+    | { readonly type: "turn-started"; readonly turnId: string; readonly origin: TurnOrigin; readonly openedAt: string }
+    | { readonly type: "frame"; readonly turnId: string; readonly frame: ChatFrame }
+    | { readonly type: "turn-ended"; readonly turnId: string; readonly outcome: TurnOutcome }
+    | {
+          readonly type: "item";
+          readonly itemId: string;
+          readonly kind: string;
+          readonly state: ItemDelivery;
+          /** The turn and the step boundary that took the item. Present for the state `taken`. */
+          readonly turnId?: string;
+          readonly step?: string;
+      }
+    | { readonly type: "background-item"; readonly item: BackgroundItem }
+) & { readonly cursor: ThreadCursor };
+
+export type ReadThreadOptions = {
+    /** The cursor of the last event that the client got. Absent: the read starts at the turn in flight or at the next turn. */
+    readonly after?: ThreadCursor;
+    readonly signal: AbortSignal;
+};
+
+const ThreadCursorSchema = z.object({
+    turnId: z.string().nullable(),
+    frameOffset: z.number().int().min(-1),
+    frameIndex: z.number().int().min(-1),
+    shownChars: z.number().int().min(0),
+    itemSeq: z.number().int().min(0),
+    callSeq: z.number().int().min(0),
+});
+
+/** The cursor as one opaque text, for the `id` of an SSE event. */
+export function encodeThreadCursor(cursor: ThreadCursor): string {
+    return Buffer.from(JSON.stringify(cursor)).toString("base64url");
+}
+
+/** The cursor of a text that {@link encodeThreadCursor} made. `undefined` for each other text. */
+export function decodeThreadCursor(text: string): ThreadCursor | undefined {
+    try {
+        const parsed = safeParseJsonAs(Buffer.from(text, "base64url").toString("utf8"), ThreadCursorSchema);
+        return parsed.success ? parsed.data : undefined;
+    } catch {
+        // A text that is no JSON is no cursor.
+        return undefined;
+    }
+}
+
+/** The interval of the fallback read of a reader, when no signal comes. */
+export const THREAD_FALLBACK_MS = 2_000;
+/** The interval of a look for the workflow of a claimed turn, which starts after its claim commits. */
+const CLAIM_START_POLL_MS = 20;
+/** A claim whose workflow did not start in this time gets the fallback read only: its host failed to start the turn. */
+const CLAIM_START_WAIT_MS = CLAIM_START_GRACE_SECONDS * 1_000;
+/** The rows of one read of the changes of the items or of the calls. */
+const CHANGES_PAGE = 100;
+
+const ACTIVE_STATUSES: ReadonlySet<string> = new Set(["PENDING", "ENQUEUED"]);
+
+/** The wake of the readers of a thread in this process. One subscription of the signal listener serves each reader of the thread. */
+export type ThreadWatches = {
+    watch(threadId: string): Promise<ThreadWatch>;
+};
+
+export type ThreadWatch = {
+    /** Resolves at the next signal of the thread after the last `next`, or after `timeoutMs`, or when the signal aborts. */
+    next(timeoutMs: number, signal: AbortSignal): Promise<void>;
+    close(): void;
+};
+
+type Watcher = { dirty: boolean; wake?: () => void };
+
+export function createThreadWatches(signals?: () => SignalListener): ThreadWatches {
+    const threads = new Map<string, { readonly watchers: Set<Watcher>; readonly unsubscribe: Promise<(() => void) | undefined> }>();
+    return {
+        async watch(threadId) {
+            let entry = threads.get(threadId);
+            if (entry === undefined) {
+                const watchers = new Set<Watcher>();
+                const subscribed = signals?.()
+                    .subscribe(signalTargetOfThread(threadId), () => {
+                        for (const watcher of watchers) {
+                            watcher.dirty = true;
+                            watcher.wake?.();
+                        }
+                    })
+                    // A reader with no subscription still reads on its fallback timer.
+                    .catch(() => undefined);
+                entry = { watchers, unsubscribe: subscribed ?? Promise.resolve(undefined) };
+                threads.set(threadId, entry);
+            }
+            const { watchers, unsubscribe } = entry;
+            await unsubscribe;
+            const watcher: Watcher = { dirty: false };
+            watchers.add(watcher);
+            return {
+                async next(timeoutMs, signal) {
+                    if (watcher.dirty || signal.aborted) {
+                        watcher.dirty = false;
+                        return;
+                    }
+                    const woken = new AbortController();
+                    watcher.wake = () => woken.abort();
+                    await sleep(timeoutMs, undefined, { signal: AbortSignal.any([signal, woken.signal]) }).catch(() => undefined);
+                    watcher.wake = undefined;
+                    watcher.dirty = false;
+                },
+                close() {
+                    watchers.delete(watcher);
+                    watcher.wake?.();
+                    if (watchers.size > 0 || threads.get(threadId) !== entry) return;
+                    threads.delete(threadId);
+                    void unsubscribe.then((stop) => stop?.());
+                },
+            };
+        },
+    };
+}
+
+export type ThreadStreamDeps = {
+    readonly pool: Querier;
+    readonly watches: ThreadWatches;
+    /** A `DBOSClient` for a process that did not launch DBOS. Absent: the `DBOS` of this process. */
+    readonly client?: ChatStreamSource;
+    /** Absent: {@link THREAD_FALLBACK_MS}. */
+    readonly fallbackMs?: number;
+};
+
+type TurnRecord = { readonly turnId: string; readonly startSeq: number; readonly status: string; readonly origin?: string; readonly openedAt: Date };
+
+const TurnRecordRowSchema = z.object({
+    turn_id: z.string(),
+    start_seq: z.coerce.number(),
+    status: z.string(),
+    origin: z.string().nullable(),
+    opened_at: z.date(),
+});
+
+const RECORD_COLUMNS = "turn_id, start_seq, status, origin, opened_at";
+
+function recordOf(row: unknown): TurnRecord {
+    const parsed = TurnRecordRowSchema.parse(row);
+    return { turnId: parsed.turn_id, startSeq: parsed.start_seq, status: parsed.status, origin: parsed.origin ?? undefined, openedAt: parsed.opened_at };
+}
+
+/** One record of the thread: the record of a turn, the first record after a start, or the latest record. */
+function readRecord(
+    pool: Querier,
+    threadId: string,
+    where: { readonly turnId: string } | { readonly after: number } | "first" | "latest",
+): ResultAsync<TurnRecord | undefined, DbError> {
+    return tryQuery("threadStream.record", async () => {
+        const base = `SELECT ${RECORD_COLUMNS} FROM cortex_thread_turns WHERE thread_id = $1 AND turn_id IS NOT NULL`;
+        const { rows } =
+            where === "first"
+                ? await pool.query(`${base} ORDER BY start_seq LIMIT 1`, [threadId])
+                : where === "latest"
+                  ? await pool.query(`${base} ORDER BY start_seq DESC LIMIT 1`, [threadId])
+                  : "turnId" in where
+                    ? await pool.query(`${base} AND turn_id = $2 ORDER BY start_seq DESC LIMIT 1`, [threadId, where.turnId])
+                    : await pool.query(`${base} AND start_seq > $2 ORDER BY start_seq LIMIT 1`, [threadId, where.after]);
+        return rows[0] === undefined ? undefined : recordOf(rows[0]);
+    });
+}
+
+function readClaim(pool: Querier, threadId: string): ResultAsync<string | undefined, DbError> {
+    return tryQuery("threadStream.claim", async () => {
+        const { rows } = await pool.query<{ active_turn_id: string | null }>("SELECT active_turn_id FROM cortex_analysis_threads WHERE thread_id = $1", [
+            threadId,
+        ]);
+        return rows[0]?.active_turn_id ?? undefined;
+    });
+}
+
+function readLastSeqs(pool: Querier, threadId: string): ResultAsync<{ readonly itemSeq: number; readonly callSeq: number }, DbError> {
+    return tryQuery("threadStream.lastSeqs", async () => {
+        const { rows } = await pool.query<{ item_seq: string | null; call_seq: string | null }>(
+            `SELECT (SELECT max(updated_seq) FROM cortex_inbox_items WHERE thread_id = $1)::text AS item_seq,
+                    (SELECT max(updated_seq) FROM cortex_background_calls WHERE thread_id = $1)::text AS call_seq`,
+            [threadId],
+        );
+        return { itemSeq: Number(rows[0]?.item_seq ?? 0), callSeq: Number(rows[0]?.call_seq ?? 0) };
+    });
+}
+
+const ItemChangeRowSchema = z.object({
+    item_id: z.string(),
+    kind: z.string(),
+    state: z.enum(["new", "taken", "withdrawn"]),
+    taken_by_turn: z.string().nullable(),
+    taken_at_step: z.string().nullable(),
+    returned: z.boolean(),
+    updated_seq: z.coerce.number(),
+});
+
+type ItemChange = {
+    readonly itemId: string;
+    readonly kind: string;
+    readonly state: ItemDelivery;
+    readonly turnId?: string;
+    readonly step?: string;
+    readonly seq: number;
+};
+
+function readItemChanges(pool: Querier, threadId: string, afterSeq: number): ResultAsync<ItemChange[], DbError> {
+    return tryQuery("threadStream.items", async () => {
+        const { rows } = await pool.query(
+            `SELECT item_id, kind, state, taken_by_turn, taken_at_step, returned_at IS NOT NULL AS returned, updated_seq FROM cortex_inbox_items
+              WHERE thread_id = $1 AND updated_seq > $2 ORDER BY updated_seq LIMIT $3`,
+            [threadId, afterSeq, CHANGES_PAGE],
+        );
+        return rows.map((row): ItemChange => {
+            const parsed = ItemChangeRowSchema.parse(row);
+            const state: ItemDelivery = parsed.state === "new" ? (parsed.returned ? "returned" : "queued") : parsed.state;
+            return {
+                itemId: parsed.item_id,
+                kind: parsed.kind,
+                state,
+                turnId: parsed.state === "taken" ? (parsed.taken_by_turn ?? undefined) : undefined,
+                step: parsed.state === "taken" ? (parsed.taken_at_step ?? undefined) : undefined,
+                seq: parsed.updated_seq,
+            };
+        });
+    });
+}
+
+const TurnOriginSchema = z.enum(["user", "notification"]);
+const TurnInputSchema = z.tuple([z.looseObject({ origin: TurnOriginSchema.optional() })]);
+
+/** A turn that the reader starts: its record when it has one. */
+type TurnRef = { readonly turnId: string; readonly record?: TurnRecord };
+
+/**
+ * Read the stream of a thread, live, until the signal aborts. Each event carries the cursor after it, and a read with
+ * that cursor gives each later event and no earlier one.
+ */
+export async function* readThread(deps: ThreadStreamDeps, threadId: string, options: ReadThreadOptions): AsyncGenerator<ThreadEvent> {
+    const { pool } = deps;
+    const { signal } = options;
+    const client = deps.client ?? DBOS;
+    const fallbackMs = deps.fallbackMs ?? THREAD_FALLBACK_MS;
+    const watch = await deps.watches.watch(threadId);
+    let cursor: ThreadCursor;
+
+    const statusOf = (turnId: string): ReturnType<ReturnType<ChatStreamSource["retrieveWorkflow"]>["getStatus"]> => client.retrieveWorkflow(turnId).getStatus();
+    // The claimed turn with no workflow yet, and when the reader saw it first.
+    let claimSeen: { readonly turnId: string; readonly at: number } | undefined;
+
+    /** The turn after the turn of the cursor: the next record, else the claimed turn when its workflow exists. */
+    const nextTurn = async (after: string | null): Promise<TurnRef | "starting" | undefined> => {
+        const current = after === null ? undefined : unwrapOrThrow(await readRecord(pool, threadId, { turnId: after }));
+        if (after === null || current !== undefined) {
+            const next = unwrapOrThrow(await readRecord(pool, threadId, current === undefined ? "first" : { after: current.startSeq }));
+            if (next !== undefined) return { turnId: next.turnId, record: next };
+        }
+        const claimed = unwrapOrThrow(await readClaim(pool, threadId));
+        if (claimed === undefined || claimed === after) return undefined;
+        const record = unwrapOrThrow(await readRecord(pool, threadId, { turnId: claimed }));
+        // A record of the claimed turn that is not after the turn of the cursor is a claim that outlived its turn.
+        if (record !== undefined && current !== undefined && record.startSeq <= current.startSeq) return undefined;
+        // The claim commits before the start of its workflow.
+        if ((await statusOf(claimed)) === null) {
+            const since = claimSeen?.turnId === claimed ? claimSeen.at : Date.now();
+            claimSeen = { turnId: claimed, at: since };
+            return Date.now() - since < CLAIM_START_WAIT_MS ? "starting" : undefined;
+        }
+        return { turnId: claimed, record };
+    };
+
+    const changes = async function* (): AsyncGenerator<ThreadEvent> {
+        for (;;) {
+            const items = unwrapOrThrow(await readItemChanges(pool, threadId, cursor.itemSeq));
+            const calls = unwrapOrThrow(await backgroundChangesAfter(pool, threadId, cursor.callSeq, CHANGES_PAGE));
+            const merged = [...items.map((item) => ({ seq: item.seq, item })), ...calls.map((call) => ({ seq: call.seq, call }))].sort((a, b) => a.seq - b.seq);
+            for (const change of merged) {
+                if ("item" in change) {
+                    const { seq, ...item } = change.item;
+                    cursor = { ...cursor, itemSeq: seq };
+                    yield { type: "item", ...item, cursor };
+                } else {
+                    cursor = { ...cursor, callSeq: change.seq };
+                    yield { type: "background-item", item: change.call.item, cursor };
+                }
+            }
+            if (items.length < CHANGES_PAGE && calls.length < CHANGES_PAGE) return;
+        }
+    };
+
+    const turnStarted = async (turn: TurnRef): Promise<ThreadEvent> => {
+        const status = await statusOf(turn.turnId);
+        const input = TurnInputSchema.safeParse(status?.input);
+        const recorded = TurnOriginSchema.safeParse(turn.record?.origin);
+        const origin: TurnOrigin = (recorded.success ? recorded.data : undefined) ?? (input.success ? input.data[0].origin : undefined) ?? "user";
+        const openedAt = status?.createdAt === undefined ? (turn.record?.openedAt ?? new Date()) : new Date(status.createdAt);
+        cursor = { ...cursor, turnId: turn.turnId, frameOffset: 0, frameIndex: -1, shownChars: 0 };
+        return { type: "turn-started", turnId: turn.turnId, origin, openedAt: openedAt.toISOString(), cursor };
+    };
+
+    /** Follow the turn of the cursor from its position to its end, with the changes of the items and the calls between its frames. */
+    const followTurn = async function* (turnId: string): AsyncGenerator<ThreadEvent> {
+        let endFrame: ChatFrame | undefined;
+        if ((await statusOf(turnId)) !== null) {
+            const stream = readTurnStream(turnId, {
+                client,
+                offset: cursor.frameOffset,
+                afterIndex: cursor.frameIndex,
+                shownChars: cursor.shownChars,
+            })[Symbol.asyncIterator]();
+            // The offset of the next record that the read did not finish.
+            let consumed = cursor.frameOffset;
+            const take = (event: TurnStreamEvent): ThreadEvent | undefined => {
+                if (event.kind === "offset") {
+                    consumed = event.next;
+                    cursor = { ...cursor, frameOffset: event.next, frameIndex: -1 };
+                    return undefined;
+                }
+                if (event.frame.type === "finish" || event.frame.type === "error") endFrame = event.frame;
+                // A frame of a child has no place in a record of the root, thus the cursor stays.
+                if (event.index !== undefined) cursor = { ...cursor, frameOffset: event.offset, frameIndex: event.index, shownChars: event.shownChars };
+                return { type: "frame", turnId, frame: event.frame, cursor };
+            };
+            const stored = async (offset: number): Promise<boolean> => {
+                try {
+                    await client.readStreamOffset(turnId, CHAT_STREAM_KEY, offset, { timeoutSeconds: 0 });
+                    return true;
+                } catch (error) {
+                    if (DBOSErrors.isStreamTimeoutError(error)) return false;
+                    throw error;
+                }
+            };
+            let pending = stream.next();
+            let wake = watch.next(fallbackMs, signal);
+            try {
+                for (;;) {
+                    const won = await Promise.race([
+                        pending.then((result) => ({ kind: "frame" as const, result })),
+                        wake.then(() => ({ kind: "wake" as const })),
+                    ]);
+                    if (signal.aborted) return;
+                    if (won.kind === "frame") {
+                        if (won.result.done === true) break;
+                        pending = stream.next();
+                        const event = take(won.result.value);
+                        if (event !== undefined) yield event;
+                        continue;
+                    }
+                    wake = watch.next(fallbackMs, signal);
+                    // The frames that the turn stored before a change come before the change.
+                    let ended = false;
+                    while (await stored(consumed)) {
+                        const result = await pending;
+                        if (result.done === true) {
+                            ended = true;
+                            break;
+                        }
+                        pending = stream.next();
+                        const event = take(result.value);
+                        if (event !== undefined) yield event;
+                    }
+                    yield* changes();
+                    if (ended) break;
+                }
+            } finally {
+                pending.catch(() => undefined);
+                void stream.return(undefined).catch(() => undefined);
+            }
+        }
+        const record = unwrapOrThrow(await readRecord(pool, threadId, { turnId }));
+        cursor = { ...cursor, frameOffset: -1, frameIndex: -1, shownChars: 0 };
+        yield { type: "turn-ended", turnId, outcome: outcomeOf(record?.status, endFrame), cursor };
+    };
+
+    try {
+        if (options.after !== undefined) {
+            cursor = options.after;
+        } else {
+            const seqs = unwrapOrThrow(await readLastSeqs(pool, threadId));
+            const claimed = unwrapOrThrow(await readClaim(pool, threadId));
+            const status = claimed === undefined ? null : await statusOf(claimed);
+            const inFlight = claimed !== undefined && status !== null && ACTIVE_STATUSES.has(status.status);
+            const latest = inFlight ? undefined : unwrapOrThrow(await readRecord(pool, threadId, "latest"));
+            cursor = { turnId: latest?.turnId ?? null, frameOffset: -1, frameIndex: -1, shownChars: 0, ...seqs };
+            for (const item of unwrapOrThrow(await backgroundOf(pool, threadId))) {
+                if (item.state === "running") yield { type: "background-item", item, cursor };
+            }
+            if (inFlight) {
+                yield await turnStarted({ turnId: claimed, record: unwrapOrThrow(await readRecord(pool, threadId, { turnId: claimed })) });
+            }
+        }
+        while (!signal.aborted) {
+            yield* changes();
+            if (cursor.turnId !== null && cursor.frameOffset >= 0) {
+                yield* followTurn(cursor.turnId);
+                continue;
+            }
+            const next = await nextTurn(cursor.turnId);
+            if (next === "starting") {
+                await watch.next(CLAIM_START_POLL_MS, signal);
+                continue;
+            }
+            if (next !== undefined) {
+                yield await turnStarted(next);
+                continue;
+            }
+            await watch.next(fallbackMs, signal);
+        }
+    } finally {
+        watch.close();
+    }
+}
+
+/** The outcome of a turn: its record when the record closed, else the end frame of its stream. */
+function outcomeOf(status: string | undefined, endFrame: ChatFrame | undefined): TurnOutcome {
+    if (status === "done" || status === "aborted" || status === "failed") return status;
+    if (endFrame?.type === "error") return "failed";
+    if (endFrame?.type === "finish" && endFrame.finishReason === "aborted") return "aborted";
+    return "done";
+}

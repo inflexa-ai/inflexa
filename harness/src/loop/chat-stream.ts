@@ -236,7 +236,9 @@ export function framesOfChunk(chunk: UIMessageChunk, rootSource: EventSource): C
 export type ChatStreamSource = {
     readStream<T>(workflowID: string, key: string, options?: { offset?: number; timeoutSeconds?: number }): AsyncGenerator<T, void, unknown>;
     readStreamOffset<T>(workflowID: string, key: string, offset: number, options?: { timeoutSeconds?: number }): Promise<T>;
-    retrieveWorkflow(workflowID: string): { getStatus(): Promise<{ status: string; error?: unknown } | null> };
+    retrieveWorkflow(workflowID: string): {
+        getStatus(): Promise<{ status: string; error?: unknown; createdAt?: number; input?: unknown } | null>;
+    };
 };
 
 export type ReadChatTurnOptions = {

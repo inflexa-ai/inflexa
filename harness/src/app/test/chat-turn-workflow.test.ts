@@ -44,7 +44,8 @@ import { createToolOutputStore } from "../../state/tool-outputs.js";
 import { queryPausesOfWork } from "../../state/paused-work.js";
 import { workPause } from "../../workflows/pause.js";
 import { registerChatTurns, type ChatTurnStart } from "../chat-turn-workflow.js";
-import { shortIdOf, sweepInterrupted } from "../../background/call-rows.js";
+import { insertCall, shortIdOf, sweepInterrupted } from "../../background/call-rows.js";
+import { createThreadWatches, readThread, type ReadThreadOptions, type ThreadCursor, type ThreadEvent } from "../thread-stream.js";
 import { placeholderText } from "../../background/kinds.js";
 import { defaultKindRegistry } from "../../inbox/kinds.js";
 import { putItem } from "../../inbox/items.js";
@@ -2805,3 +2806,235 @@ async function waitUntil(check: () => boolean, timeoutMs = 5_000): Promise<void>
         await Bun.sleep(10);
     }
 }
+
+/** A reader of a thread that keeps each event with the time of its arrival, until the test stops it. */
+function threadReader(
+    threadId: string,
+    after?: ThreadCursor,
+    read: (options: ReadThreadOptions) => AsyncGenerator<ThreadEvent> = (options) => turns.readThread(threadId, options),
+) {
+    const controller = new AbortController();
+    const events: { readonly event: ThreadEvent; readonly at: number }[] = [];
+    const done = (async () => {
+        for await (const event of read({ after, signal: controller.signal })) events.push({ event, at: Date.now() });
+    })();
+    return {
+        events: () => events.map((entry) => entry.event),
+        arrivalOf: (match: (event: ThreadEvent) => boolean) => events.find((entry) => match(entry.event))?.at,
+        async stop() {
+            controller.abort();
+            await done;
+        },
+    };
+}
+
+const endedOf = (turnId: string) => (event: ThreadEvent) => event.type === "turn-ended" && event.turnId === turnId;
+const indexOf = (events: readonly ThreadEvent[], match: (event: ThreadEvent) => boolean): number => events.findIndex(match);
+
+describe("the stream of a thread", () => {
+    it("gives a wake turn live: the item, the start with the origin notification, the frames, and the end", async () => {
+        credentialAfterRestart = makeLocalAuth();
+        provider = scriptedModel([reply([text("The lookup ended.")])]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        await newThreadOf(threadId);
+        const reader = threadReader(threadId);
+        try {
+            const callId = `${threadId}-w`;
+            (await putItem(rig.pool, doneItemOf(threadId, callId)))._unsafeUnwrap();
+            await turns.background.wake(threadId);
+            const turnId = `notify-call.done:${callId}`;
+            await waitUntil(() => reader.events().some(endedOf(turnId)));
+
+            const events = reader.events();
+            const started = indexOf(events, (event) => event.type === "turn-started" && event.turnId === turnId);
+            const frames = events.flatMap((event, index) => (event.type === "frame" && event.turnId === turnId ? [index] : []));
+            expect(events[started]).toMatchObject({ origin: "notification", openedAt: ANY_STRING });
+            expect(indexOf(events, (event) => event.type === "item" && event.itemId === `call.done:${callId}` && event.state === "queued")).toBeLessThan(
+                started,
+            );
+            expect(frames.length).toBeGreaterThan(0);
+            expect(Math.min(...frames)).toBeGreaterThan(started);
+            expect(Math.max(...frames)).toBeLessThan(indexOf(events, endedOf(turnId)));
+            expect(events.find(endedOf(turnId))).toMatchObject({ outcome: "done", cursor: { turnId, frameOffset: -1 } });
+        } finally {
+            await reader.stop();
+        }
+    });
+
+    it("gives two turns in order, and a read from the cursor at the end of the first gives the start of the second first", async () => {
+        provider = scriptedModel([reply([text("First answer.")]), reply([text("Second answer.")])]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        await newThreadOf(threadId);
+        const reader = threadReader(threadId);
+        try {
+            const first = await startTurn(threadId, "first question");
+            await waitUntil(() => reader.events().some(endedOf(first)));
+            await DBOS.retrieveWorkflow(first).getResult();
+            const second = await startTurn(threadId, "second question");
+            await waitUntil(() => reader.events().some(endedOf(second)));
+
+            const events = reader.events();
+            const turnEvents = events.flatMap((event) =>
+                event.type === "turn-started" || event.type === "turn-ended" ? [`${event.type}:${event.turnId}`] : [],
+            );
+            expect(turnEvents).toEqual([`turn-started:${first}`, `turn-ended:${first}`, `turn-started:${second}`, `turn-ended:${second}`]);
+            expect(events.find((event) => event.type === "turn-started" && event.turnId === first)).toMatchObject({ origin: "user" });
+            const endOfFirst = indexOf(events, endedOf(first));
+            expect(events.slice(0, endOfFirst).some((event) => event.type === "frame" && event.turnId === second)).toBe(false);
+
+            const ended = events[endOfFirst];
+            const again = threadReader(threadId, ended?.cursor);
+            try {
+                await waitUntil(() => again.events().some(endedOf(second)));
+                expect(again.events().find((event) => event.type === "turn-started" || event.type === "frame")).toMatchObject({
+                    type: "turn-started",
+                    turnId: second,
+                });
+            } finally {
+                await again.stop();
+            }
+        } finally {
+            await reader.stop();
+        }
+    });
+
+    it("continues from the cursor of a frame with the next frame and gives no frame twice", async () => {
+        const words = Array.from({ length: 14 }, (_, n) => text(`w${n} `));
+        provider = scriptedModel([reply(words)]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        await newThreadOf(threadId);
+        const reader = threadReader(threadId);
+        let turnId = "";
+        try {
+            turnId = await startTurn(threadId, "many words");
+            await waitUntil(() => reader.events().some(endedOf(turnId)));
+        } finally {
+            await reader.stop();
+        }
+        const frames = reader.events().filter((event) => event.type === "frame");
+        expect(frames.length).toBeGreaterThan(11);
+
+        const again = threadReader(threadId, frames[9]?.cursor);
+        try {
+            await waitUntil(() => again.events().some(endedOf(turnId)));
+            const frameOf = (event: ThreadEvent): ChatFrame | string => (event.type === "frame" ? event.frame : event.type);
+            const later = again.events().filter((event) => event.type === "frame" || event.type === "turn-started");
+            expect(later.map(frameOf)).toEqual(frames.slice(10).map(frameOf));
+        } finally {
+            await again.stop();
+        }
+    });
+
+    it("gives the running background items first, before the first turn event", async () => {
+        provider = scriptedModel([reply([text("Hello.")])]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        await newThreadOf(threadId);
+        const callId = `${threadId}:running`;
+        (
+            await insertCall(rig.pool, {
+                callId,
+                threadId,
+                turnId: "turn-before",
+                toolCallId: "tc-running",
+                tool: "slow_lookup",
+                identity: { executorId: "host-test", incarnation: "test" },
+                leaseMs: 60_000,
+            })
+        )._unsafeUnwrap();
+        const reader = threadReader(threadId);
+        try {
+            const turnId = await startTurn(threadId, "hello");
+            await waitUntil(() => reader.events().some(endedOf(turnId)));
+
+            expect(reader.events()[0]).toMatchObject({ type: "background-item", item: { id: callId, state: "running", actions: ["stop"] } });
+            expect(indexOf(reader.events(), (event) => event.type === "turn-started")).toBeGreaterThan(0);
+        } finally {
+            await reader.stop();
+            await rig.pool.query("UPDATE cortex_background_calls SET state = 'canceled' WHERE call_id = $1", [callId]);
+        }
+    });
+
+    it("gives the taken state of a queued message after the frames of the request before the boundary", async () => {
+        gateRunning = false;
+        provider = scriptedModel([callTools(text("Let me wait."), toolCall("g1", "gate", {})), reply([text("Done.")])]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        await newThreadOf(threadId);
+        const reader = threadReader(threadId);
+        try {
+            const turnId = await startTurn(threadId, "wait for the gate");
+            await waitUntil(() => gateRunning);
+            const messageId = randomUUID();
+            const queued = await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId, threadId, userInput: "and then?" });
+            expect(queued).toMatchObject({ kind: "queued", turnId, itemId: messageId });
+            openGate();
+            await waitUntil(() => reader.events().some(endedOf(turnId)));
+
+            const events = reader.events();
+            const taken = indexOf(events, (event) => event.type === "item" && event.itemId === messageId && event.state === "taken");
+            expect(events[taken]).toMatchObject({ turnId, step: ANY_STRING });
+            expect(indexOf(events, (event) => event.type === "item" && event.itemId === messageId && event.state === "queued")).toBeLessThan(taken);
+            const requestFrames = events.flatMap((event, index) =>
+                event.type === "frame" &&
+                ((event.frame.type === "text-delta" && event.frame.text.includes("wait")) || ("toolUseId" in event.frame && event.frame.toolUseId === "g1"))
+                    ? [index]
+                    : [],
+            );
+            expect(requestFrames.length).toBeGreaterThan(0);
+            expect(Math.max(...requestFrames)).toBeLessThan(taken);
+        } finally {
+            await reader.stop();
+        }
+    });
+
+    it("gives the promote of a call as running and its end as done with the summary", async () => {
+        provider = scriptedModel([callTools(toolCall("bp1", "slow_lookup", { gene: "KRAS" })), reply([text("It runs.")]), reply([text("Seen.")])]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        await newThreadOf(threadId);
+        const reader = threadReader(threadId);
+        try {
+            const turnId = await startTurn(threadId, "look up KRAS");
+            await waitUntil(() => lookupStarted.has("bp1"));
+            await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "meanwhile" });
+            const callId = `${turnId}:bp1`;
+            await waitUntil(() => reader.events().some((event) => event.type === "background-item" && event.item.id === callId));
+            lookupGates.get("bp1")?.();
+            await waitUntil(
+                () => reader.events().some((event) => event.type === "background-item" && event.item.id === callId && event.item.state === "done"),
+                15_000,
+            );
+
+            const states = reader.events().flatMap((event) => (event.type === "background-item" && event.item.id === callId ? [event.item] : []));
+            expect(states[0]).toMatchObject({ state: "running", kind: "call", title: "slow_lookup", turnId });
+            const detail1284: unknown = expect.stringContaining("1284");
+            expect(states.at(-1)).toMatchObject({ state: "done", detail: detail1284, endedAt: ANY_STRING });
+        } finally {
+            await reader.stop();
+        }
+    });
+
+    it("wakes a reader of a second pool within 100 ms of the start of a turn", async () => {
+        provider = scriptedModel([reply([text("Hello.")])]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        await newThreadOf(threadId);
+        const otherPool = new Pool(rig.pool.options);
+        const otherListener = createSignalListener(otherPool);
+        const reader = threadReader(threadId, undefined, (options) =>
+            readThread({ pool: otherPool, watches: createThreadWatches(() => otherListener) }, threadId, options),
+        );
+        try {
+            // The reader subscribes before the open, as a host does before it sends.
+            await Bun.sleep(200);
+            const opened = await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "hello" });
+            const openedAt = Date.now();
+            if (opened.kind !== "started") throw new Error("the turn did not start");
+            await waitUntil(() => reader.events().some((event) => event.type === "turn-started"));
+
+            expect((reader.arrivalOf((event) => event.type === "turn-started") ?? Infinity) - openedAt).toBeLessThan(100);
+            await waitUntil(() => reader.events().some(endedOf(opened.turnId)));
+        } finally {
+            await reader.stop();
+            await otherListener.close();
+            await otherPool.end();
+        }
+    });
+});
