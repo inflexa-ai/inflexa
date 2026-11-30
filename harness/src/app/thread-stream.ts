@@ -20,6 +20,8 @@ import { z } from "zod";
 
 import type { ChatFrame } from "../contracts/chat-events.js";
 import { CLAIM_START_GRACE_SECONDS } from "../inbox/claim.js";
+import type { KindRegistry } from "../inbox/kinds.js";
+import { readAttention, type Attention } from "./attention.js";
 import { callPartsOfThreadAfter } from "../background/call-parts.js";
 import { backgroundChangesAfter, backgroundOf, type BackgroundItem } from "../background/descriptor.js";
 import { signalTargetOfThread } from "../inbox/thread-events.js";
@@ -70,6 +72,8 @@ export type ThreadEvent = (
     | { readonly type: "background-item"; readonly item: BackgroundItem }
     /** A part that a promoted call emitted after its promote. */
     | { readonly type: "call-part"; readonly callId: string; readonly part: ChatFrame }
+    /** The attention of the thread changed. `null`: the thread waits for nobody now. */
+    | { readonly type: "attention"; readonly attention: Attention | null }
 ) & { readonly cursor: ThreadCursor };
 
 export type ReadThreadOptions = {
@@ -178,6 +182,8 @@ export function createThreadWatches(signals?: () => SignalListener): ThreadWatch
 
 export type ThreadStreamDeps = {
     readonly pool: Querier;
+    /** The kinds of the inbox, for the title of a held item. */
+    readonly kinds: KindRegistry;
     readonly watches: ThreadWatches;
     /** A `DBOSClient` for a process that did not launch DBOS. Absent: the `DBOS` of this process. */
     readonly client?: ChatStreamSource;
@@ -335,7 +341,21 @@ export async function* readThread(deps: ThreadStreamDeps, threadId: string, opti
     // An item that a turn took before the reader started that turn waits for the start of the turn.
     const ahead = { taken: false };
     let deferredSeq: number | undefined;
+    // The attention that the reader gave last. `undefined` before the first read: a first read gives only an attention.
+    let lastAttention: string | undefined;
+    const attentionChange = async (): Promise<ThreadEvent | undefined> => {
+        const attention = unwrapOrThrow(await readAttention(pool, deps.kinds, threadId));
+        const key = JSON.stringify(attention);
+        const changed = lastAttention === undefined ? attention !== null : key !== lastAttention;
+        lastAttention = key;
+        return changed ? { type: "attention", attention, cursor } : undefined;
+    };
     const changes = async function* (): AsyncGenerator<ThreadEvent> {
+        yield* changesOfRows();
+        const attention = await attentionChange();
+        if (attention !== undefined) yield attention;
+    };
+    const changesOfRows = async function* (): AsyncGenerator<ThreadEvent> {
         ahead.taken = false;
         for (;;) {
             const items = unwrapOrThrow(await readItemChanges(pool, threadId, cursor.itemSeq));

@@ -49,6 +49,7 @@ import { allWithConcurrency } from "../lib/async-utils.js";
 import { defaultKindRegistry, type KindRegistry } from "../inbox/kinds.js";
 import { sendSignal, type SignalListener } from "../inbox/signals.js";
 import { createThreadWatches, readThread, readThreadCursor, type ReadThreadOptions, type ThreadCursor, type ThreadEvent } from "./thread-stream.js";
+import { readAttention, type Attention } from "./attention.js";
 import { createTurnInbox } from "./turn-inbox.js";
 import { chatFrameOfPart, readCallParts } from "../background/call-parts.js";
 import { backgroundOf, type BackgroundItem } from "../background/descriptor.js";
@@ -206,6 +207,8 @@ export type ChatTurns = {
      * the stream with it, thus it misses no turn that ended between the page and the stream.
      */
     threadCursor(threadId: string): Promise<ThreadCursor>;
+    /** Why the thread waits for a person: an approval, or a message that waits for a turn. `null`: it waits for nobody. */
+    attentionOf(threadId: string): Promise<Attention | null>;
 };
 
 export type TurnInterrupt = { readonly kind: "interrupted" } | { readonly kind: "no_request" } | { readonly kind: "not_found" };
@@ -651,12 +654,16 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             return unwrapOrThrow(await withdrawItem(deps.pool, threadId, messageId, { cause: "host" })) ? { kind: "withdrawn" } : { kind: "not_new" };
         },
 
+        async attentionOf(threadId) {
+            return unwrapOrThrow(await readAttention(deps.pool, kinds, threadId));
+        },
+
         async threadCursor(threadId) {
             return unwrapOrThrow(await readThreadCursor(deps.pool, threadId));
         },
 
         readThread(threadId, options) {
-            return readThread({ pool: deps.pool, watches }, threadId, options);
+            return readThread({ pool: deps.pool, kinds, watches }, threadId, options);
         },
 
         async backgroundOf(threadId) {

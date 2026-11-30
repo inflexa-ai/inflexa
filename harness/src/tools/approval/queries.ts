@@ -13,6 +13,7 @@ import { okAsync, type ResultAsync } from "neverthrow";
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 
+import { signalThreads, withThreadSignalSql } from "../../inbox/thread-events.js";
 import { tryMutation, tryQuery, withTransaction, type DbError, type TransactionQuerier } from "../../lib/db-result.js";
 import type { AskReply } from "./contract.js";
 
@@ -100,10 +101,13 @@ export type AskRow = {
 export function insertPendingAsk(querier: Querier, row: AskRow): ResultAsync<void, DbError> {
     return tryMutation("asks.insertPending", async () => {
         await querier.query({
-            text: `INSERT INTO cortex_asks
-              (id, analysis_id, user_id, thread_id, run_id, step_id, title, command, detail, grant_key, grant_scope, workflow_id, status, created_at)
-              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'pending', $13)
-              ON CONFLICT (id) DO NOTHING`,
+            text: withThreadSignalSql(
+                `INSERT INTO cortex_asks
+                  (id, analysis_id, user_id, thread_id, run_id, step_id, title, command, detail, grant_key, grant_scope, workflow_id, status, created_at)
+                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'pending', $13)
+                  ON CONFLICT (id) DO NOTHING`,
+                "ask",
+            ),
             values: [
                 row.id,
                 row.analysisId,
@@ -318,36 +322,46 @@ export function answerAsk(pool: Pool, id: string, reply: AskReply, now: string):
             client.query({
                 text: `UPDATE cortex_asks SET status = $1, reply = $2::jsonb, resolved_at = $3
                   WHERE id = $4 AND status = 'pending'
-                  RETURNING analysis_id, COALESCE(user_id, '') AS user_id, COALESCE(grant_key, command) AS grant_key, grant_scope`,
+                  RETURNING analysis_id, COALESCE(user_id, '') AS user_id, COALESCE(grant_key, command) AS grant_key, grant_scope, thread_id`,
                 values: [status, JSON.stringify(reply), now, id],
             }),
         ).andThen((updated) => {
             if ((updated.rowCount ?? 0) === 0) return discriminateMiss(client, id);
-            if (reply.kind !== "always") return okAsync<AnswerOutcome, DbError>("applied");
+            // The answer changes the attention of the thread, thus its signal commits with the answer.
+            const answered = AnsweredThreadSchema.safeParse(updated.rows[0]);
+            const threadId = answered.success ? answered.data.thread_id : null;
+            const signaled = threadId === null ? okAsync<undefined, DbError>(undefined) : signalThreads(client, [threadId], "ask");
+            if (reply.kind !== "always") return signaled.map<AnswerOutcome>(() => "applied");
             // The COALESCEs make each key field non-null: each insert writes
             // grant_key (command when the tool supplied none) and user_id (empty
             // string when the row predates the column), so the row schema below can
             // demand the three key strings; a row that misses one is refused through the
             // transaction's `DbError` channel. A NULL grant_scope grants in the analysis.
-            return tryMutation("asks.answer:grant", async () => {
-                const granted = GrantedRowSchema.parse(updated.rows[0]);
-                if (granted.grant_scope === "user") {
-                    await client.query({
-                        text: `INSERT INTO cortex_user_grants (user_id, grant_key, created_at)
+            return signaled
+                .andThen(() =>
+                    tryMutation("asks.answer:grant", async () => {
+                        const granted = GrantedRowSchema.parse(updated.rows[0]);
+                        if (granted.grant_scope === "user") {
+                            await client.query({
+                                text: `INSERT INTO cortex_user_grants (user_id, grant_key, created_at)
                           VALUES ($1, $2, $3) ON CONFLICT (user_id, grant_key) DO NOTHING`,
-                        values: [granted.user_id, granted.grant_key, now],
-                    });
-                    return;
-                }
-                await client.query({
-                    text: `INSERT INTO cortex_ask_grants (analysis_id, user_id, grant_key, created_at)
+                                values: [granted.user_id, granted.grant_key, now],
+                            });
+                            return;
+                        }
+                        await client.query({
+                            text: `INSERT INTO cortex_ask_grants (analysis_id, user_id, grant_key, created_at)
                       VALUES ($1, $2, $3, $4) ON CONFLICT (analysis_id, user_id, grant_key) DO NOTHING`,
-                    values: [granted.analysis_id, granted.user_id, granted.grant_key, now],
-                });
-            }).map<AnswerOutcome>(() => "applied");
+                            values: [granted.analysis_id, granted.user_id, granted.grant_key, now],
+                        });
+                    }),
+                )
+                .map<AnswerOutcome>(() => "applied");
         }),
     );
 }
+
+const AnsweredThreadSchema = z.object({ thread_id: z.string().nullable() });
 
 /** A zero-row `UPDATE` means the id is absent or already terminal — tell them apart. */
 function discriminateMiss(client: TransactionQuerier, id: string): ResultAsync<AnswerOutcome, DbError> {

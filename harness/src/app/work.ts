@@ -27,7 +27,9 @@ import type { Querier } from "../state/db.js";
 import { clearPauses, queryPauses, queryPausesOfWork, type PauseRecord } from "../state/paused-work.js";
 import { queryActiveRunsByAnalysis } from "../state/runs.js";
 import { HOLD_MESSAGE, RESUME_MESSAGE } from "../workflows/pause.js";
+import { attentionOfAnalysis, type Attention } from "./attention.js";
 import type { ChatTurnSession } from "./chat-turn.js";
+import { defaultKindRegistry, type KindRegistry } from "../inbox/kinds.js";
 
 /** One waiting workflow of a paused work. */
 export type PausedWorkflow = {
@@ -117,6 +119,8 @@ export type WorkSurface = {
     hold(session: ChatTurnSession, workId: string): Promise<WorkHold>;
     /** The threads of an analysis whose inbox waits for a person: an item could not start a turn with no credential. */
     threadsWaitingForPerson(analysisId: string): Promise<ThreadWaitingForPerson[]>;
+    /** The attention of each thread of an analysis that waits for a person, for a section of the work that needs the person. */
+    attention(analysisId: string): Promise<{ readonly threadId: string; readonly attention: Attention }[]>;
 };
 
 export type WorkDeps = {
@@ -130,6 +134,8 @@ export type WorkDeps = {
     readonly stopProfile: (analysisId: string, workflowId: string) => Promise<void>;
     /** The stop of a background call. Absent: a background call is not in the list. */
     readonly stopCall?: (callId: string) => Promise<unknown>;
+    /** The kinds of the inbox, for the title of a held item. Absent: the kinds of the harness. */
+    readonly kinds?: KindRegistry;
 };
 
 /** The workflow statuses that can still wait. */
@@ -357,6 +363,10 @@ export function createWork(deps: WorkDeps): WorkSurface {
 
         async threadsWaitingForPerson(analysisId) {
             return unwrapOrThrow(await queryThreadsWaitingForPerson(deps.pool, analysisId));
+        },
+
+        async attention(analysisId) {
+            return unwrapOrThrow(await attentionOfAnalysis(deps.pool, deps.kinds ?? defaultKindRegistry(), analysisId));
         },
 
         async hold(session, workId) {

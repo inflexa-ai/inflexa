@@ -10,6 +10,7 @@ import { z } from "zod";
 import type { RunSession } from "../auth/types.js";
 import type { PauseCause, PauseWaiter, WorkKind } from "../contracts/chat-parts.js";
 import { PauseWaiterSchema } from "../contracts/schemas/chat-parts.js";
+import { withThreadSignalSql } from "../inbox/thread-events.js";
 import { tryMutation, tryQuery, type DbError } from "../lib/db-result.js";
 import type { Querier } from "./db.js";
 
@@ -105,13 +106,16 @@ function recordOf(row: unknown): PauseRecord {
 export function recordPause(pool: Querier, record: PauseRecord): ResultAsync<void, DbError> {
     return tryMutation("pausedWork.record", () =>
         pool.query(
-            `INSERT INTO cortex_paused_work (${COLUMNS})
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-             ON CONFLICT (workflow_id) DO UPDATE SET
-               work_id = EXCLUDED.work_id, work_kind = EXCLUDED.work_kind, waiter = EXCLUDED.waiter, analysis_id = EXCLUDED.analysis_id,
-               thread_id = EXCLUDED.thread_id, user_id = EXCLUDED.user_id, state = EXCLUDED.state, cause = EXCLUDED.cause, attempt = EXCLUDED.attempt,
-               retry_at = EXCLUDED.retry_at, topic = EXCLUDED.topic, paused_at = EXCLUDED.paused_at,
-               run_session = EXCLUDED.run_session`,
+            withThreadSignalSql(
+                `INSERT INTO cortex_paused_work (${COLUMNS})
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+                 ON CONFLICT (workflow_id) DO UPDATE SET
+                   work_id = EXCLUDED.work_id, work_kind = EXCLUDED.work_kind, waiter = EXCLUDED.waiter, analysis_id = EXCLUDED.analysis_id,
+                   thread_id = EXCLUDED.thread_id, user_id = EXCLUDED.user_id, state = EXCLUDED.state, cause = EXCLUDED.cause, attempt = EXCLUDED.attempt,
+                   retry_at = EXCLUDED.retry_at, topic = EXCLUDED.topic, paused_at = EXCLUDED.paused_at,
+                   run_session = EXCLUDED.run_session`,
+                "pause",
+            ),
             [
                 record.workflowId,
                 record.workId,
@@ -134,19 +138,23 @@ export function recordPause(pool: Querier, record: PauseRecord): ResultAsync<voi
 
 /** Delete the row of a workflow whose wait ended. A second delete changes nothing. */
 export function clearPause(pool: Querier, workflowId: string): ResultAsync<void, DbError> {
-    return tryMutation("pausedWork.clear", () => pool.query("DELETE FROM cortex_paused_work WHERE workflow_id = $1", [workflowId])).map(() => undefined);
+    return tryMutation("pausedWork.clear", () =>
+        pool.query(withThreadSignalSql("DELETE FROM cortex_paused_work WHERE workflow_id = $1", "pause"), [workflowId]),
+    ).map(() => undefined);
 }
 
 /** Delete the rows of workflows that no longer wait, in one statement. */
 export function clearPauses(pool: Querier, workflowIds: readonly string[]): ResultAsync<void, DbError> {
-    return tryMutation("pausedWork.clearMany", () => pool.query("DELETE FROM cortex_paused_work WHERE workflow_id = ANY($1)", [workflowIds])).map(
-        () => undefined,
-    );
+    return tryMutation("pausedWork.clearMany", () =>
+        pool.query(withThreadSignalSql("DELETE FROM cortex_paused_work WHERE workflow_id = ANY($1)", "pause"), [workflowIds]),
+    ).map(() => undefined);
 }
 
 /** Delete the rows of each workflow of the work, for a stop of the work. */
 export function clearPausesOfWork(pool: Querier, workId: string): ResultAsync<void, DbError> {
-    return tryMutation("pausedWork.clearWork", () => pool.query("DELETE FROM cortex_paused_work WHERE work_id = $1", [workId])).map(() => undefined);
+    return tryMutation("pausedWork.clearWork", () =>
+        pool.query(withThreadSignalSql("DELETE FROM cortex_paused_work WHERE work_id = $1", "pause"), [workId]),
+    ).map(() => undefined);
 }
 
 /** The rows of the paused work of an analysis, or of each analysis when `analysisId` is absent. The oldest pause is first. */
