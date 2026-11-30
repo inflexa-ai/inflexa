@@ -124,6 +124,26 @@ export function putItem(pool: Connectable, item: InboxItemInput): ResultAsync<Pu
     return withTransaction(pool, "inbox.put", (client) => putItemWith(client, item));
 }
 
+/**
+ * Give the notifications that a canceled turn took and never stored back to the inbox, as items that wake nothing.
+ * A message of a person stays taken, thus a stopped message does not start again. The next turn of a person takes them.
+ * The canceled turn held the thread, thus its rows are at or after the start of the latest turn record, and the read
+ * stays inside one turn.
+ */
+export function returnUnstoredItems(pool: Querier, turnId: string): ResultAsync<void, DbError> {
+    return tryMutation("inbox.returnUnstored", () =>
+        pool.query(
+            `UPDATE cortex_inbox_items items SET state = 'new', wake = false, taken_by_turn = NULL, taken_at_step = NULL, taken_at = NULL
+              WHERE items.taken_by_turn = $1 AND items.state = 'taken' AND items.kind <> 'user.message'
+                AND NOT EXISTS (SELECT 1 FROM messages m
+                                 WHERE m.thread_id = items.thread_id
+                                   AND m.seq >= COALESCE((SELECT max(t.start_seq) FROM cortex_thread_turns t WHERE t.thread_id = items.thread_id), 0)
+                                   AND m.message_envelope -> 'message' -> 'providerOptions' -> 'cortex' -> 'inboxItem' ->> 'id' = items.item_id)`,
+            [turnId],
+        ),
+    ).map(() => undefined);
+}
+
 /** The turn and the step of a take. The same key gives the same items again. */
 export type TakeKey = { readonly turnId: string; readonly step: string };
 

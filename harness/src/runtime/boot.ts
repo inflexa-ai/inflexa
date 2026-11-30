@@ -135,14 +135,23 @@ export async function bootHarness(deps: BootHarnessDeps): Promise<BootedHarness>
 
     // A call of an earlier incarnation of this executor has no process. A call of a process that never comes back
     // loses its lease, and the timer finds it.
-    const interrupted = await runtime.backgroundCalls.sweep();
+    const interrupted = await runtime.backgroundCalls.sweep().catch((error: unknown) => {
+        bootLog.warn("the sweep of the background calls failed", bootLog.errorFields(error));
+        return 0;
+    });
     if (interrupted > 0) bootLog.warn("interrupted the background calls of an earlier process", { calls: interrupted });
+    // A crash between a claim and the start of its turn leaves items that wake with no turn, thus each such thread claims again.
+    await runtime.backgroundCalls.wakeWaiting().catch((error: unknown) => bootLog.warn("the wake of the waiting threads failed", bootLog.errorFields(error)));
     const sweeps = new AbortController();
     const swept = (): boolean => sweeps.signal.aborted;
     void (async () => {
         while (!swept()) {
             await sleep(deps.backgroundSweepMs ?? DEFAULT_CALL_LEASE_MS, undefined, { signal: sweeps.signal, ref: false }).catch(() => undefined);
-            if (!swept()) await runtime.backgroundCalls.sweep();
+            if (swept()) return;
+            // A sweep that throws must not end the loop: the next pass tries again.
+            await runtime.backgroundCalls
+                .sweep()
+                .catch((error: unknown) => bootLog.warn("the sweep of the background calls failed", bootLog.errorFields(error)));
         }
     })();
 

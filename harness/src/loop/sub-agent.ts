@@ -219,8 +219,11 @@ export function registerSubAgent<P, R>(name: string, body: SubAgentBody<P, R>, p
             if (childId === undefined) throw new Error("A workflow body runs with no workflow id.");
             // The parent waits on the topic until its first message. The end goes there on each branch, thus a promote
             // that wrote its row but sent nothing does not keep the parent in its wait.
+            const sent = { told: false };
             const tell = async (message: ChildCallMessage<ChildEnd<R>>): Promise<void> => {
-                if (call !== undefined) await DBOS.send(call.parentId, message, call.topic, `end:${call.callId}`);
+                if (call === undefined) return;
+                await DBOS.send(call.parentId, message, call.topic, `end:${call.callId}`);
+                sent.told = true;
             };
             /** Tell the call how the child ended: the parent waits for the result, or the inbox gets the item of the call. */
             const report = async (end: WorkEnd, message: ChildCallMessage<ChildEnd<R>>): Promise<void> => {
@@ -232,27 +235,26 @@ export function registerSubAgent<P, R>(name: string, body: SubAgentBody<P, R>, p
                 await tell(message);
                 if (branch === "promoted-wake") await calls.wake(call.threadId);
             };
-            const failed = async (err: unknown): Promise<void> => {
-                if (isWorkflowCancellation(err)) return;
-                const error = errorMessageOf(err) ?? "The sub-agent stopped on an error.";
-                await report({ outcome: "error", error }, { kind: "failed", error });
-            };
-            let result: R;
             try {
-                result = input.rootTurnId === undefined ? await run() : await withRootTurn(input.rootTurnId, run);
-            } catch (err) {
-                await failed(err);
-                throw err;
-            }
-            try {
+                let result: R;
+                try {
+                    result = input.rootTurnId === undefined ? await run() : await withRootTurn(input.rootTurnId, run);
+                } catch (err) {
+                    if (!isWorkflowCancellation(err)) {
+                        const error = errorMessageOf(err) ?? "The sub-agent stopped on an error.";
+                        await report({ outcome: "error", error }, { kind: "failed", error });
+                    }
+                    throw err;
+                }
                 await writer.settle();
                 await closeDurableStream(CHAT_STREAM_KEY, "stop");
                 const end: ChildEnd<R> = { result, turnUsage, activity };
                 await report({ outcome: "ok", summary: { text: JSON.stringify(result ?? null) } }, { kind: "done", end });
                 return end;
             } catch (err) {
-                // A send that already went out keeps its key, thus the parent gets one end only.
-                if (!isWorkflowCancellation(err)) await tell({ kind: "failed", error: errorMessageOf(err) ?? "The sub-agent stopped on an error." });
+                // A child that ends on an error with no message sent, also when its end step throws, still ends the wait of its parent.
+                if (!sent.told && !isWorkflowCancellation(err))
+                    await tell({ kind: "failed", error: errorMessageOf(err) ?? "The sub-agent stopped on an error." });
                 throw err;
             }
         },
@@ -358,7 +360,10 @@ export function registerSubAgent<P, R>(name: string, body: SubAgentBody<P, R>, p
                     throw new Error(message.error);
                 case "stopped":
                     // A promote can write its row after the stop: the row then ends here, and no item goes out.
-                    await childCalls?.cancelChild(call.callId);
+                    if (childCalls !== undefined) {
+                        const calls = childCalls;
+                        await DBOS.runStep(() => calls.cancelChild(call.callId), { name: "sub-agent.cancel-row" });
+                    }
                     throw ctx.signal.reason ?? new DOMException("The turn was stopped.", "AbortError");
                 case "promote":
                     // The child continues, and its end puts the item of the call. The read of the turn stops its merge here.

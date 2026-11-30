@@ -30,6 +30,12 @@ async function until(check: () => Promise<boolean>): Promise<void> {
 }
 
 describe("the runner of the background calls", () => {
+    it("sweeps a database with no promoted child, and asks DBOS nothing", async () => {
+        const calls = createBackgroundCalls({ pool, registry: defaultKindRegistry(), identity: () => ({ executorId: "host-a", incarnation: "first" }) });
+
+        expect(await calls.sweep()).toBe(0);
+    });
+
     it("cancels a call that passes its time limit, puts an item that wakes, and wakes the thread after the commit", async () => {
         const woken: string[] = [];
         const calls = createBackgroundCalls({
