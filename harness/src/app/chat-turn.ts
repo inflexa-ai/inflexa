@@ -23,7 +23,7 @@ import type { AgentDefinition, EmitFn, LoopMessage } from "../loop/types.js";
 import { compactionExchangeOf, syntheticUserMessage, withTurnStart } from "../memory/ai-sdk-message-storage.js";
 import type { ConversationDisplayRecorder } from "../memory/conversation-display-recorder.js";
 import { deriveThreadTitle } from "../memory/derive-thread-title.js";
-import { conversationRecordTurn, createThreadHistory, type ConversationTurn, type TurnClose } from "../memory/thread-history.js";
+import { conversationRecordTurn, createThreadHistory, type ConversationTurn, type TurnClose, type TurnItems } from "../memory/thread-history.js";
 import { createThreadStore, type ThreadType } from "../memory/thread-store.js";
 import { isWorkflowCancellation } from "../runtime/dbos.js";
 import { createWorkingMemory } from "../memory/working-memory.js";
@@ -263,6 +263,8 @@ export type TurnTransport = {
      * `always` releases it. Absent: the host releases the thread after the turn.
      */
     readonly release?: (client: TransactionQuerier, mode: "if-empty" | "always") => ResultAsync<"released" | "items_waiting", DbError>;
+    /** The inbox items of the turn, which each write marks as stored. Absent: the turn takes no item. */
+    readonly items?: TurnItems;
 };
 
 /** The values of a turn that its run reads. */
@@ -317,8 +319,8 @@ export async function runOpenTurn(
                 : { release: (client: TransactionQuerier) => transport.release?.(client, release) ?? okAsync<"released", DbError>("released") };
         const write =
             startSeq === undefined
-                ? { opening: presentFirst(pending, "the pending turn"), rounds: pending.slice(1), ...closing, ...releasing }
-                : { startSeq, rounds: pending, ...closing, ...releasing };
+                ? { opening: presentFirst(pending, "the pending turn"), rounds: pending.slice(1), items: transport.items, ...closing, ...releasing }
+                : { startSeq, rounds: pending, items: transport.items, ...closing, ...releasing };
         return (await transport.durably("chat-turn.write", async () => await history.writeTurn(turn.threadId, write))).match(
             (written) => {
                 pending = [];

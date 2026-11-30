@@ -25,7 +25,8 @@ export const addTheThreadInboxAndTheBackgroundCalls: Migration = {
             taken_by_turn TEXT,
             taken_at_step TEXT,
             created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
-            taken_at TIMESTAMPTZ
+            taken_at TIMESTAMPTZ,
+            stored_at TIMESTAMPTZ
         )`.execute(db);
         await sql`CREATE INDEX IF NOT EXISTS idx_cortex_inbox_items_new ON cortex_inbox_items(thread_id, seq) WHERE state = 'new'`.execute(db);
         await sql`CREATE INDEX IF NOT EXISTS idx_cortex_inbox_items_taken ON cortex_inbox_items(taken_by_turn, taken_at_step) WHERE state = 'taken'`.execute(

@@ -681,6 +681,7 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
         inboxFor: inbox === undefined ? undefined : (run) => inbox.forRun(run),
         background: inbox === undefined ? undefined : { calls: deps.background, turn: { turnId: input.turnId, threadId: input.threadId, rootSource } },
         release: inbox === undefined ? undefined : (client, mode) => releaseThreadWith(client, input.threadId, input.turnId, mode),
+        items: inbox === undefined ? undefined : { turnId: input.turnId, openingItemId: input.openingItemId },
         approve:
             deps.askGateway === undefined
                 ? undefined

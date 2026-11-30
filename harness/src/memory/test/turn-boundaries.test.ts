@@ -8,6 +8,7 @@ import type { ModelMessage } from "ai";
 import type { Pool } from "pg";
 
 import { withSchema } from "../../__tests__/setup/postgres.js";
+import { putItem, returnUnstoredItems, takeItems } from "../../inbox/items.js";
 import {
     dropMarkerMessage,
     inboxItemMessage,
@@ -225,5 +226,43 @@ describe("the rows of a later user message and of an item", () => {
         expect(chat[2]).toMatchObject({ id: "m2", author: "bob" });
         expect(chat[3]).toMatchObject({ id: "done:c1", notification: { kind: "call.done", itemId: "done:c1" } });
         expect(new Set(chat.map((message) => message.id)).size).toBe(chat.length);
+    });
+});
+
+describe("the items of a turn in its writes", () => {
+    const itemOf = (id: string) => ({
+        id,
+        threadId: "items-thread",
+        kind: "call.done",
+        source: `call:${id}`,
+        wake: true,
+        priority: 1,
+        payload: { callId: id },
+    });
+    const statesOf = async (): Promise<string[][]> =>
+        (
+            await pool.query<{ item_id: string; state: string; stored: boolean }>(
+                "SELECT item_id, state, stored_at IS NOT NULL AS stored FROM cortex_inbox_items ORDER BY seq",
+            )
+        ).rows.map((row) => [row.item_id, row.state, String(row.stored)]);
+
+    it("stores no row for an item that a stop returned first, and a return keeps an item that a write stored", async () => {
+        for (const id of ["kept", "late"]) (await putItem(pool, itemOf(id)))._unsafeUnwrap();
+        (await takeItems(pool, "items-thread", { turnId: "turn-1", step: "opening" }))._unsafeUnwrap();
+        // The turn stores the item `kept`. Then a stop returns the rest, and then a late write of the same turn holds `late`.
+        const opening = group(withTurnStart(doneItem("kept"), "notification"), assistant("one"));
+        (await history.writeTurn("items-thread", { opening, rounds: [], items: { turnId: "turn-1" } }))._unsafeUnwrap();
+        (await returnUnstoredItems(pool, "turn-1"))._unsafeUnwrap();
+        (
+            await history.writeTurn("items-thread", { startSeq: 0, rounds: [group(doneItem("late"), assistant("two"))], items: { turnId: "turn-1" } })
+        )._unsafeUnwrap();
+
+        expect(await statesOf()).toEqual([
+            ["kept", "taken", "true"],
+            ["late", "new", "false"],
+        ]);
+        const stored = (await history.loadAll("items-thread"))._unsafeUnwrap().flat();
+        expect(stored.flatMap((row) => inboxItemOf(row.message)?.id ?? [])).toEqual(["kept"]);
+        expect(stored.map((row) => textOf(row.message))).toContain("two");
     });
 });

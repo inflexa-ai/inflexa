@@ -186,6 +186,8 @@ export type ToolContext = {
      * background. A sub-agent call waits for its child or for this promote. Absent: the call waits for its child.
      */
     readonly background?: ChildPromotion;
+    /** True when a sub-agent call waits for the message of its child, and not for the result of its workflow. */
+    readonly childReplies?: boolean;
 };
 
 /** What the approval hook of a tool reads of its call. */

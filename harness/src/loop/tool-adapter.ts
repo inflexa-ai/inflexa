@@ -47,7 +47,7 @@ import {
 } from "../tools/define-tool.js";
 import { aliasedToolName } from "./tool-name-repair.js";
 import { recordKeyFor } from "./accounting.js";
-import { createCallLock, type CallLock } from "./call-lock.js";
+import { createCallLock, type CallLock, type CallTicket } from "./call-lock.js";
 import type { AgentRunUsage } from "./metrics.js";
 import { computeDetail, computeResultDetail, type ToolCallDetail } from "./tool-detail.js";
 import type { ToolOutcome } from "./tool-outcome.js";
@@ -107,6 +107,8 @@ export type ToolRunContext = {
     readonly writer?: UIMessageStreamWriter;
     /** The background calls of the turn of the run. Absent: no call of the run moves to the background. */
     readonly background?: { readonly calls: BackgroundCalls; readonly turn: TurnOfCall };
+    /** See {@link ToolContext.childReplies}. */
+    readonly childReplies?: boolean;
 };
 
 /**
@@ -189,6 +191,10 @@ export function adaptTools(tools: readonly Tool[], run: ToolRunContext): ToolSet
 
 function adaptToolSet(tools: readonly Tool[], run: ToolRunContext, callLock: CallLock): ToolSet {
     const set: ToolSet = {};
+    // The AI SDK calls `execute` in the order of the reply, and the durable step of a call awaits before it runs the
+    // call. Thus each call takes its place in the lock at the start of its `execute`, and the call runs there later.
+    const tickets = new Map<string, CallTicket>();
+    const byId = new Map(tools.map((tool) => [tool.id, tool]));
     for (const harnessTool of tools) {
         set[harnessTool.id] = aiTool({
             description: harnessTool.description,
@@ -196,7 +202,7 @@ function adaptToolSet(tools: readonly Tool[], run: ToolRunContext, callLock: Cal
             // the repair of a stringified argument and the hints of the harness.
             inputSchema: jsonSchema(harnessTool.jsonSchema),
             execute: (input: unknown, options: { readonly toolCallId: string; readonly abortSignal?: AbortSignal }): Promise<ToolCallOutput> =>
-                runToolCall(harnessTool, input, options, run, callLock),
+                runToolCall(harnessTool, input, options, run, callLock, tickets.get(options.toolCallId)),
             toModelOutput: ({ output }: { readonly output: ToolCallOutput }): ToolResultOutput => modelViewOf(output),
         });
     }
@@ -213,11 +219,17 @@ function adaptToolSet(tools: readonly Tool[], run: ToolRunContext, callLock: Cal
         guarded[name] = {
             ...definition,
             execute: async (input: unknown, options: Parameters<typeof execute>[1]): Promise<unknown> => {
+                const ticket = byId.get(name)?.concurrent === true ? undefined : callLock.reserve();
+                if (ticket !== undefined) tickets.set(options.toolCallId, ticket);
                 try {
                     return await execute(input, options);
                 } catch (err) {
                     run.fail(err);
                     throw err;
+                } finally {
+                    // A step that replays from its record runs no call, thus its place is given up here.
+                    ticket?.release();
+                    tickets.delete(options.toolCallId);
                 }
             },
         };
@@ -281,6 +293,7 @@ async function runToolCall(
     options: { readonly toolCallId: string; readonly abortSignal?: AbortSignal },
     run: ToolRunContext,
     callLock: CallLock,
+    ticket: CallTicket | undefined,
 ): Promise<ToolCallOutput> {
     const { toolCallId } = options;
     const detail = computeDetail(tool, input, run.log);
@@ -304,6 +317,7 @@ async function runToolCall(
         emit: run.emit,
         callLock,
         turnUsage: run.turnUsage,
+        childReplies: run.childReplies,
         background:
             run.background === undefined || tool.startsWorkflow !== true
                 ? undefined
@@ -342,7 +356,7 @@ async function runToolCall(
         });
     };
     // A concurrent call settles before its first `await`, thus a call that starts a workflow starts its child in order.
-    const settling = tool.concurrent === true ? settle() : callLock.run(settle);
+    const settling = tool.concurrent === true ? settle() : (ticket ?? callLock.reserve()).run(settle);
     // One wait reads the two, thus a failed emit leaves no rejection of the call unread.
     const [, done] = await Promise.all([started, settling]);
     if ("kind" in done) {

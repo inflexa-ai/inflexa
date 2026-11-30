@@ -85,6 +85,8 @@ type SubAgentInput<P> = {
     readonly rootTurnId?: string;
     /** The call of the child in a turn whose calls can move to the background. */
     readonly call?: ChildCall;
+    /** Where a child whose call cannot move sends its end. Absent with `call`, which carries the same facts. */
+    readonly replyTo?: Pick<ChildCall, "parentId" | "topic" | "callId">;
 };
 
 type ChildEnd<R> = {
@@ -220,15 +222,19 @@ export function registerSubAgent<P, R>(name: string, body: SubAgentBody<P, R>, p
             // The parent waits on the topic until its first message. The end goes there on each branch, thus a promote
             // that wrote its row but sent nothing does not keep the parent in its wait.
             const sent = { told: false };
+            const reply = call ?? input.replyTo;
             const tell = async (message: ChildCallMessage<ChildEnd<R>>): Promise<void> => {
-                if (call === undefined) return;
-                await DBOS.send(call.parentId, message, call.topic, `end:${call.callId}`);
+                if (reply === undefined) return;
+                await DBOS.send(reply.parentId, message, reply.topic, `end:${reply.callId}`);
                 sent.told = true;
             };
             /** Tell the call how the child ended: the parent waits for the result, or the inbox gets the item of the call. */
             const report = async (end: WorkEnd, message: ChildCallMessage<ChildEnd<R>>): Promise<void> => {
                 const calls = childCalls;
-                if (call === undefined || calls === undefined) return;
+                if (call === undefined || calls === undefined) {
+                    await tell(message);
+                    return;
+                }
                 const branch = await DBOS.runStep(() => calls.endChild({ call, childWorkflowId: childId, usage: turnUsage, ...end }), {
                     name: "sub-agent.end",
                 });
@@ -279,10 +285,10 @@ export function registerSubAgent<P, R>(name: string, body: SubAgentBody<P, R>, p
             auth: session.runFrame === undefined ? undefined : auth,
             rootTurnId: currentRootTurn(),
         };
-        const promotion = ctx.background;
-        // A call in a turn whose calls can move to the background waits on the topic of the call. Each other call waits
-        // for the result of its child, as a workflow that started before the inbox recorded it.
-        if (promotion === undefined || childCalls === undefined) return waitForResult(childId, input, ctx);
+        // A call waits on the topic of the call, and a call in a turn whose calls can move to the background also waits
+        // for the promote. A workflow that started before the body recorded its `recv` waits for the result of its child.
+        const promotion = childCalls === undefined ? undefined : ctx.background;
+        if (promotion === undefined && ctx.childReplies !== true) return waitForResult(childId, input, ctx);
         return waitForMessage(childId, parentId, input, ctx, promotion);
     };
 
@@ -317,23 +323,35 @@ export function registerSubAgent<P, R>(name: string, body: SubAgentBody<P, R>, p
         return end.result;
     }
 
-    async function waitForMessage(childId: string, parentId: string, input: SubAgentInput<P>, ctx: ToolContext, promotion: ChildPromotion): Promise<R> {
+    async function waitForMessage(
+        childId: string,
+        parentId: string,
+        input: SubAgentInput<P>,
+        ctx: ToolContext,
+        promotion: ChildPromotion | undefined,
+    ): Promise<R> {
         const topic = callTopicOf(ctx.invocationId);
-        const call: ChildCall = {
-            callId: `${parentId}:${ctx.invocationId}`,
-            parentId,
-            topic,
-            threadId: promotion.turn.threadId,
-            turnId: promotion.turn.turnId,
-            toolCallId: ctx.invocationId,
-            tool: promotion.tool,
-            cut: promotion.cut,
-        };
+        const callId = `${parentId}:${ctx.invocationId}`;
+        const call: ChildCall | undefined =
+            promotion === undefined
+                ? undefined
+                : {
+                      callId,
+                      parentId,
+                      topic,
+                      threadId: promotion.turn.threadId,
+                      turnId: promotion.turn.turnId,
+                      toolCallId: ctx.invocationId,
+                      tool: promotion.tool,
+                      cut: promotion.cut,
+                  };
         // The start and the wait take their function ids before the first await, thus the parallel calls of one
         // reply keep their order on a replay. The one `recv` takes the first message of the topic: the end of the
         // child, the promote of the turn, or the stop. It records the message in the same transaction, thus a replay
         // takes the same branch.
-        const started = DBOS.startWorkflow(workflow, { workflowID: childId })({ ...input, call });
+        const started = DBOS.startWorkflow(workflow, { workflowID: childId })(
+            call === undefined ? { ...input, replyTo: { parentId, topic, callId } } : { ...input, call },
+        );
         const received = DBOS.recv<ChildCallMessage<ChildEnd<R>>>(topic, CHILD_WAIT_SECONDS);
         const named = ctx.emit({ type: SUB_AGENT_STREAM_PART, data: { workflowId: childId } });
         const stop = (): void => {
@@ -344,10 +362,12 @@ export function registerSubAgent<P, R>(name: string, body: SubAgentBody<P, R>, p
         };
         ctx.signal.addEventListener("abort", stop, { once: true });
         const stopWaiting = new AbortController();
-        void promotion
-            .whenPromoted(stopWaiting.signal)
-            .then(() => (stopWaiting.signal.aborted ? undefined : promotion.promote(call, childId)))
-            .catch(() => undefined);
+        if (promotion !== undefined && call !== undefined) {
+            void promotion
+                .whenPromoted(stopWaiting.signal)
+                .then(() => (stopWaiting.signal.aborted ? undefined : promotion.promote(call, childId)))
+                .catch(() => undefined);
+        }
         try {
             // One wait reads the three, thus a cancel that ends the start or the name leaves no rejection unread.
             const [, message] = await Promise.all([started, received, named]);
@@ -360,17 +380,19 @@ export function registerSubAgent<P, R>(name: string, body: SubAgentBody<P, R>, p
                     throw new Error(message.error);
                 case "stopped":
                     // A promote can write its row after the stop: the row then ends here, and no item goes out.
-                    if (childCalls !== undefined) {
+                    if (childCalls !== undefined && call !== undefined) {
                         const calls = childCalls;
-                        await DBOS.runStep(() => calls.cancelChild(call.callId), { name: "sub-agent.cancel-row" });
+                        await DBOS.runStep(() => calls.cancelChild(callId), { name: "sub-agent.cancel-row" });
                     }
                     throw ctx.signal.reason ?? new DOMException("The turn was stopped.", "AbortError");
                 case "promote":
+                    // Only the promotion of the call sends a promote.
+                    if (promotion === undefined) throw new Error(`The sub-agent ${name} got a promote with no promotion.`);
                     // The child continues, and its end puts the item of the call. The read of the turn stops its merge here.
                     await ctx.emit({ type: SUB_AGENT_DETACHED_PART, data: { workflowId: childId } });
                     throw new BackgroundedCallSignal({
                         kind: "backgrounded",
-                        callId: call.callId,
+                        callId,
                         shortId: message.shortId,
                         text: placeholderText(promotion.tool, message.shortId),
                     });

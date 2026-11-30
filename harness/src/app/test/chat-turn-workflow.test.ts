@@ -16,6 +16,7 @@ import { executionLeft, recoverAtCrashPoint } from "../../__tests__/setup/dbos-c
 import { setupDbosForTests, type DbosTestRig } from "../../__tests__/setup/dbos.js";
 import { makeLocalAuth } from "../../auth/local-auth-context.js";
 import { forSubAgent, type AuthContext } from "../../auth/types.js";
+import { makeSession } from "../../providers/__fixtures__/session.js";
 import type { LlmUsageRecord, UsageRecorder } from "../../billing/usage-recorder.js";
 import type { ChatFrame } from "../../contracts/chat-events.js";
 import { applyChatFrame } from "../../contracts/chat-frame.js";
@@ -308,6 +309,20 @@ const parkedGrandchild = DBOS.registerWorkflow(
         await DBOS.recv<string>("never", 60);
     },
     { name: "test-parked-grandchild" },
+);
+
+/** A run that calls the research tool outside a chat turn, thus its calls have no promotion. */
+const researchRun = DBOS.registerWorkflow(
+    async (): Promise<string> => {
+        const { messages } = await runLoop(
+            { id: "run-agent", systemPrompt: "Run.", model: "scripted-model", tools: [research], maxIterations: 3 },
+            [{ role: "user", content: "go" }],
+            { ...makeSession({ agentId: "run-agent", callPath: ["run-agent"] }), runFrame: { runId: "run-research", stepId: "step-1" } },
+            { provider, emit: () => undefined, signal: new AbortController().signal },
+        );
+        return finalText(messages);
+    },
+    { name: "test-research-run" },
 );
 
 const PAUSING_RESEARCHER = "test-pausing-researcher";
@@ -1485,8 +1500,9 @@ describe("the background calls of a chat turn workflow", () => {
         provider = scripted.provider;
         const threadId = `thread-${rig.nextWorkflowId()}`;
         const turnId = await startTurn(threadId, "look up the genes");
-        // The calls of one reply can reach the call lock in either order.
-        await waitUntil(() => lookupStarted.has("l1") || lookupStarted.has("l2"));
+        // The calls of one reply take the call lock in the order of the reply.
+        await waitUntil(() => lookupStarted.has("l1"));
+        expect(lookupStarted.has("l2")).toBe(false);
         expect((await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "and how long does it take?" })).kind).toBe("queued");
         const frames = await readAll(turnId);
         expect(await DBOS.retrieveWorkflow(turnId).getResult()).toMatchObject({ status: "done" });
@@ -1500,8 +1516,7 @@ describe("the background calls of a chat turn workflow", () => {
         expect(prompt.slice(-3).map((line) => line.split(":")[0])).toEqual(["assistant", "tool", "user"]);
         expect(prompt.at(-2)).toBe("tool:tool-resulttool-result");
         expect(JSON.stringify(scripted.calls[1]?.prompt)).toContain(`continues in the background as the call ${rows[0]?.short_id ?? "none"}`);
-        // The calls of one reply reach the call lock in either order.
-        expect(frames.flatMap((frame) => (frame.type === "tool-finished" ? [[frame.outcome, frame.backgroundCallId ?? ""]] : [])).sort()).toEqual([
+        expect(frames.flatMap((frame) => (frame.type === "tool-finished" ? [[frame.outcome, frame.backgroundCallId ?? ""]] : []))).toEqual([
             ["backgrounded", `${turnId}:l1`],
             ["backgrounded", `${turnId}:l2`],
         ]);
@@ -1545,6 +1560,7 @@ describe("the background calls of a chat turn workflow", () => {
             );
         await waitUntilAsync(async () => (await wakes()).length > 0);
         const [wakeTurn] = await wakes();
+        // The two calls end at the same time in the background, thus either item can start the wake turn.
         expect([`notify-call.done:${turnId}:l1`, `notify-call.done:${turnId}:l2`]).toContain(wakeTurn ?? "");
         await DBOS.retrieveWorkflow(wakeTurn ?? "").getResult();
         await waitUntilAsync(async () => (await itemsOf(threadId, "call.done")).every((item) => item.state === "taken"));
@@ -1601,6 +1617,7 @@ describe("the background calls of a chat turn workflow", () => {
         lookupGates.get("r1")?.();
         const frames = await read;
         expect(frames.map((frame) => (frame.type === "data-file-reference" ? frame.id : frame.type))).toEqual(["r1-after"]);
+        await wakeTurnEnded(threadId);
     });
 
     it("marks the call of a dead process as interrupted, the turn replays its placeholder, and the late end writes nothing", async () => {
@@ -1656,6 +1673,18 @@ describe("the background calls of a chat turn workflow", () => {
 });
 
 describe("the promoted sub-agents of a chat turn workflow", () => {
+    it("gives the result of a child to a call of a run as one recorded message, with no wait for the result of the workflow", async () => {
+        childProvider = scriptedModel([reply([text("a run report")])]).provider;
+        provider = scriptedModel([callTools(toolCall("rr1", "research", { brief: "run" })), reply([text("The run is done.")])]).provider;
+        const runId = rig.nextWorkflowId("research-run-");
+
+        expect(await (await DBOS.startWorkflow(researchRun, { workflowID: runId })()).getResult()).toBe("The run is done.");
+
+        const steps = (await DBOS.listWorkflowSteps(runId)) ?? [];
+        expect(steps.filter((step) => step.name === "DBOS.recv")).toHaveLength(1);
+        expect(steps.some((step) => step.name === "DBOS.getResult")).toBe(false);
+    });
+
     it("gives the result of a child to its call at once, as one recorded message", async () => {
         childProvider = scriptedModel([reply([text("a quick report")])]).provider;
         provider = scriptedModel([callTools(toolCall("q1", "research", { brief: "quick" })), reply([text("Done.")])]).provider;
