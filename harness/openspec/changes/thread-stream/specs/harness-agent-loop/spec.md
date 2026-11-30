@@ -18,6 +18,12 @@
 - **WHEN** the host interrupts the turn
 - **THEN** the result is `no_request`, and the request continues
 
+#### Scenario: A turn of a different process
+
+- **GIVEN** a turn that a different process runs, and a message that `open` queued
+- **WHEN** the host interrupts the turn
+- **THEN** the result is `sent`, and the turn of the other process decides
+
 #### Scenario: An ended turn
 
 - **WHEN** the host interrupts a turn that does not run

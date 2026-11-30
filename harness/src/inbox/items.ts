@@ -57,7 +57,7 @@ const ItemRowSchema = z.object({
 
 const ITEM_COLUMNS = "item_id, thread_id, seq, kind, source, wake, priority, coalesce_key, payload, payload_ref, count";
 
-function itemOf(row: unknown): InboxItem {
+export function itemOf(row: unknown): InboxItem {
     const parsed = ItemRowSchema.parse(row);
     return {
         id: parsed.item_id,

@@ -169,12 +169,13 @@ export function claimThreadForWake(
     );
 }
 
+/** Mark that the thread waits for a person, with the signal of the thread: the mark changes the attention of the thread. */
 function markWaitsForPerson(client: TransactionQuerier, threadId: string): ResultAsync<void, DbError> {
     return tryMutation("inbox.waitForPerson", () =>
         client.query("UPDATE cortex_analysis_threads SET waits_for_person_since = COALESCE(waits_for_person_since, clock_timestamp()) WHERE thread_id = $1", [
             threadId,
         ]),
-    ).map(() => undefined);
+    ).andThen(() => signalThreads(client, [threadId], "turn"));
 }
 
 /** The wake turns of the thread in the last hour. The claim drops the older records, thus the table stays small. */

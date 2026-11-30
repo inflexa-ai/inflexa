@@ -148,7 +148,8 @@ export function preemptMiddleware(options: PreemptOptions): LanguageModelMiddlew
                 if (part.type === "text-delta") shown += part.delta.length;
                 if (part.type === "text-start" || part.type === "reasoning-start") openParts.set(part.id, part.type === "text-start" ? "text" : "reasoning");
                 if (part.type === "text-end" || part.type === "reasoning-end") openParts.delete(part.id);
-                if (isToolPart(part)) interruptible = false;
+                // The SDK runs the tool of a call that the step gave, and a finished request has a complete reply.
+                if (isToolPart(part) || part.type === "finish" || part.type === "error") interruptible = false;
             };
             for (const part of head) track(part);
             let interrupted: () => void = () => undefined;
@@ -165,6 +166,8 @@ export function preemptMiddleware(options: PreemptOptions): LanguageModelMiddlew
                 void Promise.resolve(rest?.cancel()).catch(() => undefined);
                 for (const [id, kind] of openParts) controller.enqueue({ type: kind === "text" ? "text-end" : "reasoning-end", id });
                 controller.enqueue(interruptMarker(shown));
+                // The announce writes the taken messages from the step, apart from the model stream, thus a reader can
+                // get them before or after the marker. Both orders fold to the same display.
                 interrupts += 1;
                 const more = await options.take(`${stepKey}:interrupt:${interrupts}`);
                 if (more.length > 0) {
@@ -195,25 +198,31 @@ export function preemptMiddleware(options: PreemptOptions): LanguageModelMiddlew
                         for (const part of head) controller.enqueue(part);
                     },
                     async pull(controller) {
-                        for (;;) {
-                            if (rest === undefined) {
-                                unregister?.();
-                                controller.close();
+                        try {
+                            for (;;) {
+                                if (rest === undefined) {
+                                    unregister?.();
+                                    controller.close();
+                                    return;
+                                }
+                                const next = await Promise.race([rest.read(), interruption]);
+                                if (next === "interrupt") {
+                                    await restart(controller);
+                                    continue;
+                                }
+                                if (next.done) {
+                                    unregister?.();
+                                    controller.close();
+                                    return;
+                                }
+                                track(next.value);
+                                controller.enqueue(next.value);
                                 return;
                             }
-                            const next = await Promise.race([rest.read(), interruption]);
-                            if (next === "interrupt") {
-                                await restart(controller);
-                                continue;
-                            }
-                            if (next.done) {
-                                unregister?.();
-                                controller.close();
-                                return;
-                            }
-                            track(next.value);
-                            controller.enqueue(next.value);
-                            return;
+                        } catch (error) {
+                            // A failed request cannot stop again, thus a later interrupt of the turn finds no request.
+                            unregister?.();
+                            throw error;
                         }
                     },
                     cancel: () => {

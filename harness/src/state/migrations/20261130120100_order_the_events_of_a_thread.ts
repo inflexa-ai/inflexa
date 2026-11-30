@@ -17,6 +17,8 @@ export const orderTheEventsOfAThread: Migration = {
         await sql`ALTER TABLE cortex_inbox_items ADD COLUMN IF NOT EXISTS returned_at TIMESTAMPTZ`.execute(db);
         await sql`ALTER TABLE cortex_inbox_items ADD COLUMN IF NOT EXISTS withdrawn_cause TEXT`.execute(db);
         await sql`CREATE INDEX IF NOT EXISTS idx_cortex_inbox_items_events ON cortex_inbox_items(thread_id, updated_seq)`.execute(db);
+        // The attention of a thread reads the paused work of the thread.
+        await sql`CREATE INDEX IF NOT EXISTS idx_cortex_paused_work_thread ON cortex_paused_work(thread_id) WHERE thread_id IS NOT NULL`.execute(db);
         await sql`CREATE INDEX IF NOT EXISTS idx_cortex_background_calls_events ON cortex_background_calls(thread_id, updated_seq)`.execute(db);
     },
 };

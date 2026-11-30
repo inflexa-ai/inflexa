@@ -861,7 +861,8 @@ describe("the run of a chat turn", () => {
             describeCall: "none",
             execute: () => Promise.resolve(ok({ done: true })),
         });
-        const cmd = 'export API_KEY="abc\\" def" && run';
+        // The parts of the secret hold no hex digit, thus no random id of a frame can hold them.
+        const cmd = 'export API_KEY="pqr\\" stu" && run';
         const model = scriptedModel([callTools(toolCall("tu-1", "runner", { cmd })), reply([text("the groups differ")])]);
         const root = { agentId: "conversation-agent", callPath: ["conversation-agent"] };
         const frames: ChatFrame[] = [];
@@ -880,7 +881,7 @@ describe("the run of a chat turn", () => {
             type: "tool-call",
             input: { kind: "json", text: '{"cmd":"export API_KEY=[REDACTED: Secret Assignment] && run"}', cut: false },
         });
-        for (const secret of ["abc", "def"]) {
+        for (const secret of ["pqr", "stu"]) {
             expect(JSON.stringify(call)).not.toContain(secret);
             expect(JSON.stringify(frames)).not.toContain(secret);
         }
