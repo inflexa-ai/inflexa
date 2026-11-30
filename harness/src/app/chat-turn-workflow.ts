@@ -15,7 +15,6 @@
  */
 
 import type { TurnAgent } from "../agents/turn-agent.js";
-import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { DBOS } from "@dbos-inc/dbos-sdk";
@@ -44,12 +43,13 @@ import {
 import { inboxItemOf, messageAuthorOf, withTurnStart, type TurnOrigin } from "../memory/ai-sdk-message-storage.js";
 import type { LoopMessage } from "../loop/types.js";
 import { createInboxHub, type InboxHub } from "../inbox/hub.js";
-import { putItem, returnUnstoredItems, withdrawItem } from "../inbox/items.js";
+import { putItem, readItemState, returnUnstoredItems, withdrawItem } from "../inbox/items.js";
 import { allWithConcurrency } from "../lib/async-utils.js";
 import { defaultKindRegistry, type KindRegistry } from "../inbox/kinds.js";
 import { sendSignal, type SignalListener } from "../inbox/signals.js";
 import { createTurnInbox } from "./turn-inbox.js";
 import { readCallParts } from "../background/call-parts.js";
+import { backgroundOf, type BackgroundItem } from "../background/descriptor.js";
 import { endCall, PROCESS_INCARNATION, promotedChildrenOf, readCall as readCallRow, type CallState } from "../background/call-rows.js";
 import { createBackgroundCalls, runOutside, signalTargetOfCall, type BackgroundCalls } from "../background/promote.js";
 import { setSubAgentCalls } from "../loop/sub-agent.js";
@@ -125,6 +125,11 @@ export type ChatTurnEnd = {
 export type OpenChatTurnRequest = {
     readonly analysisId: string;
     readonly threadId: string;
+    /**
+     * The id of the user message, which the host makes. It is the id of the inbox item of the message, and a second
+     * open with the same id changes nothing and gives the result of the first open.
+     */
+    readonly messageId: string;
     readonly userInput: string;
     /** Who sent the user message. */
     readonly author?: string;
@@ -134,7 +139,7 @@ export type OpenChatTurnRequest = {
 };
 
 export type ChatTurnStart =
-    | { readonly kind: "started"; readonly turnId: string; readonly agent: TurnAgent }
+    | { readonly kind: "started"; readonly turnId: string; readonly itemId: string; readonly agent: TurnAgent }
     | ChatTurnRefusal
     /** A turn runs on the thread. The message is in the inbox of the thread, and that turn takes it at its next boundary. */
     | { readonly kind: "queued"; readonly turnId: string; readonly itemId: string };
@@ -164,6 +169,8 @@ export type ChatTurns = {
     stopCall(callId: string): Promise<CallStop>;
     /** The frames of a background call after its promote, live, until the call ends. A second read gives the same frames. */
     readCall(callId: string): AsyncGenerator<ChatFrame>;
+    /** The running background items of a thread, then the items that ended in the last 24 hours, the newest start first. */
+    backgroundOf(threadId: string): Promise<BackgroundItem[]>;
 };
 
 export type CallStop = { readonly kind: "stopped" } | { readonly kind: "ended"; readonly state: CallState } | { readonly kind: "not_found" };
@@ -266,6 +273,23 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
         },
         { name: CHAT_TURN_WORKFLOW },
     );
+
+    /**
+     * The result of an earlier open of the same message: its turn when the open started one, or the turn that took the
+     * message. `undefined` for a message that is still new, thus the open continues with the claim, as the first open
+     * did. A message that a failed open withdrew gives the failure again.
+     */
+    const resentOpen = async (
+        turnId: string,
+        itemId: string,
+    ): Promise<{ readonly kind: "started"; readonly turnId: string; readonly itemId: string } | ChatTurnStart | undefined> => {
+        if ((await DBOS.getWorkflowStatus(turnId)) !== null) return { kind: "started", turnId, itemId };
+        const state = await readItemState(deps.pool, itemId);
+        if (state.isErr()) return { kind: "prepare_failed", cause: state.error };
+        if (state.value === null || state.value.state === "new") return undefined;
+        if (state.value.state === "withdrawn") return { kind: "prepare_failed", cause: new Error("An earlier open of the message failed.") };
+        return { kind: "queued", turnId: state.value.takenByTurn ?? turnId, itemId };
+    };
 
     const stillRuns = async (turnId: string): Promise<boolean> => {
         const status = await DBOS.getWorkflowStatus(turnId);
@@ -371,8 +395,8 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             const agent = deps.agents.forThread(threadType);
             if (agent.isErr()) return { kind: "agent_unresolved", threadType };
 
-            const turnId = randomUUID();
-            const itemId = randomUUID();
+            const itemId = request.messageId;
+            const turnId = turnIdOfMessage(itemId);
             const userText = userTextOf(sanitizedUserMessage(request.userInput));
             // The message goes into the inbox before the claim. Thus a turn that releases the thread at the same time
             // finds the message, or the claim finds a free thread.
@@ -383,6 +407,10 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             });
             const put = await putItem(deps.pool, item);
             if (put.isErr()) return { kind: "prepare_failed", cause: put.error };
+            if (put.value === "duplicate") {
+                const earlier = await resentOpen(turnId, itemId);
+                if (earlier !== undefined) return earlier.kind === "started" ? { ...earlier, agent: agent.value } : earlier;
+            }
             // An open that fails after the put takes its message back, thus no later turn takes it.
             const withdraw = async (): Promise<void> => {
                 const withdrawn = await withdrawItem(deps.pool, request.threadId, itemId);
@@ -430,7 +458,7 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
                 await releaseThread(deps.pool, request.threadId, turnId, "always").unwrapOr(undefined);
                 return { kind: "prepare_failed", cause };
             }
-            return { kind: "started", turnId, agent: agent.value };
+            return { kind: "started", turnId, itemId, agent: agent.value };
         },
 
         read(turnId, options) {
@@ -528,6 +556,10 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             }
         },
 
+        async backgroundOf(threadId) {
+            return unwrapOrThrow(await backgroundOf(deps.pool, threadId));
+        },
+
         async answer(askId, reply) {
             if (deps.askGateway === undefined) return "not_found";
             return sendAskAnswer(deps.askGateway, askId, reply);
@@ -553,6 +585,11 @@ function chatFrameOf(stored: { readonly type: string }): ChatFrame | undefined {
     }
     const event = ChatEventSchema.safeParse(stored);
     return event.success ? event.data : undefined;
+}
+
+/** The turn that the message of an open starts. A second open of the same message names the same turn. */
+export function turnIdOfMessage(messageId: string): string {
+    return stepUuid(`turn:${messageId}`);
 }
 
 /** The target of the signals of a turn: a message for it from an open in another process. */

@@ -42,6 +42,7 @@ import { addTheThreadInboxAndTheBackgroundCalls } from "./20261129120000_add_the
 import { markTheTurnStarts } from "./20261129120100_mark_the_turn_starts.js";
 import { nameTheTurnOfATurnRecord } from "./20261130120000_name_the_turn_of_a_turn_record.js";
 import { orderTheEventsOfAThread } from "./20261130120100_order_the_events_of_a_thread.js";
+import { listTheBackgroundItemsOfAThread } from "./20261130120200_list_the_background_items_of_a_thread.js";
 
 export function cortexMigrations(logger: Logger): Record<string, Migration> {
     return {
@@ -82,5 +83,6 @@ export function cortexMigrations(logger: Logger): Record<string, Migration> {
         "20261129120100_mark_the_turn_starts": markTheTurnStarts,
         "20261130120000_name_the_turn_of_a_turn_record": nameTheTurnOfATurnRecord,
         "20261130120100_order_the_events_of_a_thread": orderTheEventsOfAThread,
+        "20261130120200_list_the_background_items_of_a_thread": listTheBackgroundItemsOfAThread,
     };
 }

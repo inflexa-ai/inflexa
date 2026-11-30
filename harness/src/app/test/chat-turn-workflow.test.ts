@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 /**
  * The chat turn as a DBOS workflow: the open, the stream, the recovery from the checkpoints, a recovery with no
  * credential, the claim of a thread, the stop, the approval, and the sub-agents as child workflows.
@@ -43,7 +44,7 @@ import { createToolOutputStore } from "../../state/tool-outputs.js";
 import { queryPausesOfWork } from "../../state/paused-work.js";
 import { workPause } from "../../workflows/pause.js";
 import { registerChatTurns, type ChatTurnStart } from "../chat-turn-workflow.js";
-import { sweepInterrupted } from "../../background/call-rows.js";
+import { shortIdOf, sweepInterrupted } from "../../background/call-rows.js";
 import { placeholderText } from "../../background/kinds.js";
 import { defaultKindRegistry } from "../../inbox/kinds.js";
 import { putItem } from "../../inbox/items.js";
@@ -449,7 +450,7 @@ async function readAll(turnId: string): Promise<ChatFrame[]> {
 const textOf = (frames: readonly ChatFrame[]): string => frames.map((frame) => (frame.type === "text-delta" ? frame.text : "")).join("");
 
 async function startTurn(threadId: string, userInput = "hello"): Promise<string> {
-    const started = await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput });
+    const started = await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput });
     if (started.kind !== "started") throw new Error(`the turn did not start: ${started.kind}`);
     return started.turnId;
 }
@@ -568,7 +569,7 @@ describe("a chat turn as a workflow", () => {
         provider = scriptedModel([reply([text("Hi.")])]).provider;
         const threadId = `thread-${rig.nextWorkflowId()}`;
 
-        const opened = await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "hello", author: "u1" });
+        const opened = await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "hello", author: "u1" });
         if (opened.kind !== "started") throw new Error(`the turn did not start: ${opened.kind}`);
         const frames = await readAll(opened.turnId);
 
@@ -1097,7 +1098,7 @@ describe("a chat turn as a workflow", () => {
                 ],
             },
         ]);
-        const next = await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "again" });
+        const next = await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "again" });
         expect(next.kind).toBe("started");
         if (next.kind === "started") {
             await turns.stop(next.turnId);
@@ -1124,7 +1125,10 @@ describe("a chat turn as a workflow", () => {
         await DBOS.retrieveWorkflow(first).getResult();
         expect(await claimOf()).toEqual({ user_id: "user-1", active_turn_id: null, active_turn_user_id: null });
 
-        const second = await turns.open({ ...sessionWithSecret(), identity: { user: "user-2" } }, { analysisId: ANALYSIS, threadId, userInput: "again" });
+        const second = await turns.open(
+            { ...sessionWithSecret(), identity: { user: "user-2" } },
+            { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "again" },
+        );
         if (second.kind !== "started") throw new Error(`the turn did not start: ${second.kind}`);
         expect(await claimOf()).toEqual({ user_id: "user-1", active_turn_id: second.turnId, active_turn_user_id: "user-2" });
         await turns.stop(second.turnId);
@@ -1150,13 +1154,36 @@ describe("a chat turn as a workflow", () => {
 
         const first = await startTurn(threadId);
         await waitUntil(() => hung);
-        const second = await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "again" });
+        const second = await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "again" });
         await turns.stop(first);
         await DBOS.retrieveWorkflow(first).getResult();
 
         expect(second).toMatchObject({ kind: "queued", turnId: first });
         expect(await turnRecords(threadId)).toEqual([{ status: "aborted", reason: null }]);
         expect((await readAll(first)).at(-1)?.type).toBe("finish");
+    });
+
+    it("makes a resend of an open with the same message id a no-op with the same result, and a queued open names its item", async () => {
+        let hung = false;
+        provider = scriptedModel([hanging(() => (hung = true))]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        const open = (messageId: string, userInput: string) => turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId, threadId, userInput });
+
+        const started = await open("m-1", "compare the groups");
+        await waitUntil(() => hung);
+        const resent = await open("m-1", "compare the groups");
+        const queued = await open("m-2", "and the batch effect");
+        const queuedAgain = await open("m-2", "and the batch effect");
+
+        expect(started).toMatchObject({ kind: "started", itemId: "m-1" });
+        if (started.kind !== "started") throw new Error("the turn did not start");
+        expect(resent).toMatchObject({ kind: "started", turnId: started.turnId, itemId: "m-1" });
+        expect(queued).toEqual({ kind: "queued", turnId: started.turnId, itemId: "m-2" });
+        expect(queuedAgain).toEqual(queued);
+        const { rows } = await rig.pool.query<{ item_id: string }>("SELECT item_id FROM cortex_inbox_items WHERE thread_id = $1 ORDER BY item_id", [threadId]);
+        expect(rows.map((row) => row.item_id)).toEqual(["m-1", "m-2"]);
+        await turns.stop(started.turnId);
+        await DBOS.retrieveWorkflow(started.turnId).getResult();
     });
 });
 
@@ -1240,6 +1267,7 @@ describe("the inbox of a chat turn workflow", () => {
             { ...sessionWithSecret(), identity: { user: "user-2" } },
             {
                 analysisId: ANALYSIS,
+                messageId: randomUUID(),
                 threadId,
                 userInput: "also the batch effect",
                 author: "bob",
@@ -1291,13 +1319,17 @@ describe("the inbox of a chat turn workflow", () => {
 
         const turnId = await startTurn(threadId, "compare the groups");
         await waitUntil(() => gateRunning);
-        expect((await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "also the batch effect" })).kind).toBe("queued");
+        expect(
+            (await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "also the batch effect" })).kind,
+        ).toBe("queued");
         openGate();
         const ended = DBOS.retrieveWorkflow(turnId)
             .getResult()
             .catch(() => undefined);
         await waitUntil(() => parkedWrite);
-        expect((await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "and a third question" })).kind).toBe("queued");
+        expect(
+            (await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "and a third question" })).kind,
+        ).toBe("queued");
         const handle = await recoverAtCrashPoint(turnId, () => parkedWrite, { ended });
         await handle.getResult();
 
@@ -1341,7 +1373,9 @@ describe("the inbox of a chat turn workflow", () => {
 
         const turnId = await startTurn(threadId, "first question");
         await waitUntil(() => streamedFirst);
-        expect((await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "second question" })).kind).toBe("queued");
+        expect((await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "second question" })).kind).toBe(
+            "queued",
+        );
         finishFirst();
         const frames = await readAll(turnId);
 
@@ -1373,7 +1407,9 @@ describe("the inbox of a chat turn workflow", () => {
 
         const turnId = await startTurn(threadId, "first question");
         await waitUntil(() => waitingFirst);
-        expect((await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "look up ALK too" })).kind).toBe("queued");
+        expect((await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "look up ALK too" })).kind).toBe(
+            "queued",
+        );
         await waitUntil(() => lookupStarted.has("z1"));
         lookupGates.get("z1")?.();
         const frames = await readAll(turnId);
@@ -1405,7 +1441,9 @@ describe("the inbox of a chat turn workflow", () => {
 
         const turnId = await startTurn(threadId, "first question");
         await waitUntil(() => waitingSecond);
-        expect((await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "a fact for the request" })).kind).toBe("queued");
+        expect(
+            (await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "a fact for the request" })).kind,
+        ).toBe("queued");
         expect(await DBOS.retrieveWorkflow(turnId).getResult()).toMatchObject({ status: "done" });
 
         expect(controlled.calls).toHaveLength(3);
@@ -1437,7 +1475,7 @@ describe("the inbox of a chat turn workflow", () => {
 
         const turnId = await startTurn(threadId, "first question");
         await waitUntil(() => waitingFirst);
-        const queued = await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "and the second one" });
+        const queued = await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "and the second one" });
         if (queued.kind !== "queued") throw new Error(`the message was not queued: ${queued.kind}`);
         const ended = DBOS.retrieveWorkflow(turnId)
             .getResult()
@@ -1503,7 +1541,9 @@ describe("the background calls of a chat turn workflow", () => {
         // The calls of one reply take the call lock in the order of the reply.
         await waitUntil(() => lookupStarted.has("l1"));
         expect(lookupStarted.has("l2")).toBe(false);
-        expect((await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "and how long does it take?" })).kind).toBe("queued");
+        expect(
+            (await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "and how long does it take?" })).kind,
+        ).toBe("queued");
         const frames = await readAll(turnId);
         expect(await DBOS.retrieveWorkflow(turnId).getResult()).toMatchObject({ status: "done" });
 
@@ -1574,7 +1614,9 @@ describe("the background calls of a chat turn workflow", () => {
 
         const turnId = await startTurn(threadId, "look up MYC");
         await waitUntil(() => lookupStarted.has("s1"));
-        expect((await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "meanwhile, a question" })).kind).toBe("queued");
+        expect(
+            (await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "meanwhile, a question" })).kind,
+        ).toBe("queued");
         // The promote lands before the stop: a stop that comes first stops the call with its turn.
         await waitUntilAsync(async () => (await callRows(threadId)).length === 1);
         await turns.stop(turnId);
@@ -1583,7 +1625,13 @@ describe("the background calls of a chat turn workflow", () => {
         expect((await callRows(threadId)).map((row) => row.state)).toEqual(["running"]);
 
         const listed = (await work.list(ANALYSIS)).find((item) => item.workId === callId);
-        expect(listed).toMatchObject({ kind: "call", threadId, call: { tool: "slow_lookup", turnId } });
+        expect(listed).toMatchObject({
+            kind: "call",
+            threadId,
+            call: { tool: "slow_lookup", turnId, state: "running", shortId: shortIdOf(callId), kind: "call", actions: ["stop"] },
+        });
+        // The work list and the background items of the thread give the same descriptor.
+        expect((await turns.backgroundOf(threadId)).map((item) => ({ ...item, tool: item.title }))).toEqual(listed?.call === undefined ? [] : [listed.call]);
         expect((await work.list(ANALYSIS)).some((item) => item.workId === turnId)).toBe(false);
 
         const read = (async () => {
@@ -1606,7 +1654,7 @@ describe("the background calls of a chat turn workflow", () => {
 
         const turnId = await startTurn(threadId, "look up EGFR");
         await waitUntil(() => lookupStarted.has("r1"));
-        await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "and one more thing" });
+        await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "and one more thing" });
         await DBOS.retrieveWorkflow(turnId).getResult();
         const callId = `${turnId}:r1`;
         const read = (async () => {
@@ -1638,7 +1686,7 @@ describe("the background calls of a chat turn workflow", () => {
 
         const turnId = await startTurn(threadId, "look up KRAS");
         await waitUntil(() => lookupStarted.has("i1"));
-        await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "and a side question" });
+        await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "and a side question" });
         const ended = DBOS.retrieveWorkflow(turnId)
             .getResult()
             .catch(() => undefined);
@@ -1698,7 +1746,7 @@ async function promotedAndWaitingChildren(): Promise<{ threadId: string; turnId:
 
     const turnId = await startTurn(threadId, "research two things");
     await waitUntil(() => firstWaiting);
-    const opened = await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "and the second one" });
+    const opened = await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "and the second one" });
     await waitUntil(() => secondWaiting);
     return { threadId, turnId, opened, releaseFirst: () => releaseFirst() };
 }
@@ -1749,7 +1797,9 @@ describe("the promoted sub-agents of a chat turn workflow", () => {
 
         const turnId = await startTurn(threadId, "plan the analysis");
         await waitUntil(() => childWaiting);
-        expect((await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "what does a plan cost?" })).kind).toBe("queued");
+        expect(
+            (await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "what does a plan cost?" })).kind,
+        ).toBe("queued");
         const frames = await readAll(turnId);
         const end = await DBOS.retrieveWorkflow(turnId).getResult();
 
@@ -1806,7 +1856,7 @@ describe("the promoted sub-agents of a chat turn workflow", () => {
 
         const turnId = await startTurn(threadId, "a long task");
         await waitUntil(() => childWaiting);
-        await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "meanwhile" });
+        await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "meanwhile" });
         await DBOS.retrieveWorkflow(turnId).getResult();
         const callId = `${turnId}:s1`;
 
@@ -1863,7 +1913,7 @@ describe("the promoted sub-agents of a chat turn workflow", () => {
 
         const turnId = await startTurn(threadId, "plan the analysis");
         await waitUntil(() => childWaiting);
-        await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "meanwhile" });
+        await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "meanwhile" });
         const ended = DBOS.retrieveWorkflow(turnId)
             .getResult()
             .catch(() => undefined);
@@ -2032,7 +2082,7 @@ describe("the wake turns of a chat turn workflow", () => {
 
         const turnId = await startTurn(threadId, "start the research");
         await waitUntil(() => childWaiting);
-        await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "meanwhile" });
+        await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "meanwhile" });
         await DBOS.retrieveWorkflow(turnId).getResult();
         releaseChild();
         await DBOS.retrieveWorkflow(`${turnId}-t1`).getResult();
@@ -2141,7 +2191,7 @@ describe("the wake turns of a chat turn workflow", () => {
 
         const turnId = await startTurn(threadId, "start the long call");
         await waitUntil(() => gateRunning);
-        const queued = await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "the second message" });
+        const queued = await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "the second message" });
         if (queued.kind !== "queued") throw new Error(`the message did not join the turn: ${queued.kind}`);
         await turns.stop(turnId);
         openGate();
@@ -2170,7 +2220,7 @@ describe("the wake turns of a chat turn workflow", () => {
 
         const turnId = await startTurn(threadId, "start the long call");
         await waitUntil(() => gateRunning);
-        const queued = await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "a message that waits" });
+        const queued = await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "a message that waits" });
         if (queued.kind !== "queued") throw new Error(`the message did not join the turn: ${queued.kind}`);
         // The host of the turn goes away: its body leaves this process, and the workflow stays PENDING with no host here.
         await DBOS.cancelWorkflow(turnId);
@@ -2249,7 +2299,7 @@ describe("the scenarios of the inbox and the background calls", () => {
         provider = scriptedModel([callTools(toolCall(callId, tool, {})), reply([text("It runs in the background.")]), reply([text("It ended.")])]).provider;
         const turnId = await startTurn(threadId, "start the lookup");
         await waitUntil(() => lookupStarted.has(callId));
-        await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "meanwhile" });
+        await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "meanwhile" });
         await DBOS.retrieveWorkflow(turnId).getResult();
         lookupGates.get(callId)?.();
         await waitUntilAsync(async () => (await itemsOf(threadId, "call.done")).length === 1);
@@ -2288,7 +2338,7 @@ describe("the scenarios of the inbox and the background calls", () => {
         const threadId = `thread-${rig.nextWorkflowId()}`;
         const turnId = await startTurn(threadId, "open the gate and look up EGFR");
         await waitUntil(() => gateRunning || lookupStarted.has("l3"));
-        await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "and the second question" });
+        await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "and the second question" });
         await waitUntil(() => gateRunning);
         openGate();
         const frames = await readAll(turnId);
@@ -2307,7 +2357,7 @@ describe("the scenarios of the inbox and the background calls", () => {
         provider = scriptedModel([callTools(toolCall("l4", "slow_lookup", { gene: "MYC" })), reply([text("It runs.")]), reply([text("It ended.")])]).provider;
         const turnId = await startTurn(threadId, "look up MYC");
         await waitUntil(() => lookupStarted.has("l4"));
-        await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "meanwhile" });
+        await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "meanwhile" });
         await DBOS.retrieveWorkflow(turnId).getResult();
 
         const stored = (await createThreadHistory(rig.pool).loadAll(threadId))._unsafeUnwrap().flat();
@@ -2340,7 +2390,7 @@ describe("the scenarios of the inbox and the background calls", () => {
         const threadId = `thread-${rig.nextWorkflowId()}`;
         const turnId = await startTurn(threadId, "plan the analysis");
         await waitUntil(() => childWaiting);
-        await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, threadId, userInput: "meanwhile" });
+        await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "meanwhile" });
         await DBOS.retrieveWorkflow(turnId).getResult();
         const childId = `${turnId}-pp1`;
 

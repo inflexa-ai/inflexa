@@ -183,7 +183,7 @@ export function inProcessChatTurns(deps: RunChatTurnDeps): ChatTurns {
                 .catch(() => null)
                 .finally(() => log.close());
             turns.set(turnId, { log, controller, end });
-            return { kind: "started", turnId, agent: fixedTurnAgent(opened.agent) };
+            return { kind: "started", turnId, itemId: request.messageId, agent: fixedTurnAgent(opened.agent) };
         },
         read(turnId, options) {
             const turn = turns.get(turnId);
@@ -199,5 +199,6 @@ export function inProcessChatTurns(deps: RunChatTurnDeps): ChatTurns {
         // A turn in the process of a test moves no call to the background.
         stopCall: () => Promise.resolve({ kind: "not_found" }),
         readCall: async function* () {},
+        backgroundOf: () => Promise.resolve([]),
     };
 }
