@@ -163,9 +163,11 @@ export function registerSubAgent<P, R>(name: string, body: SubAgentBody<P, R>, p
         async (input: SubAgentInput<P>): Promise<ChildEnd<R>> => {
             // A child of a chat turn reads the credential of its thread, thus a promoted child keeps it after its turn ended.
             const threadId = input.scope.threadId;
-            const authOf = (): AuthContext | undefined =>
-                input.auth ??
-                (input.rootTurnId === undefined || threadId === undefined ? undefined : turnCredentials.of({ threadId, turnId: input.rootTurnId }));
+            const key = input.rootTurnId === undefined || threadId === undefined ? undefined : { threadId, turnId: input.rootTurnId };
+            // A child that a recovery runs in a new process finds no credential in the cache. An async function of the
+            // host fills the cache here, and the sync reads of the child take it there. The read is not durable.
+            if (input.auth === undefined && key !== undefined) await turnCredentials.resolve(key).catch(() => undefined);
+            const authOf = (): AuthContext | undefined => input.auth ?? (key === undefined ? undefined : turnCredentials.of(key));
             const session: AgentSession = {
                 identity: input.identity,
                 scope: input.scope,

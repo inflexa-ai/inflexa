@@ -48,11 +48,7 @@ Why: the client cannot know at send time where the turn takes the message.
 
 Why: the clients draw a strip and a card state from a descriptor, and a new kind needs no client release.
 
-### D6. The turn record names its turn
-
-A `turn_id` column on `cortex_thread_turns`, written at the open. The reader maps a record to its stream with it. An old record with no turn id is never yielded, because a reader starts at the turn in flight or at the next turn.
-
-### D7. `open` returns a disposition, the host returns no stream
+### D6. `open` returns a disposition, the host returns no stream
 
 `open` keeps its shape and takes the message id of the host. The host answers the POST with `{ messageId, turnId, disposition: started | queued }`. The client reads the thread stream for the frames. A resend with the same message id gives the same answer, because the put is `ON CONFLICT DO NOTHING` and the claim is idempotent on the turn id.
 
@@ -60,7 +56,7 @@ A `turn_id` column on `cortex_thread_turns`, written at the open. The reader map
 
 - [A reader of a long thread replays many turns at its first open.] → The host sends the cursor of the latest turn in the page response, and the client opens the stream from there. The stored page carries the history.
 - [Two readers of one thread on one process.] → Each reader has its own cursor and its own subscription. The signal fan-out is in-process.
-- [A turn record with no `turn_id`.] → The reader never yields it (D6). No migration of old records.
+- [A turn record with no `turn_id`.] → The reader never yields it, because it starts at the turn in flight or at the next turn. No migration of old records.
 
 ## Defaults
 

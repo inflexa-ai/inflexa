@@ -28,8 +28,8 @@ One stream for each thread that a host keeps open across turns. It carries the t
 
 #### Scenario: The start and the end of a turn
 
-- **WHEN** a user turn opens and later ends with `ok`
-- **THEN** the reader yields `turn-started` with the origin `user` and the open time, and `turn-ended` with the outcome `ok`
+- **WHEN** a user turn opens and later ends with `done`
+- **THEN** the reader yields `turn-started` with the origin `user` and the open time, and `turn-ended` with the outcome `done`
 
 ### Requirement: A read continues from a cursor
 

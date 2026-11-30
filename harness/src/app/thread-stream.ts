@@ -142,9 +142,10 @@ export function createThreadWatches(signals?: () => SignalListener): ThreadWatch
                 threads.set(threadId, entry);
             }
             const { watchers, unsubscribe } = entry;
-            await unsubscribe;
+            // The watcher joins before the wait, thus a close of the last other reader during the wait keeps the entry.
             const watcher: Watcher = { dirty: false };
             watchers.add(watcher);
+            await unsubscribe;
             return {
                 async next(timeoutMs, signal) {
                     if (watcher.dirty || signal.aborted) {
@@ -199,7 +200,7 @@ function recordOf(row: unknown): TurnRecord {
 function readRecord(
     pool: Querier,
     threadId: string,
-    where: { readonly turnId: string } | { readonly after: number } | "first" | "latest",
+    where: { readonly turnId: string } | { readonly after: number } | { readonly openedAfter: Date } | "first" | "latest",
 ): ResultAsync<TurnRecord | undefined, DbError> {
     return tryQuery("threadStream.record", async () => {
         const base = `SELECT ${RECORD_COLUMNS} FROM cortex_thread_turns WHERE thread_id = $1 AND turn_id IS NOT NULL`;
@@ -210,7 +211,9 @@ function readRecord(
                   ? await pool.query(`${base} ORDER BY start_seq DESC LIMIT 1`, [threadId])
                   : "turnId" in where
                     ? await pool.query(`${base} AND turn_id = $2 ORDER BY start_seq DESC LIMIT 1`, [threadId, where.turnId])
-                    : await pool.query(`${base} AND start_seq > $2 ORDER BY start_seq LIMIT 1`, [threadId, where.after]);
+                    : "openedAfter" in where
+                      ? await pool.query(`${base} AND opened_at > $2 ORDER BY start_seq LIMIT 1`, [threadId, where.openedAfter])
+                      : await pool.query(`${base} AND start_seq > $2 ORDER BY start_seq LIMIT 1`, [threadId, where.after]);
         return rows[0] === undefined ? undefined : recordOf(rows[0]);
     });
 }
@@ -301,9 +304,12 @@ export async function* readThread(deps: ThreadStreamDeps, threadId: string, opti
     /** The turn after the turn of the cursor: the next record, else the claimed turn when its workflow exists. */
     const nextTurn = async (after: string | null): Promise<TurnRef | "starting" | undefined> => {
         const current = after === null ? undefined : unwrapOrThrow(await readRecord(pool, threadId, { turnId: after }));
-        if (after === null || current !== undefined) {
-            const next = unwrapOrThrow(await readRecord(pool, threadId, current === undefined ? "first" : { after: current.startSeq }));
-            if (next !== undefined) return { turnId: next.turnId, record: next };
+        // A turn that ended with no record has no place among the records: the records that opened after its start follow it.
+        const startOfAfter = after === null || current !== undefined ? undefined : (await statusOf(after))?.createdAt;
+        const where = current !== undefined ? { after: current.startSeq } : startOfAfter !== undefined ? { openedAfter: new Date(startOfAfter) } : "first";
+        if (after === null || current !== undefined || startOfAfter !== undefined) {
+            const next = unwrapOrThrow(await readRecord(pool, threadId, where));
+            if (next !== undefined && next.turnId !== after) return { turnId: next.turnId, record: next };
         }
         const claimed = unwrapOrThrow(await readClaim(pool, threadId));
         if (claimed === undefined || claimed === after) return undefined;
@@ -319,14 +325,29 @@ export async function* readThread(deps: ThreadStreamDeps, threadId: string, opti
         return { turnId: claimed, record };
     };
 
+    // An item that a turn took before the reader started that turn waits for the start of the turn.
+    const ahead = { taken: false };
+    let deferredSeq: number | undefined;
     const changes = async function* (): AsyncGenerator<ThreadEvent> {
+        ahead.taken = false;
         for (;;) {
             const items = unwrapOrThrow(await readItemChanges(pool, threadId, cursor.itemSeq));
             const calls = unwrapOrThrow(await backgroundChangesAfter(pool, threadId, cursor.callSeq, CHANGES_PAGE));
-            const merged = [...items.map((item) => ({ seq: item.seq, item })), ...calls.map((call) => ({ seq: call.seq, call }))].sort((a, b) => a.seq - b.seq);
+            // A full page can hold rows past the end of the other page, thus the merge stops at the end of each full page.
+            const ends = [...(items.length === CHANGES_PAGE ? [items.at(-1)?.seq] : []), ...(calls.length === CHANGES_PAGE ? [calls.at(-1)?.seq] : [])];
+            const cap = Math.min(...ends.map((end) => end ?? Infinity));
+            const merged = [...items.map((item) => ({ seq: item.seq, item })), ...calls.map((call) => ({ seq: call.seq, call }))]
+                .filter((change) => change.seq <= cap)
+                .sort((a, b) => a.seq - b.seq);
             for (const change of merged) {
                 if ("item" in change) {
                     const { seq, ...item } = change.item;
+                    // A turn that the reader never starts, for example one that ended with no record, gets its take at the second pass.
+                    if (item.state === "taken" && item.turnId !== undefined && item.turnId !== cursor.turnId && seq !== deferredSeq) {
+                        ahead.taken = true;
+                        deferredSeq = seq;
+                        return;
+                    }
                     cursor = { ...cursor, itemSeq: seq };
                     yield { type: "item", ...item, cursor };
                 } else {
@@ -381,7 +402,8 @@ export async function* readThread(deps: ThreadStreamDeps, threadId: string, opti
                 }
             };
             let pending = stream.next();
-            let wake = watch.next(fallbackMs, signal);
+            // A take that waited for the start of this turn reads at once, after the frames that the turn stored before it.
+            let wake = ahead.taken ? Promise.resolve() : watch.next(fallbackMs, signal);
             try {
                 for (;;) {
                     const won = await Promise.race([
@@ -418,8 +440,9 @@ export async function* readThread(deps: ThreadStreamDeps, threadId: string, opti
             }
         }
         const record = unwrapOrThrow(await readRecord(pool, threadId, { turnId }));
+        const status = await statusOf(turnId);
         cursor = { ...cursor, frameOffset: -1, frameIndex: -1, shownChars: 0 };
-        yield { type: "turn-ended", turnId, outcome: outcomeOf(record?.status, endFrame), cursor };
+        yield { type: "turn-ended", turnId, outcome: outcomeOf(record?.status, endFrame, status?.status), cursor };
     };
 
     try {
@@ -454,6 +477,7 @@ export async function* readThread(deps: ThreadStreamDeps, threadId: string, opti
                 yield await turnStarted(next);
                 continue;
             }
+            if (ahead.taken) continue;
             await watch.next(fallbackMs, signal);
         }
     } finally {
@@ -461,10 +485,15 @@ export async function* readThread(deps: ThreadStreamDeps, threadId: string, opti
     }
 }
 
-/** The outcome of a turn: its record when the record closed, else the end frame of its stream. */
-function outcomeOf(status: string | undefined, endFrame: ChatFrame | undefined): TurnOutcome {
+/**
+ * The outcome of a turn: its record when the record closed, else the end frame of its stream, else the status of its
+ * workflow. A workflow that failed or that a cancel ended before its first write has no record and no end frame.
+ */
+function outcomeOf(status: string | undefined, endFrame: ChatFrame | undefined, workflowStatus: string | undefined): TurnOutcome {
     if (status === "done" || status === "aborted" || status === "failed") return status;
     if (endFrame?.type === "error") return "failed";
     if (endFrame?.type === "finish" && endFrame.finishReason === "aborted") return "aborted";
+    if (workflowStatus === "ERROR" || workflowStatus === "MAX_RECOVERY_ATTEMPTS_EXCEEDED") return "failed";
+    if (workflowStatus === "CANCELLED") return "aborted";
     return "done";
 }
