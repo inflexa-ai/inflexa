@@ -175,11 +175,13 @@ export type AbortTurnResponse = {
 
 /**
  * The body of `POST {T}/turns/:turnId/interrupt`. `interrupted`: the model request of the turn stops, and the turn takes
- * the queued messages now. `no_request`: the turn runs no model request now, and it takes them at its next boundary.
+ * the queued messages now. `sent`: a different process runs the turn, and the stream of the thread shows the result.
+ * `no_request`: the turn runs no model request now, and it takes them at its next boundary. `not_found`: the turn
+ * ended, or a different turn holds the thread.
  */
 export type InterruptTurnResponse = {
     turnId: string;
-    outcome: "interrupted" | "no_request" | "not_found";
+    outcome: "interrupted" | "sent" | "no_request" | "not_found";
 };
 
 /** The body of `POST {T}/retract`. With `ifOrphan`, the server removes the tail turn only when it has no assistant row. */

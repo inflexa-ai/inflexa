@@ -504,7 +504,8 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
         const harness = c.get("runtime");
         const holder = await opts.activeTurnId(harness.pool, analysisId, threadId);
         if (holder.isErr()) return internalError(c, holder.error, "read the turn of a thread");
-        if (holder.value !== turnId) return turnNotFound(c);
+        // The turn can end between the offer of the client and the key: that is an outcome, not a fault.
+        if (holder.value !== turnId) return c.json<InterruptTurnResponse>({ turnId, outcome: "not_found" });
         const interrupted = await ResultAsync.fromPromise(harness.chatTurns.interrupt(turnId), (cause) => cause);
         return interrupted.match(
             (outcome) => c.json<InterruptTurnResponse>({ turnId, outcome: outcome.kind }),
