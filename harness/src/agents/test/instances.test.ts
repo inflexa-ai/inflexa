@@ -212,8 +212,8 @@ describe("the planner instance", () => {
         const progress = instances.toolsFor(instance, { turnId: "turn-1", generation: 1, answerTool: "generate_plan" }).find((tool) => tool.id === "progress");
         if (progress === undefined) throw new Error("the instance has a progress tool");
 
-        await progress.execute({ text: "Searched the studies." }, contextOf(scope, "p-1"));
-        await progress.execute({ text: "Drafted the steps." }, contextOf(scope, "p-2"));
+        (await progress.execute({ text: "Searched the studies." }, contextOf(scope, "p-1")))._unsafeUnwrap();
+        (await progress.execute({ text: "Drafted the steps." }, contextOf(scope, "p-2")))._unsafeUnwrap();
 
         const { rows } = await pool.query("SELECT kind, wake, count, payload->>'text' AS text FROM cortex_inbox_items WHERE thread_id = $1", [scope.threadId]);
         expect(rows).toEqual([{ kind: "agent.progress", wake: false, count: 2, text: "Drafted the steps." }]);
