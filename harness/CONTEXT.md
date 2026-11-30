@@ -777,7 +777,7 @@ Other facts:
   round when the round completes. The store appends each round in one transaction.
 
   The table `cortex_thread_turns` holds one turn record for each chat turn: the
-  outcome, the usage rollup, and the duration. The outcome is `open` while the
+  outcome, the usage rollup, the duration, and the origin. The outcome is `open` while the
   turn runs, and then `done`, `aborted`, or `failed`. The transcript read merges
   the rounds of a turn into one assistant message.
 
@@ -802,6 +802,54 @@ Other facts:
   result, and `cortex_tool_outputs` holds its full text under the analysis and
   the reference. A text of a chat turn also names its thread. Refer to
   [harness-thread-store](openspec/specs/harness-thread-store/spec.md).
+
+### Thread inbox and background calls
+
+The OpenSpec capabilities `thread-inbox` and `background-calls` hold the
+requirements.
+
+- **Inbox item** — one row of `cortex_inbox_items` for a thread: a message of a
+  person, or a notification. `inbox/items.ts` puts an item and takes the items.
+  A take is a durable step that its turn and its step key, thus a replay takes
+  the same items. The kind registry (`inbox/kinds.ts`) gives the text, the
+  display, and the wake flag of each kind. A notification starts with the
+  envelope "This is a system notification, not a message of the user."
+- **Claim** — the turn that holds a thread is the claimer
+  (`cortex_analysis_threads.active_turn_id`). `inbox/claim.ts` claims and
+  releases a thread in one transaction with a row lock. A message to a held
+  thread joins the turn that runs, and `open` gives `queued`. A turn releases the
+  thread at its close only when the inbox holds no new item. Otherwise the turn
+  runs its loop again.
+- **Wake turn** — a turn that an item starts on a free thread, with the id
+  `notify-<itemId>` and the origin `notification`. It waits a short time, and
+  then it takes the items as its opening, with no user message. A cap for each
+  hour (`cortex_thread_wakes`) limits the wake turns of a thread. A thread with
+  no credential gets no wake turn, and `CoreRuntime.work` reports that it waits
+  for a person. If the first item is a message of a person, the turn has the
+  origin `user`.
+- **Turn-start marker** — the first row of each turn carries
+  `providerOptions.cortex.turnStart` with the origin of the turn, and the column
+  `messages.turn_origin` holds the same value. A partial index serves the
+  boundary reads. A row of a thread stored before the marker is a turn start
+  when it is a genuine user message and no marked row comes before it.
+- **Background call** — a tool call that a message of a person moves out of its
+  turn. The step of the call records a placeholder, and the work continues in
+  the process (`background/promote.ts`). The row of the call
+  (`cortex_background_calls`) has a lease that the work renews. The end of the
+  call writes its state and its inbox item in one transaction. A tool with
+  `inline` never moves.
+- **Promoted sub-agent** — a sub-agent call that moves to the background. The
+  child workflow continues, and its end puts the item of the call. The parent
+  waits for its child with one `recv` on the topic of the call, thus a replay
+  takes the same branch. A stop of the turn cancels each child that the call
+  table does not list.
+- **Sweep** — `bootHarness` marks each call with no process as `interrupted`
+  at launch and on a timer. The sweep also marks a promoted child whose
+  workflow ended with no end. At launch, each thread with a new item that wakes
+  is claimed again.
+- **Call parts** — a part that a promoted call emits goes to
+  `cortex_call_parts`. The display of the thread puts each kept part after the
+  card of the call.
 
 ### Request headers at the wire boundary
 
