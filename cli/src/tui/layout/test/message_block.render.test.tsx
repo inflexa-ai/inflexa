@@ -1,12 +1,14 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { testRender } from "@opentui/solid";
 import { parseColor } from "@opentui/core";
+import type { JSX } from "solid-js";
 
 import { DEFAULT_THEME_ID, GLYPHS, themes } from "../../../lib/design_system.ts";
 import { setTheme } from "../../theme.ts";
 import { MessageBlock } from "../message_block.tsx";
 import { formatTokenFigure } from "../../../lib/usage_format.ts";
 import { spanFg } from "../../../test_support/tui.ts";
+import { WithTerminalSize } from "../../../test_support/terminal_size.tsx";
 import type { TokenUsageRollup } from "@inflexa-ai/harness/contracts/index.js";
 import type { Part } from "../../../types/session.ts";
 
@@ -231,5 +233,95 @@ describe("MessageBlock turn-usage figures", () => {
         // is a claim about arithmetic, and a frame containing two numbers cannot pin WHICH numbers.
         // The header's own rendering is the frame assertions above; this pins what it is handed.
         expect(formatTokenFigure(REPORTED)).toBe(`${GLYPHS.arrowUp}12.4k ${GLYPHS.arrowDown}3.1k`);
+    });
+});
+
+describe("MessageBlock agent lines", () => {
+    afterEach(() => setTheme(DEFAULT_THEME_ID));
+
+    async function frameOf(block: () => JSX.Element): Promise<{ frame: string; setup: Awaited<ReturnType<typeof testRender>> }> {
+        const setup = await testRender(() => <WithTerminalSize>{block()}</WithTerminalSize>, { width: 80, height: 8 });
+        await setup.renderOnce();
+        return { frame: setup.captureCharFrame(), setup };
+    }
+
+    function call(over: Partial<Extract<Part, { type: "tool-call" }>>): Part {
+        return { type: "tool-call", toolCallId: "call-1", toolName: "generate_plan", ...over };
+    }
+
+    test("a call that sends to the planner is one quiet line with the state of the planner and its latest note", async () => {
+        setTheme(LIGHT);
+        const { frame, setup } = await frameOf(() => (
+            <MessageBlock
+                index={1}
+                role="assistant"
+                parts={[call({ outcome: "backgrounded", backgroundState: "running", activity: "reads the data profile" })]}
+                streamPartId={() => null}
+                streamText={() => ""}
+            />
+        ));
+        try {
+            expect(frame).toContain(`${GLYPHS.arrowRight} asked the planner ${GLYPHS.middot} works`);
+            expect(frame).toContain("reads the data profile");
+            expect(frame).not.toContain("generate_plan");
+            const fg = spanFg(setup, "asked the planner");
+            expect(fg && parseColor(themes[LIGHT].colors.fgMuted).equals(fg)).toBe(true);
+        } finally {
+            setup.renderer.destroy();
+        }
+    });
+
+    test("a call that ended at once answered the planner, a report ends the line, and an error keeps the tool block", async () => {
+        const { frame, setup } = await frameOf(() => (
+            <MessageBlock
+                index={1}
+                role="assistant"
+                parts={[
+                    call({ toolCallId: "c1", outcome: "ok" }),
+                    call({ toolCallId: "c2", toolName: "generate_analogy_report", outcome: "backgrounded", backgroundState: "done", activity: "stale" }),
+                    call({ toolCallId: "c3", outcome: "error" }),
+                ]}
+                streamPartId={() => null}
+                streamText={() => ""}
+            />
+        ));
+        try {
+            expect(frame).toContain(`${GLYPHS.arrowRight} answered the planner`);
+            expect(frame).toContain(`${GLYPHS.arrowRight} asked the analogy ${GLYPHS.middot} reported`);
+            expect(frame).not.toContain("stale");
+            expect(frame).toContain("generate_plan");
+        } finally {
+            setup.renderer.destroy();
+        }
+    });
+
+    test("an ask and a report of an instance are quiet lines, and a progress note shows no line", async () => {
+        const notice =
+            (kind: string, text: string): (() => JSX.Element) =>
+            () => (
+                <MessageBlock
+                    index={0}
+                    role="system"
+                    notification={{ kind, itemId: `${kind}:1` }}
+                    parts={[{ type: "text", text }]}
+                    streamPartId={() => null}
+                    streamText={() => ""}
+                />
+            );
+        const ask = await frameOf(notice("agent.ask", "planner asks\nWhich organism?"));
+        const report = await frameOf(notice("call.done", 'generate_plan finished\n{"event":"plan_complete"}'));
+        const progress = await frameOf(notice("agent.progress", "planner works\nreads the profile"));
+        const other = await frameOf(notice("call.done", "execute_command finished\nexit 0"));
+        try {
+            expect(ask.frame).toContain(`${GLYPHS.arrowLeft} the planner asks: Which organism?`);
+            expect(report.frame).toContain(`${GLYPHS.arrowLeft} the planner reported`);
+            expect(report.frame).not.toContain("plan_complete");
+            expect(progress.frame.trim()).toBe("");
+            // Each other notification keeps the rule of a system entry, and its markdown body paints after the first frame.
+            expect(other.frame).toContain("│");
+            expect(other.frame).not.toContain(GLYPHS.arrowLeft);
+        } finally {
+            for (const { setup } of [ask, report, progress, other]) setup.renderer.destroy();
+        }
     });
 });
