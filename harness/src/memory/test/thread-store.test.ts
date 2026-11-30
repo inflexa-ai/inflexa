@@ -403,6 +403,43 @@ describe("unarchiveThread", () => {
 });
 
 describe("purgeThread (hard delete)", () => {
+    it("removes the inbox, the wake records, the subscriptions, and the dead letters of each thread of the subtree", async () => {
+        (await store.createThread({ threadId: "t1", analysisId: ANALYSIS_A, title: "Doomed" }))._unsafeUnwrap();
+        (await store.createThread({ threadId: "t2", analysisId: ANALYSIS_A, title: "Spared" }))._unsafeUnwrap();
+        for (const threadId of ["t1", "t2"]) {
+            await pool.query(
+                "INSERT INTO cortex_inbox_items (item_id, thread_id, kind, source, wake, priority, payload) VALUES ($1 || ':i', $1, 'call.done', 'call', true, 1, '{}')",
+                [threadId],
+            );
+            await pool.query("INSERT INTO cortex_inbox_item_ids (item_id, thread_id) VALUES ($1 || ':i', $1)", [threadId]);
+            await pool.query("INSERT INTO cortex_thread_wakes (thread_id, turn_id) VALUES ($1, 'notify')", [threadId]);
+            await pool.query("INSERT INTO cortex_run_subscriptions (run_id, thread_id, mode) VALUES ('run', $1, 'wake')", [threadId]);
+            await pool.query(
+                "INSERT INTO cortex_agent_dead_letters (thread_id, handle, kind, reason, payload) VALUES ($1, 'planner', 'agent.answer', 'already_answered', '{}')",
+                [threadId],
+            );
+        }
+
+        (await store.purgeThread("t1"))._unsafeUnwrap();
+
+        const counts = async (threadId: string): Promise<number[]> => {
+            const out: number[] = [];
+            for (const table of [
+                "cortex_inbox_items",
+                "cortex_inbox_item_ids",
+                "cortex_thread_wakes",
+                "cortex_run_subscriptions",
+                "cortex_agent_dead_letters",
+            ]) {
+                const { rows } = await pool.query<{ n: number }>(`SELECT COUNT(*)::int AS n FROM ${table} WHERE thread_id = $1`, [threadId]);
+                out.push(rows[0]?.n ?? 0);
+            }
+            return out;
+        };
+        expect(await counts("t1")).toEqual([0, 0, 0, 0, 0]);
+        expect(await counts("t2")).toEqual([1, 1, 1, 1, 1]);
+    });
+
     it("removes the thread row and every one of its messages", async () => {
         (await store.createThread({ threadId: "t1", analysisId: ANALYSIS_A, title: "Doomed" }))._unsafeUnwrap();
         (await store.createThread({ threadId: "t2", analysisId: ANALYSIS_A, title: "Spared" }))._unsafeUnwrap();

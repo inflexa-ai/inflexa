@@ -13,7 +13,7 @@
 
 import { DBOS } from "@dbos-inc/dbos-sdk";
 import type { ModelMessage } from "ai";
-import { ok, okAsync, type Result, type ResultAsync } from "neverthrow";
+import { ok, okAsync, ResultAsync, type Result } from "neverthrow";
 import { z } from "zod";
 
 import type { ThreadWatches } from "../app/thread-stream.js";
@@ -22,14 +22,16 @@ import { claimThreadForUser, releaseThreadWith } from "../inbox/claim.js";
 import { putItemWith, takeItems, type InboxItem } from "../inbox/items.js";
 import type { KindRegistry } from "../inbox/kinds.js";
 import { createNoopLogger } from "../lib/console-logger.js";
-import { tryMutation, tryQuery, withTransaction, type Connectable, type DbError, type TransactionQuerier } from "../lib/db-result.js";
+import { tryMutation, withTransaction, type Connectable, type DbError, type TransactionQuerier } from "../lib/db-result.js";
 import type { Logger } from "../lib/logger.js";
 import { unwrapOrThrow } from "../lib/result.js";
 import { syntheticUserMessage, withTurnStart } from "../memory/ai-sdk-message-storage.js";
 import { createThreadHistory } from "../memory/thread-history.js";
 import { ensureInstance, instancesOf, readInstance, recordDeadLetter, type AgentInstance, type InstanceKind } from "../state/agent-instances.js";
 import type { Querier } from "../state/db.js";
-import { defineTool, type Tool, type ToolError } from "../tools/define-tool.js";
+import { scopeResource } from "../auth/types.js";
+import type { CallLock } from "../loop/call-lock.js";
+import { defineTool, type Tool, type ToolContext, type ToolError } from "../tools/define-tool.js";
 import { terminalTextSchema } from "../tools/terminal-text.js";
 
 /** The sender of a message of a parent: the agent of the parent thread. */
@@ -40,6 +42,12 @@ const ASK_FALLBACK_MS = 1_000;
 
 const ACTIVE_STATUSES: ReadonlySet<string> = new Set(["PENDING", "ENQUEUED"]);
 
+/** The longest wait of an ask, when the host sets none. Then the ask gives no answer, and the agent continues. */
+export const DEFAULT_ASK_CAP_MS = 24 * 3600 * 1000;
+
+/** The clock of a turn that an ask stops while it waits, for example the wall-clock guard of the planner. */
+export type TurnClock = { pause(): void; resume(): void };
+
 export type AgentInstancesDeps = {
     readonly pool: Querier & Connectable;
     readonly kinds: KindRegistry;
@@ -48,6 +56,8 @@ export type AgentInstancesDeps = {
     readonly wake: (threadId: string) => Promise<void>;
     /** Decides if the turn that holds an instance still runs. Absent: the status of its workflow in DBOS. */
     readonly stillRuns?: (turnId: string) => Promise<boolean>;
+    /** The longest wait of an ask. Absent: {@link DEFAULT_ASK_CAP_MS}. */
+    readonly askCapMs?: number;
     readonly logger?: Logger;
 };
 
@@ -93,12 +103,17 @@ export type AgentInstances = {
             readonly messages: readonly ModelMessage[];
             readonly status: "done" | "failed";
             readonly reported: boolean;
+            /** The reference of the report, for example the id of the plan. */
+            readonly reportRef?: string;
         },
     ): Promise<number>;
     /** Release the thread of an instance whose turn ended with no write. */
     releaseTurn(instanceThreadId: string, turnId: string): Promise<void>;
     /** The tools of an instance that send to its parent: `ask` and `progress`. */
-    toolsFor(instance: AgentInstance, turn: { readonly turnId: string; readonly generation: number; readonly answerTool: string }): Tool[];
+    toolsFor(
+        instance: AgentInstance,
+        turn: { readonly turnId: string; readonly generation: number; readonly answerTool: string; readonly clock?: TurnClock },
+    ): Tool[];
 };
 
 const textOf = (item: InboxItem): string => (typeof item.payload.text === "string" ? item.payload.text : JSON.stringify(item.payload.text ?? null));
@@ -119,9 +134,45 @@ export function createAgentInstances(deps: AgentInstancesDeps): AgentInstances {
         if (recorded.isErr()) logger.warn("a refused send was not recorded", { handle: instance.handle, op: recorded.error.op });
     };
 
-    const lockInstance = (client: TransactionQuerier, threadId: string): ResultAsync<void, DbError> =>
-        tryQuery("instances.lock", () => client.query("SELECT 1 FROM cortex_analysis_threads WHERE thread_id = $1 FOR UPDATE", [threadId])).map(
-            () => undefined,
+    const askCapMs = deps.askCapMs ?? DEFAULT_ASK_CAP_MS;
+
+    /** Decide a send on the row of the instance under its lock. An ask or a claim of a turn that no longer runs counts for nothing. */
+    const decide = (
+        client: TransactionQuerier,
+        ensured: AgentInstance,
+        request: { readonly text: string; readonly callId: string },
+    ): ResultAsync<SendOutcome, DbError> =>
+        readInstance(client, ensured.threadId, { lock: true }).andThen((locked) => {
+            const instance = locked ?? ensured;
+            return ResultAsync.fromSafePromise(instance.activeTurnId === undefined ? Promise.resolve(false) : stillRuns(instance.activeTurnId)).andThen(
+                (runs): ResultAsync<SendOutcome, DbError> => {
+                    const base = { from: PARENT_HANDLE, to: instance.handle, instance: instance.threadId, generation: instance.generation, text: request.text };
+                    if (runs && instance.pendingAsk !== undefined) {
+                        const { askId } = instance.pendingAsk;
+                        const answer = deps.kinds.itemOf("agent.answer", {
+                            threadId: instance.threadId,
+                            source: `thread:${instance.parentThreadId}`,
+                            payload: { ...base, askId },
+                        });
+                        return putItemWith(client, answer).map((put): SendOutcome =>
+                            put === "duplicate" ? { kind: "refused", reason: "already_answered", instance } : { kind: "answered", instance, askId },
+                        );
+                    }
+                    if (runs) return okAsync<SendOutcome, DbError>({ kind: "refused", reason: "busy", instance });
+                    const message = deps.kinds.itemOf("agent.message", {
+                        threadId: instance.threadId,
+                        source: `thread:${instance.parentThreadId}`,
+                        payload: { ...base, callId: request.callId },
+                    });
+                    return putItemWith(client, message).map((): SendOutcome => ({ kind: "message", instance, itemId: message.id }));
+                },
+            );
+        });
+
+    /** Clear the ask of an instance whose turn ended: nobody can answer it any more. */
+    const clearAsk = (client: Querier, threadId: string): ResultAsync<unknown, DbError> =>
+        tryMutation("instances.clearAsk", () =>
+            client.query("UPDATE cortex_analysis_threads SET pending_ask_id = NULL, pending_ask_question = NULL WHERE thread_id = $1", [threadId]),
         );
 
     return {
@@ -130,41 +181,19 @@ export function createAgentInstances(deps: AgentInstancesDeps): AgentInstances {
         },
 
         async send(request) {
-            const instance = unwrapOrThrow(await ensureInstance(deps.pool, request));
-            // A claim of a turn that no longer runs, for example of a canceled child, holds no instance.
-            const busy = instance.activeTurnId !== undefined && instance.pendingAsk === undefined && (await stillRuns(instance.activeTurnId));
-            const base = { from: PARENT_HANDLE, to: instance.handle, instance: instance.threadId, generation: instance.generation, text: request.text };
-            const outcome = unwrapOrThrow(
-                await withTransaction(deps.pool, "instances.send", (client) =>
-                    lockInstance(client, instance.threadId).andThen((): ResultAsync<SendOutcome, DbError> => {
-                        if (instance.pendingAsk !== undefined) {
-                            const { askId } = instance.pendingAsk;
-                            const answer = deps.kinds.itemOf("agent.answer", {
-                                threadId: instance.threadId,
-                                source: `thread:${instance.parentThreadId}`,
-                                payload: { ...base, askId },
-                            });
-                            return putItemWith(client, answer).map((put): SendOutcome =>
-                                put === "duplicate" ? { kind: "refused", reason: "already_answered", instance } : { kind: "answered", instance, askId },
-                            );
-                        }
-                        if (busy) return okAsync<SendOutcome, DbError>({ kind: "refused", reason: "busy", instance });
-                        const message = deps.kinds.itemOf("agent.message", {
-                            threadId: instance.threadId,
-                            source: `thread:${instance.parentThreadId}`,
-                            payload: { ...base, callId: request.callId },
-                        });
-                        return putItemWith(client, message).map((): SendOutcome => ({ kind: "message", instance, itemId: message.id }));
-                    }),
-                ),
-            );
+            const ensured = unwrapOrThrow(await ensureInstance(deps.pool, request));
+            const outcome = unwrapOrThrow(await withTransaction(deps.pool, "instances.send", (client) => decide(client, ensured, request)));
+            const { instance } = outcome;
             logger.info("a parent sent to its instance", {
                 handle: instance.handle,
                 threadId: instance.threadId,
                 generation: instance.generation,
                 decision: outcome.kind === "refused" ? outcome.reason : outcome.kind,
             });
-            if (outcome.kind === "refused") await deadLetter(instance, outcome.reason === "busy" ? "agent.message" : "agent.answer", outcome.reason, base);
+            if (outcome.kind === "refused") {
+                const payload = { from: PARENT_HANDLE, to: instance.handle, instance: instance.threadId, generation: instance.generation, text: request.text };
+                await deadLetter(instance, outcome.reason === "busy" ? "agent.message" : "agent.answer", outcome.reason, payload);
+            }
             return outcome;
         },
 
@@ -202,21 +231,27 @@ export function createAgentInstances(deps: AgentInstancesDeps): AgentInstances {
             } else {
                 await this.releaseTurn(instanceThreadId, turnId);
             }
-            const counted = end.reported
-                ? await tryMutation("instances.countReport", () =>
-                      deps.pool.query<{ instance_generation: number }>(
-                          `UPDATE cortex_analysis_threads SET instance_generation = instance_generation + 1, pending_ask_id = NULL, pending_ask_question = NULL
-                            WHERE thread_id = $1 RETURNING instance_generation`,
-                          [instanceThreadId],
-                      ),
-                  ).map((result) => result.rows[0]?.instance_generation)
-                : okAsync<number | undefined, DbError>(undefined);
-            const generation = unwrapOrThrow(await counted) ?? unwrapOrThrow(await readInstance(deps.pool, instanceThreadId))?.generation;
-            return generation ?? 0;
+            // A report counts one time for its turn, thus an end that runs again counts nothing more. Each end clears the ask.
+            const counted = unwrapOrThrow(
+                await tryMutation("instances.countReport", () =>
+                    deps.pool.query<{ instance_generation: number }>(
+                        `UPDATE cortex_analysis_threads
+                            SET pending_ask_id = NULL, pending_ask_question = NULL,
+                                instance_generation = instance_generation + CASE WHEN $2 AND instance_last_report_turn IS DISTINCT FROM $3 THEN 1 ELSE 0 END,
+                                instance_last_report_ref = CASE WHEN $2 AND $4::text IS NOT NULL THEN $4 ELSE instance_last_report_ref END,
+                                instance_last_report_turn = CASE WHEN $2 THEN $3 ELSE instance_last_report_turn END
+                          WHERE thread_id = $1 RETURNING instance_generation`,
+                        [instanceThreadId, end.reported, turnId, end.reportRef ?? null],
+                    ),
+                ),
+            );
+            return counted.rows[0]?.instance_generation ?? 0;
         },
 
         async releaseTurn(instanceThreadId, turnId) {
-            const released = await withTransaction(deps.pool, "instances.release", (client) => releaseThreadWith(client, instanceThreadId, turnId, "always"));
+            const released = await withTransaction(deps.pool, "instances.release", (client) =>
+                releaseThreadWith(client, instanceThreadId, turnId, "always").andThen(() => clearAsk(client, instanceThreadId)),
+            );
             if (released.isErr()) logger.warn("the thread of an instance was not released", { threadId: instanceThreadId, op: released.error.op });
         },
 
@@ -231,7 +266,7 @@ export function createAgentInstances(deps: AgentInstancesDeps): AgentInstances {
                 inputSchema: z.object({ question: terminalTextSchema("One short question that names each missing fact, and why the task needs it.") }),
                 view: "none",
                 describeCall: "none",
-                execute: async (input, ctx): Promise<Result<{ answer: string }, ToolError>> => {
+                execute: async (input, ctx): Promise<Result<{ answer: string | null; note?: string }, ToolError>> => {
                     const askId = `${instance.threadId}:${ctx.invocationId}`;
                     const item = deps.kinds.itemOf("agent.ask", {
                         threadId: instance.parentThreadId,
@@ -253,7 +288,14 @@ export function createAgentInstances(deps: AgentInstancesDeps): AgentInstances {
                     );
                     logger.info("an instance asked its parent", { handle: instance.handle, threadId: instance.parentThreadId, generation: turn.generation });
                     if (put !== "duplicate" && item.wake) await runOutside(() => deps.wake(instance.parentThreadId));
-                    const answer = await waitForAnswer(askId, ctx.signal);
+                    // The time of the wait is not time of the work, thus the clock of the turn stops during it.
+                    turn.clock?.pause();
+                    let answer: string | null;
+                    try {
+                        answer = await waitForAnswer(askId, ctx.signal);
+                    } finally {
+                        turn.clock?.resume();
+                    }
                     unwrapOrThrow(
                         await tryMutation("instances.ask.answered", () =>
                             deps.pool.query(
@@ -262,6 +304,9 @@ export function createAgentInstances(deps: AgentInstancesDeps): AgentInstances {
                             ),
                         ),
                     );
+                    if (answer === null) {
+                        return ok({ answer: null, note: "No answer arrived in time. Continue with what you have: finish the task, or report what blocks it." });
+                    }
                     return ok({ answer });
                 },
             });
@@ -284,16 +329,23 @@ export function createAgentInstances(deps: AgentInstancesDeps): AgentInstances {
                 },
             });
 
-            /** Take the answer of the ask from the inbox of the instance. Only an answer reaches an instance that asks. */
-            async function waitForAnswer(askId: string, signal: AbortSignal): Promise<string> {
+            /**
+             * Take the answer of the ask from the inbox of the instance. Only an answer reaches an instance that asks. Gives
+             * `null` at the cap, and throws when the turn of the instance no longer runs, for example after a cancel.
+             */
+            async function waitForAnswer(askId: string, signal: AbortSignal): Promise<string | null> {
                 const watch = await deps.watches.watch(instance.threadId);
+                const deadline = Date.now() + askCapMs;
                 try {
                     for (;;) {
                         const items = unwrapOrThrow(await takeItems(deps.pool, instance.threadId, { turnId: turn.turnId, step: `ask:${askId}` }));
                         const answer = items.find((item) => item.kind === "agent.answer" && item.payload.askId === askId);
                         if (answer !== undefined) return textOf(answer);
                         if (signal.aborted) throw signal.reason;
-                        await watch.next(ASK_FALLBACK_MS, signal);
+                        if (!(await stillRuns(turn.turnId))) throw new Error(`The turn ${turn.turnId} of the ${instance.handle} no longer runs.`);
+                        const remaining = deadline - Date.now();
+                        if (remaining <= 0) return null;
+                        await watch.next(Math.min(ASK_FALLBACK_MS, remaining), signal);
                     }
                 } finally {
                     watch.close();
@@ -321,8 +373,13 @@ export type InstanceTurnRun = {
     readonly openingWith: (seed: string) => readonly ModelMessage[];
     /** The `ask` and `progress` tools of the turn. */
     readonly tools: readonly Tool[];
-    /** Store the turn and release the thread. Gives the generation after the turn. */
-    end(end: { readonly opening: readonly ModelMessage[]; readonly messages: readonly ModelMessage[]; readonly reported: boolean }): Promise<number>;
+    /** Store the turn and release the thread. Gives the generation after the turn. An empty opening stores no turn. */
+    end(end: {
+        readonly opening: readonly ModelMessage[];
+        readonly messages: readonly ModelMessage[];
+        readonly reported: boolean;
+        readonly reportRef?: string;
+    }): Promise<number>;
 };
 
 /**
@@ -336,6 +393,8 @@ export async function beginInstanceTurn(args: {
     readonly answerTool: string;
     readonly durably: <T>(name: string, run: () => Promise<T>) => Promise<T>;
     readonly readInstance: (threadId: string) => Promise<AgentInstance | null>;
+    /** The clock of the turn that an ask stops while it waits. */
+    readonly clock?: TurnClock;
 }): Promise<InstanceTurnRun> {
     const { instances, instanceThreadId, turnId, durably } = args;
     const begun = await durably("instance.begin", async () => {
@@ -348,7 +407,7 @@ export async function beginInstanceTurn(args: {
         instance: begun.instance,
         history,
         openingWith: (seed) => (history.length === 0 ? [withTurnStart({ role: "user", content: seed }, "notification")] : begun.opening),
-        tools: instances.toolsFor(begun.instance, { turnId, generation: begun.instance.generation + 1, answerTool: args.answerTool }),
+        tools: instances.toolsFor(begun.instance, { turnId, generation: begun.instance.generation + 1, answerTool: args.answerTool, clock: args.clock }),
         end: (end) => durably("instance.end", () => instances.endTurn(instanceThreadId, turnId, { ...end, status: end.reported ? "done" : "failed" })),
     };
 }
@@ -395,4 +454,43 @@ export async function replyOfSend(pool: Querier, sent: SendOutcome): Promise<Sen
 /** Run a write of a tool body once: a step in the body of a workflow, a plain call elsewhere. */
 export async function durablyInBody<T>(name: string, run: () => Promise<T>): Promise<T> {
     return DBOS.isInWorkflow() && !DBOS.isInStep() ? await DBOS.runStep(run, { name }) : await run();
+}
+
+/** The patch of a chat turn body whose calls send to an instance. A turn that started before it runs each sub-agent in the call. */
+export const AGENT_INSTANCES_PATCH = "agent-instances";
+
+/**
+ * A call of a parent to its instance of a kind: the send, then the turn of the instance as the child of the call. The
+ * place of the call in the order is taken before the first await, and each call waits for the start of the child of
+ * the call before it. Thus the calls of one reply take their function ids in their order, and a replay gives each call
+ * its own child. A turn that started before the instances, and a call outside a thread, run `direct`.
+ */
+export async function callInstance<R>(args: {
+    readonly order: CallLock;
+    /** The instances and the pool of their threads. Absent: each call runs `direct`. */
+    readonly target: { readonly instances: AgentInstances; readonly pool: Querier } | undefined;
+    readonly ctx: ToolContext;
+    readonly kind: InstanceKind;
+    readonly answerTool: string;
+    readonly text: () => string;
+    readonly direct: () => Promise<R>;
+    readonly instance: (instanceThreadId: string, ctx: ToolContext) => Promise<R>;
+}): Promise<{ readonly reply: SendReply } | { readonly result: R }> {
+    const { ctx, target } = args;
+    const ticket = args.order.reserve();
+    const started = await ticket.run(async (): Promise<{ readonly reply: SendReply } | { readonly running: Promise<R> }> => {
+        const threadId = ctx.session.scope.threadId;
+        const inBody = DBOS.isInWorkflow() && !DBOS.isInStep();
+        if (target === undefined || threadId === undefined || (inBody && !(await DBOS.patch(AGENT_INSTANCES_PATCH)))) return { running: args.direct() };
+        const analysisId = scopeResource(ctx.session.scope).resourceId;
+        const { sent, reply } = await durablyInBody(`${args.answerTool}.send`, async () => {
+            const outcome = await target.instances.send({ analysisId, parentThreadId: threadId, kind: args.kind, text: args.text(), callId: ctx.invocationId });
+            return { sent: outcome, reply: await replyOfSend(target.pool, outcome) };
+        });
+        if (reply !== undefined) return { reply };
+        // The turn of an instance is a background call from its start: the promote does not wait for a message of the user.
+        const background = ctx.background === undefined ? undefined : { ...ctx.background, whenPromoted: () => Promise.resolve() };
+        return { running: args.instance(sent.instance.threadId, { ...ctx, background }) };
+    });
+    return "reply" in started ? started : { result: await started.running };
 }

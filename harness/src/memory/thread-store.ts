@@ -709,6 +709,52 @@ export function createThreadStore(pool: ThreadStorePool): ThreadStore {
                         ),
                     ),
                 )
+                // The inbox of a thread, its wake records, its run subscriptions, and its dead letters carry no foreign key either.
+                .andThen(() =>
+                    tryMutation("thread-store.purgeThread.inboxItems", () =>
+                        client.query(
+                            `${SUBTREE_CTE}
+         DELETE FROM cortex_inbox_items WHERE thread_id IN (SELECT thread_id FROM subtree)`,
+                            [threadId],
+                        ),
+                    ),
+                )
+                .andThen(() =>
+                    tryMutation("thread-store.purgeThread.inboxItemIds", () =>
+                        client.query(
+                            `${SUBTREE_CTE}
+         DELETE FROM cortex_inbox_item_ids WHERE thread_id IN (SELECT thread_id FROM subtree)`,
+                            [threadId],
+                        ),
+                    ),
+                )
+                .andThen(() =>
+                    tryMutation("thread-store.purgeThread.threadWakes", () =>
+                        client.query(
+                            `${SUBTREE_CTE}
+         DELETE FROM cortex_thread_wakes WHERE thread_id IN (SELECT thread_id FROM subtree)`,
+                            [threadId],
+                        ),
+                    ),
+                )
+                .andThen(() =>
+                    tryMutation("thread-store.purgeThread.runSubscriptions", () =>
+                        client.query(
+                            `${SUBTREE_CTE}
+         DELETE FROM cortex_run_subscriptions WHERE thread_id IN (SELECT thread_id FROM subtree)`,
+                            [threadId],
+                        ),
+                    ),
+                )
+                .andThen(() =>
+                    tryMutation("thread-store.purgeThread.agentDeadLetters", () =>
+                        client.query(
+                            `${SUBTREE_CTE}
+         DELETE FROM cortex_agent_dead_letters WHERE thread_id IN (SELECT thread_id FROM subtree)`,
+                            [threadId],
+                        ),
+                    ),
+                )
                 .andThen(() =>
                     tryMutation("thread-store.purgeThread.thread", () =>
                         client.query<{ thread_id: string }>(

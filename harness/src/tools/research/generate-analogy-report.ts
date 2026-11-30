@@ -25,7 +25,8 @@ import {
     type AnalogyReport,
 } from "@inflexa-ai/harness/contracts/analogy-report.js";
 
-import { beginInstanceTurn, durablyInBody, replyOfSend, type AgentInstances, type AnswerSent } from "../../agents/instances.js";
+import { beginInstanceTurn, callInstance, type AgentInstances, type AnswerSent } from "../../agents/instances.js";
+import { createCallLock } from "../../loop/call-lock.js";
 import { composeSystemPrompt } from "../../agents/system-prompt.js";
 import { putCallPart } from "../../background/call-parts.js";
 import { toChatFrame } from "../../contracts/chat-frame.js";
@@ -33,7 +34,7 @@ import type { Connectable } from "../../lib/db-result.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import { readInstance } from "../../state/agent-instances.js";
 import type { Querier } from "../../state/db.js";
-import { forSubAgent, scopeResource, type AgentSession } from "../../auth/types.js";
+import { forSubAgent, type AgentSession } from "../../auth/types.js";
 import { createNoopLogger } from "../../lib/console-logger.js";
 import type { Logger } from "../../lib/logger.js";
 import { runWithSalvage, type LoopStep } from "../../loop/run-loop.js";
@@ -150,44 +151,49 @@ function createAnalogyBlockerTool(): Tool {
     });
 }
 
-export const generateAnalogyReportInputSchema = z.object({
-    problem: z
-        .string()
-        .min(1)
-        .describe(
-            "The scientific problem in natural language. The single most important " +
-                "field — describes what the user is trying to do and the system-level " +
-                "constraints. Keep it focused; the inner agent reads this verbatim.",
-        ),
-    context: z
-        .string()
-        .optional()
-        .describe(
-            "Optional supporting context: data profile excerpt, prior findings, " +
-                "experimental design notes, user constraints. Keep under ~500 tokens. " +
-                "Do NOT paste full files — the inner agent does not need them.",
-        ),
-    numDomains: z.number().int().min(2).max(5).optional().describe("How many cross-domain analogies to extract. Defaults to 3."),
-    solutionsPerDomain: z.number().int().min(1).max(5).optional().describe("How many real, cited solutions to surface per analogy. Defaults to 3."),
-    preferredDomains: z
-        .array(z.string())
-        .optional()
-        .describe("Soft preferences for analogy domains (e.g., " + '`["control_theory", "ecology"]`). The agent treats these as hints, ' + "not constraints."),
-    excludeDomains: z
-        .array(z.string())
-        .optional()
-        .describe(
-            "Hard exclusions — domains the agent must avoid. Use to force a " +
-                'cross-domain search (e.g., `["biology"]` when the source problem is ' +
-                "biological).",
-        ),
-    message: z
-        .string()
-        .optional()
-        .describe(
-            "A message to the analogy agent of this conversation, which keeps the context of its earlier reports: a change to its last report, or the answer to its question.",
-        ),
-});
+export const generateAnalogyReportInputSchema = z
+    .object({
+        problem: z
+            .string()
+            .min(1)
+            .optional()
+            .describe(
+                "The scientific problem in natural language. The single most important " +
+                    "field — describes what the user is trying to do and the system-level " +
+                    "constraints. Keep it focused; the inner agent reads this verbatim. Required for the first report of this conversation.",
+            ),
+        context: z
+            .string()
+            .optional()
+            .describe(
+                "Optional supporting context: data profile excerpt, prior findings, " +
+                    "experimental design notes, user constraints. Keep under ~500 tokens. " +
+                    "Do NOT paste full files — the inner agent does not need them.",
+            ),
+        numDomains: z.number().int().min(2).max(5).optional().describe("How many cross-domain analogies to extract. Defaults to 3."),
+        solutionsPerDomain: z.number().int().min(1).max(5).optional().describe("How many real, cited solutions to surface per analogy. Defaults to 3."),
+        preferredDomains: z
+            .array(z.string())
+            .optional()
+            .describe(
+                "Soft preferences for analogy domains (e.g., " + '`["control_theory", "ecology"]`). The agent treats these as hints, ' + "not constraints.",
+            ),
+        excludeDomains: z
+            .array(z.string())
+            .optional()
+            .describe(
+                "Hard exclusions — domains the agent must avoid. Use to force a " +
+                    'cross-domain search (e.g., `["biology"]` when the source problem is ' +
+                    "biological).",
+            ),
+        message: z
+            .string()
+            .optional()
+            .describe(
+                "A message to the analogy agent of this conversation, which keeps the context of its earlier reports: a change to its last report, or the answer to its question.",
+            ),
+    })
+    .refine((input) => input.problem !== undefined || input.message !== undefined, { message: "Give problem or message." });
 
 export type GenerateAnalogyReportInput = z.infer<typeof generateAnalogyReportInputSchema>;
 
@@ -200,7 +206,7 @@ type AnalogyPayload = GenerateAnalogyReportInput & { readonly instanceThreadId?:
  * Exported for unit testing.
  */
 export function buildResearchPrompt(input: GenerateAnalogyReportInput): string {
-    const lines: string[] = ["## Problem", input.problem];
+    const lines: string[] = ["## Problem", input.problem ?? input.message ?? ""];
 
     if (input.context) {
         lines.push("", "## Context", input.context);
@@ -282,6 +288,8 @@ export function analogyAgentOf(
 export function createGenerateAnalogyReportTool(deps: GenerateAnalogyReportDeps, registerSubAgent: SubAgentRegistrar): Tool {
     const logger = (deps.logger ?? createNoopLogger()).named("generate-analogy-report");
 
+    // The calls of one reply start their children in the order of the calls. Refer to `callInstance`.
+    const order = createCallLock();
     const research = registerSubAgent<AnalogyPayload, AnalogicalReasonerOutput>(AGENT_ID, async ({ payload: input, ctx, loop, durably, call }) => {
         const childSession = forSubAgent(ctx.session, AGENT_ID);
         const { instances, pool } = deps;
@@ -412,31 +420,28 @@ export function createGenerateAnalogyReportTool(deps: GenerateAnalogyReportDeps,
         describeCall: "none",
         startsWorkflow: true,
         execute: async (input, ctx): Promise<Result<AnalogicalReasonerOutput | AnswerSent, ToolError>> => {
-            const threadId = ctx.session.scope.threadId;
-            const { instances, pool } = deps;
-            if (instances !== undefined && pool !== undefined && threadId !== undefined) {
-                const analysisId = scopeResource(ctx.session.scope).resourceId;
-                const { sent, reply } = await durablyInBody("generate_analogy_report.send", async () => {
-                    const outcome = await instances.send({
-                        analysisId,
-                        parentThreadId: threadId,
-                        kind: "analogy",
-                        text: input.message ?? buildResearchPrompt(input),
-                        callId: ctx.invocationId,
-                    });
-                    return { sent: outcome, reply: await replyOfSend(pool, outcome) };
-                });
-                if (reply?.kind === "answer_sent") return ok({ event: "answer_sent", message: reply.message });
-                if (reply?.kind === "refused") return err({ error: reply.error, retryable: false });
-                // The turn of an instance is a background call from its start: the promote does not wait for a message of the user.
-                const background = ctx.background === undefined ? undefined : { ...ctx.background, whenPromoted: () => Promise.resolve() };
-                return ok(await research({ ...input, instanceThreadId: sent.instance.threadId }, { ...ctx, background }));
-            }
-            const report = await research(input, ctx);
-            // The execute runs in the body of the turn, where a stream write is checkpointed, thus a replay gives no second
-            // part. The root session keeps the part in the stored display, which drops each frame of a sub-agent.
-            await ctx.emit({ type: "data-analogy-report", source: ctx.session.provenance, data: { id: ctx.invocationId, report } });
-            return ok(report);
+            const called = await callInstance({
+                order,
+                target: deps.instances === undefined || deps.pool === undefined ? undefined : { instances: deps.instances, pool: deps.pool },
+                ctx,
+                kind: "analogy",
+                answerTool: "generate_analogy_report",
+                text: () =>
+                    input.message !== undefined && input.problem === undefined
+                        ? input.message
+                        : [input.message, buildResearchPrompt(input)].filter((part) => part !== undefined).join("\n\n"),
+                direct: async () => {
+                    const report = await research(input, ctx);
+                    // The execute runs in the body of the turn, where a stream write is checkpointed, thus a replay gives no second
+                    // part. The root session keeps the part in the stored display, which drops each frame of a sub-agent.
+                    await ctx.emit({ type: "data-analogy-report", source: ctx.session.provenance, data: { id: ctx.invocationId, report } });
+                    return report;
+                },
+                instance: (instanceThreadId, instanceCtx) => research({ ...input, instanceThreadId }, instanceCtx),
+            });
+            if (!("reply" in called)) return ok(called.result);
+            if (called.reply.kind === "answer_sent") return ok({ event: "answer_sent", message: called.reply.message });
+            return err({ error: called.reply.error, retryable: false });
         },
     });
 }
