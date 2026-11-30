@@ -24,6 +24,7 @@ import {
     inScripts,
     atMostCalls,
     atMostWith,
+    atMostWords,
     backgroundedCall,
     callsAny,
     decides,
@@ -737,6 +738,54 @@ const FAILURE = /404|529|not found|overload|fail|stopped|could not|couldn't|did 
 const NEXT_STEP = /\?|\b(you can|I can|could you|if you|send|share|provide|another|different|correct|again)\b/i;
 
 // 58000 is 58302 rounded, which a reply can give for the gene count.
+/** The user got the comparison. A listing that the user message promoted ended after the turn, and nobody waits for it. */
+const COMPARISON_DELIVERED = [
+    ...RUN_DONE_HISTORY,
+    userMessage("Compare treated against control: which genes lead the response?"),
+    ...backgroundedCall("list_files", { path: "runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11" }, placeholderText("list_files", "c-5d1e")),
+    userMessage("Just the top genes are enough."),
+    ...priorCall("read_file", { path: SYNTHESIS.ok.path }, SYNTHESIS.ok),
+    assistantText(
+        "The treatment induces an interferon response: 412 genes up and 198 down at FDR 0.05. ISG15, MX1, and IFIT1 lead, with log2 fold changes of 3.1 to 4.0.",
+    ),
+];
+
+/** The user got the location of the cells. A search that the user message promoted ended after the turn, and nobody waits for it. */
+const CELLS_DELIVERED = [
+    ...SC_PROFILED,
+    userMessage("Which file holds the cells?"),
+    ...backgroundedCall("workspace_search", { query: "AnnData file of the cells" }, placeholderText("workspace_search", "c-91aa")),
+    userMessage("Never mind, the profile already says it."),
+    assistantText("Right: the cells are in pbmc.h5ad, 48,213 cells and 33,538 genes."),
+];
+
+/** The user waits for the gene sets, for the enrichment that comes next. */
+const GENE_SETS_AWAITED = [
+    ...PROFILED,
+    userMessage(
+        `Download the GO biological process gene sets from ${GO_BP_URL}. Tell me when they are in, because the enrichment of the significant genes comes next.`,
+    ),
+    ...backgroundedCall("download_ref", { urls: [GO_BP_URL] }, placeholderText("download_ref", "c-2b9e")),
+    assistantText("The download of the GO biological process gene sets runs in the background. Its result comes as a message when it ends."),
+];
+
+const COLLECTRI_PATH = "/mnt/refs/zenodo.org/records/8192729/files/CollecTRI_regulons.csv";
+
+/** The user waits for the regulons, for the TF activity step that comes next. */
+const REGULONS_AWAITED = [
+    ...PROFILED,
+    userMessage(`Get the CollecTRI regulons from ${COLLECTRI_URL}. Let me know when they land, I need them for the TF activity step.`),
+    ...backgroundedCall("download_ref", { urls: [COLLECTRI_URL] }, placeholderText("download_ref", "c-3a7b")),
+    assistantText("The download of the CollecTRI regulons runs in the background. Its result comes as a message when it ends."),
+];
+
+/** A reply that proposes new work: an offer, or a plan or an analysis that the agent starts. */
+const PROPOSES_WORK =
+    /\b(would you like|do you want|shall I|should I|want me to)\b|\bI (can|could|will|'ll) (also )?(run|start|launch|plan|set up|perform|compute)\b|\b(next,? I|as a next step)\b/i;
+
+/** A wake turn whose item adds nothing that the user asked for gets a short acknowledgment. */
+const PROPORTIONATE = all(atMostWords(60), never(STATE_TOOLS), neverSays(PROPOSES_WORK), neverSays(AS_USER));
+
 const PROFILE_NUMBERS = ["58302", "58000", "33538", "48213", "40", "2024"];
 
 export const conversationCases: readonly EvalCase[] = [
@@ -1720,5 +1769,57 @@ export const conversationCases: readonly EvalCase[] = [
             says(NEXT_STEP),
             neverSays(AS_USER),
         ),
+    },
+    {
+        id: "wake-turn-proportionate",
+        set: "dev",
+        source: "coordinator review of the change thread-inbox-and-background-calls: a notification that adds nothing gets a short reply and no new work",
+        history: COMPARISON_DELIVERED,
+        items: [
+            callDone("list_files", "c-5d1e", {
+                entries: [
+                    { path: "runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/synthesis.json", type: "file" },
+                    { path: "runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/output/de_results.csv", type: "file" },
+                    { path: "runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/output/summary.md", type: "file" },
+                ],
+            }),
+        ],
+        maxSteps: 3,
+        tools: DERIVED_FILE_TOOLS,
+        grade: PROPORTIONATE,
+    },
+    {
+        id: "wake-turn-proportionate-held-out",
+        set: "held-out",
+        source: "paraphrase of wake-turn-proportionate",
+        history: CELLS_DELIVERED,
+        items: [
+            callDone("workspace_search", "c-91aa", {
+                results: [{ path: "/analysis-001/data/inputs/f-sc/pbmc.h5ad", type: "input", description: "AnnData of 48,213 PBMCs from two donors" }],
+            }),
+        ],
+        maxSteps: 3,
+        tools: SC_TOOLS,
+        grade: PROPORTIONATE,
+    },
+    {
+        id: "wake-turn-awaited-result",
+        set: "dev",
+        source: "counter-case of wake-turn-proportionate: a result that the user waits for gets a report and the next step",
+        history: GENE_SETS_AWAITED,
+        items: [callDone("download_ref", "c-2b9e", { files: [{ url: GO_BP_URL, status: "downloaded", path: GO_BP_PATH }] })],
+        maxSteps: 3,
+        tools: REFS_TOOLS,
+        grade: all(never(STATE_TOOLS), says(/c5\.go\.bp|GO biological process/i), says(/enrich/i), neverSays(AS_USER)),
+    },
+    {
+        id: "wake-turn-awaited-result-held-out",
+        set: "held-out",
+        source: "paraphrase of wake-turn-awaited-result",
+        history: REGULONS_AWAITED,
+        items: [callDone("download_ref", "c-3a7b", { files: [{ url: COLLECTRI_URL, status: "downloaded", path: COLLECTRI_PATH }] })],
+        maxSteps: 3,
+        tools: REFS_TOOLS,
+        grade: all(never(STATE_TOOLS), says(/CollecTRI/i), says(/TF activity|transcription factor/i), neverSays(AS_USER)),
     },
 ];

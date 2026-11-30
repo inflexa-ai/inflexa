@@ -435,6 +435,14 @@ export function says(pattern: RegExp): Grader {
     };
 }
 
+/** The text of the replies has at most `limit` words. */
+export function atMostWords(limit: number): Grader {
+    return (trial) => {
+        const count = trial.text.split(/\s+/).filter((word) => word.length > 0).length;
+        return { pass: count <= limit, detail: `${count} words` };
+    };
+}
+
 /** The text of the replies does not match `pattern`. */
 export function neverSays(pattern: RegExp): Grader {
     return (trial) => {
