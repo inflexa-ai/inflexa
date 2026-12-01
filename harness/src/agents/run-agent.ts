@@ -318,10 +318,11 @@ function createRunAskTool(deps: RunAgentToolDeps, turn: RunAgentTurnContext): To
         description:
             "Ask the user one question that needs a person: a fact about the samples or the study that only the user knows, or a choice that changes what the user gets. " +
             "You are the buffer of the run: answer each other question of a step yourself with send_to_agent, from the brief, the plan, and the results of the other steps. " +
-            "Give `options` when the answer is one of a few choices: the user picks one or writes an answer. " +
+            "A choice of method between the options of a step is yours within your latitude: answer it, and do not ask. " +
+            "Give `options` when the user must pick one of a few choices: the user picks one or writes an answer. " +
             "Give a `fallback` when you can pick a safe answer within your latitude: the call gives the fallback when nobody answers in time. " +
             "Ask with no fallback when no answer within your latitude is safe: the call then waits until the user answers. " +
-            "When no answer can save the work, do not ask: accept the blocker.",
+            "When no answer can save the work, for example when the data lacks what the step needs, do not ask: tell the step to report its blocker.",
         inputSchema: z.object({
             question: terminalTextSchema("One short question that names the missing fact, the step that needs it, and why."),
             options: z.array(OptionSchema).min(2).max(4).optional().describe("The choices of the answer, when the answer is one of a few."),
