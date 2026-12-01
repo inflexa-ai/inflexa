@@ -175,8 +175,8 @@ them. These two rules bind the code, and `CONTEXT.md` does not carry them:
 2. **Keep a step body self-contained.** Each child workflow runs the sandbox
    agent, generates the file metadata, summarizes, registers the artifacts, and
    indexes. All of that stays inside the same DBOS workflow body. The synthesis,
-   which is a cross-step literature-grounded aggregation, is the last stage of the
-   parent body.
+   which is a cross-step literature-grounded aggregation, is the `submit` of the
+   run agent. The parent body waits for its outcome, and it runs no model.
 
 ### Append-only agent conversations
 
@@ -418,13 +418,23 @@ is an embedder concern.
   `generateStepSummary`, then the artifact registration through
   `ArtifactRegistry`, then the index in the vector store. The metadata and the
   summary are follow-up requests (`continueLoop`) in the conversation of the step
-  agent. The last stage of the parent is the literature-grounded synthesis. It
-  runs in the body of the parent: each read and write is a step, each model call
-  is a step, and each lookup call is a step.
-
-  The synthesizer (`execution/run-synthesis.ts`) holds its bio-lookup tools
-  (`tools/research/synthesis-lookups.ts`), and no sub-agent runs under it.
-  `submit_synthesis` refuses each cited PMID that no lookup of the run returned.
+  agent. The scheduler is deterministic code, and it never waits for a model
+  between steps. It puts the events of the steps into the inbox of the run
+  agent. After the end of the steps, the body waits for the outcome of the run
+  agent.
+- **Run agent** (`agents/run-agent.ts`, `agents/run-agent-turn.ts`): each launch
+  starts one run agent, an instance thread of the type `run` with the handle
+  `run-<8 hex of the run id>`. It is the only agent that talks to the steps, and
+  the only agent that a chat talks to about the run. Each plan step is an
+  instance of the type `step` under it. A step `ask`s the run agent, sends
+  `progress`, and ends with `submit` (its summary) or `report` (its blocker).
+  The run agent answers a step from its brief and its latitude, or it asks the
+  subscribed chats. Its `submit` is the synthesis, with the checks of
+  `execution/run-synthesis.ts`: the check refuses each cited PMID that no lookup
+  of the run returned. Its `report` ends the run with no synthesis. Each
+  decision is a row of `cortex_run_decisions` (`state/run-decisions.ts`) and a
+  count of `inflexa.run.decisions`. Refer to [`CONTEXT.md`](CONTEXT.md), under
+  `Run agent`.
 - **Chat turn** (`app/chat-turn-workflow.ts`, `app/chat-turn.ts`): a host uses
   `CoreRuntime.chatTurns`. `open` checks the thread, resolves the agent of the
   thread type, puts the message into the inbox of the thread, and claims the
