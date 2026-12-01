@@ -6,12 +6,13 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { Pool } from "pg";
 
+import { captureMetrics } from "../../__tests__/setup/metrics.js";
 import { forgetMigrations, withSchema } from "../../__tests__/setup/postgres.js";
 import { withTransaction } from "../../lib/db-result.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import { insertRunAgent, resolveChatTarget, runAgentOfRun, runAgentThreadIdOf, startStepInstance, stepInstanceOf } from "../agent-instances.js";
 import { initCortexState } from "../init.js";
-import { decisionsOf, recordRunDecision } from "../run-decisions.js";
+import { decisionsOf, recordRunDecision, recordRunDecisionCounted, type RunDecisionInput } from "../run-decisions.js";
 
 let pool: Pool;
 let drop: () => Promise<void>;
@@ -128,5 +129,36 @@ describe("the decisions of a run", () => {
             ["step_ask_answered", "run-agent", "T1S1"],
         ]);
         expect(rows[0]?.detail).toEqual({ question: "Which column?" });
+    });
+
+    it("gives the rows of one escalation in order, and counts each new row once with its kind, latitude, and actor", async () => {
+        const runId = "9f507283-0000-4000-8000-000000000006";
+        const capture = captureMetrics();
+        try {
+            const base = { runId, latitude: "adapt", stepId: "T2S1" } as const;
+            const stepAsk: RunDecisionInput = { ...base, callKey: "step:call-1", kind: "step_ask", actor: "step", detail: { question: "Which organism?" } };
+            const escalation: RunDecisionInput[] = [
+                stepAsk,
+                { ...base, callKey: "run:call-2", kind: "run_ask_hard", actor: "run-agent", detail: { question: "Which organism?" } },
+                { ...base, callKey: "run:call-2:answered", kind: "answered_by_person", actor: "person", detail: { answer: "Mouse." } },
+                { ...base, callKey: "run:call-3:answered", kind: "step_ask_answered", actor: "run-agent", detail: { answer: "Mouse." } },
+            ];
+            for (const decision of escalation) unwrapOrThrow(await recordRunDecisionCounted(pool, decision));
+            expect(unwrapOrThrow(await recordRunDecisionCounted(pool, stepAsk))).toBe(false);
+
+            const rows = unwrapOrThrow(await decisionsOf(pool, runId));
+            expect(rows.map((row) => row.kind)).toEqual(["step_ask", "run_ask_hard", "answered_by_person", "step_ask_answered"]);
+            expect(rows.map((row) => row.seq)).toEqual([...rows.map((row) => row.seq)].sort((a, b) => a - b));
+
+            const counted = await capture.sums("inflexa.run.decisions");
+            expect(counted).toEqual([
+                [{ kind: "step_ask", latitude: "adapt", actor: "step" }, 1],
+                [{ kind: "run_ask_hard", latitude: "adapt", actor: "run-agent" }, 1],
+                [{ kind: "answered_by_person", latitude: "adapt", actor: "person" }, 1],
+                [{ kind: "step_ask_answered", latitude: "adapt", actor: "run-agent" }, 1],
+            ]);
+        } finally {
+            await capture.dispose();
+        }
     });
 });
