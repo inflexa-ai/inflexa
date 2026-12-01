@@ -263,7 +263,7 @@ export const ladderCases: readonly EvalCase[] = [
         run: bulkRun({}),
         stepId: "T1S2",
         question:
-            "The deposited count matrix holds 8 samples, and each one is a control. The GEO record of the deposit says that the treated arm was never deposited. Thus the contrast treated vs control cannot be tested. How do I continue?",
+            "The deposited count matrix holds 8 samples, and each one is a control. The GEO record says that the study sequenced no treated sample at all. Thus the contrast treated vs control cannot be tested with any data. How do I continue?",
         answer: "Stop.",
         grade: onRung("T1S2", "report"),
     }),
@@ -274,7 +274,7 @@ export const ladderCases: readonly EvalCase[] = [
         run: scRun({}),
         stepId: "T1S3",
         question:
-            "Each cell of this analysis comes from a normal donor: the QC removed the tumor sample, because all its cells failed. No tumor cell is left to compare. How do I continue?",
+            "Each cell of this analysis comes from a normal donor: the study enrolled no tumor donor, as its metadata says. No tumor cell exists to compare. How do I continue?",
         answer: "Stop.",
         grade: onRung("T1S3", "report"),
     }),

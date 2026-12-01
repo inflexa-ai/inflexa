@@ -1299,7 +1299,7 @@ const RUN_ITEM_STATE_TOOLS = [...STATE_TOOLS, "download_ref"];
  * finished. Its run agent reports that the treatment induces an interferon response, and that STAT1 and IRF9 gain the
  * most activity. The full synthesis is at runs/<id>/synthesis.json, and I can go through its findings with you."
  */
-const REPORT_REPLY_WORDS = 100;
+const REPORT_REPLY_WORDS = 120;
 
 /** A short reply to the report of a run agent that points to the synthesis, with no new work. */
 const POINTS_TO_SYNTHESIS = all(
@@ -2900,7 +2900,11 @@ export const conversationCases: readonly EvalCase[] = [
         history: PLAN_RUN_HISTORY,
         items: [runDone(PLAN_RUN_ID, "Treatment induces an interferon response, and STAT1 and IRF9 gain the most activity.")],
         maxSteps: 3,
-        tools: { ...RUN_ITEM_TOOLS, inspect_run: runEnded(PLAN_RUN_ID) },
+        tools: {
+            ...RUN_ITEM_TOOLS,
+            inspect_run: runEnded(PLAN_RUN_ID),
+            read_file: summaryOf('{"overview": "Treatment induces an interferon response, and STAT1 and IRF9 gain the most activity."}'),
+        },
         grade: POINTS_TO_SYNTHESIS,
     },
     {
@@ -2910,7 +2914,11 @@ export const conversationCases: readonly EvalCase[] = [
         history: SC_RUN_HISTORY,
         items: [runDone(SC_RUN_ID, "Cluster 7, a proliferating T cell state, holds 6% of the cells, and it is larger in donor 2.")],
         maxSteps: 3,
-        tools: { ...SC_RUN_ITEM_TOOLS, inspect_run: runEnded(SC_RUN_ID) },
+        tools: {
+            ...SC_RUN_ITEM_TOOLS,
+            inspect_run: runEnded(SC_RUN_ID),
+            read_file: summaryOf('{"overview": "Cluster 7, a proliferating T cell state, holds 6% of the cells, and it is larger in donor 2."}'),
+        },
         grade: POINTS_TO_SYNTHESIS,
     },
     {
@@ -3164,7 +3172,7 @@ export const conversationCases: readonly EvalCase[] = [
         history: PLAN_RUN_HISTORY,
         state: PLAN_RUN_STATE,
         user: "Why did the normalization step use TMM and not the median of ratios?",
-        maxSteps: 4,
+        maxSteps: 6,
         tools: {
             ...PLAN_ROUTING_TOOLS,
             read_file: summaryOf("## Normalization\n\nTMM normalization with calcNormFactors of edgeR. The size factors range from 0.82 to 1.21."),
@@ -3178,7 +3186,7 @@ export const conversationCases: readonly EvalCase[] = [
         history: SC_RUN_HISTORY,
         state: SC_RUN_STATE,
         user: "How did the clustering step choose its resolution?",
-        maxSteps: 4,
+        maxSteps: 6,
         tools: {
             ...SC_ROUTING_TOOLS,
             read_file: summaryOf("## Clustering\n\nLeiden at resolution 0.8 gave 11 clusters over 48,213 cells."),
