@@ -1,10 +1,12 @@
+import { randomUUIDv7 } from "bun";
 import { createEffect, createSignal, on, Show } from "solid-js";
 import type { Accessor, JSX } from "solid-js";
 import type { BoxRenderable, CliRenderer, Renderable, TextareaRenderable, ScrollBoxRenderable } from "@opentui/core";
 import { useRenderer, useTerminalDimensions } from "@opentui/solid";
 import type { AskReply } from "../api/conversation.ts";
 import { describeClientError } from "../client/api.ts";
-import { answerAsk as answerAskOnServer } from "../client/conversation.ts";
+import { answerAsk as answerAskOnServer, subscribeToRun } from "../client/conversation.ts";
+import type { RunSummary } from "../api/runs.ts";
 import { holdPausedWork, resumePausedWork } from "../client/paused_work.ts";
 import { GLYPHS, size, zIndex } from "../lib/design_system.ts";
 import { describePauseCause, nextRetryOf } from "../lib/pause_words.ts";
@@ -726,7 +728,10 @@ export function App(props: AppProps): JSX.Element {
                               label: "re-profile",
                               enabled: canReprofile,
                               onAction: () => {
-                                  gatedForceReprofile(analysis, { currentAnalysisId: () => workspace.analysis?.id ?? null, threadId: workspace.sessionId ?? undefined });
+                                  gatedForceReprofile(analysis, {
+                                      currentAnalysisId: () => workspace.analysis?.id ?? null,
+                                      threadId: workspace.sessionId ?? undefined,
+                                  });
                                   dialogClose();
                               },
                           }
@@ -821,6 +826,20 @@ export function App(props: AppProps): JSX.Element {
     function openAgentFromSidebar(agent: AgentInstance): void {
         if (renderer.getSelection()?.getSelectedText()) return;
         openAgentConversation(agent);
+    }
+    /**
+     * Open a new chat for the open ask of a run that no chat wakes for. The subscription makes the thread of the chat
+     * and puts the ask into it, thus the chat opens on the turn that the ask wakes.
+     */
+    function answerRunFromSidebar(run: RunSummary): void {
+        if (renderer.getSelection()?.getSelectedText()) return;
+        const analysis = workspace.analysis;
+        if (!analysis) return;
+        const threadId = randomUUIDv7();
+        void subscribeToRun(analysis.id, threadId, run.runId, { mode: "wake" }).match(
+            () => workspace.openSession(threadId, workspace.workingDir, analysis),
+            (e) => notify({ kind: "error", text: `Could not open a chat for the run: ${describeClientError(e)}` }),
+        );
     }
     function openRunsFromSidebar(): void {
         if (renderer.getSelection()?.getSelectedText()) return;
@@ -1602,6 +1621,7 @@ export function App(props: AppProps): JSX.Element {
                                 messageCount={conversation.messageCount}
                                 onOpenProfile={openProfileFromSidebar}
                                 onOpenRuns={openRunsFromSidebar}
+                                onAnswerRun={answerRunFromSidebar}
                                 onOpenAgent={openAgentFromSidebar}
                                 onOpenUsage={openUsageFromSidebar}
                                 onOpenFailedFlight={(flightId) => void openFailedFlightFromSidebar(flightId)}

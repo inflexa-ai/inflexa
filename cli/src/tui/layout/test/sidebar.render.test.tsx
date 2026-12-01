@@ -19,12 +19,7 @@ import { setTheme } from "../../theme.ts";
 import type { ClientError, ClientOpts } from "../../../client/api.ts";
 import type { UsageTotals, UsageView } from "../../../api/usage.ts";
 import { WorkspaceContext, type Workspace } from "../../contexts/workspace.ts";
-import {
-    DialogOverlay,
-    dialogClear,
-    dialogIsOpen,
-    dialogPush,
-} from "../../components/dialog/dialog_host.tsx";
+import { DialogOverlay, dialogClear, dialogIsOpen, dialogPush } from "../../components/dialog/dialog_host.tsx";
 import { useKeymapRoot } from "../../keymap.ts";
 import {
     __resetSidebarLiveForTest,
@@ -37,38 +32,21 @@ import {
     watchSidebarData,
     type RefreshOpts,
 } from "../../hooks/sidebar_live.ts";
-import type {
-    DataProfileState,
-    DataProfileView,
-    RunDetail,
-    RunStepSummary,
-    RunSummary,
-} from "../../../api/runs.ts";
+import type { DataProfileState, DataProfileView, RunDetail, RunStepSummary, RunSummary } from "../../../api/runs.ts";
 import { __setClipboardWriterForTest } from "../../../lib/clipboard.ts";
 import { __resetNoticesForTest, currentNotice } from "../../hooks/notice.ts";
-import {
-    __resetOpenThreadForTest,
-    refreshOpenThread,
-    type ThreadOpts,
-} from "../../hooks/thread.ts";
+import { __resetOpenThreadForTest, refreshOpenThread, type ThreadOpts } from "../../hooks/thread.ts";
 import { openThreadStream, resetHotState } from "../../hooks/conversation.ts";
 import { channelOf } from "../../../test_support/stream.ts";
 import { __setAgentModelsForTest, __setBootStateForTest } from "../../hooks/boot.ts";
-import {
-    __resetSandboxGateForTest,
-    __setTransferReportsForTest,
-} from "../../hooks/sandbox_gate.tsx";
+import { __resetSandboxGateForTest, __setTransferReportsForTest } from "../../hooks/sandbox_gate.tsx";
 import type { TransferReportView } from "../../../api/store.ts";
 import type { TransferPhase } from "../../../types/store.ts";
 import { setChatStatus } from "../../hooks/status.ts";
 import { entityFigureOf, Sidebar, usageSectionOf } from "../sidebar.tsx";
 import { tokenFigureDetail } from "../../../lib/usage_format.ts";
 import type { Analysis } from "../../../types/analysis.ts";
-import type {
-    ThreadAttention,
-    ThreadStreamEvent,
-    ThreadSummary,
-} from "../../../api/conversation.ts";
+import type { ThreadAttention, ThreadStreamEvent, ThreadSummary } from "../../../api/conversation.ts";
 import { present } from "../../../lib/present.ts";
 import { hasNumberBefore } from "../../../test_support/text_shapes.ts";
 
@@ -218,12 +196,7 @@ function detailOf(run: RunSummary, steps: RunStepSummary[]): RunDetail {
     return { ...run, steps, plan: null, unattributedUsage: null };
 }
 
-function refreshOpts(
-    profile: DataProfileView | null,
-    runs: RunSummary[],
-    steps: RunStepSummary[] = [],
-    over: Partial<RefreshOpts> = {},
-): RefreshOpts {
+function refreshOpts(profile: DataProfileView | null, runs: RunSummary[], steps: RunStepSummary[] = [], over: Partial<RefreshOpts> = {}): RefreshOpts {
     return {
         ready: () => true,
         loadProfile: () => okAsync(profile ?? { status: null }),
@@ -308,46 +281,23 @@ describe("Sidebar DATA PROFILE / RUNS live sections", () => {
     });
 
     test("a staging pass shows its progress in place of the profile line", async () => {
-        await refreshSidebarData(
-            "A",
-            refreshOpts(
-                { status: null, workPending: true, staging: { done: 120, total: 600 } },
-                [],
-            ),
-        );
+        await refreshSidebarData("A", refreshOpts({ status: null, workPending: true, staging: { done: 120, total: 600 } }, []));
         const frame = await renderFrame(liveNode(), { width: 44, height: 24 });
         expect(frame).toContain("staging 120/600 files");
         expect(frame).not.toContain("not profiled");
 
-        await refreshSidebarData(
-            "A",
-            refreshOpts(
-                { ...completedProfile(3), workPending: true, staging: { done: 1, total: 2 } },
-                [],
-            ),
-        );
-        expect(await renderFrame(liveNode(), { width: 44, height: 24 })).toContain(
-            "staging 1/2 files",
-        );
+        await refreshSidebarData("A", refreshOpts({ ...completedProfile(3), workPending: true, staging: { done: 1, total: 2 } }, []));
+        expect(await renderFrame(liveNode(), { width: 44, height: 24 })).toContain("staging 1/2 files");
     });
 
     test("a running profile shows 'profiling…'", async () => {
-        await refreshSidebarData(
-            "A",
-            refreshOpts(
-                { ...completedProfile(0), status: "running", result: null, completedAt: null },
-                [],
-            ),
-        );
+        await refreshSidebarData("A", refreshOpts({ ...completedProfile(0), status: "running", result: null, completedAt: null }, []));
         const frame = await renderFrame(liveNode(), { width: 44, height: 24 });
         expect(frame).toContain("profiling");
     });
 
     test("runs render newest by run-id tail (not the constant workflow name) with a relative age; an unprofiled analysis reads 'not profiled'", async () => {
-        await refreshSidebarData(
-            "A",
-            refreshOpts(null, [runRow({ runId: "run-aabbccddeeff", status: "running" })]),
-        );
+        await refreshSidebarData("A", refreshOpts(null, [runRow({ runId: "run-aabbccddeeff", status: "running" })]));
         const frame = await renderFrame(liveNode(), { width: 44, height: 24 });
         // The row is keyed by the run's id tail — the per-run distinguisher — NOT "executeAnalysis",
         // which is the identical workflow name on every run.
@@ -359,6 +309,39 @@ describe("Sidebar DATA PROFILE / RUNS live sections", () => {
         // local timestamp leaks onto a still-running run's row.
         expect(frame).toContain(relAge("2026-07-08T00:00:00.000Z"));
         expect(frame).not.toContain(new Date("2026-07-08T00:00:00.000Z").toLocaleString());
+    });
+});
+
+describe("Sidebar RUNS ask of a run agent", () => {
+    test("a run whose run agent asks with no chat shows the question, and a click answers it in a new chat, not in the runs view", async () => {
+        await refreshSidebarData("A", refreshOpts(null, [runRow({ runId: "run-aabbccddeeff", ask: "Which column is the batch?" })]));
+        const answered: string[] = [];
+        const opened: string[] = [];
+        const setup = await testRender(
+            () => (
+                <WorkspaceContext.Provider value={wsFor(null, "/x")}>
+                    <box width="100%" height="100%">
+                        <Sidebar messageCount={() => 0} onAnswerRun={(run) => answered.push(run.runId)} onOpenRuns={() => opened.push("runs")} />
+                    </box>
+                </WorkspaceContext.Provider>
+            ),
+            { width: 60, height: 40 },
+        );
+        try {
+            await setup.renderOnce();
+            await Promise.sleep(20);
+            await setup.renderOnce();
+            const lines = setup.captureCharFrame().split("\n");
+            const y = lines.findIndex((l) => l.includes("needs you: Which column"));
+            // The rail wraps a long question. Its first row holds the mark and the start of the question.
+            expect(lines[y]).toContain(`${GLYPHS.warning} needs you: Which column`);
+            await setup.mockMouse.click(present(lines[y]).indexOf("needs you"), y);
+            await setup.renderOnce();
+            expect(answered).toEqual(["run-aabbccddeeff"]);
+            expect(opened).toEqual([]);
+        } finally {
+            setup.renderer.destroy();
+        }
     });
 });
 
@@ -406,8 +389,7 @@ describe("Sidebar SESSION section", () => {
     function threadOpts(read: ThreadOpts["getThread"]): ThreadOpts {
         return {
             ready: () => true,
-            listThreads: () =>
-                okAsync({ threads: [], total: 0, page: 0, perPage: 20, hasMore: false }),
+            listThreads: () => okAsync({ threads: [], total: 0, page: 0, perPage: 20, hasMore: false }),
             getThread: read,
             notify: () => {},
         };
@@ -462,15 +444,10 @@ describe("Sidebar SESSION section", () => {
         const channel = channelOf<ThreadStreamEvent>();
         void openThreadStream(SESSION_ANALYSIS_ID, THREAD_ID, {
             streamThread: () => okAsync(channel.frames),
-            fetchBackground: () =>
-                okAsync({ items: [], total: 0, page: 0, perPage: 0, hasMore: false }),
-            fetchAgents: () =>
-                okAsync({ agents: [], total: 0, page: 0, perPage: 0, hasMore: false }),
+            fetchBackground: () => okAsync({ items: [], total: 0, page: 0, perPage: 0, hasMore: false }),
+            fetchAgents: () => okAsync({ agents: [], total: 0, page: 0, perPage: 0, hasMore: false }),
             fetchTurn: () => errAsync(serverGone),
-            sleep: (_ms, signal) =>
-                new Promise((resolve) =>
-                    signal.addEventListener("abort", () => resolve(), { once: true }),
-                ),
+            sleep: (_ms, signal) => new Promise((resolve) => signal.addEventListener("abort", () => resolve(), { once: true })),
         });
         await channel.send({ type: "attention", attention, cursor: "c1" });
     }
@@ -570,9 +547,7 @@ describe("Sidebar SESSION section", () => {
             null,
             threadOpts(() => okAsync(threadRow())),
         );
-        expect(
-            sessionHas(await renderFrame(sessionNode(COUNT), { width: 44, height: 24 }), token),
-        ).toBe(false);
+        expect(sessionHas(await renderFrame(sessionNode(COUNT), { width: 44, height: 24 }), token)).toBe(false);
 
         // unavailable — the row read failed
         await refreshOpenThread(
@@ -580,9 +555,7 @@ describe("Sidebar SESSION section", () => {
             THREAD_ID,
             threadOpts(() => errAsync(serverGone)),
         );
-        expect(
-            sessionHas(await renderFrame(sessionNode(COUNT), { width: 44, height: 24 }), token),
-        ).toBe(false);
+        expect(sessionHas(await renderFrame(sessionNode(COUNT), { width: 44, height: 24 }), token)).toBe(false);
 
         // absent — a bound identity whose row the first turn has yet to create
         await refreshOpenThread(
@@ -590,9 +563,7 @@ describe("Sidebar SESSION section", () => {
             THREAD_ID,
             threadOpts(() => okAsync(null)),
         );
-        expect(
-            sessionHas(await renderFrame(sessionNode(COUNT), { width: 44, height: 24 }), token),
-        ).toBe(false);
+        expect(sessionHas(await renderFrame(sessionNode(COUNT), { width: 44, height: 24 }), token)).toBe(false);
 
         // loaded — the count joins the age on the row's meta line
         await refreshOpenThread(
@@ -600,9 +571,7 @@ describe("Sidebar SESSION section", () => {
             THREAD_ID,
             threadOpts(() => okAsync(threadRow())),
         );
-        expect(
-            sessionHas(await renderFrame(sessionNode(COUNT), { width: 44, height: 24 }), token),
-        ).toBe(true);
+        expect(sessionHas(await renderFrame(sessionNode(COUNT), { width: 44, height: 24 }), token)).toBe(true);
     });
 
     test("a row whose title the first message has not seeded yet reads 'untitled', not a blank line", async () => {
@@ -667,9 +636,7 @@ describe("Sidebar SESSION section", () => {
             }
             expect(kindFg).toBeDefined();
             expect(kindFg && rgbToHex(kindFg)).not.toBe("#ffffff");
-            expect(kindFg && parseColor(themes["github-light"].colors.accent).equals(kindFg)).toBe(
-                true,
-            );
+            expect(kindFg && parseColor(themes["github-light"].colors.accent).equals(kindFg)).toBe(true);
         } finally {
             setup.renderer.destroy();
         }
@@ -681,9 +648,7 @@ describe("Sidebar SESSION section", () => {
         await refreshOpenThread(
             SESSION_ANALYSIS_ID,
             THREAD_ID,
-            threadOpts((_analysisId, id) =>
-                id === PARENT_ID ? errAsync(serverGone) : okAsync(reportRow()),
-            ),
+            threadOpts((_analysisId, id) => (id === PARENT_ID ? errAsync(serverGone) : okAsync(reportRow()))),
         );
         const frame = await renderFrame(sessionNode(2), { width: 44, height: 24 });
 
@@ -765,9 +730,7 @@ describe("Sidebar SESSION section", () => {
             }
             expect(titleFg).toBeDefined();
             expect(titleFg && rgbToHex(titleFg)).not.toBe("#ffffff");
-            expect(titleFg && parseColor(themes["github-light"].colors.fg).equals(titleFg)).toBe(
-                true,
-            );
+            expect(titleFg && parseColor(themes["github-light"].colors.fg).equals(titleFg)).toBe(true);
         } finally {
             setup.renderer.destroy();
         }
@@ -776,15 +739,8 @@ describe("Sidebar SESSION section", () => {
 
 describe("Sidebar RUNS progress embed", () => {
     test("an active newest run renders its bar and step window under the run row, without repeating the id", async () => {
-        const steps = [
-            stepRow("s1_cohort_summary", "completed"),
-            stepRow("s2_mutation_assoc", "running"),
-            stepRow("s3_clinical_assoc", "pending"),
-        ];
-        await refreshSidebarData(
-            "A",
-            refreshOpts(null, [runRow({ runId: "run-aabbccddeeff", status: "running" })], steps),
-        );
+        const steps = [stepRow("s1_cohort_summary", "completed"), stepRow("s2_mutation_assoc", "running"), stepRow("s3_clinical_assoc", "pending")];
+        await refreshSidebarData("A", refreshOpts(null, [runRow({ runId: "run-aabbccddeeff", status: "running" })], steps));
         const frame = await renderFrame(liveNode(), { width: 44, height: 30 });
 
         expect(frame).toContain("1/3");
@@ -827,9 +783,7 @@ describe("Sidebar RUNS progress embed", () => {
         // asserted on what actually varies row to row. Assert through idTail — it strips dashes and
         // takes the last 6, so a literal would drift from what the row prints.
         const runIds = ["run-000001", "run-000002", "run-000003", "run-000004"];
-        const runs = runIds.map((runId) =>
-            runRow({ runId, status: "completed", completedAt: "2026-07-08T00:01:00.000Z" }),
-        );
+        const runs = runIds.map((runId) => runRow({ runId, status: "completed", completedAt: "2026-07-08T00:01:00.000Z" }));
         await refreshSidebarData("A", refreshOpts(null, runs));
         const frame = await renderFrame(liveNode(), { width: 44, height: 24 });
         expect(frame).toContain(idTail("run-000001"));
@@ -839,15 +793,8 @@ describe("Sidebar RUNS progress embed", () => {
     });
 
     test("short terminals keep the top of the rail intact (the pane scrolls; sections are not squeezed away)", async () => {
-        const steps = [
-            stepRow("s1_cohort_summary", "completed"),
-            stepRow("s2_mutation_assoc", "running"),
-            stepRow("s3_clinical_assoc", "pending"),
-        ];
-        await refreshSidebarData(
-            "A",
-            refreshOpts(completedProfile(2), [runRow({ status: "running" })], steps),
-        );
+        const steps = [stepRow("s1_cohort_summary", "completed"), stepRow("s2_mutation_assoc", "running"), stepRow("s3_clinical_assoc", "pending")];
+        await refreshSidebarData("A", refreshOpts(completedProfile(2), [runRow({ status: "running" })], steps));
         // Size-dependent layout bugs hide at any single size — sweep several short heights.
         for (const height of [10, 14, 18]) {
             const frame = await renderFrame(liveNode(), { width: 44, height });
@@ -910,8 +857,7 @@ describe("Sidebar TRANSFERS unpacking phase", () => {
             let filled = 0;
             for (const line of setup.captureSpans().lines) {
                 for (const span of line.spans) {
-                    if (parseColor(themes[DEFAULT_THEME_ID].colors.success).equals(span.fg))
-                        filled += span.text.length;
+                    if (parseColor(themes[DEFAULT_THEME_ID].colors.success).equals(span.fg)) filled += span.text.length;
                 }
             }
             expect(filled).toBe(FULL_BAR_CELLS);
@@ -964,12 +910,8 @@ describe("Sidebar AGENTS section", () => {
             await setup.renderOnce();
             const frame = setup.captureCharFrame();
             expect(frame).toContain("AGENTS");
-            expect(lineContaining(frame, "analogy")).toContain(
-                `${GLYPHS.circleHollow} analogy ${GLYPHS.middot} idle ${GLYPHS.middot} gen 2`,
-            );
-            expect(lineContaining(frame, "planner")).toContain(
-                `${GLYPHS.warning} planner ${GLYPHS.middot} waits for answer ${GLYPHS.middot} gen 1`,
-            );
+            expect(lineContaining(frame, "analogy")).toContain(`${GLYPHS.circleHollow} analogy ${GLYPHS.middot} idle ${GLYPHS.middot} gen 2`);
+            expect(lineContaining(frame, "planner")).toContain(`${GLYPHS.warning} planner ${GLYPHS.middot} waits for answer ${GLYPHS.middot} gen 1`);
             const fg = spanFg(setup, "planner");
             expect(fg && parseColor(themes["github-light"].colors.fg).equals(fg)).toBe(true);
         } finally {
@@ -1042,10 +984,7 @@ describe("Sidebar AGENTS section", () => {
             () => (
                 <WorkspaceContext.Provider value={wsFor(null, "/x")}>
                     <box width="100%" height="100%">
-                        <Sidebar
-                            messageCount={() => 0}
-                            onOpenAgent={(agent) => opened.push(agent.threadId)}
-                        />
+                        <Sidebar messageCount={() => 0} onOpenAgent={(agent) => opened.push(agent.threadId)} />
                     </box>
                 </WorkspaceContext.Provider>
             ),
@@ -1173,10 +1112,7 @@ describe("Sidebar responsive ANALYSIS badge + path", () => {
         // The head of the resolved path is short enough to land on the first wrapped rail line.
         const pathHead = dirA.slice(0, 20);
 
-        const frame = await renderFrame(
-            sidebarNode(wsFor(a, dirA, { anchor: anchorAt(dirA), inputCount: 1 })),
-            { width: 119, height: 24 },
-        );
+        const frame = await renderFrame(sidebarNode(wsFor(a, dirA, { anchor: anchorAt(dirA), inputCount: 1 })), { width: 119, height: 24 });
         expect(frame).toContain(pathHead); // the path renders below the breakpoint
         expect(lineContaining(frame, pathHead)).toContain(GLYPHS.check); // badge leads the path line
         expect(lineContaining(frame, "input")).not.toContain(GLYPHS.check); // meta line has no badge
@@ -1186,10 +1122,7 @@ describe("Sidebar responsive ANALYSIS badge + path", () => {
         const a = analysisRow("alpha");
         const pathHead = dirA.slice(0, 20);
 
-        const frame = await renderFrame(
-            sidebarNode(wsFor(a, dirA, { anchor: anchorAt(dirA), inputCount: 1 })),
-            { width: 121, height: 24 },
-        );
+        const frame = await renderFrame(sidebarNode(wsFor(a, dirA, { anchor: anchorAt(dirA), inputCount: 1 })), { width: 121, height: 24 });
         expect(frame).not.toContain(pathHead); // no path line at/above the breakpoint
         const meta = lineContaining(frame, "input");
         expect(meta).toContain(`${GLYPHS.check} `); // the badge now prefixes the meta line
@@ -1202,10 +1135,7 @@ describe("Sidebar responsive ANALYSIS badge + path", () => {
 describe("Sidebar Section header merge vs stacked fallback", () => {
     test("a short ASCII value shares its section's label row; a middot-bearing handle merges too", async () => {
         const a = analysisRow("alpha");
-        const frame = await renderFrame(
-            sidebarNode(wsFor(a, dirA, { anchor: anchorAt(dirA), inputCount: 1 })),
-            { width: 44, height: 24 },
-        );
+        const frame = await renderFrame(sidebarNode(wsFor(a, dirA, { anchor: anchorAt(dirA), inputCount: 1 })), { width: 44, height: 24 });
         expect(lineContaining(frame, "ANALYSIS")).toContain("alpha"); // pure-ASCII name is cell-accurate → merges up
         // The SESSION handle is `S·nosu` — its `·` is GLYPHS.middot, a single-cell registry glyph the fit
         // check trusts as width 1, so the whole handle (well within the rail) merges onto the label row.
@@ -1215,10 +1145,7 @@ describe("Sidebar Section header merge vs stacked fallback", () => {
     test("a value too long to fit stacks below the label, rendered in full (never truncated)", async () => {
         const longName = "long-analysis-name-that-will-not-fit";
         const a = analysisRow(longName);
-        const frame = await renderFrame(
-            sidebarNode(wsFor(a, dirA, { anchor: anchorAt(dirA), inputCount: 1 })),
-            { width: 44, height: 24 },
-        );
+        const frame = await renderFrame(sidebarNode(wsFor(a, dirA, { anchor: anchorAt(dirA), inputCount: 1 })), { width: 44, height: 24 });
         expect(lineContaining(frame, "ANALYSIS")).not.toContain(longName); // label row holds only the label
         expect(frame).toContain(longName); // the name renders in full on its own line
     });
@@ -1229,10 +1156,7 @@ describe("Sidebar Section header merge vs stacked fallback", () => {
         // any non-ASCII value instead. The ASCII `proj` tail is the reliable capture probe (wide-glyph
         // capture is not); the workspace has no linked project, so `proj` appears only in the name.
         const a = analysisRow("分析proj");
-        const frame = await renderFrame(
-            sidebarNode(wsFor(a, dirA, { anchor: anchorAt(dirA), inputCount: 1 })),
-            { width: 44, height: 24 },
-        );
+        const frame = await renderFrame(sidebarNode(wsFor(a, dirA, { anchor: anchorAt(dirA), inputCount: 1 })), { width: 44, height: 24 });
         expect(lineContaining(frame, "ANALYSIS")).not.toContain("proj"); // did not merge onto the label row
         expect(frame).toContain("proj"); // stacked on its own full line below the label
     });
@@ -1247,9 +1171,7 @@ describe("Sidebar RUNS progress embed — window scroll containment", () => {
     // BOTH sides, so each marker renders and can be clicked.
     function longRunSteps(): RunStepSummary[] {
         return [
-            ...["s1", "s2", "s3", "s4", "s5", "s6", "s7"].map((id) =>
-                stepRow(id, "completed" as const),
-            ),
+            ...["s1", "s2", "s3", "s4", "s5", "s6", "s7"].map((id) => stepRow(id, "completed" as const)),
             stepRow("s8", "running"),
             ...["s9", "s10", "s11", "s12"].map((id) => stepRow(id, "pending" as const)),
         ];
@@ -1261,10 +1183,7 @@ describe("Sidebar RUNS progress embed — window scroll containment", () => {
 
     test("clicking an elision marker scrolls the window and does NOT open the runs picker", async () => {
         let opened = 0;
-        await refreshSidebarData(
-            "A",
-            refreshOpts(null, [runRow({ status: "running" })], longRunSteps()),
-        );
+        await refreshSidebarData("A", refreshOpts(null, [runRow({ status: "running" })], longRunSteps()));
         const setup = await testRender(
             runsNode(() => opened++),
             { width: 44, height: 34 },
@@ -1290,10 +1209,7 @@ describe("Sidebar RUNS progress embed — window scroll containment", () => {
 
     test("containment is narrow — a click elsewhere in the RUNS section still opens the picker", async () => {
         let opened = 0;
-        await refreshSidebarData(
-            "A",
-            refreshOpts(null, [runRow({ status: "running" })], longRunSteps()),
-        );
+        await refreshSidebarData("A", refreshOpts(null, [runRow({ status: "running" })], longRunSteps()));
         const setup = await testRender(
             runsNode(() => opened++),
             { width: 44, height: 34 },
@@ -1314,10 +1230,7 @@ describe("Sidebar RUNS progress embed — window scroll containment", () => {
 
 describe("Sidebar RUNS — concurrent runs", () => {
     /** Refresh options whose run read answers per run id, so two runs can differ. */
-    function perRunOpts(
-        runs: RunSummary[],
-        stepsByRunId: Record<string, RunStepSummary[]>,
-    ): RefreshOpts {
+    function perRunOpts(runs: RunSummary[], stepsByRunId: Record<string, RunStepSummary[]>): RefreshOpts {
         return refreshOpts(null, runs, [], {
             loadRun: (_analysisId, runId) => {
                 const run = runs.find((r) => r.runId === runId) ?? runRow({ runId });
@@ -1327,21 +1240,12 @@ describe("Sidebar RUNS — concurrent runs", () => {
     }
 
     test("two active runs each render their own block — neither is invisible", async () => {
-        const runs = [
-            runRow({ runId: "run-aaaaaaaaaaaa", status: "running" }),
-            runRow({ runId: "run-bbbbbbbbbbbb", status: "running" }),
-        ];
+        const runs = [runRow({ runId: "run-aaaaaaaaaaaa", status: "running" }), runRow({ runId: "run-bbbbbbbbbbbb", status: "running" })];
         await refreshSidebarData(
             "A",
             perRunOpts(runs, {
-                "run-aaaaaaaaaaaa": [
-                    stepRow("alpha_step", "completed"),
-                    stepRow("alpha_next", "running"),
-                ],
-                "run-bbbbbbbbbbbb": [
-                    stepRow("beta_step", "running"),
-                    stepRow("beta_next", "pending"),
-                ],
+                "run-aaaaaaaaaaaa": [stepRow("alpha_step", "completed"), stepRow("alpha_next", "running")],
+                "run-bbbbbbbbbbbb": [stepRow("beta_step", "running"), stepRow("beta_next", "pending")],
             }),
         );
         const frame = await renderFrame(liveNode(), { width: 44, height: 40 });
@@ -1363,10 +1267,7 @@ describe("Sidebar RUNS — concurrent runs", () => {
                 completedAt: "2026-07-08T00:01:00.000Z",
             }),
         ];
-        await refreshSidebarData(
-            "A",
-            perRunOpts(runs, { "run-aaaaaaaaaaaa": [stepRow("alpha_step", "running")] }),
-        );
+        await refreshSidebarData("A", perRunOpts(runs, { "run-aaaaaaaaaaaa": [stepRow("alpha_step", "running")] }));
         const frame = await renderFrame(liveNode(), { width: 44, height: 40 });
 
         expect(frame).toContain("alpha_step");
@@ -1388,9 +1289,7 @@ describe("Sidebar RUNS — concurrent runs", () => {
                     }),
                 ],
                 {
-                    "run-aaaaaaaaaaaa": [
-                        { ...stepRow("qc_gate", "running"), name: "quality control" },
-                    ],
+                    "run-aaaaaaaaaaaa": [{ ...stepRow("qc_gate", "running"), name: "quality control" }],
                 },
             ),
         );
@@ -1431,10 +1330,7 @@ describe("Sidebar RUNS — concurrent runs", () => {
         await refreshSidebarData(
             "A",
             perRunOpts([runRow({ runId: "run-aaaaaaaaaaaa", status: "running" })], {
-                "run-aaaaaaaaaaaa": [
-                    stepRow("doomed_step", "skipped"),
-                    stepRow("waiting_step", "pending"),
-                ],
+                "run-aaaaaaaaaaaa": [stepRow("doomed_step", "skipped"), stepRow("waiting_step", "pending")],
             }),
         );
         const frame = await renderFrame(liveNode(), { width: 44, height: 40 });
@@ -1518,11 +1414,7 @@ describe("Sidebar USAGE section", () => {
             fetch: (url) =>
                 Promise.try(() => {
                     urls.push(url);
-                    if (totals === null)
-                        return new Response(
-                            JSON.stringify({ error: "internal_error", message: "boom" }),
-                            { status: 500 },
-                        );
+                    if (totals === null) return new Response(JSON.stringify({ error: "internal_error", message: "boom" }), { status: 500 });
                     const view: UsageView = { scope: { kind: "thread", threadId: THREAD }, totals };
                     return new Response(JSON.stringify(view), {
                         headers: { "Content-Type": "application/json" },
@@ -1545,12 +1437,7 @@ describe("Sidebar USAGE section", () => {
      * section must never move because of it. A case that wants the figure to advance drives the chat
      * status instead.
      */
-    function usageNode(
-        analysis: Analysis,
-        dir: string,
-        messageCount: () => number,
-        opts: ClientOpts,
-    ) {
+    function usageNode(analysis: Analysis, dir: string, messageCount: () => number, opts: ClientOpts) {
         const ws = { ...wsFor(analysis, dir), sessionId: THREAD };
         return () => (
             <WorkspaceContext.Provider value={ws}>
@@ -1570,10 +1457,7 @@ describe("Sidebar USAGE section", () => {
     }
 
     /** One settled frame of `node`, with the renderer destroyed after the capture. */
-    async function settledFrame(
-        node: Parameters<typeof testRender>[0],
-        area: { width: number; height: number },
-    ): Promise<string> {
+    async function settledFrame(node: Parameters<typeof testRender>[0], area: { width: number; height: number }): Promise<string> {
         const setup = await testRender(node, area);
         try {
             await setup.renderOnce();
@@ -1585,10 +1469,7 @@ describe("Sidebar USAGE section", () => {
     }
 
     /** Drive one turn to completion: the calls are recorded inside the loop, so they land before the edge. */
-    async function completeTurn(
-        setup: Awaited<ReturnType<typeof testRender>>,
-        record: () => void,
-    ): Promise<void> {
+    async function completeTurn(setup: Awaited<ReturnType<typeof testRender>>, record: () => void): Promise<void> {
         setChatStatus("busy");
         await setup.renderOnce();
         record();
@@ -1597,10 +1478,7 @@ describe("Sidebar USAGE section", () => {
     }
 
     /** The fg of the first captured span whose text contains `needle`, or undefined if none rendered. */
-    function spanFg(
-        setup: Awaited<ReturnType<typeof testRender>>,
-        needle: string,
-    ): RGBA | undefined {
+    function spanFg(setup: Awaited<ReturnType<typeof testRender>>, needle: string): RGBA | undefined {
         for (const line of setup.captureSpans().lines) {
             for (const span of line.spans) {
                 if (span.text.includes(needle)) return span.fg;
@@ -1695,9 +1573,7 @@ describe("Sidebar USAGE section", () => {
             { width: 44, height: 40 },
         );
 
-        expect(server.urls[0]).toBe(
-            `http://server.test/api/v1/analyses/${a.id}/usage?threadId=${THREAD}`,
-        );
+        expect(server.urls[0]).toBe(`http://server.test/api/v1/analyses/${a.id}/usage?threadId=${THREAD}`);
         expect(usageHas(frame, "820.3k in")).toBe(true);
         expect(usageHas(frame, "43.3k out")).toBe(true);
         expect(usageHas(frame, "863.6k")).toBe(false);
@@ -1726,18 +1602,14 @@ describe("Sidebar USAGE section", () => {
         expect(lines[inputRow]).toContain("3.1k out");
         // Trailing rail chrome (the border and the scroll thumb) stripped, so the assertion is about
         // where the FIGURE lands rather than about what the rail paints around it.
-        expect(
-            present(lines[inputRow]).replace(TRAILING_NON_ALPHANUMERIC, "").endsWith("3.1k out"),
-        ).toBe(true);
+        expect(present(lines[inputRow]).replace(TRAILING_NON_ALPHANUMERIC, "").endsWith("3.1k out")).toBe(true);
         // Both cache quantities sit BELOW that row, indented — the nesting is the only thing that says
         // they are parts of input rather than a third and fourth headline...
         expect(cacheWriteRow).toBe(inputRow + 1);
         expect(cacheReadRow).toBe(inputRow + 2);
         // Indented relative to the arm they hang under — the indent is what carries "part of", so a
         // part starting in the arm's own column would read as a third headline.
-        expect(present(lines[cacheWriteRow]).indexOf("cache write")).toBeGreaterThan(
-            present(lines[inputRow]).indexOf("12.4k in"),
-        );
+        expect(present(lines[cacheWriteRow]).indexOf("cache write")).toBeGreaterThan(present(lines[inputRow]).indexOf("12.4k in"));
         // ...and never beside the arm, which is the layout that invites adding a cached prefix to the
         // total it is already inside.
         expect(lines[inputRow]).not.toContain("cache");
@@ -1785,9 +1657,7 @@ describe("Sidebar USAGE section", () => {
             const absent = spanFg(setup, "no usage recorded");
             expect(absent).toBeDefined();
             expect(absent && rgbToHex(absent)).not.toBe("#ffffff");
-            expect(absent && parseColor(themes["github-light"].colors.fgMuted).equals(absent)).toBe(
-                true,
-            );
+            expect(absent && parseColor(themes["github-light"].colors.fgMuted).equals(absent)).toBe(true);
         } finally {
             setup.renderer.destroy();
         }
@@ -1818,12 +1688,7 @@ describe("Sidebar USAGE section", () => {
         setTheme("github-light");
         const a = await analysisIn(dirA, "alpha");
         const setup = await testRender(
-            usageNode(
-                a,
-                dirA,
-                () => 0,
-                usageServer({ ...REPORTED, cacheReadInputTokens: 9_000 }).opts,
-            ),
+            usageNode(a, dirA, () => 0, usageServer({ ...REPORTED, cacheReadInputTokens: 9_000 }).opts),
             { width: 44, height: 40 },
         );
         try {
@@ -1832,17 +1697,13 @@ describe("Sidebar USAGE section", () => {
             const figures = spanFg(setup, "12.4k in");
             expect(figures).toBeDefined();
             expect(figures && rgbToHex(figures)).not.toBe("#ffffff");
-            expect(figures && parseColor(themes["github-light"].colors.fg).equals(figures)).toBe(
-                true,
-            );
+            expect(figures && parseColor(themes["github-light"].colors.fg).equals(figures)).toBe(true);
             // A breakdown is a part, not the answer — muted, and just as explicitly resolved. On a pure
             // white bg an unresolved foreground would be invisible rather than merely off-palette.
             const nested = spanFg(setup, "cache read");
             expect(nested).toBeDefined();
             expect(nested && rgbToHex(nested)).not.toBe("#ffffff");
-            expect(nested && parseColor(themes["github-light"].colors.fgMuted).equals(nested)).toBe(
-                true,
-            );
+            expect(nested && parseColor(themes["github-light"].colors.fgMuted).equals(nested)).toBe(true);
         } finally {
             setup.renderer.destroy();
         }
@@ -1929,9 +1790,7 @@ describe("Sidebar USAGE section", () => {
             await completeTurn(setup, () => server.set(REPORTED));
             expect(usageHas(setup.captureCharFrame(), "12.4k in")).toBe(true);
 
-            await completeTurn(setup, () =>
-                server.set({ calls: 2, inputTokens: 13_000, outputTokens: 3_200 }),
-            );
+            await completeTurn(setup, () => server.set({ calls: 2, inputTokens: 13_000, outputTokens: 3_200 }));
             expect(usageHas(setup.captureCharFrame(), "13.0k in")).toBe(true);
         } finally {
             setup.renderer.destroy();
@@ -1988,11 +1847,7 @@ describe("Sidebar USAGE section", () => {
                 { ...wsFor(a, dirA), sessionId: THREAD },
                 {
                     refresh: async (id) => {
-                        if (ledgerWrites)
-                            await refreshSidebarData(
-                                id,
-                                refreshOpts(null, [runRow({ status: "running" })]),
-                            );
+                        if (ledgerWrites) await refreshSidebarData(id, refreshOpts(null, [runRow({ status: "running" })]));
                     },
                     arm: (fn) => {
                         const tick = { fn, live: true };
@@ -2053,11 +1908,7 @@ describe("Sidebar USAGE section", () => {
             () => (
                 <WorkspaceContext.Provider value={ws}>
                     <box width="100%" height="100%">
-                        <Sidebar
-                            messageCount={() => 0}
-                            onOpenUsage={() => opened++}
-                            clientOpts={usageServer(REPORTED).opts}
-                        />
+                        <Sidebar messageCount={() => 0} onOpenUsage={() => opened++} clientOpts={usageServer(REPORTED).opts} />
                     </box>
                 </WorkspaceContext.Provider>
             ),
@@ -2121,13 +1972,7 @@ describe("Sidebar USAGE section", () => {
         // A wrapped row would put the tail of a figure on a line of its own; every one of these rows
         // measures well inside the budget, so none can — the labelled arms included, which are the
         // widest rows this section prints now that it names each quantity in words.
-        for (const row of [
-            "820.3k in",
-            `  cache write 120.4k`,
-            `  cache read 700.1k`,
-            "43.3k out",
-            `  reasoning 12.8k`,
-        ]) {
+        for (const row of ["820.3k in", `  cache write 120.4k`, `  cache read 700.1k`, "43.3k out", `  reasoning 12.8k`]) {
             expect(row.length).toBeLessThanOrEqual(usable);
         }
     });
@@ -2198,10 +2043,7 @@ describe("Sidebar per-entity figures", () => {
 
     test("a run and a profile with no usage on the wire render without their figure", async () => {
         // The server leaves `usage` off an entity whose usage read failed: the wire form of a failed read.
-        await refreshSidebarData(
-            "A",
-            refreshOpts(completedProfile(1), [runRow({ runId: "run-aaaaaa", status: "running" })]),
-        );
+        await refreshSidebarData("A", refreshOpts(completedProfile(1), [runRow({ runId: "run-aaaaaa", status: "running" })]));
         const frame = await renderFrame(liveNode(), { width: 44, height: 30 });
         // Both entities survive with everything else they carry — a missing decoration must never take
         // the thing it decorates with it.
@@ -2225,12 +2067,7 @@ describe("Sidebar per-entity figures", () => {
     test("an entity with no ledger rows carries no figure line at all", async () => {
         // `calls: 0` is not "reported nothing" — it is "made no calls", and the RUNS section is not the
         // place to announce that a run predates the ledger.
-        await refreshSidebarData(
-            "A",
-            refreshOpts(completedProfile(1), [
-                runRow({ runId: "run-aaaaaa", status: "completed" }),
-            ]),
-        );
+        await refreshSidebarData("A", refreshOpts(completedProfile(1), [runRow({ runId: "run-aaaaaa", status: "completed" })]));
         const frame = await renderFrame(liveNode(), { width: 44, height: 30 });
         expect(frame).toContain(idTail("run-aaaaaa"));
         expect(frame).not.toContain(GLYPHS.arrowUp);

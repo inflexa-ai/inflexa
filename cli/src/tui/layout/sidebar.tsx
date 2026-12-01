@@ -1,13 +1,4 @@
-import {
-    createEffect,
-    createMemo,
-    createSignal,
-    For,
-    Match,
-    onCleanup,
-    Show,
-    Switch,
-} from "solid-js";
+import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
 import type { Accessor, JSX } from "solid-js";
 import { useRenderer, useTerminalDimensions } from "@opentui/solid";
 
@@ -37,14 +28,7 @@ import { agentModels, bootState } from "../hooks/boot.ts";
 import { chatStatus } from "../hooks/status.ts";
 import type { ChatStatus } from "../hooks/status.ts";
 import { notify } from "../hooks/notice.ts";
-import {
-    pendingAddLines,
-    storeFlightLines,
-    transferLabel,
-    transferReports,
-    type PendingAddLine,
-    type StoreFlightLine,
-} from "../hooks/sandbox_gate.tsx";
+import { pendingAddLines, storeFlightLines, transferLabel, transferReports, type PendingAddLine, type StoreFlightLine } from "../hooks/sandbox_gate.tsx";
 import type { TransferReportView as TransferReport } from "../../api/store.ts";
 import { openThread } from "../hooks/thread.ts";
 import { writeClipboard } from "../../lib/clipboard.ts";
@@ -84,6 +68,8 @@ export type SidebarProps = {
      * whether or not anyone presses it, and one can be added later against the live map.
      */
     onOpenUsage?: () => void;
+    /** Open a new chat that answers the open ask of a run that no chat wakes for (wired to the ask line of a RUNS row). */
+    onAnswerRun?: (run: RunSummary) => void;
     /** Open the read-only conversation of one agent instance (wired to the rows of AGENTS). */
     onOpenAgent?: (agent: AgentInstance) => void;
     /** Open the failed-flight detail dialog for one flight id (wired to the failed rows of PACKAGES). */
@@ -184,11 +170,8 @@ function transferLinesOf(reports: readonly TransferReport[]): LiveLine[] {
                 // write — a live row must never read as stuck (the
                 // package-store-transfers spec).
                 if (row !== null && row.totalBytes !== null && row.totalBytes > 0) {
-                    const proportional = Math.round(
-                        (row.bytesTransferred / row.totalBytes) * TRANSFER_BAR_CELLS,
-                    );
-                    const partial =
-                        row.bytesTransferred > 0 && row.bytesTransferred < row.totalBytes;
+                    const proportional = Math.round((row.bytesTransferred / row.totalBytes) * TRANSFER_BAR_CELLS);
+                    const partial = row.bytesTransferred > 0 && row.bytesTransferred < row.totalBytes;
                     const filled = partial
                         ? Math.min(TRANSFER_BAR_CELLS - 1, Math.max(1, proportional))
                         : Math.min(TRANSFER_BAR_CELLS, Math.max(0, proportional));
@@ -197,9 +180,7 @@ function transferLinesOf(reports: readonly TransferReport[]): LiveLine[] {
                     // and the age of the last write is the proof of motion — the
                     // heartbeat of the child moves it.
                     const unpacks = row.phase === "unpacking";
-                    const phaseTail = unpacks
-                        ? ` ${GLYPHS.middot} active ${Date.relativeAge(Date.parse(row.updatedAt))}`
-                        : "";
+                    const phaseTail = unpacks ? ` ${GLYPHS.middot} active ${Date.relativeAge(Date.parse(row.updatedAt))}` : "";
                     lines.push({
                         glyph: GLYPHS.warning,
                         role: "warning",
@@ -212,12 +193,8 @@ function transferLinesOf(reports: readonly TransferReport[]): LiveLine[] {
                     });
                     break;
                 }
-                const moved =
-                    row !== null && row.bytesTransferred > 0
-                        ? `${formatIecBytes(row.bytesTransferred)} moved ${GLYPHS.middot} `
-                        : "";
-                const age =
-                    row === null ? "" : `active ${Date.relativeAge(Date.parse(row.updatedAt))}`;
+                const moved = row !== null && row.bytesTransferred > 0 ? `${formatIecBytes(row.bytesTransferred)} moved ${GLYPHS.middot} ` : "";
+                const age = row === null ? "" : `active ${Date.relativeAge(Date.parse(row.updatedAt))}`;
                 const word = row?.phase === "unpacking" ? "unpacking" : "downloading";
                 lines.push({
                     glyph: GLYPHS.warning,
@@ -276,15 +253,8 @@ const FLIGHT_PROGRESS_CHARS = 34;
  * dialog. The rail is narrow, thus the spec clamps and `inflexa store ls`
  * carries the full record.
  */
-function packageLinesOf(
-    pending: readonly PendingAddLine[],
-    flights: readonly StoreFlightLine[],
-    onOpenFailed?: (id: string) => void,
-): LiveLine[] {
-    const clamp = (spec: string): string =>
-        spec.length <= FLIGHT_SPEC_CHARS
-            ? spec
-            : `${spec.slice(0, FLIGHT_SPEC_CHARS)}${GLYPHS.ellipsis}`;
+function packageLinesOf(pending: readonly PendingAddLine[], flights: readonly StoreFlightLine[], onOpenFailed?: (id: string) => void): LiveLine[] {
+    const clamp = (spec: string): string => (spec.length <= FLIGHT_SPEC_CHARS ? spec : `${spec.slice(0, FLIGHT_SPEC_CHARS)}${GLYPHS.ellipsis}`);
     const lines: LiveLine[] = [];
     const queued = pending.length + flights.filter((flight) => flight.state === "queued").length;
     const running = flights.filter((flight) => flight.state === "running").length;
@@ -348,10 +318,7 @@ function stagingLineOf(staging: StagingProgress): LiveLine {
  * one-liner. A running profile that waits in a pause reads `paused` or `retrying…` instead, because its row still
  * reads `running` and "profiling…" would claim work that does not go on. The details view gives the cause.
  */
-function profileLineOf(
-    snap: ReturnType<typeof profileSnapshot>,
-    paused: PausedWork | undefined,
-): LiveLine {
+function profileLineOf(snap: ReturnType<typeof profileSnapshot>, paused: PausedWork | undefined): LiveLine {
     switch (snap.kind) {
         case "not_ready":
             return { glyph: null, role: "fgMuted", text: "runtime not ready" };
@@ -420,9 +387,7 @@ function AgentModelLine(props: { label: string; agent: AgentName }): JSX.Element
             <text>
                 <Fg role="fgMuted">{`${props.label} `}</Fg>
                 <Fg role="fg">{current() || GLYPHS.emDash}</Fg>
-                <Show when={effort()}>
-                    {(level) => <Fg role="fgMuted">{` ${GLYPHS.middot} ${level()}`}</Fg>}
-                </Show>
+                <Show when={effort()}>{(level) => <Fg role="fgMuted">{` ${GLYPHS.middot} ${level()}`}</Fg>}</Show>
             </text>
             <Show when={pending()} keyed>
                 {(next: AgentSelection) => (
@@ -509,9 +474,7 @@ const SINGLE_CELL_GLYPHS: ReadonlySet<string> = new Set(
  * ONE figure case: a figure renders on the same row whether or not anything nests under it, so the
  * row count never depends on the data and a second case would have nothing to select.
  */
-export type UsageSection =
-    | { kind: "message"; text: string }
-    | { kind: "figure"; quantities: TokenQuantities };
+export type UsageSection = { kind: "message"; text: string } | { kind: "figure"; quantities: TokenQuantities };
 
 /**
  * Map the open session's ledger totals to the USAGE section's render input.
@@ -609,13 +572,7 @@ function EntityFigureSpan(props: { figure: EntityFigure | null }): JSX.Element {
  * which the whole section carries: the two answer different questions ("open what this section is
  * about" against "act on this one value"), and a section can offer either alone.
  */
-function Section(props: {
-    label: string;
-    value?: string;
-    children: JSX.Element;
-    onActivate?: () => void;
-    onValueActivate?: () => void;
-}): JSX.Element {
+function Section(props: { label: string; value?: string; children: JSX.Element; onActivate?: () => void; onValueActivate?: () => void }): JSX.Element {
     // Read reactively so a later value change (session swap, analysis rename) re-decides the fit. The
     // one-cell gap is space.sm — the minimum separation so label and value never abut on a full row.
     const fitsOnLabelRow = (): boolean => {
@@ -672,9 +629,7 @@ function Section(props: {
 }
 
 /** The glyph and the role of each state of an agent instance. */
-const AGENT_STATE_VIEW: Readonly<
-    Record<AgentInstance["state"], { glyph: string; role: keyof ThemeColors }>
-> = {
+const AGENT_STATE_VIEW: Readonly<Record<AgentInstance["state"], { glyph: string; role: keyof ThemeColors }>> = {
     working: { glyph: GLYPHS.circleHalf, role: "warning" },
     asking: { glyph: GLYPHS.warning, role: "warning" },
     idle: { glyph: GLYPHS.circleHollow, role: "fgMuted" },
@@ -877,15 +832,11 @@ export function Sidebar(props: SidebarProps): JSX.Element {
     // not bare accessors, because a row and its meter must describe the SAME
     // read — two independent calls could straddle a poll tick and disagree.
     const transferLines = createMemo(() => transferLinesOf(transferReports()));
-    const packageRows = createMemo(() =>
-        packageLinesOf(pendingAddLines(), storeFlightLines(), props.onOpenFailedFlight),
-    );
+    const packageRows = createMemo(() => packageLinesOf(pendingAddLines(), storeFlightLines(), props.onOpenFailedFlight));
 
     // DATA PROFILE / RUNS live data comes from the module store (see `hooks/sidebar_live.ts`), which
     // `App` refreshes on lifecycle edges + a bounded poll. The sidebar only reads the snapshots.
-    const profileLine = createMemo(() =>
-        profileLineOf(profileSnapshot(), pausedProfileOf(ws.analysis?.id)),
-    );
+    const profileLine = createMemo(() => profileLineOf(profileSnapshot(), pausedProfileOf(ws.analysis?.id)));
     const recentRuns = createMemo((): RunSummary[] => {
         const s = runsSnapshot();
         if (s.kind !== "loaded") return [];
@@ -901,9 +852,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
         // it is the work that changes), not an accident to correct; the runs picker carries the full
         // history in true chronological order.
         const active = s.runs.filter((r) => !RUN_STATUS_TERMINAL[r.status]);
-        const terminal = s.runs
-            .filter((r) => RUN_STATUS_TERMINAL[r.status])
-            .slice(0, TERMINAL_RUN_ROWS);
+        const terminal = s.runs.filter((r) => RUN_STATUS_TERMINAL[r.status]).slice(0, TERMINAL_RUN_ROWS);
         const keep = new Set([...active, ...terminal]);
         return s.runs.filter((r) => keep.has(r));
     });
@@ -932,13 +881,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                 even by a click — mouse-wheel only, so the pane's key layer stays disengaged and the
                 rail steals no keys from the chat. Nothing sits below the pane, so the scrollbox 1-cell
                 bleed (see cli/CLAUDE.md Layout) has no chrome row to bleed into. */}
-            <ScrollPane
-                focusOnMount={false}
-                focusable={false}
-                flexGrow={1}
-                minHeight={0}
-                width="100%"
-            >
+            <ScrollPane focusOnMount={false} focusable={false} flexGrow={1} minHeight={0} width="100%">
                 <Section label="SESSION" value={sessionHandle()} onValueActivate={copySessionId}>
                     <Switch>
                         <Match when={openThread().kind === "unresolved"}>
@@ -977,8 +920,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                                     completed-profile line already uses. It may soft-wrap on long locales —
                                     accepted in the fixed-width rail, as it is there. */}
                                     <text fg={theme().fgMuted}>
-                                        {absTime(t.createdAt)} {GLYPHS.middot}{" "}
-                                        {props.messageCount()} msgs
+                                        {absTime(t.createdAt)} {GLYPHS.middot} {props.messageCount()} msgs
                                     </text>
                                 </>
                             )}
@@ -988,14 +930,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                     nothing, thus they stay quiet. An approval and an ask wait for an answer, thus the glyph. */}
                     <Show when={openThreadAttention()} keyed>
                         {(attention: ThreadAttention) => (
-                            <Show
-                                when={attention.reason !== "results"}
-                                fallback={
-                                    <text fg={theme().fgMuted}>
-                                        new results, continue the conversation
-                                    </text>
-                                }
-                            >
+                            <Show when={attention.reason !== "results"} fallback={<text fg={theme().fgMuted}>new results, continue the conversation</text>}>
                                 <text>
                                     <Fg role="warning">{`${GLYPHS.warning} `}</Fg>
                                     <Fg role="fg">{attention.what}</Fg>
@@ -1009,9 +944,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                     run agents of the runs that the thread follows. The section disappears while the thread has none. */}
                 <Show when={agentInstances().length > 0}>
                     <Section label="AGENTS">
-                        <For each={railAgents(agentInstances()).shown}>
-                            {(agent) => <AgentRow agent={agent} onOpen={props.onOpenAgent} />}
-                        </For>
+                        <For each={railAgents(agentInstances()).shown}>{(agent) => <AgentRow agent={agent} onOpen={props.onOpenAgent} />}</For>
                         <Show when={railAgents(agentInstances()).earlier > 0}>
                             <text>
                                 <Fg role="fgMuted">{`+ ${railAgents(agentInstances()).earlier} earlier`}</Fg>
@@ -1072,9 +1005,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                         thread, so they belong to no session and appear in no session figure. Without it
                         the work would be invisible in the rail while still counting toward the analysis. */}
                     <text>
-                        <Show when={profileLine().glyph}>
-                            {(glyph) => <Fg role={profileLine().role}>{`${glyph()} `}</Fg>}
-                        </Show>
+                        <Show when={profileLine().glyph}>{(glyph) => <Fg role={profileLine().role}>{`${glyph()} `}</Fg>}</Show>
                         <Fg role="fgMuted">{profileLine().text}</Fg>
                         <EntityFigureSpan figure={profileFigure()} />
                     </text>
@@ -1089,10 +1020,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                             <text fg={theme().fgMuted}>unavailable</text>
                         </Match>
                         <Match when={runsSnapshot().kind === "loaded"}>
-                            <Show
-                                when={recentRuns().length > 0}
-                                fallback={<text fg={theme().fgMuted}>no runs</text>}
-                            >
+                            <Show when={recentRuns().length > 0} fallback={<text fg={theme().fgMuted}>no runs</text>}>
                                 <For each={recentRuns()}>
                                     {(run) => {
                                         const m = runMark(run.status);
@@ -1100,24 +1028,19 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                                         // pin its absolute finish time (terminal paths always stamp completedAt), in
                                         // the rail's compact form so name + anchor share the fixed-width row. Only a
                                         // still-live run keeps the relative age.
-                                        const when = RUN_STATUS_TERMINAL[run.status]
-                                            ? absTimeShort(run.completedAt)
-                                            : relAge(run.startedAt);
+                                        const when = RUN_STATUS_TERMINAL[run.status] ? absTimeShort(run.completedAt) : relAge(run.startedAt);
                                         // This run's own progress, or undefined when it is terminal. Looking it up by
                                         // run id is what lets EVERY active run carry a block: the old store held one
                                         // newest-run slot, so a second concurrent run had no live surface at all.
-                                        const progress = (): ActiveRunProgress | undefined =>
-                                            activeRunProgress().get(run.runId);
+                                        const progress = (): ActiveRunProgress | undefined => activeRunProgress().get(run.runId);
                                         // The plan's human title while the run is active; the id tail once it is not.
                                         // `shortRunName` is useless as a label — it resolves to "executeAnalysis" on
                                         // every row — and a terminal run has no progress entry to carry a title, so its
                                         // row keeps the id tail that at least distinguishes it.
-                                        const label = (): string =>
-                                            progress()?.name ?? idTail(run.runId);
+                                        const label = (): string => progress()?.name ?? idTail(run.runId);
                                         // A run whose step waits in a pause keeps the status `running`, thus the row
                                         // carries the word of the pause. The run detail gives the cause.
-                                        const paused = (): PausedWork | undefined =>
-                                            pausedRunOf(ws.analysis?.id, run.runId);
+                                        const paused = (): PausedWork | undefined => pausedRunOf(ws.analysis?.id, run.runId);
                                         return (
                                             <>
                                                 {/* Name, age, spend — one middot-separated sequence. The spend is the
@@ -1130,23 +1053,34 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                                                         {(p: Accessor<PausedWork>) => (
                                                             <>
                                                                 <Sep />
-                                                                <Fg role="warning">
-                                                                    {pauseWordOf(p())}
-                                                                </Fg>
+                                                                <Fg role="warning">{pauseWordOf(p())}</Fg>
                                                             </>
                                                         )}
                                                     </Show>
                                                     <Sep />
                                                     <Fg role="fgMuted">{when}</Fg>
                                                     {/* The figure rides the row itself, from the same read, so the two can never disagree. */}
-                                                    <EntityFigureSpan
-                                                        figure={entityFigureOf(run.usage)}
-                                                    />
+                                                    <EntityFigureSpan figure={entityFigureOf(run.usage)} />
                                                 </text>
                                                 {/* This run's live progress, directly under its own row. NON-keyed Show:
                                                 each poll mints a fresh snapshot object, and keyed would tear down and
                                                 remount the RunBlock every tick — non-keyed updates props in place.
                                                 heading off: the run row above IS the heading. */}
+                                                {/* The ask of a run agent that no chat wakes for, for example of a run from
+                                                the plans page. A click opens a new chat for it, not the runs view. */}
+                                                <Show when={run.ask}>
+                                                    {(ask: Accessor<string>) => (
+                                                        <text
+                                                            onMouseUp={(e: { stopPropagation(): void }) => {
+                                                                e.stopPropagation();
+                                                                props.onAnswerRun?.(run);
+                                                            }}
+                                                        >
+                                                            <Fg role="warning">{`${GLYPHS.warning} `}</Fg>
+                                                            <Fg role="fg">{`needs you: ${ask()}`}</Fg>
+                                                        </text>
+                                                    )}
+                                                </Show>
                                                 <Show when={progress()}>
                                                     {(p: Accessor<ActiveRunProgress>) => (
                                                         <RunBlock
@@ -1196,17 +1130,12 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                         )}
                     </Show>
                     <Show when={usageQuantities()} keyed>
-                        {(quantities: TokenQuantities) => (
-                            <TokenFigure quantities={quantities} variant="long" />
-                        )}
+                        {(quantities: TokenQuantities) => <TokenFigure quantities={quantities} variant="long" />}
                     </Show>
                 </Section>
 
                 <Section label="MODELS">
-                    <Show
-                        when={modelsReady()}
-                        fallback={<text fg={theme().fgMuted}>runtime not ready</text>}
-                    >
+                    <Show when={modelsReady()} fallback={<text fg={theme().fgMuted}>runtime not ready</text>}>
                         <ConnectionLine />
                         <AgentModelLine label="chat" agent="conversation" />
                         <AgentModelLine label="sandbox" agent="sandbox" />
