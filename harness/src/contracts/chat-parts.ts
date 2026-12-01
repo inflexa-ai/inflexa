@@ -70,8 +70,12 @@ export type PlanStep = {
     agent: string;
     question: string;
     depends_on: string[];
-    /** A template step runs the template of its grounding; an open step does not, also when its grounding names one. Absent on a card stored before the field. */
+    /** A template step runs its template; an open step does not. Absent on a card stored before the field. */
     kind?: "open" | "template";
+    /** The template ref of the step (`tpl-...` or `custom/<id>@<n>`). */
+    template?: string;
+    /** Whether `template` comes from the local custom catalog or the knowledge plane. */
+    templateSource?: "custom" | "knowledge";
     /** Absent on a step that the planner made with no knowledge service. */
     grounding?: PlanStepGrounding;
     maxSteps: number;

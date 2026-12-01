@@ -873,7 +873,7 @@ describe("composeStepSeed template contract", () => {
             deps: deps(root, {}, fake.client),
         });
 
-        expect(seed.prompt).toContain("- Template contract: not retrieved (the knowledge service did not answer: connect ECONNREFUSED)");
+        expect(seed.prompt).toContain("- Template contract: not retrieved (the template source did not answer: connect ECONNREFUSED)");
         expect(seed.prompt).not.toContain("## Template contract");
         expect(seed.template?.binding).toBeUndefined();
     });
@@ -891,7 +891,7 @@ describe("composeStepSeed template contract", () => {
             deps: deps(root, {}, fake.client),
         });
 
-        expect(seed.prompt).toContain("- Template contract: not retrieved (the knowledge service refused the lookup: no such template)");
+        expect(seed.prompt).toContain("- Template contract: not retrieved (the template lookup was refused: no such template)");
         expect(seed.template?.binding).toBeUndefined();
     });
 

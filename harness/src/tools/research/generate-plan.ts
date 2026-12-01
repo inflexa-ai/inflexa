@@ -50,6 +50,7 @@ import { z } from "zod";
 
 import { formatAgentCatalog, plannerCatalogOf, type PlannerAgentMeta } from "../../agents/sandbox-catalog.js";
 import { attachesKnowledge, requiredRoleSetup, type AgentEquipment, type CatalogServices } from "../../catalog/equip.js";
+import type { TemplateCatalog } from "../../catalog/templates.js";
 import { resolveCatalog } from "../../catalog/resolve.js";
 import { createSkillTools } from "../sandbox/skills.js";
 import { composeSystemPrompt } from "../../agents/system-prompt.js";
@@ -71,6 +72,7 @@ import { formatQuery, parseQuery, type PackageQuery, type QueryResolution } from
 import { createListAvailableRefsTool } from "../sandbox/list-available-refs.js";
 import { blockerOf, createReportBlockerToolFor, REPORT_TOOL_ID } from "../sandbox/report-blocker.js";
 import { createKnowledgeTools, type KnowledgeClient, type KnowledgeRecommendAnswer, type SkeletonStep } from "../knowledge/index.js";
+import { buildTemplateDiscovery, pinCustomTemplates, validateCustomTemplates } from "./custom-templates.js";
 
 import { DATA_PROFILE_ORIENTATION_MAX_CHARS, buildDataProfileOrientation } from "../../app/data-profile-orientation.js";
 import { DEFAULT_SANDBOX_MAX_STEPS } from "../../config/resource-limits.js";
@@ -255,13 +257,24 @@ export type PlannerSetup = {
     readonly prompt: string;
     readonly catalog: readonly PlannerAgentMeta[];
     readonly equipment: AgentEquipment;
+    readonly templateSection?: string;
+    readonly findTemplateTool?: Tool;
 };
 
-/** The planner setup from the catalog now. A new executor, connector, skill, or planner reaches the next plan. */
+/** The planner setup from the catalog now. A new executor, connector, skill, template, or planner reaches the next plan. */
 export async function plannerSetupOf(services: CatalogServices): Promise<PlannerSetup> {
     const resolved = await resolveCatalog(services.catalog);
-    const { agent, equipment } = await requiredRoleSetup(services, resolved, "planner");
-    return { prompt: agent.prompt, catalog: plannerCatalogOf(resolved), equipment };
+    const [{ agent, equipment }, discovery] = await Promise.all([
+        requiredRoleSetup(services, resolved, "planner"),
+        buildTemplateDiscovery(services.catalog.templates),
+    ]);
+    return {
+        prompt: agent.prompt,
+        catalog: plannerCatalogOf(resolved),
+        equipment,
+        templateSection: discovery.promptSection,
+        findTemplateTool: discovery.tool,
+    };
 }
 
 // ── Shared types ────────────────────────────────────────────────────
@@ -722,7 +735,7 @@ function restoreSkeletonGrounding(
     const decoded = decodeObjectString(candidate);
     const decodedRecord = parseUnknownRecord(decoded);
     const decodedSteps = decodedRecord?.steps;
-    if (memory.steps.size === 0 || !isUnknownArray(decodedSteps)) {
+    if (!isUnknownArray(decodedSteps)) {
         return { candidate: decoded, stamped: [], restored: [], filled: [], repaired: [], unknown: [] };
     }
     const byRule = claimsByRule(memory.claims);
@@ -734,67 +747,80 @@ function restoreSkeletonGrounding(
     const steps = decodedSteps.map((step, index) => {
         const fields = parseUnknownRecord(step);
         if (fields === undefined) return step;
-        const { id, grounding, kind } = fields;
+        const { id, grounding, kind, template } = fields;
         const current = parseUnknownRecord(grounding);
-        if (current === undefined) return step;
         const label = typeof id === "string" ? id : String(index);
+        const existingTemplate = typeof template === "string" ? template : typeof current?.template === "string" ? current.template : undefined;
+        let nextTemplate = existingTemplate;
         let next = current;
-        const source = typeof id === "string" ? memory.steps.get(id) : undefined;
-        if (source !== undefined && current.snapshot !== "none") {
-            if (next.snapshot !== source.grounding.snapshot) {
-                stamped.push(label);
-                next = { ...next, snapshot: source.grounding.snapshot };
-            }
-            // A step that the model made open writes its own scripts, thus its template is not restored.
-            if (kind !== "open" && next.template === undefined && source.grounding.template !== undefined && current.status !== "ungrounded") {
-                restored.push(label);
-                next = { ...next, template: source.grounding.template };
-            }
-            // The settings of a skeleton step are a copy of the answer, thus the model leaves them out and the host writes them.
-            if (givesNoSettings(next.settings) && source.grounding.settings.length > 0 && current.status !== "ungrounded") {
-                filled.push(label);
-                next = { ...next, settings: source.grounding.settings };
-            }
-        }
-        if (isUnknownArray(current.claims)) {
-            let changed: boolean | undefined;
-            const claims = current.claims.map((claim, position) => {
-                if (typeof claim !== "string" || memory.claims.has(claim)) return claim;
-                const match = byRule.get(ruleOf(claim));
-                if (match !== undefined) {
-                    repaired.push({ step: label, from: claim, to: match });
-                    changed = true;
-                    return match;
+        const source = memory.steps.size > 0 && typeof id === "string" ? memory.steps.get(id) : undefined;
+        if (current !== undefined && next !== undefined) {
+            if (source !== undefined && current.snapshot !== "none") {
+                if (next.snapshot !== source.grounding.snapshot) {
+                    stamped.push(label);
+                    next = { ...next, snapshot: source.grounding.snapshot };
                 }
-                unknown.push({
-                    path: `plan.steps.${index}.grounding.claims.${position}`,
-                    code: "semantic",
-                    message: `Claim ${claim} is not a claim of the knowledge_recommend answer of this run. Cite a claim id the answer returned, or remove it.`,
+                const skeletonTemplate = source.template ?? source.grounding.template;
+                // A step that the model made open writes its own scripts, thus its template is not restored.
+                if (kind !== "open" && nextTemplate === undefined && skeletonTemplate !== undefined && current.status !== "ungrounded") {
+                    restored.push(label);
+                    nextTemplate = skeletonTemplate;
+                    next = { ...next, template: skeletonTemplate };
+                }
+                // The settings of a skeleton step are a copy of the answer, thus the model leaves them out and the host writes them.
+                if (givesNoSettings(next.settings) && source.grounding.settings.length > 0 && current.status !== "ungrounded") {
+                    filled.push(label);
+                    next = { ...next, settings: source.grounding.settings };
+                }
+            }
+            if (memory.steps.size > 0 && isUnknownArray(current.claims)) {
+                let changed: boolean | undefined;
+                const claims = current.claims.map((claim, position) => {
+                    if (typeof claim !== "string" || memory.claims.has(claim)) return claim;
+                    const match = byRule.get(ruleOf(claim));
+                    if (match !== undefined) {
+                        repaired.push({ step: label, from: claim, to: match });
+                        changed = true;
+                        return match;
+                    }
+                    unknown.push({
+                        path: `plan.steps.${index}.grounding.claims.${position}`,
+                        code: "semantic",
+                        message: `Claim ${claim} is not a claim of the knowledge_recommend answer of this run. Cite a claim id the answer returned, or remove it.`,
+                    });
+                    return claim;
                 });
-                return claim;
-            });
-            if (changed) next = { ...next, claims };
-        }
-        // A step under another id gets no settings from the host. With the template of a skeleton step and no
-        // settings, the plan would lose the settings of the answer in silence.
-        const twin = source === undefined && typeof next.template === "string" ? skeletonStepOfTemplate(memory, next.template) : undefined;
-        if (twin !== undefined && current.status !== "ungrounded" && givesNoSettings(next.settings)) {
-            unknown.push({
-                path: `plan.steps.${index}.grounding.settings`,
-                code: "semantic",
-                message: `Step ${label} renders the template of the skeleton step ${twin.id} and gives no settings. Give the step the id ${twin.id}, or write its grounding.settings.`,
-            });
-        }
-        next = repairDepartureRules(next, label, repaired);
-        // The repaired claims are the ones compared, thus a step whose only claim was miscopied still gets the digest.
-        const vouched = Array.isArray(next.claims) && next.claims.some((claim) => typeof claim === "string" && memory.claims.has(claim));
-        if (source === undefined && vouched && memory.digest !== undefined && current.snapshot !== "none" && next.snapshot !== memory.digest) {
-            stamped.push(label);
-            next = { ...next, snapshot: memory.digest };
+                if (changed) next = { ...next, claims };
+            }
+            // A step under another id gets no settings from the host. With the template of a skeleton step and no
+            // settings, the plan would lose the settings of the answer in silence.
+            const twin = source === undefined && typeof nextTemplate === "string" ? skeletonStepOfTemplate(memory, nextTemplate) : undefined;
+            if (twin !== undefined && current.status !== "ungrounded" && givesNoSettings(next.settings)) {
+                unknown.push({
+                    path: `plan.steps.${index}.grounding.settings`,
+                    code: "semantic",
+                    message: `Step ${label} renders the template of the skeleton step ${twin.id} and gives no settings. Give the step the id ${twin.id}, or write its grounding.settings.`,
+                });
+            }
+            if (memory.steps.size > 0) {
+                next = repairDepartureRules(next, label, repaired);
+                // The repaired claims are the ones compared, thus a step whose only claim was miscopied still gets the digest.
+                const vouched = Array.isArray(next.claims) && next.claims.some((claim) => typeof claim === "string" && memory.claims.has(claim));
+                if (source === undefined && vouched && memory.digest !== undefined && current.snapshot !== "none" && next.snapshot !== memory.digest) {
+                    stamped.push(label);
+                    next = { ...next, snapshot: memory.digest };
+                }
+            }
         }
         // A skeleton step with a template is a template step unless the model made it open.
-        const kindOf = source !== undefined && kind === undefined && typeof next.template === "string" ? "template" : kind;
-        return next === current && kindOf === kind ? step : { ...fields, kind: kindOf, grounding: next };
+        const kindOf = source !== undefined && kind === undefined && typeof nextTemplate === "string" ? "template" : kind;
+        const templateChanged = nextTemplate !== template && nextTemplate !== undefined;
+        if (next === current && kindOf === kind && !templateChanged) return step;
+        const updated: Record<string, unknown> = { ...fields };
+        if (kindOf !== undefined) updated.kind = kindOf;
+        if (nextTemplate !== undefined) updated.template = nextTemplate;
+        if (next !== undefined) updated.grounding = next;
+        return updated;
     });
     return { candidate: { ...decodedRecord, steps }, stamped, restored, filled, repaired, unknown };
 }
@@ -907,15 +933,20 @@ export function plannerAgentOf(
     // The plans of the analysis: a brief can name an earlier plan by its planId.
     const readTools = [createReadPlanTool(deps.pool), ...(deps.toolOutputStore ? [createReadToolOutputTool(deps.toolOutputStore)] : [])];
     const { equipment } = setup;
-    const instructions = [plannerInstructions(setup), ...(equipment.skillIndex === undefined ? [] : [equipment.skillIndex])].join("\n\n");
+    const instructions = [
+        plannerInstructions(setup),
+        ...(equipment.skillIndex === undefined ? [] : [equipment.skillIndex]),
+        ...(setup.templateSection === undefined ? [] : [setup.templateSection]),
+    ].join("\n\n");
     const skillTools = Object.values(createSkillTools({ store: equipment.skillStore, skills: equipment.skills }));
+    const templateTools = setup.findTemplateTool === undefined ? [] : [setup.findTemplateTool];
     return {
         id: PLANNER_AGENT_ID,
         systemPrompt: composeSystemPrompt(instructions),
         model: deps.conversation.model,
         // The search tools come first, and the terminal tools come last. The order is the order of the prompt, and it
         // is stable across every invocation, thus the cached request prefix holds.
-        tools: [...searchTools, ...createReadSurfaceTools(deps.workspace), ...readTools, ...skillTools, ...instanceTools, ...terminal],
+        tools: [...searchTools, ...templateTools, ...createReadSurfaceTools(deps.workspace), ...readTools, ...skillTools, ...instanceTools, ...terminal],
         scriptTools: [...createReadScriptTools(deps.workspace), ...equipment.mcp.script],
         scriptRuntime: deps.scriptRuntime,
         maxIterations: PLANNER_MAX_ITERATIONS,
@@ -945,7 +976,7 @@ export function plannerOfInvocation(
         census ??= readInventorySections(deps, analysisId).then((read) => (read.kind === "sections" ? censusResolver(read.sections) : undefined));
         return census;
     };
-    const { terminal } = buildInnerTools(logger, memory, executorIdsOf(setup), readPackages);
+    const { terminal } = buildInnerTools(logger, memory, executorIdsOf(setup), readPackages, deps.services.catalog.templates);
     const searchTools = buildPlannerSearchTools(deps, setup.equipment, {
         onRecommend: (answer) => rememberAnswer(memory, answer),
         onCheck: () => {
@@ -1013,6 +1044,7 @@ function buildInnerTools(
     memory: RecommendMemory,
     executorIds: ReadonlySet<string>,
     readPackages?: (analysisId: string) => Promise<PackageResolver | undefined>,
+    templates?: TemplateCatalog,
 ): InnerTools {
     const submitPlanTool = defineTool({
         id: SUBMIT_PLAN_TOOL_ID,
@@ -1065,12 +1097,15 @@ function buildInnerTools(
             // An unreadable census refuses nothing: the launch links the packages again, and it refuses there.
             const resolve = await readPackages?.(scopeResource(ctx.session.scope).resourceId);
             const unresolved = resolve === undefined ? [] : packageIssues(result.plan, resolve);
-            if (unresolved.length > 0) {
-                logger.warn("submit rejected packages that the pool does not resolve", {
-                    paths: unresolved.slice(0, MAX_LOGGED_ISSUES).map((i) => i.path),
+            const templateIssues = await validateCustomTemplates(result.plan, templates);
+            if (unresolved.length > 0 || templateIssues.length > 0) {
+                const issues = [...unresolved, ...templateIssues];
+                logger.warn("submit rejected a plan on packages or custom templates", {
+                    paths: issues.slice(0, MAX_LOGGED_ISSUES).map((i) => i.path),
                 });
-                return ok({ accepted: false as const, issues: unresolved });
+                return ok({ accepted: false as const, issues });
             }
+            await pinCustomTemplates(result.plan, templates);
             logger.info("submit accepted a plan", {
                 stepCount: result.plan.steps.length,
                 agents: [...new Set(result.plan.steps.map((s) => s.agent))],
