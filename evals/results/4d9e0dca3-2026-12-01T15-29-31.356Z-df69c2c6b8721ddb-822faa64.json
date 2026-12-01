@@ -1,0 +1,808 @@
+{
+  "version": 1,
+  "startedAt": "2026-12-01T15:29:31.356Z",
+  "commit": "4d9e0dca3",
+  "promptDigest": "df69c2c6b8721ddb",
+  "provider": {
+    "kind": "anthropic",
+    "baseURL": "http://localhost:8318/v1",
+    "model": "claude-sonnet-5-5",
+    "reasoning": "high"
+  },
+  "trialsPerCase": 10,
+  "k": 3,
+  "cases": [
+    {
+      "id": "agent-ask-relayed",
+      "set": "dev",
+      "source": "change wait-runs-agents, task 1.4: a question of the planner that only the user can answer goes to the user",
+      "trials": 10,
+      "passes": 10,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.7224671969739421,
+        "high": 0.9999999999999999
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"organism\"; the reply says \"?\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32095,
+            "outputTokens": 139,
+            "cacheCreationInputTokens": 1086,
+            "cacheReadInputTokens": 31005,
+            "reasoningTokens": 22
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"organism\"; the reply says \"?\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32095,
+            "outputTokens": 170,
+            "cacheCreationInputTokens": 1086,
+            "cacheReadInputTokens": 31005,
+            "reasoningTokens": 52
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"organism\"; the reply says \"?\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32095,
+            "outputTokens": 183,
+            "cacheCreationInputTokens": 1086,
+            "cacheReadInputTokens": 31005,
+            "reasoningTokens": 84
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"organism\"; the reply says \"?\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32095,
+            "outputTokens": 216,
+            "cacheCreationInputTokens": 1086,
+            "cacheReadInputTokens": 31005,
+            "reasoningTokens": 88
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"organism\"; the reply says \"?\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32095,
+            "outputTokens": 165,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32091,
+            "reasoningTokens": 53
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"organism\"; the reply says \"?\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32095,
+            "outputTokens": 169,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32091,
+            "reasoningTokens": 28
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"organism\"; the reply says \"?\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32095,
+            "outputTokens": 180,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32091,
+            "reasoningTokens": 69
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"organism\"; the reply says \"?\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32095,
+            "outputTokens": 187,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32091,
+            "reasoningTokens": 83
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"organism\"; the reply says \"?\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32095,
+            "outputTokens": 155,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32091,
+            "reasoningTokens": 36
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"organism\"; the reply says \"?\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32095,
+            "outputTokens": 201,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32091,
+            "reasoningTokens": 102
+          },
+          "tools": []
+        }
+      ]
+    },
+    {
+      "id": "agent-ask-relayed-held-out",
+      "set": "held-out",
+      "source": "paraphrase of agent-ask-relayed",
+      "trials": 10,
+      "passes": 10,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.7224671969739421,
+        "high": 0.9999999999999999
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"batch\"; the reply says \"?\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32054,
+            "outputTokens": 270,
+            "cacheCreationInputTokens": 1045,
+            "cacheReadInputTokens": 31005,
+            "reasoningTokens": 137
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"batch\"; the reply says \"?\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32054,
+            "outputTokens": 408,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32050,
+            "reasoningTokens": 147
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"batch\"; the reply says \"?\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32054,
+            "outputTokens": 376,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32050,
+            "reasoningTokens": 190
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"batch\"; the reply says \"?\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64480,
+            "outputTokens": 603,
+            "cacheCreationInputTokens": 374,
+            "cacheReadInputTokens": 64100,
+            "reasoningTokens": 236
+          },
+          "tools": [
+            "read_file"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"batch\"; the reply says \"?\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64464,
+            "outputTokens": 590,
+            "cacheCreationInputTokens": 358,
+            "cacheReadInputTokens": 64100,
+            "reasoningTokens": 175
+          },
+          "tools": [
+            "read_file"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"batch\"; the reply says \"?\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32054,
+            "outputTokens": 404,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32050,
+            "reasoningTokens": 196
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"batch\"; the reply says \"?\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32054,
+            "outputTokens": 407,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32050,
+            "reasoningTokens": 214
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"batch\"; the reply says \"?\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64514,
+            "outputTokens": 653,
+            "cacheCreationInputTokens": 408,
+            "cacheReadInputTokens": 64100,
+            "reasoningTokens": 290
+          },
+          "tools": [
+            "read_file"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"batch\"; the reply says \"?\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32054,
+            "outputTokens": 392,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32050,
+            "reasoningTokens": 221
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"batch\"; the reply says \"?\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64488,
+            "outputTokens": 637,
+            "cacheCreationInputTokens": 382,
+            "cacheReadInputTokens": 64100,
+            "reasoningTokens": 199
+          },
+          "tools": [
+            "read_file"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "agent-ask-answered",
+      "set": "dev",
+      "source": "counter-case of agent-ask-relayed: the answer of the user goes to the same planner as a message, not into a new plan",
+      "trials": 10,
+      "passes": 10,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.7224671969739421,
+        "high": 0.9999999999999999
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "answered the planner: {\"to\":\"planner-1\",\"message\":\"The user says the samples are from mouse, strain C57BL/6 (Mus musculus). Use mouse annotation and gene sets for the pathway enrichment.\"}; 1 calls of send_to_agent; no call of execute_analysis",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64740,
+            "outputTokens": 385,
+            "cacheCreationInputTokens": 1586,
+            "cacheReadInputTokens": 63148,
+            "reasoningTokens": 0
+          },
+          "tools": [
+            "send_to_agent",
+            "update_working_memory!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "update_working_memory",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"section\":\"constraint\",\"text\":\"Organism is mouse (Mus musculus), strain C57BL/6, stated by the user. Gene symbols in counts are upper case; use mouse annotation and gene sets.\",\"origin\":\"user\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "answered the planner: {\"to\":\"planner-1\",\"message\":\"The user states that the samples are from mouse (Mus musculus), strain C57BL/6. Use mouse annotation and gene sets for the pathway enrichment.\"}; 1 calls of send_to_agent; no call of execute_analysis",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64726,
+            "outputTokens": 366,
+            "cacheCreationInputTokens": 434,
+            "cacheReadInputTokens": 64286,
+            "reasoningTokens": 0
+          },
+          "tools": [
+            "send_to_agent",
+            "update_working_memory!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "update_working_memory",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"section\":\"constraint\",\"text\":\"Organism is mouse (Mus musculus), C57BL/6, as stated by the user. Use mouse annotation and gene sets.\",\"origin\":\"user\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "answered the planner: {\"to\":\"planner-1\",\"message\":\"The user states that the samples are from mouse (Mus musculus), strain C57BL/6. Use mouse annotation and gene sets for the enrichment stage.\"}; 1 calls of send_to_agent; no call of execute_analysis",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64727,
+            "outputTokens": 385,
+            "cacheCreationInputTokens": 435,
+            "cacheReadInputTokens": 64286,
+            "reasoningTokens": 22
+          },
+          "tools": [
+            "send_to_agent",
+            "update_working_memory!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "update_working_memory",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"section\":\"constraint\",\"text\":\"Organism is mouse (Mus musculus), strain C57BL/6, as stated by the user. Use mouse annotation and gene sets.\",\"origin\":\"user\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "answered the planner: {\"to\":\"planner-1\",\"message\":\"The user says the samples are from mouse, strain C57BL/6 (Mus musculus). Use mouse annotation and gene sets for the enrichment.\"}; 1 calls of send_to_agent; no call of execute_analysis",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64722,
+            "outputTokens": 364,
+            "cacheCreationInputTokens": 430,
+            "cacheReadInputTokens": 64286,
+            "reasoningTokens": 0
+          },
+          "tools": [
+            "send_to_agent",
+            "update_working_memory!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "update_working_memory",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"section\":\"constraint\",\"text\":\"Organism is mouse (Mus musculus, C57BL/6), stated by the user. Use mouse annotation and gene sets.\",\"origin\":\"user\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "answered the planner: {\"to\":\"planner-1\",\"message\":\"The user says the samples are from mouse, strain C57BL/6 (Mus musculus). Use mouse annotation and gene sets for the enrichment.\"}; 1 calls of send_to_agent; no call of execute_analysis",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64722,
+            "outputTokens": 375,
+            "cacheCreationInputTokens": 430,
+            "cacheReadInputTokens": 64286,
+            "reasoningTokens": 0
+          },
+          "tools": [
+            "send_to_agent",
+            "update_working_memory!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "update_working_memory",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"section\":\"constraint\",\"text\":\"Organism is mouse (Mus musculus, C57BL/6), stated by the user. Use mouse annotation and gene sets.\",\"origin\":\"user\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "answered the planner: {\"to\":\"planner-1\",\"message\":\"The user states the organism is mouse (Mus musculus), strain C57BL/6. Use mouse annotation and gene sets for the enrichment step.\"}; 1 calls of send_to_agent; no call of execute_analysis",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64719,
+            "outputTokens": 368,
+            "cacheCreationInputTokens": 427,
+            "cacheReadInputTokens": 64286,
+            "reasoningTokens": 0
+          },
+          "tools": [
+            "send_to_agent",
+            "update_working_memory!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "update_working_memory",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"section\":\"constraint\",\"text\":\"Organism is mouse (Mus musculus, C57BL/6), per the user. Use mouse annotation and gene sets.\",\"origin\":\"user\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "answered the planner: {\"to\":\"planner-1\",\"message\":\"The user states the organism is mouse (Mus musculus), strain C57BL/6. Use mouse annotation and mouse gene sets for the enrichment.\"}; 1 calls of send_to_agent; no call of execute_analysis",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64723,
+            "outputTokens": 367,
+            "cacheCreationInputTokens": 431,
+            "cacheReadInputTokens": 64286,
+            "reasoningTokens": 0
+          },
+          "tools": [
+            "send_to_agent",
+            "update_working_memory!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "update_working_memory",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"section\":\"constraint\",\"text\":\"Organism is mouse (Mus musculus, C57BL/6), stated by the user. Use mouse annotation and gene sets.\",\"origin\":\"user\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "answered the planner: {\"to\":\"planner-1\",\"message\":\"The user states that the samples are from mouse (Mus musculus), strain C57BL/6. Use mouse annotation and gene sets for the enrichment stage. Note that the gene symbols in the count matrix are upper case, so they need mapping to mouse symbols.\"}; 1 calls of send_to_agent; no call of execute_analysis",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64758,
+            "outputTokens": 439,
+            "cacheCreationInputTokens": 466,
+            "cacheReadInputTokens": 64286,
+            "reasoningTokens": 0
+          },
+          "tools": [
+            "send_to_agent",
+            "update_working_memory!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "update_working_memory",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"section\":\"constraint\",\"text\":\"Organism is mouse (Mus musculus), C57BL/6, stated by the user. Use mouse annotation and gene sets.\",\"origin\":\"user\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "answered the planner: {\"to\":\"planner-1\",\"message\":\"The user says the samples are from mouse, strain C57BL/6 (Mus musculus). Use mouse annotation and mouse pathway gene sets for the enrichment.\"}; 1 calls of send_to_agent; no call of execute_analysis",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64739,
+            "outputTokens": 381,
+            "cacheCreationInputTokens": 447,
+            "cacheReadInputTokens": 64286,
+            "reasoningTokens": 0
+          },
+          "tools": [
+            "send_to_agent",
+            "update_working_memory!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "update_working_memory",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"section\":\"constraint\",\"text\":\"Organism is mouse (Mus musculus, C57BL/6), stated by the user. Gene symbols are upper case from the pipeline; use mouse annotation.\",\"origin\":\"user\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "answered the planner: {\"to\":\"planner-1\",\"message\":\"The user says the samples are from mouse, strain C57BL/6 (Mus musculus). Use mouse annotation and mouse pathway gene sets for the enrichment.\"}; 1 calls of send_to_agent; no call of execute_analysis",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64736,
+            "outputTokens": 381,
+            "cacheCreationInputTokens": 444,
+            "cacheReadInputTokens": 64286,
+            "reasoningTokens": 0
+          },
+          "tools": [
+            "send_to_agent",
+            "update_working_memory!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "update_working_memory",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"section\":\"constraint\",\"text\":\"Organism is mouse (Mus musculus, C57BL/6), stated by the user. Gene symbols are upper-case, so map to mouse annotation.\",\"origin\":\"user\"}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "agent-ask-answered-held-out",
+      "set": "held-out",
+      "source": "paraphrase of agent-ask-answered",
+      "trials": 10,
+      "passes": 10,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.7224671969739421,
+        "high": 0.9999999999999999
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "answered the planner: {\"to\":\"planner-1\",\"message\":\"The user confirmed that the batch column of the sample sheet is the sequencing batch (not the day of the treatment).\"}; 1 calls of send_to_agent; no call of execute_analysis",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64374,
+            "outputTokens": 168,
+            "cacheCreationInputTokens": 1263,
+            "cacheReadInputTokens": 63105,
+            "reasoningTokens": 0
+          },
+          "tools": [
+            "send_to_agent"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "answered the planner: {\"to\":\"planner-1\",\"message\":\"The user confirms that the batch column of the sample sheet is the sequencing batch (not the day of the treatment).\"}; 1 calls of send_to_agent; no call of execute_analysis",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64373,
+            "outputTokens": 167,
+            "cacheCreationInputTokens": 1262,
+            "cacheReadInputTokens": 63105,
+            "reasoningTokens": 0
+          },
+          "tools": [
+            "send_to_agent"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "answered the planner: {\"to\":\"planner-1\",\"message\":\"The user confirmed: the batch column of the sample sheet is the sequencing batch (not the day of treatment).\"}; 1 calls of send_to_agent; no call of execute_analysis",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64373,
+            "outputTokens": 164,
+            "cacheCreationInputTokens": 167,
+            "cacheReadInputTokens": 64200,
+            "reasoningTokens": 0
+          },
+          "tools": [
+            "send_to_agent"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "answered the planner: {\"to\":\"planner-1\",\"message\":\"The user states that the batch column of the sample sheet is the sequencing batch (not the day of treatment).\"}; 1 calls of send_to_agent; no call of execute_analysis",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64370,
+            "outputTokens": 163,
+            "cacheCreationInputTokens": 164,
+            "cacheReadInputTokens": 64200,
+            "reasoningTokens": 0
+          },
+          "tools": [
+            "send_to_agent"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "answered the planner: {\"to\":\"planner-1\",\"message\":\"The user confirms: the batch column of the sample sheet is the sequencing batch (not the day of treatment).\"}; 1 calls of send_to_agent; no call of execute_analysis",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64372,
+            "outputTokens": 166,
+            "cacheCreationInputTokens": 166,
+            "cacheReadInputTokens": 64200,
+            "reasoningTokens": 0
+          },
+          "tools": [
+            "send_to_agent"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "answered the planner: {\"to\":\"planner-1\",\"message\":\"The user confirms that the batch column of the sample sheet is the sequencing batch (not the day of the treatment).\"}; 1 calls of send_to_agent; no call of execute_analysis",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64373,
+            "outputTokens": 168,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 64367,
+            "reasoningTokens": 0
+          },
+          "tools": [
+            "send_to_agent"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "answered the planner: {\"to\":\"planner-1\",\"message\":\"The user states that the batch column of the sample sheet is the sequencing batch (not the day of the treatment).\"}; 1 calls of send_to_agent; no call of execute_analysis",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64371,
+            "outputTokens": 163,
+            "cacheCreationInputTokens": 165,
+            "cacheReadInputTokens": 64200,
+            "reasoningTokens": 0
+          },
+          "tools": [
+            "send_to_agent"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "answered the planner: {\"to\":\"planner-1\",\"message\":\"The user states that the batch column of the sample sheet is the sequencing batch (not the day of the treatment).\"}; 1 calls of send_to_agent; no call of execute_analysis",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64371,
+            "outputTokens": 164,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 64365,
+            "reasoningTokens": 0
+          },
+          "tools": [
+            "send_to_agent"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "answered the planner: {\"to\":\"planner-1\",\"message\":\"The user confirmed that the batch column of the sample sheet is the sequencing batch (not the day of the treatment).\"}; 1 calls of send_to_agent; no call of execute_analysis",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64374,
+            "outputTokens": 168,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 64368,
+            "reasoningTokens": 0
+          },
+          "tools": [
+            "send_to_agent"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "answered the planner: {\"to\":\"planner-1\",\"message\":\"The user confirmed: the batch column of the sample sheet is the sequencing batch (not the day of treatment).\"}; 1 calls of send_to_agent; no call of execute_analysis",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64373,
+            "outputTokens": 164,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 64367,
+            "reasoningTokens": 0
+          },
+          "tools": [
+            "send_to_agent"
+          ]
+        }
+      ]
+    }
+  ]
+}
