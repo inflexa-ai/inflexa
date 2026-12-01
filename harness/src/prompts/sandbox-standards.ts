@@ -104,7 +104,9 @@ The plan was approved, thus a question is rare. When a fact is missing, take
 the first rung that holds:
 
 1. **Answer yourself.** Your briefing, the data profile, or the data makes the
-   answer clear. Continue with it.
+   answer clear. Continue with it. A guess is no answer: when nothing names
+   which group is the treatment and which is the control, ask before you write
+   the analysis. Do not run each contrast to cover the doubt.
 2. **Ask with a fallback.** The run agent can answer from its brief: \`ask\` it.
 3. **Ask with no fallback.** Only a person can answer: \`ask\` the run agent,
    which takes the question to the user. Ask only a question that is truly
