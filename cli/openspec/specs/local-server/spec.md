@@ -457,7 +457,7 @@ The routes MUST be under `/api/v1`, in these groups:
 - the attention read (`/api/v1/attention`): the work that waits for the person, over each analysis
 - the paused work (`/api/v1/paused-work`): the paused work of each analysis
 - one analysis `{A}` (`/api/v1/analyses/:analysisId`): the analysis itself, its output folder, and its inputs
-- the conversation of `{A}`: the threads, the chat, the thread stream, the inbox, the background calls, the turns, the asks, and the access of a report-session page
+- the conversation of `{A}`: the threads, the chat, the thread stream, the inbox, the background calls, the agent instances, the turns, the asks, and the access of a report-session page
 - the work of `{A}` (`/api/v1/analyses/:analysisId/work`): the stop of one active work
 - the runs of `{A}`: the runs, one run, its stream, its synthesis, its cancel, its seen mark, the plans, one plan, and its approval
 - the profile of `{A}`: the chat context, the data profile, the sandbox readiness, and the farm heal and link
@@ -583,6 +583,10 @@ At the end of each turn that a message opened, the server MUST record the summar
 
 `GET {T}/stream` MUST give the events of the harness thread stream, live, until the client leaves. The events are `turn-started`, `frame`, `turn-ended`, `item`, `background-item`, `call-part`, and `attention`. A `call-part` event gives one live part of a background call. An `attention` event gives why the thread waits for a person, or `null`. A wake turn, and a turn of each client, MUST come on the same stream. A thread with no row MUST stream, and an archived thread or a thread of a different analysis MUST get 404. A `Last-Event-ID` that is not a cursor of this stream MUST get 400 `validation_error`.
 
+An `item` event MUST carry the source of the item and its display: a title, and a detail when the kind has one. A client draws an item from that display, because the event carries no payload.
+
+`GET {T}/stream?from=start` MUST give the events of the thread from before its first event. A `Last-Event-ID` MUST take precedence over `from`. A `from` with a different value MUST get 400 `validation_error`. The stream route MUST accept the thread of an agent instance of the analysis. The stored display of an instance holds no message, thus its stream is the one source of its conversation.
+
 The newest page of `GET {T}/messages` MUST carry the cursor of the stream of the thread in `cursor`, read before the page. An older page MUST carry `null`. A client opens the stream from that cursor, thus no turn falls between the page and the stream.
 
 `POST {T}/turns/:turnId/interrupt` MUST stop the model request of the turn that holds the thread, and give `interrupted`, `no_request`, or `not_found`. A turn that a different process runs MUST give 202 `sent`. A turn that ended, or that does not hold the thread, MUST give the outcome `not_found`. A turn can end between the offer and the key.
@@ -600,6 +604,27 @@ The newest page of `GET {T}/messages` MUST carry the cursor of the stream of the
 - **GIVEN** a client that reads the stream of a thread with no turn
 - **WHEN** the end of a background call starts a wake turn
 - **THEN** the client gets `turn-started`, the frames of the turn, and `turn-ended`
+
+#### Scenario: A client reads the conversation of a planner
+
+- **GIVEN** a planner instance of a conversation, with one turn that ended
+- **WHEN** a client sends `GET {T}/stream?from=start` for the thread of the planner
+- **THEN** the client gets the `item` of the message to the planner, then the `turn-started`, the frames, and the `turn-ended` of its turn
+
+### Requirement: The server lists the agent instances of a thread
+
+`GET {T}/agents` MUST give the agent instances of the thread in the list shape, with the key `agents`. Each instance MUST carry its handle, its kind, the id of its thread, its state, and its generation. The state is `idle`, `working`, or `asking`. The generation is the count of the reports of the instance. A thread has at most one instance of each kind and key, thus one page MUST hold the whole list. A thread with no row MUST give an empty list. An archived thread or a thread of a different analysis MUST get 404 `not_found`.
+
+#### Scenario: A planner that asks
+
+- **GIVEN** a conversation whose planner waits for the answer to its question
+- **WHEN** a client sends `GET {T}/agents`
+- **THEN** the list holds `planner` with the state `asking` and the id of the planner thread
+
+#### Scenario: A new conversation has no agent
+
+- **WHEN** a client sends `GET {T}/agents` for a thread with no row
+- **THEN** the answer is an empty list
 
 ### Requirement: The server gives the background calls and the inbox of a thread
 
@@ -891,6 +916,21 @@ The read of the sandbox readiness (`GET {A}/sandbox-readiness`) MUST give a reco
 - **GIVEN** a recorded failure of the farm composition of an analysis with inputs
 - **WHEN** the input change asks the gate two times, and then a client sends `POST {A}/data-profile/rerun`
 - **THEN** each input-change check refuses with the failure, and the re-profile answers 409 `conflict` with the line that names the failure
+
+### Requirement: A profile drive names the thread of the chat
+
+`GET {A}/chat-context` MUST take the thread of the chat in the query value `threadId`. `POST {A}/data-profile/rerun` MUST take it in the body field `threadId`. An empty body names no thread. The server MUST give the thread to the profile trigger when the thread is a thread of the analysis. Then the end of the profile goes into the inbox of that thread, and it wakes the thread. A thread with no row is a new conversation, thus the drive MUST name no thread. A thread of a different analysis MUST get 404 `not_found`, and no drive starts. The input-change drive belongs to no chat, thus it MUST name no thread.
+
+#### Scenario: A re-profile from a chat
+
+- **GIVEN** a conversation of the analysis
+- **WHEN** a client sends `POST {A}/data-profile/rerun` with the id of the conversation in `threadId`
+- **THEN** the trigger gets the thread, and the end of the profile is an item of the conversation
+
+#### Scenario: A thread of a different analysis
+
+- **WHEN** a client sends `GET {A}/chat-context?threadId=t2`, and `t2` is a thread of a different analysis
+- **THEN** the server answers 404 `not_found`, and no drive starts
 
 ### Requirement: The settings give the data folder and the server log
 

@@ -624,6 +624,8 @@ The server MUST re-profile after an input change itself, from each writer in its
 
 The server MUST **serialize** each drive of one analysis through one queue for each analysis: the open drive, the input-change drive, and the deliberate re-profile. Only one drive runs its materialize → seed → trigger sequence at a time. A drive that arrives while another runs MUST queue behind it and MUST NOT drop, because the edges fire when state changed. The CAS of the ledger runs only after the staging, thus it cannot give this serialization. Concurrent `stageInputs` calls on one workspace tree race the delete of the tree reconciliation. A concurrent clear can also null `seed_input_count` between the seed write and the trigger of a different drive. What a drive decides is the contract of `data-profile-launch`: the materialization, the profile decision, the clear of an emptied set, and the running skip.
 
+Each ask MUST name the open session as its thread (see `local-server`), and the deliberate re-profile MUST do the same. The TUI MUST name the session only when the rail holds the row of the session for the same analysis. During a swap the rail can still hold a thread of the previous analysis. A new conversation has no row, thus its ask names no thread.
+
 The TUI MUST map the outcome of a drive that it asked for onto notices. A trigger raises a profiling or re-profiling notice. A clear raises an informational notice that the analysis has no inputs. A failure raises a could-not-start notice with its reason. Each other outcome is silent. A trigger and a clear MUST poke the live store of the sidebar, because they change the ledger outside its own refresh triggers.
 
 The chat MUST NOT wait for the profile state. The server answers when the trigger is dispatched, never at the end of the profile. A drive whose analysis was swapped away during its request MUST drop its notice and its poke of the sidebar. The drive itself completes in the server.
@@ -686,6 +688,12 @@ The chat MUST NOT wait for the profile state. The server answers when the trigge
 - **WHEN** the user swaps to a different analysis while a chat-context request for the first analysis is in flight
 - **THEN** the TUI raises no notice and pokes no sidebar read for the first analysis
 
+#### Scenario: A profile that a chat starts reports to the chat
+
+- **GIVEN** an open conversation with a row, of an analysis that was never profiled
+- **WHEN** the TUI asks for the chat context
+- **THEN** the ask names the conversation, and the end of the profile is an item of the conversation
+
 #### Scenario: A chat open while the catalog downloads
 
 - **GIVEN** a live catalog transfer, and an analysis with inputs that was never profiled
@@ -701,6 +709,45 @@ The stream of the thread gives each turn of the thread, also the turn of a diffe
 - **GIVEN** two TUIs on one thread of one server
 - **WHEN** the first TUI sends a message
 - **THEN** the second TUI shows the message and the turn live, and the turn ends idle on both
+
+### Requirement: The transcript shows each message between the chat and an agent instance as one quiet line
+
+The transcript MUST show each message between the chat agent and an agent instance as one muted line, with its direction and the handle of the instance:
+
+- A call of `generate_plan` or `generate_analogy_report` that started a turn of the instance MUST read "asked the planner" (or the handle of the instance), with the state of its background call: `works`, `reported`, `failed`, `stopped`, or `interrupted`.
+- A call that ended at once answered a question of the instance. It MUST read "answered the planner".
+- A call that failed or that a person denied MUST keep its tool block, because its error is the information.
+- An `agent.ask` notification MUST read "the planner asks" with the question.
+- The `call.done` notification of a call to an instance MUST read "the planner reported". The plan card of the report comes from the parts of the call.
+
+A progress note of an instance MUST NOT add a line. The `item` event of the note MUST write the latest note as the activity line of the newest call to that instance. A later note replaces it. The `agent.progress` notification that a turn takes MUST NOT show. The TUI MUST find the kind of the sender from the agent list of the thread.
+
+#### Scenario: The planner asks and reports
+
+- **GIVEN** a chat turn that called `generate_plan`
+- **WHEN** the planner asks "Which organism?", the chat agent answers, and the planner reports
+- **THEN** the transcript shows "asked the planner", "the planner asks: Which organism?", "answered the planner", and "the planner reported"
+
+#### Scenario: Progress updates the line of the call
+
+- **GIVEN** a call of `generate_plan` whose planner works
+- **WHEN** the planner sends two progress notes
+- **THEN** the line of the call shows the second note, and the transcript has no line for the notes
+
+### Requirement: The TUI opens the conversation of an agent instance read-only
+
+A click on an agent row of the rail MUST show the conversation of that instance in the main view, in place of the chat. The leader key `g` MUST do the same. With more than one instance, the key MUST open a picker of the instances. Esc MUST return the main view to the chat.
+
+The view MUST read the stream of the instance thread from its start (`GET {T}/stream?from=start`). After a break, it MUST continue from the cursor of the last event. The view MUST show the messages that the instance got, each turn of the instance, and each call of each turn, at each depth of the frames. Its header MUST give the handle, the state, and the generation of the instance.
+
+The view MUST have no input and no stop, because only the chat agent sends to an instance. The chat MUST stay mounted under the view, thus its stream and its scroll position stay. A swap of the open thread MUST close the view.
+
+#### Scenario: A person reads the planner
+
+- **GIVEN** a conversation whose planner reported a plan
+- **WHEN** the person clicks the planner row of the rail
+- **THEN** the main view shows the message to the planner, its turn, and the calls of its turn
+- **AND** Esc returns to the chat with its transcript as before
 
 ### Requirement: A sub-agent iteration shows as thinking
 
