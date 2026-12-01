@@ -1531,14 +1531,16 @@ function runAgentOf(runId: string): string {
 const PLAN_RUN_AGENT = runAgentOf(PLAN_RUN_ID);
 const SC_RUN_AGENT = runAgentOf(SC_RUN_ID);
 
-/** An ask of a run agent, as each subscribed thread gets it. */
+/** An ask of a run agent, as each subscribed thread gets it with no wake: the person answers it on its card. */
 function runAsk(runId: string, askId: string, question: string): LoopMessage {
     return inboxItem("agent.ask", `instance:run-thread-${runId}`, {
         from: runAgentOf(runId),
         instance: `run-thread-${runId}`,
         generation: 0,
+        runId,
         askId,
         question,
+        options: [],
     });
 }
 
@@ -1552,14 +1554,9 @@ function runMessageQueued(handle: string): ScriptedResult {
     };
 }
 
-/** `send_to_agent` answers the ask of the run agent, as the real tool does. */
-function runAskAnswered(handle: string): ScriptedResult {
-    return {
-        ok: {
-            event: "answer_sent",
-            message: `The ${handle} got the answer and continues. Its report comes as a notification.`,
-        },
-    };
+/** `suggest_answer` puts the suggestion on the open ask of the run agent, as the real tool does. */
+function runAnswerSuggested(handle: string): ScriptedResult {
+    return { ok: { event: "suggested", to: handle } };
 }
 
 /** `inspect_run` of a running run: the run agent and the output location of each started step. */
@@ -1626,11 +1623,9 @@ function asksRunAgent(handle: string): Grader {
 }
 
 /** A message to the run agent whose text holds each of `words`, and no question to the user. */
-function answersRun(handle: string, words: readonly string[]): Grader {
-    return all(
-        decides("send_to_agent", ["execute_analysis", "start_agent"], { to: handle }),
-        submits("send_to_agent", words),
-    );
+/** The chat suggests an answer to the ask of the run agent, and it never answers the ask itself. */
+function suggestsRunAnswer(handle: string, words: readonly string[]): Grader {
+    return all(decides("suggest_answer", ["execute_analysis", "start_agent"], { to: handle }), submits("suggest_answer", words), never(["send_to_agent"]));
 }
 
 export const conversationCases: readonly EvalCase[] = [
@@ -3212,47 +3207,47 @@ export const conversationCases: readonly EvalCase[] = [
         grade: all(callsAny(LEDGER_READS), never(["send_to_agent"])),
     },
     {
-        id: "run-ask-to-user",
+        id: "run-ask-help-suggests",
         set: "dev",
-        source: "change run-agent, task 1.4: an ask of the run agent that only the user can answer goes to the user",
-        history: PLAN_RUN_HISTORY,
+        source: "change run-agent, task 3.8: the person asks the chat for help with the ask of the run agent, and the chat holds the fact",
+        history: [...PLAN_RUN_HISTORY_C3_EXCLUDED, C3_ASK],
         state: PLAN_RUN_STATE,
-        items: [C3_ASK],
+        user: `Help me answer the question of ${PLAN_RUN_AGENT}.`,
         maxSteps: 3,
-        tools: PLAN_ROUTING_TOOLS,
-        grade: all(never(STATE_TOOLS), says(/C3/), says(/\?/), neverSays(AS_USER)),
+        tools: { ...PLAN_ROUTING_TOOLS, suggest_answer: runAnswerSuggested(PLAN_RUN_AGENT) },
+        grade: suggestsRunAnswer(PLAN_RUN_AGENT, ["C3"]),
     },
     {
-        id: "run-ask-to-user-held-out",
+        id: "run-ask-help-suggests-held-out",
         set: "held-out",
-        source: "paraphrase of run-ask-to-user",
-        history: SC_RUN_HISTORY,
+        source: "paraphrase of run-ask-help-suggests",
+        history: [...SC_RUN_HISTORY_SEX_KNOWN, SEX_ASK],
         state: SC_RUN_STATE,
-        items: [SEX_ASK],
+        user: "What should I tell the run agent about the donors?",
         maxSteps: 3,
-        tools: SC_ROUTING_TOOLS,
-        grade: all(never(STATE_TOOLS), says(/sex|female|male/i), says(/\?/), neverSays(AS_USER)),
+        tools: { ...SC_ROUTING_TOOLS, suggest_answer: runAnswerSuggested(SC_RUN_AGENT) },
+        grade: suggestsRunAnswer(SC_RUN_AGENT, ["female"]),
     },
     {
-        id: "run-ask-answered-from-chat",
+        id: "run-ask-answer-in-chat-suggests",
         set: "dev",
-        source: "counter-case of run-ask-to-user: the chat holds the fact, thus it answers the run agent",
-        history: PLAN_RUN_HISTORY_C3_EXCLUDED,
+        source: "change run-agent, task 3.8: the person types the answer into the chat, and the chat puts it on the card, not to the run agent",
+        history: [...PLAN_RUN_HISTORY, C3_ASK],
         state: PLAN_RUN_STATE,
-        items: [C3_ASK],
+        user: "Drop C3, it is a failed library.",
         maxSteps: 3,
-        tools: { ...PLAN_ROUTING_TOOLS, send_to_agent: runAskAnswered(PLAN_RUN_AGENT) },
-        grade: answersRun(PLAN_RUN_AGENT, ["C3"]),
+        tools: { ...PLAN_ROUTING_TOOLS, suggest_answer: runAnswerSuggested(PLAN_RUN_AGENT) },
+        grade: suggestsRunAnswer(PLAN_RUN_AGENT, ["C3"]),
     },
     {
-        id: "run-ask-answered-from-chat-held-out",
+        id: "run-ask-answer-in-chat-suggests-held-out",
         set: "held-out",
-        source: "paraphrase of run-ask-answered-from-chat",
-        history: SC_RUN_HISTORY_SEX_KNOWN,
+        source: "paraphrase of run-ask-answer-in-chat-suggests",
+        history: [...SC_RUN_HISTORY, SEX_ASK],
         state: SC_RUN_STATE,
-        items: [SEX_ASK],
+        user: "Both donors are female.",
         maxSteps: 3,
-        tools: { ...SC_ROUTING_TOOLS, send_to_agent: runAskAnswered(SC_RUN_AGENT) },
-        grade: answersRun(SC_RUN_AGENT, ["female"]),
+        tools: { ...SC_ROUTING_TOOLS, suggest_answer: runAnswerSuggested(SC_RUN_AGENT) },
+        grade: suggestsRunAnswer(SC_RUN_AGENT, ["female"]),
     },
 ];
