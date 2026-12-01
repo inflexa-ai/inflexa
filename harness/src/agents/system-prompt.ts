@@ -13,7 +13,7 @@
  *   scientific stance and the hard guardrails (never fabricate, never oversell,
  *   never hide uncertainty, confidentiality, prompt-injection defense) bind a
  *   headless agent exactly as they bind the user-facing one. The run
- *   synthesizer and the report builder author user-facing scientific claims
+ *   agent and the report builder author user-facing scientific claims
  *   without a human in their loop — they are the last agents that should be
  *   free to fabricate.
  *

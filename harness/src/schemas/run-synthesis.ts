@@ -1,12 +1,12 @@
 /**
  * Run synthesis schema — cross-step findings grounded in literature.
  *
- * Produced by the synthesis step after all sandbox steps complete.
+ * Produced by the run agent after the steps of the run end.
  * Combines computational findings from step summaries with the literature
- * evidence of the lookups of the synthesizer.
+ * evidence of the lookups of the run agent.
  *
- * This schema is the synthesizer's output contract: it is emitted as the
- * `submit_synthesis` tool's arg schema, so every field's meaning must live in
+ * This schema is the output contract of the run agent: it is emitted in the
+ * arg schema of its `submit` tool, so every field's meaning must live in
  * `.describe()` — a JSDoc comment here reaches no model.
  */
 
@@ -181,7 +181,7 @@ export type LiteratureReference = z.infer<typeof LiteratureReferenceSchema>;
 export type KeyReference = z.infer<typeof KeyReferenceSchema>;
 export type MethodReference = z.infer<typeof MethodReferenceSchema>;
 
-/** The synthesis that the synthesizer submits. The host stamps the run id, thus the model never types it. */
+/** The synthesis that the run agent submits. The host stamps the run id, thus the model never types it. */
 export const SynthesisDraftSchema = RunSynthesisSchema.omit({ runId: true });
 
 export type SynthesisDraft = z.infer<typeof SynthesisDraftSchema>;

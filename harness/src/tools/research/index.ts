@@ -1,6 +1,6 @@
 /**
  * Research barrel — dependency-bearing planning, run inspection, the
- * analogical-reasoner sub-agent, the lookups of the run synthesizer,
+ * analogical-reasoner sub-agent, the lookups of the run agent,
  * developer-docs lookup, and the cross-domain search tools the
  * analogical-reasoner uses.
  * Dep-bearing tools are factory closures (`createXTool(deps)`); pure tools
