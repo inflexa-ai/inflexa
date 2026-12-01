@@ -155,19 +155,21 @@ export type CheckResponse = z.infer<typeof CheckResponseSchema>;
 
 export const RenderResponseSchema = z.looseObject({
     ok: z.literal(true),
-    snapshot: SnapshotRefSchema,
+    snapshot: SnapshotRefSchema.optional(),
     template: z.looseObject({
         id: z.string(),
         version: z.string(),
         label: z.string(),
-        /** The method the script runs: the substitute when the template is one. */
-        method: MethodRefSchema,
+        /** The method the script runs: the substitute when the template is one. Absent for a custom template with no catalog method. */
+        method: MethodRefSchema.optional(),
         /** The method of record when the template is a declared substitute. */
         substitute_for: MethodRefSchema.optional(),
         language: z.string(),
     }),
     /** The script with each local slot as its marker `{{name}}`. The host binds the local values before it writes the file. */
     script: z.string(),
+    /** Optional companion files staged alongside the rendered entrypoint script. */
+    files: z.array(z.object({ path: z.string(), content: z.string() })).optional(),
     /** A local slot entry has no value: the host binds it. */
     slots: z.array(
         z.looseObject({
@@ -181,9 +183,9 @@ export const RenderResponseSchema = z.looseObject({
     ),
     /** The local slots the host must bind: each marker still in `script`. */
     local_slots: z.array(z.string()).optional(),
-    environment: z.looseObject({ match: z.string() }),
-    syntax: z.looseObject({ status: z.string() }),
-    outputs: z.array(z.looseObject({ name: z.string(), path: z.string(), description: z.string().optional() })),
+    environment: z.looseObject({ match: z.string() }).optional(),
+    syntax: z.looseObject({ status: z.string() }).optional(),
+    outputs: z.array(z.looseObject({ name: z.string(), path: z.string(), description: z.string().optional() })).default([]),
 });
 export type RenderResponse = z.infer<typeof RenderResponseSchema>;
 
@@ -234,8 +236,8 @@ export const TemplateContractSchema = z.looseObject({
     id: z.string(),
     version: z.string(),
     label: z.string(),
-    /** The catalog id of the method the script runs. */
-    method: z.string(),
+    /** The catalog id of the method the script runs. Absent for a custom template with no catalog method. */
+    method: z.string().optional(),
     /** The catalog id of the method of record when the template is a declared substitute. */
     substitute_for: z.string().optional(),
     language: z.string(),
@@ -270,7 +272,7 @@ export const TemplateContractSchema = z.looseObject({
         )
         .optional(),
     inputs: z.array(TemplateInputSchema).optional(),
-    outputs: z.array(z.looseObject({ name: z.string(), path: z.string(), description: z.string().optional() })),
+    outputs: z.array(z.looseObject({ name: z.string(), path: z.string(), description: z.string().optional() })).default([]),
     /** The input requirements in prose, from the applicability of the template. */
     notes: z.string().optional(),
 });

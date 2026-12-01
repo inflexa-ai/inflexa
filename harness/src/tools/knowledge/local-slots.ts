@@ -209,3 +209,93 @@ export function bindLocalSlots(
     }));
     return { ok: true, script: bound, slots: located };
 }
+
+export type RenderedTemplateSlot = {
+    readonly name: string;
+    readonly value: LocalSlotValue;
+    readonly source: "caller" | "default" | "pinned";
+    readonly adaptable: boolean;
+    readonly default_source?: string;
+    readonly lines: readonly number[];
+};
+
+export type RenderAllSlotsResult =
+    | { readonly ok: false; readonly issues: readonly LocalSlotIssue[] }
+    | { readonly ok: true; readonly script: string; readonly slots: readonly RenderedTemplateSlot[] };
+
+export function renderAllSlots(
+    template: { readonly language: string; readonly parameters: readonly TemplateParameter[] },
+    script: string,
+    callerValues: Readonly<Record<string, unknown>>,
+): RenderAllSlotsResult {
+    const issues: LocalSlotIssue[] = [];
+    const byName = new Map(template.parameters.map((parameter) => [parameter.name, parameter]));
+    const adaptableNames = template.parameters.filter((parameter) => parameter.adaptable).map((parameter) => parameter.name);
+    for (const name of Object.keys(callerValues)) {
+        const parameter = byName.get(name);
+        if (!parameter) {
+            issues.push({ slot: name, reason: "the template has no such slot", permitted: adaptableNames });
+        } else if (!parameter.adaptable) {
+            issues.push({ slot: name, reason: "the slot is pinned and cannot be set by the caller", permitted: adaptableNames });
+        }
+    }
+    const values = new Map<string, LocalSlotValue>();
+    const slots: RenderedTemplateSlot[] = [];
+    for (const parameter of template.parameters) {
+        if (!parameter.adaptable) {
+            if (parameter.default === undefined) {
+                issues.push({ slot: parameter.name, reason: "the pinned slot has no default value" });
+                continue;
+            }
+            values.set(parameter.name, parameter.default);
+            slots.push({
+                name: parameter.name,
+                value: parameter.default,
+                source: "pinned",
+                adaptable: false,
+                default_source: parameter.default_source,
+                lines: [],
+            });
+            continue;
+        }
+        const given = callerValues[parameter.name];
+        if (given !== undefined) {
+            const issue = validateLocalSlot(parameter, given);
+            if (issue) {
+                issues.push(issue);
+                continue;
+            }
+            const value = LocalSlotValueSchema.parse(given);
+            values.set(parameter.name, value);
+            slots.push({ name: parameter.name, value, source: "caller", adaptable: true, lines: [] });
+        } else if (parameter.default !== undefined) {
+            values.set(parameter.name, parameter.default);
+            slots.push({
+                name: parameter.name,
+                value: parameter.default,
+                source: "default",
+                adaptable: true,
+                default_source: parameter.default_source,
+                lines: [],
+            });
+        } else if (parameter.required !== false) {
+            issues.push({ slot: parameter.name, reason: "the slot is required and has no value" });
+        }
+    }
+    if (issues.length > 0) return { ok: false, issues };
+    const rendered =
+        // oxlint-disable-next-line eslint-js/no-restricted-syntax -- the {{name}} placeholders are the template grammar of the contract; the capture names the slot to bind.
+        script.replace(/\{\{([a-z][a-z0-9_]*)\}\}/g, (whole, name: string) => {
+            const parameter = byName.get(name);
+            if (!parameter) return whole;
+            const value = values.get(name);
+            return value === undefined ? absentLiteral(template.language, parameter.type) : literal(template.language, parameter, value);
+        });
+    const sourceLines = script.split("\n");
+    const renderedLineCount = rendered.split("\n").length;
+    const located = slots.map((entry) => ({
+        ...entry,
+        lines: sourceLines.flatMap((line, index) => (line.includes(slotMarker(entry.name)) && index < renderedLineCount ? [index + 1] : [])),
+    }));
+    return { ok: true, script: rendered, slots: located };
+}

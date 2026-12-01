@@ -115,6 +115,27 @@ export type { CatalogGap, CatalogGapReason, ResolvedAgent, ResolvedCatalog } fro
 export { createInMemoryCatalog, createInMemorySkillStore } from "./catalog/memory.js";
 export type { InMemoryCatalogContent, InMemorySkill } from "./catalog/memory.js";
 export { createDirectorySkillStore, parseSkillFrontmatter, scanSkillRoots } from "./catalog/skill-files.js";
+export {
+    CUSTOM_TEMPLATE_PREFIX,
+    EMPTY_TEMPLATE_CATALOG,
+    METHOD_ID_RE,
+    TEMPLATE_ID_RE,
+    formatCustomTemplateRef,
+    isCustomTemplateRef,
+    parseCustomTemplateRef,
+    templateSourceOf,
+} from "./catalog/templates.js";
+export type { CustomTemplateSummary, CustomTemplateVersion, ParsedCustomTemplateRef, TemplateCatalog, TemplateSourceKind } from "./catalog/templates.js";
+export {
+    SUPPORTED_SLOT_TYPES,
+    buildCustomTemplateVersion,
+    extractTemplateMarkers,
+    inferLanguageFromFilename,
+    parseTemplateMarkdown,
+} from "./catalog/template-files.js";
+export type { BuildCustomTemplateInput, BuildCustomTemplateResult, ParsedTemplateMarkdown, SupportedSlotType, TemplateGap } from "./catalog/template-files.js";
+export { createInMemoryTemplateCatalog } from "./catalog/memory.js";
+export type { InMemoryTemplateCatalog } from "./catalog/memory.js";
 export type { ScannedSkill, SkillFrontmatterProblem, SkillRootProblem } from "./catalog/skill-files.js";
 export { CONNECTOR_IDS, describeConnectors } from "./connectors/registry.js";
 export type { ConnectorCategory, CredentialSlot } from "./connectors/registry.js";
@@ -208,9 +229,20 @@ export {
     createKnowledgeRecommendTool,
     createKnowledgeCheckTool,
     createKnowledgeTools,
+    createTemplateRouter,
     knowledgeToolDefinitionHash,
+    renderAllSlots,
+    renderCustomTemplate,
 } from "./tools/knowledge/index.js";
-export type { KnowledgeClient, KnowledgeSituation, HttpKnowledgeClientConfig, TemplateSource } from "./tools/knowledge/index.js";
+export type {
+    KnowledgeClient,
+    KnowledgeSituation,
+    HttpKnowledgeClientConfig,
+    TemplateContract,
+    TemplateParameter,
+    TemplateRouterOpts,
+    TemplateSource,
+} from "./tools/knowledge/index.js";
 export type { Tool, ToolDefinition, ToolContext, ToolError } from "./tools/define-tool.js";
 export { viewText, viewJson, viewCode, viewFields } from "./tools/tool-view.js";
 export type { ToolCallView, ViewText, ViewJson, ViewCode, ViewFields, ViewLeaf, ViewValue } from "./tools/tool-view.js";
