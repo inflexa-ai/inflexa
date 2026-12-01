@@ -61,7 +61,7 @@ import { bootState } from "./boot.ts";
 import { notify } from "./notice.ts";
 import { chatStatus, setChatStatus, setModelRetry } from "./status.ts";
 import { publishThreadRow } from "./thread.ts";
-import type { MessageDelivery, OpenableEntry, Part, PlanCardStepView } from "../../types/session.ts";
+import type { LiveToolCallPart, MessageDelivery, OpenableEntry, Part, PlanCardStepView } from "../../types/session.ts";
 
 // The chat's hot state — the message list, the in-flight streaming buffer, and the last error —
 // held here (not inside `app.tsx`) so the holder of the state is decoupled from its renderer, the
@@ -1320,7 +1320,15 @@ const AGENT_PROGRESS_KIND = "agent.progress";
 const INSTANCE_SOURCE_PREFIX = "instance:";
 
 /**
- * Write the progress of an agent instance as the activity line of the newest call that sends to it. A later note
+ * True for a call whose turn of the instance still runs: a call in flight, or a call in the background that runs. An
+ * answer to a question ends at once, thus it has no turn to report on.
+ */
+function runsTurnOfAgent(part: LiveToolCallPart): boolean {
+    return part.outcome === undefined || (part.outcome === "backgrounded" && (part.backgroundState ?? "running") === "running");
+}
+
+/**
+ * Write the progress of an agent instance as the activity line of the newest call that sends to it, whose turn runs. A later note
  * replaces the line, the same as the harness merges the notes into one item. The kind of the sender comes from the
  * agent list of the thread. A sender that the list does not hold yet goes to the newest call to any instance.
  */
@@ -1335,7 +1343,7 @@ function applyAgentProgress(source: string, state: ThreadItemState, text: string
             const part = msg.parts[pi];
             if (part?.type !== "tool-call") continue;
             const target = agentKindOfTool(part.toolName);
-            if (target === undefined || (kind !== undefined && target !== kind)) continue;
+            if (target === undefined || (kind !== undefined && target !== kind) || !runsTurnOfAgent(part)) continue;
             setToolActivity(msg.id, part.toolCallId, text);
             return;
         }

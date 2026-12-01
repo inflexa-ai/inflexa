@@ -2263,6 +2263,41 @@ describe("the stream of the thread is the one writer of the live state", () => {
         ]);
     });
 
+    test("a progress note after an answer goes to the call whose turn runs, not to the answer", async () => {
+        const agents = [{ handle: "planner", kind: "planner" as const, threadId: "planner-1", state: "working" as const, generation: 0 }];
+        const base = fakeServer(done(), async (emit) => {
+            await emit({ type: "tool-started", source: ROOT, toolUseId: "tool-ask", name: "generate_plan" });
+            await emit({
+                type: "tool-finished",
+                source: ROOT,
+                toolUseId: "tool-ask",
+                name: "generate_plan",
+                outcome: "backgrounded",
+                backgroundCallId: "call-1",
+            });
+            // The answer to the question of the planner ends at once and starts no turn.
+            await emit({ type: "tool-started", source: ROOT, toolUseId: "tool-answer", name: "generate_plan" });
+            await emit({ type: "tool-finished", source: ROOT, toolUseId: "tool-answer", name: "generate_plan", outcome: "ok" });
+        });
+        const server: FakeServer = { ...base, fetchAgents: () => okAsync({ agents, total: 1, page: 0, perPage: 1, hasMore: false }) };
+        await run(server, "plan it");
+        setAgentInstances(agents);
+        await server.event({
+            type: "item",
+            itemId: "agent.progress:planner-1:1",
+            kind: "agent.progress",
+            source: "instance:planner-1",
+            display: { title: "planner works", detail: "writes the plan" },
+            state: "queued",
+            cursor: "c9",
+        });
+        const calls = messages.flatMap((m) => m.parts).filter(isToolCall);
+        expect(calls.map((call) => [call.toolCallId, call.activity])).toEqual([
+            ["tool-ask", "writes the plan"],
+            ["tool-answer", undefined],
+        ]);
+    });
+
     test("an attention event names why the open thread waits, and null clears it", async () => {
         const server = fakeServer(done());
         void openThreadStream(AID, SID, server);
