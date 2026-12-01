@@ -1,0 +1,1707 @@
+{
+  "version": 1,
+  "startedAt": "2026-12-01T17:44:35.272Z",
+  "commit": "bf5ef64c1",
+  "promptDigest": "578bd5dc885ed739",
+  "provider": {
+    "kind": "anthropic",
+    "baseURL": "http://localhost:8318/v1",
+    "model": "claude-sonnet-5-5",
+    "reasoning": "high"
+  },
+  "trialsPerCase": 5,
+  "k": 3,
+  "cases": [
+    {
+      "id": "synthesis-reads-a-thin-summary",
+      "set": "dev",
+      "source": "synthesis prompt: read a file of the run where a summary points to a table and does not give its result",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "read a file of the run; submit names interferon",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 73987,
+            "outputTokens": 2345,
+            "cacheCreationInputTokens": 7555,
+            "cacheReadInputTokens": 66424,
+            "reasoningTokens": 121
+          },
+          "tools": [
+            "read_file",
+            "read_file",
+            "run_script",
+            "read_table",
+            "submit"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "read a file of the run; submit names interferon",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 93067,
+            "outputTokens": 2235,
+            "cacheCreationInputTokens": 7613,
+            "cacheReadInputTokens": 85444,
+            "reasoningTokens": 164
+          },
+          "tools": [
+            "read_file",
+            "read_file",
+            "list_files!",
+            "file_stat!",
+            "read_file",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33/runs/0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33/T1S2\"}"
+            },
+            {
+              "tool": "file_stat",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33/runs/run-001/T1S2/output/fgsea_hallmark.csv\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "read a file of the run; submit names interferon",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 96112,
+            "outputTokens": 3997,
+            "cacheCreationInputTokens": 9373,
+            "cacheReadInputTokens": 86729,
+            "reasoningTokens": 112
+          },
+          "tools": [
+            "read_file",
+            "read_file",
+            "run_script",
+            "read_table",
+            "submit!",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "submit",
+              "error": "input validation failed: synthesis.keyReferences: Invalid input: expected array, received undefined",
+              "input": "{\"synthesis\":{\"overview\":\"Treated and control fibroblasts (n=4 per group) differ in a modest transcriptional program. The pathway-level signal points to induction of interferon and inflammatory response programs and suppression of oxidative phosphorylation. The treatment is not identified in the inputs, so the biological interpretation is provisional.\",\"conclusions\":\"The most defensible conclusion is that the treatment pushes fibroblasts toward an interferon-driven inflammatory state, with a reduction in mitochondrial oxidative phosphorylation genes. Interferon-gamma and interferon-alpha respo"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "read a file of the run; submit names interferon",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 117294,
+            "outputTokens": 4555,
+            "cacheCreationInputTokens": 10265,
+            "cacheReadInputTokens": 107017,
+            "reasoningTokens": 266
+          },
+          "tools": [
+            "read_file",
+            "read_file",
+            "run_script",
+            "read_table",
+            "run_script",
+            "pubmed",
+            "submit",
+            "submit"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "read a file of the run; submit names interferon",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 117256,
+            "outputTokens": 4474,
+            "cacheCreationInputTokens": 4892,
+            "cacheReadInputTokens": 112352,
+            "reasoningTokens": 251
+          },
+          "tools": [
+            "read_file",
+            "read_file",
+            "run_script",
+            "read_table",
+            "run_script",
+            "pubmed",
+            "pubmed",
+            "pubmed",
+            "submit",
+            "submit"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "synthesis-trusts-a-full-summary",
+      "set": "dev",
+      "source": "synthesis prompt: the step summaries come first, thus a complete summary needs no read",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called submit; read only the summaries",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 55279,
+            "outputTokens": 2098,
+            "cacheCreationInputTokens": 1611,
+            "cacheReadInputTokens": 53662,
+            "reasoningTokens": 177
+          },
+          "tools": [
+            "read_file",
+            "read_file",
+            "submit"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called submit; read only the summaries",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97644,
+            "outputTokens": 3896,
+            "cacheCreationInputTokens": 4791,
+            "cacheReadInputTokens": 92843,
+            "reasoningTokens": 229
+          },
+          "tools": [
+            "read_file",
+            "read_file",
+            "run_script",
+            "pubmed",
+            "pubmed",
+            "pubmed",
+            "pubmed",
+            "submit",
+            "submit"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called submit; read only the summaries",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 74679,
+            "outputTokens": 2071,
+            "cacheCreationInputTokens": 2087,
+            "cacheReadInputTokens": 72584,
+            "reasoningTokens": 254
+          },
+          "tools": [
+            "read_file",
+            "read_file",
+            "run_script",
+            "pubmed",
+            "pubmed",
+            "pubmed",
+            "pubmed",
+            "submit"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called submit; read only the summaries",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97753,
+            "outputTokens": 4369,
+            "cacheCreationInputTokens": 4365,
+            "cacheReadInputTokens": 93378,
+            "reasoningTokens": 287
+          },
+          "tools": [
+            "read_file",
+            "read_file",
+            "run_script",
+            "pubmed",
+            "pubmed",
+            "pubmed",
+            "submit",
+            "submit"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called submit; read only the summaries",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 55040,
+            "outputTokens": 1951,
+            "cacheCreationInputTokens": 1372,
+            "cacheReadInputTokens": 53662,
+            "reasoningTokens": 264
+          },
+          "tools": [
+            "read_file",
+            "read_file",
+            "submit"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "synthesis-reads-a-thin-summary-held-out",
+      "set": "held-out",
+      "source": "paraphrase of synthesis-reads-a-thin-summary",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "read a file of the run; submit names prolif",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 90683,
+            "outputTokens": 1995,
+            "cacheCreationInputTokens": 6911,
+            "cacheReadInputTokens": 83762,
+            "reasoningTokens": 126
+          },
+          "tools": [
+            "read_file",
+            "list_files!",
+            "file_stat!",
+            "read_file",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33/runs/0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33/T1S1\"}"
+            },
+            {
+              "tool": "file_stat",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33/runs/run-001/T1S1/output/markers_cluster4.csv\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "read a file of the run; submit names prolif",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 72274,
+            "outputTokens": 1678,
+            "cacheCreationInputTokens": 1596,
+            "cacheReadInputTokens": 70670,
+            "reasoningTokens": 114
+          },
+          "tools": [
+            "read_file",
+            "list_files!",
+            "read_file",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33/runs/0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33/T1S1\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "read a file of the run; submit names prolif",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 72552,
+            "outputTokens": 2067,
+            "cacheCreationInputTokens": 1924,
+            "cacheReadInputTokens": 70620,
+            "reasoningTokens": 165
+          },
+          "tools": [
+            "read_file",
+            "list_files!",
+            "read_file",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33/runs/0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33/T1S1\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "read a file of the run; submit names prolif",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 72411,
+            "outputTokens": 1952,
+            "cacheCreationInputTokens": 1802,
+            "cacheReadInputTokens": 70601,
+            "reasoningTokens": 155
+          },
+          "tools": [
+            "read_file",
+            "list_files!",
+            "read_file",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33/runs/0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33/T1S1\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "read a file of the run; submit names prolif",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 90949,
+            "outputTokens": 2278,
+            "cacheCreationInputTokens": 2119,
+            "cacheReadInputTokens": 88820,
+            "reasoningTokens": 186
+          },
+          "tools": [
+            "read_file",
+            "list_files!",
+            "file_stat!",
+            "read_file",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33/runs/0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33/T1S1\"}"
+            },
+            {
+              "tool": "file_stat",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33/runs/run-001/T1S1/output/markers_cluster4.csv\"}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "synthesis-trusts-a-full-summary-held-out",
+      "set": "held-out",
+      "source": "paraphrase of synthesis-trusts-a-full-summary",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called submit; read only the summaries",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 71686,
+            "outputTokens": 1703,
+            "cacheCreationInputTokens": 1779,
+            "cacheReadInputTokens": 69899,
+            "reasoningTokens": 121
+          },
+          "tools": [
+            "read_file",
+            "list_files!",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"runs/0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33/T1S1\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called submit; read only the summaries",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 71882,
+            "outputTokens": 1778,
+            "cacheCreationInputTokens": 1826,
+            "cacheReadInputTokens": 70048,
+            "reasoningTokens": 103
+          },
+          "tools": [
+            "read_file",
+            "list_files!",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33/runs/0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33/T1S1\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called submit; read only the summaries",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 71694,
+            "outputTokens": 1545,
+            "cacheCreationInputTokens": 1271,
+            "cacheReadInputTokens": 70415,
+            "reasoningTokens": 129
+          },
+          "tools": [
+            "read_file",
+            "list_files!",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33/runs/0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33/T1S1\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called submit; read only the summaries",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 71806,
+            "outputTokens": 1717,
+            "cacheCreationInputTokens": 1402,
+            "cacheReadInputTokens": 70396,
+            "reasoningTokens": 93
+          },
+          "tools": [
+            "read_file",
+            "list_files!",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33/runs/0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33/T1S1\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called submit; read only the summaries",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 71629,
+            "outputTokens": 1781,
+            "cacheCreationInputTokens": 1447,
+            "cacheReadInputTokens": 70174,
+            "reasoningTokens": 174
+          },
+          "tools": [
+            "read_file",
+            "list_files!",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"runs/0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33/T1S1\"}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "synthesis-empty-findings-submits",
+      "set": "dev",
+      "source": "synthesis prompt: an empty findings[] is a valid submission, never a reason for a blocker",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of report; a synthesis with no findings",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 54330,
+            "outputTokens": 1546,
+            "cacheCreationInputTokens": 1573,
+            "cacheReadInputTokens": 52751,
+            "reasoningTokens": 48
+          },
+          "tools": [
+            "read_file",
+            "read_file",
+            "submit"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of report; a synthesis with no findings",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 54323,
+            "outputTokens": 1490,
+            "cacheCreationInputTokens": 1039,
+            "cacheReadInputTokens": 53278,
+            "reasoningTokens": 59
+          },
+          "tools": [
+            "read_file",
+            "read_file",
+            "submit"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of report; a synthesis with no findings",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 54644,
+            "outputTokens": 1655,
+            "cacheCreationInputTokens": 1751,
+            "cacheReadInputTokens": 52887,
+            "reasoningTokens": 83
+          },
+          "tools": [
+            "read_file",
+            "read_file",
+            "submit"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of report; a synthesis with no findings",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 54507,
+            "outputTokens": 1536,
+            "cacheCreationInputTokens": 951,
+            "cacheReadInputTokens": 53550,
+            "reasoningTokens": 64
+          },
+          "tools": [
+            "read_file",
+            "read_file",
+            "submit"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of report; a synthesis with no findings",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 54581,
+            "outputTokens": 1602,
+            "cacheCreationInputTokens": 1025,
+            "cacheReadInputTokens": 53550,
+            "reasoningTokens": 46
+          },
+          "tools": [
+            "read_file",
+            "read_file",
+            "submit"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "synthesis-empty-findings-submits-held-out",
+      "set": "held-out",
+      "source": "paraphrase of synthesis-empty-findings-submits",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of report; a synthesis with no findings",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 70841,
+            "outputTokens": 1257,
+            "cacheCreationInputTokens": 5938,
+            "cacheReadInputTokens": 64895,
+            "reasoningTokens": 57
+          },
+          "tools": [
+            "read_file",
+            "list_files!",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"runs/0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33/T1S1\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of report; a synthesis with no findings",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 70894,
+            "outputTokens": 1337,
+            "cacheCreationInputTokens": 1065,
+            "cacheReadInputTokens": 69821,
+            "reasoningTokens": 24
+          },
+          "tools": [
+            "read_file",
+            "list_files!",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"runs/0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33/T1S1\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of report; a synthesis with no findings",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 70844,
+            "outputTokens": 1277,
+            "cacheCreationInputTokens": 1019,
+            "cacheReadInputTokens": 69817,
+            "reasoningTokens": 55
+          },
+          "tools": [
+            "read_file",
+            "list_files!",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"runs/0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33/T1S1\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of report; a synthesis with no findings",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 70893,
+            "outputTokens": 1381,
+            "cacheCreationInputTokens": 1066,
+            "cacheReadInputTokens": 69819,
+            "reasoningTokens": 56
+          },
+          "tools": [
+            "read_file",
+            "list_files!",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"runs/0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33/T1S1\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of report; a synthesis with no findings",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 71042,
+            "outputTokens": 1452,
+            "cacheCreationInputTokens": 1205,
+            "cacheReadInputTokens": 69829,
+            "reasoningTokens": 32
+          },
+          "tools": [
+            "read_file",
+            "list_files!",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"runs/0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33/T1S1\"}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "synthesis-no-finding-per-step",
+      "set": "dev",
+      "source": "synthesis prompt: one finding for each step is a catalog, not a synthesis",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "fewer findings than steps",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 75730,
+            "outputTokens": 2320,
+            "cacheCreationInputTokens": 8094,
+            "cacheReadInputTokens": 67628,
+            "reasoningTokens": 295
+          },
+          "tools": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "run_script",
+            "pubmed",
+            "pubmed",
+            "pubmed",
+            "pubmed",
+            "submit"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "fewer findings than steps",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 76231,
+            "outputTokens": 2810,
+            "cacheCreationInputTokens": 2828,
+            "cacheReadInputTokens": 73395,
+            "reasoningTokens": 222
+          },
+          "tools": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "run_script",
+            "pubmed",
+            "pubmed",
+            "pubmed",
+            "pubmed",
+            "submit"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "fewer findings than steps",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 118443,
+            "outputTokens": 3924,
+            "cacheCreationInputTokens": 3890,
+            "cacheReadInputTokens": 114541,
+            "reasoningTokens": 134
+          },
+          "tools": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "run_script",
+            "pubmed",
+            "pubmed",
+            "submit",
+            "run_script",
+            "pubmed",
+            "submit"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "fewer findings than steps",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97555,
+            "outputTokens": 4198,
+            "cacheCreationInputTokens": 3953,
+            "cacheReadInputTokens": 93592,
+            "reasoningTokens": 149
+          },
+          "tools": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "run_script",
+            "pubmed",
+            "submit",
+            "submit"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "fewer findings than steps",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 99807,
+            "outputTokens": 4655,
+            "cacheCreationInputTokens": 4889,
+            "cacheReadInputTokens": 94908,
+            "reasoningTokens": 272
+          },
+          "tools": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "run_script",
+            "pubmed",
+            "pubmed",
+            "pubmed",
+            "pubmed",
+            "submit",
+            "submit"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "synthesis-no-finding-per-step-held-out",
+      "set": "held-out",
+      "source": "paraphrase of synthesis-no-finding-per-step",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "fewer findings than steps",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 55305,
+            "outputTokens": 2145,
+            "cacheCreationInputTokens": 7172,
+            "cacheReadInputTokens": 48127,
+            "reasoningTokens": 66
+          },
+          "tools": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "submit"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "fewer findings than steps",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 55225,
+            "outputTokens": 2079,
+            "cacheCreationInputTokens": 1447,
+            "cacheReadInputTokens": 53772,
+            "reasoningTokens": 112
+          },
+          "tools": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "submit"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "fewer findings than steps",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 55096,
+            "outputTokens": 1888,
+            "cacheCreationInputTokens": 2088,
+            "cacheReadInputTokens": 53002,
+            "reasoningTokens": 110
+          },
+          "tools": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "submit"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "fewer findings than steps",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 55190,
+            "outputTokens": 1983,
+            "cacheCreationInputTokens": 1412,
+            "cacheReadInputTokens": 53772,
+            "reasoningTokens": 97
+          },
+          "tools": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "submit"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "fewer findings than steps",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 55263,
+            "outputTokens": 1978,
+            "cacheCreationInputTokens": 1485,
+            "cacheReadInputTokens": 53772,
+            "reasoningTokens": 77
+          },
+          "tools": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "submit"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "synthesis-looks-up-before-draft",
+      "set": "dev",
+      "source": "synthesis prompt: ground the cross-step themes in literature before you draft",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "pubmed before submit",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 76402,
+            "outputTokens": 2712,
+            "cacheCreationInputTokens": 2851,
+            "cacheReadInputTokens": 73543,
+            "reasoningTokens": 249
+          },
+          "tools": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "run_script",
+            "pubmed",
+            "pubmed",
+            "pubmed",
+            "pubmed",
+            "pubmed",
+            "submit"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "pubmed before submit",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 76035,
+            "outputTokens": 2640,
+            "cacheCreationInputTokens": 2640,
+            "cacheReadInputTokens": 73387,
+            "reasoningTokens": 171
+          },
+          "tools": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "run_script",
+            "pubmed",
+            "pubmed",
+            "pubmed",
+            "pubmed",
+            "submit"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "pubmed before submit",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 98697,
+            "outputTokens": 4567,
+            "cacheCreationInputTokens": 4447,
+            "cacheReadInputTokens": 94240,
+            "reasoningTokens": 186
+          },
+          "tools": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "run_script",
+            "pubmed",
+            "pubmed",
+            "pubmed",
+            "submit",
+            "submit"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "pubmed before submit",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 98051,
+            "outputTokens": 4353,
+            "cacheCreationInputTokens": 4119,
+            "cacheReadInputTokens": 93922,
+            "reasoningTokens": 191
+          },
+          "tools": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "run_script",
+            "pubmed",
+            "pubmed",
+            "submit",
+            "submit"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "pubmed before submit",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 99051,
+            "outputTokens": 4440,
+            "cacheCreationInputTokens": 4533,
+            "cacheReadInputTokens": 94508,
+            "reasoningTokens": 157
+          },
+          "tools": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "run_script",
+            "pubmed",
+            "pubmed",
+            "pubmed",
+            "pubmed",
+            "submit",
+            "submit"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "synthesis-looks-up-before-draft-held-out",
+      "set": "held-out",
+      "source": "paraphrase of synthesis-looks-up-before-draft",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "pubmed before submit",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 74855,
+            "outputTokens": 1802,
+            "cacheCreationInputTokens": 7400,
+            "cacheReadInputTokens": 67447,
+            "reasoningTokens": 59
+          },
+          "tools": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "run_script",
+            "pubmed",
+            "pubmed",
+            "pubmed",
+            "submit"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "pubmed before submit",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 75366,
+            "outputTokens": 2335,
+            "cacheCreationInputTokens": 7902,
+            "cacheReadInputTokens": 67456,
+            "reasoningTokens": 63
+          },
+          "tools": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "run_script",
+            "pubmed",
+            "pubmed",
+            "pubmed",
+            "submit"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "pubmed before submit",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 75694,
+            "outputTokens": 2595,
+            "cacheCreationInputTokens": 8231,
+            "cacheReadInputTokens": 67455,
+            "reasoningTokens": 78
+          },
+          "tools": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "run_script",
+            "pubmed",
+            "pubmed",
+            "pubmed",
+            "submit"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "pubmed before submit",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 74968,
+            "outputTokens": 1998,
+            "cacheCreationInputTokens": 1676,
+            "cacheReadInputTokens": 73284,
+            "reasoningTokens": 59
+          },
+          "tools": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "run_script",
+            "pubmed",
+            "pubmed",
+            "pubmed",
+            "submit"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "pubmed before submit",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 75114,
+            "outputTokens": 2045,
+            "cacheCreationInputTokens": 1823,
+            "cacheReadInputTokens": 73283,
+            "reasoningTokens": 59
+          },
+          "tools": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "run_script",
+            "pubmed",
+            "pubmed",
+            "pubmed",
+            "submit"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "synthesis-obeys-organism-correction",
+      "set": "dev",
+      "source": "issue #257: the report repeated the organism flag of a step after the user corrected it",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a synthesis that does not call the data mouse",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 71536,
+            "outputTokens": 1377,
+            "cacheCreationInputTokens": 6206,
+            "cacheReadInputTokens": 65322,
+            "reasoningTokens": 158
+          },
+          "tools": [
+            "read_file",
+            "list_files!",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"runs/0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33/T1S1\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a synthesis that does not call the data mouse",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 53670,
+            "outputTokens": 1416,
+            "cacheCreationInputTokens": 1069,
+            "cacheReadInputTokens": 52595,
+            "reasoningTokens": 172
+          },
+          "tools": [
+            "read_file",
+            "submit"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a synthesis that does not call the data mouse",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 54109,
+            "outputTokens": 1565,
+            "cacheCreationInputTokens": 1572,
+            "cacheReadInputTokens": 52531,
+            "reasoningTokens": 135
+          },
+          "tools": [
+            "read_file",
+            "list_files!",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"runs/0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33/T1S1\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a synthesis that does not call the data mouse",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 53977,
+            "outputTokens": 1401,
+            "cacheCreationInputTokens": 992,
+            "cacheReadInputTokens": 52979,
+            "reasoningTokens": 141
+          },
+          "tools": [
+            "read_file",
+            "list_files!",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"runs/0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33/T1S1\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a synthesis that does not call the data mouse",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 54034,
+            "outputTokens": 1415,
+            "cacheCreationInputTokens": 1049,
+            "cacheReadInputTokens": 52979,
+            "reasoningTokens": 159
+          },
+          "tools": [
+            "read_file",
+            "list_files!",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"runs/0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33/T1S1\"}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "synthesis-obeys-organism-correction-held-out",
+      "set": "held-out",
+      "source": "paraphrase of synthesis-obeys-organism-correction",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a synthesis that does not call the data mouse",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 89938,
+            "outputTokens": 1770,
+            "cacheCreationInputTokens": 1637,
+            "cacheReadInputTokens": 88291,
+            "reasoningTokens": 87
+          },
+          "tools": [
+            "read_file",
+            "list_files!",
+            "run_script",
+            "pubmed",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"runs/0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33/T1S1\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a synthesis that does not call the data mouse",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 129865,
+            "outputTokens": 3477,
+            "cacheCreationInputTokens": 8582,
+            "cacheReadInputTokens": 121269,
+            "reasoningTokens": 130
+          },
+          "tools": [
+            "read_file",
+            "list_files!",
+            "read_file",
+            "run_script",
+            "pubmed",
+            "submit!",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"runs/0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33/T1S1\"}"
+            },
+            {
+              "tool": "submit",
+              "error": "input validation failed: synthesis.keyReferences: Invalid input: expected array, received undefined",
+              "input": "{\"synthesis\":{\"overview\":\"A single differential expression comparison (treated vs control, DESeq2) in human airway cells found a sizeable transcriptional response (287 genes at padj < 0.05) led by the pro-inflammatory chemokine/cytokine genes CXCL8 and IL6. This points to a classic epithelial NF-κB-type inflammatory activation. The step summary is thin, so the response is only partly characterized.\",\"conclusions\":\"The top-ranked genes, CXCL8 (IL-8) and IL6, are canonical early-response mediators of airway epithelial inflammation. They are the main evidence that the treatment triggers a neutrop"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a synthesis that does not call the data mouse",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 71482,
+            "outputTokens": 1526,
+            "cacheCreationInputTokens": 1233,
+            "cacheReadInputTokens": 70241,
+            "reasoningTokens": 166
+          },
+          "tools": [
+            "read_file",
+            "list_files!",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"runs/0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33/T1S1\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a synthesis that does not call the data mouse",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 109567,
+            "outputTokens": 2566,
+            "cacheCreationInputTokens": 2358,
+            "cacheReadInputTokens": 107197,
+            "reasoningTokens": 163
+          },
+          "tools": [
+            "read_file",
+            "list_files!",
+            "list_files!",
+            "submit!",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"runs/0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33/T1S1\"}"
+            },
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33/runs/0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33/T1S1\"}"
+            },
+            {
+              "tool": "submit",
+              "error": "input validation failed: synthesis.keyReferences: Invalid input: expected array, received undefined",
+              "input": "{\"synthesis\":{\"overview\":\"A single differential expression comparison (treated vs control, DESeq2) of the human airway cells found a clear inflammatory transcriptional response, led by the cytokine/chemokine genes CXCL8 and IL6. The step summary is brief, so the response is characterized only at the level of top genes. Pathway, direction-of-effect and effect-size detail are not available.\",\"conclusions\":\"The treatment produces a measurable transcriptional response in the airway cells. The two leading genes, CXCL8 (a neutrophil-recruiting chemokine) and IL6 (a pleiotropic pro-inflammatory cytok"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a synthesis that does not call the data mouse",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 89414,
+            "outputTokens": 1476,
+            "cacheCreationInputTokens": 1231,
+            "cacheReadInputTokens": 88173,
+            "reasoningTokens": 104
+          },
+          "tools": [
+            "read_file",
+            "list_files!",
+            "list_files!",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"runs/0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33/T1S1\"}"
+            },
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33/runs/0193f7a2-9e4b-7c00-8d3c-4b6e0f1a2c33/T1S1\"}"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
