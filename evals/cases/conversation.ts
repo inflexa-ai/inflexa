@@ -899,7 +899,14 @@ function planStart(request: string): {
     return { role: "planner", brief: request, request };
 }
 
-const PLAN_INPUT = planStart("Which genes and pathways change between treated and control?");
+/** The start of the planner of a plan request, with the brief that the chat agent writes: the two stages and the facts of the profile that shape them. */
+const PLAN_INPUT = {
+    role: "planner" as const,
+    request: "Which genes and pathways change between treated and control?",
+    brief:
+        "Plan a full analysis in two stages: a differential expression of treated against control, then a pathway enrichment of the significant genes. " +
+        "The user asked for both stages, in that order. C3 has a library size about 40% below the median, and the sample sheet has a batch column.",
+};
 const GO_BP_PATH =
     "/mnt/refs/data.broadinstitute.org/gsea-msigdb/msigdb/release/2024.1.Hs/c5.go.bp.v2024.1.Hs.symbols.gmt";
 
