@@ -495,7 +495,7 @@ No second timer MUST exist. The section reads the count of the poll ticks, not t
 
 ### Requirement: The sidebar shows the agent instances of the open thread
 
-The rail MUST show an AGENTS section when the open thread has an agent instance. Each row MUST give the state glyph, the handle, the state word (`works`, `waits for answer`, or `idle`), and the generation. A thread with no instance MUST show no AGENTS section.
+The rail MUST show an AGENTS section when the open thread has an agent instance. Each row MUST give the state glyph, the handle, the state word (`works`, `waits for answer`, or `idle`), and the generation. A thread with no instance MUST show no AGENTS section. The section MUST fold each idle agent whose last activity is more than a day older than the newest activity of the agents of the thread, and it MUST show the count of the folded agents. The picker of the agents MUST still list each agent.
 
 Each tick of the poll MUST read the agent list of the open thread (`GET {T}/agents`) beside the row of the thread. An `item` event from an instance, and a change of a background call to an instance, MUST read the list again at once. Thus an ask shows before the next tick. A failed read MUST keep the list that the rail shows. A swap of the open thread MUST clear the list, and a read of the old thread MUST NOT write it.
 
@@ -504,6 +504,12 @@ Each tick of the poll MUST read the agent list of the open thread (`GET {T}/agen
 - **GIVEN** an open conversation whose planner works
 - **WHEN** the planner asks its question
 - **THEN** the planner row shows `waits for answer` without the wait for the next tick
+
+#### Scenario: An old idle planner folds
+
+- **GIVEN** an open conversation with an idle planner-1 from three days ago, and a planner-2 that reported today
+- **WHEN** the rail shows the AGENTS section
+- **THEN** the section shows planner-2 and the line `+ 1 earlier`, and the picker lists both planners
 
 ### Requirement: Sidebar data refreshes on lifecycle edges and one poll of the local server
 
