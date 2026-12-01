@@ -16,6 +16,7 @@ import type { ThreadWatches } from "../app/thread-stream.js";
 import type { RoleSetup } from "../catalog/equip.js";
 import { buildDataProfileOrientation } from "../app/data-profile-orientation.js";
 import type { KindRegistry } from "../inbox/kinds.js";
+import type { RunAgentAskPayload, RunAgentProgressPayload } from "../inbox/run-agent-kinds.js";
 import { putItemWith } from "../inbox/items.js";
 import { tryMutation, tryQuery, withTransaction, type Connectable } from "../lib/db-result.js";
 import { unwrapOrThrow } from "../lib/result.js";
@@ -311,14 +312,19 @@ function createRunAskTool(deps: RunAgentToolDeps, turn: RunAgentTurnContext): To
                 latitude: run.brief.latitude,
                 detail: { question: input.question, fallback: fallback ?? null },
             });
-            const payload = {
+            // The deadline is a wall-clock read inside the step of the call, thus a replay of the step gives the same item.
+            const deadline = fallback === undefined ? undefined : new Date(Date.now() + fallbackMs).toISOString();
+            const asked: RunAgentAskPayload = {
                 from: run.handle,
                 instance: instance.threadId,
                 generation: instance.generation,
+                runId: run.runId,
                 askId,
                 question: input.question,
-                runId: run.runId,
             };
+            let payload = asked;
+            if (fallback !== undefined && deadline !== undefined)
+                payload = { ...asked, fallback: fallback.kind === "answer" ? (fallback.text ?? "") : "accept the blocker", fallbackAt: deadline };
             const woken = unwrapOrThrow(
                 await withTransaction(deps.pool, "runAgent.ask.pending", (client) =>
                     tryMutation("runAgent.ask.pending.mark", () =>
@@ -409,7 +415,14 @@ function createRunProgressTool(deps: RunAgentToolDeps, turn: RunAgentTurnContext
         view: "none",
         describeCall: "none",
         execute: async (input, ctx) => {
-            const payload = { from: run.handle, instance: instance.threadId, generation: instance.generation, seq: ctx.invocationId, text: input.text };
+            const payload: RunAgentProgressPayload = {
+                from: run.handle,
+                instance: instance.threadId,
+                generation: instance.generation,
+                runId: run.runId,
+                seq: ctx.invocationId,
+                text: input.text,
+            };
             unwrapOrThrow(
                 await putToSubscribers(deps.pool, deps.kinds, { runId: run.runId, kind: "agent.progress", source: `instance:${instance.threadId}`, payload }),
             );

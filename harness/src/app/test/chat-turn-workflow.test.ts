@@ -3839,7 +3839,9 @@ describe("start_agent with a planner in a chat turn workflow", () => {
 
     it("runs the planner in the call for a turn from before the instances, and the child ends", async () => {
         await seedAnalysis();
-        plannerProvider = scriptedModel([callTools(toolCall("s1", "submit", { plan: candidate }))]).provider;
+        plannerProvider = scriptedModel([
+            callTools(toolCall("s1", "submit", { plan: candidate, runner_brief: { goal: "Compare the groups.", matters: [], limits: [], latitude: "fixed" } })),
+        ]).provider;
         provider = scriptedModel([callTools(toolCall("p1", "start_agent", planStart("Which genes differ?"))), reply([text("Planned.")])]).provider;
         const realPatch = DBOS.patch.bind(DBOS);
         // A patch that gives false makes the body run the calls of a turn from before the agent instances.
@@ -3867,11 +3869,15 @@ describe("start_agent with a planner in a chat turn workflow", () => {
         plannerProvider = scriptedModel([
             async () => {
                 await released;
-                return callTools(toolCall("s1", "submit", { plan: candidate }));
+                return callTools(
+                    toolCall("s1", "submit", { plan: candidate, runner_brief: { goal: "Compare the groups.", matters: [], limits: [], latitude: "fixed" } }),
+                );
             },
             async () => {
                 await released;
-                return callTools(toolCall("s2", "submit", { plan: candidate }));
+                return callTools(
+                    toolCall("s2", "submit", { plan: candidate, runner_brief: { goal: "Compare the groups.", matters: [], limits: [], latitude: "fixed" } }),
+                );
             },
         ]).provider;
         provider = scriptedModel([

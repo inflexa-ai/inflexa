@@ -10,7 +10,19 @@ import { captureMetrics } from "../../__tests__/setup/metrics.js";
 import { forgetMigrations, withSchema } from "../../__tests__/setup/postgres.js";
 import { withTransaction } from "../../lib/db-result.js";
 import { unwrapOrThrow } from "../../lib/result.js";
-import { insertRunAgent, resolveChatTarget, runAgentOfRun, runAgentThreadIdOf, startStepInstance, stepInstanceOf } from "../agent-instances.js";
+import { readAttention } from "../../app/attention.js";
+import { defaultKindRegistry } from "../../inbox/kinds.js";
+import { createThreadStore } from "../../memory/thread-store.js";
+import {
+    insertRunAgent,
+    resolveChatTarget,
+    runAgentOfRun,
+    runAgentsOfThread,
+    runAgentThreadIdOf,
+    startStepInstance,
+    stepInstanceOf,
+    stepInstancesOfRuns,
+} from "../agent-instances.js";
 import { initCortexState } from "../init.js";
 import { decisionsOf, recordRunDecision, recordRunDecisionCounted, type RunDecisionInput } from "../run-decisions.js";
 
@@ -111,6 +123,45 @@ describe("the run agent and its steps", () => {
         expect(unwrapOrThrow(await resolveChatTarget(pool, { analysisId: other.analysisId, parentThreadId: other.threadId, handle: "run-6c2d4f50" }))).toEqual({
             kind: "none",
         });
+    });
+});
+
+describe("the run agents of a chat", () => {
+    it("lists a subscribed run agent with its steps, a step that asks as asking, and the attention of its ask with the run id", async () => {
+        const runId = "9f507283-0000-4000-8000-000000000006";
+        const { analysisId, threadId, runThreadId } = await runOf(runId);
+        await pool.query(
+            "INSERT INTO cortex_runs (run_id, analysis_id, workflow_name, status, started_at) VALUES ($1, $2, 'executeAnalysis', 'running', now())",
+            [runId, analysisId],
+        );
+        await pool.query("INSERT INTO cortex_run_subscriptions (run_id, thread_id, mode) VALUES ($1, $2, 'wake')", [runId, threadId]);
+        const step = unwrapOrThrow(await startStepInstance(pool, { runThreadId, stepId: "T1S1" }));
+        await pool.query("UPDATE cortex_analysis_threads SET pending_ask_id = 'ask-1', pending_ask_question = 'Which column?' WHERE thread_id = $1", [
+            step.threadId,
+        ]);
+        await pool.query("UPDATE cortex_analysis_threads SET pending_ask_id = 'ask-2', pending_ask_question = 'Keep C3?' WHERE thread_id = $1", [runThreadId]);
+
+        const agents = unwrapOrThrow(await runAgentsOfThread(pool, { analysisId, threadId }));
+        const steps = unwrapOrThrow(
+            await stepInstancesOfRuns(
+                pool,
+                agents.map((agent) => agent.instance.threadId),
+            ),
+        );
+        const attention = unwrapOrThrow(await readAttention(pool, defaultKindRegistry(), threadId));
+
+        expect(agents.map((agent) => [agent.instance.handle, agent.runId, agent.runStatus])).toEqual([["run-9f507283", runId, "running"]]);
+        expect(steps.map((found) => [found.handle, found.state])).toEqual([["T1S1", "asking"]]);
+        expect(attention).toMatchObject({ reason: "approval", what: "Keep C3?", workId: runId });
+    });
+
+    it("leaves the run agent and its steps out of the sessions of the analysis", async () => {
+        const { analysisId, threadId, runThreadId } = await runOf("a0618394-0000-4000-8000-000000000007");
+        unwrapOrThrow(await startStepInstance(pool, { runThreadId, stepId: "T1S1" }));
+
+        const page = unwrapOrThrow(await createThreadStore(pool).listThreads({ analysisId }));
+
+        expect(page.threads.map((thread) => thread.threadId)).toEqual([threadId]);
     });
 });
 

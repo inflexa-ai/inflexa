@@ -25,7 +25,8 @@ export type Attention = {
     readonly what: string;
     /**
      * The `id` of the background item of the thread that waits on the ask or the pause: a promoted sub-agent whose
-     * workflow, or a workflow under it, asks or pauses. Absent when the turn itself waits, and for `results`.
+     * workflow, or a workflow under it, asks or pauses. For the open ask of a run agent, the id of its run. Absent when
+     * the turn itself waits, and for `results`.
      */
     readonly workId?: string;
 };
@@ -55,7 +56,7 @@ function attentionSql(thread: ThreadRef): string {
                NULL::json, ${backgroundCallIdSql(thread, "pauses.workflow_id")}
           FROM cortex_paused_work pauses WHERE pauses.thread_id = ${thread}
         UNION ALL
-        SELECT 2, 'approval', COALESCE(runs.active_turn_claimed_at, clock_timestamp()), runs.pending_ask_question, NULL::json, NULL::text
+        SELECT 2, 'approval', COALESCE(runs.active_turn_claimed_at, clock_timestamp()), runs.pending_ask_question, NULL::json, runs.run_id
           FROM cortex_analysis_threads runs
          WHERE runs.thread_type = 'run' AND runs.pending_ask_id IS NOT NULL
            AND (runs.thread_id = ${thread}

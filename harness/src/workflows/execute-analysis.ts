@@ -74,6 +74,7 @@ import type { KindRegistry } from "../inbox/kinds.js";
 import { putRunItem, type RunItemKind } from "../inbox/run-items.js";
 import { putToSubscribers, RUN_AGENT_ID, runAgentHandleOf } from "../agents/run-agent.js";
 import { RUN_AGENT_OUTCOME_TOPIC, RunAgentOutcomeSchema, type RunAgentOutcome } from "../agents/run-agent-turn.js";
+import type { RunAgentReportPayload } from "../inbox/run-agent-kinds.js";
 import { runAgentOfRun, startStepInstance } from "../state/agent-instances.js";
 import { errorMessageOf } from "../lib/thrown.js";
 import { textOf } from "../lib/unknown-text.js";
@@ -939,7 +940,7 @@ async function putRunReport(
         outcome.status === "produced"
             ? `The run ${report.runId} is ${report.status}. ${outcome.text}`
             : `The run ${report.runId} is ${report.status}, with no synthesis. ${outcome.text}`;
-    const payload: ItemPayload = {
+    const payload: RunAgentReportPayload = {
         from: report.handle,
         instance: report.runThreadId,
         generation: 1,
