@@ -947,4 +947,19 @@ describe("the render of a template on a call activity", () => {
     test("gives no template on a call that rendered nothing", () => {
         expect(nodeOf(renderedModel(undefined), callQn)).not.toHaveProperty("template");
     });
+
+    test("keeps a custom template render with no method, snapshot, or environmentMatch", () => {
+        const customRender: NonNullable<ProvCallRef["template"]> = {
+            template: "custom/my-de@1",
+            label: "My DE",
+            settings: [{ name: "alpha", value: 0.05, source: "caller", lines: [3] }],
+            overrides: [],
+        };
+        const node = nodeOf(renderedModel(customRender), callQn);
+
+        expect(node).toMatchObject({ kind: "activity", activity: "file_tool", tool: "run_template", template: customRender });
+        expect(node).not.toHaveProperty(["template", "method"]);
+        expect(node).not.toHaveProperty(["template", "snapshot"]);
+        expect(node).not.toHaveProperty(["template", "environmentMatch"]);
+    });
 });

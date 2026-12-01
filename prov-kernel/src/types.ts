@@ -267,15 +267,16 @@ export type ProvTemplateRender = {
     /** The template id with its version, for example `tpl-deseq2-two-group@1.0.0`. */
     template: string;
     label: string;
-    method: { id: string; label: string };
+    /** The method that the template realizes. Absent for a custom template that realizes no catalog method. */
+    method?: { id: string; label: string };
     /** The snapshot digest of the release that served the render. Absent for a template source with no releases. */
     snapshot?: string;
     /** Each setting that the script reads, with its value, where the value came from, and the 1-based lines of the script that carry it. */
     settings: { name: string; value?: string | number | boolean | string[]; source: string; lines?: number[] }[];
     /** Each plan value that the agent changed, with the reason. */
     overrides: { slot: string; reason: string }[];
-    /** How the installed packages matched the pins of the template. */
-    environmentMatch: string;
+    /** How the installed packages matched the pins of the template. Absent when the template pins no environment. */
+    environmentMatch?: string;
 };
 
 /**

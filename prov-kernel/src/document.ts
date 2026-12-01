@@ -169,13 +169,15 @@ function templateAttributes(render: ProvTemplateRender | undefined): Record<stri
     const attributes: Record<string, string> = {
         "inflexa:template": render.template,
         "inflexa:templateLabel": render.label,
-        "inflexa:method": render.method.id,
-        "inflexa:methodLabel": render.method.label,
         "inflexa:templateSettings": JSON.stringify(render.settings),
         "inflexa:templateOverrides": JSON.stringify(render.overrides),
-        "inflexa:environmentMatch": render.environmentMatch,
     };
+    if (render.method !== undefined) {
+        attributes["inflexa:method"] = render.method.id;
+        attributes["inflexa:methodLabel"] = render.method.label;
+    }
     if (render.snapshot !== undefined) attributes["inflexa:snapshot"] = render.snapshot;
+    if (render.environmentMatch !== undefined) attributes["inflexa:environmentMatch"] = render.environmentMatch;
     return attributes;
 }
 
