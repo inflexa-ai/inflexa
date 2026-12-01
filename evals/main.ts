@@ -14,6 +14,7 @@
 import "../cli/src/extensions/index.ts";
 
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
@@ -120,6 +121,8 @@ async function run(args: readonly string[]): Promise<void> {
     const sandbox = sandboxCases.length === 0 || values.provider !== undefined ? undefined : await cliProvider(logger, "sandbox", values.model);
     const agents = await evalAgents();
     const startedAt = new Date().toISOString();
+    // The code loads at the start, thus the commit of the start is the commit that ran.
+    const commit = commitOf();
     const digest = promptDigest(
         exposedAgents(agents, exposure),
         [...(await sandboxAgentsOf(sandboxCases)), await runnerAgent(DIGEST_RUN.run, [])].map((agent) => exposed(agent, exposure)),
@@ -144,7 +147,7 @@ async function run(args: readonly string[]): Promise<void> {
     const report = buildReport(
         {
             startedAt,
-            commit: commitOf(),
+            commit,
             promptDigest: digest,
             provider: identity,
             sandboxProvider: sandbox?.identity,
@@ -156,7 +159,7 @@ async function run(args: readonly string[]): Promise<void> {
         results,
     );
     // Kept beside the cases under the commit that ran, thus a later measure reuses the report of a commit.
-    const out = values.out ?? join(import.meta.dirname, "results", `${report.commit ?? "unknown"}-${startedAt.replaceAll(":", "-")}-${digest}.json`);
+    const out = values.out ?? join(import.meta.dirname, "results", `${report.commit ?? "unknown"}-${startedAt.replaceAll(":", "-")}-${digest}-${randomUUID().slice(0, 8)}.json`);
     await mkdir(dirname(out), { recursive: true });
     await writeFile(out, `${JSON.stringify(report, null, 2)}\n`);
     process.stdout.write(`${reportTable(report)}\n\nreport: ${out}\n`);
