@@ -69,7 +69,7 @@ export const AGENT_KINDS: Readonly<Record<AgentItemKind, KindEntry>> = {
             typeof item.payload.runId === "string"
                 ? `${agentHeader(item)}\nQuestion to the user: ${textOf(item.payload.question)}${optionsNote(item.payload)}\n` +
                   `The user answers this question on its card, and the ${textOf(item.payload.from)} gets the answer directly. Do not answer it, and do not send an answer with send_to_agent. ` +
-                  `When the user asks you for help with it, suggest an answer with suggest_answer to ${textOf(item.payload.from)}, and say why.` +
+                  `When the user gives you the answer or asks you for help with it, put the answer on the card with suggest_answer to ${textOf(item.payload.from)}: the user sends it from there.` +
                   fallbackNote(item.payload)
                 : `${agentHeader(item)}\nQuestion: ${textOf(item.payload.question)}\n` +
                   `The ${textOf(item.payload.from)} waits for the answer. Answer with send_to_agent to ${textOf(item.payload.from)} only from a fact that this conversation holds. ` +
