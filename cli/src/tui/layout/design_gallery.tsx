@@ -1,3 +1,4 @@
+import { For } from "solid-js";
 import type { JSX } from "solid-js";
 import { TextareaRenderable } from "@opentui/core";
 import { useRenderer } from "@opentui/solid";
@@ -578,6 +579,19 @@ export function DesignGallery(props: { onClose: () => void }): JSX.Element {
                         streamPartId={noStreamId}
                         streamText={noStreamText}
                     />
+                    <text fg={theme().fgMuted}>the run agent of a run — its progress, an ask with the fallback and its time, and the report that ends the run:</text>
+                    <For each={[mockAgentNotices.runProgress, mockAgentNotices.runAsk, mockAgentNotices.runReport]}>
+                        {(notice) => (
+                            <MessageBlock
+                                index={0}
+                                role="system"
+                                notification={notice.notification}
+                                parts={notice.parts}
+                                streamPartId={noStreamId}
+                                streamText={noStreamText}
+                            />
+                        )}
+                    </For>
                     <text fg={theme().fgMuted}>the fit is width-dependent — a detail the name line cannot hold drops to its own row, never cut:</text>
                     {/* Near the harness's 120-character detail cap, so this exhibit reflows on any
                         terminal narrower than ~190 columns. A shorter path fits on a wide terminal and
@@ -1299,6 +1313,7 @@ export function DesignGallery(props: { onClose: () => void }): JSX.Element {
                     <AgentRow agent={mockAgentInstances.working} />
                     <AgentRow agent={mockAgentInstances.asking} />
                     <AgentRow agent={mockAgentInstances.idle} />
+                    <AgentRow agent={mockAgentInstances.run} />
                     <text fg={theme().fgMuted}>the conversation of an instance in the main view — the messages that it got, its turns, and its calls:</text>
                     <box height={14}>
                         <AgentConversation agent={mockAgentInstances.asking} entries={mockAgentViewEntries} closeKeyLabel="esc" />

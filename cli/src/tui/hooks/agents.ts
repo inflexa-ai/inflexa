@@ -6,8 +6,9 @@ import { describeClientError, type ClientError } from "../../client/api.ts";
 import { fetchAgents } from "../../client/conversation.ts";
 import { getLogger } from "../../lib/log.ts";
 
-// The agent instances of the open thread: the planner and the analogy agent, each a child thread with its own state.
-// One chat screen is mounted at a time, thus a module singleton is correct.
+// The agent instances of the open thread: the planner and the analogy agent, each a child thread with its own state,
+// and the run agents of the runs that the thread follows. One chat screen is mounted at a time, thus a module
+// singleton is correct.
 
 /** The kind of an agent instance. */
 export type AgentKind = AgentInstance["kind"];
@@ -32,6 +33,13 @@ export function agentTargetOf(part: {
     if (!isAgentTool(part.toolName)) return undefined;
     const name = (part.detail ?? "").split(":", 1)[0]?.trim() ?? "";
     return { start: part.toolName === START_AGENT_TOOL, name: name === "" ? "agent" : name };
+}
+
+const RUN_AGENT_HANDLE_PREFIX = "run-";
+
+/** True for the handle of a run agent, for example `run-3f9a1c2e`. The handle of a planner or an analogy agent names its role. */
+export function isRunAgentHandle(handle: string): boolean {
+    return handle.startsWith(RUN_AGENT_HANDLE_PREFIX);
 }
 
 const REPORT_HEADER_START = "[from ";

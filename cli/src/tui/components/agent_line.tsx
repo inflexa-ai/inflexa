@@ -13,6 +13,8 @@ export type AgentLineView = {
     readonly state?: string;
     /** The latest progress note of the instance, or what it does now, while it works. */
     readonly activity?: string;
+    /** The body of a message from a run agent: the fallback of its ask, or its report. */
+    readonly note?: string;
 };
 
 /** One quiet line of a message between the chat agent and an agent instance, with the latest note of a working instance under it. */
@@ -24,10 +26,10 @@ export function AgentLine(props: { view: AgentLineView }): JSX.Element {
                 {` ${props.view.text}`}
                 <Show when={props.view.state}>{(state: Accessor<string>) => ` ${GLYPHS.middot} ${state()}`}</Show>
             </text>
-            <Show when={props.view.activity}>
-                {(activity: Accessor<string>) => (
+            <Show when={props.view.activity ?? props.view.note}>
+                {(line: Accessor<string>) => (
                     <box paddingLeft={space.md}>
-                        <text fg={theme().fgSubtle}>{activity()}</text>
+                        <text fg={theme().fgSubtle}>{line()}</text>
                     </box>
                 )}
             </Show>

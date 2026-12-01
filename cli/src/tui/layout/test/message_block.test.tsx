@@ -5,7 +5,7 @@ import { createSignal } from "solid-js";
 import type { CompactionPart } from "@inflexa-ai/harness/contracts/index.js";
 
 import { GLYPHS } from "../../../lib/design_system.ts";
-import { MessageBlock } from "../message_block.tsx";
+import { agentNotificationLine, MessageBlock } from "../message_block.tsx";
 import { WorkspaceContext } from "../../contexts/workspace.ts";
 import { buildWorkspace } from "../../../test_support/builders.ts";
 import { WithTerminalSize } from "../../../test_support/terminal_size.tsx";
@@ -359,5 +359,34 @@ describe("MessageBlock repeated cards", () => {
         } finally {
             setup.renderer.destroy();
         }
+    });
+});
+
+describe("agentNotificationLine", () => {
+    const line = (kind: string, text: string) => agentNotificationLine({ kind, itemId: `${kind}:1` }, text);
+
+    test("the ask of a run agent gives its question, and the fallback with its time under it", () => {
+        expect(line("agent.ask", "run-3f9a1c2e asks\nWhich column is the batch?\nIf nobody answers by 2026-12-02T14:00:00Z: use run_date.")).toEqual({
+            way: "in",
+            text: "the run-3f9a1c2e asks: Which column is the batch?",
+            note: "If nobody answers by 2026-12-02T14:00:00Z: use run_date.",
+        });
+    });
+
+    test("an ask with no fallback has no note", () => {
+        expect(line("agent.ask", "planner-1 asks\nWhich organism?")).toEqual({ way: "in", text: "the planner-1 asks: Which organism?", note: undefined });
+    });
+
+    test("the progress of a run agent is a line, and the progress of a planner shows on its call", () => {
+        expect(line("agent.progress", "run-3f9a1c2e works\nThe normalization is done.")).toEqual({ way: "in", text: "the run-3f9a1c2e: The normalization is done." });
+        expect(line("agent.progress", "planner-1 works\nReads the profile.")).toBeNull();
+    });
+
+    test("the report of a run agent carries the synthesis path or the reason under it", () => {
+        expect(line("agent.report", "run-3f9a1c2e reports\nThe synthesis is ready. The full synthesis is at runs/x/synthesis.json.")).toEqual({
+            way: "in",
+            text: "the run-3f9a1c2e reports",
+            note: "The synthesis is ready. The full synthesis is at runs/x/synthesis.json.",
+        });
     });
 });
