@@ -175,8 +175,7 @@ describe("createConversationAgent", () => {
             "comptox",
             "search_regulatory_approvals",
             "search_patents",
-            "generate_plan",
-            "generate_analogy_report",
+            "start_agent",
             "workspace_search",
             "read_file",
             "grep",
@@ -206,7 +205,7 @@ describe("createConversationAgent", () => {
     test("the prompt and the tool description point to the analogy block, and ask for a summary in the reply", async () => {
         const agent = await buildAgent();
         const description = collapseWhitespace(
-            [...agent.tools, ...(agent.scriptTools ?? [])].find((tool) => tool.id === "generate_analogy_report")?.description ?? "",
+            [...agent.tools, ...(agent.scriptTools ?? [])].find((tool) => tool.id === "start_agent")?.description ?? "",
         );
         const prompt = collapseWhitespace(agent.systemPrompt);
 
@@ -286,7 +285,7 @@ describe("createConversationAgent", () => {
         expect(agent.tools.length).toBe(builtInCount + 1);
         expect(ids).toContain("host_echo");
         // The host tool joins without displacing any built-in.
-        expect(ids).toContain("generate_plan");
+        expect(ids).toContain("start_agent");
         expect(ids).toContain("read_file");
     });
 
@@ -339,13 +338,19 @@ describe("createConversationAgent", () => {
         expect(ids).not.toContain("pubmed");
     });
 
-    test("generate_analogy_report attaches only when the analogy agent is enabled", async () => {
-        const on = (await buildAgent()).tools.map((t) => t.id);
-        const off = (await buildAgent(undefined, undefined, undefined, createInMemoryCatalog({ agents: [disabled("analogy")] }))).tools.map((t) => t.id);
+    test("start_agent takes the analogy role only when the analogy agent is enabled", async () => {
+        const startOf = async (catalog?: Parameters<typeof buildAgent>[3]) => {
+            const tool = (await buildAgent(undefined, undefined, undefined, catalog)).tools.find((candidate) => candidate.id === "start_agent");
+            if (tool === undefined) throw new Error("the agent has no start_agent");
+            return tool;
+        };
+        const on = await startOf();
+        const off = await startOf(createInMemoryCatalog({ agents: [disabled("analogy")] }));
+        const analogy = { role: "analogy", brief: "Find analogies for a switch that brakes itself." };
 
-        expect(on).toContain("generate_analogy_report");
-        expect(off).not.toContain("generate_analogy_report");
-        expect(on.filter((id) => id !== "generate_analogy_report")).toEqual(off);
+        expect(on.inputSchema.safeParse(analogy).success).toBe(true);
+        expect(off.inputSchema.safeParse(analogy).success).toBe(false);
+        expect(off.inputSchema.safeParse({ ...analogy, role: "planner", request: "Plan it." }).success).toBe(true);
     });
 
     test("the ad hoc agent of execute_analysis is one of the enabled executors", async () => {

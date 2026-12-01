@@ -108,6 +108,6 @@ export const PlanOutlineSchema = z.object({
 });
 export type PlanOutline = z.infer<typeof PlanOutlineSchema>;
 
-/** The result of `generate_plan` that the model reads: the outline of an accepted plan in place of the plan. */
+/** The report of a planner that the model reads: the outline of an accepted plan in place of the plan. */
 export const GeneratePlanOutputSchema = PlanningAgentOutputSchema.extend({ plan: PlanOutlineSchema.optional() });
 export type GeneratePlanOutput = z.infer<typeof GeneratePlanOutputSchema>;

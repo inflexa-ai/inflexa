@@ -54,7 +54,9 @@ import { createLocalRunAuthorizer } from "../../auth/local-run-authorizer.js";
 import { AGENT_INSTANCES_PATCH, createAgentInstances, type AgentInstances } from "../../agents/instances.js";
 import { makeFakeWorkspaceFs } from "../../agents/sandbox/__fixtures__/deps.js";
 import { createInMemoryCatalog } from "../../catalog/memory.js";
-import { createGeneratePlanTool } from "../../tools/research/generate-plan.js";
+import { createPlannerRole } from "../../tools/research/generate-plan.js";
+import { createAgentTools } from "../../tools/agents.js";
+import { createCallLock } from "../../loop/call-lock.js";
 import { instanceThreadIdOf } from "../../state/agent-instances.js";
 import { createWork, type Work } from "../work.js";
 
@@ -402,11 +404,22 @@ const pausingResearch = defineTool({
     },
 });
 
-/** The model of the planner of `generate_plan`, which a test sets. */
+/** The model of the planner, which a test sets. */
 let plannerProvider: ChatProvider = scriptedModel([]).provider;
 let agentInstances: AgentInstances | undefined;
-/** The planner tool over the planner workflow of the harness, with the instances of the threads of this file. */
-const generatePlan = createGeneratePlanTool(
+/** The instances of the threads of this file, made at the first use, when the pool of the rig exists. */
+function instancesOfRig(): AgentInstances {
+    agentInstances ??= createAgentInstances({
+        pool: rig.pool,
+        kinds: defaultKindRegistry(),
+        watches: createThreadWatches(() => (signalListener ??= createSignalListener(rig.pool))),
+        wake: () => Promise.resolve(),
+    });
+    return agentInstances;
+}
+
+/** `start_agent` and `send_to_agent` over the planner workflow of the harness. */
+const plannerRole = createPlannerRole(
     {
         conversation: {
             get provider() {
@@ -426,17 +439,23 @@ const generatePlan = createGeneratePlanTool(
             resolveWorkspaceRoot: () => Promise.resolve("/workspace"),
         },
         get instances() {
-            agentInstances ??= createAgentInstances({
-                pool: rig.pool,
-                kinds: defaultKindRegistry(),
-                watches: createThreadWatches(() => (signalListener ??= createSignalListener(rig.pool))),
-                wake: () => Promise.resolve(),
-            });
-            return agentInstances;
+            return instancesOfRig();
         },
     },
     (name, body, options) => registerSubAgent(name, body, undefined, options),
 );
+const agentTools = createAgentTools({
+    roles: [plannerRole],
+    instances: {
+        get instances() {
+            return instancesOfRig();
+        },
+        get pool() {
+            return rig.pool;
+        },
+    },
+    order: createCallLock(),
+});
 
 const agent = {
     id: "conversation-agent",
@@ -454,7 +473,7 @@ const agent = {
         partsLookup,
         bigLookup,
         countedLookup,
-        generatePlan,
+        ...agentTools,
         // The loop keeps the text of a cut result only for an agent that can read it again.
         createReadToolOutputTool(createToolOutputStore({ query: (text, values) => rig.pool.query(text, values) })),
     ],
@@ -3781,7 +3800,7 @@ function rowsOfModel(groups: readonly (readonly { readonly message: { readonly r
     });
 }
 
-describe("generate_plan in a chat turn workflow", () => {
+describe("start_agent with a planner in a chat turn workflow", () => {
     const candidate = {
         title: "DE plan",
         analytical_narrative: "One DE step answers the question directly.",
@@ -3809,6 +3828,9 @@ describe("generate_plan in a chat turn workflow", () => {
         );
     }
 
+    /** The input of a `start_agent` call that starts a planner. */
+    const planStart = (request: string) => ({ role: "planner", brief: `Plan this: ${request}`, request });
+
     /** The text of the tool results of a thread, as the stored history holds them. */
     async function toolResultsOf(threadId: string): Promise<string> {
         const messages = (await createThreadHistory(rig.pool).loadRecent(threadId))._unsafeUnwrap();
@@ -3817,8 +3839,8 @@ describe("generate_plan in a chat turn workflow", () => {
 
     it("runs the planner in the call for a turn from before the instances, and the child ends", async () => {
         await seedAnalysis();
-        plannerProvider = scriptedModel([callTools(toolCall("s1", "submit_plan", { plan: candidate }))]).provider;
-        provider = scriptedModel([callTools(toolCall("p1", "generate_plan", { researchQuestion: "Which genes differ?" })), reply([text("Planned.")])]).provider;
+        plannerProvider = scriptedModel([callTools(toolCall("s1", "submit", { plan: candidate }))]).provider;
+        provider = scriptedModel([callTools(toolCall("p1", "start_agent", planStart("Which genes differ?"))), reply([text("Planned.")])]).provider;
         const realPatch = DBOS.patch.bind(DBOS);
         // A patch that gives false makes the body run the calls of a turn from before the agent instances.
         const patch = spyOn(DBOS, "patch").mockImplementation((name) => (name === AGENT_INSTANCES_PATCH ? Promise.resolve(false) : realPatch(name)));
@@ -3838,38 +3860,42 @@ describe("generate_plan in a chat turn workflow", () => {
         }
     });
 
-    it("starts the child of the first of two calls of one reply, and the second call finds the planner busy", async () => {
+    it("starts a planner for each of two calls of one reply, numbered in the order of the calls", async () => {
         await seedAnalysis();
-        let releasePlanner: () => void = () => undefined;
+        let releasePlanners: () => void = () => undefined;
+        const released = new Promise<void>((resolve) => (releasePlanners = resolve));
         plannerProvider = scriptedModel([
             async () => {
-                await new Promise<void>((resolve) => (releasePlanner = resolve));
-                return callTools(toolCall("s1", "submit_plan", { plan: candidate }));
+                await released;
+                return callTools(toolCall("s1", "submit", { plan: candidate }));
+            },
+            async () => {
+                await released;
+                return callTools(toolCall("s2", "submit", { plan: candidate }));
             },
         ]).provider;
         provider = scriptedModel([
-            callTools(
-                toolCall("p1", "generate_plan", { researchQuestion: "Which genes differ?" }),
-                toolCall("p2", "generate_plan", { researchQuestion: "Which pathways differ?" }),
-            ),
-            reply([text("The planner works.")]),
-            reply([text("The plan is ready.")]),
+            callTools(toolCall("p1", "start_agent", planStart("Which genes differ?")), toolCall("p2", "start_agent", planStart("Which pathways differ?"))),
+            reply([text("The planners work.")]),
+            reply([text("The plans are ready.")]),
+            reply([text("The plans are ready.")]),
         ]).provider;
         const threadId = `thread-${rig.nextWorkflowId()}`;
 
         const turnId = await startTurn(threadId, "plan two things");
         expect((await turns.outcome(turnId))?.status).toBe("done");
 
-        expect(await DBOS.getWorkflowStatus(`${turnId}-p1`)).not.toBeNull();
-        expect(await DBOS.getWorkflowStatus(`${turnId}-p2`)).toBeNull();
-        expect(await toolResultsOf(threadId)).toContain("The planner works on an earlier message");
-        const planner = instanceThreadIdOf(threadId, "planner", "default");
-        const { rows } = await rig.pool.query<{ active_turn_id: string | null }>("SELECT active_turn_id FROM cortex_analysis_threads WHERE thread_id = $1", [
-            planner,
+        const { rows } = await rig.pool.query<{ thread_id: string; instance_key: string; active_turn_id: string | null }>(
+            "SELECT thread_id, instance_key, active_turn_id FROM cortex_analysis_threads WHERE parent_thread_id = $1 ORDER BY instance_key",
+            [threadId],
+        );
+        expect(rows).toEqual([
+            { thread_id: instanceThreadIdOf(threadId, "planner", `${turnId}-p1`), instance_key: "1", active_turn_id: `${turnId}-p1` },
+            { thread_id: instanceThreadIdOf(threadId, "planner", `${turnId}-p2`), instance_key: "2", active_turn_id: `${turnId}-p2` },
         ]);
-        expect(rows).toEqual([{ active_turn_id: `${turnId}-p1` }]);
 
-        releasePlanner();
+        releasePlanners();
         await DBOS.retrieveWorkflow(`${turnId}-p1`).getResult();
+        await DBOS.retrieveWorkflow(`${turnId}-p2`).getResult();
     });
 });

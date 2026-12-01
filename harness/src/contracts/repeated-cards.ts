@@ -12,7 +12,7 @@ function isKnownPart(part: { readonly type: string }): part is KnownChatPart {
 /**
  * The indexes of the plan cards that repeat a card earlier in the same message. The first card stays.
  *
- * `generate_plan` shows the card of the plan that it makes, and a `show_plan` of the same plan gives a card with the
+ * The report of a planner shows the card of the plan that it makes, and a `show_plan` of the same plan gives a card with the
  * same id. A plan part does not reconcile, thus both cards land in the message. A later message can show the plan
  * again on purpose, thus the check stays inside one message.
  */

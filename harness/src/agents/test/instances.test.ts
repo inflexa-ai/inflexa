@@ -1,7 +1,8 @@
 /**
- * The planner as an agent instance of a thread: the instance thread, a revision that continues its history, the
- * generations of its reports, a blocking ask that a message answers, a coalesced progress, the refused sends, the
- * roster, and the stream of the instance thread. The planner runs in the process of the test, over a scripted model.
+ * The planner as an agent instance of a thread: `start_agent` makes a numbered instance, `send_to_agent` continues
+ * its history, the reports count their generations, a message answers a blocking ask, a progress coalesces, the sends
+ * that the tree refuses, the roster, and the stream of the instance thread. The planner runs in the process of the
+ * test, over a scripted model.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -25,10 +26,11 @@ import { z } from "zod";
 import { makeSession } from "../../providers/__fixtures__/session.js";
 import { createThreadAgentResolver } from "../../runtime/assemble.js";
 import { GeneratePlanOutputSchema } from "../../schemas/plan-schemas.js";
-import { instanceThreadIdOf } from "../../state/agent-instances.js";
+import { instanceThreadIdOf, type AgentInstance } from "../../state/agent-instances.js";
 import { callTools, scriptedModel, toolCall, type ScriptStep } from "../../testing.js";
-import type { ToolContext } from "../../tools/define-tool.js";
-import { createGeneratePlanTool } from "../../tools/research/generate-plan.js";
+import type { Tool, ToolContext } from "../../tools/define-tool.js";
+import { createAgentTools } from "../../tools/agents.js";
+import { createPlannerRole } from "../../tools/research/generate-plan.js";
 import { createAgentInstances, renderRoster, type AgentInstances } from "../instances.js";
 import { fixedTurnAgent } from "../turn-agent.js";
 
@@ -85,9 +87,10 @@ function contextOf(scope: { analysisId: string; threadId: string }, invocationId
     };
 }
 
-function plannerTool(script: readonly ScriptStep[], instances: AgentInstances, registrar: SubAgentRegistrar = inProcessSubAgent) {
+/** `start_agent` and `send_to_agent` over a planner of a scripted model. */
+function plannerTools(script: readonly ScriptStep[], instances: AgentInstances, registrar: SubAgentRegistrar = inProcessSubAgent) {
     const model = scriptedModel(script);
-    const tool = createGeneratePlanTool(
+    const role = createPlannerRole(
         {
             conversation: { provider: model.provider, model: "claude-test" },
             pool,
@@ -97,8 +100,20 @@ function plannerTool(script: readonly ScriptStep[], instances: AgentInstances, r
         },
         registrar,
     );
-    return { tool, model };
+    const [start, send] = createAgentTools({ roles: [role], instances: { instances, pool }, order: createCallLock() });
+    if (start === undefined || send === undefined) throw new Error("the agent tools were not made");
+    return { start, send, model };
 }
+
+/** The start of a planner for a request. */
+const plan = (request: string) => ({ role: "planner" as const, brief: `Plan this: ${request}`, request });
+
+/** A planner instance of a thread, started outside a call. */
+const startPlanner = (instances: AgentInstances, scope: { analysisId: string; threadId: string }, startId = "start-1"): Promise<AgentInstance> =>
+    instances.start({ analysisId: scope.analysisId, parentThreadId: scope.threadId, kind: "planner", startId });
+
+/** Run a tool call to its result. */
+const call = async (tool: Tool, input: unknown, ctx: ToolContext) => (await tool.execute(input, ctx))._unsafeUnwrap();
 
 const candidate = (name: string) => ({
     title: name,
@@ -119,27 +134,27 @@ const candidate = (name: string) => ({
     ],
 });
 
-const submit = (id: string, name: string) => callTools(toolCall(id, "submit_plan", { plan: candidate(name) }));
+const submit = (id: string, name: string) => callTools(toolCall(id, "submit", { plan: candidate(name) }));
 
 const promptText = (call: { prompt: unknown }): string => JSON.stringify(call.prompt);
 
 describe("the planner instance", () => {
-    it("makes one planner thread, continues its history in a revision, and counts the generations", async () => {
+    it("starts a numbered planner thread, continues its history in a message, and counts the generations", async () => {
         const scope = await conversation();
         const instances = instancesOver();
-        const { tool, model } = plannerTool([submit("s1", "First plan"), submit("s2", "Revised plan")], instances);
+        const { start, send, model } = plannerTools([submit("s1", "First plan"), submit("s2", "Revised plan")], instances);
 
-        const first = (await tool.execute({ researchQuestion: "Which genes differ?" }, contextOf(scope, "call-1")))._unsafeUnwrap();
-        const second = (await tool.execute({ message: "Use a paired design." }, contextOf(scope, "call-2")))._unsafeUnwrap();
+        const first = await call(start, plan("Which genes differ?"), contextOf(scope, "call-1"));
+        const second = await call(send, { to: "planner-1", message: "Use a paired design." }, contextOf(scope, "call-2"));
 
-        expect(first).toMatchObject({ event: "plan_complete", from: "planner", generation: 1 });
-        expect(second).toMatchObject({ event: "plan_complete", from: "planner", generation: 2 });
-        const planner = instanceThreadIdOf(scope.threadId, "planner", "default");
+        expect(first).toMatchObject({ event: "plan_complete", from: "planner-1", generation: 1 });
+        expect(second).toMatchObject({ event: "plan_complete", from: "planner-1", generation: 2 });
+        const planner = instanceThreadIdOf(scope.threadId, "planner", "call-1");
         const { rows } = await pool.query<{ thread_id: string; thread_type: string; parent_thread_id: string; instance_key: string }>(
             "SELECT thread_id, thread_type, parent_thread_id, instance_key FROM cortex_analysis_threads WHERE parent_thread_id = $1",
             [scope.threadId],
         );
-        expect(rows).toEqual([{ thread_id: planner, thread_type: "planner", parent_thread_id: scope.threadId, instance_key: "default" }]);
+        expect(rows).toEqual([{ thread_id: planner, thread_type: "planner", parent_thread_id: scope.threadId, instance_key: "1" }]);
         // The second turn sends the first turn and then the new message.
         const revision = promptText(model.calls[1] ?? { prompt: null });
         expect(revision).toContain("Which genes differ?");
@@ -149,25 +164,52 @@ describe("the planner instance", () => {
         expect(turns.rows).toEqual([{ status: "done" }, { status: "done" }]);
     });
 
+    it("starts a second planner with the next number, and the first one still takes a message", async () => {
+        const scope = await conversation();
+        const instances = instancesOver();
+        const { start, send } = plannerTools([submit("s1", "First plan"), submit("s2", "Second plan"), submit("s3", "First plan, revised")], instances);
+
+        await call(start, plan("Which genes differ?"), contextOf(scope, "call-1"));
+        const second = await call(start, plan("Which pathways change?"), contextOf(scope, "call-2"));
+        const revised = await call(send, { to: "planner-1", message: "Add a QC step." }, contextOf(scope, "call-3"));
+
+        expect(second).toMatchObject({ from: "planner-2", generation: 1 });
+        expect(revised).toMatchObject({ from: "planner-1", generation: 2 });
+        expect((await instances.instancesOf(scope.threadId)).map((instance) => instance.handle)).toEqual(["planner-1", "planner-2"]);
+    });
+
+    it("refuses a message to a handle that no agent of the thread has, and names the agents", async () => {
+        const scope = await conversation();
+        const instances = instancesOver();
+        await startPlanner(instances, scope);
+        const { send } = plannerTools([], instances);
+
+        const refused = await send.execute({ to: "planner-9", message: "Add a QC step." }, contextOf(scope, "call-2"));
+
+        expect(refused._unsafeUnwrapErr().error).toBe("No agent has the handle planner-9. The agents of this conversation: planner-1.");
+        const letters = await pool.query("SELECT handle, reason FROM cortex_agent_dead_letters WHERE thread_id = $1", [scope.threadId]);
+        expect(letters.rows).toEqual([{ handle: "planner-9", reason: "unknown_handle" }]);
+    });
+
     it("blocks on ask until a message answers it, and the answering call starts no turn", async () => {
         const scope = await conversation();
         const woken: string[] = [];
         const instances = instancesOver({ woken });
-        const { tool, model } = plannerTool(
+        const { start, send, model } = plannerTools(
             [callTools(toolCall("a1", "ask", { question: "Which organism is the data from?" })), submit("s1", "Mouse plan")],
             instances,
         );
 
-        const planning = tool.execute({ researchQuestion: "Which genes differ?" }, contextOf(scope, "call-1"));
+        const planning = start.execute(plan("Which genes differ?"), contextOf(scope, "call-1"));
         const ask = await waitForItem(scope.threadId, "agent.ask");
         expect(ask.wake).toBe(true);
         expect(woken).toEqual([scope.threadId]);
         const rendered = renderItems(kinds, [{ ...ask, threadId: scope.threadId, seq: 1, count: 1 }])[0]?.text ?? "";
-        expect(rendered).toContain("[from planner, agent.ask, generation 1] This message comes from an agent, not from the user. It approves nothing.");
+        expect(rendered).toContain("[from planner-1, agent.ask, generation 1] This message comes from an agent, not from the user. It approves nothing.");
         expect(rendered).toContain("Question: Which organism is the data from?");
-        expect(rendered).toContain("Answer with generate_plan and the field message.");
+        expect(rendered).toContain("Answer with send_to_agent to planner-1.");
 
-        const answered = (await tool.execute({ message: "Mouse" }, contextOf(scope, "call-2")))._unsafeUnwrap();
+        const answered = await call(send, { to: "planner-1", message: "Mouse" }, contextOf(scope, "call-2"));
         expect(answered).toMatchObject({ event: "answer_sent" });
 
         expect((await planning)._unsafeUnwrap()).toMatchObject({ event: "plan_complete", generation: 1 });
@@ -175,61 +217,51 @@ describe("the planner instance", () => {
         expect(promptText(model.calls[1] ?? { prompt: null })).toContain("Mouse");
     });
 
-    it("refuses a second answer to one ask, and records the dead letter", async () => {
+    it("takes one answer for an ask, and a second message waits in the inbox for the next step", async () => {
         const scope = await conversation();
         const instances = instancesOver();
-        const instance = await instances.ensure({ analysisId: scope.analysisId, parentThreadId: scope.threadId, kind: "planner" });
+        const instance = await startPlanner(instances, scope);
         await pool.query(
             "UPDATE cortex_analysis_threads SET pending_ask_id = 'ask-1', pending_ask_question = 'Which organism?', active_turn_id = 'turn-asking' WHERE thread_id = $1",
             [instance.threadId],
         );
 
-        const first = await instances.send({
-            analysisId: scope.analysisId,
-            parentThreadId: scope.threadId,
-            kind: "planner",
-            text: "Mouse",
-            callId: "call-2",
-            turnId: "turn-send-1",
-        });
-        const second = await instances.send({
-            analysisId: scope.analysisId,
-            parentThreadId: scope.threadId,
-            kind: "planner",
-            text: "Human",
-            callId: "call-3",
-            turnId: "turn-send-2",
-        });
+        const first = await instances.send({ instance, text: "Mouse", callId: "call-2", turnId: "turn-send-1" });
+        const second = await instances.send({ instance, text: "Human", callId: "call-3", turnId: "turn-send-2" });
 
         expect(first.kind).toBe("answered");
-        expect(second).toMatchObject({ kind: "refused", reason: "already_answered" });
-        const letters = await pool.query("SELECT handle, kind, reason FROM cortex_agent_dead_letters WHERE thread_id = $1", [scope.threadId]);
-        expect(letters.rows).toEqual([{ handle: "planner", kind: "agent.answer", reason: "already_answered" }]);
-        const answers = await pool.query("SELECT payload->>'text' AS text FROM cortex_inbox_items WHERE thread_id = $1 AND kind = 'agent.answer'", [
+        expect(second.kind).toBe("queued");
+        const items = await pool.query("SELECT kind, state, payload->>'text' AS text FROM cortex_inbox_items WHERE thread_id = $1 ORDER BY seq", [
             instance.threadId,
         ]);
-        expect(answers.rows).toEqual([{ text: "Mouse" }]);
+        expect(items.rows).toEqual([
+            { kind: "agent.answer", state: "new", text: "Mouse" },
+            { kind: "agent.message", state: "new", text: "Human" },
+        ]);
     });
 
-    it("refuses a message to an instance whose turn runs and does not ask", async () => {
+    it("queues a message to an instance whose turn runs and does not ask", async () => {
         const scope = await conversation();
         const instances = instancesOver({ stillRuns: () => Promise.resolve(true) });
-        const instance = await instances.ensure({ analysisId: scope.analysisId, parentThreadId: scope.threadId, kind: "planner" });
+        const instance = await startPlanner(instances, scope);
         await pool.query("UPDATE cortex_analysis_threads SET active_turn_id = 'turn-running' WHERE thread_id = $1", [instance.threadId]);
-        const { tool } = plannerTool([], instances);
+        const { send } = plannerTools([], instances);
 
-        const refused = await tool.execute({ message: "Change the plan." }, contextOf(scope, "call-2"));
+        const queued = await call(send, { to: "planner-1", message: "Change the plan." }, contextOf(scope, "call-2"));
 
-        expect(refused._unsafeUnwrapErr().error).toContain("The planner works on an earlier message");
-        const letters = await pool.query("SELECT reason FROM cortex_agent_dead_letters WHERE thread_id = $1", [scope.threadId]);
-        expect(letters.rows).toEqual([{ reason: "busy" }]);
+        expect(queued).toMatchObject({
+            event: "queued",
+            message: "The planner-1 works, and it takes the message at its next step. Its report comes as a notification.",
+        });
+        const items = await pool.query("SELECT kind, state FROM cortex_inbox_items WHERE thread_id = $1", [instance.threadId]);
+        expect(items.rows).toEqual([{ kind: "agent.message", state: "new" }]);
     });
 
     it("coalesces two progress notes into one item that wakes nothing", async () => {
         const scope = await conversation();
         const instances = instancesOver();
-        const instance = await instances.ensure({ analysisId: scope.analysisId, parentThreadId: scope.threadId, kind: "planner" });
-        const progress = instances.toolsFor(instance, { turnId: "turn-1", generation: 1, answerTool: "generate_plan" }).find((tool) => tool.id === "progress");
+        const instance = await startPlanner(instances, scope);
+        const progress = instances.toolsFor(instance, { turnId: "turn-1", generation: 1 }).find((tool) => tool.id === "progress");
         if (progress === undefined) throw new Error("the instance has a progress tool");
 
         (await progress.execute({ text: "Searched the studies." }, contextOf(scope, "p-1")))._unsafeUnwrap();
@@ -242,12 +274,67 @@ describe("the planner instance", () => {
     it("gives the roster of the thread as a context record, and no record for a thread with no instance", async () => {
         const scope = await conversation();
         expect((await readTurnContext(pool, scope.analysisId, scope.threadId)).rosterContext).toBeUndefined();
-        await instancesOver().ensure({ analysisId: scope.analysisId, parentThreadId: scope.threadId, kind: "planner" });
+        await startPlanner(instancesOver(), scope);
 
         const { rosterContext } = await readTurnContext(pool, scope.analysisId, scope.threadId);
 
         expect(rosterContext).toBe(renderRoster(await instancesOver().instancesOf(scope.threadId)));
-        expect(rosterContext).toContain("- planner: idle, 0 report(s)");
+        expect(rosterContext).toContain("- planner-1: idle, 0 report(s)");
+    });
+
+    it("gives a message to a working planner at its next step", async () => {
+        const scope = await conversation();
+        const instances = instancesOver();
+        let sent: unknown;
+        const { start, send, model } = plannerTools(
+            [
+                async () => {
+                    sent = await call(send, { to: "planner-1", message: "Use the batch as a covariate." }, contextOf(scope, "call-2"));
+                    return callTools(toolCall("p1", "progress", { text: "Drafted the steps." }));
+                },
+                submit("s1", "Plan with batch"),
+            ],
+            instances,
+        );
+
+        const result = await call(start, plan("Which genes differ?"), contextOf(scope, "call-1"));
+
+        expect(sent).toMatchObject({ event: "queued" });
+        expect(promptText(model.calls[1] ?? { prompt: null })).toContain("Use the batch as a covariate.");
+        expect(result).toMatchObject({ event: "plan_complete", from: "planner-1", generation: 1 });
+    });
+
+    it("continues the turn with a message that arrives before its end, and the revision gets its own plan", async () => {
+        const scope = await conversation();
+        const instances = instancesOver();
+        const { start, send, model } = plannerTools(
+            [
+                async () => {
+                    await call(send, { to: "planner-1", message: "Also add a QC step." }, contextOf(scope, "call-2"));
+                    return submit("s1", "First plan");
+                },
+                submit("s2", "Plan with QC"),
+            ],
+            instances,
+        );
+
+        const result = GeneratePlanOutputSchema.parse(await call(start, plan("Which genes differ?"), contextOf(scope, "call-1")));
+
+        expect(model.calls).toHaveLength(2);
+        expect(promptText(model.calls[1] ?? { prompt: null })).toContain("Also add a QC step.");
+        expect(result).toMatchObject({ event: "plan_complete", from: "planner-1", generation: 1 });
+        const plans = await pool.query<{ plan_id: string; parent_plan_id: string | null }>(
+            "SELECT plan_id, parent_plan_id FROM cortex_plans WHERE analysis_id = $1 ORDER BY created_at",
+            [scope.analysisId],
+        );
+        expect(plans.rows).toHaveLength(2);
+        const [firstPlan, revised] = plans.rows;
+        expect(revised).toEqual({ plan_id: result.planId ?? "", parent_plan_id: firstPlan?.plan_id ?? null });
+        const planner = instanceThreadIdOf(scope.threadId, "planner", "call-1");
+        const turns = await pool.query("SELECT status FROM cortex_thread_turns WHERE thread_id = $1", [planner]);
+        expect(turns.rows).toEqual([{ status: "done" }]);
+        const state = await pool.query("SELECT active_turn_id FROM cortex_analysis_threads WHERE thread_id = $1", [planner]);
+        expect(state.rows).toEqual([{ active_turn_id: null }]);
     });
 
     it("resolves no chat agent for an instance thread", () => {
@@ -259,12 +346,12 @@ describe("the planner instance", () => {
     it("gives the turns of the instance in its stream, and the ask in the stream of the parent with its sender", async () => {
         const scope = await conversation();
         const instances = instancesOver();
-        const { tool } = plannerTool([callTools(toolCall("a1", "ask", { question: "Which organism?" })), submit("s1", "Plan")], instances);
-        const planning = tool.execute({ researchQuestion: "Which genes differ?" }, contextOf(scope, "call-1"));
+        const { start, send } = plannerTools([callTools(toolCall("a1", "ask", { question: "Which organism?" })), submit("s1", "Plan")], instances);
+        const planning = start.execute(plan("Which genes differ?"), contextOf(scope, "call-1"));
         await waitForItem(scope.threadId, "agent.ask");
-        (await tool.execute({ message: "Mouse" }, contextOf(scope, "call-2")))._unsafeUnwrap();
+        await call(send, { to: "planner-1", message: "Mouse" }, contextOf(scope, "call-2"));
         (await planning)._unsafeUnwrap();
-        const planner = instanceThreadIdOf(scope.threadId, "planner", "default");
+        const planner = instanceThreadIdOf(scope.threadId, "planner", "call-1");
 
         const instanceEvents = await readAll(planner);
         expect(instanceEvents.flatMap((event) => (event.type === "item" ? [[event.kind, event.source]] : []))).toEqual([
@@ -277,11 +364,11 @@ describe("the planner instance", () => {
         expect(parentEvents.find((event) => event.type === "item")).toMatchObject({
             kind: "agent.ask",
             source: `instance:${planner}`,
-            display: { title: "planner asks", detail: "Which organism?" },
+            display: { title: "planner-1 asks", detail: "Which organism?" },
         });
         // The instance stream has no message frames of the parent, thus each item carries the display of its kind.
         const displays = instanceEvents.flatMap((event) => (event.type === "item" ? [event.display] : []));
-        expect(displays.map((display) => display.title)).toEqual(["Message to planner", "Answer to planner"]);
+        expect(displays.map((display) => display.title)).toEqual(["Message to planner-1", "Answer to planner-1"]);
         expect(displays[0]?.detail).toContain("Which genes differ?");
         expect(displays[1]?.detail).toBe("Mouse");
     });
@@ -345,26 +432,16 @@ async function readAll(threadId: string): Promise<ThreadEvent[]> {
 }
 
 describe("the fixes of the review of the agent instances", () => {
-    const ensurePlanner = (instances: AgentInstances, scope: { analysisId: string; threadId: string }) =>
-        instances.ensure({ analysisId: scope.analysisId, parentThreadId: scope.threadId, kind: "planner" });
-
     it("ignores the ask of a turn that no longer runs, and a new message starts a turn", async () => {
         const scope = await conversation();
         const instances = instancesOver({ stillRuns: () => Promise.resolve(false) });
-        const instance = await ensurePlanner(instances, scope);
+        const instance = await startPlanner(instances, scope);
         await pool.query(
             "UPDATE cortex_analysis_threads SET pending_ask_id = 'ask-old', pending_ask_question = 'Which organism?', active_turn_id = 'turn-gone' WHERE thread_id = $1",
             [instance.threadId],
         );
 
-        const sent = await instances.send({
-            analysisId: scope.analysisId,
-            parentThreadId: scope.threadId,
-            kind: "planner",
-            text: "A new question.",
-            callId: "c-9",
-            turnId: "turn-new",
-        });
+        const sent = await instances.send({ instance, text: "A new question.", callId: "c-9", turnId: "turn-new" });
 
         expect(sent.kind).toBe("message");
     });
@@ -372,13 +449,13 @@ describe("the fixes of the review of the agent instances", () => {
     it("clears the ask of a turn that ends with no report", async () => {
         const scope = await conversation();
         const instances = instancesOver();
-        const instance = await ensurePlanner(instances, scope);
+        const instance = await startPlanner(instances, scope);
         await instances.beginTurn(instance.threadId, "turn-1");
         await pool.query("UPDATE cortex_analysis_threads SET pending_ask_id = 'ask-1', pending_ask_question = 'Which organism?' WHERE thread_id = $1", [
             instance.threadId,
         ]);
 
-        await instances.endTurn(instance.threadId, "turn-1", { opening: [], messages: [], status: "failed", reported: false });
+        await instances.endTurn(instance.threadId, "turn-1", { round: 0, opening: [], messages: [], status: "failed", reported: false });
 
         const { rows } = await pool.query("SELECT pending_ask_id, active_turn_id FROM cortex_analysis_threads WHERE thread_id = $1", [instance.threadId]);
         expect(rows).toEqual([{ pending_ask_id: null, active_turn_id: null }]);
@@ -387,21 +464,21 @@ describe("the fixes of the review of the agent instances", () => {
     it("counts one report for a turn whose end runs again", async () => {
         const scope = await conversation();
         const instances = instancesOver();
-        const instance = await ensurePlanner(instances, scope);
+        const instance = await startPlanner(instances, scope);
         await instances.beginTurn(instance.threadId, "turn-1");
 
-        const end = { opening: [], messages: [], status: "done", reported: true } as const;
+        const end = { round: 0, opening: [], messages: [], status: "done", reported: true } as const;
         const first = await instances.endTurn(instance.threadId, "turn-1", end);
         const again = await instances.endTurn(instance.threadId, "turn-1", end);
 
-        expect([first, again]).toEqual([1, 1]);
+        expect([first, again]).toEqual([{ generation: 1 }, { generation: 1 }]);
     });
 
     it("gives no answer at the cap of the ask, and the agent continues", async () => {
         const scope = await conversation();
         const instances = instancesOver({ askCapMs: 300 });
-        const instance = await ensurePlanner(instances, scope);
-        const ask = instances.toolsFor(instance, { turnId: "turn-1", generation: 1, answerTool: "generate_plan" }).find((tool) => tool.id === "ask");
+        const instance = await startPlanner(instances, scope);
+        const ask = instances.toolsFor(instance, { turnId: "turn-1", generation: 1 }).find((tool) => tool.id === "ask");
         if (ask === undefined) throw new Error("the instance has an ask tool");
 
         const result = (await ask.execute({ question: "Which organism is the data from?" }, contextOf(scope, "a-1")))._unsafeUnwrap();
@@ -414,8 +491,8 @@ describe("the fixes of the review of the agent instances", () => {
     it("ends the ask at once when the turn of the instance no longer runs", async () => {
         const scope = await conversation();
         const instances = instancesOver({ stillRuns: () => Promise.resolve(false) });
-        const instance = await ensurePlanner(instances, scope);
-        const ask = instances.toolsFor(instance, { turnId: "turn-1", generation: 1, answerTool: "generate_plan" }).find((tool) => tool.id === "ask");
+        const instance = await startPlanner(instances, scope);
+        const ask = instances.toolsFor(instance, { turnId: "turn-1", generation: 1 }).find((tool) => tool.id === "ask");
         if (ask === undefined) throw new Error("the instance has an ask tool");
 
         const started = Date.now();
@@ -426,8 +503,8 @@ describe("the fixes of the review of the agent instances", () => {
     it("refuses a placeholder question, and no ask reaches the parent", async () => {
         const scope = await conversation();
         const instances = instancesOver();
-        const instance = await ensurePlanner(instances, scope);
-        const ask = instances.toolsFor(instance, { turnId: "turn-1", generation: 1, answerTool: "generate_plan" }).find((tool) => tool.id === "ask");
+        const instance = await startPlanner(instances, scope);
+        const ask = instances.toolsFor(instance, { turnId: "turn-1", generation: 1 }).find((tool) => tool.id === "ask");
         if (ask === undefined) throw new Error("the instance has an ask tool");
 
         expect(ask.inputSchema.safeParse({ question: "Placeholder, not used" }).success).toBe(false);
@@ -435,15 +512,13 @@ describe("the fixes of the review of the agent instances", () => {
         expect(rows).toEqual([]);
     });
 
-    it("keeps the request and the lineage of the plan in a revision through a message, and the other fields of the input", async () => {
+    it("keeps the request and the lineage of the plan in a revision through a message", async () => {
         const scope = await conversation();
         const instances = instancesOver();
-        const { tool } = plannerTool([submit("s1", "First plan"), submit("s2", "Revised plan")], instances);
+        const { start, send } = plannerTools([submit("s1", "First plan"), submit("s2", "Revised plan")], instances);
 
-        const first = (await tool.execute({ researchQuestion: "Which genes differ?" }, contextOf(scope, "call-1")))._unsafeUnwrap();
-        const second = (
-            await tool.execute({ message: "Use a paired design.", analystNotes: "Sample 3 was sequenced again." }, contextOf(scope, "call-2"))
-        )._unsafeUnwrap();
+        const first = await call(start, plan("Which genes differ?"), contextOf(scope, "call-1"));
+        const second = await call(send, { to: "planner-1", message: "Use a paired design. Sample 3 was sequenced again." }, contextOf(scope, "call-2"));
 
         const firstId = GeneratePlanOutputSchema.parse(first).planId ?? "";
         const secondId = GeneratePlanOutputSchema.parse(second).planId ?? "";
@@ -453,27 +528,10 @@ describe("the fixes of the review of the agent instances", () => {
         );
         expect(rows).toEqual([{ plan_id: secondId, parent_plan_id: firstId, request: "Which genes differ?" }]);
         const message = await pool.query<{ text: string }>("SELECT payload->>'text' AS text FROM cortex_inbox_items WHERE item_id = $1", [
-            `agent.message:${instanceThreadIdOf(scope.threadId, "planner", "default")}:call-2`,
+            `agent.message:${instanceThreadIdOf(scope.threadId, "planner", "call-1")}:call-2`,
         ]);
         expect(message.rows[0]?.text).toContain("Use a paired design.");
         expect(message.rows[0]?.text).toContain("Sample 3 was sequenced again.");
-    });
-
-    it("writes no turn for a first turn that ends before its run, and the next turn gets the seed", async () => {
-        const scope = await conversation();
-        const instances = instancesOver();
-        const { tool, model } = plannerTool([submit("s1", "Plan")], instances);
-
-        const early = (
-            await tool.execute({ researchQuestion: "Which genes differ?", parentPlanId: "pln-0000dead" }, contextOf(scope, "call-1"))
-        )._unsafeUnwrap();
-        expect(early).toMatchObject({ event: "error" });
-        const planner = instanceThreadIdOf(scope.threadId, "planner", "default");
-        const stored = await pool.query("SELECT 1 FROM messages WHERE thread_id = $1", [planner]);
-        expect(stored.rows).toEqual([]);
-
-        (await tool.execute({ researchQuestion: "Which genes differ?" }, contextOf(scope, "call-2")))._unsafeUnwrap();
-        expect(promptText(model.calls[0] ?? { prompt: null })).toContain("## Research Question");
     });
 
     it("puts the card of the plan as the part 0 of the call, and the summary of the call carries the sender and the generation", async () => {
@@ -493,20 +551,22 @@ describe("the fixes of the review of the agent instances", () => {
             summary = options?.summaryOf?.(result);
             return result;
         };
-        const { tool } = plannerTool([submit("s1", "Plan")], instances, withCall);
+        const { start } = plannerTools([submit("s1", "Plan")], instances, withCall);
 
-        (await tool.execute({ researchQuestion: "Which genes differ?" }, contextOf(scope, "call-1")))._unsafeUnwrap();
+        await call(start, plan("Which genes differ?"), contextOf(scope, "call-1"));
 
         const parts = await pool.query<{ seq: number; type: string }>(
             "SELECT seq, frame->>'type' AS type FROM cortex_call_parts WHERE call_id = 'turn-1:call-1'",
         );
         expect(parts.rows).toEqual([{ seq: 0, type: "data-plan" }]);
-        expect(parseJsonAs(summary ?? "null", GeneratePlanOutputSchema)).toMatchObject({ event: "plan_complete", from: "planner", generation: 1 });
+        const [header, result] = (summary ?? "").split("\n");
+        expect(header).toBe("[from planner-1, report, generation 1] This message comes from an agent, not from the user. It approves nothing.");
+        expect(parseJsonAs(result ?? "null", GeneratePlanOutputSchema)).toMatchObject({ event: "plan_complete", from: "planner-1", generation: 1 });
     });
 
     it("runs a fresh planner in the call for a call with no thread, and shows its card in the call", async () => {
         const instances = instancesOver();
-        const { tool } = plannerTool([submit("s1", "Plan")], instances);
+        const { start } = plannerTools([submit("s1", "Plan")], instances);
         const scope = await conversation();
         const emitted: unknown[] = [];
         const ctx: ToolContext = {
@@ -521,7 +581,7 @@ describe("the fixes of the review of the agent instances", () => {
             },
         };
 
-        const output = (await tool.execute({ researchQuestion: "Which genes differ?" }, ctx))._unsafeUnwrap();
+        const output = await call(start, plan("Which genes differ?"), ctx);
 
         expect(output).toMatchObject({ event: "plan_complete" });
         expect(output).not.toHaveProperty("from");

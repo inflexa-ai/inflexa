@@ -133,7 +133,7 @@ export type ClaimView = z.infer<typeof ClaimViewSchema>;
 
 /**
  * A step of an analysis plan. `PlanStepSchema` (schemas/plan-schemas.ts) narrows
- * this into the planner's output contract and emits it as the `submit_plan`
+ * this into the planner's output contract and emits it as the `submit`
  * arg schema — so each field's meaning belongs in `.describe()`,
  * not in a comment the model never sees.
  */
@@ -212,7 +212,7 @@ export const AnalysisPlanSchema = z.object({
         .string()
         .optional()
         .describe(
-            "The request that the plan answers, as `generate_plan` received it. The briefing of each step renders it. Absent on an ad hoc plan and on a historical plan.",
+            "The request that the plan answers, as the planner received it. The briefing of each step renders it. Absent on an ad hoc plan and on a historical plan.",
         ),
     claims: z
         .array(ClaimViewSchema)

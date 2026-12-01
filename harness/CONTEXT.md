@@ -865,16 +865,18 @@ requirements.
 The OpenSpec capability `agent-instances` holds the requirements.
 
 - **Agent instance** — a persistent sub-agent of a thread, for example the
-  planner. It is a child thread with the type `planner` or `analogy` and a key
-  (`state/agent-instances.ts`). The handle of an instance is its kind, and
-  `kind:key` for a key that is not `default`.
-- **Instance turn** — `generate_plan` and `generate_analogy_report` send an
-  `agent.message` item to the instance (`agents/instances.ts`). The turn of the
+  planner. It is a child thread with the type `planner` or `analogy` and a
+  number (`state/agent-instances.ts`). Each start of a role takes the next
+  number of that role in the thread. The handle is the role and the number,
+  for example `planner-2`. An instance lives as long as its thread.
+- **Instance turn** — `start_agent` and `send_to_agent` (`tools/agents.ts`)
+  send an `agent.message` item to the instance (`agents/instances.ts`). The turn of the
   instance is the child workflow of the call, and the call moves to the
   background at once. The turn reads the history of the instance thread, and it
   stores its messages with a turn record.
-- **Report** — the result of the terminal tool of an instance is its report. The
-  `call.done` item of the call carries it, with the handle and the generation.
+- **Report** — the result of the terminal tool of an instance is its report:
+  `submit` of the planner, or `report` when the instance ends with no result.
+  The `call.done` item of the call carries it, after the header of the agent.
   The generation is the count of the reports of the instance.
 - **Ask and progress** — the instance tools `ask` and `progress` put
   `agent.ask` and `agent.progress` into the inbox of the parent

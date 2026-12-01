@@ -22,7 +22,9 @@ import { createCapturingLogger } from "../../__tests__/setup/logger.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
 import type { ChatProvider, ChatUsage } from "../../providers/types.js";
 import { defineTool, type Tool } from "../../tools/define-tool.js";
-import { createGenerateAnalogyReportTool } from "../../tools/research/generate-analogy-report.js";
+import { createAnalogyRole } from "../../tools/research/generate-analogy-report.js";
+import { createAgentTools } from "../../tools/agents.js";
+import { createCallLock } from "../call-lock.js";
 import { reply, scriptedModel, text, toolCall, type ScriptedModel, type ScriptedReply, type ScriptStep } from "../../testing.js";
 import { runLoop, type AgentFinish, type LoopOptions } from "../run-loop.js";
 import type { AgentDefinition } from "../types.js";
@@ -443,22 +445,32 @@ describe("runLoop usage — sub-agent runs", () => {
     it("threads the deps bag and the turn accumulator through a real sub-agent factory", async () => {
         // The tests above drive a stand-in tool written here, which proves the loop
         // honours what a tool passes down but not that any shipped factory passes
-        // it. `createGenerateAnalogyReportTool` is the lightest real one — a provider,
+        // it. The analogy role of `start_agent` is the lightest real one — a provider,
         // a model label, and an empty catalog — so it is what pins the wiring the
         // factories actually carry: the recorder from its deps, `ctx.turnUsage`,
         // and `ctx.invocationId`.
         const { recorder, records } = recordingRecorder();
         const childProvider = scriptedModel([reply([text("evidence report")], "stop", usage(100, 20))]).provider;
-        const reasoner = createGenerateAnalogyReportTool(
-            { provider: childProvider, model: "claude-test", services: { catalog: createInMemoryCatalog(), connectorBase: {} }, usageRecorder: recorder },
-            inProcessSubAgent,
-        );
+        const reasoner = createAgentTools({
+            roles: [
+                createAnalogyRole(
+                    {
+                        provider: childProvider,
+                        model: "claude-test",
+                        services: { catalog: createInMemoryCatalog(), connectorBase: {} },
+                        usageRecorder: recorder,
+                    },
+                    inProcessSubAgent,
+                ),
+            ],
+            order: createCallLock(),
+        });
         const parent = scriptedModel([
-            reply([toolCall("tu-lit", "generate_analogy_report", { problem: "profile these genes" })], "tool-calls", usage(10, 2)),
+            reply([toolCall("tu-lit", "start_agent", { role: "analogy", brief: "profile these genes" })], "tool-calls", usage(10, 2)),
             reply([text("done")], "stop", usage(5, 1)),
         ]).provider;
 
-        const { finish } = await runLoop(agentDef([reasoner]), GO, runFramedSession(), opts(parent, recorder));
+        const { finish } = await runLoop(agentDef(reasoner), GO, runFramedSession(), opts(parent, recorder));
 
         const childRecords = records.filter((r) => r.agentId === "analogical-reasoner");
         expect(childRecords).toHaveLength(1);

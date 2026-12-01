@@ -2,20 +2,20 @@
  * The agent instances of a thread. An instance is a child thread with the type of its kind and a key, thus each
  * mechanism of a thread applies to it: the inbox, the claim, the history, and the stream. The row also counts the
  * reports of the instance, and it keeps the open question of the instance until the parent answers it.
+ *
+ * Each start of a kind makes a new instance with the next number of that kind in the thread. An instance lives as
+ * long as its thread, thus a parent can send to an older instance, for example the planner of an earlier plan.
  */
 
 import { createHash } from "node:crypto";
 
-import type { ResultAsync } from "neverthrow";
+import { okAsync, type ResultAsync } from "neverthrow";
 import { z } from "zod";
 
-import { tryMutation, tryQuery, type DbError } from "../lib/db-result.js";
+import { tryMutation, tryQuery, withTransaction, type Connectable, type DbError } from "../lib/db-result.js";
 import type { Querier } from "./db.js";
 
 export type InstanceKind = "planner" | "analogy";
-
-/** The key of the one instance of a kind in a thread. */
-export const DEFAULT_INSTANCE_KEY = "default";
 
 /** What an instance does now: it waits, it runs a turn, or its turn waits for the answer of an ask. */
 export type InstanceState = "idle" | "working" | "asking";
@@ -37,14 +37,26 @@ export type AgentInstance = {
     readonly state: InstanceState;
 };
 
-/** The handle of an instance in the texts of its parent: the kind, and the key when it is not the default. */
+const INSTANCE_KINDS: readonly InstanceKind[] = ["planner", "analogy"];
+
+/** The handle of an instance in the texts of its parent: the kind and the number of the instance, for example `planner-2`. */
 export function handleOf(kind: InstanceKind, key: string): string {
-    return key === DEFAULT_INSTANCE_KEY ? kind : `${kind}:${key}`;
+    return `${kind}-${key}`;
 }
 
-/** The thread id of an instance. The same parent, kind, and key give the same id, thus a replay finds the same thread. */
-export function instanceThreadIdOf(parentThreadId: string, kind: InstanceKind, key: string): string {
-    return `${kind}-${createHash("sha256").update(`${parentThreadId}\u0000${kind}\u0000${key}`).digest("hex").slice(0, 24)}`;
+/** The kind and the key of a handle, or `undefined` for a text that is no handle. */
+export function parseHandle(handle: string): { readonly kind: InstanceKind; readonly key: string } | undefined {
+    const text = handle.trim();
+    const dash = text.lastIndexOf("-");
+    const kind = INSTANCE_KINDS.find((candidate) => candidate === text.slice(0, dash));
+    const key = text.slice(dash + 1);
+    const number = Number(key);
+    return kind === undefined || !Number.isInteger(number) || number < 1 || String(number) !== key ? undefined : { kind, key };
+}
+
+/** The thread id of an instance from the start that made it. The same start gives the same id, thus a replay finds the same thread. */
+export function instanceThreadIdOf(parentThreadId: string, kind: InstanceKind, startId: string): string {
+    return `${kind}-${createHash("sha256").update(`${parentThreadId}\u0000${kind}\u0000${startId}`).digest("hex").slice(0, 24)}`;
 }
 
 const InstanceRowSchema = z.object({
@@ -82,31 +94,61 @@ function instanceOf(row: unknown): AgentInstance {
 }
 
 /**
- * The instance of a kind and a key of a thread. The first call makes its thread, anchored at the latest row of the
- * parent. A later call reads the same row.
+ * Start a new instance of a kind in a thread: the next number of the kind, anchored at the latest row of the parent.
+ * The same start id gives the same instance, thus a replay starts none.
  */
-export function ensureInstance(
-    pool: Querier,
-    request: { readonly analysisId: string; readonly parentThreadId: string; readonly kind: InstanceKind; readonly key?: string },
+export function startInstance(
+    pool: Querier & Connectable,
+    request: { readonly analysisId: string; readonly parentThreadId: string; readonly kind: InstanceKind; readonly startId: string },
 ): ResultAsync<AgentInstance, DbError> {
-    const key = request.key ?? DEFAULT_INSTANCE_KEY;
-    const threadId = instanceThreadIdOf(request.parentThreadId, request.kind, key);
-    return tryMutation("agentInstances.ensure", () =>
-        pool.query(
-            `INSERT INTO cortex_analysis_threads (thread_id, analysis_id, title, thread_type, parent_thread_id, parent_seq, instance_key, user_id)
-             SELECT $1, $2, $3, $4, parent.thread_id, (SELECT COALESCE(max(seq), 0) FROM messages WHERE thread_id = parent.thread_id), $5, parent.user_id
-               FROM cortex_analysis_threads parent WHERE parent.thread_id = $6 AND parent.analysis_id = $2
-             ON CONFLICT DO NOTHING`,
-            [threadId, request.analysisId, handleOf(request.kind, key), request.kind, key, request.parentThreadId],
-        ),
-    ).andThen(() =>
-        readInstance(pool, threadId).andThen((instance) =>
-            tryQuery("agentInstances.ensure.found", () => {
-                if (instance === null) throw new Error(`The parent thread ${request.parentThreadId} of the ${request.kind} is not a thread of the analysis.`);
-                return Promise.resolve(instance);
-            }),
-        ),
+    const threadId = instanceThreadIdOf(request.parentThreadId, request.kind, request.startId);
+    return withTransaction(pool, "agentInstances.start", (client) =>
+        readInstance(client, threadId).andThen((found) => {
+            if (found !== null) return okAsync(found);
+            // The lock of the parent orders two starts of one thread, thus each one takes its own number.
+            return tryMutation("agentInstances.start.insert", async () => {
+                const parent = await client.query("SELECT 1 FROM cortex_analysis_threads WHERE thread_id = $1 AND analysis_id = $2 FOR UPDATE", [
+                    request.parentThreadId,
+                    request.analysisId,
+                ]);
+                if (parent.rowCount === 0)
+                    throw new Error(`The parent thread ${request.parentThreadId} of the ${request.kind} is not a thread of the analysis.`);
+                const { rows } = await client.query<{ next: number }>(
+                    `SELECT COALESCE(max(instance_key::int), 0) + 1 AS next FROM cortex_analysis_threads
+                      WHERE parent_thread_id = $1 AND thread_type = $2 AND instance_key IS NOT NULL`,
+                    [request.parentThreadId, request.kind],
+                );
+                const key = String(rows[0]?.next ?? 1);
+                await client.query(
+                    `INSERT INTO cortex_analysis_threads (thread_id, analysis_id, title, thread_type, parent_thread_id, parent_seq, instance_key, user_id)
+                     SELECT $1, $2, $3, $4, parent.thread_id, (SELECT COALESCE(max(seq), 0) FROM messages WHERE thread_id = parent.thread_id), $5, parent.user_id
+                       FROM cortex_analysis_threads parent WHERE parent.thread_id = $6`,
+                    [threadId, request.analysisId, handleOf(request.kind, key), request.kind, key, request.parentThreadId],
+                );
+            }).andThen(() =>
+                readInstance(client, threadId).andThen((started) =>
+                    tryQuery("agentInstances.start.found", () => {
+                        if (started === null) throw new Error(`The ${request.kind} of the thread ${request.parentThreadId} did not start.`);
+                        return Promise.resolve(started);
+                    }),
+                ),
+            );
+        }),
     );
+}
+
+/** The instance of a thread with a handle, or `null` when the thread has no such instance. */
+export function instanceByHandle(pool: Querier, parentThreadId: string, handle: string): ResultAsync<AgentInstance | null, DbError> {
+    const parsed = parseHandle(handle);
+    if (parsed === undefined) return okAsync(null);
+    return tryQuery("agentInstances.byHandle", async () => {
+        const { rows } = await pool.query(
+            `SELECT ${INSTANCE_COLUMNS} FROM cortex_analysis_threads
+              WHERE parent_thread_id = $1 AND thread_type = $2 AND instance_key = $3 AND deleted_at IS NULL`,
+            [parentThreadId, parsed.kind, parsed.key],
+        );
+        return rows[0] === undefined ? null : instanceOf(rows[0]);
+    });
 }
 
 /** The instance of a thread id, or `null` for a thread that is no instance. `lock` locks the row until the end of the transaction. */
@@ -120,12 +162,12 @@ export function readInstance(pool: Querier, threadId: string, options: { readonl
     });
 }
 
-/** The instances of a thread, in the order of the kind and the key. The index on the parent serves the read. */
+/** The instances of a thread, in the order of the kind and the number. The index on the parent serves the read. */
 export function instancesOf(pool: Querier, parentThreadId: string): ResultAsync<AgentInstance[], DbError> {
     return tryQuery("agentInstances.of", async () => {
         const { rows } = await pool.query(
             `SELECT ${INSTANCE_COLUMNS} FROM cortex_analysis_threads
-              WHERE parent_thread_id = $1 AND instance_key IS NOT NULL AND deleted_at IS NULL ORDER BY thread_type, instance_key`,
+              WHERE parent_thread_id = $1 AND instance_key IS NOT NULL AND deleted_at IS NULL ORDER BY thread_type, instance_key::int`,
             [parentThreadId],
         );
         return rows.map(instanceOf);

@@ -10,12 +10,12 @@
 
 - **GIVEN** a conversation whose planner reported one plan
 - **WHEN** the host lists the instances of the conversation
-- **THEN** the list holds `planner` with the kind `planner`, the id of the planner thread, and the state `idle`
+- **THEN** the list holds `planner-1` with the kind `planner`, the id of the planner thread, and the state `idle`
 
 #### Scenario: A reader of the planner thread
 
 - **GIVEN** a reader of the planner thread of a conversation
-- **WHEN** a `generate_plan` call runs a turn of the planner
+- **WHEN** a `start_agent` call runs a turn of the planner
 - **THEN** the reader yields the `item` of the `agent.message`, the `turn-started` of the turn, its frames, and its `turn-ended`
 
 ### Requirement: An item event names its sender

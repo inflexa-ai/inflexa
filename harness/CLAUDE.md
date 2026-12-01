@@ -404,11 +404,12 @@ is an embedder concern.
   metadata fills.
 - **Agent instances** (`agents/instances.ts`, `state/agent-instances.ts`): the
   planner and the analogy agent of a thread are persistent instances. An
-  instance is a child thread with its own inbox, turns, and history. A call of
-  `generate_plan` or `generate_analogy_report` sends a message to the instance,
-  and the turn of the instance runs as the background call of the call. The
-  instance can `ask` its parent and wait for the answer. Its report is the
-  `call.done` item of the call. Refer to [`CONTEXT.md`](CONTEXT.md), under
+  instance is a child thread with its own inbox, turns, and history.
+  `start_agent` starts a new instance of a role with a brief, and
+  `send_to_agent` sends a message to an instance by its handle
+  (`tools/agents.ts`). The turn of the instance runs as the background call of
+  the call. The instance can `ask` its parent and wait for the answer. Its
+  report is the `call.done` item of the call. Refer to [`CONTEXT.md`](CONTEXT.md), under
   `Agent instances`.
 - **`executeAnalysis` Workflow** (`workflows/execute-analysis.ts`, with the
   scheduler in `execute-analysis-scheduler.ts`): it validates the plan, gates the
@@ -555,8 +556,8 @@ The agent prompts are in `prompts/`. Each prompt obeys these conventions:
 6. **The persisted data profile is the one record of what the data is.** No
    profile file exists on disk, because the scratch tree of the profiler is
    deleted on completion. Thus nothing hand-types a data context. The conversation
-   agent reads it with `inspect_data_profile` and passes that into
-   `generate_plan`. The seed of a step carries a bounded projection of the same
+   agent reads it with `inspect_data_profile`, and the planner reads it at its
+   start. The seed of a step carries a bounded projection of the same
    persisted profile, composed at dispatch (`app/data-profile-orientation.ts`). A
    vague context still produces a vague plan, but the cure is the profile, not
    prose.

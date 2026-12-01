@@ -11,7 +11,16 @@ import type { ToolOutputStore } from "../../../loop/tool-output.js";
 import { makeSession } from "../../../providers/__fixtures__/session.js";
 import { callTools, reply, scriptedModel, text, toolCall } from "../../../testing.js";
 import type { ToolContext } from "../../define-tool.js";
-import { buildResearchPrompt, createGenerateAnalogyReportTool } from "../generate-analogy-report.js";
+import { buildResearchPrompt, createAnalogyRole, type GenerateAnalogyReportDeps } from "../generate-analogy-report.js";
+import { createAgentTools } from "../../agents.js";
+import type { Tool } from "../../define-tool.js";
+
+/** The \`start_agent\` tool with the analogy role and no instances: the reasoner runs in the call. */
+function analogyTool(deps: GenerateAnalogyReportDeps): Tool {
+    const [tool] = createAgentTools({ roles: [createAnalogyRole(deps, inProcessSubAgent)], order: createCallLock() });
+    if (tool === undefined) throw new Error("start_agent was not made");
+    return tool;
+}
 import { presentAt } from "../../../lib/present.js";
 import { AnalogicalReasonerOutputSchema, AnalogyReportSchema } from "../../../contracts/analogy-report.js";
 import { analogicalReasonerPrompt } from "../../../prompts/analogical-reasoner.js";
@@ -47,7 +56,7 @@ const PROBLEM = { ...EXTRACTION, plannedAnalogies: [{ analogyTitle: ANALOGY.anal
 
 const VALID_ENVELOPE = { schemaVersion: "1", ...EXTRACTION, analogies: [ANALOGY] };
 
-const REASONER_TOOLS = ["record_problem", "record_analogy", "report_blocker", "skill_search", "skill_read", "run_script"];
+const REASONER_TOOLS = ["record_problem", "record_analogy", "report", "skill_search", "skill_read", "run_script"];
 
 const SERVICES: CatalogServices = { catalog: createInMemoryCatalog(), connectorBase: {} };
 
@@ -110,11 +119,11 @@ function toolResultIn(call: LanguageModelV4CallOptions, toolCallId: string): unk
 describe("generateAnalogyReport sub-agent tool", () => {
     it("assembles the recorded parts into the report, ends the run when each planned analogy has a record, and runs on a derived session", async () => {
         const { provider, calls } = scriptedModel([recordAll("t1")]);
-        const tool = createGenerateAnalogyReportTool({ provider, model: "claude-test", services: SERVICES }, inProcessSubAgent);
+        const tool = analogyTool({ provider, model: "claude-test", services: SERVICES });
 
         const emitted: unknown[] = [];
         const ctx = ctxFor(emitted);
-        const result = (await tool.execute({ problem: "Diagnose oscillation in a pathway." }, ctx))._unsafeUnwrap();
+        const result = (await tool.execute({ role: "analogy", brief: "Diagnose oscillation in a pathway." }, ctx))._unsafeUnwrap();
 
         expect(result).toEqual(VALID_ENVELOPE);
         expect(calls).toHaveLength(1);
@@ -140,9 +149,9 @@ describe("generateAnalogyReport sub-agent tool", () => {
     it("declares read_tool_output before the terminal tools when it has a tool output store, and runs the searches in a script", async () => {
         const { provider, calls } = scriptedModel([recordAll("t1")]);
         const toolOutputStore: ToolOutputStore = { put: () => okAsync(undefined), get: () => okAsync(null) };
-        const tool = createGenerateAnalogyReportTool({ provider, model: "claude-test", services: SERVICES, toolOutputStore }, inProcessSubAgent);
+        const tool = analogyTool({ provider, model: "claude-test", services: SERVICES, toolOutputStore });
 
-        (await tool.execute({ problem: "Diagnose oscillation in a pathway." }, ctxFor()))._unsafeUnwrap();
+        (await tool.execute({ role: "analogy", brief: "Diagnose oscillation in a pathway." }, ctxFor()))._unsafeUnwrap();
 
         expect(toolNamesOf(presentAt(calls, 0))).toEqual(["read_tool_output", ...REASONER_TOOLS]);
     });
@@ -150,9 +159,9 @@ describe("generateAnalogyReport sub-agent tool", () => {
     it("gives a planned analogy with no record as not loaded, and keeps the analogies that arrived", async () => {
         const planned = { ...PROBLEM, plannedAnalogies: [...PROBLEM.plannedAnalogies, { analogyTitle: "Rerouting in a network", targetDomain: "networking" }] };
         const { provider } = scriptedModel([callTools(toolCall("p", "record_problem", planned), toolCall("a", "record_analogy", ANALOGY)), done]);
-        const tool = createGenerateAnalogyReportTool({ provider, model: "claude-test", services: SERVICES }, inProcessSubAgent);
+        const tool = analogyTool({ provider, model: "claude-test", services: SERVICES });
 
-        const result = AnalogyReportSchema.parse((await tool.execute({ problem: "Diagnose oscillation." }, ctxFor()))._unsafeUnwrap());
+        const result = AnalogyReportSchema.parse((await tool.execute({ role: "analogy", brief: "Diagnose oscillation." }, ctxFor()))._unsafeUnwrap());
 
         expect(result.analogies).toEqual([
             ANALOGY,
@@ -175,18 +184,18 @@ describe("generateAnalogyReport sub-agent tool", () => {
             callTools(toolCall("a2", "record_analogy", revised)),
             done,
         ]);
-        const tool = createGenerateAnalogyReportTool({ provider, model: "claude-test", services: SERVICES }, inProcessSubAgent);
+        const tool = analogyTool({ provider, model: "claude-test", services: SERVICES });
 
-        const result = AnalogyReportSchema.parse((await tool.execute({ problem: "Diagnose oscillation." }, ctxFor()))._unsafeUnwrap());
+        const result = AnalogyReportSchema.parse((await tool.execute({ role: "analogy", brief: "Diagnose oscillation." }, ctxFor()))._unsafeUnwrap());
 
         expect(result.analogies[0]?.sharedRelations).toBe("The revised relation.");
     });
 
     it("gives the extraction-failed envelope with the reason of a blocker as its message", async () => {
-        const { provider, calls } = scriptedModel([callTools(toolCall("b1", "report_blocker", { reason: "The problem statement is empty." })), done]);
-        const tool = createGenerateAnalogyReportTool({ provider, model: "claude-test", services: SERVICES }, inProcessSubAgent);
+        const { provider, calls } = scriptedModel([callTools(toolCall("b1", "report", { reason: "The problem statement is empty." })), done]);
+        const tool = analogyTool({ provider, model: "claude-test", services: SERVICES });
 
-        const result = (await tool.execute({ problem: "?" }, ctxFor()))._unsafeUnwrap();
+        const result = (await tool.execute({ role: "analogy", brief: "?" }, ctxFor()))._unsafeUnwrap();
 
         expect(result).toEqual({ schemaVersion: "1", error: { kind: "extraction-failed", message: "The problem statement is empty." } });
         // A blocker is an outcome, thus no salvage request follows.
@@ -194,7 +203,7 @@ describe("generateAnalogyReport sub-agent tool", () => {
     });
 
     it("keeps the report when the run also records a blocker, in either order", async () => {
-        const blocker = toolCall("b1", "report_blocker", { reason: "cannot extract" });
+        const blocker = toolCall("b1", "report", { reason: "cannot extract" });
         const problem = toolCall("p", "record_problem", PROBLEM);
         const analogy = toolCall("a", "record_analogy", ANALOGY);
 
@@ -203,9 +212,9 @@ describe("generateAnalogyReport sub-agent tool", () => {
             [problem, analogy, blocker],
         ]) {
             const { provider } = scriptedModel([callTools(...round), done]);
-            const tool = createGenerateAnalogyReportTool({ provider, model: "claude-test", services: SERVICES }, inProcessSubAgent);
+            const tool = analogyTool({ provider, model: "claude-test", services: SERVICES });
 
-            const result = (await tool.execute({ problem: "Diagnose oscillation." }, ctxFor()))._unsafeUnwrap();
+            const result = (await tool.execute({ role: "analogy", brief: "Diagnose oscillation." }, ctxFor()))._unsafeUnwrap();
 
             expect(result).toEqual(VALID_ENVELOPE);
         }
@@ -219,9 +228,9 @@ describe("generateAnalogyReport sub-agent tool", () => {
             done,
         ]);
         const logger = createCapturingLogger();
-        const tool = createGenerateAnalogyReportTool({ provider, model: "claude-test", services: SERVICES, logger }, inProcessSubAgent);
+        const tool = analogyTool({ provider, model: "claude-test", services: SERVICES, logger });
 
-        const result = (await tool.execute({ problem: "Diagnose oscillation." }, ctxFor()))._unsafeUnwrap();
+        const result = (await tool.execute({ role: "analogy", brief: "Diagnose oscillation." }, ctxFor()))._unsafeUnwrap();
 
         expect(result).toEqual(VALID_ENVELOPE);
         expect(calls).toHaveLength(4);
@@ -232,7 +241,7 @@ describe("generateAnalogyReport sub-agent tool", () => {
         expect(toolResultIn(presentAt(calls, 2), "s1")).toEqual({
             type: "error-text",
             value: JSON.stringify({
-                error: "The tool run_script is not available for this request, thus it did not run. The tools that can run now: record_problem, record_analogy, report_blocker.",
+                error: "The tool run_script is not available for this request, thus it did not run. The tools that can run now: record_problem, record_analogy, report.",
                 retryable: false,
             }),
         });
@@ -245,9 +254,9 @@ describe("generateAnalogyReport sub-agent tool", () => {
     it("gives the extraction-failed envelope when the salvage also records no outcome, and makes no conversion call", async () => {
         const prose = reply([text("Still prose, no report.")]);
         const { provider, calls } = scriptedModel([prose, prose]);
-        const tool = createGenerateAnalogyReportTool({ provider, model: "claude-test", services: SERVICES }, inProcessSubAgent);
+        const tool = analogyTool({ provider, model: "claude-test", services: SERVICES });
 
-        const result = ExtractionFailedSchema.parse((await tool.execute({ problem: "Diagnose oscillation." }, ctxFor()))._unsafeUnwrap());
+        const result = ExtractionFailedSchema.parse((await tool.execute({ role: "analogy", brief: "Diagnose oscillation." }, ctxFor()))._unsafeUnwrap());
 
         expect(result.error.message).toContain("submitted no report and no blocker");
         // The run and its one salvage request: no third request converts the prose.
@@ -257,19 +266,21 @@ describe("generateAnalogyReport sub-agent tool", () => {
     it("names the content filter of the provider when a filter stop leaves no report", async () => {
         const filtered = reply([text("The analogy of")], "content-filter");
         const { provider } = scriptedModel([filtered, filtered]);
-        const tool = createGenerateAnalogyReportTool({ provider, model: "claude-test", services: SERVICES }, inProcessSubAgent);
+        const tool = analogyTool({ provider, model: "claude-test", services: SERVICES });
 
-        const result = ExtractionFailedSchema.parse((await tool.execute({ problem: "Bacteria survive an antibiotic." }, ctxFor()))._unsafeUnwrap());
+        const result = ExtractionFailedSchema.parse(
+            (await tool.execute({ role: "analogy", brief: "Bacteria survive an antibiotic." }, ctxFor()))._unsafeUnwrap(),
+        );
 
         expect(result.error.message).toContain("content filter");
     });
 
     it("emits the report as one part of the root agent under the id of the tool call", async () => {
         const { provider } = scriptedModel([recordAll("t1")]);
-        const tool = createGenerateAnalogyReportTool({ provider, model: "claude-test", services: SERVICES }, inProcessSubAgent);
+        const tool = analogyTool({ provider, model: "claude-test", services: SERVICES });
         const emitted: unknown[] = [];
 
-        const result = (await tool.execute({ problem: "Diagnose oscillation in a pathway." }, ctxFor(emitted)))._unsafeUnwrap();
+        const result = (await tool.execute({ role: "analogy", brief: "Diagnose oscillation in a pathway." }, ctxFor(emitted)))._unsafeUnwrap();
 
         const parts = analogyPartsOf(emitted);
         expect(parts).toHaveLength(1);
@@ -281,10 +292,10 @@ describe("generateAnalogyReport sub-agent tool", () => {
 
     it("emits the extraction-failed envelope as the part when the loop throws", async () => {
         const { provider } = scriptedModel([{ fail: new Error("the endpoint is down") }]);
-        const tool = createGenerateAnalogyReportTool({ provider, model: "claude-test", services: SERVICES }, inProcessSubAgent);
+        const tool = analogyTool({ provider, model: "claude-test", services: SERVICES });
         const emitted: unknown[] = [];
 
-        const result = ExtractionFailedSchema.parse((await tool.execute({ problem: "Diagnose oscillation." }, ctxFor(emitted)))._unsafeUnwrap());
+        const result = ExtractionFailedSchema.parse((await tool.execute({ role: "analogy", brief: "Diagnose oscillation." }, ctxFor(emitted)))._unsafeUnwrap());
 
         const parts = analogyPartsOf(emitted);
         expect(parts).toHaveLength(1);
@@ -293,9 +304,9 @@ describe("generateAnalogyReport sub-agent tool", () => {
 
     it("gives the extraction-failed envelope when the loop throws", async () => {
         const { provider } = scriptedModel([{ fail: new Error("the endpoint is down") }]);
-        const tool = createGenerateAnalogyReportTool({ provider, model: "claude-test", services: SERVICES }, inProcessSubAgent);
+        const tool = analogyTool({ provider, model: "claude-test", services: SERVICES });
 
-        const result = ExtractionFailedSchema.parse((await tool.execute({ problem: "Diagnose oscillation." }, ctxFor()))._unsafeUnwrap());
+        const result = ExtractionFailedSchema.parse((await tool.execute({ role: "analogy", brief: "Diagnose oscillation." }, ctxFor()))._unsafeUnwrap());
 
         expect(result.error.message).toContain("Analogy research failed");
         expect(result.error.message).toContain("the endpoint is down");
@@ -307,9 +318,9 @@ describe("generateAnalogyReport sub-agent tool", () => {
             callTools(toolCall("p", "record_problem", PROBLEM), toolCall("a1", "record_analogy", withoutSolutions)),
             callTools(toolCall("a2", "record_analogy", ANALOGY)),
         ]);
-        const tool = createGenerateAnalogyReportTool({ provider, model: "claude-test", services: SERVICES }, inProcessSubAgent);
+        const tool = analogyTool({ provider, model: "claude-test", services: SERVICES });
 
-        const result = (await tool.execute({ problem: "Diagnose oscillation." }, ctxFor()))._unsafeUnwrap();
+        const result = (await tool.execute({ role: "analogy", brief: "Diagnose oscillation." }, ctxFor()))._unsafeUnwrap();
 
         expect(result).toEqual(VALID_ENVELOPE);
         expect(calls).toHaveLength(2);
@@ -319,21 +330,23 @@ describe("generateAnalogyReport sub-agent tool", () => {
     });
 
     it("refuses a placeholder blocker reason, and the run continues to the report", async () => {
-        const { provider, calls } = scriptedModel([callTools(toolCall("b1", "report_blocker", { reason: "TBD" })), recordAll("t1")]);
-        const tool = createGenerateAnalogyReportTool({ provider, model: "claude-test", services: SERVICES }, inProcessSubAgent);
+        const { provider, calls } = scriptedModel([callTools(toolCall("b1", "report", { reason: "TBD" })), recordAll("t1")]);
+        const tool = analogyTool({ provider, model: "claude-test", services: SERVICES });
 
-        const result = (await tool.execute({ problem: "Diagnose oscillation." }, ctxFor()))._unsafeUnwrap();
+        const result = (await tool.execute({ role: "analogy", brief: "Diagnose oscillation." }, ctxFor()))._unsafeUnwrap();
 
         expect(result).toEqual(VALID_ENVELOPE);
         const refused = ErrorTextSchema.parse(toolResultIn(presentAt(calls, 1), "b1"));
         expect(refused.value).toContain("input validation failed");
     });
 
-    it("rejects empty problem at the input-schema boundary", () => {
+    it("rejects an empty brief and a role that start_agent does not hold at the input-schema boundary", () => {
         const { provider } = scriptedModel([]);
-        const tool = createGenerateAnalogyReportTool({ provider, model: "claude-test", services: SERVICES }, inProcessSubAgent);
-        const parse = tool.inputSchema.safeParse({ problem: "" });
-        expect(parse.success).toBe(false);
+        const tool = analogyTool({ provider, model: "claude-test", services: SERVICES });
+        expect(tool.inputSchema.safeParse({ role: "analogy", brief: "" }).success).toBe(false);
+        const planner = tool.inputSchema.safeParse({ role: "planner", brief: "Plan it." });
+        expect(planner.success).toBe(false);
+        expect(planner.error?.issues[0]?.message).toBe("Unknown role. Each role of start_agent is listed in its description.");
     });
 });
 
@@ -368,16 +381,5 @@ describe("the shape of the report lives in the schema", () => {
         expect(schema).toContain("How the method transfers back to the source problem.");
         expect(schema).toContain("The exact title as the search result gives it.");
         expect(analogicalReasonerPrompt).not.toContain('"schemaVersion"');
-    });
-});
-
-describe("the input of generate_analogy_report", () => {
-    it("takes a message alone, as the answer to a question of the analogy agent", () => {
-        const tool = createGenerateAnalogyReportTool(
-            { provider: scriptedModel([]).provider, model: "m", services: { catalog: createInMemoryCatalog(), connectorBase: {} } },
-            inProcessSubAgent,
-        );
-        expect(tool.inputSchema.safeParse({ message: "Mouse" }).success).toBe(true);
-        expect(tool.inputSchema.safeParse({}).success).toBe(false);
     });
 });
