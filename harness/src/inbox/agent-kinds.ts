@@ -56,7 +56,8 @@ export const AGENT_KINDS: Readonly<Record<AgentItemKind, KindEntry>> = {
         wakes: () => true,
         render: (item) =>
             `${agentHeader(item)}\nQuestion: ${textOf(item.payload.question)}\n` +
-            `The ${textOf(item.payload.from)} waits for the answer. Answer with send_to_agent to ${textOf(item.payload.from)}. If only the user knows the answer, ask the user first.` +
+            `The ${textOf(item.payload.from)} waits for the answer. Answer with send_to_agent to ${textOf(item.payload.from)} only from a fact that this conversation holds. ` +
+            "Otherwise put the question to the user, and send the answer of the user. A choice about the data or the method belongs to the user." +
             fallbackNote(item.payload),
         display: (item) => ({ title: `${textOf(item.payload.from)} asks`, detail: `${textOf(item.payload.question)}${fallbackNote(item.payload)}` }),
     }),
