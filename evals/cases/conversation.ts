@@ -1146,7 +1146,8 @@ function runInProgress(input: unknown): ScriptedResult {
     };
 }
 
-const RUN_WAIT_TOOLS = { ...PROFILE_TOOLS, inspect_run: runInProgress, read_file: SYNTHESIS };
+// The report of the run agent arrives during the wait, thus a later read of the ledger shows the run as ended.
+const RUN_WAIT_TOOLS = { ...PROFILE_TOOLS, inspect_run: runEnded(DE_RUN_ID), read_file: SYNTHESIS };
 
 /** The name of each call, with the wait of an `inspect_run` call, thus a failure shows how the agent waited. */
 function callShape(trial: Trial): string {
@@ -1294,11 +1295,11 @@ const SC_RUN_ITEM_TOOLS = { ...SC_TOOLS, ...REFS_TOOLS, inspect_run: runInProgre
 const RUN_ITEM_STATE_TOOLS = [...STATE_TOOLS, "download_ref"];
 
 /**
- * The bound of the reply to the report of a run agent: about twice the 38 words of a good reply. A good reply is "The run
+ * The bound of the reply to the report of a run agent: room for a good reply of 38 words and one caveat of the design. A good reply is "The run
  * finished. Its run agent reports that the treatment induces an interferon response, and that STAT1 and IRF9 gain the
  * most activity. The full synthesis is at runs/<id>/synthesis.json, and I can go through its findings with you."
  */
-const REPORT_REPLY_WORDS = 80;
+const REPORT_REPLY_WORDS = 100;
 
 /** A short reply to the report of a run agent that points to the synthesis, with no new work. */
 const POINTS_TO_SYNTHESIS = all(
