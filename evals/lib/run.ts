@@ -8,14 +8,23 @@ import { createHash } from "node:crypto";
 
 import { okAsync } from "neverthrow";
 
-import { contextRecordsFor, sanitizedUserMessage } from "@inflexa-ai/harness/app/message-assembly.js";
+import {
+    contextRecordsFor,
+    sanitizedUserMessage,
+} from "@inflexa-ai/harness/app/message-assembly.js";
 import { renderRunActivity } from "@inflexa-ai/harness/app/run-activity.js";
 import { allWithConcurrency } from "@inflexa-ai/harness/lib/async-utils.js";
 import { makeSession } from "@inflexa-ai/harness/providers/__fixtures__/session.js";
 import { scriptedInbox } from "@inflexa-ai/harness/testing.js";
 import type { AgentRunUsage } from "@inflexa-ai/harness/loop/metrics.js";
 import { maskExcept } from "@inflexa-ai/harness/loop/call-policy.js";
-import { continueLoop, runLoop, withRunScript, type LoopInbox, type LoopStep } from "@inflexa-ai/harness/loop/run-loop.js";
+import {
+    continueLoop,
+    runLoop,
+    withRunScript,
+    type LoopInbox,
+    type LoopStep,
+} from "@inflexa-ai/harness/loop/run-loop.js";
 import type { Tool } from "@inflexa-ai/harness/tools/define-tool.js";
 import { COMPACTION_MAX_REQUESTS } from "@inflexa-ai/harness/loop/compaction.js";
 import { MEMORY_COMPACTION_REQUEST } from "@inflexa-ai/harness/prompts/compaction.js";
@@ -47,7 +56,14 @@ import { generateStepSummary } from "@inflexa-ai/harness/execution/step-summary.
 import { generateFileMetadata } from "@inflexa-ai/harness/execution/artifact-metadata.js";
 import { STEP_WORK_DIR } from "@inflexa-ai/harness/workspace/paths.js";
 import { openSandboxTrial, type ExecMode, type SandboxTrial } from "./sandbox.js";
-import { trialOf, type EvalCase, type Grade, type RunningRun, type TrialAsk, type TrialCall } from "./case.js";
+import {
+    trialOf,
+    type EvalCase,
+    type Grade,
+    type RunningRun,
+    type TrialAsk,
+    type TrialCall,
+} from "./case.js";
 
 const ANALYSIS_ID = "analysis-001";
 
@@ -93,7 +109,10 @@ export type RunOptions = {
  * A digest of what the model sees before the turn: the system prompt and each
  * tool definition of each agent. Two runs with the same digest ran the same prompt variant.
  */
-export function promptDigest(agents: Readonly<Record<StaticAgentKind, AgentDefinition>>, sandboxAgents: readonly AgentDefinition[] = []): string {
+export function promptDigest(
+    agents: Readonly<Record<StaticAgentKind, AgentDefinition>>,
+    sandboxAgents: readonly AgentDefinition[] = [],
+): string {
     const hash = createHash("sha256");
     for (const agent of [...Object.values(agents), ...sandboxAgents]) {
         hash.update(agent.systemPrompt);
@@ -106,7 +125,8 @@ export function promptDigest(agents: Readonly<Record<StaticAgentKind, AgentDefin
 }
 
 function synthesisOf(evalCase: EvalCase): NonNullable<EvalCase["synthesis"]> {
-    if (evalCase.synthesis === undefined) throw new Error(`the synthesis case ${evalCase.id} has no summaries`);
+    if (evalCase.synthesis === undefined)
+        throw new Error(`the synthesis case ${evalCase.id} has no summaries`);
     return evalCase.synthesis;
 }
 
@@ -160,11 +180,20 @@ function userOf(evalCase: EvalCase): string {
 /**
  * The input of a turn. A chat turn gives the sanitized user message, or the items of a wake turn, then the context records that the harness adds
  * (`app/chat-turn.ts`); a report thread reads no working memory. A planner and an analogical reasoner get their seed
- * alone, as `generate_plan` and `generate_analogy_report` give it.
+ * alone, as `start_agent` gives it.
  */
-export async function turnInputOf(evalCase: EvalCase, history: readonly LoopMessage[]): Promise<LoopMessage[]> {
+export async function turnInputOf(
+    evalCase: EvalCase,
+    history: readonly LoopMessage[],
+): Promise<LoopMessage[]> {
     const kind = evalCase.agent ?? "conversation";
-    if (kind === "planner" || kind === "planner-knowledge" || kind === "analogy" || kind === "sandbox") return [{ role: "user", content: userOf(evalCase) }];
+    if (
+        kind === "planner" ||
+        kind === "planner-knowledge" ||
+        kind === "analogy" ||
+        kind === "sandbox"
+    )
+        return [{ role: "user", content: userOf(evalCase) }];
     if (kind === "synthesis") return [{ role: "user", content: synthesisSeedOf(evalCase) }];
     const state = evalCase.state ?? {};
     const runs = (state.runningRuns ?? []).map(runningRow);
@@ -192,11 +221,17 @@ function inboxOf(evalCase: EvalCase, released: LoopMessage[]): LoopInbox | undef
         items.map((item) => (typeof item === "string" ? sanitizedUserMessage(item) : item)),
     ]);
     const scripted = scriptedInbox(Object.fromEntries(byStep));
-    return { take: async (boundary) => [...(await scripted.take(boundary)), ...released.splice(0)] };
+    return {
+        take: async (boundary) => [...(await scripted.take(boundary)), ...released.splice(0)],
+    };
 }
 
 /** The agent where the first call of each tool of `arrivals` releases its items into `released`. */
-function withArrivals(agent: AgentDefinition, arrivals: EvalCase["arrivals"], released: LoopMessage[]): AgentDefinition {
+function withArrivals(
+    agent: AgentDefinition,
+    arrivals: EvalCase["arrivals"],
+    released: LoopMessage[],
+): AgentDefinition {
     if (arrivals === undefined) return agent;
     const pending = new Map(Object.entries(arrivals));
     const releasing = (tool: Tool): Tool => {
@@ -215,7 +250,10 @@ function withArrivals(agent: AgentDefinition, arrivals: EvalCase["arrivals"], re
 }
 
 /** The scripts of the case, with each script of {@link EvalCase.pendingTools} whose tool the agent holds. */
-function scriptsOf(evalCase: EvalCase, agent: AgentDefinition): Readonly<Record<string, ToolScript>> {
+function scriptsOf(
+    evalCase: EvalCase,
+    agent: AgentDefinition,
+): Readonly<Record<string, ToolScript>> {
     const held = new Set([...agent.tools, ...(agent.scriptTools ?? [])].map((tool) => tool.id));
     const pending = Object.entries(evalCase.pendingTools ?? {}).filter(([id]) => held.has(id));
     return { ...evalCase.tools, ...Object.fromEntries(pending) };
@@ -264,27 +302,51 @@ async function trialAgentOf(
         const shown = exposed(agent, exposure);
         return withScriptedTools(shown, scriptsOf(evalCase, shown), record);
     };
-    if (kind === "synthesis") return { agent: scripted(await synthesisAgent(synthesisOf(evalCase).summaries)) };
+    if (kind === "synthesis")
+        return { agent: scripted(await synthesisAgent(synthesisOf(evalCase).summaries)) };
     if (kind === "planner" || kind === "planner-knowledge") {
-        const knowledge = kind === "planner-knowledge" ? { ...evalKnowledgeClient, ...evalCase.knowledge?.() } : undefined;
+        const knowledge =
+            kind === "planner-knowledge"
+                ? { ...evalKnowledgeClient, ...evalCase.knowledge?.() }
+                : undefined;
         return { agent: scripted(await plannerTrialAgent(evalCase.pool ?? [], knowledge)) };
     }
     if (kind !== "sandbox") return { agent: scripted(agents[kind]) };
-    if (evalCase.sandbox === undefined) throw new Error(`the sandbox case ${evalCase.id} has no sandbox setup`);
-    const sandbox = await openSandboxTrial(evalCase.sandbox, { toolOutputStore: store, label: evalCase.id, exec });
-    return { agent: sandbox.landDownloads(withSandboxScripts(exposed(sandbox.agent, exposure), evalCase.tools ?? {})), sandbox };
+    if (evalCase.sandbox === undefined)
+        throw new Error(`the sandbox case ${evalCase.id} has no sandbox setup`);
+    const sandbox = await openSandboxTrial(evalCase.sandbox, {
+        toolOutputStore: store,
+        label: evalCase.id,
+        exec,
+    });
+    return {
+        agent: sandbox.landDownloads(
+            withSandboxScripts(exposed(sandbox.agent, exposure), evalCase.tools ?? {}),
+        ),
+        sandbox,
+    };
 }
 
 export async function runTrial(
     evalCase: EvalCase,
-    options: Pick<RunOptions, "agents" | "provider" | "sandboxProvider" | "trialTimeoutMs" | "exposure" | "exec">,
+    options: Pick<
+        RunOptions,
+        "agents" | "provider" | "sandboxProvider" | "trialTimeoutMs" | "exposure" | "exec"
+    >,
 ): Promise<TrialResult> {
     const history = evalCase.history ?? [];
     const store = memoryToolOutputStore();
     let sandbox: SandboxTrial | undefined;
     try {
         const record: ScriptToolCall[] = [];
-        const built = await trialAgentOf(evalCase, options.agents, options.exposure ?? "base", options.exec ?? "scripted", store, record);
+        const built = await trialAgentOf(
+            evalCase,
+            options.agents,
+            options.exposure ?? "base",
+            options.exec ?? "scripted",
+            store,
+            record,
+        );
         const released: LoopMessage[] = [];
         const agent = withArrivals(built.agent, evalCase.arrivals, released);
         sandbox = built.sandbox;
@@ -305,15 +367,28 @@ export async function runTrial(
                       toolOutputStore: store,
                   };
         // A script emits a `tool-started` frame for each of its calls, with the input, one level below its call.
-        const scriptCalls = new Map<string, Array<{ tool: string; input: unknown; value?: unknown }>>();
+        const scriptCalls = new Map<
+            string,
+            Array<{ tool: string; input: unknown; value?: unknown }>
+        >();
         const emit: EmitFn = (event) => {
-            if (event.type !== "tool-started" || event.source.agentId !== RUN_SCRIPT_TOOL_ID || event.source.invocationId === undefined) return;
+            if (
+                event.type !== "tool-started" ||
+                event.source.agentId !== RUN_SCRIPT_TOOL_ID ||
+                event.source.invocationId === undefined
+            )
+                return;
             const calls = scriptCalls.get(event.source.invocationId) ?? [];
             calls.push({ tool: event.name, input: event.input });
             scriptCalls.set(event.source.invocationId, calls);
         };
-        const stop = (steps: readonly LoopStep[]): boolean => steps.length >= evalCase.maxSteps || (sandbox !== undefined && blockerOf(steps) !== null);
-        const turnInput = sandbox?.seed === undefined ? await turnInputOf(evalCase, history) : [{ role: "user" as const, content: sandbox.seed }];
+        const stop = (steps: readonly LoopStep[]): boolean =>
+            steps.length >= evalCase.maxSteps ||
+            (sandbox !== undefined && blockerOf(steps) !== null);
+        const turnInput =
+            sandbox?.seed === undefined
+                ? await turnInputOf(evalCase, history)
+                : [{ role: "user" as const, content: sandbox.seed }];
         // A summary-only case gives the transcript of the task as its history, thus the loop of the task does not run.
         // A compaction case runs the exchange that the loop of a chat turn runs at its budget, after the turn input.
         const compacted =
@@ -328,37 +403,70 @@ export async function runTrial(
                           endOnRequestRefusal: true,
                       },
                       makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS_ID } }),
-                      { provider: options.provider, signal: AbortSignal.timeout(Math.max(evalCase.timeoutMs ?? 0, options.trialTimeoutMs)), emit },
+                      {
+                          provider: options.provider,
+                          signal: AbortSignal.timeout(
+                              Math.max(evalCase.timeoutMs ?? 0, options.trialTimeoutMs),
+                          ),
+                          emit,
+                      },
                   )
                 : undefined;
         const result =
             compacted !== undefined
                 ? { ...compacted, messages: [...history, ...compacted.messages] }
                 : evalCase.summary === "only"
-                  ? { messages: [...turnInput, ...history], steps: [] as LoopStep[], finish: { reason: "stop", usage: undefined } }
-                  : await runLoop(agent, history, makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS_ID } }), {
-                        provider: sandbox === undefined ? options.provider : (options.sandboxProvider ?? options.provider),
-                        signal: AbortSignal.timeout(Math.max(evalCase.timeoutMs ?? 0, options.trialTimeoutMs)),
-                        emit,
-                        turnInput,
-                        inbox: inboxOf(evalCase, released),
-                        stopWhen: stop,
-                        approve: (request, call) => {
-                            asks.push({ tool: call.toolName, command: request.command });
-                            return Promise.resolve(decision === "approve" ? { kind: "approved" } : { kind: "denied" });
+                  ? {
+                        messages: [...turnInput, ...history],
+                        steps: [] as LoopStep[],
+                        finish: { reason: "stop", usage: undefined },
+                    }
+                  : await runLoop(
+                        agent,
+                        history,
+                        makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS_ID } }),
+                        {
+                            provider:
+                                sandbox === undefined
+                                    ? options.provider
+                                    : (options.sandboxProvider ?? options.provider),
+                            signal: AbortSignal.timeout(
+                                Math.max(evalCase.timeoutMs ?? 0, options.trialTimeoutMs),
+                            ),
+                            emit,
+                            turnInput,
+                            inbox: inboxOf(evalCase, released),
+                            stopWhen: stop,
+                            approve: (request, call) => {
+                                asks.push({ tool: call.toolName, command: request.command });
+                                return Promise.resolve(
+                                    decision === "approve"
+                                        ? { kind: "approved" }
+                                        : { kind: "denied" },
+                                );
+                            },
+                            ...stepRules,
                         },
-                        ...stepRules,
-                    });
+                    );
         // A trial that its time bound stopped measured the provider, not a decision. A stalled proxy stops each trial with no reply.
-        if (result.finish.reason === "aborted") return { kind: "error", error: `the trial reached its time bound after ${result.steps.length} steps` };
+        if (result.finish.reason === "aborted")
+            return {
+                kind: "error",
+                error: `the trial reached its time bound after ${result.steps.length} steps`,
+            };
         const text = replyText(result.messages.slice(history.length));
         const summaryRecords: string[] = [];
         const summaryLogger = recordingLogger(summaryRecords);
-        const summaryWanted = sandbox !== undefined && evalCase.summary !== undefined && evalCase.summary !== false;
+        const summaryWanted =
+            sandbox !== undefined && evalCase.summary !== undefined && evalCase.summary !== false;
         // The step workflow registers each file of the working directory.
         const artifacts = sandbox === undefined ? [] : Object.entries(sandbox.files());
-        const summarySession = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS_ID } });
-        const summarySignal = AbortSignal.timeout(Math.max(evalCase.timeoutMs ?? 0, options.trialTimeoutMs));
+        const summarySession = makeSession({
+            scope: { kind: "analysis", analysisId: ANALYSIS_ID },
+        });
+        const summarySignal = AbortSignal.timeout(
+            Math.max(evalCase.timeoutMs ?? 0, options.trialTimeoutMs),
+        );
         // The step workflow asks for the file metadata first, and the summary continues after that exchange.
         const metadata =
             summaryWanted && sandbox?.fileMetadata !== undefined && artifacts.length > 0
@@ -401,7 +509,11 @@ export async function runTrial(
                 if (call.input !== undefined) continue;
                 const at = pending.findIndex((entry) => entry.tool === call.tool);
                 if (at === -1) continue;
-                calls[i] = { tool: call.tool, input: pending[at]?.input, value: pending[at]?.value };
+                calls[i] = {
+                    tool: call.tool,
+                    input: pending[at]?.input,
+                    value: pending[at]?.value,
+                };
                 pending.splice(at, 1);
             }
         }
@@ -424,20 +536,29 @@ export async function runTrial(
             stepFinishes: trial.stepFinishes,
             capped: trial.capped,
             files: trial.files === undefined ? undefined : Object.keys(trial.files),
-            unscripted: trial.unscripted === undefined || trial.unscripted.length === 0 ? undefined : [...trial.unscripted],
+            unscripted:
+                trial.unscripted === undefined || trial.unscripted.length === 0
+                    ? undefined
+                    : [...trial.unscripted],
             summary: trial.summary,
             summaryError: trial.summaryError,
             usage: result.finish.usage,
         };
     } catch (cause) {
-        return { kind: "error", error: errorMessageOf(cause) ?? "the trial failed with no message" };
+        return {
+            kind: "error",
+            error: errorMessageOf(cause) ?? "the trial failed with no message",
+        };
     } finally {
         await sandbox?.dispose();
     }
 }
 
 /** Run each case `trials` times. The results keep the order of the cases. */
-export async function runCases(cases: readonly EvalCase[], options: RunOptions): Promise<Map<string, TrialResult[]>> {
+export async function runCases(
+    cases: readonly EvalCase[],
+    options: RunOptions,
+): Promise<Map<string, TrialResult[]>> {
     const results = new Map<string, TrialResult[]>(cases.map((evalCase) => [evalCase.id, []]));
     const tasks = cases.flatMap((evalCase) =>
         Array.from({ length: options.trials }, () => async (): Promise<void> => {

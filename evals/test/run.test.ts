@@ -95,15 +95,15 @@ describe("the agent of a case", () => {
         expect(report.map((message) => message.content)).toEqual(["# Report Brief", "[Run Activity]\nNo runs are currently running."]);
     });
 
-    test("the planner holds the terminal tools, and a case keeps the real check of submit_plan", () => {
+    test("the planner holds the terminal tools, and a case keeps the real check of submit", () => {
         const ids = agents.planner.tools.map((tool) => tool.id);
 
-        expect(ids).toEqual(expect.arrayContaining(["submit_plan", "request_clarification", "report_blocker", "pubmed"]));
+        expect(ids).toEqual(expect.arrayContaining(["submit", "ask", "report", "pubmed"]));
     });
 
     test("plans grades the last submitted plan", () => {
         const trial = (steps: unknown[]) => ({
-            calls: [{ step: 0, tool: "submit_plan", input: { plan: { steps } }, refused: false }],
+            calls: [{ step: 0, tool: "submit", input: { plan: { steps } }, refused: false }],
             asks: [],
             text: "",
             finishReason: "stop",

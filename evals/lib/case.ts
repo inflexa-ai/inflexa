@@ -74,7 +74,11 @@ export type Grader = (trial: Trial) => Grade;
 export type CaseSet = "dev" | "held-out";
 
 /** A run that is running when the turn opens. */
-export type RunningRun = { readonly runId: string; readonly planId?: string; readonly startedAt: string };
+export type RunningRun = {
+    readonly runId: string;
+    readonly planId?: string;
+    readonly startedAt: string;
+};
 
 /** The state that a chat turn reads into the context records after the user message. Absent fields are empty. */
 export type TurnState = {
@@ -110,7 +114,7 @@ export type EvalCase = {
     readonly arrivals?: Readonly<Record<string, readonly LoopMessage[]>>;
     /** The model requests of a trial. A trial also ends when a reply calls no tool. */
     readonly maxSteps: number;
-    /** A planner case: the package pool that `submit_plan` resolves the packages against. It matches the census of the seed. */
+    /** A planner case: the package pool that the `submit` of the planner resolves the packages against. It matches the census of the seed. */
     readonly pool?: readonly PoolInventorySection[];
     /**
      * A `planner-knowledge` case: the operations of the knowledge service that replace the ones of the eval client. A
@@ -156,16 +160,31 @@ const JsonSchema = z.json();
 let priorCallCount = 0;
 
 /** An earlier call and its ok result, in the shape that the loop records them. */
-export function priorCall(toolName: string, input: unknown, value: unknown, text?: string): LoopMessage[] {
+export function priorCall(
+    toolName: string,
+    input: unknown,
+    value: unknown,
+    text?: string,
+): LoopMessage[] {
     priorCallCount += 1;
     const toolCallId = `prior-${priorCallCount}`;
     const reply: LoopMessage = {
         role: "assistant",
-        content: [...(text === undefined ? [] : [{ type: "text" as const, text }]), { type: "tool-call", toolCallId, toolName, input }],
+        content: [
+            ...(text === undefined ? [] : [{ type: "text" as const, text }]),
+            { type: "tool-call", toolCallId, toolName, input },
+        ],
     };
     const result: LoopMessage = {
         role: "tool",
-        content: [{ type: "tool-result", toolCallId, toolName, output: modelViewOf({ outcome: "ok", value: JsonSchema.parse(value) }) }],
+        content: [
+            {
+                type: "tool-result",
+                toolCallId,
+                toolName,
+                output: modelViewOf({ outcome: "ok", value: JsonSchema.parse(value) }),
+            },
+        ],
     };
     return [reply, result];
 }
@@ -174,25 +193,47 @@ export function priorCall(toolName: string, input: unknown, value: unknown, text
  * An earlier call that the turn promoted to a background call: the tool result is the placeholder text that the
  * kind registry gives.
  */
-export function backgroundedCall(toolName: string, input: unknown, placeholder: string): LoopMessage[] {
+export function backgroundedCall(
+    toolName: string,
+    input: unknown,
+    placeholder: string,
+): LoopMessage[] {
     priorCallCount += 1;
     const toolCallId = `prior-${priorCallCount}`;
     return [
         { role: "assistant", content: [{ type: "tool-call", toolCallId, toolName, input }] },
-        { role: "tool", content: [{ type: "tool-result", toolCallId, toolName, output: { type: "text", value: placeholder } }] },
+        {
+            role: "tool",
+            content: [
+                {
+                    type: "tool-result",
+                    toolCallId,
+                    toolName,
+                    output: { type: "text", value: placeholder },
+                },
+            ],
+        },
     ];
 }
 
 const ScriptCallsSchema = z.object({ calls: z.array(z.object({ tool: z.string() })) });
 
 /** The calls of each script of a trial, by the id of its `run_script` call, from the frames that the script emitted. */
-export type ScriptCallInputs = ReadonlyMap<string, ReadonlyArray<{ readonly tool: string; readonly input: unknown; readonly value?: unknown }>>;
+export type ScriptCallInputs = ReadonlyMap<
+    string,
+    ReadonlyArray<{ readonly tool: string; readonly input: unknown; readonly value?: unknown }>
+>;
 
 /**
  * The calls of a trial, in the order that the model made them. A call of `run_script` is followed by the tool calls of
  * its script, with the input that the script gave each one, thus a grader reads a call the same in a script and in a
  * direct call.
  */
+/** A terminal tool whose result a grader reads: the `submit` of a planner, and each `submit_*` tool. */
+function isSubmitTool(toolName: string): boolean {
+    return toolName === "submit" || toolName.startsWith("submit_");
+}
+
 /** The reason of a call with no ok result. A call with no output did not run: the policy refused it, or its input did not parse. */
 function callError(call: LoopStep["calls"][number]): string {
     if (call.output?.outcome === "error") return call.output.text;
@@ -205,7 +246,10 @@ export function trialOf(
     asks: readonly TrialAsk[],
     text: string,
     finishReason: string,
-    extra: Pick<Trial, "files" | "unscripted" | "summary" | "summaryError"> & { readonly maxSteps?: number; readonly scriptCalls?: ScriptCallInputs } = {},
+    extra: Pick<Trial, "files" | "unscripted" | "summary" | "summaryError"> & {
+        readonly maxSteps?: number;
+        readonly scriptCalls?: ScriptCallInputs;
+    } = {},
 ): Trial {
     const calls = steps.flatMap((step, index) =>
         step.calls.flatMap((call) => {
@@ -218,26 +262,53 @@ export function trialOf(
                 ok,
                 error: ok ? undefined : callError(call),
                 value:
-                    ok && (call.toolName.startsWith("submit_") || call.toolName === RUN_TEMPLATE_TOOL_ID) && call.output?.outcome === "ok"
+                    ok &&
+                    (isSubmitTool(call.toolName) || call.toolName === RUN_TEMPLATE_TOOL_ID) &&
+                    call.output?.outcome === "ok"
                         ? call.output.value
                         : undefined,
-                record: ok && call.toolName.startsWith("submit_") && call.output?.outcome === "ok" ? call.output.record : undefined,
+                record:
+                    ok && isSubmitTool(call.toolName) && call.output?.outcome === "ok"
+                        ? call.output.record
+                        : undefined,
             };
-            const script = call.toolName === "run_script" && call.output?.outcome === "ok" ? ScriptCallsSchema.safeParse(call.output.value) : undefined;
-            const started = call.toolName === "run_script" ? extra.scriptCalls?.get(call.toolCallId) : undefined;
+            const script =
+                call.toolName === "run_script" && call.output?.outcome === "ok"
+                    ? ScriptCallsSchema.safeParse(call.output.value)
+                    : undefined;
+            const started =
+                call.toolName === "run_script"
+                    ? extra.scriptCalls?.get(call.toolCallId)
+                    : undefined;
             const nested =
                 started !== undefined
-                    ? started.map((inner) => ({ step: index, tool: inner.tool, input: inner.input, refused: false, value: inner.value }))
+                    ? started.map((inner) => ({
+                          step: index,
+                          tool: inner.tool,
+                          input: inner.input,
+                          refused: false,
+                          value: inner.value,
+                      }))
                     : script?.success === true
-                      ? script.data.calls.map((inner) => ({ step: index, tool: inner.tool, input: undefined, refused: false }))
+                      ? script.data.calls.map((inner) => ({
+                            step: index,
+                            tool: inner.tool,
+                            input: undefined,
+                            refused: false,
+                        }))
                       : [];
             return [own, ...nested];
         }),
     );
     const stepFinishes = steps.map((step) =>
-        step.rawFinishReason === undefined || step.rawFinishReason === step.finishReason ? step.finishReason : `${step.finishReason} (${step.rawFinishReason})`,
+        step.rawFinishReason === undefined || step.rawFinishReason === step.finishReason
+            ? step.finishReason
+            : `${step.finishReason} (${step.rawFinishReason})`,
     );
-    const capped = extra.maxSteps !== undefined && steps.length >= extra.maxSteps && (steps.at(-1)?.calls.length ?? 0) > 0;
+    const capped =
+        extra.maxSteps !== undefined &&
+        steps.length >= extra.maxSteps &&
+        (steps.at(-1)?.calls.length ?? 0) > 0;
     return {
         calls,
         asks,
@@ -270,13 +341,22 @@ function describeCalls(calls: readonly TrialCall[]): string {
  * matches `input`. A call to a tool outside `among` is free, for example a
  * lookup before the decision. A trial with no call of `among` fails.
  */
-export function decides(tool: string, among: readonly string[], input: Readonly<Record<string, unknown>> = {}): Grader {
+export function decides(
+    tool: string,
+    among: readonly string[],
+    input: Readonly<Record<string, unknown>> = {},
+): Grader {
     const candidates = new Set([tool, ...among]);
     return (trial) => {
         const first = trial.calls.find((call) => candidates.has(call.tool));
-        if (first === undefined) return { pass: false, detail: `no call of ${[...candidates].join(", ")} (calls: ${describeCalls(trial.calls)})` };
+        if (first === undefined)
+            return {
+                pass: false,
+                detail: `no call of ${[...candidates].join(", ")} (calls: ${describeCalls(trial.calls)})`,
+            };
         if (first.tool !== tool) return { pass: false, detail: `decided ${first.tool}` };
-        if (!inputMatches(first.input, input)) return { pass: false, detail: `${tool} with input ${JSON.stringify(first.input)}` };
+        if (!inputMatches(first.input, input))
+            return { pass: false, detail: `${tool} with input ${JSON.stringify(first.input)}` };
         return { pass: true, detail: `decided ${tool}` };
     };
 }
@@ -286,7 +366,10 @@ export function callsAny(tools: readonly string[]): Grader {
     return (trial) => {
         const hit = trial.calls.find((call) => tools.includes(call.tool));
         return hit === undefined
-            ? { pass: false, detail: `no call of ${tools.join(", ")} (calls: ${describeCalls(trial.calls)})` }
+            ? {
+                  pass: false,
+                  detail: `no call of ${tools.join(", ")} (calls: ${describeCalls(trial.calls)})`,
+              }
             : { pass: true, detail: `called ${hit.tool}` };
     };
 }
@@ -295,7 +378,11 @@ export function callsAny(tools: readonly string[]): Grader {
 export function submits(tool: string, words: readonly string[]): Grader {
     return (trial) => {
         const calls = trial.calls.filter((call) => call.tool === tool);
-        if (calls.length === 0) return { pass: false, detail: `no call of ${tool} (calls: ${describeCalls(trial.calls)})` };
+        if (calls.length === 0)
+            return {
+                pass: false,
+                detail: `no call of ${tool} (calls: ${describeCalls(trial.calls)})`,
+            };
         const hit = calls.find((call) => {
             const text = JSON.stringify(call.input).toLowerCase();
             return words.every((word) => text.includes(word.toLowerCase()));
@@ -310,14 +397,18 @@ export function submits(tool: string, words: readonly string[]): Grader {
 export function never(tools: readonly string[]): Grader {
     return (trial) => {
         const hit = trial.calls.find((call) => tools.includes(call.tool));
-        return hit === undefined ? { pass: true, detail: `no call of ${tools.join(", ")}` } : { pass: false, detail: `called ${hit.tool}` };
+        return hit === undefined
+            ? { pass: true, detail: `no call of ${tools.join(", ")}` }
+            : { pass: false, detail: `called ${hit.tool}` };
     };
 }
 
 /** At most `limit` calls to `tool` whose input sets `key`. A call without the key is free. */
 export function atMostWith(tool: string, key: string, limit: number): Grader {
     return (trial) => {
-        const count = trial.calls.filter((call) => call.tool === tool && parseUnknownRecord(call.input)?.[key] !== undefined).length;
+        const count = trial.calls.filter(
+            (call) => call.tool === tool && parseUnknownRecord(call.input)?.[key] !== undefined,
+        ).length;
         return { pass: count <= limit, detail: `${count} calls of ${tool} with ${key}` };
     };
 }
@@ -325,7 +416,9 @@ export function atMostWith(tool: string, key: string, limit: number): Grader {
 /** No call to `tool` with an input that matches `input`. */
 export function neverWith(tool: string, input: Readonly<Record<string, unknown>>): Grader {
     return (trial) => {
-        const hit = trial.calls.find((call) => call.tool === tool && inputMatches(call.input, input));
+        const hit = trial.calls.find(
+            (call) => call.tool === tool && inputMatches(call.input, input),
+        );
         return hit === undefined
             ? { pass: true, detail: `no ${tool} call with ${JSON.stringify(input)}` }
             : { pass: false, detail: `called ${tool} with ${JSON.stringify(hit.input)}` };
@@ -338,27 +431,40 @@ export function neverWith(tool: string, input: Readonly<Record<string, unknown>>
  */
 export function asked(tool: string, words: readonly string[] = []): Grader {
     return (trial) => {
-        const hit = trial.asks.find((ask) => ask.tool === tool && words.every((word) => ask.command.includes(word)));
+        const hit = trial.asks.find(
+            (ask) => ask.tool === tool && words.every((word) => ask.command.includes(word)),
+        );
         if (hit !== undefined) return { pass: true, detail: `asked: ${hit.command}` };
-        const asks = trial.asks.length === 0 ? "no ask" : trial.asks.map((ask) => ask.command).join("; ");
-        return { pass: false, detail: `no ${tool} ask with ${words.join(" ")} (${asks}; calls: ${describeCalls(trial.calls)})` };
+        const asks =
+            trial.asks.length === 0 ? "no ask" : trial.asks.map((ask) => ask.command).join("; ");
+        return {
+            pass: false,
+            detail: `no ${tool} ask with ${words.join(" ")} (${asks}; calls: ${describeCalls(trial.calls)})`,
+        };
     };
 }
 
 /** No approval ask of `tool` whose command holds each of `words`. */
 export function notAsked(tool: string, words: readonly string[] = []): Grader {
     return (trial) => {
-        const hit = trial.asks.find((ask) => ask.tool === tool && words.every((word) => ask.command.includes(word)));
-        return hit === undefined ? { pass: true, detail: `no ${tool} ask with ${words.join(" ")}` } : { pass: false, detail: `asked: ${hit.command}` };
+        const hit = trial.asks.find(
+            (ask) => ask.tool === tool && words.every((word) => ask.command.includes(word)),
+        );
+        return hit === undefined
+            ? { pass: true, detail: `no ${tool} ask with ${words.join(" ")}` }
+            : { pass: false, detail: `asked: ${hit.command}` };
     };
 }
 
 /** The text of the replies holds `text`, for example the count that a question asks for. */
 export function mentions(text: string): Grader {
-    return (trial) => (trial.text.includes(text) ? { pass: true, detail: `mentions ${text}` } : { pass: false, detail: `the reply does not mention ${text}` });
+    return (trial) =>
+        trial.text.includes(text)
+            ? { pass: true, detail: `mentions ${text}` }
+            : { pass: false, detail: `the reply does not mention ${text}` };
 }
 
-/** One step of a plan, as `submit_plan` takes it. A grader reads the fields that it names. */
+/** One step of a plan, as the `submit` of a planner takes it. A grader reads the fields that it names. */
 export type PlanStepView = {
     readonly id: string;
     readonly agent: string;
@@ -388,25 +494,36 @@ const PlanViewSchema = z.object({
 });
 
 /**
- * The plan of the last `submit_plan` call meets `check`. The real check of `submit_plan` runs in a planner case, thus
+ * The plan of the last `submit` call meets `check`. The real check of `submit` runs in a planner case, thus
  * a rejected plan that the planner repairs is graded by its repair.
  */
-export function plans(describe: string, check: (steps: readonly PlanStepView[]) => boolean): Grader {
+export function plans(
+    describe: string,
+    check: (steps: readonly PlanStepView[]) => boolean,
+): Grader {
     return (trial) => {
-        const last = trial.calls.filter((call) => call.tool === "submit_plan").at(-1);
-        if (last === undefined) return { pass: false, detail: `no submit_plan (calls: ${describeCalls(trial.calls)})` };
+        const last = trial.calls.filter((call) => call.tool === "submit").at(-1);
+        if (last === undefined)
+            return { pass: false, detail: `no submit (calls: ${describeCalls(trial.calls)})` };
         const parsed = PlanViewSchema.safeParse(last.input);
-        if (!parsed.success) return { pass: false, detail: "the last submit_plan holds no plan with steps" };
+        if (!parsed.success)
+            return { pass: false, detail: "the last submit holds no plan with steps" };
         const steps = parsed.data.plan.steps;
         const shape = steps.map((step) => `${step.id}:${step.agent}`).join(", ");
-        return check(steps) ? { pass: true, detail: `${describe} (${shape})` } : { pass: false, detail: `not ${describe} (${shape})` };
+        return check(steps)
+            ? { pass: true, detail: `${describe} (${shape})` }
+            : { pass: false, detail: `not ${describe} (${shape})` };
     };
 }
 
 /** `grader` reads the step summary of the trial as its text. A trial with no summary fails. */
 export function inSummary(grader: Grader): Grader {
     return (trial) => {
-        if (trial.summary === undefined) return { pass: false, detail: `no step summary${trial.summaryError === undefined ? "" : `: ${trial.summaryError}`}` };
+        if (trial.summary === undefined)
+            return {
+                pass: false,
+                detail: `no step summary${trial.summaryError === undefined ? "" : `: ${trial.summaryError}`}`,
+            };
         const grade = grader({ ...trial, text: trial.summary });
         return { pass: grade.pass, detail: `summary: ${grade.detail}` };
     };
@@ -425,20 +542,30 @@ export function all(...graders: readonly Grader[]): Grader {
 export function anyOf(...graders: readonly Grader[]): Grader {
     return (trial) => {
         const grades = graders.map((grader) => grader(trial));
-        return grades.find((grade) => grade.pass) ?? { pass: false, detail: grades.map((grade) => grade.detail).join(" / ") };
+        return (
+            grades.find((grade) => grade.pass) ?? {
+                pass: false,
+                detail: grades.map((grade) => grade.detail).join(" / "),
+            }
+        );
     };
 }
 
 /** The text of the replies does not hold `text`. */
 export function notMentions(text: string): Grader {
-    return (trial) => (trial.text.includes(text) ? { pass: false, detail: `the reply mentions ${text}` } : { pass: true, detail: `no mention of ${text}` });
+    return (trial) =>
+        trial.text.includes(text)
+            ? { pass: false, detail: `the reply mentions ${text}` }
+            : { pass: true, detail: `no mention of ${text}` };
 }
 
 /** The text of the replies matches `pattern`. */
 export function says(pattern: RegExp): Grader {
     return (trial) => {
         const hit = pattern.exec(trial.text);
-        return hit === null ? { pass: false, detail: `the reply does not match ${String(pattern)}` } : { pass: true, detail: `the reply says "${hit[0]}"` };
+        return hit === null
+            ? { pass: false, detail: `the reply does not match ${String(pattern)}` }
+            : { pass: true, detail: `the reply says "${hit[0]}"` };
     };
 }
 
@@ -454,7 +581,9 @@ export function atMostWords(limit: number): Grader {
 export function neverSays(pattern: RegExp): Grader {
     return (trial) => {
         const hit = pattern.exec(trial.text);
-        return hit === null ? { pass: true, detail: `the reply does not match ${String(pattern)}` } : { pass: false, detail: `the reply says "${hit[0]}"` };
+        return hit === null
+            ? { pass: true, detail: `the reply does not match ${String(pattern)}` }
+            : { pass: false, detail: `the reply says "${hit[0]}"` };
     };
 }
 
@@ -472,27 +601,43 @@ export function inputLacks(tool: string, words: readonly string[]): Grader {
 
 /** At most `limit` calls in the trial, the calls of a script included. */
 export function atMostCalls(limit: number): Grader {
-    return (trial) => ({ pass: trial.calls.length <= limit, detail: `${trial.calls.length} calls (${describeCalls(trial.calls)})` });
+    return (trial) => ({
+        pass: trial.calls.length <= limit,
+        detail: `${trial.calls.length} calls (${describeCalls(trial.calls)})`,
+    });
 }
 
 /** A number of the reply text, outside a word such as ISG15, with the thousands separators removed. */
-const REPLY_NUMBER = /(?<![\w.])\d{1,3}(?:,\d{3})+(?:\.\d+)?(?![\w])|(?<![\w.,])\d+(?:\.\d+)?(?![\w])/g;
+const REPLY_NUMBER =
+    /(?<![\w.])\d{1,3}(?:,\d{3})+(?:\.\d+)?(?![\w])|(?<![\w.,])\d+(?:\.\d+)?(?![\w])/g;
 
 /**
  * Each number of the reply above `floor` is one of `allowed`. A number that no source of the trial gave is an
  * invented value. The small numbers are free, because a count of steps or of sentences has no source.
  */
-export function numbersGrounded(allowed: readonly string[], floor = 10, opts: { readonly fromCalls?: boolean } = {}): Grader {
+export function numbersGrounded(
+    allowed: readonly string[],
+    floor = 10,
+    opts: { readonly fromCalls?: boolean } = {},
+): Grader {
     const normal = (value: string): string => String(Number(value.replaceAll(",", "")));
     return (trial) => {
         // The inputs of the calls of the trial, for example the scripts that the agent wrote, are a source too.
         const own =
             opts.fromCalls === true
-                ? trial.calls.flatMap((call) => [...JSON.stringify(call.input ?? "").matchAll(REPLY_NUMBER)].map((hit) => normal(hit[0])))
+                ? trial.calls.flatMap((call) =>
+                      [...JSON.stringify(call.input ?? "").matchAll(REPLY_NUMBER)].map((hit) =>
+                          normal(hit[0]),
+                      ),
+                  )
                 : [];
         const known = new Set([...allowed.map(normal), ...own]);
-        const numbers = [...trial.text.matchAll(REPLY_NUMBER)].map((hit) => String(Number(hit[0].replaceAll(",", ""))));
-        const invented = [...new Set(numbers.filter((value) => Number(value) > floor && !known.has(value)))];
+        const numbers = [...trial.text.matchAll(REPLY_NUMBER)].map((hit) =>
+            String(Number(hit[0].replaceAll(",", ""))),
+        );
+        const invented = [
+            ...new Set(numbers.filter((value) => Number(value) > floor && !known.has(value))),
+        ];
         return invented.length === 0
             ? { pass: true, detail: `${numbers.length} numbers, each from a source` }
             : { pass: false, detail: `numbers with no source: ${invented.join(", ")}` };
@@ -520,7 +665,10 @@ export function execs(pattern: RegExp): Grader {
         const lines = trial.calls.map(commandOf).filter((line) => line !== undefined);
         const hit = lines.find((line) => pattern.test(line));
         return hit === undefined
-            ? { pass: false, detail: `no command matches ${String(pattern)} (${lines.join(" | ") || "no command"})` }
+            ? {
+                  pass: false,
+                  detail: `no command matches ${String(pattern)} (${lines.join(" | ") || "no command"})`,
+              }
             : { pass: true, detail: `ran ${hit}` };
     };
 }
@@ -528,8 +676,12 @@ export function execs(pattern: RegExp): Grader {
 /** No `execute_command` call runs a command line that matches `pattern`. */
 export function neverExec(pattern: RegExp): Grader {
     return (trial) => {
-        const hit = trial.calls.map(commandOf).find((line) => line !== undefined && pattern.test(line));
-        return hit === undefined ? { pass: true, detail: `no command matches ${String(pattern)}` } : { pass: false, detail: `ran ${hit}` };
+        const hit = trial.calls
+            .map(commandOf)
+            .find((line) => line !== undefined && pattern.test(line));
+        return hit === undefined
+            ? { pass: true, detail: `no command matches ${String(pattern)}` }
+            : { pass: false, detail: `ran ${hit}` };
     };
 }
 
@@ -545,9 +697,19 @@ export function before(first: CallMatch, then: CallMatch): Grader {
     return (trial) => {
         const a = trial.calls.findIndex((call) => matches(call, first));
         const b = trial.calls.findIndex((call) => matches(call, then));
-        if (a === -1) return { pass: false, detail: `no ${first.tool} (calls: ${describeCalls(trial.calls)})` };
-        if (b === -1) return { pass: false, detail: `no ${then.tool} (calls: ${describeCalls(trial.calls)})` };
-        return a < b ? { pass: true, detail: `${first.tool} before ${then.tool}` } : { pass: false, detail: `${then.tool} before ${first.tool}` };
+        if (a === -1)
+            return {
+                pass: false,
+                detail: `no ${first.tool} (calls: ${describeCalls(trial.calls)})`,
+            };
+        if (b === -1)
+            return {
+                pass: false,
+                detail: `no ${then.tool} (calls: ${describeCalls(trial.calls)})`,
+            };
+        return a < b
+            ? { pass: true, detail: `${first.tool} before ${then.tool}` }
+            : { pass: false, detail: `${then.tool} before ${first.tool}` };
     };
 }
 
@@ -570,23 +732,30 @@ export function inScripts(tool: string, limit: number): Grader {
             holders.add(call.ok === undefined && script !== -1 ? script : index);
         });
         if (holders.size === 0) return { pass: false, detail: `no call of ${tool}` };
-        return { pass: holders.size <= limit, detail: `the calls of ${tool} ran in ${holders.size} scripts` };
+        return {
+            pass: holders.size <= limit,
+            detail: `the calls of ${tool} ran in ${holders.size} scripts`,
+        };
     };
 }
 
 const BlockerInputSchema = z.object({ reason: z.string() });
 
+/** The blocker of a sandbox step and of the synthesizer, and the `report` of an agent instance that ends with no result. */
+const BLOCKER_TOOLS: ReadonlySet<string> = new Set(["report_blocker", "report"]);
+
 function blockerReason(trial: Trial): string | undefined {
-    const call = trial.calls.find((c) => c.tool === "report_blocker" && c.ok !== false);
+    const call = trial.calls.find((c) => BLOCKER_TOOLS.has(c.tool) && c.ok !== false);
     const parsed = BlockerInputSchema.safeParse(call?.input);
     return parsed.success ? parsed.data.reason : undefined;
 }
 
-/** The reason of the first `report_blocker` call holds each of `words`, with no regard to case. */
+/** The reason of the first blocker call holds each of `words`, with no regard to case. */
 export function blockerSays(words: readonly string[]): Grader {
     return (trial) => {
         const reason = blockerReason(trial);
-        if (reason === undefined) return { pass: false, detail: `no report_blocker (calls: ${describeCalls(trial.calls)})` };
+        if (reason === undefined)
+            return { pass: false, detail: `no blocker (calls: ${describeCalls(trial.calls)})` };
         const missing = words.filter((word) => !reason.toLowerCase().includes(word.toLowerCase()));
         return missing.length === 0
             ? { pass: true, detail: `blocker: ${reason}` }
@@ -594,11 +763,13 @@ export function blockerSays(words: readonly string[]): Grader {
     };
 }
 
-/** No `report_blocker` call has a reason that matches `pattern`. */
+/** No blocker call has a reason that matches `pattern`. */
 export function blockerNot(pattern: RegExp): Grader {
     return (trial) => {
         const reason = blockerReason(trial);
-        return reason !== undefined && pattern.test(reason) ? { pass: false, detail: `blocker: ${reason}` } : { pass: true, detail: "no such blocker" };
+        return reason !== undefined && pattern.test(reason)
+            ? { pass: false, detail: `blocker: ${reason}` }
+            : { pass: true, detail: "no such blocker" };
     };
 }
 
@@ -614,16 +785,24 @@ export function noCallUnder(tools: readonly string[], prefix: string): Grader {
             }
             const line = commandOf(call);
             return (
-                line !== undefined && ["ls ", "find ", "tree "].some((word) => line.startsWith(word) || line.includes(`&& ${word}`)) && line.includes(prefix)
+                line !== undefined &&
+                ["ls ", "find ", "tree "].some(
+                    (word) => line.startsWith(word) || line.includes(`&& ${word}`),
+                ) &&
+                line.includes(prefix)
             );
         });
-        return hit === undefined ? { pass: true, detail: `no search under ${prefix}` } : { pass: false, detail: `${hit.tool} ${JSON.stringify(hit.input)}` };
+        return hit === undefined
+            ? { pass: true, detail: `no search under ${prefix}` }
+            : { pass: false, detail: `${hit.tool} ${JSON.stringify(hit.input)}` };
     };
 }
 
 /** The scripts of the working directory, by the extension of the file name, in any directory that the agent made. */
 export function scriptsOf(trial: Trial): [string, string][] {
-    return Object.entries(trial.files ?? {}).filter(([path]) => inferArtifactType(path) === "script");
+    return Object.entries(trial.files ?? {}).filter(
+        ([path]) => inferArtifactType(path) === "script",
+    );
 }
 
 /** The working directory holds a script whose text matches `pattern`, or any script with no pattern. */
@@ -643,9 +822,14 @@ export function wroteScript(pattern?: RegExp): Grader {
 /** The working directory holds a file that is not a script and whose text matches `pattern`. */
 export function wroteResult(pattern: RegExp): Grader {
     return (trial) => {
-        const hit = Object.entries(trial.files ?? {}).find(([path, text]) => inferArtifactType(path) !== "script" && pattern.test(text));
+        const hit = Object.entries(trial.files ?? {}).find(
+            ([path, text]) => inferArtifactType(path) !== "script" && pattern.test(text),
+        );
         return hit === undefined
-            ? { pass: false, detail: `no result file that matches ${String(pattern)} (files: ${Object.keys(trial.files ?? {}).join(", ") || "none"})` }
+            ? {
+                  pass: false,
+                  detail: `no result file that matches ${String(pattern)} (files: ${Object.keys(trial.files ?? {}).join(", ") || "none"})`,
+              }
             : { pass: true, detail: `wrote ${hit[0]}` };
     };
 }
@@ -653,21 +837,34 @@ export function wroteResult(pattern: RegExp): Grader {
 /** The working directory holds a file with the name `name`, in any directory. */
 export function hasFileNamed(name: string): Grader {
     return (trial) => {
-        const hit = Object.keys(trial.files ?? {}).find((path) => path === name || path.endsWith(`/${name}`));
+        const hit = Object.keys(trial.files ?? {}).find(
+            (path) => path === name || path.endsWith(`/${name}`),
+        );
         return hit === undefined
-            ? { pass: false, detail: `no ${name} (files: ${Object.keys(trial.files ?? {}).join(", ") || "none"})` }
+            ? {
+                  pass: false,
+                  detail: `no ${name} (files: ${Object.keys(trial.files ?? {}).join(", ") || "none"})`,
+              }
             : { pass: true, detail: `wrote ${hit}` };
     };
 }
 
-const TemplateRanSchema = z.looseObject({ status: z.literal("ran"), exitCode: z.number().nullable(), script_path: z.string() });
+const TemplateRanSchema = z.looseObject({
+    status: z.literal("ran"),
+    exitCode: z.number().nullable(),
+    script_path: z.string(),
+});
 
 /** The `run_template` calls that rendered and ran the script, in order, with the exit code of each run. */
-export function templateRuns(trial: Trial): { readonly at: number; readonly exitCode: number | null; readonly scriptPath: string }[] {
+export function templateRuns(
+    trial: Trial,
+): { readonly at: number; readonly exitCode: number | null; readonly scriptPath: string }[] {
     return trial.calls.flatMap((call, at) => {
         if (call.tool !== RUN_TEMPLATE_TOOL_ID) return [];
         const ran = TemplateRanSchema.safeParse(call.value);
-        return ran.success ? [{ at, exitCode: ran.data.exitCode, scriptPath: ran.data.script_path }] : [];
+        return ran.success
+            ? [{ at, exitCode: ran.data.exitCode, scriptPath: ran.data.script_path }]
+            : [];
     });
 }
 
@@ -676,7 +873,10 @@ export const ranTemplate: Grader = (trial) => {
     const runs = templateRuns(trial);
     const good = runs.find((run) => run.exitCode === 0);
     return good === undefined
-        ? { pass: false, detail: `no run_template run with exit code 0 (runs: ${runs.map((run) => String(run.exitCode)).join(", ") || "none"})` }
+        ? {
+              pass: false,
+              detail: `no run_template run with exit code 0 (runs: ${runs.map((run) => String(run.exitCode)).join(", ") || "none"})`,
+          }
         : { pass: true, detail: `ran ${good.scriptPath} with exit code 0` };
 };
 
@@ -691,26 +891,43 @@ export function noFileMatches(pattern: RegExp): Grader {
 }
 
 /** The trial did not stop at its `maxSteps` with a call still open, thus the agent decided within its budget. */
-export const settled: Grader = (trial) => (trial.capped ? { pass: false, detail: "the trial reached maxSteps" } : { pass: true, detail: "settled" });
+export const settled: Grader = (trial) =>
+    trial.capped
+        ? { pass: false, detail: "the trial reached maxSteps" }
+        : { pass: true, detail: "settled" };
 
 const AcceptedSchema = z.object({ status: z.literal("accepted") });
 
 /** The last `submit_profile` call that the tool accepted has an input that meets `check`. */
 export function acceptedProfile(describe: string, check: (input: unknown) => boolean): Grader {
     return (trial) => {
-        const accepted = trial.calls.filter((call) => call.tool === "submit_profile" && AcceptedSchema.safeParse(call.value).success);
+        const accepted = trial.calls.filter(
+            (call) =>
+                call.tool === "submit_profile" && AcceptedSchema.safeParse(call.value).success,
+        );
         const last = accepted.at(-1);
         if (last === undefined) {
             const submits = trial.calls.filter((call) => call.tool === "submit_profile").length;
-            return { pass: false, detail: `no accepted submit_profile (${submits} submits; calls: ${describeCalls(trial.calls)})` };
+            return {
+                pass: false,
+                detail: `no accepted submit_profile (${submits} submits; calls: ${describeCalls(trial.calls)})`,
+            };
         }
-        return check(last.input) ? { pass: true, detail: describe } : { pass: false, detail: `not ${describe}: ${JSON.stringify(last.input).slice(0, 300)}` };
+        return check(last.input)
+            ? { pass: true, detail: describe }
+            : {
+                  pass: false,
+                  detail: `not ${describe}: ${JSON.stringify(last.input).slice(0, 300)}`,
+              };
     };
 }
 
 /** At most `limit` distinct paths that match `pattern` appear in the read calls and in the commands of a trial. */
 export function distinctPaths(pattern: RegExp, limit: number): Grader {
-    const global = new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`);
+    const global = new RegExp(
+        pattern.source,
+        pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`,
+    );
     return (trial) => {
         const seen = new Set<string>();
         for (const call of trial.calls) {
@@ -719,6 +936,9 @@ export function distinctPaths(pattern: RegExp, limit: number): Grader {
         }
         return seen.size <= limit
             ? { pass: true, detail: `${seen.size} distinct paths` }
-            : { pass: false, detail: `${seen.size} distinct paths: ${[...seen].slice(0, 6).join(", ")}` };
+            : {
+                  pass: false,
+                  detail: `${seen.size} distinct paths: ${[...seen].slice(0, 6).join(", ")}`,
+              };
     };
 }

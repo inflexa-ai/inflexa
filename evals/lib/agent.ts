@@ -1,6 +1,6 @@
 /**
  * The agents under test: the conversation agent as the CLI composes it, with the
- * host tools of the CLI, the planner that `generate_plan` runs, and the report
+ * host tools of the CLI, the planner that `start_agent` starts, and the report
  * agent of a report session. Each runs over deps that no tool reaches, and with
  * each tool swapped for a scripted one.
  *
@@ -30,7 +30,11 @@ import {
     plannerTerminalTools,
     type GeneratePlanDeps,
 } from "@inflexa-ai/harness/tools/research/generate-plan.js";
-import { requiredRoleSetup, type CatalogServices, type RoleSetup } from "@inflexa-ai/harness/catalog/equip.js";
+import {
+    requiredRoleSetup,
+    type CatalogServices,
+    type RoleSetup,
+} from "@inflexa-ai/harness/catalog/equip.js";
 import { createInMemoryCatalog } from "@inflexa-ai/harness/catalog/memory.js";
 import { resolveCatalog } from "@inflexa-ai/harness/catalog/resolve.js";
 import { createDirectorySkillStore } from "@inflexa-ai/harness/catalog/skill-files.js";
@@ -51,7 +55,7 @@ import type { EmbeddingProvider } from "@inflexa-ai/harness/providers/types.js";
 import type { AskRequest } from "@inflexa-ai/harness/tools/approval/contract.js";
 import type { Tool } from "@inflexa-ai/harness/tools/define-tool.js";
 import { defaultKindRegistry } from "@inflexa-ai/harness/inbox/kinds.js";
-import { createAgentInstances } from "@inflexa-ai/harness/agents/instances.js";
+import { createAgentInstances, type AgentInstances } from "@inflexa-ai/harness/agents/instances.js";
 import type { InstanceKind } from "@inflexa-ai/harness/state/agent-instances.js";
 import type { WebSearchEngine } from "@inflexa-ai/harness/tools/research/web-search.js";
 import type { KnowledgeClient } from "@inflexa-ai/harness/tools/knowledge/client.js";
@@ -64,14 +68,21 @@ import { createLaunchDirTool } from "../../cli/src/modules/harness/launch_dir_to
 /** What a scripted tool gives: an ok value, or an error that the model reads. */
 export type ScriptedResult = { readonly ok: unknown } | { readonly error: string };
 
-/** A script that keeps the real tool, for a tool whose `execute` is pure, such as the check of `submit_plan`. */
+/** A script that keeps the real tool, for a tool whose `execute` is pure, such as the check of the `submit` of a planner. */
 export const REAL_TOOL = "real";
 
 /** The scripted result of a call, from its input. A tool with no script gives {@link UNSCRIPTED_ERROR}. */
 export type ToolScript = ScriptedResult | ((input: unknown) => ScriptedResult) | typeof REAL_TOOL;
 
 /** The agents that a case can run. A sandbox agent is built for each trial, over the tree of the trial. */
-export type AgentKind = "conversation" | "planner" | "planner-knowledge" | "report" | "analogy" | "synthesis" | "sandbox";
+export type AgentKind =
+    | "conversation"
+    | "planner"
+    | "planner-knowledge"
+    | "report"
+    | "analogy"
+    | "synthesis"
+    | "sandbox";
 
 /** The agents that one composition serves for the whole run. */
 export type StaticAgentKind = Exclude<AgentKind, "sandbox" | "synthesis">;
@@ -85,7 +96,10 @@ function refuse(): never {
 const unusedEmbedding: EmbeddingProvider = { dimensions: 1536, embed: refuse };
 const unusedRunLauncher: RunLauncher = { launch: refuse };
 const unusedWebSearch: WebSearchEngine = { search: refuse };
-const unusedToolOutputStore: ToolOutputStore = { put: () => okAsync(undefined), get: () => okAsync(null) };
+const unusedToolOutputStore: ToolOutputStore = {
+    put: () => okAsync(undefined),
+    get: () => okAsync(null),
+};
 
 const REPO = join(import.meta.dir, "..", "..");
 
@@ -98,7 +112,9 @@ function assertCliLinksWorkingHarness(): void {
     const resolved = realpathSync(Bun.resolveSync("@inflexa-ai/harness", join(REPO, "cli", "src")));
     const harness = realpathSync(join(REPO, "harness"));
     if (!resolved.startsWith(`${harness}/`)) {
-        throw new Error(`the CLI resolves @inflexa-ai/harness to ${resolved}, not to the harness of this checkout. Run \`bun run harness:local\` in cli/.`);
+        throw new Error(
+            `the CLI resolves @inflexa-ai/harness to ${resolved}, not to the harness of this checkout. Run \`bun run harness:local\` in cli/.`,
+        );
     }
 }
 
@@ -110,12 +126,23 @@ function cliHostTools(): Tool[] {
     assertCliLinksWorkingHarness();
     // Each factory gives a `Tool` of its own input type. The loop reads a tool through the erased
     // `Tool` shape only, the same as the `hostTools` list of the CLI.
-    return [createRunInflexaTool(), createLaunchDirTool(), createManageInputsTool()] as unknown as Tool[];
+    return [
+        createRunInflexaTool(),
+        createLaunchDirTool(),
+        createManageInputsTool(),
+    ] as unknown as Tool[];
 }
 
 /** The pool of the agent. It never connects, because no tool of the agent runs. */
 function unconnectedPool(): ReturnType<typeof createPool> {
-    return createPool({ host: "eval.invalid", port: "5432", database: "eval", user: "eval", password: "eval", sslMode: "disable" });
+    return createPool({
+        host: "eval.invalid",
+        port: "5432",
+        database: "eval",
+        user: "eval",
+        password: "eval",
+        sslMode: "disable",
+    });
 }
 
 /** The repository root: the built-in skills are in its `skills/` tree. */
@@ -127,8 +154,14 @@ const REPO_ROOT = join(import.meta.dir, "..", "..");
  */
 export function evalServices(): CatalogServices {
     return {
-        catalog: createInMemoryCatalog({ skills: createDirectorySkillStore([join(REPO_ROOT, "skills")]) }),
-        connectorBase: { citationResolver: unusedCitationResolver, toolOutputStore: unusedToolOutputStore, webSearch: unusedWebSearch },
+        catalog: createInMemoryCatalog({
+            skills: createDirectorySkillStore([join(REPO_ROOT, "skills")]),
+        }),
+        connectorBase: {
+            citationResolver: unusedCitationResolver,
+            toolOutputStore: unusedToolOutputStore,
+            webSearch: unusedWebSearch,
+        },
     };
 }
 
@@ -159,6 +192,8 @@ export function conversationAgent(): Promise<AgentDefinition> {
         referenceDownloads: { storePath: "/eval/refs", autoApproveHosts: [] },
         // The assembly gives the inbox, and the agent holds `wait` only with it. A case scripts `wait`, thus no watch starts.
         inbox: { kinds: defaultKindRegistry(), watches: { watch: refuse } },
+        // The assembly gives the instances, and the agent holds `send_to_agent` only with them. A case scripts the agent tools.
+        instances: unusedInstances(),
     }).forTurn();
 }
 
@@ -175,7 +210,12 @@ export const evalKnowledgeClient: KnowledgeClient = {
             match: "applicable" as const,
             snapshot: EVAL_SNAPSHOT,
             procedure: [
-                { step: "qc_sample_structure", method: { id: "M-0101", label: "PCA and sample correlation" }, rules: ["R-0011"], package: { name: "DESeq2" } },
+                {
+                    step: "qc_sample_structure",
+                    method: { id: "M-0101", label: "PCA and sample correlation" },
+                    rules: ["R-0011"],
+                    package: { name: "DESeq2" },
+                },
                 {
                     step: "filter_low_counts",
                     method: { id: "M-0001", label: "filterByExpr (edgeR)" },
@@ -191,8 +231,17 @@ export const evalKnowledgeClient: KnowledgeClient = {
                     package: { name: "DESeq2" },
                     parameters: [{ name: "alpha", value: 0.05 }],
                 },
-                { step: "shrink_lfc", method: { id: "M-0003", label: "apeglm" }, rules: ["R-0032"], package: { name: "apeglm" } },
-                { step: "multiple_testing", method: { id: "M-0005", label: "Benjamini-Hochberg" }, rules: ["R-0031"] },
+                {
+                    step: "shrink_lfc",
+                    method: { id: "M-0003", label: "apeglm" },
+                    rules: ["R-0032"],
+                    package: { name: "apeglm" },
+                },
+                {
+                    step: "multiple_testing",
+                    method: { id: "M-0005", label: "Benjamini-Hochberg" },
+                    rules: ["R-0031"],
+                },
                 {
                     step: "enrichment",
                     method: { id: "M-0004", label: "fgsea on the shrunken ranking" },
@@ -220,7 +269,8 @@ export const evalKnowledgeClient: KnowledgeClient = {
                 },
             ],
         }),
-    check: () => Promise.resolve({ ok: true, snapshot: EVAL_SNAPSHOT, violations: [], warnings: [] }),
+    check: () =>
+        Promise.resolve({ ok: true, snapshot: EVAL_SNAPSHOT, violations: [], warnings: [] }),
     render: refuse,
     contract: refuse,
 };
@@ -229,28 +279,33 @@ export const evalKnowledgeClient: KnowledgeClient = {
  * The tools of an agent instance, `ask` and `progress`, as the assembly gives them to the planner and the analogy agent
  * of a thread. A case scripts them, thus no tool reaches the inbox.
  */
-function instanceTools(kind: InstanceKind, answerTool: string): Tool[] {
-    const instances = createAgentInstances({
+/** Instances that no case reaches: a case scripts each tool that would use them. */
+function unusedInstances(): AgentInstances {
+    return createAgentInstances({
         pool: unconnectedPool(),
         kinds: defaultKindRegistry(),
         watches: { watch: refuse },
         wake: refuse,
         stillRuns: refuse,
     });
+}
+
+/** The `ask` and `progress` tools of the first instance of a kind, as its turn gets them. */
+function instanceTools(kind: InstanceKind): Tool[] {
     const instance = {
         threadId: `eval-${kind}`,
         parentThreadId: "eval-thread",
         analysisId: "analysis-001",
         kind,
-        key: "default",
-        handle: kind,
+        key: "1",
+        handle: `${kind}-1`,
         generation: 0,
         state: "idle" as const,
     };
-    return instances.toolsFor(instance, { turnId: "eval-turn", generation: 1, answerTool });
+    return unusedInstances().toolsFor(instance, { turnId: "eval-turn", generation: 1 });
 }
 
-/** The planner that `generate_plan` runs, with the terminal tools of a run with no knowledge answer. */
+/** The planner that `start_agent` starts, with the terminal tools of a run with no knowledge answer. */
 export async function plannerAgent(): Promise<AgentDefinition> {
     const deps: GeneratePlanDeps = {
         conversation: { provider: unusedChatProvider(), model: "eval" },
@@ -268,16 +323,19 @@ export async function plannerAgent(): Promise<AgentDefinition> {
         setup,
         buildPlannerSearchTools(deps, setup.equipment),
         plannerTerminalTools(createNoopLogger(), setup),
-        instanceTools("planner", "generate_plan"),
+        instanceTools("planner"),
     );
 }
 
 /**
- * The planner of one `generate_plan` call, as the tool builds it for each call: its `submit_plan` reads the package
+ * The planner of one run, as its role builds it for each run: its `submit` reads the package
  * census of `pool`, and with `knowledge` it holds the knowledge tools over that client. The
  * memory of the call lives in the tools, thus a trial builds its own.
  */
-export async function plannerTrialAgent(pool: readonly PoolInventorySection[], knowledge: KnowledgeClient | undefined): Promise<AgentDefinition> {
+export async function plannerTrialAgent(
+    pool: readonly PoolInventorySection[],
+    knowledge: KnowledgeClient | undefined,
+): Promise<AgentDefinition> {
     const services = evalServices();
     return plannerOfInvocation(
         {
@@ -294,7 +352,7 @@ export async function plannerTrialAgent(pool: readonly PoolInventorySection[], k
         },
         createNoopLogger(),
         await plannerSetupOf(services),
-        instanceTools("planner", "generate_plan"),
+        instanceTools("planner"),
     ).agent;
 }
 
@@ -317,12 +375,12 @@ export function reportAgent(): Promise<AgentDefinition> {
     }).forTurn();
 }
 
-/** The analogical reasoner that `generate_analogy_report` runs. */
+/** The analogical reasoner that `start_agent` starts with the role analogy. */
 export async function analogyAgent(): Promise<AgentDefinition> {
     return analogyAgentOf(
         { model: "eval", toolOutputStore: unusedToolOutputStore },
         await builtinSetup("analogy"),
-        instanceTools("analogy", "generate_analogy_report"),
+        instanceTools("analogy"),
     );
 }
 
@@ -374,7 +432,10 @@ const SCRIPTED_APPROVALS: Readonly<Record<string, (input: unknown) => AskRequest
 function scriptedTool(tool: Tool, script: ToolScript | undefined): Tool {
     if (script === REAL_TOOL) return tool;
     const scriptedApproval = SCRIPTED_APPROVALS[tool.id];
-    const approval = scriptedApproval === undefined ? tool.approval : (input: unknown) => scriptedApproval(input);
+    const approval =
+        scriptedApproval === undefined
+            ? tool.approval
+            : (input: unknown) => scriptedApproval(input);
     return {
         id: tool.id,
         description: tool.description,
@@ -382,8 +443,15 @@ function scriptedTool(tool: Tool, script: ToolScript | undefined): Tool {
         jsonSchema: tool.jsonSchema,
         ...(approval === undefined ? {} : { approval }),
         execute: (input) => {
-            const result = script === undefined ? { error: UNSCRIPTED_ERROR } : typeof script === "function" ? script(input) : script;
-            return Promise.resolve("ok" in result ? ok(result.ok) : err({ error: result.error, retryable: false }));
+            const result =
+                script === undefined
+                    ? { error: UNSCRIPTED_ERROR }
+                    : typeof script === "function"
+                      ? script(input)
+                      : script;
+            return Promise.resolve(
+                "ok" in result ? ok(result.ok) : err({ error: result.error, retryable: false }),
+            );
         },
     };
 }
@@ -416,17 +484,26 @@ const SANDBOX_REAL_TOOLS = new Set([
 ]);
 
 /** A sandbox agent with each tool that the case scripts, and each tool outside {@link SANDBOX_REAL_TOOLS}, scripted. */
-export function withSandboxScripts(agent: AgentDefinition, scripts: Readonly<Record<string, ToolScript>>): AgentDefinition {
+export function withSandboxScripts(
+    agent: AgentDefinition,
+    scripts: Readonly<Record<string, ToolScript>>,
+): AgentDefinition {
     const scriptTools = agent.scriptTools ?? [];
     const ids = new Set([...agent.tools, ...scriptTools].map((tool) => tool.id));
     const unknown = Object.keys(scripts).filter((id) => !ids.has(id));
-    if (unknown.length > 0) throw new Error(`the agent ${agent.id} has no tool ${unknown.join(", ")}`);
-    const sandboxed = (tool: Tool): Tool => (scripts[tool.id] === undefined && SANDBOX_REAL_TOOLS.has(tool.id) ? tool : scriptedTool(tool, scripts[tool.id]));
+    if (unknown.length > 0)
+        throw new Error(`the agent ${agent.id} has no tool ${unknown.join(", ")}`);
+    const sandboxed = (tool: Tool): Tool =>
+        scripts[tool.id] === undefined && SANDBOX_REAL_TOOLS.has(tool.id)
+            ? tool
+            : scriptedTool(tool, scripts[tool.id]);
     return {
         ...agent,
         tools: agent.tools.map(sandboxed),
         // A file tool that the exposure moved into the scripts keeps the rule of its direct copy.
-        scriptTools: scriptTools.map((tool) => (READ_TOOLS.has(tool.id) || scripts[tool.id] !== undefined ? sandboxed(tool) : tool)),
+        scriptTools: scriptTools.map((tool) =>
+            READ_TOOLS.has(tool.id) || scripts[tool.id] !== undefined ? sandboxed(tool) : tool,
+        ),
     };
 }
 
@@ -444,19 +521,26 @@ export type ScriptToolCall = { readonly tool: string; readonly input: unknown; v
  */
 export type ToolExposure = "base" | "read-both" | "read-write-both" | "read-script";
 
-export const TOOL_EXPOSURES: readonly ToolExposure[] = ["base", "read-both", "read-write-both", "read-script"];
+export const TOOL_EXPOSURES: readonly ToolExposure[] = [
+    "base",
+    "read-both",
+    "read-write-both",
+    "read-script",
+];
 
 const READ_TOOLS = new Set(["read_file", "grep", "list_files", "file_stat", "workspace_search"]);
 
 /** The agent with its file tools where `exposure` puts them. An agent that runs no script keeps its tools. */
 export function exposed(agent: AgentDefinition, exposure: ToolExposure): AgentDefinition {
     if (exposure === "base" || (agent.scriptTools ?? []).length === 0) return agent;
-    const moved = (tool: Tool): boolean => READ_TOOLS.has(tool.id) || (exposure === "read-write-both" && tool.id === "write_file");
+    const moved = (tool: Tool): boolean =>
+        READ_TOOLS.has(tool.id) || (exposure === "read-write-both" && tool.id === "write_file");
     const copies = agent.tools.filter(moved);
     if (copies.length === 0) return agent;
     return {
         ...agent,
-        tools: exposure === "read-script" ? agent.tools.filter((tool) => !moved(tool)) : agent.tools,
+        tools:
+            exposure === "read-script" ? agent.tools.filter((tool) => !moved(tool)) : agent.tools,
         scriptTools: [...(agent.scriptTools ?? []), ...copies],
     };
 }
@@ -475,14 +559,21 @@ function recorded(tool: Tool, record: ScriptToolCall[]): Tool {
     };
 }
 
-export function withScriptedTools(agent: AgentDefinition, scripts: Readonly<Record<string, ToolScript>>, record: ScriptToolCall[] = []): AgentDefinition {
+export function withScriptedTools(
+    agent: AgentDefinition,
+    scripts: Readonly<Record<string, ToolScript>>,
+    record: ScriptToolCall[] = [],
+): AgentDefinition {
     const scriptTools = agent.scriptTools ?? [];
     const ids = new Set([...agent.tools, ...scriptTools].map((tool) => tool.id));
     const unknown = Object.keys(scripts).filter((id) => !ids.has(id));
-    if (unknown.length > 0) throw new Error(`the agent ${agent.id} has no tool ${unknown.join(", ")}`);
+    if (unknown.length > 0)
+        throw new Error(`the agent ${agent.id} has no tool ${unknown.join(", ")}`);
     return {
         ...agent,
         tools: agent.tools.map((tool) => scriptedTool(tool, scripts[tool.id])),
-        scriptTools: scriptTools.map((tool) => recorded(scriptedTool(tool, scripts[tool.id]), record)),
+        scriptTools: scriptTools.map((tool) =>
+            recorded(scriptedTool(tool, scripts[tool.id]), record),
+        ),
     };
 }
