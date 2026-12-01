@@ -68,7 +68,6 @@ function fakeChatTurns(
         async *read() {},
         backgroundOf: () => Promise.resolve([]),
         instancesOf: () => Promise.resolve([]),
-        subscribeToRun: () => Promise.resolve({ kind: "not_found" }),
         async *readThread() {},
         withdraw: () => Promise.resolve({ kind: "not_found" }),
         interrupt: () => Promise.resolve({ kind: "not_found" }),
@@ -413,7 +412,9 @@ describe("healTailOrphan", () => {
 
     test("removes a tail of a user message and its two context records", async () => {
         const records = [
-            syntheticUserMessage("[Agent Roster]\nThe agents of this conversation. Each one keeps its context between your messages.\n- planner-1: idle, 1 report(s)"),
+            syntheticUserMessage(
+                "[Agent Roster]\nThe agents of this conversation. Each one keeps its context between your messages.\n- planner-1: idle, 1 report(s)",
+            ),
             syntheticUserMessage("[Working Memory]\nThe working memory is empty."),
         ];
         const { history, retracts } = stagedHistory([

@@ -39,7 +39,6 @@ import {
     type ReportPageFate,
     type RetractResponse,
     type SendMessageResponse,
-    type SubscribeRunResponse,
     type ThreadList,
     type ThreadAttention,
     type ThreadSummary,
@@ -205,8 +204,6 @@ const purgeThreadBody = z.object({ files: z.enum(["keep", "remove"]) });
 
 /** The body of `POST {T}/retract`. */
 const retractBody = z.object({ ifOrphan: z.boolean().optional() });
-
-const subscribeRunBody = z.object({ mode: z.enum(["wake", "observe"]).optional() });
 
 /** The body of `POST {A}/asks/:askId/answer`: an `AskReply`. The feedback limit is the Cortex limit. */
 const askReplyBody = z.discriminatedUnion("kind", [
@@ -486,25 +483,6 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
             // A thread has at most one instance of each kind and key, thus one page holds the whole list.
             (list) => c.json<AgentList>(listEnvelope("agents", list, list.length, { page: 0, perPage: list.length })),
             (cause) => internalError(c, cause, "list the agent instances"),
-        );
-    });
-
-    routes.post("/:analysisId/threads/:threadId/runs/:runId/subscribe", runtime, async (c) => {
-        const { analysisId, threadId, runId } = c.req.param();
-        const body = await readBody(c, subscribeRunBody);
-        if (body.isErr()) return body.error;
-        const runtimeHandle = c.get("runtime");
-        const known = await threadOfAnalysis(runtimeHandle.pool, analysisId, threadId, opts);
-        if (known.isErr()) return internalError(c, known.error, "read the thread");
-        if (known.value === "gone") return threadNotFound(c);
-        // The harness refuses a run of a different analysis, and it makes the thread of a new chat in the analysis of the run.
-        const subscribed = await ResultAsync.fromPromise(
-            runtimeHandle.chatTurns.subscribeToRun(threadId, runId, body.value.mode, analysisId),
-            (cause) => cause,
-        );
-        return subscribed.match(
-            (outcome) => (outcome.kind === "subscribed" ? c.json<SubscribeRunResponse>(outcome) : apiError(c, "not_found", "Run not found.")),
-            (cause) => internalError(c, cause, "subscribe the thread to a run"),
         );
     });
 

@@ -20,6 +20,8 @@ import { MAX_PER_PAGE } from "../../api/common.ts";
 import type { DbError } from "../../db/errors.ts";
 import { getRunSeenBaseline, listAnalysisNames, listSeenRunIds } from "../../db/primary_query.ts";
 import { getLogger } from "../../lib/log.ts";
+import type { RunAskView } from "../../api/runs.ts";
+import type { HarnessRuntime } from "../../modules/harness/runtime.ts";
 import type { ServerBoot } from "../boot.ts";
 import { listLiveRunIds, listLiveTurns, type LiveTurn } from "../durable_work.ts";
 import { internalError, parseCount, requireRuntime, type ServerEnv } from "../http.ts";
@@ -37,6 +39,7 @@ export type AttentionRuntime<P = Pool> = {
     readonly pool: P;
     readonly askGateway: AskGateway;
     readonly work: Pick<WorkSurface, "attention">;
+    readonly runs: Pick<HarnessRuntime["runs"], "openAsksOfRuns">;
 };
 
 /** Each read of an attention request. Tests replace each one, because the reads need Postgres or the SQLite file. */
@@ -59,6 +62,8 @@ export type AttentionRouteOpts<P = Pool> = {
     readonly analysisNames: (ids: readonly string[]) => Result<Map<string, string>, DbError>;
     /** The turn of each thread of the list whose durable workflow is live. */
     readonly liveTurns: (pool: P, threadIds: readonly string[]) => ResultAsync<LiveTurn[], unknown>;
+    /** The open ask of the run agent of each run of the list, by run id, in one read. It rejects on a failure. */
+    readonly runAsks: (runs: AttentionRuntime["runs"], runIds: readonly string[]) => Promise<ReadonlyMap<string, RunAskView>>;
 };
 
 /** The production {@link AttentionRouteOpts}. */
@@ -72,6 +77,7 @@ export const DEFAULT_ATTENTION_ROUTE_OPTS: AttentionRouteOpts = {
     seenRunIds: listSeenRunIds,
     analysisNames: listAnalysisNames,
     liveTurns: listLiveTurns,
+    runAsks: async (runs, runIds) => new Map((await runs.openAsksOfRuns(runIds)).map(({ runId, ...ask }) => [runId, ask] as const)),
 };
 
 /**
@@ -124,6 +130,14 @@ export function attentionRoutes<P>(boot: ServerBoot<AttentionRuntime<P>>, opts: 
         const turns = await opts.liveTurns(pool, [...threadIds]);
         if (turns.isErr()) return internalError(c, turns.error, "read the live turns");
         const runningTurns = runningTurnsOf(turns.value);
+        const runAsks = await ResultAsync.fromPromise(
+            opts.runAsks(
+                runtime.runs,
+                running.map((entry) => entry.runId),
+            ),
+            (cause) => cause,
+        );
+        if (runAsks.isErr()) return internalError(c, runAsks.error, "read the asks of the runs");
         // One attention read for each analysis of the recent threads, a bounded set: the thread list has a limit.
         const attention = await readThreadAttention(
             runtime.work,
@@ -165,6 +179,7 @@ export function attentionRoutes<P>(boot: ServerBoot<AttentionRuntime<P>>, opts: 
                         doneSteps: entry.doneSteps,
                         totalSteps: entry.totalSteps,
                         startedAt: entry.startedAt,
+                        ask: runAsks.value.get(entry.runId),
                     },
                 ];
             }),
