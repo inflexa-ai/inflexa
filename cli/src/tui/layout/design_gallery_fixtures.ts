@@ -922,9 +922,12 @@ export const mockAgentCalls: Part[] = [
     },
 ];
 
-/** The notifications from an agent instance that the transcript shows as quiet lines: an ask, and a report. */
+/**
+ * The notifications from an agent instance that the transcript shows as quiet lines: an ask, and a report. A run agent
+ * also sends its progress, an ask with the fallback and its time, and the report that ends its run.
+ */
 export const mockAgentNotices: Readonly<
-    Record<"ask" | "report", { notification: { kind: string; itemId: string }; parts: Part[] }>
+    Record<"ask" | "report" | "runProgress" | "runAsk" | "runReport", { notification: { kind: string; itemId: string }; parts: Part[] }>
 > = {
     ask: {
         notification: { kind: "agent.ask", itemId: "agent.ask:1" },
@@ -939,10 +942,32 @@ export const mockAgentNotices: Readonly<
             },
         ],
     },
+    runProgress: {
+        notification: { kind: "agent.progress", itemId: "agent.progress:run-1" },
+        parts: [{ type: "text", text: "run-3f9a1c2e works\nThe normalization is done. The differential expression starts now." }],
+    },
+    runAsk: {
+        notification: { kind: "agent.ask", itemId: "agent.ask:run-1" },
+        parts: [
+            {
+                type: "text",
+                text: "run-3f9a1c2e asks\nT1S3 finds two batch columns. Which one is the sequencing batch?\nIf nobody answers by 2026-12-02T14:00:00Z: use the column run_date.",
+            },
+        ],
+    },
+    runReport: {
+        notification: { kind: "agent.report", itemId: "agent.report:run-1" },
+        parts: [
+            {
+                type: "text",
+                text: "run-3f9a1c2e reports\nThe synthesis is ready. Interferon response genes rise in the treated samples. The full synthesis is at runs/3f9a1c2e/synthesis.json.",
+            },
+        ],
+    },
 };
 
-/** The agent instances of a thread, one in each state. */
-export const mockAgentInstances: Readonly<Record<AgentInstance["state"], AgentInstance>> = {
+/** The agent instances of a thread, one in each state, and a run agent with the count of its steps. */
+export const mockAgentInstances: Readonly<Record<AgentInstance["state"] | "run", AgentInstance>> = {
     working: {
         handle: "planner-1",
         kind: "planner",
@@ -966,6 +991,15 @@ export const mockAgentInstances: Readonly<Record<AgentInstance["state"], AgentIn
         state: "idle",
         generation: 2,
         lastActiveAt: "2026-12-01T09:00:00.000Z",
+    },
+    run: {
+        handle: "run-3f9a1c2e",
+        kind: "run",
+        threadId: "run-thread-1",
+        state: "working",
+        generation: 0,
+        runId: "3f9a1c2e-7d2f-4b00-8c2b-3a5d9e0f1b22",
+        steps: { ended: 3, total: 7 },
     },
 };
 

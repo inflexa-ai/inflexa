@@ -22,7 +22,7 @@ import { AnalogyReportBlock, type AnalogyReportView } from "../components/analog
 import { Bold, Fg, Italic } from "../components/emphasis.tsx";
 import { useWorkspace } from "../contexts/workspace.ts";
 import { reportChildren } from "../hooks/report_children.ts";
-import { agentTargetOf, reporterOf } from "../hooks/agents.ts";
+import { agentTargetOf, isRunAgentHandle, reporterOf } from "../hooks/agents.ts";
 import { AgentLine, type AgentLineView } from "../components/agent_line.tsx";
 import { isKnownPart, readFileReference, readPlanCard, readPresentation, type FileReferenceReadout } from "../../modules/harness/chat_printer.ts";
 import type { ResolvedArtifact } from "../../api/artifacts.ts";
@@ -284,20 +284,25 @@ export function agentCallLine(part: LiveToolCallPart): AgentLineView | undefined
 
 /**
  * The line of a notification from an agent instance: `null` for a note that the line of its call shows already, and
- * `undefined` for each other notification. The text of a notification is the title of its item, then its detail.
+ * `undefined` for each other notification. The text of a notification is the title of its item, then its detail. The
+ * title starts with the handle of the sender. The detail of the ask of a run agent has a second line: the fallback, and
+ * the time when it applies.
  */
 export function agentNotificationLine(notification: ChatMessage["notification"], text: string): AgentLineView | null | undefined {
     if (notification === undefined) return undefined;
-    const [title = "", ...rest] = text.split("\n");
-    const detail = rest.join(" ").trim();
+    const [title = "", detail = "", ...rest] = text.split("\n");
+    const note = rest.join(" ").trim() || undefined;
     switch (notification.kind) {
         case "agent.ask":
-            return { way: "in", text: detail === "" ? `the ${title}` : `the ${title}: ${detail}` };
-        case "agent.progress":
-            return null;
+            return { way: "in", text: detail === "" ? `the ${title}` : `the ${title}: ${detail}`, note };
+        // The call that started a planner shows its progress. A run agent has no such call.
+        case "agent.progress": {
+            const sender = title.split(" ", 1)[0] ?? "";
+            return isRunAgentHandle(sender) ? { way: "in", text: `the ${sender}: ${detail}` } : null;
+        }
         // The report of a run agent ends its run, and no call of this thread shows it.
         case "agent.report":
-            return { way: "in", text: `the ${title}` };
+            return { way: "in", text: `the ${title}`, note: [detail, ...rest].join(" ").trim() || undefined };
         case "call.done": {
             // The result of a call that ran a turn of an agent starts with the header of its report.
             const reporter = reporterOf(text);

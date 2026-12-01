@@ -413,7 +413,7 @@ describe("healTailOrphan", () => {
 
     test("removes a tail of a user message and its two context records", async () => {
         const records = [
-            syntheticUserMessage("[Run Activity]\nNo runs are currently running or suspended."),
+            syntheticUserMessage("[Agent Roster]\nThe agents of this conversation. Each one keeps its context between your messages.\n- planner-1: idle, 1 report(s)"),
             syntheticUserMessage("[Working Memory]\nThe working memory is empty."),
         ];
         const { history, retracts } = stagedHistory([

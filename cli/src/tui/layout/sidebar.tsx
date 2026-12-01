@@ -680,13 +680,12 @@ const AGENT_STATE_VIEW: Readonly<
     idle: { glyph: GLYPHS.circleHollow, role: "fgMuted" },
 };
 
-/** One agent instance of the open thread: its state, its handle, and its generation, the count of its reports. */
-export function AgentRow(props: {
-    agent: AgentInstance;
-    onOpen?: (agent: AgentInstance) => void;
-}): JSX.Element {
-    const view = (): { glyph: string; role: keyof ThemeColors } =>
-        AGENT_STATE_VIEW[props.agent.state];
+/**
+ * One agent instance of the open thread: its state, its handle, and its generation, the count of its reports. A run
+ * agent gives the ended steps of its run against the total instead.
+ */
+export function AgentRow(props: { agent: AgentInstance; onOpen?: (agent: AgentInstance) => void }): JSX.Element {
+    const view = (): { glyph: string; role: keyof ThemeColors } => AGENT_STATE_VIEW[props.agent.state];
     return (
         <text onMouseUp={() => props.onOpen?.(props.agent)}>
             <Fg role={view().role}>{`${view().glyph} `}</Fg>
@@ -694,7 +693,9 @@ export function AgentRow(props: {
             <Sep />
             <Fg role="fgMuted">{AGENT_STATE_WORD[props.agent.state]}</Fg>
             <Sep />
-            <Fg role="fgMuted">{`gen ${props.agent.generation}`}</Fg>
+            <Show when={props.agent.steps} fallback={<Fg role="fgMuted">{`gen ${props.agent.generation}`}</Fg>}>
+                {(steps: Accessor<{ readonly ended: number; readonly total: number }>) => <Fg role="fgMuted">{`${steps().ended}/${steps().total} steps`}</Fg>}
+            </Show>
         </text>
     );
 }
@@ -1004,8 +1005,8 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                     </Show>
                 </Section>
 
-                {/* AGENTS: the agent instances of the open thread, each a child thread of the conversation.
-                    The section disappears while the thread has none. */}
+                {/* AGENTS: the agent instances of the open thread, each a child thread of the conversation, and the
+                    run agents of the runs that the thread follows. The section disappears while the thread has none. */}
                 <Show when={agentInstances().length > 0}>
                     <Section label="AGENTS">
                         <For each={railAgents(agentInstances()).shown}>

@@ -1010,6 +1010,23 @@ describe("Sidebar AGENTS section", () => {
         expect(frame).toContain("+ 1 earlier");
     });
 
+    test("a run agent shows the ended steps of its run against the total", async () => {
+        setAgentInstances([
+            {
+                handle: "run-3f9a1c2e",
+                kind: "run",
+                threadId: "run-thread-1",
+                state: "working",
+                generation: 0,
+                lastActiveAt: "2026-12-01T09:00:00.000Z",
+                runId: "3f9a1c2e-0000",
+                steps: { ended: 3, total: 7 },
+            },
+        ]);
+        const frame = await renderFrame(liveNode(), { width: 44, height: 30 });
+        expect(lineContaining(frame, "run-3f9a1c2e")).toContain(`${GLYPHS.circleHalf} run-3f9a1c2e ${GLYPHS.middot} works ${GLYPHS.middot} 3/7 steps`);
+    });
+
     test("a click on an agent row opens that agent", async () => {
         const planner = {
             handle: "planner",
