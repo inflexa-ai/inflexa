@@ -38,11 +38,13 @@ import {
     type RunStepCounts,
     type RunEventSubscribeOptions,
     type StepExecutionRow,
+    type WorkSurface,
 } from "@inflexa-ai/harness";
 import type { Querier } from "@inflexa-ai/harness/state/db.js";
 import type { RunSynthesisPart } from "@inflexa-ai/harness/contracts/index.js";
 import { CONVERSATION_AGENT_ID } from "@inflexa-ai/harness/agents/conversation-agent.js";
 import { queryRunsByThread } from "@inflexa-ai/harness/state/runs.js";
+import { runAgentThreadIdOf } from "@inflexa-ai/harness/state/agent-instances.js";
 import { readRunMethods } from "@inflexa-ai/harness/execution/run-methods.js";
 
 import { describeBusyReason, type BusyReason } from "../../api/analyses.ts";
@@ -167,6 +169,11 @@ export type RunRoutesOpts<R extends PoolRuntime = HarnessRuntime> = {
     readonly subscribeRun: (pool: R["pool"], options: RunEventSubscribeOptions) => Promise<void>;
     /** Cancel the run and its children, and converge the ledgers. Rejects with {@link UnknownRunError} for an unknown run. */
     readonly cancelRun: (runtime: R, runId: string, session: AgentSession) => Promise<CancelRunResult>;
+    /**
+     * The open ask of each run agent of the analysis that no chat wakes for, by run id. It rejects on a failure. Real:
+     * the attention of the analysis, whose entry of such an ask names the thread of the run agent.
+     */
+    readonly runAsks: (runtime: R, analysisId: string) => Promise<ReadonlyMap<string, string>>;
     /** The decisions of a run in their order. It rejects on a failure. Real: `CoreRuntime.runs.decisionsOf`. */
     readonly decisionsOf: (runtime: R, runId: string) => Promise<RunDecisionList["decisions"]>;
     /** The parity drive of a chat open. A profile that it starts for the thread `threadId` ends with an item in the inbox of the thread. */
@@ -220,6 +227,7 @@ export const DEFAULT_RUN_ROUTES_OPTS = {
     subscribeRun: (pool, options) => createRunEventStream({ pool }).subscribe(options),
     cancelRun: (runtime: Pick<HarnessRuntime, "runCanceler">, runId, session) => runtime.runCanceler.cancel(runId, session),
     decisionsOf: (runtime: Pick<HarnessRuntime, "runs">, runId) => runtime.runs.decisionsOf(runId),
+    runAsks: (runtime: Pick<HarnessRuntime, "work">, analysisId) => runAsksOf(runtime.work, analysisId),
     ensureParity: (runtime, analysis, threadId) => ensureProfileAtParity(runtime, analysis, undefined, { threadId }),
     forceReprofile: (runtime, analysis, threadId) => forceReprofile(runtime, analysis, undefined, { threadId }),
     threadAnalysisId,
@@ -228,6 +236,18 @@ export const DEFAULT_RUN_ROUTES_OPTS = {
     healFarm: healAnalysisFarm,
     approvePlan: (runtime: Pick<HarnessRuntime, "approvePlan">, input) => runtime.approvePlan(input),
 } satisfies RunRoutesOpts;
+
+/**
+ * The open ask of each run agent of the analysis that no chat wakes for, by run id. The attention of the analysis gives
+ * such an ask on the thread of the run agent, with its run as the work.
+ */
+export async function runAsksOf(work: Pick<WorkSurface, "attention">, analysisId: string): Promise<ReadonlyMap<string, string>> {
+    return new Map(
+        (await work.attention(analysisId)).flatMap(({ threadId, attention }) =>
+            attention.workId !== undefined && threadId === runAgentThreadIdOf(attention.workId) ? [[attention.workId, attention.what] as const] : [],
+        ),
+    );
+}
 
 /**
  * The routes of draft 2.4 under `/api/v1/analyses/:analysisId`: the runs, the run stream and the cancel, the
@@ -246,8 +266,19 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
         const listed = await listRunPage(pool, analysisId, { active: c.req.query("active") === "true", threadId: c.req.query("threadId"), q }, page, opts);
         if (listed.isErr()) return internalError(c, listed.error, "list the runs");
 
-        const runs = await summarizeRuns(pool, analysisId, listed.value.rows, opts);
-        return c.json(listEnvelope("runs", runs, listed.value.total, page));
+        const [runs, asks] = await Promise.all([
+            summarizeRuns(pool, analysisId, listed.value.rows, opts),
+            // A failed read costs the asks, never the list.
+            opts.runAsks(c.get("runtime"), analysisId).catch((error: unknown) => {
+                getLogger("server").warn({ err: error, analysisId }, "could not read the open asks of the run agents");
+                return new Map<string, string>();
+            }),
+        ]);
+        const withAsks = runs.map((run) => {
+            const ask = asks.get(run.runId);
+            return ask === undefined ? run : { ...run, ask };
+        });
+        return c.json(listEnvelope("runs", withAsks, listed.value.total, page));
     });
 
     routes.get("/run/:runId", runtimeGate, async (c) => {

@@ -241,7 +241,8 @@ export function withdrawMessage(
 
 /**
  * `POST {T}/runs/:runId/subscribe`: subscribe the thread to a run of its analysis. A `wake` subscription puts the open
- * ask of the run agent into the thread. 404 `not_found` for a run or a thread of a different analysis.
+ * ask of the run agent into the thread. A thread id with no row makes a new chat of the analysis. 404 `not_found` for a
+ * run or a thread of a different analysis.
  */
 export function subscribeToRun(
     analysisId: string,
