@@ -457,7 +457,8 @@ The routes MUST be under `/api/v1`, in these groups:
 - the attention read (`/api/v1/attention`): the work that waits for the person, over each analysis
 - the paused work (`/api/v1/paused-work`): the paused work of each analysis
 - one analysis `{A}` (`/api/v1/analyses/:analysisId`): the analysis itself, its output folder, and its inputs
-- the conversation of `{A}`: the threads, the chat, the thread stream, the inbox, the background calls, the agent instances, the turns, the asks, and the access of a report-session page
+- the conversation of `{A}`: the threads, the chat, the thread stream, the inbox, and the background calls
+- the agents, the turns, and the asks of `{A}`: the agent instances of a thread, the turns, the asks, and the access of a report-session page
 - the work of `{A}` (`/api/v1/analyses/:analysisId/work`): the stop of one active work
 - the runs of `{A}`: the runs, one run, its stream, its synthesis, its cancel, its seen mark, the plans, one plan, and its approval
 - the profile of `{A}`: the chat context, the data profile, the sandbox readiness, and the farm heal and link
