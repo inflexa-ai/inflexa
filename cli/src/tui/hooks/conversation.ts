@@ -234,7 +234,7 @@ function disarmInterrupt(): void {
 // that the next frames go to: an assistant `message-start` names it, and the store holds the message from
 // its first part. `openTools` pairs a `tool-finished` with its `tool-started` by tool-use id (storing only
 // the start timestamp — a primitive). Module-private: only the stream loop touches them.
-let threadStream: { readonly analysisId: string; readonly threadId: string; readonly controller: AbortController } | null = null;
+let threadStream: { readonly analysisId: string; readonly threadId: string; readonly controller: AbortController; readonly agents: AgentsOpts } | null = null;
 let currentTurnId: string | null = null;
 let assistantId: string | null = null;
 // The start of the live turn, for the duration that the header shows at its end.
@@ -561,6 +561,10 @@ export function applyServerFrame(frame: ChatFrame): void {
             applyFrame(frame);
             return;
         case "tool-finished": {
+            // A call to an instance starts its turn, or answers its question: the state of the instance changed.
+            if (agentKindOfTool(frame.name) !== undefined && threadStream !== null) {
+                void refreshAgentInstances(threadStream.analysisId, threadStream.threadId, threadStream.agents);
+            }
             const startedAt = openTools.get(frame.toolUseId);
             openTools.delete(frame.toolUseId);
             // The harness measures each call around its own dispatch, thus its
@@ -1037,24 +1041,21 @@ export async function loadMessages(analysisId: string, sessionId: string, opts: 
 export type LoadResult = { readonly kind: "mounted"; readonly cursor: string | null } | { readonly kind: "failed" } | { readonly kind: "superseded" };
 
 /** The reads of {@link pollOpenThread}. Tests replace each one. */
-export type ThreadPollOpts = AgentsOpts & {
+export type ThreadPollOpts = {
     /** The row of a thread, or `null` when it has no live row. Real: {@link fetchThread}. */
     readonly fetchThread: (analysisId: string, threadId: string) => ResultAsync<ThreadSummary | null, ClientError>;
 };
 
 /** The production {@link ThreadPollOpts}. */
-export const DEFAULT_THREAD_POLL_OPTS: ThreadPollOpts = { ...DEFAULT_AGENTS_OPTS, fetchThread: (analysisId, threadId) => fetchThread(analysisId, threadId) };
+export const DEFAULT_THREAD_POLL_OPTS: ThreadPollOpts = { fetchThread: (analysisId, threadId) => fetchThread(analysisId, threadId) };
 
 /**
- * Read the row and the agent instances of the open thread at a tick of the poll, for the rail: its title, its
- * activity, and the state of each instance. The stream of the thread carries the turns, thus the poll reads no
- * transcript. The two reads start together.
+ * Read the row of the open thread at a tick of the poll, for the rail: its title and its activity. The stream of
+ * the thread carries the turns and the changes of the agent instances, thus the poll reads no transcript and no agent list.
  */
 export async function pollOpenThread(analysisId: string, threadId: string, opts: ThreadPollOpts = DEFAULT_THREAD_POLL_OPTS): Promise<void> {
-    const agents = refreshAgentInstances(analysisId, threadId, opts);
     const row = await opts.fetchThread(analysisId, threadId);
     if (row.isOk()) publishThreadRow(threadId, row.value);
-    await agents;
 }
 
 // True from the moment an in-flight `retract` passes its entry gate until its `finally`. Folded into
@@ -1158,9 +1159,11 @@ export async function openThreadStream(
     after: string | null = null,
 ): Promise<void> {
     closeThreadStream();
-    const mine = { analysisId, threadId, controller: new AbortController() };
+    const mine = { analysisId, threadId, controller: new AbortController(), agents: opts };
     threadStream = mine;
     const { signal } = mine.controller;
+    // The stream gives each later change of the agent instances: the open reads the list one time.
+    void refreshAgentInstances(analysisId, threadId, opts);
     (await opts.fetchBackground(analysisId, threadId)).match(
         (list) => {
             if (threadStream === mine) setBackgroundItems(list.items);
