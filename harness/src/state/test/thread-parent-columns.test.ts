@@ -178,6 +178,7 @@ describe("initCortexState and an open transaction on cortex_analysis_threads", (
             "20261130120400_order_the_parts_of_a_call",
             "20261201120000_subscribe_the_threads_to_a_run",
             "20261201120100_add_the_agent_instances",
+            "20261202120000_add_the_run_agent",
         ]);
     }, 20_000);
 });
