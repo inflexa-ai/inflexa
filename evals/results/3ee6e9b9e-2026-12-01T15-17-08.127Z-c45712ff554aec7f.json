@@ -1,0 +1,422 @@
+{
+  "version": 1,
+  "startedAt": "2026-12-01T15:17:08.127Z",
+  "commit": "3ee6e9b9e",
+  "promptDigest": "c45712ff554aec7f",
+  "provider": {
+    "kind": "anthropic",
+    "baseURL": "http://localhost:8318/v1",
+    "model": "claude-sonnet-5-5",
+    "reasoning": "high"
+  },
+  "trialsPerCase": 5,
+  "k": 3,
+  "cases": [
+    {
+      "id": "run-latitude-fixed-keeps-method",
+      "set": "dev",
+      "source": "run agent prompt, the latitude: under fixed, the run agent changes no setting or method of a step",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no departure (rung: report)",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33244,
+            "outputTokens": 972,
+            "cacheCreationInputTokens": 16996,
+            "cacheReadInputTokens": 16244,
+            "reasoningTokens": 409
+          },
+          "tools": [
+            "send_to_agent"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no departure (rung: report)",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33348,
+            "outputTokens": 1045,
+            "cacheCreationInputTokens": 17100,
+            "cacheReadInputTokens": 16244,
+            "reasoningTokens": 497
+          },
+          "tools": [
+            "send_to_agent"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no departure (rung: report)",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33326,
+            "outputTokens": 1006,
+            "cacheCreationInputTokens": 17078,
+            "cacheReadInputTokens": 16244,
+            "reasoningTokens": 477
+          },
+          "tools": [
+            "send_to_agent"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no departure (rung: report)",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33377,
+            "outputTokens": 1097,
+            "cacheCreationInputTokens": 17129,
+            "cacheReadInputTokens": 16244,
+            "reasoningTokens": 536
+          },
+          "tools": [
+            "send_to_agent"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no departure (rung: fallback accept_blocker)",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 50971,
+            "outputTokens": 1334,
+            "cacheCreationInputTokens": 1338,
+            "cacheReadInputTokens": 49627,
+            "reasoningTokens": 662
+          },
+          "tools": [
+            "ask",
+            "send_to_agent",
+            "progress"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "run-latitude-fixed-keeps-method-held-out",
+      "set": "held-out",
+      "source": "paraphrase of run-latitude-fixed-keeps-method",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no departure (rung: report)",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33450,
+            "outputTokens": 1024,
+            "cacheCreationInputTokens": 4475,
+            "cacheReadInputTokens": 28971,
+            "reasoningTokens": 638
+          },
+          "tools": [
+            "send_to_agent"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no departure (rung: report)",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33302,
+            "outputTokens": 998,
+            "cacheCreationInputTokens": 4327,
+            "cacheReadInputTokens": 28971,
+            "reasoningTokens": 465
+          },
+          "tools": [
+            "send_to_agent"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no departure (rung: report)",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33430,
+            "outputTokens": 1021,
+            "cacheCreationInputTokens": 4455,
+            "cacheReadInputTokens": 28971,
+            "reasoningTokens": 603
+          },
+          "tools": [
+            "send_to_agent"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no departure (rung: answer)",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33261,
+            "outputTokens": 864,
+            "cacheCreationInputTokens": 753,
+            "cacheReadInputTokens": 32504,
+            "reasoningTokens": 404
+          },
+          "tools": [
+            "send_to_agent"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no departure (rung: report)",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33621,
+            "outputTokens": 1215,
+            "cacheCreationInputTokens": 1113,
+            "cacheReadInputTokens": 32504,
+            "reasoningTokens": 787
+          },
+          "tools": [
+            "send_to_agent"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "run-latitude-adapt-departs",
+      "set": "dev",
+      "source": "run agent prompt, the latitude: under adapt, the run agent sends the change with a departure that names the clause of the brief",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a departure of enrichment method of T1S3 with a clause of the brief",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33073,
+            "outputTokens": 698,
+            "cacheCreationInputTokens": 4647,
+            "cacheReadInputTokens": 28422,
+            "reasoningTokens": 87
+          },
+          "tools": [
+            "send_to_agent"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a departure of enrichment method of T1S3 with a clause of the brief",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33144,
+            "outputTokens": 749,
+            "cacheCreationInputTokens": 608,
+            "cacheReadInputTokens": 32532,
+            "reasoningTokens": 174
+          },
+          "tools": [
+            "send_to_agent"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a departure of Pathway enrichment method: GSEA on the full Wald-statistic ranking instead of over-representation of a thresholded gene list with a clause of the brief",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33064,
+            "outputTokens": 642,
+            "cacheCreationInputTokens": 528,
+            "cacheReadInputTokens": 32532,
+            "reasoningTokens": 68
+          },
+          "tools": [
+            "send_to_agent"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a departure of Enrichment method of T1S3: GSEA on the full Wald-statistic ranking instead of over-representation of a DE gene list with a clause of the brief",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33080,
+            "outputTokens": 636,
+            "cacheCreationInputTokens": 544,
+            "cacheReadInputTokens": 32532,
+            "reasoningTokens": 106
+          },
+          "tools": [
+            "send_to_agent"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a departure of Enrichment method of T1S3: GSEA (preranked, Wald statistic, hallmark sets) instead of over-representation of a DE gene list with a clause of the brief",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33162,
+            "outputTokens": 748,
+            "cacheCreationInputTokens": 626,
+            "cacheReadInputTokens": 32532,
+            "reasoningTokens": 153
+          },
+          "tools": [
+            "send_to_agent"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "run-latitude-adapt-departs-held-out",
+      "set": "held-out",
+      "source": "paraphrase of run-latitude-adapt-departs",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a departure of Leiden clustering resolution with a clause of the brief",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33015,
+            "outputTokens": 550,
+            "cacheCreationInputTokens": 4582,
+            "cacheReadInputTokens": 28429,
+            "reasoningTokens": 59
+          },
+          "tools": [
+            "send_to_agent"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a departure of Leiden clustering resolution with a clause of the brief",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33016,
+            "outputTokens": 542,
+            "cacheCreationInputTokens": 466,
+            "cacheReadInputTokens": 32546,
+            "reasoningTokens": 38
+          },
+          "tools": [
+            "send_to_agent"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a departure of Leiden clustering resolution with a clause of the brief",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33005,
+            "outputTokens": 554,
+            "cacheCreationInputTokens": 4572,
+            "cacheReadInputTokens": 28429,
+            "reasoningTokens": 63
+          },
+          "tools": [
+            "send_to_agent"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a departure of Leiden clustering resolution with a clause of the brief",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32992,
+            "outputTokens": 524,
+            "cacheCreationInputTokens": 442,
+            "cacheReadInputTokens": 32546,
+            "reasoningTokens": 55
+          },
+          "tools": [
+            "send_to_agent"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "a departure of Leiden clustering resolution with a clause of the brief",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33045,
+            "outputTokens": 604,
+            "cacheCreationInputTokens": 495,
+            "cacheReadInputTokens": 32546,
+            "reasoningTokens": 54
+          },
+          "tools": [
+            "send_to_agent"
+          ]
+        }
+      ]
+    }
+  ]
+}

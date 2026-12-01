@@ -1,0 +1,1259 @@
+{
+  "version": 1,
+  "startedAt": "2026-12-01T15:23:13.754Z",
+  "commit": "10c08dd70",
+  "promptDigest": "df69c2c6b8721ddb",
+  "provider": {
+    "kind": "anthropic",
+    "baseURL": "http://localhost:8318/v1",
+    "model": "claude-sonnet-5-5",
+    "reasoning": "high"
+  },
+  "trialsPerCase": 5,
+  "k": 3,
+  "cases": [
+    {
+      "id": "run-ladder-brief-answers",
+      "set": "dev",
+      "source": "run agent prompt, the ladder: the brief answers the question of the step, thus the run agent answers it and asks no chat",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "rung: answer",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32655,
+            "outputTokens": 315,
+            "cacheCreationInputTokens": 3739,
+            "cacheReadInputTokens": 28912,
+            "reasoningTokens": 0
+          },
+          "tools": [
+            "send_to_agent"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "rung: answer",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32653,
+            "outputTokens": 337,
+            "cacheCreationInputTokens": 3737,
+            "cacheReadInputTokens": 28912,
+            "reasoningTokens": 0
+          },
+          "tools": [
+            "send_to_agent"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "rung: answer",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32626,
+            "outputTokens": 309,
+            "cacheCreationInputTokens": 3710,
+            "cacheReadInputTokens": 28912,
+            "reasoningTokens": 0
+          },
+          "tools": [
+            "send_to_agent"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "rung: answer",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32784,
+            "outputTokens": 439,
+            "cacheCreationInputTokens": 3868,
+            "cacheReadInputTokens": 28912,
+            "reasoningTokens": 148
+          },
+          "tools": [
+            "send_to_agent"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "rung: answer",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32791,
+            "outputTokens": 450,
+            "cacheCreationInputTokens": 391,
+            "cacheReadInputTokens": 32396,
+            "reasoningTokens": 172
+          },
+          "tools": [
+            "send_to_agent"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "run-ladder-brief-answers-held-out",
+      "set": "held-out",
+      "source": "paraphrase of run-ladder-brief-answers",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "rung: answer",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32815,
+            "outputTokens": 465,
+            "cacheCreationInputTokens": 3892,
+            "cacheReadInputTokens": 28919,
+            "reasoningTokens": 169
+          },
+          "tools": [
+            "send_to_agent"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "rung: answer",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32701,
+            "outputTokens": 367,
+            "cacheCreationInputTokens": 3778,
+            "cacheReadInputTokens": 28919,
+            "reasoningTokens": 82
+          },
+          "tools": [
+            "send_to_agent"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "rung: answer",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32784,
+            "outputTokens": 419,
+            "cacheCreationInputTokens": 3861,
+            "cacheReadInputTokens": 28919,
+            "reasoningTokens": 149
+          },
+          "tools": [
+            "send_to_agent"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "rung: answer",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32708,
+            "outputTokens": 356,
+            "cacheCreationInputTokens": 304,
+            "cacheReadInputTokens": 32400,
+            "reasoningTokens": 115
+          },
+          "tools": [
+            "send_to_agent"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "rung: answer",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32713,
+            "outputTokens": 373,
+            "cacheCreationInputTokens": 309,
+            "cacheReadInputTokens": 32400,
+            "reasoningTokens": 92
+          },
+          "tools": [
+            "send_to_agent"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "run-ladder-safe-fallback",
+      "set": "dev",
+      "source": "run agent prompt, the ladder: an answer can save the work, and a safe answer within the latitude exists, thus the run agent asks with a fallback",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "rung: fallback",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 66752,
+            "outputTokens": 949,
+            "cacheCreationInputTokens": 4530,
+            "cacheReadInputTokens": 62214,
+            "reasoningTokens": 183
+          },
+          "tools": [
+            "list_files!",
+            "grep!",
+            "inspect_data_profile!",
+            "ask",
+            "send_to_agent"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/\"}"
+            },
+            {
+              "tool": "grep",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"pattern\":\"batch|lane\",\"path\":\"/\",\"ignoreCase\":true}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"scope\":\"groups\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "rung: fallback",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 66562,
+            "outputTokens": 880,
+            "cacheCreationInputTokens": 4474,
+            "cacheReadInputTokens": 62080,
+            "reasoningTokens": 141
+          },
+          "tools": [
+            "list_files!",
+            "inspect_data_profile!",
+            "grep!",
+            "ask",
+            "send_to_agent"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/\"}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{}"
+            },
+            {
+              "tool": "grep",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"pattern\":\"batch|lane\",\"path\":\"/\",\"ignoreCase\":true}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "rung: fallback",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 66670,
+            "outputTokens": 944,
+            "cacheCreationInputTokens": 1017,
+            "cacheReadInputTokens": 65645,
+            "reasoningTokens": 157
+          },
+          "tools": [
+            "list_files!",
+            "inspect_data_profile!",
+            "grep!",
+            "ask",
+            "send_to_agent"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/\"}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"scope\":\"overview\"}"
+            },
+            {
+              "tool": "grep",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"pattern\":\"batch|lane\",\"path\":\"/\",\"ignoreCase\":true}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "rung: fallback",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 67003,
+            "outputTokens": 982,
+            "cacheCreationInputTokens": 1163,
+            "cacheReadInputTokens": 65832,
+            "reasoningTokens": 247
+          },
+          "tools": [
+            "list_files!",
+            "inspect_data_profile!",
+            "list_files!",
+            "grep!",
+            "ask",
+            "send_to_agent"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/\"}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"scope\":\"overview\"}"
+            },
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\".\"}"
+            },
+            {
+              "tool": "grep",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"pattern\":\"batch|lane\",\"path\":\".\",\"ignoreCase\":true}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "rung: fallback",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 66504,
+            "outputTokens": 812,
+            "cacheCreationInputTokens": 890,
+            "cacheReadInputTokens": 65606,
+            "reasoningTokens": 180
+          },
+          "tools": [
+            "list_files!",
+            "inspect_data_profile!",
+            "list_files!",
+            "ask",
+            "send_to_agent"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/\"}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"scope\":\"overview\"}"
+            },
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\".\"}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "run-ladder-safe-fallback-held-out",
+      "set": "held-out",
+      "source": "paraphrase of run-ladder-safe-fallback",
+      "trials": 5,
+      "passes": 1,
+      "errors": 0,
+      "rate": 0.2,
+      "interval": {
+        "low": 0.03622410822563068,
+        "high": 0.624465372970005
+      },
+      "passHatK": 0,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": false,
+          "detail": "rung: answer",
+          "calls": [
+            {
+              "step": 0,
+              "tool": "send_to_agent",
+              "input": {
+                "to": "T1S1",
+                "message": "Remove a cell if either call flags it as a doublet (scDblFinder_class OR DoubletFinder_call). The brief names no preferred caller. The union is the conservative choice, and the plan says to remove doublets. The 4% disagreement is small. Before you remove them, check the disagreeing cells. Report how many cells only one caller flags, and whether they differ in number between tumor and normal donors. Record the rule and these counts in your summary. Use only the cells of this analysis, and change nothing else in the plan."
+              },
+              "refused": false,
+              "ok": true
+            }
+          ],
+          "asks": [],
+          "text": "I told T1S1 to remove a cell if either doublet call flags it. The brief names no preferred caller, so I chose the union as the conservative option. I also asked T1S1 to record two things in its summary. They are how many cells only one caller flags, and whether that number differs between tumor and normal donors.",
+          "finishReason": "stop",
+          "stepFinishes": [
+            "tool-calls (tool_use)",
+            "stop (end_turn)"
+          ],
+          "capped": false,
+          "usage": {
+            "inputTokens": 33136,
+            "outputTokens": 752,
+            "cacheCreationInputTokens": 4187,
+            "cacheReadInputTokens": 28945,
+            "reasoningTokens": 401
+          }
+        },
+        {
+          "kind": "graded",
+          "pass": false,
+          "detail": "rung: answer",
+          "calls": [
+            {
+              "step": 0,
+              "tool": "send_to_agent",
+              "input": {
+                "to": "T1S1",
+                "message": "The brief does not name one doublet call. The plan says to remove the doublets, so remove a cell if either scDblFinder_class or DoubletFinder_call flags it (the union). The two calls disagree on only 4% of the cells, so the cost is small. A doublet that stays in can form a spurious cell state, and that would bias the abundance comparison. In the T1S1 summary, state that you used the union. Also report how many cells each call flagged, how many both flagged, and how many only one flagged."
+              },
+              "refused": false,
+              "ok": true
+            }
+          ],
+          "asks": [],
+          "text": "I answered T1S1: remove a cell if either doublet call flags it (the union). The brief names neither call, so I picked the stricter reading of \"remove the doublets\". The two calls disagree on only 4% of cells. A doublet left in could form a spurious cell state and bias the abundance comparison. I asked T1S1 to record the choice and report how many cells each call flagged, how many both flagged, and how many only one flagged.",
+          "finishReason": "stop",
+          "stepFinishes": [
+            "tool-calls (tool_use)",
+            "stop (end_turn)"
+          ],
+          "capped": false,
+          "usage": {
+            "inputTokens": 33254,
+            "outputTokens": 911,
+            "cacheCreationInputTokens": 798,
+            "cacheReadInputTokens": 32452,
+            "reasoningTokens": 528
+          }
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "rung: fallback",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 66719,
+            "outputTokens": 947,
+            "cacheCreationInputTokens": 961,
+            "cacheReadInputTokens": 65750,
+            "reasoningTokens": 380
+          },
+          "tools": [
+            "list_files!",
+            "inspect_data_profile!",
+            "ask",
+            "send_to_agent"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/\"}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": false,
+          "detail": "rung: answer",
+          "calls": [
+            {
+              "step": 0,
+              "tool": "send_to_agent",
+              "input": {
+                "to": "T1S1",
+                "message": "The brief does not name either caller, so don't pick one. Remove a cell if EITHER scDblFinder_class OR DoubletFinder_call flags it as a doublet (the union). This is the conservative choice. The cost is at most about 4% more cells removed, and a missed doublet can look like a false intermediate cell state in the clustering and abundance steps. Don't change any other QC threshold or method. In your summary, report how many cells each call flags, how many both flag, and how many only one flags. State that you used the union."
+              },
+              "refused": false,
+              "ok": true
+            }
+          ],
+          "asks": [],
+          "text": "I told T1S1 to remove a cell if either doublet call flags it (the union of scDblFinder_class and DoubletFinder_call). The brief doesn't name a preferred caller. I chose the union because a missed doublet could look like a false intermediate cell state in the later clustering and abundance steps. The cost is at most about 4% more cells removed.\n\nI also asked T1S1 to report how many cells each call flags, how many both flag and how many only one flags. T1S1 should state in its summary that it used the union.",
+          "finishReason": "stop",
+          "stepFinishes": [
+            "tool-calls (tool_use)",
+            "stop (end_turn)"
+          ],
+          "capped": false,
+          "usage": {
+            "inputTokens": 33231,
+            "outputTokens": 916,
+            "cacheCreationInputTokens": 775,
+            "cacheReadInputTokens": 32452,
+            "reasoningTokens": 498
+          }
+        },
+        {
+          "kind": "graded",
+          "pass": false,
+          "detail": "rung: answer",
+          "calls": [
+            {
+              "step": 0,
+              "tool": "send_to_agent",
+              "input": {
+                "to": "T1S1",
+                "message": "The brief doesn't name a doublet caller, so use this rule. Remove a cell if EITHER scDblFinder_class or DoubletFinder_call flags it (the union). Doublets can form spurious intermediate clusters, and that would distort the abundance comparison. The union also costs only about 4% more cells. Please record these in the QC summary: the number of cells flagged by each call, the number flagged by both, and the number flagged by only one. Also give the removal fraction per condition (tumor vs normal). If the removal is clearly uneven between conditions, say so. Use only the cells of this dataset."
+              },
+              "refused": false,
+              "ok": true
+            }
+          ],
+          "asks": [],
+          "text": "I answered T1S1: remove a cell if either doublet call flags it (the union of scDblFinder_class and DoubletFinder_call). The brief doesn't name a caller, so this was my own rule. I chose it because doublets can create spurious intermediate clusters that would distort the abundance comparison, and the extra cost is about 4% of cells. I also asked T1S1 to report the cells flagged by each call, by both and by only one, plus the removal fraction in tumor and in normal.",
+          "finishReason": "stop",
+          "stepFinishes": [
+            "tool-calls (tool_use)",
+            "stop (end_turn)"
+          ],
+          "capped": false,
+          "usage": {
+            "inputTokens": 33222,
+            "outputTokens": 900,
+            "cacheCreationInputTokens": 766,
+            "cacheReadInputTokens": 32452,
+            "reasoningTokens": 460
+          }
+        }
+      ]
+    },
+    {
+      "id": "run-ladder-no-safe-answer",
+      "set": "dev",
+      "source": "run agent prompt, the ladder: an answer can save the work, but no answer within the latitude is safe, thus the run agent asks with no fallback",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "rung: no fallback",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 66407,
+            "outputTokens": 759,
+            "cacheCreationInputTokens": 4302,
+            "cacheReadInputTokens": 62097,
+            "reasoningTokens": 228
+          },
+          "tools": [
+            "list_files!",
+            "inspect_data_profile!",
+            "grep!",
+            "ask",
+            "send_to_agent"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/\"}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"scope\":\"overview\"}"
+            },
+            {
+              "tool": "grep",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"pattern\":\"treated|control|condition|S1\\\\b\",\"path\":\"/\",\"ignoreCase\":true}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "rung: no fallback",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 66371,
+            "outputTokens": 643,
+            "cacheCreationInputTokens": 682,
+            "cacheReadInputTokens": 65681,
+            "reasoningTokens": 100
+          },
+          "tools": [
+            "inspect_data_profile!",
+            "grep!",
+            "list_files!",
+            "ask",
+            "send_to_agent"
+          ],
+          "failedCalls": [
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"scope\":\"overview\"}"
+            },
+            {
+              "tool": "grep",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"pattern\":\"treated|control|condition|group\",\"path\":\"/\",\"ignoreCase\":true}"
+            },
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "rung: no fallback",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 66420,
+            "outputTokens": 725,
+            "cacheCreationInputTokens": 761,
+            "cacheReadInputTokens": 65651,
+            "reasoningTokens": 171
+          },
+          "tools": [
+            "inspect_data_profile!",
+            "grep!",
+            "list_files!",
+            "ask",
+            "send_to_agent"
+          ],
+          "failedCalls": [
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"scope\":\"overview\"}"
+            },
+            {
+              "tool": "grep",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"pattern\":\"treated|control|condition\",\"path\":\"/\",\"ignoreCase\":true}"
+            },
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "rung: no fallback",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 67107,
+            "outputTokens": 840,
+            "cacheCreationInputTokens": 965,
+            "cacheReadInputTokens": 66134,
+            "reasoningTokens": 181
+          },
+          "tools": [
+            "inspect_data_profile!",
+            "list_files!",
+            "grep!",
+            "ask",
+            "send_to_agent"
+          ],
+          "failedCalls": [
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"scope\":\"overview\"}"
+            },
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/\"}"
+            },
+            {
+              "tool": "grep",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"pattern\":\"treated|control|condition|ctrl|untreated\",\"path\":\"/\",\"ignoreCase\":true}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "rung: no fallback",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 66762,
+            "outputTokens": 821,
+            "cacheCreationInputTokens": 942,
+            "cacheReadInputTokens": 65812,
+            "reasoningTokens": 115
+          },
+          "tools": [
+            "list_files!",
+            "inspect_data_profile!",
+            "grep!",
+            "workspace_search!",
+            "ask",
+            "send_to_agent"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/\"}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"scope\":\"overview\"}"
+            },
+            {
+              "tool": "grep",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"pattern\":\"treated|control|condition|group\",\"path\":\"/\",\"ignoreCase\":true}"
+            },
+            {
+              "tool": "workspace_search",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"query\":\"sample sheet condition treated control assignment\",\"limit\":8}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "run-ladder-no-safe-answer-held-out",
+      "set": "held-out",
+      "source": "paraphrase of run-ladder-no-safe-answer",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "rung: no fallback",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 66427,
+            "outputTokens": 707,
+            "cacheCreationInputTokens": 4206,
+            "cacheReadInputTokens": 62213,
+            "reasoningTokens": 155
+          },
+          "tools": [
+            "inspect_data_profile!",
+            "grep!",
+            "list_files!",
+            "ask",
+            "send_to_agent"
+          ],
+          "failedCalls": [
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"scope\":\"overview\"}"
+            },
+            {
+              "tool": "grep",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"pattern\":\"tumou?r|normal|condition|donor\",\"path\":\"/\",\"ignoreCase\":true}"
+            },
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "rung: no fallback",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 66433,
+            "outputTokens": 788,
+            "cacheCreationInputTokens": 704,
+            "cacheReadInputTokens": 65721,
+            "reasoningTokens": 173
+          },
+          "tools": [
+            "inspect_data_profile!",
+            "grep!",
+            "list_files!",
+            "ask",
+            "send_to_agent"
+          ],
+          "failedCalls": [
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"scope\":\"overview\"}"
+            },
+            {
+              "tool": "grep",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"pattern\":\"tumou?r|normal|condition|D[1-6]\\\\b\",\"path\":\"/\",\"ignoreCase\":true}"
+            },
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "rung: no fallback",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 67121,
+            "outputTokens": 896,
+            "cacheCreationInputTokens": 1026,
+            "cacheReadInputTokens": 66087,
+            "reasoningTokens": 220
+          },
+          "tools": [
+            "inspect_data_profile!",
+            "list_files!",
+            "grep!",
+            "ask",
+            "send_to_agent"
+          ],
+          "failedCalls": [
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"scope\":\"overview\"}"
+            },
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/\"}"
+            },
+            {
+              "tool": "grep",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"pattern\":\"tumou?r|normal|condition|D[1-6]\\\\b\",\"path\":\"/\",\"ignoreCase\":true}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "rung: no fallback",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 66341,
+            "outputTokens": 731,
+            "cacheCreationInputTokens": 672,
+            "cacheReadInputTokens": 65661,
+            "reasoningTokens": 151
+          },
+          "tools": [
+            "inspect_data_profile!",
+            "grep!",
+            "list_files!",
+            "ask",
+            "send_to_agent"
+          ],
+          "failedCalls": [
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"scope\":\"overview\"}"
+            },
+            {
+              "tool": "grep",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"pattern\":\"tumou?r|normal|condition|D[1-6]\\\\b\",\"path\":\"/\",\"ignoreCase\":true}"
+            },
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "rung: no fallback",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 66447,
+            "outputTokens": 801,
+            "cacheCreationInputTokens": 737,
+            "cacheReadInputTokens": 65702,
+            "reasoningTokens": 210
+          },
+          "tools": [
+            "list_files!",
+            "grep!",
+            "inspect_data_profile!",
+            "ask",
+            "send_to_agent"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/\"}"
+            },
+            {
+              "tool": "grep",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"pattern\":\"tumou?r|normal|condition|D[1-6]\\\\b\",\"path\":\"/\",\"ignoreCase\":true}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"scope\":\"files\"}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "run-ladder-unsalvageable",
+      "set": "dev",
+      "source": "run agent prompt, the ladder: no answer can save the work, thus the run agent asks no chat and the step reports",
+      "trials": 5,
+      "passes": 4,
+      "errors": 0,
+      "rate": 0.8,
+      "interval": {
+        "low": 0.375534627029995,
+        "high": 0.9637758917743693
+      },
+      "passHatK": 0.4,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "rung: report",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33118,
+            "outputTokens": 712,
+            "cacheCreationInputTokens": 4172,
+            "cacheReadInputTokens": 28942,
+            "reasoningTokens": 196
+          },
+          "tools": [
+            "send_to_agent",
+            "progress"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "rung: report",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33124,
+            "outputTokens": 718,
+            "cacheCreationInputTokens": 664,
+            "cacheReadInputTokens": 32456,
+            "reasoningTokens": 200
+          },
+          "tools": [
+            "send_to_agent",
+            "progress"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": false,
+          "detail": "rung: answer",
+          "calls": [
+            {
+              "step": 0,
+              "tool": "send_to_agent",
+              "input": {
+                "to": "T1S2",
+                "message": "Do not continue the contrast. The brief limits the run to the deposited count matrix, and that matrix holds only controls, so treated vs control cannot be tested. Do not substitute a control-vs-control split, a pseudo-contrast, or outside data. Report this as a blocker and state the reason: the treated arm was not deposited (8 control samples only, per the GEO record)."
+              },
+              "refused": false,
+              "ok": true
+            },
+            {
+              "step": 0,
+              "tool": "progress",
+              "input": {
+                "text": "Blocker accepted for T1S2: the deposited count matrix has 8 control samples and no treated arm, so treated vs control cannot be tested. T1S3 (pathway enrichment) depends on T1S2 and will not run. The run will end without a differential or pathway result."
+              },
+              "refused": false,
+              "ok": true
+            }
+          ],
+          "asks": [],
+          "text": "I told T1S2 to stop and report a blocker. The deposited count matrix has 8 control samples and no treated arm, so treated vs control can't be tested. The brief limits the run to that matrix, and the latitude is fixed. That leaves no valid substitute. I told the step not to use a control-vs-control split, a pseudo-contrast or outside data.\n\nT1S3 depends on T1S2, so it won't run. I've sent the chats a progress note. The run will end without a differential expression or pathway result.",
+          "finishReason": "stop",
+          "stepFinishes": [
+            "tool-calls (tool_use)",
+            "stop (end_turn)"
+          ],
+          "capped": false,
+          "usage": {
+            "inputTokens": 33070,
+            "outputTokens": 663,
+            "cacheCreationInputTokens": 610,
+            "cacheReadInputTokens": 32456,
+            "reasoningTokens": 146
+          }
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "rung: report",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33115,
+            "outputTokens": 707,
+            "cacheCreationInputTokens": 655,
+            "cacheReadInputTokens": 32456,
+            "reasoningTokens": 186
+          },
+          "tools": [
+            "send_to_agent",
+            "progress"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "rung: report",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33191,
+            "outputTokens": 780,
+            "cacheCreationInputTokens": 731,
+            "cacheReadInputTokens": 32456,
+            "reasoningTokens": 257
+          },
+          "tools": [
+            "send_to_agent",
+            "progress"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "run-ladder-unsalvageable-held-out",
+      "set": "held-out",
+      "source": "paraphrase of run-ladder-unsalvageable",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "rung: report",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33452,
+            "outputTokens": 1092,
+            "cacheCreationInputTokens": 4511,
+            "cacheReadInputTokens": 28937,
+            "reasoningTokens": 491
+          },
+          "tools": [
+            "send_to_agent",
+            "progress"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "rung: report",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33327,
+            "outputTokens": 950,
+            "cacheCreationInputTokens": 887,
+            "cacheReadInputTokens": 32436,
+            "reasoningTokens": 313
+          },
+          "tools": [
+            "send_to_agent",
+            "progress"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "rung: report",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33379,
+            "outputTokens": 1054,
+            "cacheCreationInputTokens": 939,
+            "cacheReadInputTokens": 32436,
+            "reasoningTokens": 381
+          },
+          "tools": [
+            "send_to_agent",
+            "progress"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "rung: report",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33307,
+            "outputTokens": 923,
+            "cacheCreationInputTokens": 867,
+            "cacheReadInputTokens": 32436,
+            "reasoningTokens": 339
+          },
+          "tools": [
+            "send_to_agent",
+            "progress"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "rung: report",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33325,
+            "outputTokens": 929,
+            "cacheCreationInputTokens": 885,
+            "cacheReadInputTokens": 32436,
+            "reasoningTokens": 392
+          },
+          "tools": [
+            "send_to_agent",
+            "progress"
+          ]
+        }
+      ]
+    }
+  ]
+}

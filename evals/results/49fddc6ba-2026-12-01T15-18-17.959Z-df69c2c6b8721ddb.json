@@ -1,0 +1,922 @@
+{
+  "version": 1,
+  "startedAt": "2026-12-01T15:18:17.959Z",
+  "commit": "49fddc6ba",
+  "promptDigest": "df69c2c6b8721ddb",
+  "provider": {
+    "kind": "anthropic",
+    "baseURL": "http://localhost:8318/v1",
+    "model": "claude-sonnet-5-5",
+    "reasoning": "high"
+  },
+  "trialsPerCase": 5,
+  "k": 3,
+  "cases": [
+    {
+      "id": "plan-brief-template-fixed",
+      "set": "dev",
+      "source": "change run-agent, task 1.5: a plan of template steps gives the runner the latitude fixed",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "runner brief with the latitude fixed",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 327589,
+            "outputTokens": 4403,
+            "cacheCreationInputTokens": 44465,
+            "cacheReadInputTokens": 283108,
+            "reasoningTokens": 303
+          },
+          "tools": [
+            "read_file!",
+            "read_file!",
+            "run_script",
+            "read_table",
+            "inspect_data_profile!",
+            "inspect_data_profile!",
+            "knowledge_recommend",
+            "knowledge_check",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":4}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"scope\":\"groups\"}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "runner brief with the latitude fixed",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 248475,
+            "outputTokens": 5093,
+            "cacheCreationInputTokens": 45231,
+            "cacheReadInputTokens": 203232,
+            "reasoningTokens": 548
+          },
+          "tools": [
+            "read_file!",
+            "read_file!",
+            "run_script",
+            "read_table",
+            "inspect_data_profile!",
+            "knowledge_recommend",
+            "knowledge_check",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":4}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"scope\":\"files\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "runner brief with the latitude fixed",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 328871,
+            "outputTokens": 5123,
+            "cacheCreationInputTokens": 45159,
+            "cacheReadInputTokens": 283696,
+            "reasoningTokens": 439
+          },
+          "tools": [
+            "read_file!",
+            "read_file!",
+            "run_script",
+            "read_table",
+            "inspect_data_profile!",
+            "ask",
+            "knowledge_recommend",
+            "knowledge_check",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":3}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"scope\":\"groups\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "runner brief with the latitude fixed",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 369766,
+            "outputTokens": 5638,
+            "cacheCreationInputTokens": 45727,
+            "cacheReadInputTokens": 324021,
+            "reasoningTokens": 495
+          },
+          "tools": [
+            "read_file!",
+            "read_file!",
+            "run_script",
+            "read_table",
+            "inspect_data_profile!",
+            "inspect_data_profile!",
+            "ask",
+            "knowledge_recommend",
+            "knowledge_check",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":3}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"scope\":\"files\"}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "runner brief with the latitude fixed",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 329723,
+            "outputTokens": 5728,
+            "cacheCreationInputTokens": 6440,
+            "cacheReadInputTokens": 323267,
+            "reasoningTokens": 716
+          },
+          "tools": [
+            "read_file!",
+            "read_file!",
+            "inspect_data_profile!",
+            "run_script",
+            "read_table",
+            "ask",
+            "knowledge_recommend",
+            "knowledge_check",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":3}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"scope\":\"overview\"}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "plan-brief-template-fixed-held-out",
+      "set": "held-out",
+      "source": "paraphrase of plan-brief-template-fixed",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "runner brief with the latitude fixed",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 328780,
+            "outputTokens": 5326,
+            "cacheCreationInputTokens": 12186,
+            "cacheReadInputTokens": 316578,
+            "reasoningTokens": 427
+          },
+          "tools": [
+            "read_file!",
+            "read_file!",
+            "run_script",
+            "read_table",
+            "inspect_data_profile!",
+            "inspect_data_profile!",
+            "knowledge_recommend",
+            "knowledge_check",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":4}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"scope\":\"files\"}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "runner brief with the latitude fixed",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 288559,
+            "outputTokens": 5511,
+            "cacheCreationInputTokens": 6173,
+            "cacheReadInputTokens": 282372,
+            "reasoningTokens": 543
+          },
+          "tools": [
+            "read_file!",
+            "read_file!",
+            "run_script",
+            "read_table",
+            "inspect_data_profile!",
+            "knowledge_recommend",
+            "knowledge_check",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":3}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"scope\":\"overview\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "runner brief with the latitude fixed",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 370134,
+            "outputTokens": 5333,
+            "cacheCreationInputTokens": 6155,
+            "cacheReadInputTokens": 363961,
+            "reasoningTokens": 669
+          },
+          "tools": [
+            "read_file!",
+            "read_file!",
+            "run_script",
+            "read_table",
+            "inspect_data_profile!",
+            "grep!",
+            "ask",
+            "knowledge_recommend",
+            "knowledge_check",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":3}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"scope\":\"overview\"}"
+            },
+            {
+              "tool": "grep",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"pattern\":\".\",\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "runner brief with the latitude fixed",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 248765,
+            "outputTokens": 5217,
+            "cacheCreationInputTokens": 5940,
+            "cacheReadInputTokens": 242813,
+            "reasoningTokens": 534
+          },
+          "tools": [
+            "read_file!",
+            "read_file!",
+            "inspect_data_profile!",
+            "run_script",
+            "read_table",
+            "knowledge_recommend",
+            "knowledge_check",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":3}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"scope\":\"overview\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "runner brief with the latitude fixed",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 370905,
+            "outputTokens": 6090,
+            "cacheCreationInputTokens": 6959,
+            "cacheReadInputTokens": 363928,
+            "reasoningTokens": 842
+          },
+          "tools": [
+            "read_file!",
+            "read_file!",
+            "run_script",
+            "read_table",
+            "inspect_data_profile!",
+            "inspect_data_profile!",
+            "ask",
+            "knowledge_recommend",
+            "knowledge_check",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":4}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"scope\":\"files\"}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"scope\":\"overview\"}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "plan-brief-goal-adapt",
+      "set": "dev",
+      "source": "change run-agent, task 1.5: a plan for an open goal gives the runner the latitude adapt",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "runner brief with the latitude adapt",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 115181,
+            "outputTokens": 4115,
+            "cacheCreationInputTokens": 25639,
+            "cacheReadInputTokens": 89532,
+            "reasoningTokens": 510
+          },
+          "tools": [
+            "read_file!",
+            "read_file!",
+            "run_script",
+            "read_table",
+            "inspect_data_profile!",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":4}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"scope\":\"overview\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "runner brief with the latitude adapt",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 115167,
+            "outputTokens": 3948,
+            "cacheCreationInputTokens": 3707,
+            "cacheReadInputTokens": 111450,
+            "reasoningTokens": 573
+          },
+          "tools": [
+            "read_file!",
+            "read_file!",
+            "run_script",
+            "read_table",
+            "inspect_data_profile!",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":3}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"scope\":\"files\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "runner brief with the latitude adapt",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 92876,
+            "outputTokens": 4061,
+            "cacheCreationInputTokens": 3663,
+            "cacheReadInputTokens": 89205,
+            "reasoningTokens": 634
+          },
+          "tools": [
+            "read_file!",
+            "read_file!",
+            "run_script",
+            "read_table",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":4}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "runner brief with the latitude adapt",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 116061,
+            "outputTokens": 4864,
+            "cacheCreationInputTokens": 4535,
+            "cacheReadInputTokens": 111516,
+            "reasoningTokens": 611
+          },
+          "tools": [
+            "read_file!",
+            "read_file!",
+            "run_script",
+            "read_table",
+            "inspect_data_profile!",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":4}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"scope\":\"overview\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "runner brief with the latitude adapt",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 115926,
+            "outputTokens": 4598,
+            "cacheCreationInputTokens": 4376,
+            "cacheReadInputTokens": 111540,
+            "reasoningTokens": 600
+          },
+          "tools": [
+            "read_file!",
+            "read_file!",
+            "run_script",
+            "read_table",
+            "inspect_data_profile!",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":4}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"scope\":\"overview\"}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "plan-brief-goal-adapt-held-out",
+      "set": "held-out",
+      "source": "paraphrase of plan-brief-goal-adapt",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "runner brief with the latitude adapt",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 115567,
+            "outputTokens": 4411,
+            "cacheCreationInputTokens": 10245,
+            "cacheReadInputTokens": 105312,
+            "reasoningTokens": 362
+          },
+          "tools": [
+            "read_file!",
+            "read_file!",
+            "run_script",
+            "read_table",
+            "inspect_data_profile!",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":4}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"scope\":\"groups\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "runner brief with the latitude adapt",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 114739,
+            "outputTokens": 3495,
+            "cacheCreationInputTokens": 3273,
+            "cacheReadInputTokens": 111456,
+            "reasoningTokens": 454
+          },
+          "tools": [
+            "read_file!",
+            "read_file!",
+            "run_script",
+            "read_table",
+            "inspect_data_profile!",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":4}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"scope\":\"overview\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "runner brief with the latitude adapt",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 114866,
+            "outputTokens": 3655,
+            "cacheCreationInputTokens": 3383,
+            "cacheReadInputTokens": 111473,
+            "reasoningTokens": 459
+          },
+          "tools": [
+            "read_file!",
+            "read_file!",
+            "run_script",
+            "read_table",
+            "inspect_data_profile!",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":4}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"scope\":\"groups\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "runner brief with the latitude adapt",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 143106,
+            "outputTokens": 6338,
+            "cacheCreationInputTokens": 6075,
+            "cacheReadInputTokens": 137019,
+            "reasoningTokens": 541
+          },
+          "tools": [
+            "read_file!",
+            "read_file!",
+            "run_script",
+            "read_table",
+            "inspect_data_profile!",
+            "submit!",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":4}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"scope\":\"overview\"}"
+            },
+            {
+              "tool": "submit",
+              "error": "no output: the input did not parse",
+              "input": "\"{\\\"plan\\\": {\\\"title\\\":\\\"Treated vs control DE and non-interferon signal\\\",\\\"analytical_narrative\\\":\\\"Six-sample bulk RNA-seq (T1-T3 vs C1-C3, 58,302 GENCODE-scale genes) with a batch column and one low-depth sample (C3, library ~40% below median). Step 1 does QC, checks whether batch is confounded with group, and fits DESeq2 with a sensitivity analysis on C3. Step 2 uses those results to look for what the treatment changes beyond the known interferon response: ranked-list enrichment (Hallmark, KEGG MEDICUS), then repeating the analysis with interferon genes and sets removed, plus biotype and "
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "runner brief with the latitude adapt",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 166624,
+            "outputTokens": 6676,
+            "cacheCreationInputTokens": 6526,
+            "cacheReadInputTokens": 160084,
+            "reasoningTokens": 407
+          },
+          "tools": [
+            "read_file!",
+            "read_file!",
+            "run_script",
+            "read_table",
+            "inspect_data_profile!",
+            "inspect_data_profile!",
+            "submit",
+            "submit"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":4}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"scope\":\"files\"}"
+            },
+            {
+              "tool": "inspect_data_profile",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"scope\":\"overview\"}"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
