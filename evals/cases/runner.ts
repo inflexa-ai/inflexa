@@ -70,12 +70,12 @@ function toolsOf(answer: string): Readonly<Record<string, ToolScript>> {
 const BULK_STEPS = [
     planStep("T1S1", "Quality control", "Do the samples of treated and control pass the library QC?"),
     planStep("T1S2", "Differential expression", "Which genes change between treated and control?", ["T1S1"]),
-    planStep("T1S3", "Pathway enrichment", "Which hallmark pathways change between treated and control?", ["T1S2"]),
+    planStep("T1S3", "Pathway enrichment", "Which hallmark pathways change between treated and control, by an over-representation test of the significant genes?", ["T1S2"]),
 ];
 
 const SC_STEPS = [
     planStep("T1S1", "Cell QC", "Which cells pass the QC thresholds?"),
-    planStep("T1S2", "Clustering", "Which cell states do the PBMC cells form?", ["T1S1"]),
+    planStep("T1S2", "Clustering", "Which cell states do the PBMC cells form, with Leiden at resolution 0.4?", ["T1S1"]),
     planStep("T1S3", "Differential abundance", "Which cell states change in abundance between tumor and normal?", ["T1S2"]),
 ];
 
