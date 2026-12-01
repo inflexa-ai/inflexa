@@ -214,6 +214,8 @@ export type HarnessRuntime = {
      * their waits, and `resume` ends each wait of one work. Only a client resumes paused work, through the local server.
      */
     readonly work: WorkSurface;
+    /** The reads of the runs: the decisions of a run agent and of its steps. */
+    readonly runs: CoreRuntime["runs"];
     /** The run canceler of the core runtime. It ends the sandbox leases of a canceled run at once. */
     readonly runCanceler: RunCanceler;
     /**
@@ -1518,6 +1520,7 @@ async function bootHarnessRuntimeOnce(
             approvePlan: core.approvePlan,
             chatTurns: core.chatTurns,
             work: core.work,
+            runs: core.runs,
             runCanceler: core.runCanceler,
             // The connection's identity the boot resolved — surfaced by the status UI, immutable across
             // live role-model swaps (the connection is shared by all roles, so a swap changes only a

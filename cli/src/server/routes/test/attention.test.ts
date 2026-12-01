@@ -182,6 +182,7 @@ function appOver(
                 loadProfile: () => okAsync(null),
                 subscribeRun: () => Promise.resolve(),
                 cancelRun: () => Promise.reject(new Error("unused")),
+                decisionsOf: () => Promise.reject(new Error("unused")),
                 ensureParity: () => Promise.reject(new Error("unused")),
                 forceReprofile: () => Promise.reject(new Error("unused")),
                 threadAnalysisId: () => okAsync(null),

@@ -4,7 +4,7 @@ import type { PendingAsk as HarnessPendingAsk } from "@inflexa-ai/harness/tools/
 import type { ItemDelivery, ThreadEvent, TurnOutcome as HarnessTurnOutcome } from "@inflexa-ai/harness/app/thread-stream.js";
 import type { BackgroundItem as HarnessBackgroundItem } from "@inflexa-ai/harness/background/descriptor.js";
 import type { Attention as HarnessAttention } from "@inflexa-ai/harness/app/attention.js";
-import type { InstanceView } from "@inflexa-ai/harness/app/chat-turn-workflow.js";
+import type { InstanceView, RunSubscribe } from "@inflexa-ai/harness/app/chat-turn-workflow.js";
 import type { ThreadType as HarnessThreadType } from "@inflexa-ai/harness/memory/thread-store.js";
 
 import type { ListEnvelope } from "./common.ts";
@@ -257,3 +257,12 @@ export type ThreadTurnOutcome = HarnessTurnOutcome;
  * a turn took the message already, or a stop withdrew it. `not_found`: the thread holds no message with this id.
  */
 export type WithdrawResponse = { kind: "withdrawn" | "not_new" | "not_found" };
+
+/**
+ * The body of `POST {T}/runs/:runId/subscribe`. A `wake` subscription wakes the thread for each ask and for the report
+ * of the run agent, and it puts the open ask of the run agent into the thread. An `observe` subscription wakes nothing.
+ */
+export type SubscribeRunBody = { mode?: "wake" | "observe" };
+
+/** The answer of `POST {T}/runs/:runId/subscribe`. The route gives 404 `not_found` for a run of a different analysis. */
+export type SubscribeRunResponse = Extract<RunSubscribe, { kind: "subscribed" }>;

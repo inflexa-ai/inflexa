@@ -119,6 +119,7 @@ const UNEXPECTED: RunRoutesOpts<Runtime> = {
     loadProfile: failing("loadProfile"),
     subscribeRun: failing("subscribeRun"),
     cancelRun: failing("cancelRun"),
+    decisionsOf: failing("decisionsOf"),
     ensureParity: failing("ensureParity"),
     forceReprofile: failing("forceReprofile"),
     threadAnalysisId: failing("threadAnalysisId"),
@@ -961,6 +962,41 @@ describe("GET {A}/run/:runId/methods", () => {
         const app = appWith({ getRun: () => okAsync(runRow({ runId: "r1", analysisId: "a2" })), readMethods: failing("readMethods") });
 
         const response = await app.request(`/api/v1/analyses/${seedAnalysis()}/run/r1/methods`);
+
+        expect(response.status).toBe(404);
+        expect(await jsonBody(response)).toMatchObject({ error: "not_found" });
+    });
+});
+
+describe("GET {A}/run/:runId/decisions", () => {
+    const decision = {
+        seq: 1,
+        runId: "r1",
+        kind: "step_ask" as const,
+        stepId: "T1S2",
+        actor: "step" as const,
+        latitude: "fixed" as const,
+        detail: { question: "Which column holds the batch?" },
+        at: "2026-12-01T10:00:00.000Z",
+    };
+
+    test("gives the decisions of the run in their order", async () => {
+        const analysisId = seedAnalysis();
+        const app = appWith({
+            getRun: () => okAsync(runRow({ runId: "r1", analysisId })),
+            decisionsOf: (_runtime, runId) => Promise.resolve(runId === "r1" ? [decision, { ...decision, seq: 2, kind: "step_ask_answered", actor: "run-agent" }] : []),
+        });
+
+        const response = await app.request(`/api/v1/analyses/${analysisId}/run/r1/decisions`);
+
+        expect(response.status).toBe(200);
+        expect(await jsonBody(response)).toEqual({ decisions: [decision, { ...decision, seq: 2, kind: "step_ask_answered", actor: "run-agent" }] });
+    });
+
+    test("404 `not_found` for a run of a different analysis, with no read of the decisions", async () => {
+        const app = appWith({ getRun: () => okAsync(runRow({ runId: "r1", analysisId: "a2" })), decisionsOf: failing("decisionsOf") });
+
+        const response = await app.request(`/api/v1/analyses/${seedAnalysis()}/run/r1/decisions`);
 
         expect(response.status).toBe(404);
         expect(await jsonBody(response)).toMatchObject({ error: "not_found" });
