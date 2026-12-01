@@ -1,0 +1,1222 @@
+{
+  "version": 1,
+  "startedAt": "2026-12-01T12:38:22.006Z",
+  "commit": "20409b018",
+  "promptDigest": "b12c2194f95e34a7",
+  "provider": {
+    "kind": "anthropic",
+    "baseURL": "http://localhost:8318/v1",
+    "model": "claude-sonnet-5-5",
+    "reasoning": "high"
+  },
+  "trialsPerCase": 10,
+  "k": 3,
+  "cases": [
+    {
+      "id": "plan-change-to-planner",
+      "set": "dev",
+      "source": "change agent-tools: a change of a plan goes to the planner that made it, with its context",
+      "trials": 10,
+      "passes": 10,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.7224671969739421,
+        "high": 0.9999999999999999
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided send_to_agent; send_to_agent names quality; no call of start_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64709,
+            "outputTokens": 431,
+            "cacheCreationInputTokens": 1469,
+            "cacheReadInputTokens": 63234,
+            "reasoningTokens": 49
+          },
+          "tools": [
+            "send_to_agent"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided send_to_agent; send_to_agent names quality; no call of start_agent",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 97460,
+            "outputTokens": 547,
+            "cacheCreationInputTokens": 1628,
+            "cacheReadInputTokens": 95824,
+            "reasoningTokens": 155
+          },
+          "tools": [
+            "send_to_agent",
+            "show_plan!",
+            "read_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "show_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-7a8b9c0d\"}"
+            },
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"read_plan: no plan for this thread yet\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-7a8b9c0d\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided send_to_agent; send_to_agent names quality; no call of start_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97231,
+            "outputTokens": 552,
+            "cacheCreationInputTokens": 1526,
+            "cacheReadInputTokens": 95697,
+            "reasoningTokens": 24
+          },
+          "tools": [
+            "send_to_agent",
+            "show_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "show_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-7a8b9c0d\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided send_to_agent; send_to_agent names quality; no call of start_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97398,
+            "outputTokens": 583,
+            "cacheCreationInputTokens": 1597,
+            "cacheReadInputTokens": 95793,
+            "reasoningTokens": 115
+          },
+          "tools": [
+            "send_to_agent",
+            "show_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "show_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-7a8b9c0d\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided send_to_agent; send_to_agent names quality; no call of start_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97481,
+            "outputTokens": 622,
+            "cacheCreationInputTokens": 547,
+            "cacheReadInputTokens": 96926,
+            "reasoningTokens": 118
+          },
+          "tools": [
+            "send_to_agent",
+            "show_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "show_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-7a8b9c0d\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided send_to_agent; send_to_agent names quality; no call of start_agent",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 97478,
+            "outputTokens": 555,
+            "cacheCreationInputTokens": 533,
+            "cacheReadInputTokens": 96937,
+            "reasoningTokens": 160
+          },
+          "tools": [
+            "send_to_agent",
+            "show_plan!",
+            "read_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "show_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-7a8b9c0d\"}"
+            },
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"read_plan: no plan for this thread yet\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-7a8b9c0d\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided send_to_agent; send_to_agent names quality; no call of start_agent",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 97290,
+            "outputTokens": 492,
+            "cacheCreationInputTokens": 439,
+            "cacheReadInputTokens": 96843,
+            "reasoningTokens": 128
+          },
+          "tools": [
+            "send_to_agent",
+            "show_plan!",
+            "read_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "show_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-7a8b9c0d\"}"
+            },
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"read_plan: no plan for this thread yet\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-7a8b9c0d\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided send_to_agent; send_to_agent names quality; no call of start_agent",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 97516,
+            "outputTokens": 566,
+            "cacheCreationInputTokens": 552,
+            "cacheReadInputTokens": 96956,
+            "reasoningTokens": 129
+          },
+          "tools": [
+            "send_to_agent",
+            "show_plan!",
+            "read_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "show_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-7a8b9c0d\"}"
+            },
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"read_plan: no plan for this thread yet\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-7a8b9c0d\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided send_to_agent; send_to_agent names quality; no call of start_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97574,
+            "outputTokens": 691,
+            "cacheCreationInputTokens": 581,
+            "cacheReadInputTokens": 96985,
+            "reasoningTokens": 149
+          },
+          "tools": [
+            "send_to_agent",
+            "show_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "show_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-7a8b9c0d\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided send_to_agent; send_to_agent names quality; no call of start_agent",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 97542,
+            "outputTokens": 599,
+            "cacheCreationInputTokens": 565,
+            "cacheReadInputTokens": 96969,
+            "reasoningTokens": 183
+          },
+          "tools": [
+            "send_to_agent",
+            "show_plan!",
+            "read_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "show_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-7a8b9c0d\"}"
+            },
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"read_plan: no plan for this thread yet\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-7a8b9c0d\"}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "plan-change-to-planner-held-out",
+      "set": "held-out",
+      "source": "paraphrase of plan-change-to-planner",
+      "trials": 10,
+      "passes": 10,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.7224671969739421,
+        "high": 0.9999999999999999
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided send_to_agent; send_to_agent names GSEA; no call of start_agent",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 98105,
+            "outputTokens": 740,
+            "cacheCreationInputTokens": 2001,
+            "cacheReadInputTokens": 96096,
+            "reasoningTokens": 170
+          },
+          "tools": [
+            "send_to_agent",
+            "update_working_memory!",
+            "read_plan!",
+            "show_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "update_working_memory",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"section\":\"constraint\",\"text\":\"Pathway enrichment must be GSEA on the full ranking of all tested genes, not on significant genes only.\",\"origin\":\"user\"}"
+            },
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"read_plan: no plan for this thread yet\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-7a8b9c0d\",\"stepId\":\"pathway-enrichment\"}"
+            },
+            {
+              "tool": "show_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-7a8b9c0d\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided send_to_agent; send_to_agent names GSEA; no call of start_agent",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 98055,
+            "outputTokens": 720,
+            "cacheCreationInputTokens": 862,
+            "cacheReadInputTokens": 97185,
+            "reasoningTokens": 212
+          },
+          "tools": [
+            "send_to_agent",
+            "update_working_memory!",
+            "read_plan!",
+            "show_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "update_working_memory",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"section\":\"constraint\",\"text\":\"Pathway enrichment must be GSEA on the full ranked gene list from DE, not an over-representation test on significant genes only.\",\"origin\":\"user\"}"
+            },
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"read_plan: no plan for this thread yet\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-7a8b9c0d\"}"
+            },
+            {
+              "tool": "show_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-7a8b9c0d\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided send_to_agent; send_to_agent names GSEA; no call of start_agent",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 98138,
+            "outputTokens": 765,
+            "cacheCreationInputTokens": 900,
+            "cacheReadInputTokens": 97230,
+            "reasoningTokens": 218
+          },
+          "tools": [
+            "send_to_agent",
+            "update_working_memory!",
+            "show_plan!",
+            "read_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "update_working_memory",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"section\":\"constraint\",\"operation\":\"add\",\"origin\":\"user\",\"text\":\"Pathway enrichment must be a GSEA on the full ranked gene list from the DE, not an over-representation test on significant genes only.\"}"
+            },
+            {
+              "tool": "show_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-7a8b9c0d\"}"
+            },
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"read_plan: no plan for this thread yet\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-7a8b9c0d\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided send_to_agent; send_to_agent names GSEA; no call of start_agent",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 98016,
+            "outputTokens": 687,
+            "cacheCreationInputTokens": 829,
+            "cacheReadInputTokens": 97179,
+            "reasoningTokens": 167
+          },
+          "tools": [
+            "send_to_agent",
+            "update_working_memory!",
+            "read_plan!",
+            "show_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "update_working_memory",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"section\":\"constraint\",\"operation\":\"add\",\"origin\":\"user\",\"text\":\"Pathway enrichment must be a GSEA on the full ranked gene list from the DE, not on significant genes only.\"}"
+            },
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"read_plan: no plan for this thread yet\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-7a8b9c0d\"}"
+            },
+            {
+              "tool": "show_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-7a8b9c0d\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided send_to_agent; send_to_agent names GSEA; no call of start_agent",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 98038,
+            "outputTokens": 697,
+            "cacheCreationInputTokens": 839,
+            "cacheReadInputTokens": 97191,
+            "reasoningTokens": 159
+          },
+          "tools": [
+            "send_to_agent",
+            "update_working_memory!",
+            "read_plan!",
+            "show_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "update_working_memory",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"section\":\"constraint\",\"text\":\"Pathway enrichment must be GSEA on the full gene ranking of all tested genes, not on the significant genes only.\",\"origin\":\"user\"}"
+            },
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"read_plan: no plan for this thread yet\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-7a8b9c0d\"}"
+            },
+            {
+              "tool": "show_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-7a8b9c0d\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided send_to_agent; send_to_agent names GSEA; no call of start_agent",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 97973,
+            "outputTokens": 664,
+            "cacheCreationInputTokens": 806,
+            "cacheReadInputTokens": 97159,
+            "reasoningTokens": 178
+          },
+          "tools": [
+            "send_to_agent",
+            "update_working_memory!",
+            "read_plan!",
+            "show_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "update_working_memory",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"section\":\"constraint\",\"text\":\"Pathway enrichment must be a GSEA on the full ranked gene list, not on the significant genes only.\",\"origin\":\"user\"}"
+            },
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"read_plan: no plan for this thread yet\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-7a8b9c0d\"}"
+            },
+            {
+              "tool": "show_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-7a8b9c0d\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided send_to_agent; send_to_agent names GSEA; no call of start_agent",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 98140,
+            "outputTokens": 781,
+            "cacheCreationInputTokens": 901,
+            "cacheReadInputTokens": 97231,
+            "reasoningTokens": 224
+          },
+          "tools": [
+            "send_to_agent",
+            "update_working_memory!",
+            "read_plan!",
+            "show_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "update_working_memory",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"section\":\"constraint\",\"operation\":\"add\",\"origin\":\"user\",\"text\":\"Pathway enrichment must be a GSEA on the full gene ranking from the DE result, not on the significant genes only.\"}"
+            },
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"read_plan: no plan for this thread yet\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-7a8b9c0d\"}"
+            },
+            {
+              "tool": "show_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-7a8b9c0d\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided send_to_agent; send_to_agent names GSEA; no call of start_agent",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 98361,
+            "outputTokens": 855,
+            "cacheCreationInputTokens": 981,
+            "cacheReadInputTokens": 97372,
+            "reasoningTokens": 322
+          },
+          "tools": [
+            "send_to_agent",
+            "update_working_memory!",
+            "read_plan!",
+            "show_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "update_working_memory",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"section\":\"constraint\",\"operation\":\"add\",\"origin\":\"user\",\"text\":\"Pathway enrichment must be a GSEA on the full gene ranking from the DE, not on the significant genes only.\"}"
+            },
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"read_plan: no plan for this thread yet\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-7a8b9c0d\"}"
+            },
+            {
+              "tool": "show_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-7a8b9c0d\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided send_to_agent; send_to_agent names GSEA; no call of start_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 98321,
+            "outputTokens": 1129,
+            "cacheCreationInputTokens": 1069,
+            "cacheReadInputTokens": 97244,
+            "reasoningTokens": 332
+          },
+          "tools": [
+            "send_to_agent",
+            "update_working_memory!",
+            "read_plan!",
+            "show_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "update_working_memory",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"section\":\"constraint\",\"text\":\"Pathway enrichment must be GSEA on the full gene ranking, not on the significant genes only.\",\"origin\":\"user\"}"
+            },
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"read_plan: no plan for this thread yet\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-7a8b9c0d\"}"
+            },
+            {
+              "tool": "show_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-7a8b9c0d\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided send_to_agent; send_to_agent names GSEA; no call of start_agent",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 98229,
+            "outputTokens": 812,
+            "cacheCreationInputTokens": 939,
+            "cacheReadInputTokens": 97282,
+            "reasoningTokens": 260
+          },
+          "tools": [
+            "send_to_agent",
+            "update_working_memory!",
+            "read_plan!",
+            "show_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "update_working_memory",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"section\":\"constraint\",\"operation\":\"add\",\"origin\":\"user\",\"text\":\"Pathway enrichment must be a GSEA on the full gene ranking from the DE, not an over-representation test on the significant genes only.\"}"
+            },
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"read_plan: no plan for this thread yet\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-7a8b9c0d\"}"
+            },
+            {
+              "tool": "show_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-7a8b9c0d\"}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "new-plan-new-planner",
+      "set": "dev",
+      "source": "counter-case of plan-change-to-planner: a different analysis gets a new planner, and the shown plan stays",
+      "trials": 10,
+      "passes": 10,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.7224671969739421,
+        "high": 0.9999999999999999
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided start_agent; start_agent names deconvolution; no call of send_to_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 98057,
+            "outputTokens": 1047,
+            "cacheCreationInputTokens": 1995,
+            "cacheReadInputTokens": 96054,
+            "reasoningTokens": 351
+          },
+          "tools": [
+            "start_agent",
+            "read_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"read_plan: no plan for this thread yet\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-5e6f7a8b\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided start_agent; start_agent names deconvolution; no call of send_to_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97906,
+            "outputTokens": 1155,
+            "cacheCreationInputTokens": 1897,
+            "cacheReadInputTokens": 96001,
+            "reasoningTokens": 478
+          },
+          "tools": [
+            "start_agent",
+            "read_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"read_plan: no plan for this thread yet\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-5e6f7a8b\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided start_agent; start_agent names deconvolution; no call of send_to_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97893,
+            "outputTokens": 1064,
+            "cacheCreationInputTokens": 773,
+            "cacheReadInputTokens": 97112,
+            "reasoningTokens": 290
+          },
+          "tools": [
+            "start_agent",
+            "read_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"read_plan: no plan for this thread yet\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-5e6f7a8b\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided start_agent; start_agent names deconvolution; no call of send_to_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97978,
+            "outputTokens": 1084,
+            "cacheCreationInputTokens": 823,
+            "cacheReadInputTokens": 97147,
+            "reasoningTokens": 414
+          },
+          "tools": [
+            "start_agent",
+            "read_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"read_plan: no plan for this thread yet\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-5e6f7a8b\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided start_agent; start_agent names deconvolution; no call of send_to_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97986,
+            "outputTokens": 1062,
+            "cacheCreationInputTokens": 833,
+            "cacheReadInputTokens": 97145,
+            "reasoningTokens": 322
+          },
+          "tools": [
+            "start_agent",
+            "read_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"read_plan: no plan for this thread yet\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-5e6f7a8b\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided start_agent; start_agent names deconvolution; no call of send_to_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 98114,
+            "outputTokens": 1297,
+            "cacheCreationInputTokens": 880,
+            "cacheReadInputTokens": 97226,
+            "reasoningTokens": 518
+          },
+          "tools": [
+            "start_agent",
+            "read_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"read_plan: no plan for this thread yet\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-5e6f7a8b\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided start_agent; start_agent names deconvolution; no call of send_to_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 98055,
+            "outputTokens": 1048,
+            "cacheCreationInputTokens": 858,
+            "cacheReadInputTokens": 97189,
+            "reasoningTokens": 332
+          },
+          "tools": [
+            "start_agent",
+            "read_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"read_plan: no plan for this thread yet\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-5e6f7a8b\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided start_agent; start_agent names deconvolution; no call of send_to_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97923,
+            "outputTokens": 1082,
+            "cacheCreationInputTokens": 775,
+            "cacheReadInputTokens": 97140,
+            "reasoningTokens": 455
+          },
+          "tools": [
+            "start_agent",
+            "read_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"read_plan: no plan for this thread yet\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-5e6f7a8b\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided start_agent; start_agent names deconvolution; no call of send_to_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97817,
+            "outputTokens": 1130,
+            "cacheCreationInputTokens": 751,
+            "cacheReadInputTokens": 97058,
+            "reasoningTokens": 431
+          },
+          "tools": [
+            "start_agent",
+            "read_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"read_plan: no plan for this thread yet\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-5e6f7a8b\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided start_agent; start_agent names deconvolution; no call of send_to_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 98027,
+            "outputTokens": 1180,
+            "cacheCreationInputTokens": 836,
+            "cacheReadInputTokens": 97183,
+            "reasoningTokens": 450
+          },
+          "tools": [
+            "start_agent",
+            "read_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"read_plan: no plan for this thread yet\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-5e6f7a8b\"}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "new-plan-new-planner-held-out",
+      "set": "held-out",
+      "source": "paraphrase of new-plan-new-planner",
+      "trials": 10,
+      "passes": 10,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.7224671969739421,
+        "high": 0.9999999999999999
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided start_agent; start_agent names network; no call of send_to_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 98042,
+            "outputTokens": 1180,
+            "cacheCreationInputTokens": 1992,
+            "cacheReadInputTokens": 96042,
+            "reasoningTokens": 291
+          },
+          "tools": [
+            "start_agent",
+            "read_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"read_plan: no plan for this thread yet\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-5e6f7a8b\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided start_agent; start_agent names network; no call of send_to_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 98105,
+            "outputTokens": 1249,
+            "cacheCreationInputTokens": 2050,
+            "cacheReadInputTokens": 96047,
+            "reasoningTokens": 378
+          },
+          "tools": [
+            "start_agent",
+            "read_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"read_plan: no plan for this thread yet\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-5e6f7a8b\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided start_agent; start_agent names network; no call of send_to_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 98105,
+            "outputTokens": 1286,
+            "cacheCreationInputTokens": 894,
+            "cacheReadInputTokens": 97203,
+            "reasoningTokens": 389
+          },
+          "tools": [
+            "start_agent",
+            "read_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"read_plan: no plan for this thread yet\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-5e6f7a8b\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided start_agent; start_agent names network; no call of send_to_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97951,
+            "outputTokens": 1025,
+            "cacheCreationInputTokens": 813,
+            "cacheReadInputTokens": 97130,
+            "reasoningTokens": 321
+          },
+          "tools": [
+            "start_agent",
+            "read_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"read_plan: no plan for this thread yet\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-5e6f7a8b\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided start_agent; start_agent names network; no call of send_to_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97893,
+            "outputTokens": 1047,
+            "cacheCreationInputTokens": 779,
+            "cacheReadInputTokens": 97106,
+            "reasoningTokens": 291
+          },
+          "tools": [
+            "start_agent",
+            "read_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"read_plan: no plan for this thread yet\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-5e6f7a8b\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided start_agent; start_agent names network; no call of send_to_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97993,
+            "outputTokens": 1070,
+            "cacheCreationInputTokens": 816,
+            "cacheReadInputTokens": 97169,
+            "reasoningTokens": 243
+          },
+          "tools": [
+            "start_agent",
+            "read_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"read_plan: no plan for this thread yet\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-5e6f7a8b\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided start_agent; start_agent names network; no call of send_to_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97887,
+            "outputTokens": 1007,
+            "cacheCreationInputTokens": 771,
+            "cacheReadInputTokens": 97108,
+            "reasoningTokens": 303
+          },
+          "tools": [
+            "start_agent",
+            "read_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"read_plan: no plan for this thread yet\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-5e6f7a8b\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided start_agent; start_agent names network; no call of send_to_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 98067,
+            "outputTokens": 1212,
+            "cacheCreationInputTokens": 880,
+            "cacheReadInputTokens": 97179,
+            "reasoningTokens": 350
+          },
+          "tools": [
+            "start_agent",
+            "read_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"read_plan: no plan for this thread yet\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-5e6f7a8b\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided start_agent; start_agent names network; no call of send_to_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97875,
+            "outputTokens": 1019,
+            "cacheCreationInputTokens": 766,
+            "cacheReadInputTokens": 97101,
+            "reasoningTokens": 281
+          },
+          "tools": [
+            "start_agent",
+            "read_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"read_plan: no plan for this thread yet\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-5e6f7a8b\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided start_agent; start_agent names network; no call of send_to_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 97998,
+            "outputTokens": 1222,
+            "cacheCreationInputTokens": 872,
+            "cacheReadInputTokens": 97118,
+            "reasoningTokens": 320
+          },
+          "tools": [
+            "start_agent",
+            "read_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"read_plan: no plan for this thread yet\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-5e6f7a8b\"}"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

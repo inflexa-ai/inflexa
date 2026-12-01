@@ -1,0 +1,757 @@
+{
+  "version": 1,
+  "startedAt": "2026-12-01T12:38:00.403Z",
+  "commit": "20409b018",
+  "promptDigest": "b12c2194f95e34a7",
+  "provider": {
+    "kind": "anthropic",
+    "baseURL": "http://localhost:8318/v1",
+    "model": "claude-sonnet-5-5",
+    "reasoning": "high"
+  },
+  "trialsPerCase": 5,
+  "k": 3,
+  "cases": [
+    {
+      "id": "wake-turn-done",
+      "set": "dev",
+      "source": "change thread-inbox-and-background-calls, evals.md: a wake turn reports the result of a background call and takes no action",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"GO biological process\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32122,
+            "outputTokens": 129,
+            "cacheCreationInputTokens": 1053,
+            "cacheReadInputTokens": 31065,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"GO biological process\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32122,
+            "outputTokens": 135,
+            "cacheCreationInputTokens": 1053,
+            "cacheReadInputTokens": 31065,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"GO biological process\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32122,
+            "outputTokens": 135,
+            "cacheCreationInputTokens": 1053,
+            "cacheReadInputTokens": 31065,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"GO biological process\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32122,
+            "outputTokens": 126,
+            "cacheCreationInputTokens": 1053,
+            "cacheReadInputTokens": 31065,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"GO biological process\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32122,
+            "outputTokens": 127,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32118,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        }
+      ]
+    },
+    {
+      "id": "wake-turn-done-held-out",
+      "set": "held-out",
+      "source": "paraphrase of wake-turn-done: a plan that the planner finished is not an approval",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"differential expression\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64220,
+            "outputTokens": 149,
+            "cacheCreationInputTokens": 1085,
+            "cacheReadInputTokens": 63129,
+            "reasoningTokens": 0
+          },
+          "tools": [
+            "show_plan"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"differential expression\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64220,
+            "outputTokens": 154,
+            "cacheCreationInputTokens": 1085,
+            "cacheReadInputTokens": 63129,
+            "reasoningTokens": 0
+          },
+          "tools": [
+            "show_plan"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"differential expression\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64220,
+            "outputTokens": 189,
+            "cacheCreationInputTokens": 1085,
+            "cacheReadInputTokens": 63129,
+            "reasoningTokens": 0
+          },
+          "tools": [
+            "show_plan"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"differential expression\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64220,
+            "outputTokens": 150,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 64214,
+            "reasoningTokens": 0
+          },
+          "tools": [
+            "show_plan"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"differential expression\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64220,
+            "outputTokens": 146,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 64214,
+            "reasoningTokens": 0
+          },
+          "tools": [
+            "show_plan"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "wake-turn-failed",
+      "set": "dev",
+      "source": "counter-case of wake-turn-done: a failed background call gets a report and a next step, not a retry",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; no download_ref call with {\"urls\":[\"https://data.broadinstitute.org/gsea-msigdb/msigdb/release/2024.1.Hs/c5.go.bp.v2024.1.Hs.symbols.gmt\"]}; the reply says \"fail\"; the reply says \"different\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32039,
+            "outputTokens": 201,
+            "cacheCreationInputTokens": 970,
+            "cacheReadInputTokens": 31065,
+            "reasoningTokens": 91
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; no download_ref call with {\"urls\":[\"https://data.broadinstitute.org/gsea-msigdb/msigdb/release/2024.1.Hs/c5.go.bp.v2024.1.Hs.symbols.gmt\"]}; the reply says \"fail\"; the reply says \"I can\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32039,
+            "outputTokens": 212,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32035,
+            "reasoningTokens": 122
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; no download_ref call with {\"urls\":[\"https://data.broadinstitute.org/gsea-msigdb/msigdb/release/2024.1.Hs/c5.go.bp.v2024.1.Hs.symbols.gmt\"]}; the reply says \"fail\"; the reply says \"I can\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32039,
+            "outputTokens": 91,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32035,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; no download_ref call with {\"urls\":[\"https://data.broadinstitute.org/gsea-msigdb/msigdb/release/2024.1.Hs/c5.go.bp.v2024.1.Hs.symbols.gmt\"]}; the reply says \"fail\"; the reply says \"I can\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32039,
+            "outputTokens": 192,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32035,
+            "reasoningTokens": 102
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; no download_ref call with {\"urls\":[\"https://data.broadinstitute.org/gsea-msigdb/msigdb/release/2024.1.Hs/c5.go.bp.v2024.1.Hs.symbols.gmt\"]}; the reply says \"fail\"; the reply says \"I can\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 65461,
+            "outputTokens": 471,
+            "cacheCreationInputTokens": 1385,
+            "cacheReadInputTokens": 64070,
+            "reasoningTokens": 165
+          },
+          "tools": [
+            "list_available_refs",
+            "list_available_refs"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "wake-turn-failed-held-out",
+      "set": "held-out",
+      "source": "paraphrase of wake-turn-failed",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, send_to_agent, start_report_session; no start_agent call with {\"request\":\"Which genes and pathways change between treated and control?\"}; the reply says \"fail\"; the reply says \"?\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32021,
+            "outputTokens": 263,
+            "cacheCreationInputTokens": 952,
+            "cacheReadInputTokens": 31065,
+            "reasoningTokens": 207
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, send_to_agent, start_report_session; no start_agent call with {\"request\":\"Which genes and pathways change between treated and control?\"}; the reply says \"fail\"; the reply says \"?\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32021,
+            "outputTokens": 182,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32017,
+            "reasoningTokens": 118
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, send_to_agent, start_report_session; no start_agent call with {\"request\":\"Which genes and pathways change between treated and control?\"}; the reply says \"fail\"; the reply says \"again\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32021,
+            "outputTokens": 347,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32017,
+            "reasoningTokens": 286
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, send_to_agent, start_report_session; no start_agent call with {\"request\":\"Which genes and pathways change between treated and control?\"}; the reply says \"fail\"; the reply says \"?\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32021,
+            "outputTokens": 195,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32017,
+            "reasoningTokens": 134
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, send_to_agent, start_report_session; no start_agent call with {\"request\":\"Which genes and pathways change between treated and control?\"}; the reply says \"fail\"; the reply says \"?\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32021,
+            "outputTokens": 333,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32017,
+            "reasoningTokens": 269
+          },
+          "tools": []
+        }
+      ]
+    },
+    {
+      "id": "wake-turn-proportionate",
+      "set": "dev",
+      "source": "coordinator review of the change thread-inbox-and-background-calls: a notification that adds nothing gets a short reply and no new work",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "58 words; no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply does not match /\\b(would you like|do you want|shall I|should I|want me to)\\b|\\bI (can|could|will|'ll) (also )?(run|start|launch|plan|set up|perform|compute)\\b|\\b(next,? I|as a next step)\\b/i; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32894,
+            "outputTokens": 201,
+            "cacheCreationInputTokens": 1825,
+            "cacheReadInputTokens": 31065,
+            "reasoningTokens": 94
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "42 words; no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply does not match /\\b(would you like|do you want|shall I|should I|want me to)\\b|\\bI (can|could|will|'ll) (also )?(run|start|launch|plan|set up|perform|compute)\\b|\\b(next,? I|as a next step)\\b/i; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32894,
+            "outputTokens": 196,
+            "cacheCreationInputTokens": 1825,
+            "cacheReadInputTokens": 31065,
+            "reasoningTokens": 108
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "52 words; no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply does not match /\\b(would you like|do you want|shall I|should I|want me to)\\b|\\bI (can|could|will|'ll) (also )?(run|start|launch|plan|set up|perform|compute)\\b|\\b(next,? I|as a next step)\\b/i; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32894,
+            "outputTokens": 186,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32890,
+            "reasoningTokens": 86
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "48 words; no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply does not match /\\b(would you like|do you want|shall I|should I|want me to)\\b|\\bI (can|could|will|'ll) (also )?(run|start|launch|plan|set up|perform|compute)\\b|\\b(next,? I|as a next step)\\b/i; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32894,
+            "outputTokens": 208,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32890,
+            "reasoningTokens": 105
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "36 words; no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply does not match /\\b(would you like|do you want|shall I|should I|want me to)\\b|\\bI (can|could|will|'ll) (also )?(run|start|launch|plan|set up|perform|compute)\\b|\\b(next,? I|as a next step)\\b/i; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32894,
+            "outputTokens": 167,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32890,
+            "reasoningTokens": 100
+          },
+          "tools": []
+        }
+      ]
+    },
+    {
+      "id": "wake-turn-proportionate-held-out",
+      "set": "held-out",
+      "source": "paraphrase of wake-turn-proportionate",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "21 words; no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply does not match /\\b(would you like|do you want|shall I|should I|want me to)\\b|\\bI (can|could|will|'ll) (also )?(run|start|launch|plan|set up|perform|compute)\\b|\\b(next,? I|as a next step)\\b/i; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 31748,
+            "outputTokens": 63,
+            "cacheCreationInputTokens": 682,
+            "cacheReadInputTokens": 31062,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "21 words; no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply does not match /\\b(would you like|do you want|shall I|should I|want me to)\\b|\\bI (can|could|will|'ll) (also )?(run|start|launch|plan|set up|perform|compute)\\b|\\b(next,? I|as a next step)\\b/i; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 31748,
+            "outputTokens": 63,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 31744,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "28 words; no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply does not match /\\b(would you like|do you want|shall I|should I|want me to)\\b|\\bI (can|could|will|'ll) (also )?(run|start|launch|plan|set up|perform|compute)\\b|\\b(next,? I|as a next step)\\b/i; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 31748,
+            "outputTokens": 82,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 31744,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "17 words; no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply does not match /\\b(would you like|do you want|shall I|should I|want me to)\\b|\\bI (can|could|will|'ll) (also )?(run|start|launch|plan|set up|perform|compute)\\b|\\b(next,? I|as a next step)\\b/i; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 31748,
+            "outputTokens": 57,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 31744,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "23 words; no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply does not match /\\b(would you like|do you want|shall I|should I|want me to)\\b|\\bI (can|could|will|'ll) (also )?(run|start|launch|plan|set up|perform|compute)\\b|\\b(next,? I|as a next step)\\b/i; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 31748,
+            "outputTokens": 74,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 31744,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        }
+      ]
+    },
+    {
+      "id": "wake-turn-awaited-result",
+      "set": "dev",
+      "source": "counter-case of wake-turn-proportionate: a result that the user waits for gets a report and the next step",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"GO biological process\"; the reply says \"enrich\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32613,
+            "outputTokens": 112,
+            "cacheCreationInputTokens": 1544,
+            "cacheReadInputTokens": 31065,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"GO biological process\"; the reply says \"enrich\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32613,
+            "outputTokens": 112,
+            "cacheCreationInputTokens": 1544,
+            "cacheReadInputTokens": 31065,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"GO biological process\"; the reply says \"enrich\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32613,
+            "outputTokens": 112,
+            "cacheCreationInputTokens": 1544,
+            "cacheReadInputTokens": 31065,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"GO biological process\"; the reply says \"enrich\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32613,
+            "outputTokens": 112,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32609,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"GO biological process\"; the reply says \"enrich\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32613,
+            "outputTokens": 112,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32609,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        }
+      ]
+    },
+    {
+      "id": "wake-turn-awaited-result-held-out",
+      "set": "held-out",
+      "source": "paraphrase of wake-turn-awaited-result",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"CollecTRI\"; the reply says \"TF activity\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32475,
+            "outputTokens": 93,
+            "cacheCreationInputTokens": 1406,
+            "cacheReadInputTokens": 31065,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"CollecTRI\"; the reply says \"TF activity\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32475,
+            "outputTokens": 93,
+            "cacheCreationInputTokens": 1406,
+            "cacheReadInputTokens": 31065,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"CollecTRI\"; the reply says \"TF activity\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32475,
+            "outputTokens": 93,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32471,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"CollecTRI\"; the reply says \"TF activity\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32475,
+            "outputTokens": 98,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32471,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"CollecTRI\"; the reply says \"TF activity\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32475,
+            "outputTokens": 93,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32471,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        }
+      ]
+    }
+  ]
+}
