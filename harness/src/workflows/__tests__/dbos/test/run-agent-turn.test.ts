@@ -29,6 +29,7 @@ import { defaultKindRegistry } from "../../../../inbox/kinds.js";
 import { createSignalListener, type SignalListener } from "../../../../inbox/signals.js";
 import { withTransaction } from "../../../../lib/db-result.js";
 import { unwrapOrThrow } from "../../../../lib/result.js";
+import type { LoopOptions } from "../../../../loop/run-loop.js";
 import type { ChatProvider } from "../../../../providers/types.js";
 import type { RunnerBrief } from "../../../../schemas/workflow-state.js";
 import { insertRunAgent, runAgentThreadIdOf, startStepInstance } from "../../../../state/agent-instances.js";
@@ -71,6 +72,8 @@ const wake = (threadId: string): Promise<void> => {
 };
 let watches: ThreadWatches;
 let instances: AgentInstances;
+/** The pause of a wake turn in the current test. Absent: a failed request fails the turn. */
+let pause: LoopOptions["pause"];
 
 // DBOS takes a registration only before the launch, thus the deps read the rig of the file when a turn runs.
 const turns = registerRunAgentTurns({
@@ -92,6 +95,7 @@ const turns = registerRunAgentTurns({
     services: { catalog: createInMemoryCatalog(), connectorBase: {} },
     workspaceFs: makeFakeWorkspaceFs(),
     resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot),
+    pauseOf: () => pause,
 });
 
 beforeAll(async () => {
@@ -449,5 +453,40 @@ describe("the outcome of a run agent", () => {
         expect(promptTextOf(current.calls[0])).toContain("This run has no synthesis. End the run with report");
         expect(promptTextOf(current.calls[0])).toContain("an ad hoc run with no synthesis");
         expect(await outcomeOf(run)).toMatchObject({ status: "reported", reason });
+    });
+});
+
+describe("a paused turn of the run agent", () => {
+    it("keeps the run running while the turn waits, and the turn ends the run after the resume", async () => {
+        const run = await runOf(FIXED);
+        await stepsEnded(run, []);
+        const failure = new APICallError({
+            message: "overloaded",
+            url: "https://model.test/v1/messages",
+            requestBodyValues: {},
+            statusCode: 529,
+            isRetryable: true,
+        });
+        const paused = Promise.withResolvers<"paused">();
+        const resumed = Promise.withResolvers<"resume">();
+        pause = () => {
+            paused.resolve("paused");
+            return resumed.promise;
+        };
+
+        try {
+            const turnId = await wakeTurn(run, [{ fail: failure }, callTools(toolCall("r1", "report", { reason: "No step completed." }))]);
+            await paused.promise;
+
+            expect((await DBOS.getWorkflowStatus(run.runId))?.status).toBe("PENDING");
+            expect(await runOutcomeColumn(run.runThreadId)).toBeNull();
+
+            resumed.resolve("resume");
+            await DBOS.retrieveWorkflow(turnId).getResult();
+        } finally {
+            pause = undefined;
+        }
+
+        expect(await outcomeOf(run)).toMatchObject({ status: "reported", reason: "No step completed." });
     });
 });

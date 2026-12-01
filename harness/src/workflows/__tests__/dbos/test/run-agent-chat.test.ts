@@ -7,6 +7,7 @@
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { randomUUID } from "node:crypto";
+import { APICallError } from "@ai-sdk/provider";
 import { DBOS } from "@dbos-inc/dbos-sdk";
 import { okAsync } from "neverthrow";
 
@@ -237,5 +238,32 @@ describe("send_to_agent of a chat to a run agent", () => {
         );
         expect(rows).toEqual([{ status: "completed", run_outcome: "produced" }]);
         expect(woken).toEqual([]);
+    });
+
+    it("gives an error to the call when a turn after the run fails, and the run stays completed", async () => {
+        const run = await runOf(true);
+        const woken: string[] = [];
+        const instances = instancesOver(woken);
+        const failure = new APICallError({
+            message: "bad request",
+            url: "https://model.test/v1/messages",
+            requestBodyValues: {},
+            statusCode: 400,
+            isRetryable: false,
+        });
+        const { send } = sendTool([{ fail: failure }], instances, woken);
+
+        // The tool adapter of the loop gives a throw of execute to the model as the error result of the call.
+        await expect(
+            send.execute(
+                { to: runAgentHandleOf(run.runId), message: "Why did T2S1 use a lower threshold?" },
+                contextOf({ analysisId: run.analysisId, threadId: run.chat }, "c1"),
+            ),
+        ).rejects.toThrow("bad request");
+        const { rows } = await rig.pool.query<{ status: string; run_outcome: string }>(
+            "SELECT runs.status, threads.run_outcome FROM cortex_runs runs JOIN cortex_analysis_threads threads ON threads.run_id = runs.run_id WHERE runs.run_id = $1",
+            [run.runId],
+        );
+        expect(rows).toEqual([{ status: "completed", run_outcome: "produced" }]);
     });
 });

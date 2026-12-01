@@ -85,22 +85,24 @@ type FakeDb = {
      * `ledger` is the step table the two step writes act on; it starts as a copy of the last read batch. `pauses` is
      * the table of the waiting workflows, keyed by `work_id`.
      */
-    state: { run: Row | null; swept: number; ledger: Row[]; pauses: Row[]; abortedAsksOfRuns: unknown[] };
+    state: { run: Row | null; swept: number; ledger: Row[]; pauses: Row[]; abortedAsksOfRuns: unknown[]; endedRunAgents: unknown[] };
 };
 
 /** Successive `queryStepsByRun` reads consume `stepBatches`; the last repeats. */
 function fakeDb(
     run: Row | null,
     stepBatches: Row[][] = [[]],
-    opts: { sweepFails?: boolean; settleFails?: boolean; failStepReadsAfter?: number; runWriteFails?: boolean; pauses?: Row[] } = {},
+    opts: { sweepFails?: boolean; settleFails?: boolean; failStepReadsAfter?: number; runWriteFails?: boolean; pauses?: Row[]; runAgent?: Row } = {},
 ): FakeDb {
     const abortedAsksOfRuns: unknown[] = [];
+    const endedRunAgents: unknown[] = [];
     const state = {
         run,
         swept: 0,
         ledger: (stepBatches[stepBatches.length - 1] ?? []).map((row) => ({ ...row })),
         pauses: (opts.pauses ?? []).map((row) => ({ ...row })),
         abortedAsksOfRuns,
+        endedRunAgents,
     };
     let stepReads = 0;
     const pool = Object.assign(new Pool(), {
@@ -138,7 +140,12 @@ function fakeDb(
             }
             if (text.includes("FROM cortex_runs"))
                 return Promise.resolve({ rows: state.run === null ? [] : [state.run], rowCount: state.run === null ? 0 : 1 });
-            if (text.includes("FROM cortex_analysis_threads") && text.includes("thread_type = 'run'")) return Promise.resolve({ rows: [], rowCount: 0 });
+            if (text.includes("FROM cortex_analysis_threads") && text.includes("thread_type = 'run'"))
+                return Promise.resolve({ rows: opts.runAgent === undefined ? [] : [opts.runAgent], rowCount: opts.runAgent === undefined ? 0 : 1 });
+            if (text.includes("UPDATE cortex_analysis_threads SET active_turn_id = NULL")) {
+                state.endedRunAgents.push(values?.[0]);
+                return Promise.resolve({ rowCount: 1 });
+            }
             if (text.includes("SET status = $1")) {
                 if (opts.runWriteFails) return Promise.reject(new Error("run write exploded"));
                 if (state.run === null || state.run.status !== "running") return Promise.resolve({ rowCount: 0 });
@@ -361,6 +368,35 @@ describe("createRunCanceler", () => {
         await canceler.cancel("run-1", session);
 
         expect(db.state.abortedAsksOfRuns).toEqual(["run-1"]);
+    });
+
+    it("cancels the turn of the run agent with the run, and ends the run agent", async () => {
+        const runAgent: Row = {
+            thread_id: "thread-run-1",
+            parent_thread_id: null,
+            analysis_id: "analysis-1",
+            thread_type: "run",
+            instance_key: "0a1b2c3d",
+            instance_generation: 0,
+            active_turn_id: "turn-run-agent-1",
+            pending_ask_id: "ask-1",
+            pending_ask_question: "Which threshold?",
+            instance_last_report_ref: null,
+            updated_at: new Date("2026-08-12T00:00:02.000Z"),
+            run_id: "run-1",
+            run_outcome: null,
+        };
+        const db = fakeDb(runRow(), [[stepRow("s1", "wf-child-1")]], { runAgent });
+        const { charge } = recordingCharge();
+        const { authorizer } = recordingAuthorizer();
+        const { cancelWorkflows, cancelled } = recordingCancel();
+        const canceler = createRunCanceler({ pool: db.pool, runCharge: charge, runAuthorizer: authorizer, cancelWorkflows });
+
+        const result = await canceler.cancel("run-1", session);
+
+        expect(result.outcome).toBe("canceled");
+        expect(cancelled[0]).toEqual(["run-1", "wf-child-1", "turn-run-agent-1"]);
+        expect(db.state.endedRunAgents).toEqual(["thread-run-1"]);
     });
 
     it("cancels a child whose workflow id commits only after the parent cancel", async () => {
