@@ -2745,7 +2745,7 @@ export const commands: Command[] = [
                 notify({ kind: "info", text: `Harness is still booting${GLYPHS.ellipsis}` });
                 return;
             }
-            gatedForceReprofile(a, () => ctx.analysis?.id ?? null);
+            gatedForceReprofile(a, { currentAnalysisId: () => ctx.analysis?.id ?? null, threadId: ctx.sessionId ?? undefined });
         },
     },
     {
