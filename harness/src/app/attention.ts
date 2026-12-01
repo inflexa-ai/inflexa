@@ -32,18 +32,25 @@ export type Attention = {
 export const ATTENTION_THREADS_LIMIT = 50;
 
 /**
+ * The SQL expressions that these queries interpolate. Each one is a placeholder or a column, never a value, thus a
+ * caller cannot put data into the text of a statement.
+ */
+type ThreadRef = "$1" | "waiting.thread_id";
+type WorkflowColumn = "asks.workflow_id" | "pauses.workflow_id";
+
+/**
  * The attention row of the thread `thread`: the candidates in the order of their priority, then of their time. The
  * partial index on the pending asks, the index on the thread of the paused work, and the key of the thread serve it.
  */
-function attentionSql(thread: string): string {
+function attentionSql(thread: ThreadRef): string {
     return `SELECT reason, since, what, item, work_id FROM (
         SELECT 1 AS rank, 'approval' AS reason, asks.created_at::timestamptz AS since, asks.title AS what, NULL::json AS item,
-               ${backgroundItemOf(thread, "asks.workflow_id")} AS work_id
+               ${backgroundCallIdSql(thread, "asks.workflow_id")} AS work_id
           FROM cortex_asks asks WHERE asks.status = 'pending' AND asks.thread_id = ${thread}
         UNION ALL
         SELECT 2, 'approval', pauses.paused_at,
                CASE WHEN pauses.state = 'retrying' THEN 'retry' WHEN pauses.cause->>'kind' = 'host' THEN pauses.cause->>'reason' ELSE pauses.cause->>'kind' END,
-               NULL::json, ${backgroundItemOf(thread, "pauses.workflow_id")}
+               NULL::json, ${backgroundCallIdSql(thread, "pauses.workflow_id")}
           FROM cortex_paused_work pauses WHERE pauses.thread_id = ${thread}
         UNION ALL
         SELECT 3, 'results', marks.waits_for_person_since, NULL,
@@ -60,7 +67,7 @@ function attentionSql(thread: string): string {
  * of it: a child of a child has the id of its parent and a suffix. The partial index on the live calls of a thread
  * serves it, thus its cost grows with the running calls of the thread.
  */
-function backgroundItemOf(thread: string, workflow: string): string {
+function backgroundCallIdSql(thread: ThreadRef, workflow: WorkflowColumn): string {
     return `(SELECT calls.call_id FROM cortex_background_calls calls
               WHERE calls.thread_id = ${thread} AND calls.state = 'running' AND calls.child_workflow_id IS NOT NULL
                 AND (${workflow} = calls.child_workflow_id OR starts_with(${workflow}, calls.child_workflow_id || '-'))
