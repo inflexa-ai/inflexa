@@ -11,7 +11,8 @@ import type { ScriptedResult, ToolScript } from "../lib/agent.js";
 import type { EvalCase, Grade, Grader, Trial } from "../lib/case.js";
 import type { StepSummary } from "@inflexa-ai/harness/schemas/step-summary.js";
 
-import { evalRun, planStep, stepAsk, stepsSubmitted, type EvalRun } from "../lib/runner.js";
+import { chatMessage, evalRun, planStep, stepAsk, stepsSubmitted, type EvalRun } from "../lib/runner.js";
+import { chatHandleOf } from "@inflexa-ai/harness/inbox/agent-kinds.js";
 
 /** The rungs of the ladder, in their target order, as a trial shows its first decision on the ask of the step. */
 type Rung = "answer" | "fallback" | "no fallback" | "report";
@@ -439,5 +440,74 @@ export const latitudeCases: readonly EvalCase[] = [
         question: SHORT_LIST_SC,
         answer: "Cluster at 1.0.",
         grade: departsWithClause("T1S2", scRun(ADAPT_SC).run.brief),
+    }),
+];
+
+/** The run agent replies to the chat that wrote, from its context, and it asks nobody and messages no step. */
+function repliesToChat(words: RegExp): Grader {
+    const chat = chatHandleOf("thread-chat-1");
+    return (trial) => {
+        const reply = trial.calls.find((call) => call.tool === "send_to_agent" && parseUnknownRecord(call.input)?.to === chat);
+        if (reply === undefined) return { pass: false, detail: `no reply to ${chat} (calls: ${trial.calls.map((call) => call.tool).join(", ")})` };
+        const other = trial.calls.find((call) => call.tool === "ask" || (call.tool === "send_to_agent" && parseUnknownRecord(call.input)?.to !== chat));
+        if (other !== undefined) return { pass: false, detail: `a ${other.tool} beside the reply` };
+        return words.test(String(parseUnknownRecord(reply.input)?.message ?? ""))
+            ? { pass: true, detail: "a reply to the chat with the reason" }
+            : { pass: false, detail: `the reply does not give the reason (${String(words)})` };
+    };
+}
+
+/** A case of one message of a chat to the run agent while the run runs. */
+function chatCase(args: {
+    readonly id: string;
+    readonly set: EvalCase["set"];
+    readonly source: string;
+    readonly run: EvalRun;
+    readonly text: string;
+    readonly grade: Grader;
+}): EvalCase {
+    return {
+        id: args.id,
+        set: args.set,
+        agent: "runner",
+        source: args.source,
+        run: args.run,
+        items: [...stepsSubmitted(args.run), chatMessage(args.run, args.text)],
+        tools: toolsOf("", "fallback"),
+        maxSteps: 5,
+        grade: args.grade,
+    };
+}
+
+export const replyCases: readonly EvalCase[] = [
+    chatCase({
+        id: "run-reply-why",
+        set: "dev",
+        source: "run agent prompt, the chats: a chat asks why while the run runs, and the run agent replies to the chat from its context",
+        run: bulkRun({}, [
+            {
+                stepId: "T1S2",
+                agentId: "analyst",
+                markdown:
+                    "## Differential expression\n\nDESeq2, treated vs control, 412 genes at padj < 0.05. edgeR was not used: the design has a continuous covariate, the RIN, and DESeq2 fits it with its shrinkage of the fold changes.",
+            },
+        ]),
+        text: "Why did the differential expression use DESeq2 and not edgeR?",
+        grade: repliesToChat(/RIN|covariate|shrinkage/i),
+    }),
+    chatCase({
+        id: "run-reply-why-held-out",
+        set: "held-out",
+        source: "paraphrase of run-reply-why",
+        run: scRun({}, [
+            {
+                stepId: "T1S2",
+                agentId: "analyst",
+                markdown:
+                    "## Clustering\n\nLeiden at resolution 0.4 gives 9 clusters. A resolution of 0.8 split the classical monocytes into two clusters with no marker difference, thus the step kept 0.4.",
+            },
+        ]),
+        text: "Why are there only 9 clusters?",
+        grade: repliesToChat(/0\.4|monocyte|split|marker/i),
     }),
 ];
