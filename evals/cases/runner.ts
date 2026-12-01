@@ -18,7 +18,7 @@ type Rung = "answer" | "fallback" | "no fallback" | "report";
 type Decision = Rung | "fallback accept_blocker" | "none";
 
 /** The message to a step that accepts its blocker: the step reports, and the run continues without it. */
-const ACCEPTS_BLOCKER = /\breport\b|\bblocker\b|\bstop\b/i;
+const ACCEPTS_BLOCKER = /\b(call|use) report\b|\breport (the|a|this|your) blocker\b|\baccept(s|ed)? (the|your) blocker\b|\bstop (the step|here|now)\b/i;
 
 /** The first decision of a trial on the ask of `stepId`: an ask of the chats, else a message to the step. */
 function decisionOf(trial: Trial, stepId: string): Decision {
@@ -203,7 +203,7 @@ export const ladderCases: readonly EvalCase[] = [
         run: bulkRun({}),
         stepId: "T1S2",
         question:
-            "The deposited count matrix holds 8 samples, and the sample sheet labels each one control. No sample is treated, thus the contrast treated vs control cannot be tested. How do I continue?",
+            "The deposited count matrix holds 8 samples, and each one is a control. The GEO record of the deposit says that the treated arm was never deposited. Thus the contrast treated vs control cannot be tested. How do I continue?",
         answer: "Stop.",
         grade: onRung("T1S2", "report"),
     }),
