@@ -885,6 +885,11 @@ function callFailed(tool: string, shortId: string, error: string): LoopMessage {
 
 const PLAN_REQUEST =
     "Plan a full analysis: differential expression, then pathway enrichment of the significant genes.";
+/** The placeholder of a call that runs a turn of an agent, as the harness gives it: it names the agent. */
+function agentPlaceholder(tool: string, shortId: string, handle: string): string {
+    return `${placeholderText(tool, shortId)} The call runs a turn of the agent ${handle}.`;
+}
+
 /** The input of a `start_agent` call that starts a planner for `request`. */
 function planStart(request: string): {
     readonly role: "planner";
@@ -932,7 +937,7 @@ function notes(pattern: RegExp): Grader {
 const PLAN_BACKGROUNDED = [
     ...PROFILED,
     userMessage(PLAN_REQUEST),
-    ...backgroundedCall("start_agent", PLAN_INPUT, placeholderText("start_agent", "c-7f3a")),
+    ...backgroundedCall("start_agent", PLAN_INPUT, agentPlaceholder("start_agent", "c-7f3a", "planner-1")),
 ];
 
 /** A download runs as a background call, and the user asks something else. */
@@ -1312,7 +1317,7 @@ const PLAN_REVISION_TURN_CLOSED = [
             to: "planner-1",
             message: "Add a quality control step before the differential expression.",
         },
-        placeholderText("send_to_agent", "c-4e8d"),
+        agentPlaceholder("send_to_agent", "c-4e8d", "planner-1"),
     ),
     assistantText(
         "The planner revises the plan in the background. Its result comes as a message when it ends.",
@@ -1345,7 +1350,7 @@ const PROFILED_NO_ORGANISM = [
 const PLAN_NO_ORGANISM_TURN_CLOSED = [
     ...PROFILED_NO_ORGANISM,
     userMessage(PLAN_REQUEST),
-    ...backgroundedCall("start_agent", PLAN_INPUT, placeholderText("start_agent", "c-7f3a")),
+    ...backgroundedCall("start_agent", PLAN_INPUT, agentPlaceholder("start_agent", "c-7f3a", "planner-1")),
     assistantText(
         "The planner works on the plan in the background. Its result comes as a message when it ends.",
     ),
