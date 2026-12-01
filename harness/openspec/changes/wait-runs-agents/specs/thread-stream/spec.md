@@ -27,3 +27,19 @@ The `item` event MUST carry the source of the item, beside the id, the kind, and
 - **GIVEN** a reader of a conversation thread
 - **WHEN** its planner asks a question
 - **THEN** the reader yields an `item` of the kind `agent.ask` whose source names the planner instance
+
+### Requirement: An attention of an approval names its background item
+
+The attention `approval` MUST carry `workId` when a promoted call of the thread waits on the ask or the pause: the workflow that asks or pauses is the child workflow of the call, or a workflow under it. `workId` MUST be the `id` of the background item of that call, thus a client finds the row of the item by equality. When the turn itself asks or pauses, and for the attention `results`, `workId` MUST be absent.
+
+#### Scenario: A promoted planner asks for an approval
+
+- **GIVEN** a promoted planner whose workflow raises an ask
+- **WHEN** the host reads the attention of the thread
+- **THEN** the attention is `approval`, and its `workId` equals the `id` of the background item of the planner call
+
+#### Scenario: The turn asks
+
+- **GIVEN** a turn that raises an ask in its own workflow
+- **WHEN** the host reads the attention of the thread
+- **THEN** the attention is `approval` with no `workId`
