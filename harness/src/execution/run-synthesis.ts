@@ -1,36 +1,13 @@
 /**
- * Run synthesizer — a single-shot agent loop driven through `runWithSalvage`:
- *
- *   - `submit_synthesis`  — checks one synthesis against the schema and the
- *                            semantic checks, and gives back the issues. It
- *                            does not end the run. The last accepted
- *                            submission is the synthesis.
- *   - `report_blocker`    — the run produced nothing synthesizable. An
- *                            accepted synthesis wins over a blocker.
- *   - the lookups         — the tools of the connectors of the synthesizer
- *                            (by default the gene, protein, annotation, interaction,
- *                            PubMed, citation, drug-gene, and preclinical
- *                            connectors). Each lookup
- *                            records the PMIDs of its result, and
- *                            `submit_synthesis` refuses a PMID that no lookup
- *                            of the run returned.
- *
- * Two deliverables on a happy path: `synthesis.json` written to the run dir
- * and a `data-run-synthesis` chat data part emitted via the `emit` callback
- * the dep wrapper provides (the wrapper forwards events to the parent
- * workflow's `"events"` stream).
- *
- * The dep wrapper handles failure semantics — if this function throws or
- * resolves with `{ kind: "failed" }`, the wrapper emits a synthesis-progress
- * `failed` part. We do not throw here for routine submitter rejections.
+ * The synthesis of a run: the checks of a submitted synthesis, the PMID record of the lookups, and the disk reads and
+ * writes of the synthesis record. The run agent submits the synthesis (`agents/run-agent.ts`), and the checks here
+ * refuse what its schema cannot: a step id that no summary holds, a theme that names no finding, a key reference that
+ * no finding cites, a PMID that is not numeric or that no lookup of the turn returned, and a method reference that the
+ * method sources of its step do not list.
  */
 
-import type { ScriptRuntime } from "../tools/script/run-script.js";
-import type { RoleSetup } from "../catalog/equip.js";
-import { createSkillTools } from "../tools/sandbox/skills.js";
 import { open, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { ok, type Result } from "neverthrow";
 import { z } from "zod";
 
 import { writeFileWithinRoot } from "../lib/fs-helpers.js";
@@ -41,7 +18,6 @@ import { safeParseJsonAs } from "../lib/parse-json.js";
 
 import {
     RunSynthesisSchema,
-    SynthesisDraftSchema,
     type BiologicalTheme,
     type KeyReference,
     type MethodReference,
@@ -52,40 +28,12 @@ import {
 import { normalizeCitationKey } from "../contracts/report-reference.js";
 import type { RunStepMethods } from "./run-methods.js";
 import { citationKeyOfSource } from "./step-methods.js";
-import { composeSystemPrompt } from "../agents/system-prompt.js";
 import type { RunSynthesisPart } from "../contracts/chat-parts.js";
 import type { StepSummary } from "../schemas/step-summary.js";
 import { isSafeId, runDir, stepSummaryPaths } from "../workspace/paths.js";
 
-import { runWithSalvage, type LoopOptions, type LoopStep } from "../loop/run-loop.js";
-import { recordedInputOf } from "../loop/tool-adapter.js";
-import type { ToolOutputStore } from "../loop/tool-output.js";
-import type { AgentDefinition, ChatDataPart, EmitFn } from "../loop/types.js";
-import type { ChatProvider } from "../providers/types.js";
-import type { UsageRecorder } from "../billing/usage-recorder.js";
-import type { RunSession } from "../auth/types.js";
-import { defineTool, readToolResultImages, withToolCallRecord, withToolResultImages, type Tool, type ToolError } from "../tools/define-tool.js";
-import { createReadToolOutputTool } from "../tools/read-tool-output.js";
-import type { ResolveWorkspaceRoot } from "../workspace/paths.js";
-import { createReadScriptTools } from "../tools/script/file-tools.js";
-import { createReadSurfaceTools, type ReadSurfaceDeps } from "../tools/workspace/read-surface.js";
-import { blockerOf, createReportBlockerToolFor, REPORT_BLOCKER_TOOL_ID } from "../tools/sandbox/report-blocker.js";
-
-// ── Agent identity / budgets ────────────────────────────────────────
-
-/**
- * The synthesizer's agent identity — the `source.agentId` on its loop events
- * and the `agent_id` of the run-phase `synthesis` row `executeAnalysis` writes
- * to `cortex_step_executions`. One definition so the ledger row and the stream
- * events can never disagree about who did the work.
- */
-export const SYNTHESIS_AGENT_ID = "run-synthesizer";
-
-/**
- * Budget for the synthesizer loop: the rounds of lookups, each one a batch of
- * parallel calls, then the draft, 1–2 submit/fix cycles, and headroom.
- */
-const SYNTHESIZER_MAX_ITERATIONS = 40;
+import type { ChatDataPart } from "../loop/types.js";
+import { readToolResultImages, withToolCallRecord, withToolResultImages, type Tool } from "../tools/define-tool.js";
 
 // ── Types ────────────────────────────────────────────────────────────
 
@@ -96,14 +44,8 @@ export type ValidationIssue = {
     readonly hint?: string;
 };
 
-export type SubmitSynthesisOutput = { accepted: true } | { accepted: false; issues: ValidationIssue[] };
-
-const SubmitSynthesisOutputSchema = z.object({ accepted: z.boolean() });
-
-const SUBMIT_SYNTHESIS_TOOL_ID = "submit_synthesis";
-
 /** The facts that the semantic checks read. */
-type InnerToolContext = {
+export type SynthesisCheckContext = {
     /** stepIds present in the input summaries — used for reference checks. */
     readonly knownStepIds: ReadonlySet<string>;
     /** Each PMID that a lookup of this run returned. The fold of the lookups fills it on the first run and on each replay. */
@@ -113,7 +55,7 @@ type InnerToolContext = {
 };
 
 /** The citation keys of the method sources of each step. A source with only a URL or a title has no key. */
-function methodSourcesOf(methods: readonly RunStepMethods[]): Map<string, Set<string>> {
+export function methodSourcesOf(methods: readonly RunStepMethods[]): Map<string, Set<string>> {
     const out = new Map<string, Set<string>>();
     for (const { stepId, sources } of methods) {
         const keys = new Set(sources.flatMap((source) => citationKeyOfSource(source) ?? []));
@@ -157,7 +99,7 @@ const PmidRecordSchema = z.object({ pmids: z.array(z.string()) });
 /**
  * A lookup whose ok result records the PMIDs that it holds. The loop folds the
  * record into `seen` after each round, on the first run and on each replay, thus
- * the check of `submit_synthesis` reads the same set in both.
+ * the check of the `submit` of the run agent reads the same set in both.
  */
 export function recordingPmids(tool: Tool, seen: Set<string>): Tool {
     if (tool.foldCallRecord !== undefined) throw new Error(`the lookup ${tool.id} keeps its own call record, which the PMID record would replace`);
@@ -188,7 +130,7 @@ export function recordingPmids(tool: Tool, seen: Set<string>): Tool {
 // checks, in report order". The input schema of the tool checks the shape
 // before them.
 
-function checkFindingStepIds(findings: readonly SynthesizedFinding[], ctx: InnerToolContext): ValidationIssue[] {
+function checkFindingStepIds(findings: readonly SynthesizedFinding[], ctx: SynthesisCheckContext): ValidationIssue[] {
     const issues: ValidationIssue[] = [];
     for (const [i, f] of findings.entries()) {
         if (!ctx.knownStepIds.has(f.stepId)) {
@@ -314,7 +256,8 @@ function checkMethodReferences(methodReferences: readonly MethodReference[], met
     return issues;
 }
 
-function semanticCheck(synthesis: SynthesisDraft, ctx: InnerToolContext): ValidationIssue[] {
+/** Each semantic issue of a synthesis, in the order of the report. The input schema checks the shape before them. */
+export function checkSynthesis(synthesis: SynthesisDraft, ctx: SynthesisCheckContext): ValidationIssue[] {
     return [
         ...checkFindingStepIds(synthesis.findings, ctx),
         ...checkThemeReferences(synthesis.themes, synthesis.findings),
@@ -324,208 +267,6 @@ function semanticCheck(synthesis: SynthesisDraft, ctx: InnerToolContext): Valida
         ...checkPmidsLookedUp(synthesis, ctx.lookedUpPmids),
         ...checkMethodReferences(synthesis.methodReferences ?? [], ctx.methodSources),
     ];
-}
-
-// ── Inner tools ─────────────────────────────────────────────────────
-
-function buildSubmitTool(ctx: InnerToolContext): Tool<{ synthesis: SynthesisDraft }, SubmitSynthesisOutput> {
-    return defineTool({
-        id: SUBMIT_SYNTHESIS_TOOL_ID,
-        description:
-            "Submit the synthesis. Checks the payload against the semantic checks " +
-            "the arg schema cannot express (stepId refs, theme→finding refs, " +
-            "keyReferences PMIDs cited, numeric PMIDs, each PMID returned by a lookup of this run, each method reference " +
-            "a method source of its step). On success returns " +
-            "{accepted: true} — STOP after this. On rejection returns " +
-            "{accepted: false, issues} — fix the specific fields at each issue " +
-            "path and call again, or switch to report_blocker if the synthesis " +
-            "cannot be made valid. The last accepted submission is the synthesis.",
-        inputSchema: z.object({ synthesis: SynthesisDraftSchema }),
-        view: "none",
-        describeCall: "none",
-        execute: (input): Promise<Result<SubmitSynthesisOutput, ToolError>> => {
-            const issues = semanticCheck(input.synthesis, ctx);
-            return Promise.resolve(ok(issues.length > 0 ? { accepted: false as const, issues } : { accepted: true as const }));
-        },
-    });
-}
-
-/** The last accepted synthesis of a run, from the inputs of the calls of `submit_synthesis` that it accepted. */
-export function acceptedSynthesisOf(steps: readonly LoopStep[]): SynthesisDraft | undefined {
-    let accepted: SynthesisDraft | undefined;
-    for (const step of steps) {
-        for (const call of step.calls) {
-            if (call.toolName !== SUBMIT_SYNTHESIS_TOOL_ID || call.output?.outcome !== "ok") continue;
-            const outcome = SubmitSynthesisOutputSchema.safeParse(call.output.value);
-            const input = recordedInputOf(z.object({ synthesis: SynthesisDraftSchema }), call.input);
-            if (outcome.success && outcome.data.accepted && input !== undefined) accepted = input.synthesis;
-        }
-    }
-    return accepted;
-}
-
-function buildBlockerTool(): Tool<{ reason: string }> {
-    return createReportBlockerToolFor({
-        blockedWhen:
-            "Ends run synthesis with no synthesis written. Use it ONLY when the " +
-            "run produced no synthesizable content — every step summary is empty, " +
-            "or the summaries are contradictory to the point of incoherence. A run " +
-            "with non-empty summaries but no individually notable findings is NOT a " +
-            "blocker: submit a synthesis with an empty findings[] instead. Never " +
-            "use it as an escape from a synthesis you could fix and submit.",
-    });
-}
-
-/**
- * Test-only — expose the inner-tool factory so unit tests can assert on
- * the checks without driving the whole agent loop.
- */
-export function __buildInnerToolsForTest(args: {
-    knownStepIds: ReadonlySet<string>;
-    lookedUpPmids?: ReadonlySet<string>;
-    methods?: readonly RunStepMethods[];
-}): {
-    submit: Tool<{ synthesis: SynthesisDraft }, SubmitSynthesisOutput>;
-    blocker: Tool<{ reason: string }>;
-} {
-    const ctx: InnerToolContext = {
-        knownStepIds: args.knownStepIds,
-        lookedUpPmids: args.lookedUpPmids ?? new Set(),
-        methodSources: methodSourcesOf(args.methods ?? []),
-    };
-    return { submit: buildSubmitTool(ctx), blocker: buildBlockerTool() };
-}
-
-// ── Public API ──────────────────────────────────────────────────────
-
-export type GenerateRunSynthesisInput = {
-    readonly provider: ChatProvider;
-    readonly session: RunSession;
-    readonly model: string;
-    /** The active synthesizer: its prompt body, and its lookups (the connector tools, which run in `run_script`), skills, and MCP tools. */
-    readonly setup: RoleSetup;
-    /** Where the VM of `run_script` comes from. See {@link ScriptRuntime}. */
-    readonly scriptRuntime?: ScriptRuntime;
-    /** LLM usage-accounting seam for the synthesizer loop; omitted falls back to the no-op recorder. */
-    readonly usageRecorder?: UsageRecorder;
-    /** The store of the synthesizer loop and of its read tool. */
-    readonly toolOutputStore?: ToolOutputStore;
-    /** The read-only surface of the workspace. The synthesizer reads a file of the run where a summary is thin. */
-    readonly workspace: SynthesizerWorkspace;
-    /** Step summaries from the completed run. Non-empty. */
-    readonly summaries: readonly StepSummary[];
-    /** Plan analytical narrative for context. */
-    readonly planNarrative: string;
-    /** The methods of the steps of the run. A method reference of the synthesis must cite one of their sources. */
-    readonly methods?: readonly RunStepMethods[];
-    /** Run id — the host stamps it on the accepted synthesis. */
-    readonly runId: string;
-    /** Optional cancellation. */
-    readonly signal?: AbortSignal;
-    /** Optional UI event sink (chat data parts forwarded to the parent stream). */
-    readonly emit?: EmitFn;
-    /** The pause of the run. The body of the run gives it, thus a failed request waits in place. */
-    readonly pause?: LoopOptions["pause"];
-};
-
-/** The read-only workspace of the synthesizer: the file tools, the search, the data profile, and the script reads. */
-export type SynthesizerWorkspace = ReadSurfaceDeps & { readonly resolveWorkspaceRoot: ResolveWorkspaceRoot };
-
-/** What the synthesizer agent is built from, for a consumer that runs the agent outside `generateRunSynthesis`. */
-export type SynthesizerAgentInput = Pick<
-    GenerateRunSynthesisInput,
-    "model" | "setup" | "scriptRuntime" | "toolOutputStore" | "summaries" | "workspace" | "methods"
->;
-
-/**
- * The synthesizer agent of one run. Its submit tool checks the step ids of the summaries, the PMIDs of its
- * lookups, and the method references against the method sources of the run.
- */
-export function synthesizerAgentOf(input: SynthesizerAgentInput): AgentDefinition {
-    const knownStepIds = new Set(input.summaries.map((s) => s.stepId));
-    const lookedUpPmids = new Set<string>();
-    const innerCtx: InnerToolContext = { knownStepIds, lookedUpPmids, methodSources: methodSourcesOf(input.methods ?? []) };
-
-    const readTools = input.toolOutputStore ? [createReadToolOutputTool(input.toolOutputStore)] : [];
-    const { equipment } = input.setup;
-    const skillTools = Object.values(createSkillTools({ store: equipment.skillStore, skills: equipment.skills }));
-    const prompt = equipment.skillIndex === undefined ? input.setup.agent.prompt : `${input.setup.agent.prompt}\n\n${equipment.skillIndex}`;
-    // The lookups run in `run_script`, which gives the PMID record of each nested call to its lookup.
-    return {
-        id: SYNTHESIS_AGENT_ID,
-        systemPrompt: composeSystemPrompt(prompt),
-        model: input.model,
-        tools: [
-            ...createReadSurfaceTools(input.workspace),
-            buildSubmitTool(innerCtx),
-            buildBlockerTool(),
-            ...readTools,
-            ...skillTools,
-            ...equipment.mcp.direct,
-        ],
-        scriptTools: [
-            ...equipment.connectorTools.map((tool) => recordingPmids(tool, lookedUpPmids)),
-            ...equipment.mcp.script,
-            ...createReadScriptTools(input.workspace),
-        ],
-        scriptRuntime: input.scriptRuntime,
-        maxIterations: SYNTHESIZER_MAX_ITERATIONS,
-    };
-}
-
-export type GenerateRunSynthesisResult = { kind: "synthesis"; synthesis: RunSynthesis } | { kind: "skipped"; reason: string };
-
-/**
- * Drive the synthesizer agent loop to an outcome — the last accepted
- * synthesis (`submit_synthesis`), else a blocker (`report_blocker`).
- * Throws when the run and its salvage end with neither (loop cap or external abort).
- */
-export async function generateRunSynthesis(input: GenerateRunSynthesisInput): Promise<GenerateRunSynthesisResult> {
-    if (input.summaries.length === 0) {
-        throw new Error("Run synthesis: no step summaries to synthesize");
-    }
-
-    const agent = synthesizerAgentOf(input);
-    const prompt = synthesizerSeedOf(input.planNarrative, input.summaries, input.methods ?? []);
-
-    const signal = input.signal ?? new AbortController().signal;
-    const emit: EmitFn = input.emit ?? (() => {});
-
-    const run = await runWithSalvage(
-        agent,
-        [{ role: "user", content: prompt }],
-        input.session,
-        {
-            provider: input.provider,
-            signal,
-            emit,
-            usageRecorder: input.usageRecorder,
-            toolOutputStore: input.toolOutputStore,
-            pause: input.pause,
-        },
-        {
-            tools: [SUBMIT_SYNTHESIS_TOOL_ID, REPORT_BLOCKER_TOOL_ID],
-            nudge:
-                "You ended without an accepted synthesis. You MUST call " +
-                "submit_synthesis with the final synthesis now, or report_blocker " +
-                "if the run produced nothing synthesizable. Do not reply with prose.",
-            hasOutcome: (steps) => acceptedSynthesisOf(steps) !== undefined || blockerOf(steps) !== null,
-        },
-    );
-
-    const accepted = acceptedSynthesisOf(run.steps);
-    if (accepted !== undefined) {
-        // The model never types the run id: the host stamps the id of its own run.
-        return { kind: "synthesis", synthesis: { runId: input.runId, ...accepted } };
-    }
-    const blocker = blockerOf(run.steps);
-    if (blocker !== null) {
-        return { kind: "skipped", reason: blocker.reason };
-    }
-    if (signal.aborted) {
-        throw new Error("Run synthesis was cancelled.");
-    }
-    throw new Error("Run synthesis completed without a terminal tool call — the synthesizer " + "did not call submit_synthesis or report_blocker.");
 }
 
 // ── Disk I/O — load summaries + persist synthesis ───────────────────
@@ -693,21 +434,11 @@ export function formatSynthesisEmbeddingText(synthesis: RunSynthesis): string {
 
 // ── Prompt builder ──────────────────────────────────────────────────
 
-/** The first message of the synthesizer: the narrative of the plan and the summary of each step. */
-export function synthesizerSeedOf(planNarrative: string, summaries: readonly StepSummary[], methods: readonly RunStepMethods[] = []): string {
-    const summaryBlock = summaries.map((s) => `### ${s.stepId} (${s.agentId})\n\n${s.markdown}`).join("\n\n---\n\n");
-
-    const sections = ["## Analytical Narrative", planNarrative, "", "## Step Summaries", summaryBlock];
-    const methodBlock = methodSourcesBlock(methods);
-    if (methodBlock.length > 0) sections.push("", methodBlock);
-    return sections.join("\n");
-}
-
 /**
  * The method sources of each step, for the method references of the synthesis: the templates with their
  * methods, and each source with its citation key. A step with no keyed source is absent.
  */
-function methodSourcesBlock(methods: readonly RunStepMethods[]): string {
+export function methodSourcesBlock(methods: readonly RunStepMethods[]): string {
     const blocks: string[] = [];
     // The seed lists the bounded display list of each step. The check reads the full list, thus a key past the bound passes too.
     for (const { stepId, methods: stepMethods } of methods) {

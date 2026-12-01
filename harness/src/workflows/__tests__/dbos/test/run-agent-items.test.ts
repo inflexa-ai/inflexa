@@ -1,0 +1,312 @@
+/**
+ * The events of a run as items of the inbox of its run agent, and the report of the run agent in each subscribed thread,
+ * against the real engine. The production parent (`runExecuteAnalysisBody`) runs over a stubbed deps bundle, and each
+ * child is a stub workflow that settles its step at once with the status that the case names. The run agent is a stub
+ * too: the wake of its thread after the end of the steps sends the outcome that the case names.
+ */
+
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { DBOS } from "@dbos-inc/dbos-sdk";
+import { okAsync } from "neverthrow";
+
+import { setupDbosForTests, type DbosTestRig } from "../../../../__tests__/setup/dbos.js";
+import { makeLocalAuth } from "../../../../auth/local-auth-context.js";
+import { RUN_AGENT_OUTCOME_TOPIC, type RunAgentOutcome } from "../../../../agents/run-agent-turn.js";
+import { runAgentHandleOf } from "../../../../agents/run-agent.js";
+import { withTransaction } from "../../../../lib/db-result.js";
+import { insertRunAgent, runAgentThreadIdOf } from "../../../../state/agent-instances.js";
+import { decisionsOf } from "../../../../state/run-decisions.js";
+import { defaultKindRegistry, renderItems } from "../../../../inbox/kinds.js";
+import { takeItems } from "../../../../inbox/items.js";
+import { unwrapOrThrow } from "../../../../lib/result.js";
+import { createWorkingMemory } from "../../../../memory/working-memory.js";
+import { unusedChatProvider } from "../../../../providers/__fixtures__/chat-provider.js";
+import type { AnalysisStep } from "../../../../schemas/workflow-state.js";
+import { insertRun, upsertAnalysis } from "../../../../state/index.js";
+import { subscribeThread } from "../../../../state/run-subscriptions.js";
+import { stepSummaryPaths } from "../../../../workspace/paths.js";
+import { runExecuteAnalysisBody, type ExecuteAnalysisDeps, type ExecuteAnalysisResult } from "../../../execute-analysis.js";
+import type { SandboxStepInput, SandboxStepResult } from "../../../sandbox-step.js";
+
+if (DBOS.isInitialized()) {
+    await DBOS.shutdown();
+}
+
+type RunCase = {
+    readonly analysisId: string;
+    readonly outcomes: Readonly<Record<string, "complete" | "blocked">>;
+    readonly woken: string[];
+    /** The thread of the run agent of the run. */
+    readonly runThreadId: string;
+    /** What the run agent sends when the steps end. */
+    readonly outcome: RunAgentOutcome;
+    readonly synthesisEnabled: boolean;
+};
+
+const cases = new Map<string, RunCase>();
+let rig: DbosTestRig;
+let workspaceRoot: string;
+const kinds = defaultKindRegistry();
+
+function caseRunId(current: RunCase): string {
+    const found = [...cases.entries()].find(([, value]) => value === current);
+    if (found === undefined) throw new Error("no run of the case");
+    return found[0];
+}
+
+function caseOf(runId: string): RunCase {
+    const found = cases.get(runId);
+    if (found === undefined) throw new Error(`no case for the run ${runId}`);
+    return found;
+}
+
+const sandboxStep = DBOS.registerWorkflow(
+    async (input: SandboxStepInput): Promise<SandboxStepResult> => {
+        const status = caseOf(input.runId).outcomes[input.stepId] ?? "complete";
+        return Promise.resolve(
+            status === "complete"
+                ? { status, durationMs: 1, finishReason: null, error: null }
+                : { status, durationMs: 1, finishReason: null, error: "The count matrix has no gene ids." },
+        );
+    },
+    { name: "run-items-sandbox-step" },
+);
+
+function parentDeps(current: RunCase): ExecuteAnalysisDeps {
+    return {
+        pool: rig.pool,
+        provider: unusedChatProvider(),
+        embedding: { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [0, 0, 0])) },
+        sandboxStepCallable: sandboxStep,
+        resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot),
+        workingMemory: createWorkingMemory(rig.pool),
+        synthesisModel: "test-model",
+        runCharge: { open: () => okAsync(undefined), close: () => okAsync(undefined) },
+        runAuthorizer: {
+            authorize() {
+                throw new Error("runAuthorizer.authorize not exercised");
+            },
+            revoke: () => okAsync(undefined),
+            revokeByMandateId: () => okAsync(undefined),
+            suspend: () => okAsync(undefined),
+            renew: () => okAsync(undefined),
+        },
+        runItems: {
+            kinds,
+            wake: async (threadId) => {
+                current.woken.push(threadId);
+                // The stub run agent ends the run when the steps ended: its turn sends the outcome.
+                if (threadId !== current.runThreadId) return;
+                const { rows } = await rig.pool.query("SELECT 1 FROM cortex_inbox_items WHERE thread_id = $1 AND kind = 'run.steps.ended'", [threadId]);
+                if (rows.length === 0) return;
+                await rig.pool.query("UPDATE cortex_analysis_threads SET run_outcome = $2 WHERE thread_id = $1", [threadId, current.outcome.status]);
+                await DBOS.send(caseRunId(current), current.outcome, RUN_AGENT_OUTCOME_TOPIC, `outcome:${caseRunId(current)}`);
+            },
+        },
+    };
+}
+
+function planStep(id: string): AnalysisStep {
+    return {
+        id,
+        name: id,
+        track: "T1",
+        step_type: "analysis",
+        question: "noop",
+        acceptance_criteria: ["noop"],
+        depends_on: [],
+        status: "pending",
+        agent: "analyst",
+        maxSteps: 10,
+    };
+}
+
+const parent = DBOS.registerWorkflow(
+    async (input: { analysisId: string; planId: string }): Promise<ExecuteAnalysisResult> => {
+        const runId = DBOS.workflowID;
+        if (runId === undefined) throw new Error("the run has no workflow id");
+        const current = caseOf(runId);
+        const stepIds = Object.keys(current.outcomes);
+        return runExecuteAnalysisBody(
+            {
+                analysisId: input.analysisId,
+                planId: input.planId,
+                planSummary: "test plan",
+                threadId: "chat-1",
+                steps: stepIds.map((id) => ({ id, depends_on: [] })),
+                planStepById: Object.fromEntries(stepIds.map((id) => [id, planStep(id)])),
+                agentByStepId: Object.fromEntries(stepIds.map((id) => [id, "analyst"])),
+                synthesisEnabled: current.synthesisEnabled,
+                runSession: {
+                    identity: { user: "u-1" },
+                    scope: { kind: "analysis", analysisId: input.analysisId, threadId: "chat-1" },
+                    provenance: { agentId: "executeAnalysis", callPath: ["executeAnalysis"] },
+                    runFrame: { runId },
+                    auth: makeLocalAuth(),
+                },
+            },
+            parentDeps(current),
+        );
+    },
+    { name: "run-items-execute-analysis" },
+);
+
+beforeAll(async () => {
+    rig = await setupDbosForTests("run_items");
+    workspaceRoot = await mkdtemp(join(tmpdir(), "cortex-run-items-"));
+    if (!DBOS.isInitialized()) await DBOS.launch();
+});
+
+afterAll(async () => {
+    await rig.drop();
+    await rm(workspaceRoot, { recursive: true, force: true });
+});
+
+/** Run one plan to its end, with the threads subscribed before the start. */
+async function run(
+    prefix: string,
+    outcomes: RunCase["outcomes"],
+    subscribers: Readonly<Record<string, "wake" | "observe">>,
+    agent: { readonly outcome: RunAgentOutcome; readonly synthesisEnabled?: boolean } = { outcome: REPORTED },
+): Promise<RunCase & { runId: string }> {
+    const runId = rig.nextWorkflowId(`${prefix}-`);
+    const analysisId = `a-${runId}`;
+    const planId = `plan-${runId}`;
+    (await upsertAnalysis(rig.pool, analysisId, null))._unsafeUnwrap();
+    await rig.pool.query(`INSERT INTO cortex_plans (plan_id, analysis_id, plan, parent_plan_id, created_at) VALUES ($1, $2, $3::jsonb, NULL, $4)`, [
+        planId,
+        analysisId,
+        JSON.stringify({ steps: [] }),
+        new Date().toISOString(),
+    ]);
+    (await insertRun(rig.pool, { runId, analysisId, planId, workflowName: "executeAnalysis" }))._unsafeUnwrap();
+    unwrapOrThrow(await withTransaction(rig.pool, "test.runAgent", (client) => insertRunAgent(client, { runId, analysisId, userId: "u-1" })));
+    for (const [threadId, mode] of Object.entries(subscribers))
+        unwrapOrThrow(await subscribeThread(rig.pool, { runId, threadId: `${threadId}-${runId}`, mode }));
+    const current: RunCase = {
+        analysisId,
+        outcomes,
+        woken: [],
+        runThreadId: runAgentThreadIdOf(runId),
+        outcome: agent.outcome,
+        synthesisEnabled: agent.synthesisEnabled ?? false,
+    };
+    cases.set(runId, current);
+    // A run with a synthesis needs the summary of a step on disk.
+    if (current.synthesisEnabled)
+        for (const stepId of Object.keys(outcomes)) {
+            const [path] = stepSummaryPaths(runId, stepId);
+            await mkdir(join(workspaceRoot, path, ".."), { recursive: true });
+            await writeFile(join(workspaceRoot, path), `# ${stepId}\nThe step found 412 genes.\n`);
+        }
+    // A run whose run agent failed ends its workflow with an error, after its terminal block.
+    await (await DBOS.startWorkflow(parent, { workflowID: runId })({ analysisId, planId })).getResult().catch((error: unknown) => {
+        if (agent.outcome.status !== "failed") throw error;
+    });
+    return { ...current, runId };
+}
+
+type ItemRow = { kind: string; wake: boolean; count: number; payload: Record<string, unknown> };
+
+async function itemsOf(threadId: string): Promise<ItemRow[]> {
+    const { rows } = await rig.pool.query<ItemRow>("SELECT kind, wake, count, payload FROM cortex_inbox_items WHERE thread_id = $1 ORDER BY seq", [threadId]);
+    return rows;
+}
+
+/** The report of an ad hoc run: the result of its step. */
+const REPORTED: RunAgentOutcome = {
+    status: "reported",
+    reason: "The step found 412 genes at FDR 0.05. Its summary is at runs/x/s1/summary.md.",
+    findings: [],
+    text: "The step found 412 genes at FDR 0.05.",
+};
+
+describe("the items of the run agent", () => {
+    it("puts each submitted summary into one coalesced item that wakes nothing, wakes the run agent at the end of the steps, and reports to the launching thread", async () => {
+        const done = await run("all-done", { s1: "complete", s2: "complete", s3: "complete" }, { chat: "wake" });
+        const chat = `chat-${done.runId}`;
+
+        const agentItems = await itemsOf(done.runThreadId);
+        expect(agentItems.map((item) => [item.kind, item.wake, item.count])).toEqual([
+            ["step.submitted", false, 3],
+            ["run.steps.ended", true, 1],
+        ]);
+        expect(agentItems[1]?.payload).toMatchObject({ runId: done.runId, synthesis: false, summaries: false, failed: [] });
+        // No step event reaches the chat: the report of the run agent is its one item.
+        const chatItems = await itemsOf(chat);
+        expect(chatItems.map((item) => [item.kind, item.wake])).toEqual([["agent.report", true]]);
+        expect(chatItems[0]?.payload).toMatchObject({ from: runAgentHandleOf(done.runId), runId: done.runId });
+        expect(chatItems[0]?.payload.text).toEqual(expect.stringContaining("412 genes"));
+        // The submits wake nothing: the run agent wakes once, at the end of the steps, and the chat wakes once for the report.
+        expect(done.woken).toEqual([done.runThreadId, chat]);
+
+        const taken = unwrapOrThrow(await takeItems(rig.pool, done.runThreadId, { turnId: "turn-1", step: "opening" }));
+        const rendered = renderItems(kinds, taken).map((item) => item.text);
+        expect(rendered[0]).toContain(`[run ${done.runId}] A step submitted its summary.`);
+        expect(rendered[0]).toContain("(This notification occurred 3 times.)");
+        expect(rendered[1]).toContain("This run has no synthesis. End the run with report");
+    });
+
+    it("wakes the run agent for a reported blocker, and gives an observer the report with no wake", async () => {
+        const partial = await run("blocked", { s1: "complete", s2: "blocked" }, { chat: "wake", watcher: "observe" });
+        const watcher = `watcher-${partial.runId}`;
+
+        const agentItems = await itemsOf(partial.runThreadId);
+        expect(agentItems.find((item) => item.kind === "step.reported")).toMatchObject({
+            wake: true,
+            payload: { runId: partial.runId, stepId: "s2", reason: "The count matrix has no gene ids." },
+        });
+        expect((await itemsOf(watcher)).map((item) => [item.kind, item.wake])).toEqual([["agent.report", false]]);
+        expect(partial.woken).not.toContain(watcher);
+    });
+
+    it("fails the run when the run agent failed, and puts run.failed that names the run agent", async () => {
+        const failed = await run(
+            "agent-failed",
+            { s1: "complete" },
+            { chat: "wake" },
+            {
+                outcome: { status: "failed", reason: "The model provider refused each request.", findings: [], text: "" },
+            },
+        );
+
+        const { rows } = await rig.pool.query<{ status: string }>("SELECT status FROM cortex_runs WHERE run_id = $1", [failed.runId]);
+        expect(rows[0]?.status).toBe("failed");
+        const chatItems = await itemsOf(`chat-${failed.runId}`);
+        expect(chatItems.map((item) => item.kind)).toEqual(["run.failed"]);
+        expect(chatItems[0]?.payload).toMatchObject({ agent: runAgentHandleOf(failed.runId) });
+        expect(unwrapOrThrow(await decisionsOf(rig.pool, failed.runId))).toEqual([]);
+    });
+
+    it("records the synthesis of the run agent on the synthesis row and on the run row", async () => {
+        const produced = await run(
+            "produced",
+            { s1: "complete" },
+            { chat: "wake" },
+            {
+                synthesisEnabled: true,
+                outcome: {
+                    status: "produced",
+                    findings: [{ title: "Interferon response", confidence: "high" }],
+                    text: "The synthesis is ready.",
+                    synthesisPath: "runs/x/synthesis.json",
+                },
+            },
+        );
+
+        const { rows } = await rig.pool.query<{ status: string; synthesis_status: string }>(
+            "SELECT status, synthesis_status FROM cortex_runs WHERE run_id = $1",
+            [produced.runId],
+        );
+        expect(rows[0]).toMatchObject({ status: "completed", synthesis_status: "produced" });
+        const synthesisRow = await rig.pool.query<{ status: string; agent_id: string }>(
+            "SELECT status, agent_id FROM cortex_step_executions WHERE run_id = $1 AND step_id = 'synthesis'",
+            [produced.runId],
+        );
+        expect(synthesisRow.rows[0]).toMatchObject({ status: "completed", agent_id: "runner" });
+    });
+});

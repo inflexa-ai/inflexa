@@ -399,7 +399,7 @@ export type StepUsagePart = {
 
 /**
  * Emitted when a step agent declares it cannot fulfil its step via
- * `report_blocker` (see the harness-sandbox-agents spec). A blocked step has no deliverables; the
+ * `report` (see the harness-sandbox-agents spec). A blocked step has no deliverables; the
  * reason surfaces in the run side panel.
  */
 export type StepBlockedPart = {

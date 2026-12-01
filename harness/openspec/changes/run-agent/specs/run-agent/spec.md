@@ -220,12 +220,12 @@ The prompts MUST state that the plan was approved, thus a question is rare. An a
 
 ### Requirement: An ask with a fallback continues at its deadline
 
-An ask with a fallback MUST wait until the deadline `runAskFallbackSeconds`, a host setting with the default 3600. At the deadline, the call MUST give the fallback as the answer, with the note that nobody answered.
+An ask with a fallback MUST wait until the deadline `runAskFallbackSeconds`, a host setting with the default 86400 (24 hours). At the deadline, the call MUST give the fallback as the answer, with the note that nobody answered.
 
 #### Scenario: Nobody answers an ask with a fallback
 
 - **GIVEN** a run agent that asks with the fallback "use the default minimum count"
-- **WHEN** one hour passes with no answer
+- **WHEN** 24 hours pass with no answer
 - **THEN** the call gives the fallback, the run agent continues, and the run records `fallback_applied`
 
 ### Requirement: An ask with no fallback blocks its branch

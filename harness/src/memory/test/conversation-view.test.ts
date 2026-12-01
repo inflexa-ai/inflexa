@@ -57,7 +57,7 @@ function exchange(id: string): ModelMessage[] {
     );
 }
 
-const record = (text: string): ModelMessage => contextRecordMessage("run-activity", `[Run Activity]\n${text}`);
+const record = (text: string): ModelMessage => contextRecordMessage("agent-roster", `[Agent Roster]\n${text}`);
 
 describe("conversationView", () => {
     it("gives each message of a list with no marker, and each index as its source", () => {

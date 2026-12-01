@@ -194,6 +194,21 @@ export function isTemplateStep(step: Pick<AnalysisStep, "kind">): boolean {
     return step.kind === "template";
 }
 
+/** The brief of the run agent of a run of the plan: the goal, what matters, the limits, and the latitude. */
+export const RunnerBriefSchema = z.object({
+    goal: z.string().min(1).describe("What the run must achieve, in one or two sentences, in the words of the request."),
+    matters: z.array(z.string().min(1)).describe("What matters most in the results, for example a contrast, an effect size, or a deliverable."),
+    limits: z.array(z.string().min(1)).describe("What the run must not do, for example a method that the user refused."),
+    latitude: z
+        .enum(["fixed", "adapt"])
+        .describe(
+            "fixed: the runner answers facts and accepts blockers, and it changes no setting or method of a step. Give it to a plan of template steps or of fixed methods. " +
+                "adapt: the runner can also change a setting or a method of a step, within the question and the acceptance criteria of the step. Give it to a plan for an open goal.",
+        ),
+});
+
+export type RunnerBrief = z.infer<typeof RunnerBriefSchema>;
+
 export const AnalysisPlanSchema = z.object({
     // Optional on the persistence schema so historical plans (pre-title) still
     // parse on the read side. `PlannerPlanSchema` re-requires it for new plans.
@@ -220,6 +235,9 @@ export const AnalysisPlanSchema = z.object({
         .describe(
             "The view of each claim that a step cites, one per claim id and snapshot, as the host saved it with the plan. Absent when no step cites a claim of a knowledge answer.",
         ),
+    runner_brief: RunnerBriefSchema.optional().describe(
+        "The brief of the run agent of a run of the plan. Absent on an ad hoc plan and on a plan before the run agent.",
+    ),
 });
 
 // ── Suspension Payload ──────────────────────────────────────────────

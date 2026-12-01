@@ -12,7 +12,7 @@ import type { WorkingMemoryStore } from "../../memory/working-memory.js";
 import { emptyWorkingMemory } from "../../memory/working-memory.js";
 
 const WM_RENDER = "# Working Memory\n\n## Goal\n\n_none yet_\n";
-const RUN_ACTIVITY = "[Run Activity]\nNo runs are currently running or suspended.";
+const ROSTER = "[Agent Roster]\nThe agents of this conversation. Each one keeps its context between your messages.\n- planner-1: idle, 1 report(s)";
 
 function stubHistory(window: ModelMessage[]): ThreadHistory {
     const unreachable = (): never => {
@@ -78,14 +78,14 @@ describe("assembleMessages", () => {
             analysisId: "analysis-1",
             userInput: "what is BRCA1?",
             analysisContext: "RNA-seq of tumor vs normal.",
-            runActivityContext: RUN_ACTIVITY,
+            rosterContext: ROSTER,
             history: stubHistory(window),
             workingMemory: stubWorkingMemory(),
         });
 
         expect(history).toEqual(window);
         expect(userMessage.content).toBe("what is BRCA1?");
-        expect(contextRecords.map(contentText)).toEqual(["[Analysis Context]\nRNA-seq of tumor vs normal.", RUN_ACTIVITY, `[Working Memory]\n${WM_RENDER}`]);
+        expect(contextRecords.map(contentText)).toEqual(["[Analysis Context]\nRNA-seq of tumor vs normal.", ROSTER, `[Working Memory]\n${WM_RENDER}`]);
     });
 
     test("the assembled sequence is a valid Anthropic message sequence", async () => {
@@ -95,7 +95,7 @@ describe("assembleMessages", () => {
             analysisId: "analysis-1",
             userInput: "hello",
             analysisContext: null,
-            runActivityContext: RUN_ACTIVITY,
+            rosterContext: ROSTER,
             history: stubHistory([]),
             workingMemory: stubWorkingMemory(),
         });
@@ -113,7 +113,7 @@ describe("assembleMessages", () => {
             analysisId: "a",
             userInput: "my key is AKIAIOSFODNN7EXAMPLE keep it safe",
             analysisContext: null,
-            runActivityContext: RUN_ACTIVITY,
+            rosterContext: ROSTER,
             history: stubHistory([]),
             workingMemory: stubWorkingMemory(),
         });
@@ -130,7 +130,7 @@ describe("assembleMessages", () => {
             analysisId: "a",
             userInput: `align this sequence ${fortyMer} please`,
             analysisContext: null,
-            runActivityContext: RUN_ACTIVITY,
+            rosterContext: ROSTER,
             history: stubHistory([]),
             workingMemory: stubWorkingMemory(),
         });
@@ -144,14 +144,14 @@ describe("assembleMessages", () => {
             analysisId: "analysis-1",
             userInput: "draft the summary",
             analysisContext: "RNA-seq of tumor vs normal.",
-            runActivityContext: RUN_ACTIVITY,
+            rosterContext: ROSTER,
             history: stubHistory([]),
             workingMemory: stubWorkingMemory(),
         });
 
         expect(contextRecords.length).toBe(2);
         expect(contentText(presentFirst(contextRecords))).toContain("[Analysis Context]");
-        expect(contentText(presentAt(contextRecords, 1))).toBe(RUN_ACTIVITY);
+        expect(contentText(presentAt(contextRecords, 1))).toBe(ROSTER);
     });
 
     test("a report thread loads a view that keeps the seed", async () => {
@@ -161,7 +161,7 @@ describe("assembleMessages", () => {
             analysisId: "analysis-1",
             userInput: "draft the summary",
             analysisContext: null,
-            runActivityContext: RUN_ACTIVITY,
+            rosterContext: ROSTER,
             history: seedKeepingHistory(),
             workingMemory: stubWorkingMemory(),
         });
@@ -176,7 +176,7 @@ describe("assembleMessages", () => {
             analysisId: "analysis-1",
             userInput: "draft the summary",
             analysisContext: null,
-            runActivityContext: RUN_ACTIVITY,
+            rosterContext: ROSTER,
             history: seedKeepingHistory(),
             workingMemory: stubWorkingMemory(),
         });
@@ -191,7 +191,7 @@ describe("assembleMessages", () => {
             analysisId: "analysis-1",
             userInput: "draft the summary",
             analysisContext: "RNA-seq of tumor vs normal.",
-            runActivityContext: RUN_ACTIVITY,
+            rosterContext: ROSTER,
             history: stubHistory([]),
             workingMemory: stubWorkingMemory(),
         });
@@ -209,7 +209,7 @@ describe("assembleMessages", () => {
             analysisId: "a",
             userInput: "continue",
             analysisContext: `context references ${secret}`,
-            runActivityContext: RUN_ACTIVITY,
+            rosterContext: ROSTER,
             history: stubHistory(window),
             workingMemory: stubWorkingMemory(),
         });
@@ -247,7 +247,7 @@ describe("assembleMessages", () => {
             analysisId: "analysis-1",
             userInput: "what happened?",
             analysisContext: null,
-            runActivityContext: RUN_ACTIVITY,
+            rosterContext: ROSTER,
             history: { ...stubHistory([]), loadRecent: () => okAsync(danglingWindow()) },
             workingMemory: stubWorkingMemory(),
             logger,
@@ -298,7 +298,7 @@ describe("assembleMessages", () => {
             analysisId: "analysis-1",
             userInput: "continue",
             analysisContext: null,
-            runActivityContext: RUN_ACTIVITY,
+            rosterContext: ROSTER,
             history: modelHistory(window),
             workingMemory: stubWorkingMemory(),
             logger,
@@ -317,7 +317,7 @@ describe("assembleMessages — context records", () => {
             analysisId: "analysis-1",
             userInput: "next question",
             analysisContext: "RNA-seq of tumor vs normal.",
-            runActivityContext: RUN_ACTIVITY,
+            rosterContext: ROSTER,
             history: { ...stubHistory([]), loadRecent: () => okAsync([...window]) },
             workingMemory: stubWorkingMemory(),
             ...overrides,
@@ -335,7 +335,7 @@ describe("assembleMessages — context records", () => {
     test("gives each kind after the user message, in order, when the window holds no record", async () => {
         const { history, contextRecords } = await assembleMessages(argsOver([]));
 
-        expect(kindsOf(contextRecords)).toEqual(["analysis-context", "run-activity", "working-memory"]);
+        expect(kindsOf(contextRecords)).toEqual(["analysis-context", "agent-roster", "working-memory"]);
         expect(history).toEqual([]);
         expect(contextRecords.every((record) => isSyntheticUserMessage(record))).toBe(true);
     });
@@ -371,7 +371,7 @@ describe("assembleMessages — context records", () => {
     test("gives no working-memory record on a report thread", async () => {
         const { contextRecords } = await assembleMessages(argsOver([], { threadType: "report" }));
 
-        expect(kindsOf(contextRecords)).toEqual(["analysis-context", "run-activity"]);
+        expect(kindsOf(contextRecords)).toEqual(["analysis-context", "agent-roster"]);
     });
 
     test("gives the empty-state text for an empty working memory", async () => {
@@ -383,6 +383,6 @@ describe("assembleMessages — context records", () => {
     test("gives no analysis-context record for a null context", async () => {
         const { contextRecords } = await assembleMessages(argsOver([], { analysisContext: null }));
 
-        expect(kindsOf(contextRecords)).toEqual(["run-activity", "working-memory"]);
+        expect(kindsOf(contextRecords)).toEqual(["agent-roster", "working-memory"]);
     });
 });

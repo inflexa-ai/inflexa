@@ -20,7 +20,7 @@ const ANALYSIS_B = "analysis-b";
  * declaration under it stops compiling — so "every type round-trips" cannot
  * quietly come to mean "every type this file happens to remember".
  */
-const THREAD_TYPES = ["conversation", "report", "planner", "analogy"] as const satisfies readonly ThreadType[];
+const THREAD_TYPES = ["conversation", "report", "planner", "analogy", "run", "step"] as const satisfies readonly ThreadType[];
 type _AllThreadTypesCovered = ThreadType extends (typeof THREAD_TYPES)[number] ? true : never;
 const _allThreadTypesCovered: _AllThreadTypesCovered = true;
 

@@ -417,7 +417,7 @@ function dropMarker(id: string, keptTurns: number): ModelMessage {
     return dropMarkerMessage({ kind: "drop", id, tokensBefore: 1_000, durationMs: 20, keptTurns });
 }
 
-const runRecord = (text: string): ModelMessage => contextRecordMessage("run-activity", `[Run Activity]\n${text}`);
+const runRecord = (text: string): ModelMessage => contextRecordMessage("agent-roster", `[Agent Roster]\n${text}`);
 
 describe("loadRecent view of the latest marker", () => {
     it("gives each row of a thread with no marker", async () => {
@@ -1034,7 +1034,7 @@ describe("writeTurn", () => {
 
     function opening(text = "run the comparison"): ConversationTurn {
         return {
-            modelMessages: [userText(text), contextRecordMessage("run-activity", "[Run Activity]\nNo runs are currently running or suspended.")],
+            modelMessages: [userText(text), contextRecordMessage("agent-roster", "[Agent Roster]\nNo runs are currently running or suspended.")],
             displayMessages: [display(`user-${text}`, "user", text)],
             author: "dr.chen@lab.example",
         };
@@ -1632,7 +1632,7 @@ describe("loadPage", () => {
         const opening: ConversationTurn = {
             modelMessages: [
                 userText("run the comparison"),
-                contextRecordMessage("run-activity", "[Run Activity]\nNo runs are currently running or suspended."),
+                contextRecordMessage("agent-roster", "[Agent Roster]\nNo runs are currently running or suspended."),
             ],
             displayMessages: [{ id: "user-1", role: "user", parts: [{ type: "text", text: "run the comparison", state: "done" }] }],
             author: "dr.chen@lab.example",

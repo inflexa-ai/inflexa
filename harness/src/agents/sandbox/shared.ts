@@ -43,7 +43,6 @@ import { createEditFileTool, createExecuteCommandTool, createWorkspaceMutator, c
 
 import { createReadToolOutputTool } from "../../tools/read-tool-output.js";
 import { createAcquireSandboxTool, createReleaseSandboxTool } from "../../tools/sandbox/lease-tools.js";
-import { createReportBlockerTool } from "../../tools/sandbox/report-blocker.js";
 import { createSubmitFileMetadataTool, type FileMetadataCell } from "../../tools/sandbox/submit-file-metadata.js";
 
 import { toSandboxPath } from "../../workspace/paths.js";
@@ -94,11 +93,11 @@ export type SandboxAgentDeps = EnvironmentStorePaths & {
     /** Per-step coordinates resolved at the workflow body. */
     readonly step: SandboxStepCoords;
     /**
-     * The agent gets a `report_blocker` tool (see the harness-sandbox-agents spec), and the
-     * sandbox-step body selects the blocker from the recorded calls of the run. Omit for agents that
-     * have no terminal status to declare (such as the data profiler).
+     * The instance tools of a step of a run: `ask`, `progress`, `report`, and `submit` (see the
+     * harness-sandbox-agents spec). The step body makes them, and it selects the blocker and the summary from
+     * the recorded calls. Omit for an agent that is no step, such as the data profiler.
      */
-    readonly reportsBlocker?: boolean;
+    readonly stepTools?: readonly Tool[];
     /**
      * When present, the agent declares `submit_file_metadata` from its first request so the
      * tool list stays stable across continuations; the task masks it, the continuation unmasks it.
@@ -289,7 +288,7 @@ export function createSandboxAgent(deps: SandboxAgentDeps, spec: SandboxAgentSpe
             ? [createScanInputsTool({ workspaceFs: deps.workspaceFs, analysisId: deps.step.analysisId, lease: deps.step.lease })]
             : []),
         ...equipment.mcp.direct,
-        ...(deps.reportsBlocker === true ? [createReportBlockerTool()] : []),
+        ...(deps.stepTools ?? []),
         ...(deps.fileMetadata ? [createSubmitFileMetadataTool(deps.fileMetadata)] : []),
     ];
 

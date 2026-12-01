@@ -87,7 +87,13 @@ import {
     type StepFileMetadata,
 } from "../execution/post-step-pipeline.js";
 import { ProvenanceCollector } from "../provenance/collector.js";
-import { blockerOf } from "../tools/sandbox/report-blocker.js";
+import { blockerOf, createStepReportTool } from "../tools/sandbox/report-blocker.js";
+import { createSubmitStepSummaryTool, SUBMIT_STEP_SUMMARY_TOOL_ID } from "../tools/sandbox/submit-step-summary.js";
+import type { AgentInstances } from "../agents/instances.js";
+import { readInstance } from "../state/agent-instances.js";
+import { recordRunDecisionCounted, type Latitude } from "../state/run-decisions.js";
+import type { Tool } from "../tools/define-tool.js";
+import type { LoopInbox } from "../loop/run-loop.js";
 import { createFileMetadataCell, SUBMIT_FILE_METADATA_TOOL_ID, type FileMetadataCell } from "../tools/sandbox/submit-file-metadata.js";
 import { hasSuccessfulTemplateRun, RUN_TEMPLATE_TOOL_ID, type StepTemplate } from "../tools/knowledge/run-template.js";
 import type { AskGateway } from "../tools/approval/gateway.js";
@@ -131,6 +137,11 @@ export type SandboxStepInput = {
     readonly template?: StepTemplate;
     /** Topological level — persisted on `cortex_step_executions.wave`. */
     readonly level: number;
+    /**
+     * The step instance of the run agent: the thread of the step, the thread of the run agent, and the latitude of the
+     * run. The workflow is the one turn of the instance. Absent in the input of a step that started before the run agent.
+     */
+    readonly instance?: { readonly threadId: string; readonly runThreadId: string; readonly latitude: Latitude };
     /** User-content prompt the agent receives as its initial message. */
     readonly prompt: string;
     /** Sandbox image override; falls back to the child's configured default. */
@@ -161,7 +172,7 @@ export const TEMPLATE_NOT_RUN_REASON = "The step runs a template, and it ended w
 
 /** The text of the one follow-up request of a template step that ended with no successful run and no blocker. */
 const TEMPLATE_RUN_NUDGE =
-    "The step is not done: no run of the template ended with exit code 0. Run the template with `run_template`, and correct the inputs or the slot values when a run fails. When the template cannot do the step, call `report_blocker` with the reason.";
+    "The step is not done: no run of the template ended with exit code 0. Run the template with `run_template`, and correct the inputs or the slot values when a run fails. When the template cannot do the step, call `report` with the reason.";
 
 /** The requests of that follow-up: room to correct an input and run the template again. */
 const TEMPLATE_RUN_SALVAGE_REQUESTS = 8;
@@ -184,6 +195,8 @@ export type SandboxStepResult = {
      * result shape recovers without it.
      */
     readonly usage?: TokenUsageRollup;
+    /** True when the step submitted a summary. Absent in the result of a step that settled before the field. */
+    readonly summarized?: boolean;
 };
 
 // ── Step detail emit shapes ───────────────────────────────────────────
@@ -230,7 +243,7 @@ export type PostStepArtifacts = {
  * The parts of the step agent deps that do not change from step to step. The body adds the lease, the coordinates,
  * the lineage collector, and the output cells of the step.
  */
-export type StepAgentDeps = Omit<SandboxAgentDeps, "step" | "lineageCollector" | "reportsBlocker" | "fileMetadata" | "toolOutputStore">;
+export type StepAgentDeps = Omit<SandboxAgentDeps, "step" | "lineageCollector" | "stepTools" | "fileMetadata" | "toolOutputStore">;
 
 /**
  * Inversion of control: the parent supplies the live agent, the parent's
@@ -286,6 +299,8 @@ export type SandboxStepDeps = {
     readonly services: CatalogServices;
     /** The deps of the step agent that do not change from step to step. */
     readonly agentDeps: StepAgentDeps;
+    /** The agent instances: a step is an instance under the run agent of its run. Absent: the step has no `ask` and no `progress`. */
+    readonly instances?: AgentInstances;
     /**
      * Resolve the absolute directory of this step. The agent writes its work
      * directory under it, and the workspace mutate tools confine each write to
@@ -425,6 +440,14 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
         { name: "mark-running" },
     );
 
+    // The workflow is the one turn of the step instance: it claims the thread of the step, and it releases it at its end.
+    const stepInstance = await beginStepInstance(deps, input, childWorkflowId);
+    const releaseInstance = async (): Promise<void> => {
+        const instances = deps.instances;
+        if (stepInstance === undefined || instances === undefined) return;
+        await DBOS.runStep(() => instances.releaseTurn(stepInstance.threadId, childWorkflowId), { name: "step-instance.release" });
+    };
+
     // Each step part goes to the CHILD's own `"events"` stream. `DBOS.writeStream`
     // writes only to the stream of its own workflow, so the SSE route reads the
     // parent's stream plus every active child's, addressed by
@@ -495,7 +518,7 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
         {
             ...deps.agentDeps,
             lineageCollector,
-            reportsBlocker: true,
+            stepTools: await stepToolsOf(deps, input, stepInstance, childWorkflowId),
             fileMetadata,
             toolOutputStore: deps.toolOutputStore,
             step: {
@@ -551,6 +574,7 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
     const failStep = async (errorClass: "agent_loop" | "lineage_attestation", err: unknown): Promise<never> => {
         if (isWorkflowCancellation(err)) throw err;
         await tryRelease(logger, deps, childWorkflowId);
+        await releaseInstance();
         const durationMs = (await DBOS.now()) - startedAt;
         // The scrub below is deliberate and load-bearing, which makes this record
         // the ONLY account of why the step died — the thrown error carries just the
@@ -668,9 +692,11 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
             policy: {
                 mask: maskExcept(
                     declared.map((tool) => tool.id),
-                    [SUBMIT_FILE_METADATA_TOOL_ID],
+                    [SUBMIT_FILE_METADATA_TOOL_ID, SUBMIT_STEP_SUMMARY_TOOL_ID],
                 ),
             },
+            // A message of the run agent reaches the step at its next request.
+            inbox: stepInboxOf(deps, stepInstance, childWorkflowId),
             // A blocker ends the step: the agent declared that it cannot do the work.
             stopWhen: (done: readonly LoopStep[]) => blockerOf(done) !== null,
             pause: pause.afterFailure,
@@ -696,7 +722,7 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
                 input.template === undefined
                     ? await runLoop(agent, initial, session, loopOptions)
                     : await runWithSalvage(agent, initial, session, loopOptions, {
-                          tools: agent.tools.map((tool) => tool.id).filter((id) => id !== SUBMIT_FILE_METADATA_TOOL_ID),
+                          tools: agent.tools.map((tool) => tool.id).filter((id) => id !== SUBMIT_FILE_METADATA_TOOL_ID && id !== SUBMIT_STEP_SUMMARY_TOOL_ID),
                           nudge: TEMPLATE_RUN_NUDGE,
                           maxRequests: TEMPLATE_RUN_SALVAGE_REQUESTS,
                           stopWhen: (done) => blockerOf(done) !== null,
@@ -783,6 +809,7 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
     if (blockerOutcome || cappedOutEmpty || templateReason !== undefined) {
         const blockedReason = blockerOutcome?.reason ?? templateReason ?? CAPPED_OUT_EMPTY_REASON;
         await tryRelease(logger, deps, childWorkflowId);
+        await releaseInstance();
         const durationMs = (await DBOS.now()) - startedAt;
         await DBOS.runStep(
             async () => {
@@ -936,8 +963,9 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
     await emitActivity("indexing", "Indexing outputs for search");
     await safeRun(logger, () => vectorIndexStepOutputs(deps, postCtx, postArtifacts), "post-step.vector-index");
 
-    // (9) release — the lease workflow removes the machine of the step.
+    // (9) release — the lease workflow removes the machine of the step, and the step instance ends its turn.
     await deps.leases.release(childWorkflowId);
+    await releaseInstance();
 
     // (10) mark-terminal + emit. The outcome metric is recorded inside the same
     // step as the ledger row: a replayed body reads the cached step and records
@@ -1012,7 +1040,59 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
         finishReason,
         error: null,
         usage: stepUsage,
+        summarized: summary !== undefined && summary.markdown.trim().length > 0,
     };
+}
+
+/** Claim the thread of the step instance for the workflow of the step, in a step. `undefined` for a step with no instance. */
+async function beginStepInstance(deps: SandboxStepDeps, input: SandboxStepInput, turnId: string): Promise<{ readonly threadId: string } | undefined> {
+    const instances = deps.instances;
+    const instance = input.instance;
+    if (instances === undefined || instance === undefined) return undefined;
+    await DBOS.runStep(async () => void (await instances.beginTurn(instance.threadId, turnId)), { name: "step-instance.begin" });
+    return { threadId: instance.threadId };
+}
+
+/** The inbox of the step instance: the messages of the run agent, taken at each step boundary. */
+function stepInboxOf(deps: SandboxStepDeps, stepInstance: { readonly threadId: string } | undefined, turnId: string): LoopInbox | undefined {
+    return stepInstance === undefined || deps.instances === undefined ? undefined : deps.instances.inboxOf(stepInstance.threadId, turnId, 0);
+}
+
+/**
+ * The instance tools of the step: `ask` and `progress` to the run agent, `report`, and `submit`. The report and the ask
+ * record the decisions of the run. A step with no instance gets `report` and `submit` only.
+ */
+async function stepToolsOf(
+    deps: SandboxStepDeps,
+    input: SandboxStepInput,
+    stepInstance: { readonly threadId: string } | undefined,
+    turnId: string,
+): Promise<Tool[]> {
+    const instance = input.instance;
+    const report = createStepReportTool(
+        instance === undefined
+            ? undefined
+            : async (reason, invocationId) => {
+                  unwrapOrThrow(
+                      await recordRunDecisionCounted(deps.pool, {
+                          runId: input.runId,
+                          callKey: `${instance.threadId}:${invocationId}`,
+                          kind: "step_report",
+                          stepId: input.stepId,
+                          actor: "step",
+                          latitude: instance.latitude,
+                          detail: { reason },
+                      }),
+                  );
+              },
+    );
+    const submit = createSubmitStepSummaryTool();
+    const instances = deps.instances;
+    if (instances === undefined || instance === undefined || stepInstance === undefined) return [report, submit];
+    const row = unwrapOrThrow(await readInstance(deps.pool, stepInstance.threadId));
+    if (row === null) return [report, submit];
+    const sendTools = instances.toolsFor(row, { turnId, generation: 1, step: { runId: input.runId, stepId: input.stepId, latitude: instance.latitude } });
+    return [...sendTools, report, submit];
 }
 
 /**

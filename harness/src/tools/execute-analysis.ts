@@ -19,6 +19,8 @@ import type { EnvironmentStorePaths } from "../config/environment-stores.js";
 import { DEFAULT_SANDBOX_MAX_STEPS } from "../config/resource-limits.js";
 import type { RunAuthorizer } from "../execution/run-authorizer.js";
 import { subscribeThread } from "../state/run-subscriptions.js";
+import { insertRunAgent } from "../state/agent-instances.js";
+import { defaultRunnerBrief, runAgentHandleOf } from "../agents/run-agent.js";
 import type { RunLauncher } from "../execution/run-launcher.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import { tryQuery, withTransaction, type DbError, type TransactionQuerier } from "../lib/db-result.js";
@@ -357,6 +359,10 @@ function workflowInput(
         agents: args.agents,
         runSession: args.runSession,
         synthesisEnabled: args.synthesisEnabled,
+        // A stored plan with no brief, and an ad hoc plan, give the run agent the request with no latitude to change a step.
+        runnerBrief:
+            plan.runner_brief ??
+            defaultRunnerBrief(plan.request ?? (args.synthesisEnabled ? plan.analytical_narrative : (plan.steps[0]?.question ?? plan.analytical_narrative))),
     };
 }
 
@@ -675,8 +681,14 @@ async function reservePlanRun(
                         },
                     );
                 })
-                // The subscription of the thread commits with the row of the run, thus the run never ends unseen.
-                .andThen((slot) => (slot.type === "reserved" ? subscribeLaunchingThread(client, runId, args.threadId).map(() => slot) : okAsync(slot))),
+                // The run agent and the subscription of the thread commit with the row of the run, thus the run never ends unseen.
+                .andThen((slot) =>
+                    slot.type === "reserved"
+                        ? insertRunAgent(client, { runId, analysisId: args.analysisId, userId: args.userId })
+                              .andThen(() => subscribeLaunchingThread(client, runId, args.threadId))
+                              .map(() => slot)
+                        : okAsync(slot),
+                ),
         );
         if (reserved.isErr()) return err({ type: "store_failed", cause: reserved.error });
         if (reserved.value.type === "stale") return refuseStaleView(reserved.value.view);
@@ -710,7 +722,11 @@ async function reserveAdHocRun(
                 workflowName: "executeAnalysis",
                 planId: args.planId,
                 userId: args.userId,
-            }).andThen((reserved) => subscribeLaunchingThread(client, reserved.row.runId, args.threadId).map(() => reserved)),
+            }).andThen((reserved) =>
+                insertRunAgent(client, { runId: reserved.row.runId, analysisId: args.analysisId, userId: args.userId })
+                    .andThen(() => subscribeLaunchingThread(client, reserved.row.runId, args.threadId))
+                    .map(() => reserved),
+            ),
         );
         if (reservation.isErr()) return err({ type: "store_failed", cause: reservation.error });
         return ok({ runId: reservation.value.row.runId, started: reservation.value.inserted });
@@ -817,7 +833,7 @@ function throwLaunchRefusal(refusal: Exclude<LaunchPlanRunRefusal, { type: "not_
 export function createExecuteAnalysisTool(
     deps: ExecuteAnalysisToolDeps,
     executors: readonly PlannerAgentMeta[],
-): Tool<ExecuteAnalysisToolInput, { runId: string; status: "in_progress" }> {
+): Tool<ExecuteAnalysisToolInput, { runId: string; agent: string; status: "in_progress" }> {
     const inputSchema = inputSchemaFor(executors);
     return defineTool({
         id: "execute_analysis",
@@ -826,7 +842,8 @@ export function createExecuteAnalysisTool(
             "Use mode=adhoc with the user's exact targeted computational request when they explicitly asked to run/compute/test/compare it; " +
             "that explicit request is consent and needs no synthetic-plan approval. If computation is merely your suggestion, ask first. " +
             "An ad hoc step runs on `analyst` unless `agent` names another agent, and it links the `packages` that you name. " +
-            "Returns runId with status=in_progress. The progress and the end of the run arrive in this conversation as notifications. " +
+            "Returns runId with status=in_progress, and the handle of the run agent that owns the run. Its asks, its notes, and its report arrive in this conversation as notifications. " +
+            "Send a question of why, or a change for the run, to the run agent with send_to_agent. " +
             "A plan that already has an active run returns that run, so a second run of one plan does not start. " +
             "The launch fails with an error, and no run starts, when the plan is not found or fails validation, when a package of the plan cannot link, or when the run is not authorized.",
         inputSchema,
@@ -887,7 +904,7 @@ export function createExecuteAnalysisTool(
             }
 
             await emitRunCard(launched.value.runId);
-            return ok({ runId: launched.value.runId, status: "in_progress" as const });
+            return ok({ runId: launched.value.runId, agent: runAgentHandleOf(launched.value.runId), status: "in_progress" as const });
         },
     });
 }

@@ -15,6 +15,7 @@
  *   - cortex.sandbox.machine.replaced{cause}      — counter, one per machine of a lease that went away
  *   - cortex.artifact.reconcile.dropped{agent_id}              — counter for missing manifest entries
  *   - cortex.artifact.reconcile.input_dropped{agent_id, reason} — counter for lineage input drops
+ *   - inflexa.run.decisions{kind, latitude, actor}             — counter, one per decision row of a run
  *
  * Every label is a bounded vocabulary: `status` is the terminal enum, `workflow`
  * names the workflow family, `agent_id` has about 15 values, `outcome` has
@@ -114,6 +115,7 @@ type Instruments = {
     readonly workPaused: UpDownCounter;
     readonly artifactReconcileDropped: Counter;
     readonly lineageInputDropped: Counter;
+    readonly runDecisions: Counter;
 };
 
 let instruments: Instruments | undefined;
@@ -193,6 +195,10 @@ function getInstruments(): Instruments {
                     "not content-attestable files of the analysis (directory reads, " +
                     "out-of-tree resolutions, paths absent at reconcile). Tagged by " +
                     "agent_id, reason.",
+            }),
+            runDecisions: meter.createCounter("inflexa.run.decisions", {
+                description: "Decisions of the runs: the asks, the answers, the fallbacks, the reports, and the departures. Tagged by kind, latitude, actor.",
+                unit: "{decision}",
             }),
         };
     }
@@ -368,4 +374,9 @@ export function recordLineageInputDropped(args: { readonly agentId: string; read
 export function __resetMetricsForTest(): void {
     instruments = undefined;
     countedExecs.clear();
+}
+
+/** Record one new decision row of a run. Call it with the write of the row, thus a replay that writes no row records nothing. */
+export function recordRunDecision(args: { readonly kind: string; readonly latitude: string; readonly actor: string }): void {
+    getInstruments().runDecisions.add(1, { kind: args.kind, latitude: args.latitude, actor: args.actor });
 }

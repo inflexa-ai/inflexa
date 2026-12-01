@@ -52,7 +52,7 @@ const ROLE_GROUPS: readonly { readonly role: string; readonly label: string }[] 
     { role: "planner", label: "Planner" },
     { role: "executor", label: "Executors" },
     { role: "profiler", label: "Profiler" },
-    { role: "synthesizer", label: "Synthesizer" },
+    { role: "run", label: "Runner" },
     { role: "analogy", label: "Analogy" },
     { role: "reporter", label: "Reporter" },
 ];
@@ -83,7 +83,10 @@ function countText(count: number, noun: string): string {
 export function agentItems(list: AgentList): SelectItem<string>[] {
     const rank = (agent: AgentView): number => (agent.active ? 0 : agent.kind === "custom" ? 1 : 2);
     const known = new Set(ROLE_GROUPS.map((group) => group.role));
-    const groups = [...ROLE_GROUPS, ...[...new Set(list.agents.map((agent) => agent.role))].filter((role) => !known.has(role)).map((role) => ({ role, label: role }))];
+    const groups = [
+        ...ROLE_GROUPS,
+        ...[...new Set(list.agents.map((agent) => agent.role))].filter((role) => !known.has(role)).map((role) => ({ role, label: role })),
+    ];
     return groups.flatMap(({ role, label }) =>
         list.agents
             .filter((agent) => agent.role === role)
@@ -101,7 +104,15 @@ export function agentItems(list: AgentList): SelectItem<string>[] {
                     `${countText(skills.length, "skill")}, ${countText(connectors.length, "connector")}, ${countText(mcp.length, "MCP server")}`,
                     ...(changed === undefined ? [] : [`changed ${changed}`]),
                 ].join(` ${GLYPHS.middot} `);
-                const item: SelectItem<string> = { value: agent.id, title: agent.id, prefix: agentMark(agent), hint, description, category: role, categoryLabel: label };
+                const item: SelectItem<string> = {
+                    value: agent.id,
+                    title: agent.id,
+                    prefix: agentMark(agent),
+                    hint,
+                    description,
+                    category: role,
+                    categoryLabel: label,
+                };
                 return agent.draft ? { ...item, tone: "warning" } : item;
             }),
     );
@@ -129,7 +140,8 @@ export function agentDetailLines(agent: AgentDetail): string[] {
 }
 
 /** A skill row, or a custom skill folder that the store leaves out, with its problem. */
-export type SkillChoice = { readonly kind: "skill"; readonly name: string } | { readonly kind: "problem"; readonly directory: string; readonly message: string };
+export type SkillChoice =
+    { readonly kind: "skill"; readonly name: string } | { readonly kind: "problem"; readonly directory: string; readonly message: string };
 
 /** The active agents that attach each skill, by skill name. An agent that is off or not chosen uses no skill. */
 export function skillUsers(agents: AgentList): ReadonlyMap<string, readonly string[]> {
@@ -174,18 +186,16 @@ export function skillItems(list: SkillList, agents: AgentList | undefined): Sele
         const used = users.get(skill.name);
         return { ...item, prefix: used === undefined ? GLYPHS.circleHollow : GLYPHS.circle, hint: usedByText(used) };
     });
-    const problems = list.problems.map(
-        (problem): SelectItem<SkillChoice> => ({
-            value: { kind: "problem", directory: problem.directory, message: problem.message },
-            title: problem.directory,
-            description: problem.message,
-            category: "problem",
-            categoryLabel: "Not loaded",
-            prefix: users === undefined ? undefined : "!",
-            hint: "not loaded",
-            tone: "warning",
-        }),
-    );
+    const problems = list.problems.map((problem): SelectItem<SkillChoice> => ({
+        value: { kind: "problem", directory: problem.directory, message: problem.message },
+        title: problem.directory,
+        description: problem.message,
+        category: "problem",
+        categoryLabel: "Not loaded",
+        prefix: users === undefined ? undefined : "!",
+        hint: "not loaded",
+        tone: "warning",
+    }));
     return [...skills, ...problems];
 }
 
@@ -214,13 +224,11 @@ export function connectorMenuItems(connector: ConnectorView): SelectItem<Connect
             title: "Endpoint",
             description: `${endpoint ?? "none"}${connector.endpoint === undefined ? " (default)" : ""}`,
         },
-        ...connector.slots.map(
-            (slot): SelectItem<ConnectorChoice> => ({
-                value: { kind: "slot", slot: slot.slot },
-                title: `Credential: ${slot.slot}`,
-                description: [slot.credential, slot.resolves ? "gives a value" : "no value", slot.required ? "required" : "optional"].join(` ${GLYPHS.middot} `),
-            }),
-        ),
+        ...connector.slots.map((slot): SelectItem<ConnectorChoice> => ({
+            value: { kind: "slot", slot: slot.slot },
+            title: `Credential: ${slot.slot}`,
+            description: [slot.credential, slot.resolves ? "gives a value" : "no value", slot.required ? "required" : "optional"].join(` ${GLYPHS.middot} `),
+        })),
     ];
 }
 
@@ -236,13 +244,11 @@ export type CredentialChoice = { readonly kind: "credential"; readonly name: str
 
 export function credentialItems(credentials: readonly CredentialView[]): SelectItem<CredentialChoice>[] {
     return [
-        ...credentials.map(
-            (credential): SelectItem<CredentialChoice> => ({
-                value: { kind: "credential", name: credential.name },
-                title: credential.name,
-                description: credentialSourceText(credential),
-            }),
-        ),
+        ...credentials.map((credential): SelectItem<CredentialChoice> => ({
+            value: { kind: "credential", name: credential.name },
+            title: credential.name,
+            description: credentialSourceText(credential),
+        })),
         { value: { kind: "add" }, title: `Add a credential${GLYPHS.ellipsis}`, pinned: true },
     ];
 }
@@ -274,7 +280,8 @@ export async function openAgents(ws: Workspace, opts: ClientOpts = DEFAULT_CLIEN
             onCancel={() => ws.closeDialog()}
             onSelect={(id: string) => {
                 void fetchAgent(id, opts).match(
-                    (agent) => ws.openDialog(() => <ResultsDialog title={agent.id} lines={agentDetailLines(agent)} emptyText="" onClose={() => ws.closeDialog()} />),
+                    (agent) =>
+                        ws.openDialog(() => <ResultsDialog title={agent.id} lines={agentDetailLines(agent)} emptyText="" onClose={() => ws.closeDialog()} />),
                     notifyError,
                 );
             }}
@@ -332,7 +339,12 @@ async function openSkillFiles(ws: Workspace, name: string, usedBy: string | unde
                 void fetchSkillFile(name, path, opts).match(
                     (file) =>
                         ws.openDialog(() => (
-                            <ResultsDialog title={`${name}/${path}`} lines={file.content.split("\n")} emptyText="(empty file)" onClose={() => ws.closeDialog()} />
+                            <ResultsDialog
+                                title={`${name}/${path}`}
+                                lines={file.content.split("\n")}
+                                emptyText="(empty file)"
+                                onClose={() => ws.closeDialog()}
+                            />
                         )),
                     notifyError,
                 );
@@ -432,7 +444,11 @@ async function openSlotCredentials(
     }
     const items: SelectItem<string>[] = [
         { value: SLOT_DEFAULT, title: `The credential "${slot}"`, description: "the default of the slot", pinned: true },
-        ...credentials.value.credentials.map((credential) => ({ value: credential.name, title: credential.name, description: credentialSourceText(credential) })),
+        ...credentials.value.credentials.map((credential) => ({
+            value: credential.name,
+            title: credential.name,
+            description: credentialSourceText(credential),
+        })),
     ];
     ws.openDialog(() => (
         <SelectDialog
@@ -480,7 +496,13 @@ export async function openCredentials(ws: Workspace, opts: ClientOpts = DEFAULT_
                         <PromptDialog
                             title="New credential"
                             placeholder="A name: lowercase letters, digits, hyphens, underscores"
-                            validate={(raw) => (names.has(raw.trim()) ? `The credential "${raw.trim()}" exists already.` : raw.trim().length === 0 ? "A name is required." : undefined)}
+                            validate={(raw) =>
+                                names.has(raw.trim())
+                                    ? `The credential "${raw.trim()}" exists already.`
+                                    : raw.trim().length === 0
+                                      ? "A name is required."
+                                      : undefined
+                            }
                             onCancel={() => ws.closeDialog()}
                             onSubmit={(raw) => {
                                 ws.closeDialog();
@@ -530,10 +552,13 @@ function openCredentialMenu(ws: Workspace, name: string, exists: boolean, opts: 
                         onSubmit={(raw) => {
                             ws.closeDialog();
                             const value = raw.trim();
-                            void putCredential(name, action === "env" ? { kind: "env", var: value } : { kind: "command", command: value }, opts).match((credential) => {
-                                notify({ kind: "info", text: `Set the credential "${credential.name}".` });
-                                refresh();
-                            }, notifyError);
+                            void putCredential(name, action === "env" ? { kind: "env", var: value } : { kind: "command", command: value }, opts).match(
+                                (credential) => {
+                                    notify({ kind: "info", text: `Set the credential "${credential.name}".` });
+                                    refresh();
+                                },
+                                notifyError,
+                            );
                         }}
                     />
                 ));

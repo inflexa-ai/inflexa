@@ -67,7 +67,7 @@ failed, set \`coverage\` to \`"queried_no_data"\` or \`"search_failed"\`
 respectively and record \`solutions: []\`.
 
 If you cannot complete phase 1 at all (e.g., the problem is empty or
-incoherent), call \`report_blocker\` with a one-line reason instead of
+incoherent), call \`report\` with a one-line reason instead of
 \`record_problem\`.
 
 ## Do NOT

@@ -90,6 +90,7 @@ import type { ThreadWatches } from "../app/thread-stream.js";
 import type { KindRegistry } from "../inbox/kinds.js";
 import { createWaitTool } from "../tools/wait.js";
 import type { AgentInstances } from "./instances.js";
+import { createRunAgentRole, type RunAgentDeps } from "./run-agent-turn.js";
 
 /** Canonical agent id — the single source of truth. */
 export const CONVERSATION_AGENT_ID = "conversation-agent" as const;
@@ -214,6 +215,8 @@ export type ConversationAgentDeps = EnvironmentStorePaths & {
     readonly waitCapSeconds?: number;
     /** The agent instances: the planner and the analogy agent of each thread. The assembly gives them. Absent: each call runs a fresh sub-agent. */
     readonly instances?: AgentInstances;
+    /** The run agents of the runs, which `send_to_agent` reaches after their run. The assembly gives them. Absent: no message reaches a run agent after its run. */
+    readonly runAgent?: RunAgentDeps;
 };
 
 /**
@@ -304,6 +307,7 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
         },
         deps.registerSubAgent,
     );
+    const runAgentRole = deps.runAgent === undefined ? undefined : createRunAgentRole(deps.runAgent, deps.registerSubAgent);
     // The calls of one reply that start an agent take their place in one order. Refer to `callInstance`.
     const agentCallOrder = createCallLock();
     const waitTool = deps.inbox === undefined ? undefined : createWaitTool({ pool, ...deps.inbox, capSeconds: deps.waitCapSeconds });
@@ -326,7 +330,7 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
         const analogyOn = agentOfRole(resolved, "analogy") !== undefined;
         // The agents of this conversation: a new one with `start_agent`, and a message to one with `send_to_agent`.
         const agentTools = createAgentTools({
-            roles: analogyOn ? [plannerRole, analogyRole] : [plannerRole],
+            roles: [plannerRole, ...(analogyOn ? [analogyRole] : []), ...(runAgentRole === undefined ? [] : [runAgentRole])],
             instances: deps.instances === undefined ? undefined : { instances: deps.instances, pool },
             order: agentCallOrder,
         });

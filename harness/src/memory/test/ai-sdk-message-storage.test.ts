@@ -84,7 +84,7 @@ describe("context records", () => {
     });
 
     it("is a synthetic message and no host record", () => {
-        const record = contextRecordMessage("run-activity", "[Run Activity]\nNo runs are currently running or suspended.");
+        const record = contextRecordMessage("agent-roster", "[Agent Roster]\nNo runs are currently running or suspended.");
 
         expect(record.role).toBe("user");
         expect(isSyntheticUserMessage(record)).toBe(true);

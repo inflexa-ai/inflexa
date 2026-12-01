@@ -4,6 +4,7 @@
 
 import type { ResultAsync } from "neverthrow";
 import type { QueryConfig } from "pg";
+import { z } from "zod";
 
 import type { TokenUsageRollup } from "../contracts/usage.js";
 import { tryMutation, tryQuery, type DbError } from "../lib/db-result.js";
@@ -241,6 +242,30 @@ export function cancelRunningStepExecutions(pool: Querier, runId: string, reason
         });
     });
 }
+
+/** The ended steps and the plan steps of each run, by run id, in one read. The reserved synthesis row is no step. */
+export function countEndedStepsByRuns(pool: StepRowQuerier, runIds: readonly string[]): ResultAsync<Map<string, { ended: number; total: number }>, DbError> {
+    return tryQuery("stepExecutions.countEndedStepsByRuns", async () => {
+        const counts = new Map<string, { ended: number; total: number }>();
+        if (runIds.length === 0) return counts;
+        const result = await pool.query({
+            text: `SELECT run_id,
+                          count(*) FILTER (WHERE status IN ('completed', 'failed', 'blocked', 'skipped', 'canceled'))::int AS ended,
+                          count(*)::int AS total
+                     FROM cortex_step_executions
+                    WHERE run_id = ANY($1::text[]) AND step_id <> 'synthesis'
+                    GROUP BY run_id`,
+            values: [[...runIds]],
+        });
+        for (const row of result.rows) {
+            const parsed = StepCountRowSchema.parse(row);
+            counts.set(parsed.run_id, { ended: parsed.ended, total: parsed.total });
+        }
+        return counts;
+    });
+}
+
+const StepCountRowSchema = z.object({ run_id: z.string(), ended: z.number(), total: z.number() });
 
 export function queryStepsByRun(pool: StepRowQuerier, runId: string): ResultAsync<StepExecutionRow[], DbError> {
     return tryQuery("stepExecutions.queryStepsByRun", async () => {

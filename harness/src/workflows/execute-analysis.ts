@@ -43,9 +43,13 @@
  *       `running`
  *     - a refusal of the `RunCharge.open` gate with the suspend flag pauses the
  *       run before any step starts, and the charge opens again after the resume
- *     - a failed model request of the synthesis with a cause of a pause waits in
- *       the loop of the synthesizer
- *  5. `synthesizeFindings` (single sequential block, no sandbox)
+ *  5. The run agent
+ *    - each dispatched step is an agent instance under the run agent of the run,
+ *      and the scheduler puts the events of the steps into the inbox of the run
+ *      agent: a submitted summary, a reported blocker, and a failed step
+ *    - when no step runs and none can start, the body puts `run.steps.ended`, and
+ *      it waits for the outcome of the run agent with no deadline: a synthesis, a
+ *      report with no synthesis, or a failure of the run agent
  *  6. `collectAndComplete` (terminal — runs on ALL paths)
  *     - determine final status from completed/cancelled/failed counts
  *     - update `cortex_runs.status` + `error`. When the write changes the row,
@@ -60,22 +64,22 @@
  *       failed write the row stays `running`, so the body records its run end as a
  *       workflow event for the run canceler
  *     - emit terminal stream part
- *     - puts `run.done` or `run.failed` into the inbox of each subscribed thread. It writes no message of
- *       a thread: a turn of the thread takes the item.
+ *    - puts the report of the run agent, or `run.failed`, into the inbox of each subscribed thread. It
+ *      writes no message of a thread: a turn of the thread takes the item.
  */
 
 import { runOutside } from "../background/promote.js";
-import type { ItemPayload } from "../inbox/items.js";
+import { putItem, type ItemPayload } from "../inbox/items.js";
 import type { KindRegistry } from "../inbox/kinds.js";
 import { putRunItem, type RunItemKind } from "../inbox/run-items.js";
-import type { WorkspaceFilesystem } from "../workspace/filesystem.js";
-import type { ScriptRuntime } from "../tools/script/run-script.js";
+import { putToSubscribers, RUN_AGENT_ID, runAgentHandleOf } from "../agents/run-agent.js";
+import { RUN_AGENT_OUTCOME_TOPIC, RunAgentOutcomeSchema, type RunAgentOutcome } from "../agents/run-agent-turn.js";
+import { runAgentOfRun, startStepInstance } from "../state/agent-instances.js";
 import { errorMessageOf } from "../lib/thrown.js";
 import { textOf } from "../lib/unknown-text.js";
 import { DBOS, type WorkflowHandle } from "@dbos-inc/dbos-sdk";
 import { DEFAULT_EXECUTOR_ID } from "../catalog/builtins.js";
 import type { AgentIdentity } from "../catalog/types.js";
-import type { RoleSetup } from "../catalog/equip.js";
 import { isWorkflowCancellation } from "../runtime/dbos.js";
 import { err, ok, type Result, type ResultAsync } from "neverthrow";
 import { mkdir } from "node:fs/promises";
@@ -91,7 +95,6 @@ import { deliverNotice, passGate, type GateRefusal } from "../lib/hooks.js";
 import type { Logger } from "../lib/logger.js";
 import { ATTR_INFLEXA_STEP_ID, stableSpan } from "../lib/otel-spans.js";
 import { recordRunCompleted, recordStepCompleted, stepOutcomeOf } from "../lib/metrics.js";
-import type { UsageRecorder } from "../billing/usage-recorder.js";
 import { describeDbError, withTransaction, type Connectable, type DbError } from "../lib/db-result.js";
 import { unwrapOrThrow } from "../lib/result.js";
 import {
@@ -109,22 +112,19 @@ import {
 } from "../state/index.js";
 import type { SynthesisStatus, UpdateStepExecutionInput } from "../state/index.js";
 import { addChatUsage, hasReportedUsage, type AgentRunUsage } from "../loop/metrics.js";
-import { flattenDataPart } from "../contracts/chat-frame.js";
-import type { PauseWaiter, RunCompletedPart, SynthesisPhase } from "../contracts/chat-parts.js";
+import type { PauseWaiter, RunCompletedPart } from "../contracts/chat-parts.js";
 import type { TokenUsageRollup } from "../contracts/usage.js";
-import { SYNTHESIS_AGENT_ID, loadStepSummariesFromDisk } from "../execution/run-synthesis.js";
+import { loadStepSummariesFromDisk, methodSourcesBlock, readRunSynthesis } from "../execution/run-synthesis.js";
+import { readRunMethods } from "../execution/run-methods.js";
 import { claimViewsOfGrounding } from "../execution/step-methods.js";
 import { MAX_UPSTREAM_ARTIFACTS, composeStepBriefing, emptyStepMemory, type StepBriefing, type UpstreamHandoff } from "../prompts/briefing.js";
 import type { WorkingMemoryStore } from "../memory/working-memory.js";
-import { isTemplateStep, type AnalysisStep, type ClaimView } from "../schemas/workflow-state.js";
+import { isTemplateStep, type AnalysisStep, type ClaimView, type RunnerBrief } from "../schemas/workflow-state.js";
 import type { ChatProvider, EmbeddingProvider } from "../providers/types.js";
 import type { TemplateSource } from "../tools/knowledge/client.js";
 import type { StepTemplate } from "../tools/knowledge/run-template.js";
 import { resolveTemplateContract } from "../tools/knowledge/template-binding.js";
 import type { ProvenanceSeam, RunProvenanceEvent } from "../provenance/seam.js";
-import type { ToolOutputStore } from "../loop/tool-output.js";
-import { withoutToolValues } from "../loop/tool-value.js";
-import type { EmitFn } from "../loop/types.js";
 import type { RunCharge, RunChargeOutcome } from "../billing/run-charge.js";
 import {
     SYNTHESIS_STEP_ID,
@@ -136,8 +136,6 @@ import {
     toSandboxPath,
     type ResolveWorkspaceRoot,
 } from "../workspace/paths.js";
-import { isChatDataPart, synthesisEmission } from "../sandbox/sandbox-step-translate.js";
-import { synthesizeRun } from "../app/synthesize-run.js";
 import { type PlanStep, computeTopologicalLevels, scheduleReady, validatePlanDag } from "./execute-analysis-scheduler.js";
 import { pauseAtGate, workPause, type WorkPause } from "./pause.js";
 import type { SandboxStepInput, SandboxStepResult } from "./sandbox-step.js";
@@ -194,6 +192,11 @@ export type ExecuteAnalysisInput = {
      * behavior for workflows persisted before this field existed.
      */
     readonly synthesisEnabled?: boolean;
+    /**
+     * The brief of the run agent of the run: the goal, what matters, the limits, and the latitude. Absent: the brief of a
+     * plan with no brief, the request of the plan with the latitude `fixed`.
+     */
+    readonly runnerBrief?: RunnerBrief;
     /**
      * Durable `RunSession` minted at the async edge by `executePlan`.
      * Carries the run-authorization credential, identity, scope, and `runFrame.runId`.
@@ -282,32 +285,22 @@ export type ExecuteAnalysisDeps = {
      */
     readonly runItems?: RunItemsDeps;
     readonly pool: Querier & Connectable;
-    /** Chat provider for the in-body literature-grounded synthesis. */
+    /** The chat provider of the run agent of each run. The body makes no model call. */
     readonly provider: ChatProvider;
-    /** Write-side embedder for indexing the run synthesis. */
+    /** The write-side embedder of the run agent, which indexes the synthesis. */
     readonly embedding: EmbeddingProvider;
     /** Registered child sandbox-step callable the body dispatches per step. */
     readonly sandboxStepCallable: SandboxStepCallable;
     /** Workspace-root resolution seam — run dir creation + synthesis disk reads. */
     readonly resolveWorkspaceRoot: ResolveWorkspaceRoot;
-    /** The read path of the workspace. The synthesizer reads the files of the run through it. */
-    readonly workspaceFs: WorkspaceFilesystem;
-    /** Model id for the synthesizer agent loop. */
+    /** The model of the run agent of each run. */
     readonly synthesisModel: string;
-    /** What the synthesizer of one run gets from the agent catalog, read when the synthesis starts. */
-    readonly synthesisSetup: () => Promise<RoleSetup>;
-    /** Where the VM of `run_script` comes from, for the lookups of the synthesizer. */
-    readonly scriptRuntime?: ScriptRuntime;
     /** Run-level billing-bracket seam (managed: external bracket; OSS: no-op). */
     readonly runCharge: RunCharge;
     /** The delays of the timer of an outage. Absent: the default of the pause. */
     readonly pauseRetryDelaysMs?: readonly number[];
     /** Run-authorization seam — the terminal path revokes through `revoke`. */
     readonly runAuthorizer: RunAuthorizer;
-    /** LLM usage-accounting seam for the in-body synthesizer loop; omitted falls back to the no-op recorder. */
-    readonly usageRecorder?: UsageRecorder;
-    /** The store of the loops of the run synthesis and of their read tools. */
-    readonly toolOutputStore?: ToolOutputStore;
     /**
      * The working memory of the analysis. The body only reads it: each step seed
      * carries the goal and the constraints as they are at the dispatch of that step.
@@ -419,8 +412,11 @@ type StepRuntimeMap = Map<string, { status: StepRuntimeStatus; durationMs?: numb
  */
 const DAG_DETAIL_PATCH = "dag-step-start-and-synthesis";
 
-/** The patch of the body that puts the events of the run into the inbox of each subscribed thread. */
-const RUN_ITEMS_PATCH = "run-items";
+/**
+ * The patch of the body of the run agent: the steps as instances of the run agent, the items of the run agent, and
+ * the wait for its outcome. A run that started before the run agent cannot finish in this version, and it fails at once.
+ */
+const RUN_AGENT_PATCH = "run-agent";
 
 export type RunItemsDeps = { readonly kinds: KindRegistry; readonly wake: (threadId: string) => Promise<void> };
 
@@ -529,7 +525,7 @@ function buildDagStatePart(args: {
         const entry: Record<string, unknown> = {
             id: SYNTHESIS_STEP_ID,
             name: "Synthesis",
-            agent: SYNTHESIS_AGENT_ID,
+            agent: RUN_AGENT_ID,
             status: synthesis.status,
             level: synthesisWaveOf(levels),
             dependsOn: input.steps.map((s) => s.id),
@@ -837,86 +833,133 @@ export function synthesisRowUpdate(outcome: { status: SynthesisStatus; reason: s
     }
 }
 
+// ── The run agent ───────────────────────────────────────────────────
+
+/** The longest single wait for the outcome of the run agent. The body waits again after it, thus the wait has no deadline. */
+const OUTCOME_WAIT_SECONDS = 24 * 3600;
+
 /**
- * Run-level literature-grounded synthesis (no sandbox). Returns the
- * quick-display findings for the run-completed card; empty when synthesis is
- * skipped or produced no synthesizable content. A genuine failure re-throws,
- * failing the run. It runs in the body of the run workflow: each read and
- * write is a step, each model call is a step, and each lookup call is a step.
- * Exported so integration tests can drive the wired synthesis
- * without a full parent body.
+ * Wait for the outcome of the run agent with no deadline. Each wait is one recorded `recv`, and the body waits again
+ * after a wait that ended with no message, thus a replay takes the same waits.
  */
-export function synthesizeFindings(args: {
-    analysisId: string;
-    runId: string;
-    completedSteps: readonly string[];
-    session: RunSession;
-    deps: ExecuteAnalysisDeps;
-    /** The pause of the run. The body of the run gives it, thus the synthesizer waits in place. */
-    pause?: WorkPause;
-}): Promise<{ findings: readonly RunFinding[]; synthesisStatus: Exclude<SynthesisStatus, "failed">; synthesisReason: string | null }> {
-    const { analysisId, runId, completedSteps, session, deps } = args;
-    const logger = (deps.logger ?? createNoopLogger()).named("executeAnalysis.synthesis");
-    // Observation is a diagnostic channel: a failed progress write is logged and never fails the synthesis.
-    let progressSeq = 0;
-    const writeProgressAlone = async (part: unknown, phase: SynthesisPhase): Promise<void> => {
-        try {
-            await DBOS.writeStream("events", part);
-        } catch (err) {
-            logger.warn("synthesis progress write failed (non-fatal)", { phase, ...logger.errorFields(err) });
-        }
-    };
-    const emit: EmitFn = (event) => {
-        const part = isChatDataPart(event)
-            ? flattenDataPart(event)
-            : {
-                  type: "data-loop-event" as const,
-                  data: { stepId: "synthesis", event: withoutToolValues(event) },
-              };
-        return DBOS.writeStream("events", part);
-    };
-    return synthesizeRun(
-        {
-            logger: deps.logger,
+async function waitForRunAgent(runId: string): Promise<RunAgentOutcome> {
+    for (;;) {
+        const message = await DBOS.recv<unknown>(RUN_AGENT_OUTCOME_TOPIC, OUTCOME_WAIT_SECONDS);
+        if (message === null) continue;
+        const parsed = RunAgentOutcomeSchema.safeParse(message);
+        if (parsed.success) return parsed.data;
+        return { status: "failed", reason: `The run ${runId} got an outcome that does not parse.`, findings: [], text: "" };
+    }
+}
+
+/** Put one event of a step into the inbox of the run agent, in a step keyed by the run and the step, and wake it when the event wakes. */
+async function putRunAgentItem(
+    deps: ExecuteAnalysisDeps,
+    runThreadId: string,
+    event: {
+        readonly runId: string;
+        readonly stepId: string;
+        readonly kind: "step.submitted" | "step.reported" | "step.failed";
+        readonly payload: ItemPayload;
+    },
+): Promise<void> {
+    const items = deps.runItems;
+    if (items === undefined) return;
+    const item = items.kinds.itemOf(event.kind, { threadId: runThreadId, source: `run:${event.runId}`, payload: event.payload });
+    await DBOS.runStep(async () => void unwrapOrThrow(await putItem(deps.pool, item)), { name: `run-agent.${event.kind}:${event.stepId}` });
+    if (item.wake) await wakeRunAgent(deps, runThreadId);
+}
+
+/** Wake the run agent thread outside the workflow, thus its turn is no child of the run. A failed wake is the work of the sweep. */
+async function wakeRunAgent(deps: ExecuteAnalysisDeps, runThreadId: string): Promise<void> {
+    const items = deps.runItems;
+    if (items === undefined) return;
+    await runOutside(() => items.wake(runThreadId)).catch((error: unknown) => {
+        const logger = (deps.logger ?? createNoopLogger()).named("executeAnalysis");
+        logger.warn("the wake of the run agent failed", { runThreadId, ...logger.errorFields(error) });
+    });
+}
+
+/**
+ * Put the end of the steps into the inbox of the run agent: the completed steps and the steps with no result, whether
+ * a step submitted a summary, and the method sources of the completed steps. Gives whether a summary exists.
+ */
+async function putStepsEnded(
+    deps: ExecuteAnalysisDeps,
+    args: {
+        readonly input: ExecuteAnalysisInput;
+        readonly runId: string;
+        readonly runThreadId: string;
+        readonly completed: readonly string[];
+        readonly synthesisEnabled: boolean;
+    },
+): Promise<{ readonly summaries: boolean }> {
+    const { input, runId } = args;
+    const workspaceRoot = await deps.resolveWorkspaceRoot(input.analysisId);
+    const summaries = await loadStepSummariesFromDisk({ workspaceRoot, runId, completedSteps: args.completed, agentByStepId: input.agentByStepId });
+    const methods = unwrapOrThrow(
+        await readRunMethods({
             pool: deps.pool,
-            provider: deps.provider,
-            embedding: deps.embedding,
-            resolveWorkspaceRoot: deps.resolveWorkspaceRoot,
-            workspaceFs: deps.workspaceFs,
-            synthesisModel: deps.synthesisModel,
-            synthesisSetup: deps.synthesisSetup,
-            scriptRuntime: deps.scriptRuntime,
-            usageRecorder: deps.usageRecorder,
-            toolOutputStore: deps.toolOutputStore,
-        },
-        {
-            analysisId,
+            analysisId: input.analysisId,
             runId,
-            completedSteps,
-            // Stepped, exactly as a sandbox step's child input is. Synthesis owns a real row in the
-            // step-execution ledger (seeded and updated under `SYNTHESIS_STEP_ID` in the body below),
-            // so it lists as a step everywhere a run's steps are shown. Handing it the bare run session
-            // left every call it makes — the synthesizer loop and each sub-agent it dispatches —
-            // recorded against the run carrying no `stepId`, which made the one step in the list unable
-            // to report a figure the one that had just spent the most.
-            //
-            // It also puts the step id into the replay-stable `recordKey`, which is what it is for:
-            // synthesis and a plan step of the same run can no longer mint the same key from the same
-            // call path.
-            session: forStep(session, SYNTHESIS_STEP_ID),
-            emit,
-            pause: args.pause?.afterFailure,
-            durably: (name, run) => DBOS.runStep(run, { name }),
-            onProgress: async (phase, activity, extra = {}) => {
-                // The body checkpoints the clock and each write, thus a replay writes no entry again.
-                const seq = progressSeq++;
-                const at = new Date(await DBOS.now()).toISOString();
-                const parts = synthesisEmission(runId, SYNTHESIS_STEP_ID, seq, phase, activity, at, extra);
-                await writeProgressAlone(parts.progress, phase);
-                await writeProgressAlone(parts.entry, phase);
-            },
-        },
+            planId: input.planId,
+            stepIds: summaries.map((summary) => summary.stepId),
+        }),
     );
+    const completed = new Set(args.completed);
+    const items = deps.runItems;
+    if (items !== undefined) {
+        const item = items.kinds.itemOf("run.steps.ended", {
+            threadId: args.runThreadId,
+            source: `run:${runId}`,
+            payload: {
+                runId,
+                completed: [...args.completed],
+                failed: input.steps.map((step) => step.id).filter((id) => !completed.has(id)),
+                synthesis: args.synthesisEnabled,
+                summaries: summaries.length > 0,
+                methods: methodSourcesBlock(methods),
+            },
+        });
+        unwrapOrThrow(await putItem(deps.pool, item));
+    }
+    return { summaries: summaries.length > 0 };
+}
+
+/** Put the report of the run agent into the inbox of each subscribed thread, in a step, and wake the threads whose item wakes. */
+async function putRunReport(
+    deps: ExecuteAnalysisDeps,
+    itemsOn: boolean,
+    report: { readonly runId: string; readonly handle: string; readonly runThreadId: string; readonly outcome: RunAgentOutcome; readonly status: string },
+): Promise<void> {
+    const items = deps.runItems;
+    if (!itemsOn || items === undefined) return;
+    const { outcome } = report;
+    const text =
+        outcome.status === "produced"
+            ? `The run ${report.runId} is ${report.status}. ${outcome.text}`
+            : `The run ${report.runId} is ${report.status}, with no synthesis. ${outcome.text}`;
+    const payload: ItemPayload = {
+        from: report.handle,
+        instance: report.runThreadId,
+        generation: 1,
+        runId: report.runId,
+        text,
+        synthesisPath: outcome.synthesisPath ?? null,
+    };
+    const woken = await DBOS.runStep(
+        async () =>
+            unwrapOrThrow(
+                await putToSubscribers(deps.pool, items.kinds, {
+                    runId: report.runId,
+                    kind: "agent.report",
+                    source: `instance:${report.runThreadId}`,
+                    payload,
+                }),
+            ),
+        { name: "run-agent.report" },
+    );
+    for (const threadId of woken) await runOutside(() => items.wake(threadId)).catch(() => undefined);
 }
 
 // ── Workflow registration ────────────────────────────────────────────
@@ -947,7 +990,10 @@ export async function runExecuteAnalysisBody(input: ExecuteAnalysisInput, deps: 
     validatePlanDag(input.steps);
     const levels = computeTopologicalLevels(input.steps);
     // A body outside a workflow has no replay, thus it takes the new path.
-    const itemsOn = deps.runItems === undefined ? false : DBOS.isInWorkflow() ? await DBOS.patch(RUN_ITEMS_PATCH) : true;
+    if (DBOS.isInWorkflow() && !(await DBOS.patch(RUN_AGENT_PATCH))) {
+        throw new Error("The run started before the run agent, and this version of the harness cannot finish it. Start the plan again.");
+    }
+    const itemsOn = deps.runItems !== undefined;
 
     // (1) validateAndInit — create the run dir + open the charge. Inputs are
     // NOT materialized here: the embedder must have populated the workspace tree's
@@ -1030,7 +1076,7 @@ export async function runExecuteAnalysisBody(input: ExecuteAnalysisInput, deps: 
                 stepId: SYNTHESIS_STEP_ID,
                 analysisId: input.analysisId,
                 wave: synthesisWave,
-                agentId: SYNTHESIS_AGENT_ID,
+                agentId: RUN_AGENT_ID,
             };
             unwrapOrThrow(await seedStepExecutions(deps.pool, synthesisEnabled ? [...dagRows, synthesisRow] : dagRows));
         },
@@ -1066,6 +1112,15 @@ export async function runExecuteAnalysisBody(input: ExecuteAnalysisInput, deps: 
     observeRunGuarded(deps, buildRunObservation({ input, runId, status: "running", stepStates: new Map() }));
 
     const detailed = await DBOS.patch(DAG_DETAIL_PATCH);
+    const runThreadId = await DBOS.runStep(
+        async () => {
+            const agent = unwrapOrThrow(await runAgentOfRun(deps.pool, runId));
+            if (agent === null) throw new Error(`The run ${runId} has no run agent.`);
+            return agent.threadId;
+        },
+        { name: "run-agent.thread" },
+    );
+    const latitude = input.runnerBrief?.latitude ?? "fixed";
 
     // (2-4) Scheduler loop + failure isolation + pause cascade.
     const final = await runSchedulerLoop({
@@ -1076,89 +1131,72 @@ export async function runExecuteAnalysisBody(input: ExecuteAnalysisInput, deps: 
         deps,
         detailed,
         synthesisEnabled,
-        itemsOn,
+        runAgent: { threadId: runThreadId, latitude },
     });
     const emitSynthesisSnapshot = (synthesis: SynthesisDagState): Promise<void> =>
         emitStreamPart(buildDagStatePart({ input, runId, levels, stepStates: final.stepStates, synthesis }));
 
-    // (5) Run-level synthesis — a genuine failure must fail the run. The
-    // honest non-fatal outcomes (report_blocker / no-summaries) resolve normally
-    // inside the dep; only real exceptions reach here. We capture the error,
-    // still run the terminal block (close charge + revoke run authorization), and re-throw
-    // after so the workflow record goes to ERROR.
-    let synthesisError: unknown = null;
-    let synthesisMessage: string | undefined;
-    let synthesisFindings: readonly RunFinding[] = [];
-    // Null when synthesis never ran (disabled or no completed steps): the ledger
-    // columns stay NULL — "unknown", not a recorded skip — and the seeded
-    // `synthesis` row (if any) stays `pending` for the terminal sweep.
-    let synthesisOutcome: { status: SynthesisStatus; reason: string | null } | null = null;
-    if (synthesisEnabled && final.completed.size > 0) {
-        // Bracketing clock reads for the row's duration_ms — checkpointed, so a
-        // recovered replay reuses the original instants (same rule as `startedAtMs`).
-        const synthStartedAtMs = await DBOS.now();
-        // Mark the seeded `synthesis` row running. The same upsert the DAG children
-        // use: it stamps started_at, and it creates the row outright if a legacy
-        // persisted input did not seed it. Log-don't-fail: a progress row must never fail an
-        // otherwise-healthy run.
+    // (5) The run agent. The end of the steps wakes it, and the body waits for its outcome with no deadline. The run
+    // agent writes the synthesis, or it reports, or it failed. Only a failed run agent fails the run.
+    const synthStartedAtMs = await DBOS.now();
+    const synthStartedAt = new Date(synthStartedAtMs).toISOString();
+    const ended = await DBOS.runStep(() => putStepsEnded(deps, { input, runId, runThreadId, completed: [...final.completed], synthesisEnabled }), {
+        name: "run-agent.steps-ended",
+    });
+    await wakeRunAgent(deps, runThreadId);
+    if (synthesisEnabled && ended.summaries) {
+        // The same upsert the DAG children use: it stamps started_at on the seeded row. A progress row must never fail a run.
         await ledgerStep(logger.with({ runId }), "mark-synthesis-running", () =>
             insertStepExecution(deps.pool, {
                 runId,
                 stepId: SYNTHESIS_STEP_ID,
                 analysisId: input.analysisId,
                 wave: synthesisWave,
-                agentId: SYNTHESIS_AGENT_ID,
+                agentId: RUN_AGENT_ID,
                 childWorkflowId: null,
             }),
         );
-        const synthStartedAt = new Date(synthStartedAtMs).toISOString();
         if (detailed) await emitSynthesisSnapshot({ status: "running", startedAt: synthStartedAt });
-        let rowOutcome: { status: SynthesisStatus; reason: string | null };
-        try {
-            const synthOut = await synthesizeFindings({
-                analysisId: input.analysisId,
-                runId,
-                completedSteps: [...final.completed],
-                session: input.runSession,
-                deps,
-                pause: pauseAs({ kind: "synthesis" }),
+    }
+    const outcome = await waitForRunAgent(runId);
+    const synthEndedAtMs = await DBOS.now();
+
+    let synthesisError: string | null = null;
+    let synthesisFindings: readonly RunFinding[] = [];
+    // Null when the run has no synthesis (an ad hoc run): the ledger columns stay NULL, and no row was seeded.
+    let synthesisOutcome: { status: SynthesisStatus; reason: string | null } | null = null;
+    if (outcome.status === "failed") {
+        synthesisError = outcome.reason ?? "The run agent failed.";
+        if (synthesisEnabled) synthesisOutcome = { status: "failed", reason: synthesisError };
+        logger.error("the run agent failed, thus the run fails", { runId, reason: synthesisError });
+    } else if (synthesisEnabled) {
+        if (outcome.status === "produced") {
+            synthesisOutcome = { status: "produced", reason: null };
+            synthesisFindings = outcome.findings;
+            const part = await DBOS.runStep(async () => readRunSynthesis({ workspaceRoot: await deps.resolveWorkspaceRoot(input.analysisId), runId }), {
+                name: "run-agent.read-synthesis",
             });
-            synthesisFindings = synthOut.findings;
-            synthesisOutcome = { status: synthOut.synthesisStatus, reason: synthOut.synthesisReason };
-            rowOutcome = synthesisOutcome;
-        } catch (err) {
-            // Cancellation is not a synthesis outcome: re-propagate unchanged (the
-            // sandbox-step rule), so a cancelled workflow is never recorded as a
-            // synthesis failure — neither on the row nor in cortex_runs. The row is
-            // deliberately left `running`: `collectAndComplete` never executes on
-            // this path either, so the run row is equally non-terminal and the pair
-            // stays consistent — the pre-existing cancelled-mid-flight wedge shape
-            // `inflexa run` already detects via its DBOS-status cross-check.
-            if (isWorkflowCancellation(err)) throw err;
-            // A failure with a cause of a pause waited in the loop of the synthesizer, thus this one fails the run.
-            synthesisError = err;
-            synthesisMessage = errorMessageOf(err);
-            synthesisOutcome = { status: "failed", reason: errorMessageOf(err) ?? textOf(err) };
-            rowOutcome = synthesisOutcome;
-            logger.error("synthesizeFindings failed — failing the run", { runId, ...logger.errorFields(err) });
+            if (part !== null) await emitStreamPart(part);
+        } else {
+            const status = ended.summaries ? "skipped_blocker" : "skipped_no_summaries";
+            synthesisOutcome = { status, reason: outcome.reason ?? null };
+            logger.named("run-agent").warn("the run ended with no synthesis", { runId, reason: ended.summaries ? (outcome.reason ?? null) : "no-summaries" });
         }
-        // Terminal stamp for the `synthesis` row — deliberately BEFORE
-        // `collectAndComplete` writes the run row's terminal status, so no reader
-        // can observe a terminal run beside a still-`running` synthesis row.
-        // Log-don't-fail, like the sibling finalisation writes.
-        const synthEndedAtMs = await DBOS.now();
+    }
+    if (synthesisOutcome !== null && (ended.summaries || synthesisOutcome.status === "failed")) {
+        const rowOutcome = synthesisOutcome;
+        // The terminal stamp of the `synthesis` row comes before the run row, thus no reader sees a terminal run beside a running row.
         const rowUpdate = synthesisRowUpdate(rowOutcome, synthEndedAtMs - synthStartedAtMs);
         await ledgerStep(logger.with({ runId }), "persist-synthesis-step", async () => {
             const written = await updateStepExecution(deps.pool, runId, SYNTHESIS_STEP_ID, rowUpdate);
             // Recorded inside the step that writes the row, so a replayed body records nothing again.
-            const outcome = stepOutcomeOf(rowUpdate.status);
-            if (written.isOk() && outcome !== undefined)
-                recordStepCompleted({ agentId: SYNTHESIS_AGENT_ID, status: outcome, durationMs: synthEndedAtMs - synthStartedAtMs });
+            const stepOutcome = stepOutcomeOf(rowUpdate.status);
+            if (written.isOk() && stepOutcome !== undefined)
+                recordStepCompleted({ agentId: RUN_AGENT_ID, status: stepOutcome, durationMs: synthEndedAtMs - synthStartedAtMs });
             return written;
         });
         if (detailed) await emitSynthesisSnapshot(synthesisDagState(rowOutcome, synthStartedAt, synthEndedAtMs - synthStartedAtMs));
     } else if (detailed && synthesisEnabled) {
-        // No step completed, thus the synthesis never runs: its entry ends as skipped.
         await emitSynthesisSnapshot({ status: "skipped" });
     }
 
@@ -1174,13 +1212,13 @@ export async function runExecuteAnalysisBody(input: ExecuteAnalysisInput, deps: 
         failed: final.failed,
         canceled: final.canceled,
         usage: final.usage,
-        failureReason:
-            synthesisError === null ? final.failureReason : synthesisMessage === undefined ? "synthesis-failed" : `synthesis-failed: ${synthesisMessage}`,
+        failureReason: synthesisError === null ? final.failureReason : `run-agent-failed: ${synthesisError}`,
         forceFailed: synthesisError !== null,
         findings: synthesisFindings,
         synthesisOutcome,
         deps,
         itemsOn,
+        report: { handle: runAgentHandleOf(runId), runThreadId, outcome },
     });
 
     // Terminal snapshot, fired here rather than inside `collectAndComplete` because this is the
@@ -1188,9 +1226,8 @@ export async function runExecuteAnalysisBody(input: ExecuteAnalysisInput, deps: 
     // hand.
     observeRunGuarded(deps, buildRunObservation({ input, runId, status: result.status, stepStates: final.stepStates }));
 
-    // Re-throw after the terminal block so the workflow record goes to ERROR.
-    // oxlint-disable-next-line typescript/only-throw-error -- the caught synthesis failure rides as-is so the workflow record fails with the original cause; a wrapper would erase its identity.
-    if (synthesisError !== null) throw synthesisError;
+    // Throw after the terminal block so the workflow record goes to ERROR.
+    if (synthesisError !== null) throw new Error(`The run agent failed: ${synthesisError}`);
 
     return result;
 }
@@ -1263,8 +1300,8 @@ async function validateAndInit(input: ExecuteAnalysisInput, runId: string, deps:
 
 type SchedulerLoopArgs = {
     readonly input: ExecuteAnalysisInput;
-    /** True when the run took {@link RUN_ITEMS_PATCH}. */
-    readonly itemsOn: boolean;
+    /** The thread of the run agent, the parent of each step instance, and the latitude of the run. */
+    readonly runAgent: { readonly threadId: string; readonly latitude: "fixed" | "adapt" };
     readonly runId: string;
     readonly workflowId: string;
     readonly levels: ReadonlyMap<string, number>;
@@ -1294,7 +1331,7 @@ type SchedulerLoopOutcome = {
 };
 
 async function runSchedulerLoop(args: SchedulerLoopArgs): Promise<SchedulerLoopOutcome> {
-    const { input, runId, workflowId, levels, deps, detailed, synthesisEnabled, itemsOn } = args;
+    const { input, runId, workflowId, levels, deps, detailed, synthesisEnabled, runAgent } = args;
 
     const completed = new Set<string>();
     const failed = new Set<string>();
@@ -1406,9 +1443,15 @@ async function runSchedulerLoop(args: SchedulerLoopArgs): Promise<SchedulerLoopO
                 prompt: seed.prompt,
                 template: seed.template,
             });
+            // The step is an agent instance under the run agent, and its workflow is the one turn of the instance.
+            const stepThread = await DBOS.runStep(
+                async () => unwrapOrThrow(await startStepInstance(deps.pool, { runThreadId: runAgent.threadId, stepId })).threadId,
+                { name: `run-agent.step-instance:${stepId}` },
+            );
             const childInput: SandboxStepInput = {
                 ...baseChildInput,
                 runSession: forStep(input.runSession, stepId),
+                instance: { threadId: stepThread, runThreadId: runAgent.threadId, latitude: runAgent.latitude },
             };
             const startedAt = detailed ? new Date(await DBOS.now()).toISOString() : undefined;
             const handle = await DBOS.startWorkflow(deps.sandboxStepCallable, {
@@ -1460,17 +1503,14 @@ async function runSchedulerLoop(args: SchedulerLoopArgs): Promise<SchedulerLoopO
                 stepStatus = "completed";
                 stepDurationMs = r.durationMs;
                 await emitDagSnapshot();
-                await putRunEvent(deps, itemsOn, {
-                    runId,
-                    kind: "run.step.done",
-                    payload: {
+                // A completed step that wrote no summary submitted nothing.
+                if (r.summarized !== false)
+                    await putRunAgentItem(deps, runAgent.threadId, {
                         runId,
                         stepId: settled.stepId,
-                        completed: completed.size,
-                        total: input.steps.length,
-                        summaryPath: stepSummaryPaths(runId, settled.stepId)[0],
-                    },
-                });
+                        kind: "step.submitted",
+                        payload: { runId, stepId: settled.stepId, summaryPath: stepSummaryPaths(runId, settled.stepId)[0] },
+                    });
                 await dispatchReady();
             } else if (r.status === "canceled") {
                 canceled.add(settled.stepId);
@@ -1498,13 +1538,23 @@ async function runSchedulerLoop(args: SchedulerLoopArgs): Promise<SchedulerLoopO
                 stepStatus = "failed";
                 stepDurationMs = r.durationMs;
                 await emitDagSnapshot();
-                if (r.status === "blocked") {
-                    await putRunEvent(deps, itemsOn, {
-                        runId,
-                        kind: "run.step.blocked",
-                        payload: { runId, stepId: settled.stepId, reason: r.error ?? "The step gave no reason." },
-                    });
-                }
+                await putRunAgentItem(
+                    deps,
+                    runAgent.threadId,
+                    r.status === "blocked"
+                        ? {
+                              runId,
+                              stepId: settled.stepId,
+                              kind: "step.reported",
+                              payload: { runId, stepId: settled.stepId, reason: r.error ?? "The step gave no reason." },
+                          }
+                        : {
+                              runId,
+                              stepId: settled.stepId,
+                              kind: "step.failed",
+                              payload: { runId, stepId: settled.stepId, error: r.error ?? "The step failed." },
+                          },
+                );
                 await dispatchReady();
             }
         } else {
@@ -1521,6 +1571,12 @@ async function runSchedulerLoop(args: SchedulerLoopArgs): Promise<SchedulerLoopO
             // A child that settled by throwing carries no durable duration.
             stepDurationMs = undefined;
             await emitDagSnapshot();
+            await putRunAgentItem(deps, runAgent.threadId, {
+                runId,
+                stepId: settled.stepId,
+                kind: "step.failed",
+                payload: { runId, stepId: settled.stepId, error: errorMessageOf(settled.err) ?? textOf(settled.err) },
+            });
             await dispatchReady();
         }
 
@@ -1588,8 +1644,10 @@ type CollectAndCompleteArgs = {
      */
     readonly synthesisOutcome: { status: SynthesisStatus; reason: string | null } | null;
     readonly deps: ExecuteAnalysisDeps;
-    /** True when the run took {@link RUN_ITEMS_PATCH}. */
+    /** True when the deps carry the inbox of the threads. */
     readonly itemsOn: boolean;
+    /** The run agent and its outcome, for its report to the subscribed threads. Absent: the run ended before its run agent. */
+    readonly report?: { readonly handle: string; readonly runThreadId: string; readonly outcome: RunAgentOutcome };
 };
 
 async function collectAndComplete(args: CollectAndCompleteArgs): Promise<ExecuteAnalysisResult> {
@@ -1762,23 +1820,12 @@ async function collectAndComplete(args: CollectAndCompleteArgs): Promise<Execute
     // Sweep never-started steps to `skipped`. Log-don't-rollback, like every other finalisation step here.
     await ledgerStep(logger, "sweep-pending-steps", () => sweepPendingStepExecutions(deps.pool, runId));
 
-    if (status === "completed" || status === "partial") {
-        const produced = args.synthesisOutcome?.status === "produced";
-        await putRunEvent(deps, args.itemsOn, {
-            runId,
-            kind: "run.done",
-            payload: {
-                runId,
-                status,
-                summary:
-                    args.findings.length > 0
-                        ? args.findings.map((finding) => finding.title).join("; ")
-                        : `${completed.size} of ${input.steps.length} steps completed.`,
-                synthesisPath: produced ? `runs/${runId}/synthesis.json` : null,
-            },
-        });
+    const report = args.report;
+    if ((status === "completed" || status === "partial") && report !== undefined) {
+        await putRunReport(deps, args.itemsOn, { runId, handle: report.handle, runThreadId: report.runThreadId, outcome: report.outcome, status });
     } else if (status === "failed") {
-        await putRunEvent(deps, args.itemsOn, { runId, kind: "run.failed", payload: { runId, error: failureReason ?? "The run failed." } });
+        const handle = report?.handle ?? runAgentHandleOf(runId);
+        await putRunEvent(deps, args.itemsOn, { runId, kind: "run.failed", payload: { runId, agent: handle, error: failureReason ?? "The run failed." } });
     }
 
     // The run end was emitted above. These branches only fan out the UI stream part, whose

@@ -92,6 +92,7 @@ describe("inspectRun (dependency-bearing factory)", () => {
         return {
             query: (queryOrConfig, values) => {
                 const text = typeof queryOrConfig === "string" ? queryOrConfig : queryOrConfig.text;
+                if (text.includes("cortex_step_executions")) return Promise.resolve({ rows: [], rowCount: 0 });
                 if (text.includes("COUNT(*)")) return Promise.resolve({ rows: [{ total: rows.length }], rowCount: 1 });
                 const limit = Number(values?.[1] ?? rows.length);
                 const offset = Number(values?.[2] ?? 0);
@@ -138,50 +139,27 @@ describe("inspectRun (dependency-bearing factory)", () => {
         expect(tool.inputSchema.safeParse({ runId: "run-1", page: 1 }).success).toBe(false);
     });
 
-    it("has no wait mode", () => {
+    it("has no wait mode, no diagnostics, and sends a question of why to the run agent", () => {
         const tool = createInspectRunTool(poolReturning([]));
 
         expect(tool.jsonSchema).not.toHaveProperty("properties.waitForTerminalSeconds");
+        expect(tool.jsonSchema).not.toHaveProperty("properties.includeDiagnostics");
         expect(tool.description).toContain("call wait");
+        expect(tool.description).toContain("send_to_agent");
     });
 
-    it("advertises synthesisPath for a run whose synthesis was produced", async () => {
-        const [run] = await listRuns(poolReturning([runRow({ run_id: "run-produced", synthesis_status: "produced" })]));
-
-        expect(run).toMatchObject({
-            runId: "run-produced",
-            synthesisStatus: "produced",
-            synthesisPath: "runs/run-produced/synthesis.json",
-        });
-    });
-
-    it("gives no synthesisPath when synthesis was skipped, even on a completed run — and surfaces the reason", async () => {
-        const [run] = await listRuns(
+    it("names the run agent of each run, and the synthesis only when it was produced", async () => {
+        const runs = await listRuns(
             poolReturning([
-                runRow({
-                    run_id: "run-skipped",
-                    status: "completed",
-                    synthesis_status: "skipped_blocker",
-                    synthesis_reason: "a required upstream step was blocked",
-                }),
+                runRow({ run_id: "3f9a1c2e-1111-4222-8333-444455556666", synthesis_status: "produced" }),
+                runRow({ run_id: "run-skipped", synthesis_status: "skipped_blocker", synthesis_reason: "a blocker" }),
             ]),
         );
 
-        expect(run).toMatchObject({
-            runId: "run-skipped",
-            status: "completed",
-            synthesisStatus: "skipped_blocker",
-            synthesisPath: null,
-            synthesisReason: "a required upstream step was blocked",
-        });
-    });
-
-    it("gives no synthesisPath on a legacy completed run whose synthesis outcome is unknown", async () => {
-        const [run] = await listRuns(poolReturning([runRow({ run_id: "run-legacy", status: "completed", synthesis_status: null })]));
-
-        expect(run).toMatchObject({ runId: "run-legacy", status: "completed", synthesisStatus: null, synthesisPath: null });
-        // A null reason drops out of the payload rather than reporting a bare null.
-        expect(run).not.toHaveProperty("synthesisReason");
+        expect(runs[0]).toMatchObject({ agent: "run-3f9a1c2e", synthesisPath: "runs/3f9a1c2e-1111-4222-8333-444455556666/synthesis.json" });
+        expect(runs[1]).not.toHaveProperty("synthesisPath");
+        expect(runs[1]).not.toHaveProperty("synthesisReason");
+        expect(runs[1]).not.toHaveProperty("error");
     });
 
     /** A raw `cortex_step_executions` row as `pg` hands it back — completed by default. */
@@ -209,134 +187,63 @@ describe("inspectRun (dependency-bearing factory)", () => {
         };
     }
 
-    /** A raw `cortex_paused_work` row as `pg` hands it back: a step of `run-1` that waits in `paused` by default. */
-    function pauseRow(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-        return {
-            workflow_id: "run-1-T1S1",
-            work_id: "run-1",
-            work_kind: "run",
-            waiter: null,
-            analysis_id: "analysis-001",
-            thread_id: null,
-            user_id: null,
-            state: "paused",
-            cause: { kind: "host", reason: "payment_required" },
-            attempt: 0,
-            retry_at: null,
-            topic: "pause:p-1",
-            paused_at: new Date("2026-01-01T00:00:03.000Z"),
-            run_session: null,
-            ...overrides,
-        };
-    }
-
-    /** A pool that answers the run lookup, the step lookup, and the pause lookup separately, keyed by the target table. */
+    /** A pool that answers the run lookup, the step lookup, and the summary lookup separately, keyed by the target table. */
     function poolForRunDetail(
         run: Record<string, unknown>,
         steps: Array<Record<string, unknown>>,
-        pauses: Array<Record<string, unknown>> = [],
         summaries: Array<{ source_step: string; path: string }> = [],
     ): InspectRunQuerier {
         return {
             query: (queryOrConfig) => {
                 const text = typeof queryOrConfig === "string" ? queryOrConfig : queryOrConfig.text;
                 if (text.includes("cortex_step_executions")) return Promise.resolve({ rows: steps, rowCount: steps.length });
-                if (text.includes("cortex_paused_work")) return Promise.resolve({ rows: pauses, rowCount: pauses.length });
                 if (text.includes("cortex_artifacts")) return Promise.resolve({ rows: summaries, rowCount: summaries.length });
                 return Promise.resolve({ rows: [run], rowCount: 1 });
             },
         };
     }
 
-    it("emits a per-step summaryPath for a completed DAG step but never for the run-phase synthesis row", async () => {
-        const pool = poolForRunDetail(runRow({ run_id: "run-1", synthesis_status: "produced" }), [
-            stepRow({ step_id: "T1S1", status: "completed" }),
-            // The reserved run-phase row: completed, but its product is the run-level
-            // synthesis.json (surfaced as synthesisPath), not a {stepId}/output/summary.md.
-            stepRow({ step_id: "synthesis", agent_id: "run-synthesizer", wave: 1, status: "completed" }),
-        ]);
-        const { ctx } = makeToolContext();
-
-        const result = (await createInspectRunTool(pool).execute({ runId: "run-1" }, ctx))._unsafeUnwrap();
-        if (!("steps" in result)) throw new Error("expected the terminal inspection variant");
-        const { run, steps } = result;
-
-        expect(result.inspectionState).toBe("terminal");
-        const dagStep = steps.find((s) => s.stepId === "T1S1");
-        const synthesisStep = steps.find((s) => s.stepId === "synthesis");
-        expect(dagStep?.summaryPath).toBe("runs/run-1/T1S1/output/summary.md");
-        expect(synthesisStep).toBeDefined();
-        expect(synthesisStep).not.toHaveProperty("summaryPath");
-        // The synthesis output is still reachable — via the run-level path.
-        expect(run.synthesisPath).toBe("runs/run-1/synthesis.json");
-    });
-
-    it("gives the registered summary of a step, and the summary path of the old layout for a step with no registered summary", async () => {
+    it("gives the summary of each step and the synthesis, and no row for the synthesis phase", async () => {
         const pool = poolForRunDetail(
             runRow({ run_id: "run-1", synthesis_status: "produced" }),
-            [stepRow({ step_id: "T1S1" }), stepRow({ step_id: "T1S2" })],
-            [],
+            [stepRow({ step_id: "T1S1" }), stepRow({ step_id: "T1S2" }), stepRow({ step_id: "synthesis", agent_id: "runner", wave: 1, status: "completed" })],
             [{ source_step: "T1S2", path: "runs/run-1/T1S2/summary.md" }],
         );
         const { ctx } = makeToolContext();
 
         const result = (await createInspectRunTool(pool).execute({ runId: "run-1" }, ctx))._unsafeUnwrap();
-        if (!("steps" in result)) throw new Error("expected the terminal inspection variant");
+        if (!("steps" in result)) throw new Error("expected the run variant");
 
-        expect(result.steps.map((step) => [step.stepId, step.summaryPath])).toEqual([
-            ["T1S1", "runs/run-1/T1S1/output/summary.md"],
-            ["T1S2", "runs/run-1/T1S2/summary.md"],
+        expect(result.run).toMatchObject({ agent: "run-run1", synthesisPath: "runs/run-1/synthesis.json", steps: { ended: 2, total: 2 } });
+        expect(result.steps.map((step) => [step.stepId, step.summaryPath, step.outputDir])).toEqual([
+            ["T1S1", "runs/run-1/T1S1/output/summary.md", "runs/run-1/T1S1/work"],
+            ["T1S2", "runs/run-1/T1S2/summary.md", "runs/run-1/T1S2/work"],
         ]);
     });
 
-    it("reports running state and withholds every output path", async () => {
-        const pool = poolForRunDetail(runRow({ status: "running", synthesis_status: "produced", completed_at: null }), [stepRow({ status: "completed" })]);
-        const { ctx } = makeToolContext();
-
-        const result = (await createInspectRunTool(pool, () => Date.parse("2026-01-01T00:00:05.000Z")).execute({ runId: "run-1" }, ctx))._unsafeUnwrap();
-        if (!("elapsedMs" in result)) throw new Error("expected the running-state variant");
-
-        expect(result.inspectionState).toBe("in_progress");
-        expect(result.message).toContain("Results are not ready");
-        expect(result.elapsedMs).toBe(5_000);
-        expect(result.run).toMatchObject({ status: "running", synthesisPath: null });
-        expect(result.steps[0]).not.toHaveProperty("summaryPath");
-    });
-
-    it("reports a running run with a waiting workflow as paused, with the state and the cause of each pause and no output path", async () => {
-        const { ctx } = makeToolContext();
-        const pool = poolForRunDetail(
-            runRow({ status: "running", synthesis_status: "produced", completed_at: null }),
-            [stepRow({ step_id: "T1S1", status: "completed" }), stepRow({ step_id: "T1S2", status: "running", completed_at: null })],
-            [
-                pauseRow({ workflow_id: "run-1-T1S2" }),
-                pauseRow({
-                    workflow_id: "run-1-T1S3",
-                    state: "retrying",
-                    cause: { kind: "outage" },
-                    attempt: 1,
-                    retry_at: new Date("2026-01-01T00:10:00.000Z"),
-                }),
-            ],
-        );
-
-        const paused = (await createInspectRunTool(pool).execute({ runId: "run-1" }, ctx))._unsafeUnwrap();
-        if (!("pauses" in paused)) throw new Error("expected the paused inspection variant");
-
-        expect(paused.inspectionState).toBe("paused");
-        expect(paused.pauses).toEqual([
-            { state: "paused", cause: { kind: "host", reason: "payment_required" }, attempt: 0, retryAt: undefined },
-            { state: "retrying", cause: { kind: "outage" }, attempt: 1, retryAt: "2026-01-01T00:10:00.000Z" },
+    it("gives a running run at once, with the output location of each started step and no synthesis", async () => {
+        const pool = poolForRunDetail(runRow({ status: "running", completed_at: null }), [
+            stepRow({ step_id: "T1S1", status: "running", completed_at: null }),
+            stepRow({ step_id: "T1S2", status: "pending", started_at: null, completed_at: null }),
         ]);
-        expect(paused.message).toContain("The user can resume the run or stop it.");
-        expect(paused.run).toMatchObject({ status: "running", synthesisPath: null });
-        expect(paused.steps.map((step) => step.summaryPath)).toEqual([undefined, undefined]);
+        const { ctx } = makeToolContext();
+
+        const result = (await createInspectRunTool(pool).execute({ runId: "run-1" }, ctx))._unsafeUnwrap();
+        if (!("steps" in result)) throw new Error("expected the run variant");
+
+        expect(result.run).toMatchObject({ status: "running", steps: { ended: 0, total: 2 } });
+        expect(result.run).not.toHaveProperty("synthesisPath");
+        expect(result).not.toHaveProperty("pauses");
+        expect(result.steps).toEqual([
+            { stepId: "T1S1", agentId: "analyst", status: "running", outputDir: "runs/run-1/T1S1/work" },
+            { stepId: "T1S2", agentId: "analyst", status: "pending" },
+        ]);
     });
 
     it("reports a missing run as an explicit success state", async () => {
         const { ctx } = makeToolContext();
         const missingPool: Querier = { query: () => Promise.resolve({ rows: [], rowCount: 0 }) };
         const missing = (await createInspectRunTool(missingPool).execute({ runId: "missing" }, ctx))._unsafeUnwrap();
-        expect(missing).toMatchObject({ inspectionState: "not_found" });
+        expect(missing).toMatchObject({ notFound: true });
     });
 });

@@ -11,7 +11,7 @@ import { reportSessionPrompt } from "../prompts/report-session.js";
 import { analystPrompt } from "../prompts/sandbox/analyst.js";
 import { dataProfilerPrompt } from "../prompts/sandbox/data-profiler.js";
 import { drugAnalystPrompt } from "../prompts/sandbox/drug-analyst.js";
-import { synthesisAgentPrompt } from "../prompts/synthesis-agent.js";
+import { runAgentPrompt } from "../prompts/run-agent.js";
 import type { AgentAttachments, AgentRole, BuiltinAgentId } from "./types.js";
 
 export type BuiltinAgent = {
@@ -174,11 +174,12 @@ export const BUILTIN_AGENTS: readonly BuiltinAgent[] = [
         canDisable: false,
     },
     {
-        id: "synthesizer",
-        name: "Synthesizer",
-        role: "synthesizer",
-        prompt: synthesisAgentPrompt,
-        description: "Compares the results of a run with the literature and with gene, protein and drug databases.",
+        id: "runner",
+        name: "Runner",
+        role: "run",
+        prompt: runAgentPrompt,
+        description:
+            "Owns each run: answers the questions of the steps, asks you when only you know, and compares the results with the literature and with gene, protein and drug databases.",
         defaults: {
             connectors: ["gene-search", "protein-search", "annotations", "string", "pubmed", "citations", "drug-gene-interactions", "preclinical"],
             mcp: [],

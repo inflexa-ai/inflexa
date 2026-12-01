@@ -69,7 +69,7 @@ import { appendTurnIn, type ConversationTurn } from "./thread-history.js";
  * outside the compiler's reach — cannot drift from the type callers program
  * against.
  */
-const THREAD_TYPES = ["conversation", "report", "planner", "analogy"] as const;
+const THREAD_TYPES = ["conversation", "report", "planner", "analogy", "run", "step"] as const;
 
 export type ThreadType = (typeof THREAD_TYPES)[number];
 

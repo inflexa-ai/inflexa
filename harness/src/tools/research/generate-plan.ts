@@ -80,7 +80,7 @@ import { plannerSystemPrompt } from "../../prompts/planner.js";
 import { planCardOf } from "../../memory/card-builders.js";
 import { hydratePlanSteps, PlannerPlanSchema, type GeneratePlanOutput, type PlannerPlan, type PlanningAgentOutput } from "../../schemas/plan-schemas.js";
 import { claimTitlesOf, planOutline } from "../../schemas/plan-view.js";
-import { ClaimViewSchema, type ClaimView } from "../../schemas/workflow-state.js";
+import { ClaimViewSchema, RunnerBriefSchema, type ClaimView } from "../../schemas/workflow-state.js";
 import { validatePlan } from "../../schemas/validate-plan.js";
 import { AnalysisPlanSchema } from "../../schemas/workflow-state.js";
 import { createNoopLogger } from "../../lib/console-logger.js";
@@ -1035,6 +1035,10 @@ function buildInnerTools(
             // permissive branch lets malformed candidates reach execute for
             // structured issue reporting.
             plan: z.union([PlannerPlanSchema, z.unknown()]).describe("Candidate plan; malformed values are reported in issues."),
+            runner_brief: RunnerBriefSchema.describe(
+                "The brief of the runner, the agent that runs the approved plan: it answers the questions of the steps from this brief. " +
+                    "State the goal of the request, what matters in the results, the limits that the user set, and the latitude.",
+            ),
         }),
         view: "none",
         describeCall: "none",
@@ -1074,7 +1078,12 @@ function buildInnerTools(
                 stepCount: result.plan.steps.length,
                 agents: [...new Set(result.plan.steps.map((s) => s.agent))],
             });
-            return ok(withToolCallRecord({ accepted: true as const, steps: result.plan.steps.length }, { plan: result.plan }));
+            return ok(
+                withToolCallRecord(
+                    { accepted: true as const, steps: result.plan.steps.length },
+                    { plan: { ...result.plan, runner_brief: input.runner_brief } },
+                ),
+            );
         },
     });
 
