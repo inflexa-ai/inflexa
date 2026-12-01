@@ -13,9 +13,10 @@ import type { KeptToolOutput, ToolOutputStore } from "../../loop/tool-output.js"
 import type { AgentDefinition } from "../../loop/types.js";
 import type { ChatProvider } from "../../providers/types.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
-import { callTools, reply, scriptedModel, text, toolCall, type ScriptedReply } from "../../testing.js";
+import { callTools, reply, scriptedModel, toolCall, type ScriptedReply } from "../../testing.js";
 import { defineTool, type Tool } from "../../tools/define-tool.js";
 import { createReadToolOutputTool } from "../../tools/read-tool-output.js";
+import { createSubmitStepSummaryTool } from "../../tools/sandbox/submit-step-summary.js";
 import { createGrepTool, createReadFileTool } from "../../tools/workspace/index.js";
 import { createWorkspaceFilesystem, type WorkspaceFilesystem } from "../../workspace/filesystem.js";
 
@@ -30,7 +31,7 @@ function lastTextOf(call: LanguageModelV4CallOptions): string {
 }
 
 function textMessage(value: string): ScriptedReply {
-    return reply([text(value)]);
+    return callTools(toolCall("sum", "submit", { summary: value }));
 }
 
 function readFileCall(id: string, path: string): ScriptedReply {
@@ -80,7 +81,7 @@ function stepAgent(fs: WorkspaceFilesystem, stepDir: string, extra: readonly Too
         id: "analyst",
         systemPrompt: "You are a test step agent.",
         model: "claude-opus-4-7",
-        tools: [createReadFileTool(fs, stepDir), createGrepTool(fs, stepDir), ...extra],
+        tools: [createReadFileTool(fs, stepDir), createGrepTool(fs, stepDir), createSubmitStepSummaryTool(), ...extra],
         maxIterations: 30,
     };
 }
@@ -104,7 +105,7 @@ function toolResults(call: LanguageModelV4CallOptions): LanguageModelV4ToolResul
 }
 
 describe("generateStepSummary", () => {
-    it("returns { stepId, agentId, markdown } on a final text turn", async () => {
+    it("returns { stepId, agentId, markdown } from the submit", async () => {
         const { provider } = scriptedModel([textMessage("# Results\n\n- DE genes: 42")]);
         const out = await generateStepSummary(options(provider));
         expect(out).toEqual({
@@ -198,7 +199,7 @@ describe("generateStepSummary", () => {
         expect(JSON.stringify(read?.output)).toContain("TP53");
         expect(write?.output.type).toBe("error-text");
         expect(JSON.stringify(write?.output)).toContain("The tool write_file is not available for this request");
-        expect(JSON.stringify(write?.output)).toContain("The tools that can run now: read_file, grep, read_tool_output.");
+        expect(JSON.stringify(write?.output)).toContain("The tools that can run now: submit, read_file, grep, read_tool_output.");
         expect(
             await access(target).then(
                 () => true,
@@ -263,7 +264,7 @@ describe("generateStepSummary", () => {
         expect(out).toBeUndefined();
     });
 
-    it("returns undefined when the final turn has no text content", async () => {
+    it("returns undefined when the final turn has no submit", async () => {
         const { provider } = scriptedModel([reply([])]);
         const out = await generateStepSummary(options(provider));
         expect(out).toBeUndefined();

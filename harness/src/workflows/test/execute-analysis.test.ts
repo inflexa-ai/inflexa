@@ -1139,7 +1139,7 @@ describe("executeAnalysis body", () => {
         ]);
         expect(cause).toBe(JSON.stringify({ kind: "host", reason: "no_funds" }));
         // The body waited on the topic of its row, and the run row was still `running` during the wait.
-        expect(dbosState.recvTopics).toHaveLength(1);
+        expect(dbosState.recvTopics.filter((topic) => topic !== RUN_AGENT_OUTCOME_TOPIC)).toHaveLength(1);
         expect(topic).toBe(dbosState.recvTopics[0]);
         expect(runWritesAtWait).toBe(0);
         expect(cleared.map((q) => q.values)).toEqual([["run-test"]]);
@@ -1558,6 +1558,7 @@ describe("executeAnalysis body", () => {
             emitRunEvent: (e) => events.push(e),
             childResults: new Map<string, SandboxStepResult | Error>([["A", { status: "failed", durationMs: 1, finishReason: null, error: "boom" }]]),
         });
+        scriptRunAgent({ kind: "no-summaries" });
 
         const result = await runExecuteAnalysisBody(input([{ id: "A" }]), deps);
 
@@ -2074,15 +2075,15 @@ describe("executeAnalysis run end ownership", () => {
             await expect(runExecuteAnalysisBody(input([{ id: "A" }], false), deps)).rejects.toBeInstanceOf(DBOSErrors.DBOSWorkflowCancelledError);
         });
 
-        it("a failed status write does not mask the synthesis error, and the record carries the failed status and its error", async () => {
+        it("a failed status write does not mask the failure of the run agent, and the record carries the failed status and its error", async () => {
             const pool = makeFakePool(alwaysFails);
             const { deps } = makeDeps({ pool, childResults: completeA() });
-            dbosState.throwOnStep.set("synthesis.read-summaries", "synth boom");
+            scriptRunAgent({ kind: "failed", reason: "synth boom" });
 
             await expect(runExecuteAnalysisBody(input([{ id: "A" }]), deps)).rejects.toThrow("synth boom");
 
             expect(dbosState.events).toEqual([
-                { key: RUN_END_EVENT_KEY, value: { status: "failed", error: "synthesis-failed: synth boom", closed: true, revoked: true } },
+                { key: RUN_END_EVENT_KEY, value: { status: "failed", error: "run-agent-failed: synth boom", closed: true, revoked: true } },
             ]);
         });
     });
@@ -2401,6 +2402,7 @@ describe("run and step outcome metrics", () => {
                     ["C", { status: "canceled", durationMs: 3, finishReason: null, error: null }],
                 ]),
             });
+            scriptRunAgent({ kind: "no-summaries" });
 
             const result = await runExecuteAnalysisBody(input([{ id: "A" }, { id: "B" }, { id: "C" }, { id: "D", depends_on: ["B"] }]), deps);
 
@@ -2433,6 +2435,7 @@ describe("run and step outcome metrics", () => {
                     ["B", new Error("sandbox create failed")],
                 ]),
             });
+            scriptRunAgent({ kind: "no-summaries" });
 
             const result = await runExecuteAnalysisBody(input([{ id: "A" }, { id: "B" }]), deps);
 
@@ -2598,6 +2601,8 @@ describe("executeAnalysis DAG detail", () => {
             childResults: new Map<string, SandboxStepResult | Error>([["A", { status: "failed", durationMs: 1, finishReason: null, error: "boom" }]]),
         });
 
+        scriptRunAgent({ kind: "no-summaries" });
+
         await runExecuteAnalysisBody(input([{ id: "A" }]), deps);
 
         const snapshots = dagSteps(dbosState.emittedParts);
@@ -2605,7 +2610,7 @@ describe("executeAnalysis DAG detail", () => {
         expect(entryOf(last, "synthesis")).toEqual({
             id: "synthesis",
             name: "Synthesis",
-            agent: "run-synthesizer",
+            agent: "runner",
             status: "skipped",
             level: 1,
             dependsOn: ["A"],
@@ -2656,18 +2661,21 @@ describe("executeAnalysis DAG detail", () => {
             const fresh = await operations(true);
 
             // The recorded sequence of the run: the seed, the clock, the run start, then the dispatch loop.
-            expect(replayed.slice(0, 12)).toEqual([
+            expect(replayed.slice(0, 15)).toEqual([
                 "step:init-run-filesystem",
                 "step:open-running-charge",
                 "step:seed-step-executions",
                 "now",
                 "write:data-run-started",
+                "step:run-agent.thread",
                 "step:compose-step-seed:A",
+                "step:run-agent.step-instance:A",
                 "start:A",
                 "write:data-dag-state",
                 "waitFirst",
                 "write:data-dag-state",
                 "step:compose-step-seed:B",
+                "step:run-agent.step-instance:B",
                 "start:B",
             ]);
             // The patched run adds one clock read for each dispatch and the start and the end snapshot of the synthesis, and nothing else.

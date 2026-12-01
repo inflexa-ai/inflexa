@@ -35,7 +35,12 @@ import type { RunChargeOutcome } from "../../../../billing/run-charge.js";
 import { createInMemoryCatalog } from "../../../../catalog/memory.js";
 import type { ArtifactRegistry } from "../../../../execution/artifact-registry.js";
 import { createRunCanceler } from "../../../../execution/run-canceler.js";
+import { RUN_AGENT_OUTCOME_TOPIC } from "../../../../agents/run-agent-turn.js";
+import { defaultKindRegistry } from "../../../../inbox/kinds.js";
+import { withTransaction } from "../../../../lib/db-result.js";
 import type { GateFailure } from "../../../../lib/hooks.js";
+import { unwrapOrThrow } from "../../../../lib/result.js";
+import { insertRunAgent } from "../../../../state/agent-instances.js";
 import { createWorkingMemory } from "../../../../memory/working-memory.js";
 import { unusedChatProvider } from "../../../../providers/__fixtures__/chat-provider.js";
 import type { SandboxClient } from "../../../../sandbox/client.js";
@@ -131,8 +136,23 @@ const sandboxStep = DBOS.registerWorkflow(
     { name: "run-pause-sandbox-step" },
 );
 
+const kinds = defaultKindRegistry();
+
+/** The stub run agent: the wake after the end of the steps sends a report, thus the run ends. */
+async function wakeRunAgent(threadId: string): Promise<void> {
+    const { rows } = await rig.pool.query<{ run_id: string }>(
+        "SELECT t.run_id FROM cortex_analysis_threads t JOIN cortex_inbox_items i ON i.thread_id = t.thread_id WHERE t.thread_id = $1 AND i.kind = 'run.steps.ended'",
+        [threadId],
+    );
+    const runId = rows[0]?.run_id;
+    if (runId === undefined) return;
+    const outcome = { status: "reported", reason: "The steps ended.", findings: [], text: "The steps ended." };
+    await DBOS.send(runId, outcome, RUN_AGENT_OUTCOME_TOPIC, `outcome:${runId}`);
+}
+
 function parentDeps(current: RunCase): ExecuteAnalysisDeps {
     return {
+        runItems: { kinds, wake: wakeRunAgent },
         pool: rig.pool,
         provider: unusedChatProvider(),
         embedding: { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [0, 0, 0])) },
@@ -247,6 +267,7 @@ async function prepareRun(
         [planId, analysisId, JSON.stringify({ steps: [] }), new Date().toISOString()],
     );
     (await insertRun(rig.pool, { runId, analysisId, planId, workflowName: "executeAnalysis" }))._unsafeUnwrap();
+    unwrapOrThrow(await withTransaction(rig.pool, "test.runAgent", (client) => insertRunAgent(client, { runId, analysisId, userId: "u-1" })));
     const ends: string[] = [];
     const current: RunCase = {
         analysisId,

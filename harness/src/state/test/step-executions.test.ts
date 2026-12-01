@@ -275,11 +275,11 @@ describe("step-executions: running settle", () => {
     });
 });
 
-describe("report_blocker tool", () => {
+describe("report tool", () => {
     const { ctx } = makeToolContext();
 
     function blockerCall(toolCallId: string, reason: string, output: LoopToolCall["output"]): LoopToolCall {
-        return { toolCallId, toolName: "report_blocker", input: { reason }, output, refused: false, answered: true };
+        return { toolCallId, toolName: "report", input: { reason }, output, refused: false, answered: true };
     }
 
     function okBlocker(toolCallId: string, reason: string): LoopToolCall {
