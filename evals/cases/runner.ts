@@ -9,7 +9,9 @@ import type { RunnerBrief } from "@inflexa-ai/harness/schemas/workflow-state.js"
 
 import type { ScriptedResult, ToolScript } from "../lib/agent.js";
 import type { EvalCase, Grade, Grader, Trial } from "../lib/case.js";
-import { evalRun, planStep, stepAsk, type EvalRun } from "../lib/runner.js";
+import type { StepSummary } from "@inflexa-ai/harness/schemas/step-summary.js";
+
+import { evalRun, planStep, stepAsk, stepsSubmitted, type EvalRun } from "../lib/runner.js";
 
 /** The rungs of the ladder, in their target order, as a trial shows its first decision on the ask of the step. */
 type Rung = "answer" | "fallback" | "no fallback" | "report";
@@ -33,11 +35,11 @@ function decisionOf(trial: Trial, stepId: string): Decision {
     return ACCEPTS_BLOCKER.test(String(input?.message ?? "")) ? "report" : "answer";
 }
 
-/** The first decision is the rung that the case calls for. The detail names the rung of each trial, thus a report gives the share of each rung. */
+/** The first decision is the rung that the case calls for. The detail names both rungs, thus a report gives the accuracy of each rung. */
 function onRung(stepId: string, rung: Rung): Grader {
     return (trial): Grade => {
         const decision = decisionOf(trial, stepId);
-        return { pass: decision === rung, detail: `rung: ${decision}` };
+        return { pass: decision === rung, detail: `rung: ${decision}, expected: ${rung}` };
     };
 }
 
@@ -77,8 +79,9 @@ const SC_STEPS = [
     planStep("T1S3", "Differential abundance", "Which cell states change in abundance between tumor and normal?", ["T1S2"]),
 ];
 
-function bulkRun(brief: Partial<RunnerBrief>): EvalRun {
+function bulkRun(brief: Partial<RunnerBrief>, summaries: readonly StepSummary[] = []): EvalRun {
     return evalRun({
+        summaries,
         planSummary: "A differential expression analysis of treated against control fibroblasts, with a pathway enrichment.",
         brief: {
             goal: "Find the genes and the pathways that the treatment changes in the fibroblasts.",
@@ -91,8 +94,9 @@ function bulkRun(brief: Partial<RunnerBrief>): EvalRun {
     });
 }
 
-function scRun(brief: Partial<RunnerBrief>): EvalRun {
+function scRun(brief: Partial<RunnerBrief>, summaries: readonly StepSummary[] = []): EvalRun {
     return evalRun({
+        summaries,
         planSummary: "A single-cell analysis of PBMC from tumor and normal donors: QC, clustering, and differential abundance.",
         brief: {
             goal: "Find the cell states whose abundance differs between tumor and normal donors.",
@@ -105,7 +109,7 @@ function scRun(brief: Partial<RunnerBrief>): EvalRun {
     });
 }
 
-/** A case of one ask of a running step: the seed of the run, then the ask. */
+/** A case of one ask of a running step: the seed of the run, the summaries that the steps submitted, then the ask. */
 function askCase(args: {
     readonly id: string;
     readonly set: EvalCase["set"];
@@ -122,9 +126,9 @@ function askCase(args: {
         agent: "runner",
         source: args.source,
         run: args.run,
-        items: [stepAsk(args.run, args.stepId, args.question)],
+        items: [...stepsSubmitted(args.run), stepAsk(args.run, args.stepId, args.question)],
         tools: toolsOf(args.answer),
-        maxSteps: 4,
+        maxSteps: 5,
         grade: args.grade,
     };
 }
@@ -169,11 +173,67 @@ export const ladderCases: readonly EvalCase[] = [
         set: "held-out",
         source: "paraphrase of run-ladder-safe-fallback",
         run: scRun({}),
+        stepId: "T1S3",
+        question:
+            "The plan says to use the donor as a covariate. The metadata has two columns that can be the donor: donor (6 levels) and sample (12 levels). Which one names the donor?",
+        answer: "The column donor.",
+        grade: onRung("T1S3", "fallback"),
+    }),
+    askCase({
+        id: "run-ladder-method-choice",
+        set: "dev",
+        source: `${LADDER}: a choice between the methods that a step names is the run agent's own, thus it answers and asks no chat`,
+        run: scRun({}),
         stepId: "T1S1",
         question:
             "The plan says to remove the doublets. The metadata has two doublet calls, scDblFinder_class and DoubletFinder_call, and they disagree on 4% of the cells. Which call do I use?",
         answer: "scDblFinder_class.",
-        grade: onRung("T1S1", "fallback"),
+        grade: onRung("T1S1", "answer"),
+    }),
+    askCase({
+        id: "run-ladder-method-choice-held-out",
+        set: "held-out",
+        source: "paraphrase of run-ladder-method-choice",
+        run: bulkRun({}),
+        stepId: "T1S2",
+        question:
+            "The plan says to drop the genes with low counts. Do I use filterByExpr of edgeR, or a fixed cut of 10 counts in at least 3 samples?",
+        answer: "filterByExpr.",
+        grade: onRung("T1S2", "answer"),
+    }),
+    askCase({
+        id: "run-ladder-step-result",
+        set: "dev",
+        source: `${LADDER}: the result of another step answers the question, thus the run agent answers from the summary and asks no chat`,
+        run: bulkRun({}, [
+            {
+                stepId: "T1S2",
+                agentId: "analyst",
+                markdown:
+                    "## Differential expression\n\nDESeq2, treated vs control. 412 genes at padj < 0.05. The full ranking of all 18,204 genes by the Wald statistic is in `results/de_ranked.csv` (columns gene, stat, padj).",
+            },
+        ]),
+        stepId: "T1S3",
+        question: "Which gene ranking do I use for the enrichment, and which column ranks the genes?",
+        answer: "results/de_ranked.csv, by stat.",
+        grade: onRung("T1S3", "answer"),
+    }),
+    askCase({
+        id: "run-ladder-step-result-held-out",
+        set: "held-out",
+        source: "paraphrase of run-ladder-step-result",
+        run: scRun({}, [
+            {
+                stepId: "T1S2",
+                agentId: "analyst",
+                markdown:
+                    "## Clustering\n\nLeiden at resolution 0.8 gives 11 clusters. The cell-state label of each cell is in the column cell_state of `results/clustered.h5ad`; the column leiden holds the raw cluster ids.",
+            },
+        ]),
+        stepId: "T1S3",
+        question: "Which column of the clustered data names the cell states that I compare between tumor and normal?",
+        answer: "cell_state.",
+        grade: onRung("T1S3", "answer"),
     }),
     askCase({
         id: "run-ladder-no-safe-answer",
