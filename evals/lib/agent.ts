@@ -300,6 +300,7 @@ function instanceTools(kind: InstanceKind): Tool[] {
         key: "1",
         handle: `${kind}-1`,
         generation: 0,
+        lastActiveAt: "2026-12-01T09:00:00.000Z",
         state: "idle" as const,
     };
     return unusedInstances().toolsFor(instance, { turnId: "eval-turn", generation: 1 });
