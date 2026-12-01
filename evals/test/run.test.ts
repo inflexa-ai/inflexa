@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { synthesisAgent } from "../lib/agent.js";
+import { runnerAgent } from "../lib/agent.js";
 import { callTools, reply, scriptedModel, text, toolCall } from "@inflexa-ai/harness/testing.js";
 import { evalAgents, UNSCRIPTED_ERROR } from "../lib/agent.js";
 import { asked, decides, never, plans, type EvalCase } from "../lib/case.js";
@@ -10,6 +10,7 @@ import { promptDigest, runTrial, turnInputOf } from "../lib/run.js";
 import { openSandboxTrial } from "../lib/sandbox.js";
 import type { Tool } from "@inflexa-ai/harness/tools/define-tool.js";
 import { okAsync } from "neverthrow";
+import { evalRun, planStep, stepAsk } from "../lib/runner.js";
 
 const agents = await evalAgents();
 const agent = agents.conversation;
@@ -65,22 +66,29 @@ describe("runTrial", () => {
 describe("turnInputOf", () => {
     test("gives the user message, then the context records of a production turn", async () => {
         const input = await turnInputOf(
-            evalCase({ user: "Is it done?", state: { runningRuns: [{ runId: "r-1", planId: "pln-1a2b3c4d", startedAt: "2026-10-27T09:00:00.000Z" }] } }),
+            evalCase({
+                user: "Is it done?",
+                state: {
+                    runningRuns: [
+                        { runId: "0193f7a2-0000-7000-8000-000000000001", planId: "pln-1a2b3c4d", startedAt: "2026-10-27T09:00:00.000Z", stepsEnded: 1, stepsTotal: 3 },
+                    ],
+                },
+            }),
             [],
         );
         expect(input.map((message) => message.content)).toEqual([
             "Is it done?",
-            "[Run Activity]\nRunning:\n- runId: r-1 | planId: pln-1a2b3c4d | startedAt: 2026-10-27T09:00:00.000Z",
+            "[Agent Roster]\nThe agents of this conversation. Each one keeps its context between your messages.\n" +
+                "- run-0193f7a2: run 0193f7a2-0000-7000-8000-000000000001, working, 1 of 3 steps",
             "[Working Memory]\nThe working memory is empty.",
         ]);
     });
 
-    test("an empty state gives the records of an analysis with no run, and the analysis context comes first", async () => {
+    test("an empty state gives no roster, and the analysis context comes first", async () => {
         const input = await turnInputOf(evalCase({ user: "Hi", state: { analysisContext: "A treatment study." } }), []);
         expect(input.map((message) => message.content)).toEqual([
             "Hi",
             "[Analysis Context]\nA treatment study.",
-            "[Run Activity]\nNo runs are currently running.",
             "[Working Memory]\nThe working memory is empty.",
         ]);
     });
@@ -92,7 +100,22 @@ describe("the agent of a case", () => {
         const report = await turnInputOf(evalCase({ agent: "report", user: "# Report Brief" }), []);
 
         expect(planner).toEqual([{ role: "user", content: "## Research Question\nWhich genes change?" }]);
-        expect(report.map((message) => message.content)).toEqual(["# Report Brief", "[Run Activity]\nNo runs are currently running."]);
+        expect(report.map((message) => message.content)).toEqual(["# Report Brief"]);
+    });
+
+    test("a run agent case gives the seed of the run, then the items of the turn", async () => {
+        const run = evalRun({
+            planSummary: "A DE analysis.",
+            brief: { goal: "Rank the DE genes.", matters: [], limits: [], latitude: "fixed" },
+            steps: [planStep("T1S1", "Differential expression", "Which genes change?")],
+        });
+        const ask = stepAsk(run, "T1S1", "Which contrast?");
+
+        const input = await turnInputOf(evalCase({ agent: "runner", run, items: [ask] }), []);
+
+        expect(input).toHaveLength(2);
+        expect(String(input[0]?.content)).toContain("Latitude: fixed");
+        expect(input[1]).toEqual(ask);
     });
 
     test("the planner holds the terminal tools, and a case keeps the real check of submit", () => {
@@ -157,8 +180,9 @@ describe("the CLI host tools", () => {
 /** The tools of the agent of a case. A sandbox case builds its agent over a tree that the helper removes again. */
 async function toolsOf(c: EvalCase): Promise<readonly Tool[]> {
     const kind = c.agent ?? "conversation";
-    if (kind === "synthesis") {
-        const agent = await synthesisAgent(c.synthesis?.summaries ?? []);
+    if (kind === "runner") {
+        if (c.run === undefined) throw new Error(`the run agent case ${c.id} has no run`);
+        const agent = await runnerAgent(c.run.run, c.run.summaries);
         return [...agent.tools, ...(agent.scriptTools ?? [])];
     }
     if (kind !== "sandbox") return [...agents[kind].tools, ...(agents[kind].scriptTools ?? [])];
