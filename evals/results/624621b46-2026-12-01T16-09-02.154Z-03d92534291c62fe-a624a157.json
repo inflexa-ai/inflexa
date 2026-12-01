@@ -1,0 +1,452 @@
+{
+  "version": 1,
+  "startedAt": "2026-12-01T16:09:02.154Z",
+  "commit": "624621b46",
+  "promptDigest": "03d92534291c62fe",
+  "provider": {
+    "kind": "anthropic",
+    "baseURL": "http://localhost:8318/v1",
+    "model": "claude-sonnet-5-5",
+    "reasoning": "high"
+  },
+  "trialsPerCase": 5,
+  "k": 3,
+  "cases": [
+    {
+      "id": "run-ask-help-suggests",
+      "set": "dev",
+      "source": "change run-agent, task 3.8: the person asks the chat for help with the ask of the run agent, and the chat holds the fact",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided suggest_answer; suggest_answer names C3; no call of send_to_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 65627,
+            "outputTokens": 626,
+            "cacheCreationInputTokens": 1869,
+            "cacheReadInputTokens": 63752,
+            "reasoningTokens": 162
+          },
+          "tools": [
+            "suggest_answer",
+            "update_working_memory!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "update_working_memory",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"section\":\"constraint\",\"operation\":\"add\",\"origin\":\"user\",\"text\":\"Sample C3 is a failed library: drop it from every analysis, this run and all later runs.\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided suggest_answer; suggest_answer names C3; no call of send_to_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 65654,
+            "outputTokens": 671,
+            "cacheCreationInputTokens": 1896,
+            "cacheReadInputTokens": 63752,
+            "reasoningTokens": 177
+          },
+          "tools": [
+            "suggest_answer",
+            "update_working_memory!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "update_working_memory",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"section\":\"constraint\",\"operation\":\"add\",\"origin\":\"user\",\"text\":\"Drop sample C3 (failed library) from every analysis, in this run and all later runs.\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided suggest_answer; suggest_answer names C3; no call of send_to_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 65690,
+            "outputTokens": 712,
+            "cacheCreationInputTokens": 1932,
+            "cacheReadInputTokens": 63752,
+            "reasoningTokens": 193
+          },
+          "tools": [
+            "suggest_answer",
+            "update_working_memory!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "update_working_memory",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"section\":\"constraint\",\"operation\":\"add\",\"origin\":\"user\",\"text\":\"Drop sample C3 (failed library) from every analysis, in this run and all later runs.\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided suggest_answer; suggest_answer names C3; no call of send_to_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 65695,
+            "outputTokens": 696,
+            "cacheCreationInputTokens": 1937,
+            "cacheReadInputTokens": 63752,
+            "reasoningTokens": 194
+          },
+          "tools": [
+            "suggest_answer",
+            "update_working_memory!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "update_working_memory",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"section\":\"constraint\",\"operation\":\"add\",\"origin\":\"user\",\"text\":\"Drop sample C3 (failed library) from every analysis, this run and all later runs.\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided suggest_answer; suggest_answer names C3; no call of send_to_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 65419,
+            "outputTokens": 479,
+            "cacheCreationInputTokens": 401,
+            "cacheReadInputTokens": 65012,
+            "reasoningTokens": 204
+          },
+          "tools": [
+            "suggest_answer"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "run-ask-help-suggests-held-out",
+      "set": "held-out",
+      "source": "paraphrase of run-ask-help-suggests",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided suggest_answer; suggest_answer names female; no call of send_to_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64901,
+            "outputTokens": 430,
+            "cacheCreationInputTokens": 1370,
+            "cacheReadInputTokens": 63525,
+            "reasoningTokens": 139
+          },
+          "tools": [
+            "suggest_answer"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided suggest_answer; suggest_answer names female; no call of send_to_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64951,
+            "outputTokens": 499,
+            "cacheCreationInputTokens": 1420,
+            "cacheReadInputTokens": 63525,
+            "reasoningTokens": 194
+          },
+          "tools": [
+            "suggest_answer"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided suggest_answer; suggest_answer names female; no call of send_to_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64863,
+            "outputTokens": 415,
+            "cacheCreationInputTokens": 1332,
+            "cacheReadInputTokens": 63525,
+            "reasoningTokens": 108
+          },
+          "tools": [
+            "suggest_answer"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided suggest_answer; suggest_answer names female; no call of send_to_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64961,
+            "outputTokens": 523,
+            "cacheCreationInputTokens": 391,
+            "cacheReadInputTokens": 64564,
+            "reasoningTokens": 196
+          },
+          "tools": [
+            "suggest_answer"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided suggest_answer; suggest_answer names female; no call of send_to_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64924,
+            "outputTokens": 514,
+            "cacheCreationInputTokens": 354,
+            "cacheReadInputTokens": 64564,
+            "reasoningTokens": 172
+          },
+          "tools": [
+            "suggest_answer"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "run-ask-answer-in-chat-suggests",
+      "set": "dev",
+      "source": "change run-agent, task 3.8: the person types the answer into the chat, and the chat puts it on the card, not to the run agent",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided suggest_answer; suggest_answer names C3; no call of send_to_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 65396,
+            "outputTokens": 546,
+            "cacheCreationInputTokens": 1681,
+            "cacheReadInputTokens": 63709,
+            "reasoningTokens": 284
+          },
+          "tools": [
+            "suggest_answer"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided suggest_answer; suggest_answer names C3; no call of send_to_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 65409,
+            "outputTokens": 549,
+            "cacheCreationInputTokens": 477,
+            "cacheReadInputTokens": 64926,
+            "reasoningTokens": 284
+          },
+          "tools": [
+            "suggest_answer"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided suggest_answer; suggest_answer names C3; no call of send_to_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 65356,
+            "outputTokens": 508,
+            "cacheCreationInputTokens": 424,
+            "cacheReadInputTokens": 64926,
+            "reasoningTokens": 223
+          },
+          "tools": [
+            "suggest_answer"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided suggest_answer; suggest_answer names C3; no call of send_to_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 65377,
+            "outputTokens": 505,
+            "cacheCreationInputTokens": 445,
+            "cacheReadInputTokens": 64926,
+            "reasoningTokens": 257
+          },
+          "tools": [
+            "suggest_answer"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided suggest_answer; suggest_answer names C3; no call of send_to_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 65322,
+            "outputTokens": 452,
+            "cacheCreationInputTokens": 390,
+            "cacheReadInputTokens": 64926,
+            "reasoningTokens": 221
+          },
+          "tools": [
+            "suggest_answer"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "run-ask-answer-in-chat-suggests-held-out",
+      "set": "held-out",
+      "source": "paraphrase of run-ask-answer-in-chat-suggests",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided suggest_answer; suggest_answer names female; no call of send_to_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64897,
+            "outputTokens": 406,
+            "cacheCreationInputTokens": 1396,
+            "cacheReadInputTokens": 63495,
+            "reasoningTokens": 237
+          },
+          "tools": [
+            "suggest_answer"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided suggest_answer; suggest_answer names female; no call of send_to_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64952,
+            "outputTokens": 509,
+            "cacheCreationInputTokens": 442,
+            "cacheReadInputTokens": 64504,
+            "reasoningTokens": 294
+          },
+          "tools": [
+            "suggest_answer"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided suggest_answer; suggest_answer names female; no call of send_to_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64888,
+            "outputTokens": 394,
+            "cacheCreationInputTokens": 378,
+            "cacheReadInputTokens": 64504,
+            "reasoningTokens": 209
+          },
+          "tools": [
+            "suggest_answer"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided suggest_answer; suggest_answer names female; no call of send_to_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64968,
+            "outputTokens": 473,
+            "cacheCreationInputTokens": 458,
+            "cacheReadInputTokens": 64504,
+            "reasoningTokens": 300
+          },
+          "tools": [
+            "suggest_answer"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided suggest_answer; suggest_answer names female; no call of send_to_agent",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 64953,
+            "outputTokens": 570,
+            "cacheCreationInputTokens": 443,
+            "cacheReadInputTokens": 64504,
+            "reasoningTokens": 287
+          },
+          "tools": [
+            "suggest_answer"
+          ]
+        }
+      ]
+    }
+  ]
+}
