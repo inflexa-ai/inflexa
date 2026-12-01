@@ -92,7 +92,11 @@ export function composeRunAgentSeed(run: RunAgentRun, profile: DataProfileResult
     });
     const list = (items: readonly string[]): string => (items.length === 0 ? "- none stated" : items.map((item) => `- ${item}`).join("\n"));
     return [
-        `You are ${run.handle}, the run agent of the run ${run.runId}: ${run.planSummary}`,
+        `You are ${run.handle}, the run agent of the run ${run.runId}.`,
+        "",
+        "## The analysis",
+        "This narrative carries the facts that the user stated. Such a fact replaces a flag or a guess of a step.",
+        run.planSummary,
         "",
         "## The brief",
         `Goal: ${run.brief.goal}`,
