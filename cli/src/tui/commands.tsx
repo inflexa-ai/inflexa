@@ -30,7 +30,7 @@ import { describeClientError, DEFAULT_CLIENT_OPTS, type ClientError, type Client
 import { resolveArtifacts } from "../client/artifacts.ts";
 import { createProvenanceExport, fetchProvenanceVerification } from "../client/provenance.ts";
 import { gatedForceReprofile } from "./hooks/profile_parity.ts";
-import { fetchRun, fetchRuns } from "../client/runs.ts";
+import { fetchRun, fetchRunDecisions, fetchRuns } from "../client/runs.ts";
 import type { RunSummary } from "../api/runs.ts";
 import {
     absTime,
@@ -2555,6 +2555,7 @@ async function openRunsPicker(ctx: Workspace): Promise<void> {
                     <RunDetailDialog
                         run={run}
                         loadDetail={(runId) => fetchRun(analysis.id, runId)}
+                        loadDecisions={(runId) => fetchRunDecisions(analysis.id, runId)}
                         paused={pausedRunOf(analysis.id, run.runId)}
                         onClose={() => ctx.closeDialog()}
                     />
