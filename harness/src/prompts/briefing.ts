@@ -27,7 +27,7 @@ import { WORKING_MEMORY_LIMITS, type WorkingMemory } from "../memory/working-mem
 import type { DataProfileResult } from "../state/data-profile.js";
 import type { ResourceSpec } from "../config/resource-limits.js";
 import { renderDeparture } from "../execution/step-methods.js";
-import { isTemplateStep, type AnalysisStep, type ClaimView } from "../schemas/workflow-state.js";
+import { isTemplateStep, stepTemplateOf, type AnalysisStep, type ClaimView } from "../schemas/workflow-state.js";
 import type { TemplateParameter } from "../tools/knowledge/client.js";
 import type { TemplateBindingValue } from "../tools/knowledge/run-template.js";
 
@@ -73,7 +73,8 @@ export const STEP_TASK_FIELDS = [
     "acceptance_criteria",
     "caveats",
     // The step agent reads the template id and the claim identifiers from the
-    // step, not from prose: the grounding renders beside the task fields.
+    // step, not from prose: they render beside the task fields.
+    "template",
     "grounding",
 ] as const satisfies readonly (keyof AnalysisStep)[];
 
@@ -153,7 +154,16 @@ export function renderTask(step: AnalysisStep, contract: Pick<StepBriefing, "tem
         parts.push(section("Caveats", bullets(step.caveats)));
     }
     if (step.grounding) {
-        parts.push(section("Grounding", renderGrounding(step.grounding, isTemplateStep(step), contract)));
+        parts.push(section("Grounding", renderGrounding(step.grounding, isTemplateStep(step), stepTemplateOf(step), contract)));
+    } else if (isTemplateStep(step)) {
+        const ref = stepTemplateOf(step);
+        if (ref !== undefined) {
+            const lines = [`- Template: \`${ref}\``];
+            if (!contract.template) {
+                lines.push(`- Template contract: not retrieved (${contract.templateNotRetrieved ?? "no contract was fetched for this step"})`);
+            }
+            parts.push(section("Template", lines.join("\n")));
+        }
     }
 
     return parts.join("\n\n");
@@ -181,11 +191,12 @@ export function renderTask(step: AnalysisStep, contract: Pick<StepBriefing, "tem
 function renderGrounding(
     grounding: NonNullable<AnalysisStep["grounding"]>,
     templateStep: boolean,
+    templateRef: string | undefined,
     contract: Pick<StepBriefing, "template" | "templateNotRetrieved" | "claims">,
 ): string {
     const lines = [`- Status: ${grounding.status}`];
-    if (templateStep && grounding.template) {
-        lines.push(`- Template: \`${grounding.template}\``);
+    if (templateStep && templateRef) {
+        lines.push(`- Template: \`${templateRef}\``);
         if (!contract.template) lines.push(`- Template contract: not retrieved (${contract.templateNotRetrieved ?? "no contract was fetched for this step"})`);
     }
     lines.push(`- Snapshot: ${grounding.snapshot}`);

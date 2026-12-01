@@ -120,7 +120,7 @@ import { readRunMethods } from "../execution/run-methods.js";
 import { claimViewsOfGrounding } from "../execution/step-methods.js";
 import { MAX_UPSTREAM_ARTIFACTS, composeStepBriefing, emptyStepMemory, type StepBriefing, type UpstreamHandoff } from "../prompts/briefing.js";
 import type { WorkingMemoryStore } from "../memory/working-memory.js";
-import { isTemplateStep, type AnalysisStep, type ClaimView, type RunnerBrief } from "../schemas/workflow-state.js";
+import { isTemplateStep, stepTemplateOf, type AnalysisStep, type ClaimView, type RunnerBrief } from "../schemas/workflow-state.js";
 import type { ChatProvider, EmbeddingProvider } from "../providers/types.js";
 import type { TemplateSource } from "../tools/knowledge/client.js";
 import type { StepTemplate } from "../tools/knowledge/run-template.js";
@@ -753,7 +753,7 @@ export async function gatherStepPackage(args: { input: ExecuteAnalysisInput; ste
     });
 
     // Only a template step runs a template, thus only its seed carries the contract.
-    const ref = step.grounding?.template;
+    const ref = stepTemplateOf(step);
     const contract = isTemplateStep(step) ? await resolveTemplateContract(step, deps.templateSource) : { briefing: {} };
 
     return {

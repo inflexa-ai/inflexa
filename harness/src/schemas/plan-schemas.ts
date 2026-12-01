@@ -85,6 +85,8 @@ export const PlanStepOutlineSchema = z.object({
     id: z.string(),
     name: z.string(),
     kind: AnalysisStepSchema.shape.kind,
+    template: z.string().optional(),
+    templateSource: z.enum(["custom", "knowledge"]).optional(),
     agent: z.string().optional(),
     question: z.string(),
     depends_on: z.array(z.string()),

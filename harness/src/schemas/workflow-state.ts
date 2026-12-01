@@ -171,8 +171,14 @@ export const AnalysisStepSchema = z.object({
         .enum(["open", "template"])
         .optional()
         .describe(
-            "`template` when the agent of the step renders and runs the template that `grounding.template` names, and the step is done only after a run of it that succeeds. " +
+            "`template` when the agent of the step renders and runs the template that `template` names, and the step is done only after a run of it that succeeds. " +
                 "Absent or `open` when the agent writes its own scripts, and then no template runs. A skeleton step of `knowledge_recommend` that names a template is a template step: set `open` on it only when its template does not fit the step.",
+        ),
+    template: z
+        .string()
+        .optional()
+        .describe(
+            "The template reference with its version (for example `tpl-deseq2-two-group@1.0.0` or `custom/my-de@1`) when `kind` is `template`. Absent on an open step.",
         ),
     grounding: GroundingSchema.optional().describe(
         "The knowledge grounding of a method step: fill it from the answer of `knowledge_recommend` when that tool is attached. Omit it when no knowledge tool is attached.",
@@ -208,6 +214,11 @@ export const RunnerBriefSchema = z.object({
 });
 
 export type RunnerBrief = z.infer<typeof RunnerBriefSchema>;
+
+/** The template ref of a step: step-level `template` first, falling back to `grounding.template` for persisted plans. */
+export function stepTemplateOf(step: Pick<AnalysisStep, "template" | "grounding">): string | undefined {
+    return step.template ?? step.grounding?.template;
+}
 
 export const AnalysisPlanSchema = z.object({
     // Optional on the persistence schema so historical plans (pre-title) still

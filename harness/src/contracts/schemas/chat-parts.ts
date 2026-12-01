@@ -27,6 +27,8 @@ export const PlanStepSchema = z.object({
     question: z.string(),
     depends_on: z.array(z.string()),
     kind: z.enum(["open", "template"]).optional(),
+    template: z.string().optional(),
+    templateSource: z.enum(["custom", "knowledge"]).optional(),
     grounding: z
         .object({
             status: z.string(),
