@@ -22,7 +22,7 @@ import { AnalogyReportBlock, type AnalogyReportView } from "../components/analog
 import { Bold, Fg, Italic } from "../components/emphasis.tsx";
 import { useWorkspace } from "../contexts/workspace.ts";
 import { reportChildren } from "../hooks/report_children.ts";
-import { agentKindOfTool } from "../hooks/agents.ts";
+import { agentKindOfTool, handleOfKind } from "../hooks/agents.ts";
 import { AgentLine, type AgentLineView } from "../components/agent_line.tsx";
 import { isKnownPart, readFileReference, readPlanCard, readPresentation, type FileReferenceReadout } from "../../modules/harness/chat_printer.ts";
 import type { ResolvedArtifact } from "../../api/artifacts.ts";
@@ -257,9 +257,10 @@ const AGENT_CALL_STATE: Readonly<Record<NonNullable<LiveToolCallPart["background
 export function agentCallLine(part: LiveToolCallPart): AgentLineView | undefined {
     const kind = agentKindOfTool(part.toolName);
     if (kind === undefined || part.outcome === "error" || part.outcome === "denied") return undefined;
-    if (part.outcome === "ok") return { way: "out", text: `answered the ${kind}` };
+    const handle = handleOfKind(kind);
+    if (part.outcome === "ok") return { way: "out", text: `answered the ${handle}` };
     const state = AGENT_CALL_STATE[part.backgroundState ?? "running"];
-    return { way: "out", text: `asked the ${kind}`, state, activity: state === "works" ? part.activity : undefined };
+    return { way: "out", text: `asked the ${handle}`, state, activity: state === "works" ? part.activity : undefined };
 }
 
 /**
@@ -279,7 +280,7 @@ export function agentNotificationLine(notification: ChatMessage["notification"],
             // The harness titles the end of a call `<tool> finished`.
             const suffix = " finished";
             const kind = title.endsWith(suffix) ? agentKindOfTool(title.slice(0, -suffix.length)) : undefined;
-            return kind === undefined ? undefined : { way: "in", text: `the ${kind} reported` };
+            return kind === undefined ? undefined : { way: "in", text: `the ${handleOfKind(kind)} reported` };
         }
         default:
             return undefined;

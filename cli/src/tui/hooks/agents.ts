@@ -38,6 +38,14 @@ const [instances, setInstances] = createSignal<readonly AgentInstance[]>([]);
 /** The agent instances of the open thread, in the order of the kind. Read in a tracking scope. */
 export const agentInstances = instances;
 
+/**
+ * The handle of the instance of a kind in the open thread. Before the agent list holds the instance, the handle of the
+ * one instance of the kind, which is the kind.
+ */
+export function handleOfKind(kind: AgentKind): string {
+    return instances().find((instance) => instance.kind === kind)?.handle ?? kind;
+}
+
 /** Replace the agent instances with the list of the open thread. */
 export function setAgentInstances(list: readonly AgentInstance[]): void {
     setInstances([...list]);

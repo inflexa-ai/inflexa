@@ -6,6 +6,7 @@ import type { JSX } from "solid-js";
 import { DEFAULT_THEME_ID, GLYPHS, themes } from "../../../lib/design_system.ts";
 import { setTheme } from "../../theme.ts";
 import { MessageBlock } from "../message_block.tsx";
+import { clearAgentInstances, setAgentInstances } from "../../hooks/agents.ts";
 import { formatTokenFigure } from "../../../lib/usage_format.ts";
 import { spanFg } from "../../../test_support/tui.ts";
 import { WithTerminalSize } from "../../../test_support/terminal_size.tsx";
@@ -292,6 +293,37 @@ describe("MessageBlock agent lines", () => {
             expect(frame).toContain("generate_plan");
         } finally {
             setup.renderer.destroy();
+        }
+    });
+
+    test("a call line and a report line name the handle of the instance from the agent list", async () => {
+        setAgentInstances([{ handle: "planner:deep", kind: "planner", threadId: "planner-2", state: "working", generation: 0 }]);
+        const call = await frameOf(() => (
+            <MessageBlock
+                index={1}
+                role="assistant"
+                parts={[{ type: "tool-call", toolCallId: "c1", toolName: "generate_plan", outcome: "backgrounded", backgroundState: "running" }]}
+                streamPartId={() => null}
+                streamText={() => ""}
+            />
+        ));
+        const report = await frameOf(() => (
+            <MessageBlock
+                index={0}
+                role="system"
+                notification={{ kind: "call.done", itemId: "call.done:1" }}
+                parts={[{ type: "text", text: "generate_plan finished\n{}" }]}
+                streamPartId={() => null}
+                streamText={() => ""}
+            />
+        ));
+        try {
+            expect(call.frame).toContain("asked the planner:deep");
+            expect(report.frame).toContain("the planner:deep reported");
+        } finally {
+            clearAgentInstances();
+            call.setup.renderer.destroy();
+            report.setup.renderer.destroy();
         }
     });
 
