@@ -18,7 +18,7 @@ import { z } from "zod";
 
 import type { ThreadWatches } from "../app/thread-stream.js";
 import { runOutside } from "../background/promote.js";
-import { claimThreadForUser, releaseThreadWith } from "../inbox/claim.js";
+import { CLAIM_START_GRACE_SECONDS, claimThreadForUser, releaseThreadWith } from "../inbox/claim.js";
 import { putItemWith, takeItems, type InboxItem } from "../inbox/items.js";
 import type { KindRegistry } from "../inbox/kinds.js";
 import { createNoopLogger } from "../lib/console-logger.js";
@@ -84,6 +84,8 @@ export type AgentInstances = {
         readonly text: string;
         /** The id of the call of the parent that sends. A second send of the same call makes no second item. */
         readonly callId: string;
+        /** The turn that a message starts: the child workflow of the call. A message claims the instance for it. */
+        readonly turnId: string;
     }): Promise<SendOutcome>;
     /** The instances of a thread with their state. */
     instancesOf(parentThreadId: string): Promise<AgentInstance[]>;
@@ -140,11 +142,19 @@ export function createAgentInstances(deps: AgentInstancesDeps): AgentInstances {
     const decide = (
         client: TransactionQuerier,
         ensured: AgentInstance,
-        request: { readonly text: string; readonly callId: string },
+        request: { readonly text: string; readonly callId: string; readonly turnId: string },
     ): ResultAsync<SendOutcome, DbError> =>
         readInstance(client, ensured.threadId, { lock: true }).andThen((locked) => {
             const instance = locked ?? ensured;
-            return ResultAsync.fromSafePromise(instance.activeTurnId === undefined ? Promise.resolve(false) : stillRuns(instance.activeTurnId)).andThen(
+            const runs = async (turnId: string): Promise<boolean> => {
+                // A message claims the instance before its child workflow exists, thus a recent claim runs.
+                const { rows } = await client.query<{ recent: boolean }>(
+                    "SELECT active_turn_claimed_at > clock_timestamp() - make_interval(secs => $2) AS recent FROM cortex_analysis_threads WHERE thread_id = $1",
+                    [instance.threadId, CLAIM_START_GRACE_SECONDS],
+                );
+                return rows[0]?.recent === true || (await stillRuns(turnId));
+            };
+            return ResultAsync.fromSafePromise(instance.activeTurnId === undefined ? Promise.resolve(false) : runs(instance.activeTurnId)).andThen(
                 (runs): ResultAsync<SendOutcome, DbError> => {
                     const base = { from: PARENT_HANDLE, to: instance.handle, instance: instance.threadId, generation: instance.generation, text: request.text };
                     if (runs && instance.pendingAsk !== undefined) {
@@ -164,7 +174,18 @@ export function createAgentInstances(deps: AgentInstancesDeps): AgentInstances {
                         source: `thread:${instance.parentThreadId}`,
                         payload: { ...base, callId: request.callId },
                     });
-                    return putItemWith(client, message).map((): SendOutcome => ({ kind: "message", instance, itemId: message.id }));
+                    // The message claims the instance for the turn that it starts, thus a second message of the same reply finds it busy.
+                    return putItemWith(client, message)
+                        .andThen(() =>
+                            tryMutation("instances.send.claim", () =>
+                                client.query(
+                                    `UPDATE cortex_analysis_threads SET active_turn_id = $2, active_turn_user_id = NULL, active_turn_claimed_at = clock_timestamp()
+                                      WHERE thread_id = $1`,
+                                    [instance.threadId, request.turnId],
+                                ),
+                            ),
+                        )
+                        .map((): SendOutcome => ({ kind: "message", instance, itemId: message.id }));
                 },
             );
         });
@@ -484,7 +505,16 @@ export async function callInstance<R>(args: {
         if (target === undefined || threadId === undefined || (inBody && !(await DBOS.patch(AGENT_INSTANCES_PATCH)))) return { running: args.direct() };
         const analysisId = scopeResource(ctx.session.scope).resourceId;
         const { sent, reply } = await durablyInBody(`${args.answerTool}.send`, async () => {
-            const outcome = await target.instances.send({ analysisId, parentThreadId: threadId, kind: args.kind, text: args.text(), callId: ctx.invocationId });
+            // The turn of the instance is the child workflow of the call, whose id the sub-agent derives the same way.
+            const turnId = inBody ? `${DBOS.workflowID ?? ""}-${ctx.invocationId}` : ctx.invocationId;
+            const outcome = await target.instances.send({
+                analysisId,
+                parentThreadId: threadId,
+                kind: args.kind,
+                text: args.text(),
+                callId: ctx.invocationId,
+                turnId,
+            });
             return { sent: outcome, reply: await replyOfSend(target.pool, outcome) };
         });
         if (reply !== undefined) return { reply };

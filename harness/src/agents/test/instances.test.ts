@@ -184,8 +184,22 @@ describe("the planner instance", () => {
             [instance.threadId],
         );
 
-        const first = await instances.send({ analysisId: scope.analysisId, parentThreadId: scope.threadId, kind: "planner", text: "Mouse", callId: "call-2" });
-        const second = await instances.send({ analysisId: scope.analysisId, parentThreadId: scope.threadId, kind: "planner", text: "Human", callId: "call-3" });
+        const first = await instances.send({
+            analysisId: scope.analysisId,
+            parentThreadId: scope.threadId,
+            kind: "planner",
+            text: "Mouse",
+            callId: "call-2",
+            turnId: "turn-send-1",
+        });
+        const second = await instances.send({
+            analysisId: scope.analysisId,
+            parentThreadId: scope.threadId,
+            kind: "planner",
+            text: "Human",
+            callId: "call-3",
+            turnId: "turn-send-2",
+        });
 
         expect(first.kind).toBe("answered");
         expect(second).toMatchObject({ kind: "refused", reason: "already_answered" });
@@ -349,6 +363,7 @@ describe("the fixes of the review of the agent instances", () => {
             kind: "planner",
             text: "A new question.",
             callId: "c-9",
+            turnId: "turn-new",
         });
 
         expect(sent.kind).toBe("message");
