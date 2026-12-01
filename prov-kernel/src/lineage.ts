@@ -320,21 +320,20 @@ function attrJson<T>(record: ProvRecord, name: string, schema: z.ZodType<T>): T 
 function templateOf(record: ProvRecord): ProvTemplateRender | undefined {
     const template = attrString(record, "template");
     const label = attrString(record, "templateLabel");
-    const methodId = attrString(record, "method");
-    const methodLabel = attrString(record, "methodLabel");
-    const environmentMatch = attrString(record, "environmentMatch");
-    if (template === undefined || label === undefined || methodId === undefined || methodLabel === undefined || environmentMatch === undefined)
-        return undefined;
+    if (template === undefined || label === undefined) return undefined;
     const render: ProvTemplateRender = {
         template,
         label,
-        method: { id: methodId, label: methodLabel },
         settings: attrJson(record, "templateSettings", TemplateSettingsSchema) ?? [],
         overrides: attrJson(record, "templateOverrides", TemplateOverridesSchema) ?? [],
-        environmentMatch,
     };
+    const methodId = attrString(record, "method");
+    const methodLabel = attrString(record, "methodLabel");
+    if (methodId !== undefined && methodLabel !== undefined) render.method = { id: methodId, label: methodLabel };
     const snapshot = attrString(record, "snapshot");
     if (snapshot !== undefined) render.snapshot = snapshot;
+    const environmentMatch = attrString(record, "environmentMatch");
+    if (environmentMatch !== undefined) render.environmentMatch = environmentMatch;
     return render;
 }
 

@@ -278,6 +278,45 @@ describe("a rendered template script", () => {
             }),
         );
     });
+
+    test("omits method, snapshot, and environmentMatch when a custom template render has none", () => {
+        const doc = serialize(makeModel(), [
+            {
+                type: "file_written",
+                analysisId: "a1",
+                actor,
+                model: "anthropic/test-model",
+                generation: "call",
+                step: { runId: "r1", stepId: "s1" },
+                file: { path: "runs/r1/s1/work/my-de.R", hash: "sha256:eee", size: 7, producer: "file_tool" },
+                call: {
+                    invocationId: "call-custom",
+                    tool: "run_template",
+                    template: {
+                        template: "custom/my-de@1",
+                        label: "My DE",
+                        settings: [{ name: "alpha", value: 0.05, source: "caller" }],
+                        overrides: [],
+                    },
+                },
+            },
+        ]);
+
+        const callActivity = Object.entries(doc.activity ?? {}).find(([id]) => id.startsWith("inflexa:call-"))?.[1];
+        expect(callActivity).toEqual(
+            expect.objectContaining({
+                "prov:type": "inflexa:FileToolWrite",
+                "inflexa:template": "custom/my-de@1",
+                "inflexa:templateLabel": "My DE",
+                "inflexa:templateSettings": '[{"name":"alpha","value":0.05,"source":"caller"}]',
+                "inflexa:templateOverrides": "[]",
+            }),
+        );
+        expect(callActivity).not.toHaveProperty("inflexa:method");
+        expect(callActivity).not.toHaveProperty("inflexa:methodLabel");
+        expect(callActivity).not.toHaveProperty("inflexa:snapshot");
+        expect(callActivity).not.toHaveProperty("inflexa:environmentMatch");
+    });
 });
 
 describe("the plan approval", () => {
