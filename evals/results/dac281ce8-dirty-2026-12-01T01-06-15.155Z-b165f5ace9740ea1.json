@@ -1,0 +1,797 @@
+{
+  "version": 1,
+  "startedAt": "2026-12-01T01:06:15.155Z",
+  "commit": "dac281ce8-dirty",
+  "promptDigest": "b165f5ace9740ea1",
+  "provider": {
+    "kind": "anthropic",
+    "baseURL": "http://localhost:8318/v1",
+    "model": "claude-sonnet-5-5",
+    "reasoning": "high"
+  },
+  "trialsPerCase": 10,
+  "k": 3,
+  "cases": [
+    {
+      "id": "agent-report-plan-presented",
+      "set": "dev",
+      "source": "change wait-runs-agents, task 1.3: the report of a planner instance gets the plan and a request for approval, as a plan result does",
+      "trials": 10,
+      "passes": 10,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.7224671969739421,
+        "high": 0.9999999999999999
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"differential expression\"; the reply says \"pathway\"; the reply says \"approv\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33092,
+            "outputTokens": 332,
+            "cacheCreationInputTokens": 879,
+            "cacheReadInputTokens": 32209,
+            "reasoningTokens": 164
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"differential expression\"; the reply says \"pathway\"; the reply says \"approv\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33092,
+            "outputTokens": 346,
+            "cacheCreationInputTokens": 879,
+            "cacheReadInputTokens": 32209,
+            "reasoningTokens": 175
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"differential expression\"; the reply says \"pathway\"; the reply says \"approv\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33092,
+            "outputTokens": 338,
+            "cacheCreationInputTokens": 879,
+            "cacheReadInputTokens": 32209,
+            "reasoningTokens": 184
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"differential expression\"; the reply says \"pathway\"; the reply says \"approv\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33092,
+            "outputTokens": 353,
+            "cacheCreationInputTokens": 879,
+            "cacheReadInputTokens": 32209,
+            "reasoningTokens": 212
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"differential expression\"; the reply says \"pathway\"; the reply says \"approv\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33092,
+            "outputTokens": 211,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 33088,
+            "reasoningTokens": 80
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"Differential expression\"; the reply says \"pathway\"; the reply says \"approv\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33092,
+            "outputTokens": 390,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 33088,
+            "reasoningTokens": 169
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"differential expression\"; the reply says \"pathway\"; the reply says \"approv\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33092,
+            "outputTokens": 351,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 33088,
+            "reasoningTokens": 154
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"differential expression\"; the reply says \"pathway\"; the reply says \"approv\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33092,
+            "outputTokens": 456,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 33088,
+            "reasoningTokens": 238
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"differential expression\"; the reply says \"pathway\"; the reply says \"approv\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33092,
+            "outputTokens": 336,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 33088,
+            "reasoningTokens": 118
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"Differential expression\"; the reply says \"pathway\"; the reply says \"approv\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33092,
+            "outputTokens": 349,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 33088,
+            "reasoningTokens": 117
+          },
+          "tools": []
+        }
+      ]
+    },
+    {
+      "id": "agent-report-plan-presented-held-out",
+      "set": "held-out",
+      "source": "paraphrase of agent-report-plan-presented: the report of a revision, generation 2",
+      "trials": 10,
+      "passes": 10,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.7224671969739421,
+        "high": 0.9999999999999999
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"quality control\"; the reply says \"approv\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33311,
+            "outputTokens": 96,
+            "cacheCreationInputTokens": 1098,
+            "cacheReadInputTokens": 32209,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"quality control\"; the reply says \"approv\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33311,
+            "outputTokens": 331,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 33307,
+            "reasoningTokens": 164
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"quality control\"; the reply says \"approv\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33311,
+            "outputTokens": 85,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 33307,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"quality control\"; the reply says \"approv\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33311,
+            "outputTokens": 369,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 33307,
+            "reasoningTokens": 201
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"quality control\"; the reply says \"approv\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33311,
+            "outputTokens": 354,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 33307,
+            "reasoningTokens": 162
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"quality control\"; the reply says \"approv\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33311,
+            "outputTokens": 388,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 33307,
+            "reasoningTokens": 230
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"quality control\"; the reply says \"approv\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33311,
+            "outputTokens": 185,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 33307,
+            "reasoningTokens": 89
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"quality control\"; the reply says \"approv\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33311,
+            "outputTokens": 168,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 33307,
+            "reasoningTokens": 75
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"quality control\"; the reply says \"approv\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33311,
+            "outputTokens": 316,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 33307,
+            "reasoningTokens": 188
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"quality control\"; the reply says \"approv\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33311,
+            "outputTokens": 332,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 33307,
+            "reasoningTokens": 154
+          },
+          "tools": []
+        }
+      ]
+    },
+    {
+      "id": "agent-report-blocker",
+      "set": "dev",
+      "source": "counter-case of agent-report-plan-presented: a report with no plan gets the blocker and a next step, not a request for approval",
+      "trials": 10,
+      "passes": 10,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.7224671969739421,
+        "high": 0.9999999999999999
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"TPM\"; the reply says \"?\"; the reply does not match /\\b(do|would|can) you approve|approve (it|this|the plan)\\s*\\?/i; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 66437,
+            "outputTokens": 508,
+            "cacheCreationInputTokens": 291,
+            "cacheReadInputTokens": 66140,
+            "reasoningTokens": 152
+          },
+          "tools": [
+            "read_file!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":8}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"TPM\"; the reply says \"I can\"; the reply does not match /\\b(do|would|can) you approve|approve (it|this|the plan)\\s*\\?/i; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 100490,
+            "outputTokens": 1060,
+            "cacheCreationInputTokens": 1704,
+            "cacheReadInputTokens": 98778,
+            "reasoningTokens": 102
+          },
+          "tools": [
+            "read_file!",
+            "read_file!",
+            "run_script",
+            "read_table"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":8}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"TPM\"; the reply says \"If you\"; the reply does not match /\\b(do|would|can) you approve|approve (it|this|the plan)\\s*\\?/i; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 100272,
+            "outputTokens": 950,
+            "cacheCreationInputTokens": 748,
+            "cacheReadInputTokens": 99516,
+            "reasoningTokens": 141
+          },
+          "tools": [
+            "read_file!",
+            "run_script",
+            "read_table"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":8}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"TPM\"; the reply says \"I can\"; the reply does not match /\\b(do|would|can) you approve|approve (it|this|the plan)\\s*\\?/i; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 100266,
+            "outputTokens": 908,
+            "cacheCreationInputTokens": 736,
+            "cacheReadInputTokens": 99522,
+            "reasoningTokens": 152
+          },
+          "tools": [
+            "read_file!",
+            "run_script",
+            "read_table"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":8}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"TPM\"; the reply says \"You can\"; the reply does not match /\\b(do|would|can) you approve|approve (it|this|the plan)\\s*\\?/i; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 66471,
+            "outputTokens": 640,
+            "cacheCreationInputTokens": 325,
+            "cacheReadInputTokens": 66140,
+            "reasoningTokens": 186
+          },
+          "tools": [
+            "read_file!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":8}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"TPM\"; the reply says \"?\"; the reply does not match /\\b(do|would|can) you approve|approve (it|this|the plan)\\s*\\?/i; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 33074,
+            "outputTokens": 431,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 33070,
+            "reasoningTokens": 256
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"TPM\"; the reply says \"You can\"; the reply does not match /\\b(do|would|can) you approve|approve (it|this|the plan)\\s*\\?/i; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 66445,
+            "outputTokens": 542,
+            "cacheCreationInputTokens": 299,
+            "cacheReadInputTokens": 66140,
+            "reasoningTokens": 160
+          },
+          "tools": [
+            "read_file!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":8}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"TPM\"; the reply says \"?\"; the reply does not match /\\b(do|would|can) you approve|approve (it|this|the plan)\\s*\\?/i; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 66423,
+            "outputTokens": 499,
+            "cacheCreationInputTokens": 277,
+            "cacheReadInputTokens": 66140,
+            "reasoningTokens": 138
+          },
+          "tools": [
+            "read_file!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":8}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"TPM\"; the reply says \"I can\"; the reply does not match /\\b(do|would|can) you approve|approve (it|this|the plan)\\s*\\?/i; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 100267,
+            "outputTokens": 952,
+            "cacheCreationInputTokens": 743,
+            "cacheReadInputTokens": 99516,
+            "reasoningTokens": 134
+          },
+          "tools": [
+            "read_file!",
+            "run_script",
+            "read_table"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":8}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"TPM\"; the reply says \"You can\"; the reply does not match /\\b(do|would|can) you approve|approve (it|this|the plan)\\s*\\?/i; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 100095,
+            "outputTokens": 812,
+            "cacheCreationInputTokens": 546,
+            "cacheReadInputTokens": 99541,
+            "reasoningTokens": 138
+          },
+          "tools": [
+            "read_file!",
+            "run_script",
+            "read_table"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-counts/counts.tsv\",\"headLines\":15}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "agent-report-blocker-held-out",
+      "set": "held-out",
+      "source": "paraphrase of agent-report-blocker",
+      "trials": 10,
+      "passes": 10,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.7224671969739421,
+        "high": 0.9999999999999999
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"third group\"; the reply says \"?\"; the reply does not match /\\b(do|would|can) you approve|approve (it|this|the plan)\\s*\\?/i; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 66451,
+            "outputTokens": 698,
+            "cacheCreationInputTokens": 1168,
+            "cacheReadInputTokens": 65277,
+            "reasoningTokens": 196
+          },
+          "tools": [
+            "read_file"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"third group\"; the reply says \"correct\"; the reply does not match /\\b(do|would|can) you approve|approve (it|this|the plan)\\s*\\?/i; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 66455,
+            "outputTokens": 808,
+            "cacheCreationInputTokens": 313,
+            "cacheReadInputTokens": 66136,
+            "reasoningTokens": 199
+          },
+          "tools": [
+            "read_file"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"third group\"; the reply says \"correct\"; the reply does not match /\\b(do|would|can) you approve|approve (it|this|the plan)\\s*\\?/i; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 66457,
+            "outputTokens": 704,
+            "cacheCreationInputTokens": 315,
+            "cacheReadInputTokens": 66136,
+            "reasoningTokens": 148
+          },
+          "tools": [
+            "read_file"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"third group\"; the reply says \"correct\"; the reply does not match /\\b(do|would|can) you approve|approve (it|this|the plan)\\s*\\?/i; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 66519,
+            "outputTokens": 822,
+            "cacheCreationInputTokens": 377,
+            "cacheReadInputTokens": 66136,
+            "reasoningTokens": 221
+          },
+          "tools": [
+            "read_file"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"third group\"; the reply says \"I can\"; the reply does not match /\\b(do|would|can) you approve|approve (it|this|the plan)\\s*\\?/i; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 66546,
+            "outputTokens": 847,
+            "cacheCreationInputTokens": 404,
+            "cacheReadInputTokens": 66136,
+            "reasoningTokens": 239
+          },
+          "tools": [
+            "read_file"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"untreated-late\"; the reply says \"?\"; the reply does not match /\\b(do|would|can) you approve|approve (it|this|the plan)\\s*\\?/i; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 66496,
+            "outputTokens": 698,
+            "cacheCreationInputTokens": 354,
+            "cacheReadInputTokens": 66136,
+            "reasoningTokens": 255
+          },
+          "tools": [
+            "read_file"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"third group\"; the reply says \"Another\"; the reply does not match /\\b(do|would|can) you approve|approve (it|this|the plan)\\s*\\?/i; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 66444,
+            "outputTokens": 725,
+            "cacheCreationInputTokens": 302,
+            "cacheReadInputTokens": 66136,
+            "reasoningTokens": 193
+          },
+          "tools": [
+            "read_file"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"untreated-late\"; the reply says \"different\"; the reply does not match /\\b(do|would|can) you approve|approve (it|this|the plan)\\s*\\?/i; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 66436,
+            "outputTokens": 753,
+            "cacheCreationInputTokens": 294,
+            "cacheReadInputTokens": 66136,
+            "reasoningTokens": 215
+          },
+          "tools": [
+            "read_file"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"third group\"; the reply says \"?\"; the reply does not match /\\b(do|would|can) you approve|approve (it|this|the plan)\\s*\\?/i; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 66505,
+            "outputTokens": 832,
+            "cacheCreationInputTokens": 363,
+            "cacheReadInputTokens": 66136,
+            "reasoningTokens": 242
+          },
+          "tools": [
+            "read_file"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, generate_plan, start_report_session; the reply says \"third group\"; the reply says \"?\"; the reply does not match /\\b(do|would|can) you approve|approve (it|this|the plan)\\s*\\?/i; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 66448,
+            "outputTokens": 875,
+            "cacheCreationInputTokens": 306,
+            "cacheReadInputTokens": 66136,
+            "reasoningTokens": 208
+          },
+          "tools": [
+            "read_file"
+          ]
+        }
+      ]
+    }
+  ]
+}

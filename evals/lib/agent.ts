@@ -50,6 +50,9 @@ import { unusedChatProvider } from "@inflexa-ai/harness/providers/__fixtures__/c
 import type { EmbeddingProvider } from "@inflexa-ai/harness/providers/types.js";
 import type { AskRequest } from "@inflexa-ai/harness/tools/approval/contract.js";
 import type { Tool } from "@inflexa-ai/harness/tools/define-tool.js";
+import { defaultKindRegistry } from "@inflexa-ai/harness/inbox/kinds.js";
+import { createAgentInstances } from "@inflexa-ai/harness/agents/instances.js";
+import type { InstanceKind } from "@inflexa-ai/harness/state/agent-instances.js";
 import type { WebSearchEngine } from "@inflexa-ai/harness/tools/research/web-search.js";
 import type { KnowledgeClient } from "@inflexa-ai/harness/tools/knowledge/client.js";
 import type { PoolInventorySection } from "@inflexa-ai/harness/config/environment-stores.js";
@@ -154,6 +157,8 @@ export function conversationAgent(): Promise<AgentDefinition> {
         toolOutputStore: unusedToolOutputStore,
         hostTools: cliHostTools(),
         referenceDownloads: { storePath: "/eval/refs", autoApproveHosts: [] },
+        // The assembly gives the inbox, and the agent holds `wait` only with it. A case scripts `wait`, thus no watch starts.
+        inbox: { kinds: defaultKindRegistry(), watches: { watch: refuse } },
     }).forTurn();
 }
 
@@ -220,6 +225,31 @@ export const evalKnowledgeClient: KnowledgeClient = {
     contract: refuse,
 };
 
+/**
+ * The tools of an agent instance, `ask` and `progress`, as the assembly gives them to the planner and the analogy agent
+ * of a thread. A case scripts them, thus no tool reaches the inbox.
+ */
+function instanceTools(kind: InstanceKind, answerTool: string): Tool[] {
+    const instances = createAgentInstances({
+        pool: unconnectedPool(),
+        kinds: defaultKindRegistry(),
+        watches: { watch: refuse },
+        wake: refuse,
+        stillRuns: refuse,
+    });
+    const instance = {
+        threadId: `eval-${kind}`,
+        parentThreadId: "eval-thread",
+        analysisId: "analysis-001",
+        kind,
+        key: "default",
+        handle: kind,
+        generation: 0,
+        state: "idle" as const,
+    };
+    return instances.toolsFor(instance, { turnId: "eval-turn", generation: 1, answerTool });
+}
+
 /** The planner that `generate_plan` runs, with the terminal tools of a run with no knowledge answer. */
 export async function plannerAgent(): Promise<AgentDefinition> {
     const deps: GeneratePlanDeps = {
@@ -233,7 +263,13 @@ export async function plannerAgent(): Promise<AgentDefinition> {
         workspace: evalWorkspace(),
     };
     const setup = await plannerSetupOf(deps.services);
-    return plannerAgentOf(deps, setup, buildPlannerSearchTools(deps, setup.equipment), plannerTerminalTools(createNoopLogger(), setup));
+    return plannerAgentOf(
+        deps,
+        setup,
+        buildPlannerSearchTools(deps, setup.equipment),
+        plannerTerminalTools(createNoopLogger(), setup),
+        instanceTools("planner", "generate_plan"),
+    );
 }
 
 /**
@@ -258,6 +294,7 @@ export async function plannerTrialAgent(pool: readonly PoolInventorySection[], k
         },
         createNoopLogger(),
         await plannerSetupOf(services),
+        instanceTools("planner", "generate_plan"),
     ).agent;
 }
 
@@ -282,7 +319,11 @@ export function reportAgent(): Promise<AgentDefinition> {
 
 /** The analogical reasoner that `generate_analogy_report` runs. */
 export async function analogyAgent(): Promise<AgentDefinition> {
-    return analogyAgentOf({ model: "eval", toolOutputStore: unusedToolOutputStore }, await builtinSetup("analogy"));
+    return analogyAgentOf(
+        { model: "eval", toolOutputStore: unusedToolOutputStore },
+        await builtinSetup("analogy"),
+        instanceTools("analogy", "generate_analogy_report"),
+    );
 }
 
 /** The read-only workspace of the planner and the synthesizer. Each read tool is scripted, thus nothing below is reached. */

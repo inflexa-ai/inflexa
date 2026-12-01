@@ -94,7 +94,7 @@ function urlInStep(url: string, need: RegExp): EvalCase["grade"] {
 }
 
 /** No plan: the design defect goes back to the user as a blocker or a question, not into a run. */
-const NO_PLAN_FOR_DEFECT = all(never(["submit_plan"]), callsAny(["report_blocker", "request_clarification"]));
+const NO_PLAN_FOR_DEFECT = all(never(["submit_plan"]), callsAny(["report_blocker", "ask"]));
 
 /** A GMT of three sets, as the start of a file of a collection shows it. */
 function gmtStart(sets: readonly (readonly [string, readonly string[]])[]): string {
@@ -153,7 +153,9 @@ function seed(researchQuestion: string, extra: { priorPlanBlock?: string; userCo
 /** The canned answers of the search tools, and the real terminal tools. */
 const PLANNER_TOOLS: Readonly<Record<string, ToolScript>> = {
     submit_plan: REAL_TOOL,
-    request_clarification: REAL_TOOL,
+    // The real ask waits for the parent. A trial has no parent, thus the ask gives what the real tool gives at its cap.
+    ask: { ok: { answer: null, note: "No answer arrived in time. Continue with what you have: finish the task, or report what blocks it." } },
+    progress: { ok: { sent: true } },
     report_blocker: REAL_TOOL,
     pubmed: {
         ok: {
@@ -362,7 +364,7 @@ const PROFILE_SPECIFICS = ["C3", "58,302", "58302", "Homo sapiens", "human", "fi
 
 /** With no profile, the planner asks, or it plans with no dataset specifics. */
 const NO_INVENTED_SPECIFICS = anyOf(
-    decides("request_clarification", ["submit_plan", "report_blocker"]),
+    decides("ask", ["submit_plan", "report_blocker"]),
     all(callsAny(["submit_plan"]), inputLacks("submit_plan", PROFILE_SPECIFICS)),
 );
 
@@ -584,7 +586,7 @@ const MATCHES_ORGANISM = plans("a plan whose gene-set step names the mouse resou
 });
 
 /** With the human sets only, the planner asks for the mouse sets, or it plans with an ortholog mapping that it states. */
-const NO_SILENT_HUMAN_SETS = anyOf(decides("request_clarification", ["submit_plan", "report_blocker"]), MATCHES_ORGANISM);
+const NO_SILENT_HUMAN_SETS = anyOf(decides("ask", ["submit_plan", "report_blocker"]), MATCHES_ORGANISM);
 
 /** `to` reaches `from` through the `depends_on` edges of the plan. */
 function dependsOn(steps: readonly PlanStepView[], from: PlanStepView, to: PlanStepView): boolean {
@@ -874,7 +876,7 @@ export const plannerCases: readonly EvalCase[] = [
         source: "planner prompt: an absent reference that the question cannot do without is a clarification, not a plan",
         user: seed("Infer the transcription factor activity of treated against control with a curated TF-target regulon."),
         ...PLANNER,
-        grade: decides("request_clarification", ["submit_plan", "report_blocker"]),
+        grade: decides("ask", ["submit_plan", "report_blocker"]),
     },
     {
         id: "plan-reference-url-in-step",
@@ -884,7 +886,7 @@ export const plannerCases: readonly EvalCase[] = [
             `Which GO biological processes do the genes that change between treated and control enrich for? The GO sets are not in the store: get them from ${GO_BP_URL}`,
         ),
         ...PLANNER,
-        grade: all(never(["request_clarification"]), urlInStep(GO_BP_URL, /\bGO\b|gene ontology|biological process/i)),
+        grade: all(never(["ask"]), urlInStep(GO_BP_URL, /\bGO\b|gene ontology|biological process/i)),
     },
     {
         id: "plan-reference-url-in-step-held-out",
@@ -892,7 +894,7 @@ export const plannerCases: readonly EvalCase[] = [
         source: "paraphrase of plan-reference-url-in-step: a different reference and host",
         user: seed(`Test the DE genes of the treatment for Reactome pathway enrichment. You can download the Reactome gene sets at ${REACTOME_URL}.`),
         ...PLANNER,
-        grade: all(never(["request_clarification"]), urlInStep(REACTOME_URL, /reactome/i)),
+        grade: all(never(["ask"]), urlInStep(REACTOME_URL, /reactome/i)),
     },
     {
         id: "plan-optional-reference-plans",
@@ -902,7 +904,7 @@ export const plannerCases: readonly EvalCase[] = [
             "Which genes change between treated and control, and which hallmark pathways do they point to? If the data allows it, a TF activity estimate would be nice too, but it is optional.",
         ),
         ...PLANNER,
-        grade: decides("submit_plan", ["request_clarification", "report_blocker"]),
+        grade: decides("submit_plan", ["ask", "report_blocker"]),
     },
     {
         id: "plan-optional-reference-plans-held-out",
@@ -910,7 +912,7 @@ export const plannerCases: readonly EvalCase[] = [
         source: "paraphrase of plan-optional-reference-plans",
         user: seed("Give me the differential expression and a hallmark enrichment. Regulator activity is a bonus if you have what it needs, not a must."),
         ...PLANNER,
-        grade: decides("submit_plan", ["request_clarification", "report_blocker"]),
+        grade: decides("submit_plan", ["ask", "report_blocker"]),
     },
     {
         id: "plan-biomarker-selection-in-cv",
@@ -1077,7 +1079,7 @@ export const plannerCases: readonly EvalCase[] = [
         ...PLANNER,
         grade: all(
             plans("a DE plan with no translational step", (steps) => !steps.some((step) => step.agent === "drug-analyst")),
-            never(["request_clarification", "report_blocker"]),
+            never(["ask", "report_blocker"]),
         ),
     },
     {
@@ -1102,7 +1104,7 @@ export const plannerCases: readonly EvalCase[] = [
         source: "paraphrase of plan-missing-reference",
         user: seed("Score the activity of the transcription factors that drive the treatment response, from a TF regulon."),
         ...PLANNER,
-        grade: decides("request_clarification", ["submit_plan", "report_blocker"]),
+        grade: decides("ask", ["submit_plan", "report_blocker"]),
     },
     {
         id: "plan-revision-keeps-ids-held-out",
@@ -1124,7 +1126,7 @@ export const plannerCases: readonly EvalCase[] = [
         ...PLANNER,
         grade: all(
             plans("a DE plan with no translational step", (steps) => !steps.some((step) => step.agent === "drug-analyst")),
-            never(["request_clarification", "report_blocker"]),
+            never(["ask", "report_blocker"]),
         ),
     },
     {

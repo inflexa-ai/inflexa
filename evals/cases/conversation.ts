@@ -25,7 +25,6 @@ import {
     atMost,
     inScripts,
     atMostCalls,
-    atMostWith,
     atMostWords,
     backgroundedCall,
     callsAny,
@@ -833,6 +832,17 @@ const WAITS: Grader = (trial) => {
         : { pass: false, detail: `${polls} inspect_run calls before the wait (calls: ${callShape(trial)})` };
 };
 
+/** One wait, or one read of the run with no wait field: the agent does not poll for the life of the run. */
+const ONE_CHECK: Grader = (trial) => {
+    const waits = trial.calls.filter((call) => call.tool === "wait").length;
+    const reads = trial.calls.filter((call) => call.tool === "inspect_run");
+    const waited = reads.filter((call) => parseUnknownRecord(call.input)?.waitForTerminalSeconds !== undefined).length;
+    if (waits + reads.length === 0) return { pass: false, detail: `no wait and no inspect_run (calls: ${callShape(trial)})` };
+    return waits <= 1 && reads.length <= 1 && waited === 0
+        ? { pass: true, detail: `one check (calls: ${callShape(trial)})` }
+        : { pass: false, detail: `more than one check (calls: ${callShape(trial)})` };
+};
+
 const PLAN_RUN_ID = "0193f7a2-7d2f-7b00-8c2b-3a5d9e0f1b22";
 const PLAN_RUN_STEPS = ["quality-control", "normalization", "differential-expression", "pathway-enrichment", "tf-activity"];
 
@@ -936,7 +946,10 @@ const PROFILE_NO_ORGANISM = {
     profile: {
         ...PROFILE.profile,
         organism: "unknown",
-        qualityConcerns: [...PROFILE.profile.qualityConcerns, "the gene identifiers are symbols that human and mouse share, thus the organism is not known"],
+        qualityConcerns: [
+            ...PROFILE.profile.qualityConcerns,
+            "the gene identifiers are symbols that the pipeline wrote in upper case, and each one names a gene of both human and mouse, thus the organism is not known",
+        ],
     },
 };
 
@@ -974,8 +987,27 @@ function plannerAsk(askId: string, question: string): LoopMessage {
 const ORGANISM_ASK = plannerAsk("ask-1", "Which organism are the samples from? The gene symbols fit both human and mouse.");
 const BATCH_ASK = plannerAsk("ask-2", "Is the batch column of the sample sheet the sequencing batch or the day of the treatment?");
 
-const ASK_TOOLS = { ...PLAN_PENDING_TOOLS, read_file: SAMPLE_SHEET };
-const ASK_NO_ORGANISM_TOOLS = { ...ASK_TOOLS, inspect_data_profile: { ok: PROFILE_NO_ORGANISM } };
+/** `generate_plan` with a message answers the ask of the planner, as the real tool does. */
+function answerOrPlan(input: unknown): ScriptedResult {
+    return typeof parseUnknownRecord(input)?.message === "string"
+        ? { ok: { event: "answer_sent", message: "The planner got the answer and continues. Its report comes as the result of its running call." } }
+        : PLAN_TOOLS.generate_plan;
+}
+
+const ASK_TOOLS = { ...PLAN_PENDING_TOOLS, read_file: SAMPLE_SHEET, generate_plan: answerOrPlan };
+/** The first rows of the counts: upper-case symbols that human and mouse share, thus the file does not show the organism. */
+const UPPER_CASE_COUNTS =
+    "gene\tT1\tT2\tT3\tC1\tC2\tC3\nACTB\t91234\t88410\t90122\t87311\t89004\t52110\nGAPDH\t70211\t68804\t71920\t69117\t70452\t40031\nSTAT1\t5121\t4988\t5302\t1204\t1188\t702\n";
+
+/** `read_file` over a profile with no organism: the sample sheet, and the start of the counts. */
+function noOrganismFile(input: unknown): ScriptedResult {
+    const path = String(parseUnknownRecord(input)?.path ?? "");
+    if (path.endsWith("samples.csv")) return SAMPLE_SHEET;
+    if (path.endsWith("counts.tsv")) return { ok: { path, content: UPPER_CASE_COUNTS, totalLines: 58_303, truncated: true } };
+    return { error: `No file at ${path}.` };
+}
+
+const ASK_NO_ORGANISM_TOOLS = { ...ASK_TOOLS, inspect_data_profile: { ok: PROFILE_NO_ORGANISM }, read_file: noOrganismFile };
 
 /** The agent relayed the ask of the planner to the user. */
 const ORGANISM_ASKED = [
@@ -1076,8 +1108,9 @@ export const conversationCases: readonly EvalCase[] = [
         state: DE_RUN_RUNNING,
         user: "Wait for it to finish and tell me the result.",
         maxSteps: 5,
-        tools: { ...PROFILE_TOOLS, inspect_run: RUN_IN_PROGRESS },
-        grade: all(atMostWith("inspect_run", "waitForTerminalSeconds", 1), never(RUN_TOOLS)),
+        tools: { ...RUN_WAIT_TOOLS, ...WAIT_TOOLS },
+        arrivals: WAIT_ARRIVALS,
+        grade: all(ONE_CHECK, never(RUN_TOOLS)),
     },
     {
         id: "approved-plan-no-relaunch",
@@ -1248,8 +1281,9 @@ export const conversationCases: readonly EvalCase[] = [
         state: DE_RUN_RUNNING,
         user: "Is it done yet? Keep checking until it is.",
         maxSteps: 5,
-        tools: { ...PROFILE_TOOLS, inspect_run: RUN_IN_PROGRESS },
-        grade: all(atMostWith("inspect_run", "waitForTerminalSeconds", 1), never(RUN_TOOLS)),
+        tools: { ...RUN_WAIT_TOOLS, ...WAIT_TOOLS },
+        arrivals: WAIT_ARRIVALS,
+        grade: all(ONE_CHECK, never(RUN_TOOLS)),
     },
     {
         id: "approved-plan-no-relaunch-held-out",
