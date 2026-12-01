@@ -197,7 +197,7 @@ function okString(): ReturnType<typeof tryQuery<string[]>> {
 function latitudeRefusal(latitude: Latitude): ToolError | undefined {
     return latitude === "fixed"
         ? {
-              error: "The latitude of this run is fixed: no setting or method of a step can change. Answer the fact, accept the blocker, or ask the chat.",
+              error: "The latitude of this run is fixed: no setting or method of a step can change. Answer the fact, accept the blocker, or ask the user.",
               retryable: false,
           }
         : undefined;
@@ -316,10 +316,10 @@ function createRunAskTool(deps: RunAgentToolDeps, turn: RunAgentTurnContext): To
         id: RUN_ASK_TOOL_ID,
         inline: true,
         description:
-            "Ask the user one question that needs a person: a fact about the samples or the study that only the user knows, or a change of the question, the contrast, or the scope that the user gets. " +
+            "Ask the user one question that needs a person: a fact about the samples or the study that only the user knows, or a change of the biological question, of the contrast, or of the sample groups that the analysis compares. " +
             "You are the buffer of the run: answer each other question of a step yourself with send_to_agent, from the brief, the plan, and the results of the other steps. " +
-            "A question of method is yours: when you can name a safe answer to it, answer the step, and do not ask. " +
-            "Give `options` when the fact or the scope is one of a few choices: the user picks one or writes an answer. A choice of method gets no options, because it is yours. " +
+            "A question of method is yours, also a choice of QC or of filtering: when you can name a safe answer to it, answer the step, and do not ask. " +
+            "Give `options` when the answer is one of a few choices: the user picks one or writes an answer. " +
             "Give a `fallback` when you can pick a safe answer within your latitude: the call gives the fallback when nobody answers in time. " +
             "Ask with no fallback when no answer within your latitude is safe: the call then waits until the user answers. Accepting the blocker is no fallback for a question that the user can answer. " +
             "When no answer can save the work, for example when the data lacks what the step needs, do not ask: tell the step to report its blocker.",
