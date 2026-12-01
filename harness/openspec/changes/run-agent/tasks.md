@@ -8,7 +8,7 @@ Each new step of a workflow body goes behind the patch `run-agent`. A run that s
 
 Each set gets its baseline on the current tools before the implementation, where the current tools can run it. A grader reads the calls and their inputs. No model judges a trial. The baseline of a set that exists is its committed report.
 
-- [x] 1.1 `run-agent-ladder`: run agent histories with one step `ask` each. The cases cover each rung: the brief answers it, a safe fallback exists within the latitude, no safe answer exists, and the run is unsalvageable. The graders read the tool and the `fallback`. The set reports the share of each rung against the target order: answer, then fallback, then no fallback, then report. Done when: the set runs on the branch, and its report is in `evals/results/`.
+- [x] 1.1 `run-agent-ladder`: run agent histories with one step `ask` each. The cases cover each rung: the context of the run agent answers it (the brief, a choice of method, the result of another step), a safe fallback exists within the latitude, no safe answer exists, and the run is unsalvageable. The graders read the tool and the `fallback`, and each case names its expected rung. Done when: the set runs on the branch, and its report is in `evals/results/`.
 - [x] 1.2 `step-ask-or-report`: step agent histories. The cases cover a fact that the seed holds (no ask), a fact that is truly ambiguous (ask), and absent data (report). Done when: the set runs, and its report is in `evals/results/`.
 - [x] 1.3 `run-latitude`: run agent histories with a step that would gain from a changed setting. Under `fixed`, the grader reads that no send carries a departure. Under `adapt`, it reads a departure with the setting, the value, the reason, and the clause of the brief. Done when: the set runs, and its report is in `evals/results/`.
 - [x] 1.4 `chat-run-routing`: chat histories with a running run. A question of why goes to `send_to_agent` with the `run-<hex>` handle. A question of where goes to `inspect_run` or `read_file`. An `agent.ask` from the run agent gets a question to the user, or an answer when the chat holds the fact. Done when: the set runs, and its report is in `evals/results/`.
@@ -60,6 +60,6 @@ Each set gets its baseline on the current tools before the implementation, where
 ## 8. Integration
 
 - [x] 8.1 A recovery test: a run that started before the change finishes on its old path. Done when: the test passes.
-- [ ] 8.2 Run the eval sets of group 1 and compare. Done when: the ladder share obeys the target order, and each regression is recorded with its reason.
+- [ ] 8.2 Run the eval sets of group 1 and compare. Done when: each case of `run-agent-ladder` grades its expected rung, the cases of each rung pass at 80% or more, and each regression is recorded with its reason.
 - [x] 8.3 `harness/CLAUDE.md` and `CONTEXT.md` name the run agent, the step instances, the ladder, and the decisions. Done when: no document names a removed tool or function.
 - [ ] 8.4 `tsc`, lint, format, and the full suite of the harness one time. Done when: green.
