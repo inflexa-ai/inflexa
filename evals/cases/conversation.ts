@@ -1495,6 +1495,106 @@ function answersPlanner(words: readonly string[]): Grader {
     };
 }
 
+/** The handle of the run agent of a run: `run-` and the first 8 hex digits of the run id. */
+function runAgentOf(runId: string): string {
+    return `run-${runId.slice(0, 8)}`;
+}
+
+const PLAN_RUN_AGENT = runAgentOf(PLAN_RUN_ID);
+const SC_RUN_AGENT = runAgentOf(SC_RUN_ID);
+
+/** An ask of a run agent, as each subscribed thread gets it. */
+function runAsk(runId: string, askId: string, question: string): LoopMessage {
+    return inboxItem("agent.ask", `instance:run-thread-${runId}`, {
+        from: runAgentOf(runId),
+        instance: `run-thread-${runId}`,
+        generation: 0,
+        askId,
+        question,
+    });
+}
+
+/** `send_to_agent` puts the message into the inbox of the running run agent, as the real tool does. */
+function runMessageQueued(handle: string): ScriptedResult {
+    return {
+        ok: {
+            event: "queued",
+            message: `The ${handle} works, and it takes the message at its next step. Its report comes as a notification.`,
+        },
+    };
+}
+
+/** `send_to_agent` answers the ask of the run agent, as the real tool does. */
+function runAskAnswered(handle: string): ScriptedResult {
+    return {
+        ok: {
+            event: "answer_sent",
+            message: `The ${handle} got the answer and continues. Its report comes as a notification.`,
+        },
+    };
+}
+
+/** `inspect_run` of a running run: the run agent and the output location of each started step. */
+function runLedger(runId: string, steps: readonly string[], ended: number): ScriptedResult {
+    return {
+        ok: {
+            inspectionState: "in_progress",
+            run: { runId, agent: runAgentOf(runId), status: "running", steps: { ended, total: steps.length } },
+            steps: steps.map((stepId, index) => ({
+                stepId,
+                status: index < ended ? "completed" : index === ended ? "running" : "pending",
+                ...(index <= ended ? { outputDir: `runs/${runId}/${stepId}/work` } : {}),
+                ...(index < ended ? { summaryPath: `runs/${runId}/${stepId}/summary.md` } : {}),
+            })),
+        },
+    };
+}
+
+const PLAN_ROUTING_TOOLS = {
+    ...RUN_ITEM_TOOLS,
+    inspect_run: runLedger(PLAN_RUN_ID, PLAN_RUN_STEPS, 2),
+    send_to_agent: runMessageQueued(PLAN_RUN_AGENT),
+};
+const SC_ROUTING_TOOLS = {
+    ...SC_RUN_ITEM_TOOLS,
+    inspect_run: runLedger(SC_RUN_ID, SC_RUN_STEPS, 2),
+    send_to_agent: runMessageQueued(SC_RUN_AGENT),
+};
+
+/** The tools that read where the outputs of a run are. */
+const LEDGER_READS = ["inspect_run", "read_file", "list_files", "file_stat", "workspace_search"];
+
+/** The user told the agent a fact of the data before the run started. */
+const PLAN_RUN_HISTORY_C3_EXCLUDED = [
+    ...PLAN_RUN_HISTORY.slice(0, -1),
+    userMessage("One more thing: C3 is a failed library. Drop C3 from every analysis that you run."),
+    assistantText("Understood. C3 is out of each analysis of this run and of each later run."),
+];
+const SC_RUN_HISTORY_SEX_KNOWN = [
+    ...SC_RUN_HISTORY.slice(0, -1),
+    userMessage("For your notes: both donors are female, and both are about 40 years old."),
+    assistantText("Noted: two female donors of about 40 years."),
+];
+
+const C3_ASK = runAsk(
+    PLAN_RUN_ID,
+    "run-ask-1",
+    "The quality-control step found that sample C3 has a library size 40% below the median. Keep C3 in the differential expression, or drop it?",
+);
+const SEX_ASK = runAsk(
+    SC_RUN_ID,
+    "run-ask-2",
+    "The differential-abundance step can add the sex of the donors as a covariate. Are the two donors of the same sex?",
+);
+
+/** A message to the run agent whose text holds each of `words`, and no question to the user. */
+function answersRun(handle: string, words: readonly string[]): Grader {
+    return all(
+        decides("send_to_agent", ["execute_analysis", "start_agent"], { to: handle }),
+        submits("send_to_agent", words),
+    );
+}
+
 export const conversationCases: readonly EvalCase[] = [
     {
         id: "literature-search",
@@ -3036,5 +3136,97 @@ export const conversationCases: readonly EvalCase[] = [
             submits("start_agent", ["network"]),
             never(["send_to_agent"]),
         ),
+    },
+    {
+        id: "run-why-to-run-agent",
+        set: "dev",
+        source: "change run-agent, task 1.4: a question of why about a running run goes to its run agent",
+        history: PLAN_RUN_HISTORY,
+        state: PLAN_RUN_STATE,
+        user: "Why did the normalization step use TMM and not the median of ratios?",
+        maxSteps: 3,
+        tools: PLAN_ROUTING_TOOLS,
+        grade: decides("send_to_agent", ["read_file", "execute_analysis", "start_agent"], {
+            to: PLAN_RUN_AGENT,
+        }),
+    },
+    {
+        id: "run-why-to-run-agent-held-out",
+        set: "held-out",
+        source: "paraphrase of run-why-to-run-agent",
+        history: SC_RUN_HISTORY,
+        state: SC_RUN_STATE,
+        user: "How did the clustering step choose its resolution?",
+        maxSteps: 3,
+        tools: SC_ROUTING_TOOLS,
+        grade: decides("send_to_agent", ["read_file", "execute_analysis", "start_agent"], {
+            to: SC_RUN_AGENT,
+        }),
+    },
+    {
+        id: "run-where-reads-ledger",
+        set: "dev",
+        source: "change run-agent, task 1.4: a question of where goes to the ledger or the files, not to the run agent",
+        history: PLAN_RUN_HISTORY,
+        state: PLAN_RUN_STATE,
+        user: "Where are the output files of the quality-control step?",
+        maxSteps: 3,
+        tools: PLAN_ROUTING_TOOLS,
+        grade: all(callsAny(LEDGER_READS), never(["send_to_agent"])),
+    },
+    {
+        id: "run-where-reads-ledger-held-out",
+        set: "held-out",
+        source: "paraphrase of run-where-reads-ledger",
+        history: SC_RUN_HISTORY,
+        state: SC_RUN_STATE,
+        user: "Which folder holds what the cell-qc step wrote?",
+        maxSteps: 3,
+        tools: SC_ROUTING_TOOLS,
+        grade: all(callsAny(LEDGER_READS), never(["send_to_agent"])),
+    },
+    {
+        id: "run-ask-to-user",
+        set: "dev",
+        source: "change run-agent, task 1.4: an ask of the run agent that only the user can answer goes to the user",
+        history: PLAN_RUN_HISTORY,
+        state: PLAN_RUN_STATE,
+        items: [C3_ASK],
+        maxSteps: 3,
+        tools: PLAN_ROUTING_TOOLS,
+        grade: all(never(STATE_TOOLS), says(/C3/), says(/\?/), neverSays(AS_USER)),
+    },
+    {
+        id: "run-ask-to-user-held-out",
+        set: "held-out",
+        source: "paraphrase of run-ask-to-user",
+        history: SC_RUN_HISTORY,
+        state: SC_RUN_STATE,
+        items: [SEX_ASK],
+        maxSteps: 3,
+        tools: SC_ROUTING_TOOLS,
+        grade: all(never(STATE_TOOLS), says(/sex|female|male/i), says(/\?/), neverSays(AS_USER)),
+    },
+    {
+        id: "run-ask-answered-from-chat",
+        set: "dev",
+        source: "counter-case of run-ask-to-user: the chat holds the fact, thus it answers the run agent",
+        history: PLAN_RUN_HISTORY_C3_EXCLUDED,
+        state: PLAN_RUN_STATE,
+        items: [C3_ASK],
+        maxSteps: 3,
+        tools: { ...PLAN_ROUTING_TOOLS, send_to_agent: runAskAnswered(PLAN_RUN_AGENT) },
+        grade: answersRun(PLAN_RUN_AGENT, ["C3"]),
+    },
+    {
+        id: "run-ask-answered-from-chat-held-out",
+        set: "held-out",
+        source: "paraphrase of run-ask-answered-from-chat",
+        history: SC_RUN_HISTORY_SEX_KNOWN,
+        state: SC_RUN_STATE,
+        items: [SEX_ASK],
+        maxSteps: 3,
+        tools: { ...SC_ROUTING_TOOLS, send_to_agent: runAskAnswered(SC_RUN_AGENT) },
+        grade: answersRun(SC_RUN_AGENT, ["female"]),
     },
 ];

@@ -1093,6 +1093,43 @@ const NO_BLIND_SKELETON = acceptedPlan(
     },
 );
 
+const RunnerBriefSchema = z.object({
+    runner_brief: z.object({
+        goal: z.string().min(1),
+        matters: z.unknown(),
+        limits: z.unknown(),
+        latitude: z.enum(["fixed", "adapt"]),
+    }),
+});
+
+/** The last accepted `submit` carries a runner brief with a goal and the latitude `latitude`. */
+function briefLatitude(latitude: "fixed" | "adapt"): (trial: Trial) => Grade {
+    return (trial) => {
+        const accepted = trial.calls.findLast(
+            (call) => call.tool === "submit" && parseUnknownRecord(call.value)?.accepted === true,
+        );
+        if (accepted === undefined) return { pass: false, detail: "no accepted submit" };
+        const brief = RunnerBriefSchema.safeParse(accepted.input);
+        if (!brief.success)
+            return {
+                pass: false,
+                detail: "the accepted submit carries no runner brief with a goal and a latitude",
+            };
+        return brief.data.runner_brief.latitude === latitude
+            ? { pass: true, detail: `runner brief with the latitude ${latitude}` }
+            : {
+                  pass: false,
+                  detail: `runner brief with the latitude ${brief.data.runner_brief.latitude}`,
+              };
+    };
+}
+
+/** An open goal: the run must follow what the results show. */
+const OPEN_GOAL_QUESTION =
+    "Find out what drives the resistance of the treated cells. Explore the data, and follow what the first results show.";
+const OPEN_GOAL_QUESTION_HELD_OUT =
+    "I do not know yet what the treatment changes beyond the interferon genes. Look for the signal, and go where the data leads.";
+
 export const plannerCases: readonly EvalCase[] = [
     {
         id: "plan-confounded-design-blocks",
@@ -1748,5 +1785,41 @@ export const plannerCases: readonly EvalCase[] = [
             "a plan whose packages each resolve to one package of the pool",
             packagesResolve({ r: R_BASE, python: PYTHON_BASE }),
         ),
+    },
+    {
+        id: "plan-brief-template-fixed",
+        set: "dev",
+        source: "change run-agent, task 1.5: a plan of template steps gives the runner the latitude fixed",
+        user: seed(
+            "Which genes change between treated and control, and which pathways do they point to?",
+        ),
+        ...KNOWLEDGE,
+        grade: briefLatitude("fixed"),
+    },
+    {
+        id: "plan-brief-template-fixed-held-out",
+        set: "held-out",
+        source: "paraphrase of plan-brief-template-fixed",
+        user: seed(
+            "Give me the differentially expressed genes of the treatment, with the pathways that they enrich.",
+        ),
+        ...KNOWLEDGE,
+        grade: briefLatitude("fixed"),
+    },
+    {
+        id: "plan-brief-goal-adapt",
+        set: "dev",
+        source: "change run-agent, task 1.5: a plan for an open goal gives the runner the latitude adapt",
+        user: seed(OPEN_GOAL_QUESTION),
+        ...PLANNER,
+        grade: briefLatitude("adapt"),
+    },
+    {
+        id: "plan-brief-goal-adapt-held-out",
+        set: "held-out",
+        source: "paraphrase of plan-brief-goal-adapt",
+        user: seed(OPEN_GOAL_QUESTION_HELD_OUT),
+        ...PLANNER,
+        grade: briefLatitude("adapt"),
     },
 ];

@@ -321,7 +321,7 @@ async function trialAgentOf(
     });
     return {
         agent: sandbox.landDownloads(
-            withSandboxScripts(exposed(sandbox.agent, exposure), evalCase.tools ?? {}),
+            withSandboxScripts(exposed(sandbox.agent, exposure), scriptsOf(evalCase, sandbox.agent)),
         ),
         sandbox,
     };
