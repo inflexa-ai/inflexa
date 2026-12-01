@@ -1,5 +1,5 @@
 import type { ThreadSummary } from "./conversation.ts";
-import type { TerminalRunStatus } from "./runs.ts";
+import type { RunAskView, TerminalRunStatus } from "./runs.ts";
 
 // The wire types of the attention read: the work that waits for the person, over each analysis. Timestamps are
 // ISO 8601. Each item names its analysis, because the lists cross the analyses.
@@ -29,6 +29,8 @@ export type AttentionActiveRun = {
     doneSteps: number;
     totalSteps: number;
     startedAt: string;
+    /** The open ask of the run agent of the run. The person answers it with `POST {A}/run/:runId/asks/:askId/answer`. */
+    ask?: RunAskView;
 };
 
 /** A run that ended, and that the person did not mark as seen. */

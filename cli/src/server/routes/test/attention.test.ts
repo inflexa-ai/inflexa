@@ -56,7 +56,12 @@ function gatewayOf(pending: () => Promise<PendingAsk[]>): AskGateway {
 }
 
 function readyBoot(gateway: AskGateway): ServerBoot<Handle> {
-    const runtime: Handle = { pool: standInPool, askGateway: gateway, work: { attention: () => Promise.resolve([]) } };
+    const runtime: Handle = {
+        pool: standInPool,
+        askGateway: gateway,
+        work: { attention: () => Promise.resolve([]) },
+        runs: { openAsksOfRuns: () => Promise.resolve([]) },
+    };
     const state: ServerBootState = { ...identity, phase: "ready", connection: { provider: "anthropic", mode: "cliproxy", model: "m" } };
     return { state: () => state, runtime: () => runtime, start: () => Promise.resolve() };
 }
@@ -251,6 +256,30 @@ describe("GET /api/v1/attention", () => {
         ]);
         expect(body.unseenRuns).toEqual([]);
         expect(body.recentThreads).toEqual([]);
+    });
+
+    test("a live run carries the open ask of its run agent, from one read of the asks of the live runs", async () => {
+        const a1 = seedAnalysis("trial");
+        const fixture = emptyFixture();
+        fixture.live = ["r1", "r2"];
+        fixture.progress = [progress("r1", a1), progress("r2", a1)];
+        const read: (readonly string[])[] = [];
+        const open = { handle: "run-1a2b3c4d", askId: "ask-1", question: "Keep C3?", options: [] };
+
+        const body = await attentionOf(
+            appOver(fixture, {
+                runAsks: (_runs, runIds) => {
+                    read.push(runIds);
+                    return Promise.resolve(new Map([["r1", open]]));
+                },
+            }).app,
+        );
+
+        expect(read).toEqual([["r1", "r2"]]);
+        expect(body.activeRuns.map((item) => [item.runId, item.ask])).toEqual([
+            ["r1", open],
+            ["r2", undefined],
+        ]);
     });
 
     test("an ask whose thread has no running turn is stale, an ask with a running turn is not, and an ask with no thread is stale", async () => {

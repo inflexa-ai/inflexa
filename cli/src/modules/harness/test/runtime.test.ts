@@ -255,6 +255,7 @@ function recordingSeams(calls: string[]): BootSeams {
                     runs: {
                         decisionsOf: () => Promise.resolve([]),
                         openAsksOf: () => Promise.resolve([]),
+                        openAsksOfRuns: () => Promise.resolve([]),
                         answerAsk: () => Promise.resolve({ kind: "not_found" }),
                     },
                 },

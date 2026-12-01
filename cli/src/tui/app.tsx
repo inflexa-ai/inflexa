@@ -1051,7 +1051,7 @@ export function App(props: AppProps): JSX.Element {
     }
     function askChatAboutRunAsk(ask: RunAskView): void {
         if (!textareaRef) return;
-        seedTextareaText(textareaRef, `Help me answer the question of ${ask.handle}.`);
+        seedTextareaText(textareaRef, `Help me answer the question of ${ask.handle}: "${ask.question}"`);
         textareaRef.focus();
     }
 

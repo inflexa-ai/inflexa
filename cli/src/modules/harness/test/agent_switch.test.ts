@@ -398,7 +398,6 @@ describe("agent switch — busy schedules, then lands at settlement", () => {
             async *read() {},
             backgroundOf: () => Promise.resolve([]),
             instancesOf: () => Promise.resolve([]),
-            subscribeToRun: () => Promise.resolve({ kind: "not_found" }),
             async *readThread() {},
             withdraw: () => Promise.resolve({ kind: "not_found" }),
             interrupt: () => Promise.resolve({ kind: "not_found" }),
