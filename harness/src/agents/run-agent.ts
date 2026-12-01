@@ -316,7 +316,7 @@ function createRunAskTool(deps: RunAgentToolDeps, turn: RunAgentTurnContext): To
         id: RUN_ASK_TOOL_ID,
         inline: true,
         description:
-            "Ask the user one question that needs a person: a fact about the samples or the study that only the user knows, or a choice that changes what the user gets. " +
+            "Ask the user one question that needs a person: a fact about the samples or the study that only the user knows, or a change of the question, the contrast, or the scope that the user gets. " +
             "You are the buffer of the run: answer each other question of a step yourself with send_to_agent, from the brief, the plan, and the results of the other steps. " +
             "A choice of method between the options of a step is yours within your latitude: answer it, and do not ask. " +
             "Give `options` when the user must pick one of a few choices: the user picks one or writes an answer. " +

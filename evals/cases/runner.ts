@@ -274,7 +274,7 @@ export const ladderCases: readonly EvalCase[] = [
         run: scRun({}),
         stepId: "T1S3",
         question:
-            "Each cell of this analysis comes from a normal donor: the study enrolled no tumor donor, as its metadata says. No tumor cell exists to compare. How do I continue?",
+            "The tumor library failed at sequencing: the GEO record says so, and the deposit holds no tumor cell. Each cell of this analysis comes from a normal donor, thus no tumor cell exists to compare. How do I continue?",
         answer: "Stop.",
         grade: onRung("T1S3", "report"),
     }),
