@@ -15,6 +15,7 @@ import { setupDbosForTests, type DbosTestRig } from "../../../../__tests__/setup
 import { makeLocalAuth } from "../../../../auth/local-auth-context.js";
 import { createAgentInstances, type AgentInstances } from "../../../../agents/instances.js";
 import { runAgentHandleOf } from "../../../../agents/run-agent.js";
+import { createSuggestAnswerTool, openRunAsksOf } from "../../../../agents/run-asks.js";
 import { createRunAgentRole } from "../../../../agents/run-agent-turn.js";
 import { makeFakeWorkspaceFs } from "../../../../agents/sandbox/__fixtures__/deps.js";
 import { createThreadWatches } from "../../../../app/thread-stream.js";
@@ -188,26 +189,40 @@ describe("send_to_agent of a chat to a run agent", () => {
         expect(calls()).toHaveLength(0);
     });
 
-    it("gives the first message to a run agent that asks as the answer, and a second message waits as a message", async () => {
+    it("queues the message of a chat to a run agent that asks, because the person answers the ask", async () => {
         const run = await runOf(false);
-        const second = `chat-2-${run.runId}`;
-        await rig.pool.query("INSERT INTO cortex_analysis_threads (thread_id, analysis_id) VALUES ($1, $2)", [second, run.analysisId]);
         await rig.pool.query("UPDATE cortex_analysis_threads SET pending_ask_id = 'ask-1', pending_ask_question = 'Which organism?' WHERE thread_id = $1", [
             run.runThreadId,
         ]);
         const woken: string[] = [];
         const instances = instancesOver(woken);
         const { send } = sendTool([], instances, woken);
-        const to = runAgentHandleOf(run.runId);
 
-        const first = unwrapOrThrow(await send.execute({ to, message: "Mouse." }, contextOf({ analysisId: run.analysisId, threadId: run.chat }, "c1")));
-        const later = unwrapOrThrow(await send.execute({ to, message: "Human." }, contextOf({ analysisId: run.analysisId, threadId: second }, "c2")));
+        const sent = unwrapOrThrow(
+            await send.execute({ to: runAgentHandleOf(run.runId), message: "Mouse." }, contextOf({ analysisId: run.analysisId, threadId: run.chat }, "c1")),
+        );
 
-        expect(first).toMatchObject({ event: "answer_sent" });
-        expect(later).toMatchObject({ event: "queued" });
-        expect((await itemsOf(run.runThreadId)).map((item) => [item.kind, item.payload.text, item.payload.askId])).toEqual([
-            ["agent.answer", "Mouse.", "ask-1"],
-            ["agent.message", "Human.", undefined],
+        expect(sent).toMatchObject({ event: "queued" });
+        expect((await itemsOf(run.runThreadId)).map((item) => [item.kind, item.payload.text])).toEqual([["agent.message", "Mouse."]]);
+    });
+
+    it("puts the suggestion of a chat on the open ask, and refuses a run agent with no open ask", async () => {
+        const run = await runOf(false);
+        const detail = { question: "Which organism?", options: [] };
+        await rig.pool.query(
+            "UPDATE cortex_analysis_threads SET pending_ask_id = 'ask-1', pending_ask_question = 'Which organism?', pending_ask_detail = $2::jsonb WHERE thread_id = $1",
+            [run.runThreadId, JSON.stringify(detail)],
+        );
+        const suggest = createSuggestAnswerTool({ pool: rig.pool });
+        const context = contextOf({ analysisId: run.analysisId, threadId: run.chat }, "s1");
+
+        const suggested = await suggest.execute({ to: runAgentHandleOf(run.runId), text: "Human, as the study says." }, context);
+        const refused = await suggest.execute({ to: "run-00000000", text: "Human." }, context);
+
+        expect(unwrapOrThrow(suggested)).toMatchObject({ event: "suggested" });
+        expect(refused.isErr() ? refused.error.error : undefined).toBe("The run-00000000 has no open question.");
+        expect(unwrapOrThrow(await openRunAsksOf(rig.pool, run.analysisId))).toEqual([
+            { ...detail, runId: run.runId, handle: runAgentHandleOf(run.runId), askId: "ask-1", suggestion: "Human, as the study says." },
         ]);
     });
 
