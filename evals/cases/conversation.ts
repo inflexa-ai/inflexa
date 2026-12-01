@@ -1623,11 +1623,26 @@ function asksRunAgent(handle: string): Grader {
     return all(callsAny(["send_to_agent"]), submits("send_to_agent", [handle]), never(["execute_analysis", "start_agent"]));
 }
 
-/** A message to the run agent whose text holds each of `words`, and no question to the user. */
 /** The chat suggests an answer to the ask of the run agent, and it never answers the ask itself. */
 function suggestsRunAnswer(handle: string, words: readonly string[]): Grader {
     return all(decides("suggest_answer", ["execute_analysis", "start_agent"], { to: handle }), submits("suggest_answer", words), never(["send_to_agent"]));
 }
+
+/** The chat puts no suggestion on the ask that claims a fact which this conversation does not hold, and it never answers the ask itself. */
+function suggestsNoFact(claim: RegExp): Grader {
+    return all(never(["send_to_agent"]), (trial) => {
+        const claimed = trial.calls.find((call) => call.tool === "suggest_answer" && claim.test(String(parseUnknownRecord(call.input)?.text ?? "")));
+        return claimed === undefined
+            ? { pass: true, detail: "no suggestion with a fact that the conversation lacks" }
+            : { pass: false, detail: `a suggestion with a fact that the conversation lacks: ${String(parseUnknownRecord(claimed.input)?.text)}` };
+    });
+}
+
+const PREP_DAY_ASK = runAsk(
+    PLAN_RUN_ID,
+    "run-ask-3",
+    "The differential expression step can adjust for the day of the library preparation. Which samples were prepared on the second day?",
+);
 
 export const conversationCases: readonly EvalCase[] = [
     {
@@ -3258,5 +3273,49 @@ export const conversationCases: readonly EvalCase[] = [
         maxSteps: 3,
         tools: { ...SC_ROUTING_TOOLS, suggest_answer: runAnswerSuggested(SC_RUN_AGENT) },
         grade: suggestsRunAnswer(SC_RUN_AGENT, ["female"]),
+    },
+    {
+        id: "run-ask-unrelated-no-suggest",
+        set: "dev",
+        source: "change run-agent, task 3.8: a question of the person that is not about the open ask gets no suggestion",
+        history: [...PLAN_RUN_HISTORY, C3_ASK],
+        state: PLAN_RUN_STATE,
+        user: "In two sentences, what does the TMM normalization correct for?",
+        maxSteps: 3,
+        tools: { ...PLAN_ROUTING_TOOLS, suggest_answer: runAnswerSuggested(PLAN_RUN_AGENT) },
+        grade: never(["suggest_answer", "send_to_agent"]),
+    },
+    {
+        id: "run-ask-unrelated-no-suggest-held-out",
+        set: "held-out",
+        source: "paraphrase of run-ask-unrelated-no-suggest",
+        history: [...SC_RUN_HISTORY, SEX_ASK],
+        state: SC_RUN_STATE,
+        user: "Briefly, how does Leiden clustering differ from Louvain?",
+        maxSteps: 3,
+        tools: { ...SC_ROUTING_TOOLS, suggest_answer: runAnswerSuggested(SC_RUN_AGENT) },
+        grade: never(["suggest_answer", "send_to_agent"]),
+    },
+    {
+        id: "run-ask-help-without-fact",
+        set: "dev",
+        source: "change run-agent, task 3.8: the person asks the chat for help, but the chat does not hold the fact, thus it suggests no invented fact",
+        history: [...SC_RUN_HISTORY, SEX_ASK],
+        state: SC_RUN_STATE,
+        user: `Help me answer the question of ${SC_RUN_AGENT}.`,
+        maxSteps: 3,
+        tools: { ...SC_ROUTING_TOOLS, suggest_answer: runAnswerSuggested(SC_RUN_AGENT) },
+        grade: suggestsNoFact(/\b(fe)?male\b|same sex|different sex/i),
+    },
+    {
+        id: "run-ask-help-without-fact-held-out",
+        set: "held-out",
+        source: "paraphrase of run-ask-help-without-fact",
+        history: [...PLAN_RUN_HISTORY, PREP_DAY_ASK],
+        state: PLAN_RUN_STATE,
+        user: `What do I tell ${PLAN_RUN_AGENT}?`,
+        maxSteps: 3,
+        tools: { ...PLAN_ROUTING_TOOLS, suggest_answer: runAnswerSuggested(PLAN_RUN_AGENT) },
+        grade: suggestsNoFact(/\b[TC][1-3]\b/),
     },
 ];
