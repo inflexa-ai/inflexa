@@ -186,7 +186,7 @@ function readyBoot(
         readonly attention?: { readonly threadId: string; readonly attention: ThreadAttention }[];
         readonly agents?: readonly AgentInstance[];
         /** Each subscription of a thread to a run. Only the run `run-1` is of the analysis. */
-        readonly subscriptions?: { threadId: string; runId: string; mode?: string }[];
+        readonly subscriptions?: { threadId: string; runId: string; mode?: string; analysisId?: string }[];
     } = {},
     stop: (turnId: string) => Promise<void> = () => Promise.reject(new Error("the route must not stop a turn through the harness")),
 ): ServerBoot<Handle> {
@@ -200,9 +200,9 @@ function readyBoot(
         },
         backgroundOf: () => Promise.resolve([...(thread.background ?? [])]),
         instancesOf: () => Promise.resolve([...(thread.agents ?? [])]),
-        subscribeToRun: (threadId, runId, mode) => {
+        subscribeToRun: (threadId, runId, mode, analysisId) => {
             if (runId !== "run-1") return Promise.resolve({ kind: "not_found" });
-            thread.subscriptions?.push({ threadId, runId, mode });
+            thread.subscriptions?.push({ threadId, runId, mode, analysisId });
             return Promise.resolve({ kind: "subscribed" });
         },
         interrupt: (turnId) =>
@@ -1354,26 +1354,26 @@ describe("POST {T}/runs/:runId/subscribe", () => {
         });
 
     test("subscribes the thread to a run of its analysis with the mode of the body", async () => {
-        const subscriptions: { threadId: string; runId: string; mode?: string }[] = [];
+        const subscriptions: { threadId: string; runId: string; mode?: string; analysisId?: string }[] = [];
         const routes = routesWith({ boot: readyBoot(fakeGateway([]), { subscriptions }) });
 
         const response = await subscribe(routes, T, "run-1", { mode: "wake" });
 
         expect(response.status).toBe(200);
         expect(await response.json()).toEqual({ kind: "subscribed" });
-        expect(subscriptions).toEqual([{ threadId: T, runId: "run-1", mode: "wake" }]);
+        expect(subscriptions).toEqual([{ threadId: T, runId: "run-1", mode: "wake", analysisId: A }]);
     });
 
     test("subscribes a new chat whose thread has no row yet", async () => {
-        const subscriptions: { threadId: string; runId: string; mode?: string }[] = [];
+        const subscriptions: { threadId: string; runId: string; mode?: string; analysisId?: string }[] = [];
         const routes = routesWith({ boot: readyBoot(fakeGateway([]), { subscriptions }) });
 
         expect((await subscribe(routes, "new-thread", "run-1", {})).status).toBe(200);
-        expect(subscriptions).toEqual([{ threadId: "new-thread", runId: "run-1", mode: undefined }]);
+        expect(subscriptions).toEqual([{ threadId: "new-thread", runId: "run-1", mode: undefined, analysisId: A }]);
     });
 
     test("404 `not_found` for a run of a different analysis and a thread of a different analysis", async () => {
-        const subscriptions: { threadId: string; runId: string; mode?: string }[] = [];
+        const subscriptions: { threadId: string; runId: string; mode?: string; analysisId?: string }[] = [];
         const routes = routesWith({
             boot: readyBoot(fakeGateway([]), { subscriptions }),
             threadAnalysisId: (_pool, id) => okAsync(id === T ? A : id === "other-thread" ? "other" : null),
