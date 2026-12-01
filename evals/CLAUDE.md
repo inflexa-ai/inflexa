@@ -70,9 +70,10 @@ with `!` when its call gave an error result. The prompt digest of a report
 identifies the prompt variant that ran.
 
 A run writes its report to `results/`, under the commit that ran, the start time,
-and the prompt digest. Commit the report with the change that it measures. A
-report of a commit with uncommitted changes carries `-dirty`, thus it is not a
-baseline that a later run can trust.
+the prompt digest, and a random id. The id keeps apart two runs that start at
+the same time. Commit the report with the change that it measures. A run reads
+its commit at its start. A report of a commit with uncommitted changes carries
+`-dirty`, thus it is not a baseline that a later run can trust.
 
 `results/` holds only the latest report of each case set, as the baseline of the
 next change. When a run replaces a report, delete the old report. Git keeps the
