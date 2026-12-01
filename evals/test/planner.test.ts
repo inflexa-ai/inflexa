@@ -7,7 +7,7 @@ type Step = { id: string; agent: string; name: string; question: string; depends
 
 function planned(steps: readonly Step[]): Trial {
     return {
-        calls: [{ step: 0, tool: "submit_plan", input: { plan: { steps } }, refused: false }],
+        calls: [{ step: 0, tool: "submit", input: { plan: { steps } }, refused: false }],
         asks: [],
         text: "",
         finishReason: "stop",

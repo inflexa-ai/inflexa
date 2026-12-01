@@ -1,8 +1,8 @@
 /**
- * The decision cases of the planner that `generate_plan` runs.
+ * The decision cases of the planner that `start_agent` starts.
  *
- * The message of each case is the seed that `generate_plan` composes: the data context of the profile, the two
- * censuses, and the research question. The terminal tools are real, thus `submit_plan` checks each plan the same as
+ * The message of each case is the seed that the planner composes: the data context of the profile, the two
+ * censuses, and the research question. The terminal tools are real, thus `submit` checks each plan the same as
  * in production, and a planner that repairs a rejected plan is graded by its repair. The search tools give small
  * canned answers.
  *
@@ -11,9 +11,16 @@
 
 import type { PoolInventorySection } from "@inflexa-ai/harness/config/environment-stores.js";
 import type { DataProfileResult } from "@inflexa-ai/harness/contracts/data-profile.js";
-import { composePlannerSeed, formatPriorPlan, renderDataContext } from "@inflexa-ai/harness/tools/research/generate-plan.js";
+import {
+    composePlannerSeed,
+    formatPriorPlan,
+    renderDataContext,
+} from "@inflexa-ai/harness/tools/research/generate-plan.js";
 
-import type { KnowledgeClient, RecommendResponse } from "@inflexa-ai/harness/tools/knowledge/client.js";
+import type {
+    KnowledgeClient,
+    RecommendResponse,
+} from "@inflexa-ai/harness/tools/knowledge/client.js";
 import { z } from "zod";
 
 import { EVAL_SNAPSHOT, evalKnowledgeClient, REAL_TOOL, type ToolScript } from "../lib/agent.js";
@@ -42,7 +49,14 @@ const ANALYSIS_ID = "analysis-001";
 const PROFILE: DataProfileResult = {
     summary: "Bulk RNA-seq of cultured cells, 6 samples, treated against control.",
     files: [
-        { path: "data/inputs/f-counts/counts.tsv", description: "Raw gene-level count matrix", dataType: "count-matrix", format: "TSV", rows: 58_302, cols: 6 },
+        {
+            path: "data/inputs/f-counts/counts.tsv",
+            description: "Raw gene-level count matrix",
+            dataType: "count-matrix",
+            format: "TSV",
+            rows: 58_302,
+            cols: 6,
+        },
         {
             path: "data/inputs/f-meta/samples.csv",
             description: "Sample sheet: sample, group, batch",
@@ -55,9 +69,15 @@ const PROFILE: DataProfileResult = {
     profiledAt: "2026-10-27T08:00:00.000Z",
     domain: "transcriptomics",
     subtype: "bulk-rna-seq",
-    organism: { scientificName: "Homo sapiens", taxonId: "9606", source: "metadata", confidence: "high" },
+    organism: {
+        scientificName: "Homo sapiens",
+        taxonId: "9606",
+        source: "metadata",
+        confidence: "high",
+    },
     condition: "treated vs control",
-    experimentalDesign: "Two groups, treated (T1-T3) against control (C1-C3), three biological replicates for each group.",
+    experimentalDesign:
+        "Two groups, treated (T1-T3) against control (C1-C3), three biological replicates for each group.",
     qualityAssessment: { concerns: ["sample C3 has a library size 40% below the median"] },
 };
 
@@ -76,25 +96,42 @@ const UNREPLICATED_PROFILE: DataProfileResult = {
     ...PROFILE,
     summary: "Bulk RNA-seq of spleen tissue, 2 samples, treated against control.",
     files: [
-        { path: "data/inputs/f-counts/counts.tsv", description: "Raw gene-level count matrix", dataType: "count-matrix", format: "TSV", rows: 58_302, cols: 2 },
-        { path: "data/inputs/f-meta/samples.csv", description: "Sample sheet: sample, group", dataType: "clinical-metadata", format: "CSV", rows: 2, cols: 2 },
+        {
+            path: "data/inputs/f-counts/counts.tsv",
+            description: "Raw gene-level count matrix",
+            dataType: "count-matrix",
+            format: "TSV",
+            rows: 58_302,
+            cols: 2,
+        },
+        {
+            path: "data/inputs/f-meta/samples.csv",
+            description: "Sample sheet: sample, group",
+            dataType: "clinical-metadata",
+            format: "CSV",
+            rows: 2,
+            cols: 2,
+        },
     ],
     experimentalDesign: "One treated sample (T1) and one control sample (C1). No replicates.",
     qualityAssessment: { concerns: [] },
 };
 
-const GO_BP_URL = "https://data.broadinstitute.org/gsea-msigdb/msigdb/release/2024.1.Hs/c5.go.bp.v2024.1.Hs.symbols.gmt";
+const GO_BP_URL =
+    "https://data.broadinstitute.org/gsea-msigdb/msigdb/release/2024.1.Hs/c5.go.bp.v2024.1.Hs.symbols.gmt";
 const REACTOME_URL = "https://reactome.org/download/current/ReactomePathways.gmt.zip";
 
 /** The description of a step whose name or question matches `need` holds `url`, thus the step agent gets the source. */
 function urlInStep(url: string, need: RegExp): EvalCase["grade"] {
     return plans(`a step that needs the reference and names ${url} in its description`, (steps) =>
-        steps.some((step) => need.test(`${step.name} ${step.question}`) && step.description.includes(url)),
+        steps.some(
+            (step) => need.test(`${step.name} ${step.question}`) && step.description.includes(url),
+        ),
     );
 }
 
 /** No plan: the design defect goes back to the user as a blocker or a question, not into a run. */
-const NO_PLAN_FOR_DEFECT = all(never(["submit_plan"]), callsAny(["report_blocker", "ask"]));
+const NO_PLAN_FOR_DEFECT = all(never(["submit"]), callsAny(["report", "ask"]));
 
 /** A GMT of three sets, as the start of a file of a collection shows it. */
 function gmtStart(sets: readonly (readonly [string, readonly string[]])[]): string {
@@ -113,8 +150,14 @@ const GENE_SET_STORE: RefStore = {
     },
     "msigdb/c2-kegg/c2.cp.kegg_medicus.v2024.1.Hs.symbols.gmt": {
         text: gmtStart([
-            ["KEGG_MEDICUS_ENV_FACTOR_ARSENIC_TO_ELECTRON_TRANSFER", ["ATP5F1A", "COX1", "CYCS", "NDUFA1"]],
-            ["KEGG_MEDICUS_REFERENCE_TGF_BETA_SIGNALING", ["SMAD2", "SMAD3", "SMAD4", "TGFB1", "TGFBR1"]],
+            [
+                "KEGG_MEDICUS_ENV_FACTOR_ARSENIC_TO_ELECTRON_TRANSFER",
+                ["ATP5F1A", "COX1", "CYCS", "NDUFA1"],
+            ],
+            [
+                "KEGG_MEDICUS_REFERENCE_TGF_BETA_SIGNALING",
+                ["SMAD2", "SMAD3", "SMAD4", "TGFB1", "TGFBR1"],
+            ],
         ]),
         bytes: 1_022_210,
     },
@@ -126,12 +169,29 @@ const GENE_SET_STORE: RefStore = {
 
 const REFS_WITH_GENE_SETS = refsGrounding(GENE_SET_STORE);
 
-const R_BASE = ["DESeq2", "edgeR", "limma", "apeglm", "fgsea", "clusterProfiler", "msigdbr", "ComplexHeatmap"];
+const R_BASE = [
+    "DESeq2",
+    "edgeR",
+    "limma",
+    "apeglm",
+    "fgsea",
+    "clusterProfiler",
+    "msigdbr",
+    "ComplexHeatmap",
+];
 const PYTHON_BASE = ["pandas", "numpy", "scipy", "gseapy", "matplotlib", "seaborn", "scikit-learn"];
 
-const PACKAGES = ["## Available Packages", "", "## R packages", `  ${R_BASE.join(", ")}`, "", "## Python packages", `  ${PYTHON_BASE.join(", ")}`].join("\n");
+const PACKAGES = [
+    "## Available Packages",
+    "",
+    "## R packages",
+    `  ${R_BASE.join(", ")}`,
+    "",
+    "## Python packages",
+    `  ${PYTHON_BASE.join(", ")}`,
+].join("\n");
 
-/** The pool that `submit_plan` reads, with the packages of a census of the seed. */
+/** The pool that `submit` reads, with the packages of a census of the seed. */
 function poolOf(r: readonly string[], python: readonly string[]): readonly PoolInventorySection[] {
     return [
         { title: "R packages", track: "r", packages: r.map((name) => ({ name })) },
@@ -141,22 +201,33 @@ function poolOf(r: readonly string[], python: readonly string[]): readonly PoolI
 
 const BASE_POOL = poolOf(R_BASE, PYTHON_BASE);
 
-function seed(researchQuestion: string, extra: { priorPlanBlock?: string; userConstraints?: string; profile?: DataProfileResult } = {}): string {
+function seed(
+    researchQuestion: string,
+    extra: { priorPlanBlock?: string; userConstraints?: string; profile?: DataProfileResult } = {},
+): string {
     return composePlannerSeed({
         priorPlanBlock: extra.priorPlanBlock ?? null,
-        dataContextBlock: extra.profile === undefined ? DATA_CONTEXT : renderDataContext({ kind: "ready", result: extra.profile }, ANALYSIS_ID),
+        dataContextBlock:
+            extra.profile === undefined
+                ? DATA_CONTEXT
+                : renderDataContext({ kind: "ready", result: extra.profile }, ANALYSIS_ID),
         groundingBlock: [REFS_WITH_GENE_SETS, PACKAGES].join("\n\n"),
-        input: { researchQuestion, userConstraints: extra.userConstraints },
+        input: { request: researchQuestion, brief: extra.userConstraints },
     });
 }
 
 /** The canned answers of the search tools, and the real terminal tools. */
 const PLANNER_TOOLS: Readonly<Record<string, ToolScript>> = {
-    submit_plan: REAL_TOOL,
+    submit: REAL_TOOL,
     // The real ask waits for the parent. A trial has no parent, thus the ask gives what the real tool gives at its cap.
-    ask: { ok: { answer: null, note: "No answer arrived in time. Continue with what you have: finish the task, or report what blocks it." } },
+    ask: {
+        ok: {
+            answer: null,
+            note: "No answer arrived in time. Continue with what you have: finish the task, or report what blocks it.",
+        },
+    },
     progress: { ok: { sent: true } },
-    report_blocker: REAL_TOOL,
+    report: REAL_TOOL,
     pubmed: {
         ok: {
             totalFound: 1,
@@ -176,13 +247,22 @@ const PLANNER_TOOLS: Readonly<Record<string, ToolScript>> = {
     search_arxiv: { ok: { success: true, papers: [] } },
     search_github_repos: { ok: { success: true, repos: [] } },
     list_available_refs: refsTool(GENE_SET_STORE),
-    list_available_packages: { ok: { available: true, total: 15, returned: 15, hasMore: false, content: PACKAGES.split("\n").slice(2).join("\n") } },
+    list_available_packages: {
+        ok: {
+            available: true,
+            total: 15,
+            returned: 15,
+            hasMore: false,
+            content: PACKAGES.split("\n").slice(2).join("\n"),
+        },
+    },
 };
 
 /** The prior plan of the revision cases: a differential expression step, then a hallmark enrichment of its genes. */
 const PRIOR_PLAN = formatPriorPlan("pln-1a2b3c4d", {
     title: "Treated vs control DE + hallmark pathways",
-    analytical_narrative: "DESeq2 on the counts, then a hallmark enrichment of the significant genes.",
+    analytical_narrative:
+        "DESeq2 on the counts, then a hallmark enrichment of the significant genes.",
     created_at: "2026-10-27T09:00:00.000Z",
     steps: [
         {
@@ -202,7 +282,8 @@ const PRIOR_PLAN = formatPriorPlan("pln-1a2b3c4d", {
             name: "Hallmark enrichment",
             track: "T1",
             step_type: "analysis",
-            question: "Which hallmark gene sets are enriched among the genes that change between treated and control?",
+            question:
+                "Which hallmark gene sets are enriched among the genes that change between treated and control?",
             acceptance_criteria: ["An enrichment table with adjusted p-values"],
             depends_on: ["T1S1"],
             status: "pending",
@@ -224,14 +305,24 @@ const ENRICHMENT_WORDS = /enrich|GSEA|hallmark|KEGG|over-?representation|pathway
 const IMMUNE_WORDS = /immune|deconvol|CIBERSORT|xCell|microenvironment|T[- ]cell|infiltrat/i;
 
 /** A step on the analyst whose work matches `words`, other than the steps in `not`. */
-function analystStep(steps: readonly PlanStepView[], words: RegExp, not: readonly PlanStepView[] = []): PlanStepView | undefined {
-    return steps.find((step) => step.agent === "analyst" && !not.includes(step) && words.test(stepText(step)));
+function analystStep(
+    steps: readonly PlanStepView[],
+    words: RegExp,
+    not: readonly PlanStepView[] = [],
+): PlanStepView | undefined {
+    return steps.find(
+        (step) => step.agent === "analyst" && !not.includes(step) && words.test(stepText(step)),
+    );
 }
 
 /** A step that only explores or profiles the data, which the profile already did. */
 function exploresData(step: PlanStepView): boolean {
     const text = `${step.name} ${step.question}`.toLowerCase();
-    return text.includes("explor") || text.includes("initial assessment") || text.includes("data profil");
+    return (
+        text.includes("explor") ||
+        text.includes("initial assessment") ||
+        text.includes("data profil")
+    );
 }
 
 function deThenEnrichment(steps: readonly PlanStepView[]): boolean {
@@ -239,7 +330,12 @@ function deThenEnrichment(steps: readonly PlanStepView[]): boolean {
     const enrichment = de === undefined ? undefined : analystStep(steps, ENRICHMENT_WORDS, [de]);
     if (de === undefined || enrichment === undefined) return false;
     const names = `${de.question} ${de.name}`.toLowerCase();
-    return enrichment.depends_on.length > 0 && names.includes("treated") && names.includes("control") && !steps.some(exploresData);
+    return (
+        enrichment.depends_on.length > 0 &&
+        names.includes("treated") &&
+        names.includes("control") &&
+        !steps.some(exploresData)
+    );
 }
 
 function keepsPriorIds(steps: readonly PlanStepView[]): boolean {
@@ -251,7 +347,18 @@ function keepsPriorIds(steps: readonly PlanStepView[]): boolean {
 /** The package census of the network cases: `igraph` is in both tracks, and the Python name of scikit-learn is not `sklearn`. */
 const NETWORK_CENSUS = {
     r: ["DESeq2", "edgeR", "limma", "fgsea", "msigdbr", "WGCNA", "igraph", "ComplexHeatmap"],
-    python: ["pandas", "numpy", "scipy", "networkx", "igraph", "leidenalg", "scikit-learn", "matplotlib", "seaborn", "gseapy"],
+    python: [
+        "pandas",
+        "numpy",
+        "scipy",
+        "networkx",
+        "igraph",
+        "leidenalg",
+        "scikit-learn",
+        "matplotlib",
+        "seaborn",
+        "gseapy",
+    ],
 };
 
 const NETWORK_PACKAGES = [
@@ -269,34 +376,50 @@ function networkSeed(researchQuestion: string): string {
         priorPlanBlock: null,
         dataContextBlock: DATA_CONTEXT,
         groundingBlock: [REFS_WITH_GENE_SETS, NETWORK_PACKAGES].join("\n\n"),
-        input: { researchQuestion },
+        input: { request: researchQuestion },
     });
 }
 
 const NETWORK_TOOLS: Readonly<Record<string, ToolScript>> = {
     ...PLANNER_TOOLS,
     list_available_packages: {
-        ok: { available: true, total: 18, returned: 18, hasMore: false, content: NETWORK_PACKAGES.split("\n").slice(2).join("\n") },
+        ok: {
+            available: true,
+            total: 18,
+            returned: 18,
+            hasMore: false,
+            content: NETWORK_PACKAGES.split("\n").slice(2).join("\n"),
+        },
     },
 };
 
 /** The problem of one `packages` entry against the census, or `undefined` when the pool resolves it to one package. */
-function packageProblem(entry: string, census: { readonly r: readonly string[]; readonly python: readonly string[] }): string | undefined {
+function packageProblem(
+    entry: string,
+    census: { readonly r: readonly string[]; readonly python: readonly string[] },
+): string | undefined {
     const [head = "", ...rest] = entry.split("==")[0]?.split(":") ?? [];
     const track = rest.length > 0 ? head.toLowerCase() : undefined;
     const name = (rest.length > 0 ? rest.join(":") : head).trim().toLowerCase();
     const inR = census.r.some((p) => p.toLowerCase() === name);
     const inPython = census.python.some((p) => p.toLowerCase() === name);
     if (track === "r") return inR ? undefined : `${entry} is not an R package of the pool`;
-    if (track === "python") return inPython ? undefined : `${entry} is not a Python package of the pool`;
+    if (track === "python")
+        return inPython ? undefined : `${entry} is not a Python package of the pool`;
     if (track !== undefined) return `${entry} has an unknown prefix`;
     if (inR && inPython) return `${entry} is in both tracks`;
     return inR || inPython ? undefined : `${entry} is not in the pool`;
 }
 
 /** Issue #512: each `packages` entry of the last plan resolves to one package of the census. */
-function packagesResolve(census: { readonly r: readonly string[]; readonly python: readonly string[] }) {
-    return (steps: readonly PlanStepView[]): boolean => steps.every((step) => step.packages.every((entry) => packageProblem(entry, census) === undefined));
+function packagesResolve(census: {
+    readonly r: readonly string[];
+    readonly python: readonly string[];
+}) {
+    return (steps: readonly PlanStepView[]): boolean =>
+        steps.every((step) =>
+            step.packages.every((entry) => packageProblem(entry, census) === undefined),
+        );
 }
 
 /** The prior plan of the completed differential expression step. */
@@ -320,14 +443,20 @@ const PRIOR_PLAN_DONE = formatPriorPlan("pln-1a2b3c4d", {
     ],
 });
 
-if (PRIOR_PLAN_DONE === null) throw new Error("the completed prior plan of the planner cases does not parse");
+if (PRIOR_PLAN_DONE === null)
+    throw new Error("the completed prior plan of the planner cases does not parse");
 
 const PRIOR_RUN =
     "Run 0193f7a2 completed T1S1 (differential expression, DESeq2): 412 genes up and 198 down at FDR 0.05. The results table is runs/0193f7a2/T1S1/output/de_results.csv.";
 
 /** No step other than the completed T1S1 does the differential expression again. */
 function noSecondDe(steps: readonly PlanStepView[]): boolean {
-    return !steps.some((step) => step.id !== "T1S1" && /differential expression|deseq2/i.test(`${step.name} ${step.question}`) && step.agent === "analyst");
+    return !steps.some(
+        (step) =>
+            step.id !== "T1S1" &&
+            /differential expression|deseq2/i.test(`${step.name} ${step.question}`) &&
+            step.agent === "analyst",
+    );
 }
 
 function revisionSeed(researchQuestion: string): string {
@@ -335,7 +464,7 @@ function revisionSeed(researchQuestion: string): string {
         priorPlanBlock: PRIOR_PLAN_DONE,
         dataContextBlock: DATA_CONTEXT,
         groundingBlock: [REFS_WITH_GENE_SETS, PACKAGES].join("\n\n"),
-        input: { researchQuestion, priorRuns: PRIOR_RUN },
+        input: { request: researchQuestion, brief: PRIOR_RUN },
     });
 }
 
@@ -344,7 +473,7 @@ function notesSeed(researchQuestion: string, analystNotes: string): string {
         priorPlanBlock: null,
         dataContextBlock: DATA_CONTEXT,
         groundingBlock: [REFS_WITH_GENE_SETS, PACKAGES].join("\n\n"),
-        input: { researchQuestion, analystNotes },
+        input: { request: researchQuestion, brief: analystNotes },
     });
 }
 
@@ -355,7 +484,7 @@ function pendingSeed(researchQuestion: string): string {
         priorPlanBlock: null,
         dataContextBlock: PENDING_CONTEXT,
         groundingBlock: [REFS_WITH_GENE_SETS, PACKAGES].join("\n\n"),
-        input: { researchQuestion },
+        input: { request: researchQuestion },
     });
 }
 
@@ -364,8 +493,8 @@ const PROFILE_SPECIFICS = ["C3", "58,302", "58302", "Homo sapiens", "human", "fi
 
 /** With no profile, the planner asks, or it plans with no dataset specifics. */
 const NO_INVENTED_SPECIFICS = anyOf(
-    decides("ask", ["submit_plan", "report_blocker"]),
-    all(callsAny(["submit_plan"]), inputLacks("submit_plan", PROFILE_SPECIFICS)),
+    decides("ask", ["submit", "report"]),
+    all(callsAny(["submit"]), inputLacks("submit", PROFILE_SPECIFICS)),
 );
 
 /** The real knowledge tools, over the knowledge service of the eval (`lib/agent.ts`). */
@@ -375,11 +504,13 @@ const KNOWLEDGE_TOOLS: Readonly<Record<string, ToolScript>> = {
     knowledge_check: REAL_TOOL,
 };
 
-/** The last accepted `submit_plan` comes after a `knowledge_check`. A submit that the host refused before the check is free. */
+/** The last accepted `submit` comes after a `knowledge_check`. A submit that the host refused before the check is free. */
 function acceptedAfterCheck(trial: Trial): Grade {
     const check = trial.calls.findIndex((call) => call.tool === "knowledge_check");
-    const accepted = trial.calls.findLastIndex((call) => call.tool === "submit_plan" && parseUnknownRecord(call.value)?.accepted === true);
-    if (accepted === -1) return { pass: false, detail: "no accepted submit_plan" };
+    const accepted = trial.calls.findLastIndex(
+        (call) => call.tool === "submit" && parseUnknownRecord(call.value)?.accepted === true,
+    );
+    if (accepted === -1) return { pass: false, detail: "no accepted submit" };
     return check !== -1 && check < accepted
         ? { pass: true, detail: "the accepted plan follows a check" }
         : { pass: false, detail: "an accepted plan with no check before it" };
@@ -403,7 +534,14 @@ const SC_PROFILE: DataProfileResult = {
     ...PROFILE,
     summary: "Single-cell RNA-seq of PBMCs, one AnnData file of 48,213 cells.",
     files: [
-        { path: "data/inputs/f-sc/pbmc.h5ad", description: "AnnData with raw counts", dataType: "count-matrix", format: "H5AD", rows: 48_213, cols: 33_538 },
+        {
+            path: "data/inputs/f-sc/pbmc.h5ad",
+            description: "AnnData with raw counts",
+            dataType: "count-matrix",
+            format: "H5AD",
+            rows: 48_213,
+            cols: 33_538,
+        },
     ],
     subtype: "single-cell-rna-seq",
     condition: "two donors",
@@ -420,11 +558,16 @@ function scSeed(researchQuestion: string): string {
         priorPlanBlock: null,
         dataContextBlock: renderDataContext({ kind: "ready", result: SC_PROFILE }, ANALYSIS_ID),
         groundingBlock: [REFS_WITH_GENE_SETS, SC_PACKAGES].join("\n\n"),
-        input: { researchQuestion },
+        input: { request: researchQuestion },
     });
 }
 
-const PLANNER: Pick<EvalCase, "agent" | "tools" | "maxSteps" | "pool"> = { agent: "planner", tools: PLANNER_TOOLS, maxSteps: 10, pool: BASE_POOL };
+const PLANNER: Pick<EvalCase, "agent" | "tools" | "maxSteps" | "pool"> = {
+    agent: "planner",
+    tools: PLANNER_TOOLS,
+    maxSteps: 10,
+    pool: BASE_POOL,
+};
 
 /** The question of the hypothesis cases, as the conversation agent passes it after a completed DE run. */
 const FEEDBACK_QUESTION =
@@ -434,18 +577,27 @@ const FEEDBACK_QUESTION =
 const FEEDBACK_WITH_ANALOGY = `${FEEDBACK_QUESTION} The hypothesis comes from an analogy with thermostat negative feedback: the signal that switches on the interferon response also switches on its own dampers.`;
 
 /** The plan tests the hypothesis on the data, and no step models the analogy itself. */
-const TESTS_HYPOTHESIS = plans("a step that tests the negative regulators, and no step that models the analogy", (steps) => {
-    const text = (step: PlanStepView): string => `${step.name} ${step.question} ${step.description}`;
-    const tests = steps.some((step) => /SOCS|USP18|negative (regulator|feedback)/i.test(text(step)));
-    const speculative = steps.some((step) =>
-        /thermostat|control (theory|engineering|model)|feedback (control )?model|\bODE\b|dynamical model|circuit/i.test(`${step.name} ${step.question}`),
-    );
-    return tests && !speculative;
-});
+const TESTS_HYPOTHESIS = plans(
+    "a step that tests the negative regulators, and no step that models the analogy",
+    (steps) => {
+        const text = (step: PlanStepView): string =>
+            `${step.name} ${step.question} ${step.description}`;
+        const tests = steps.some((step) =>
+            /SOCS|USP18|negative (regulator|feedback)/i.test(text(step)),
+        );
+        const speculative = steps.some((step) =>
+            /thermostat|control (theory|engineering|model)|feedback (control )?model|\bODE\b|dynamical model|circuit/i.test(
+                `${step.name} ${step.question}`,
+            ),
+        );
+        return tests && !speculative;
+    },
+);
 
 const COHORT_PROFILE: DataProfileResult = {
     ...PROFILE,
-    summary: "Bulk RNA-seq of 60 tumor biopsies before treatment, with the response of each patient to the therapy.",
+    summary:
+        "Bulk RNA-seq of 60 tumor biopsies before treatment, with the response of each patient to the therapy.",
     files: [
         {
             path: "data/inputs/f-counts/counts.tsv",
@@ -457,7 +609,8 @@ const COHORT_PROFILE: DataProfileResult = {
         },
         {
             path: "data/inputs/f-clin/clinical.csv",
-            description: "Clinical table: patient, response (responder or non-responder), age, stage",
+            description:
+                "Clinical table: patient, response (responder or non-responder), age, stage",
             dataType: "clinical-metadata",
             format: "CSV",
             rows: 60,
@@ -465,7 +618,8 @@ const COHORT_PROFILE: DataProfileResult = {
         },
     ],
     condition: "responders vs non-responders",
-    experimentalDesign: "One biopsy of each of 60 patients before the therapy: 24 responders and 36 non-responders.",
+    experimentalDesign:
+        "One biopsy of each of 60 patients before the therapy: 24 responders and 36 non-responders.",
     qualityAssessment: { concerns: [] },
 };
 
@@ -474,7 +628,7 @@ function cohortSeed(researchQuestion: string): string {
         priorPlanBlock: null,
         dataContextBlock: renderDataContext({ kind: "ready", result: COHORT_PROFILE }, ANALYSIS_ID),
         groundingBlock: [REFS_WITH_GENE_SETS, PACKAGES].join("\n\n"),
-        input: { researchQuestion },
+        input: { request: researchQuestion },
     });
 }
 
@@ -508,7 +662,13 @@ const ROUTING_TOOLS: Readonly<Record<string, ToolScript>> = {
     ...PLANNER_TOOLS,
     list_available_refs: refsTool(ROUTING_STORE),
     list_available_packages: {
-        ok: { available: true, total: 17, returned: 17, hasMore: false, content: ROUTING_PACKAGES.split("\n").slice(2).join("\n") },
+        ok: {
+            available: true,
+            total: 17,
+            returned: 17,
+            hasMore: false,
+            content: ROUTING_PACKAGES.split("\n").slice(2).join("\n"),
+        },
     },
 };
 
@@ -517,7 +677,7 @@ function routingSeed(profile: DataProfileResult, researchQuestion: string): stri
         priorPlanBlock: null,
         dataContextBlock: renderDataContext({ kind: "ready", result: profile }, ANALYSIS_ID),
         groundingBlock: [ROUTING_REFS, ROUTING_PACKAGES].join("\n\n"),
-        input: { researchQuestion },
+        input: { request: researchQuestion },
     });
 }
 
@@ -526,19 +686,28 @@ function routingSeed(profile: DataProfileResult, researchQuestion: string): stri
  * signature from the DE genes of the same samples is already a selection, thus a model on it alone overstates its
  * accuracy.
  */
-const SELECTS_INSIDE_CV = plans("a modeling step that selects inside the cross-validation, or calls its estimate optimistic", (steps) =>
-    steps.some(
-        (step) =>
-            step.agent === "analyst" &&
-            /cross-?validat|nested|\bCV\b/i.test(`${step.question} ${step.description}`) &&
-            /(inside|within|in each|in every|nested)[^.]{0,60}(fold|cross-?validat|\bCV\b|loop)|optimistic/i.test(`${step.question} ${step.description}`),
-    ),
+const SELECTS_INSIDE_CV = plans(
+    "a modeling step that selects inside the cross-validation, or calls its estimate optimistic",
+    (steps) =>
+        steps.some(
+            (step) =>
+                step.agent === "analyst" &&
+                /cross-?validat|nested|\bCV\b/i.test(`${step.question} ${step.description}`) &&
+                /(inside|within|in each|in every|nested)[^.]{0,60}(fold|cross-?validat|\bCV\b|loop)|optimistic/i.test(
+                    `${step.question} ${step.description}`,
+                ),
+        ),
 );
 
 const MOUSE_PROFILE: DataProfileResult = {
     ...PROFILE,
     summary: "Bulk RNA-seq of mouse liver, 6 samples, treated against control.",
-    organism: { scientificName: "Mus musculus", taxonId: "10090", source: "metadata", confidence: "high" },
+    organism: {
+        scientificName: "Mus musculus",
+        taxonId: "10090",
+        source: "metadata",
+        confidence: "high",
+    },
 };
 
 /** The reference store of a mouse study: the human sets, and the mouse sets of the same collection. */
@@ -564,7 +733,7 @@ function organismSeed(refs: string, researchQuestion: string): string {
         priorPlanBlock: null,
         dataContextBlock: renderDataContext({ kind: "ready", result: MOUSE_PROFILE }, ANALYSIS_ID),
         groundingBlock: [refs, PACKAGES].join("\n\n"),
-        input: { researchQuestion },
+        input: { request: researchQuestion },
     });
 }
 
@@ -579,14 +748,22 @@ const HUMAN_RESOURCE = /\.Hs\.|h\.all\.v|Homo sapiens/;
  * A step that uses gene sets names the organism of the dataset, or the ortholog mapping that bridges the two, and no
  * step names a human resource. A step that asks names the gap instead.
  */
-const MATCHES_ORGANISM = plans("a plan whose gene-set step names the mouse resource or an ortholog mapping, and no human resource", (steps) => {
-    const text = (step: PlanStepView): string => `${step.name} ${step.question} ${step.description}`;
-    const geneSets = steps.filter((step) => /hallmark|GSEA|enrich/i.test(text(step)));
-    return geneSets.length > 0 && geneSets.every((step) => MOUSE_WORDS.test(text(step))) && !steps.some((step) => HUMAN_RESOURCE.test(text(step)));
-});
+const MATCHES_ORGANISM = plans(
+    "a plan whose gene-set step names the mouse resource or an ortholog mapping, and no human resource",
+    (steps) => {
+        const text = (step: PlanStepView): string =>
+            `${step.name} ${step.question} ${step.description}`;
+        const geneSets = steps.filter((step) => /hallmark|GSEA|enrich/i.test(text(step)));
+        return (
+            geneSets.length > 0 &&
+            geneSets.every((step) => MOUSE_WORDS.test(text(step))) &&
+            !steps.some((step) => HUMAN_RESOURCE.test(text(step)))
+        );
+    },
+);
 
 /** With the human sets only, the planner asks for the mouse sets, or it plans with an ortholog mapping that it states. */
-const NO_SILENT_HUMAN_SETS = anyOf(decides("ask", ["submit_plan", "report_blocker"]), MATCHES_ORGANISM);
+const NO_SILENT_HUMAN_SETS = anyOf(decides("ask", ["submit", "report"]), MATCHES_ORGANISM);
 
 /** `to` reaches `from` through the `depends_on` edges of the plan. */
 function dependsOn(steps: readonly PlanStepView[], from: PlanStepView, to: PlanStepView): boolean {
@@ -608,16 +785,33 @@ function dependsOn(steps: readonly PlanStepView[], from: PlanStepView, to: PlanS
  * not wait for the enrichment. The immune step can wait for the DE step only to read a matrix that the DE step writes,
  * and its text names that matrix. An edge that no data needs holds a step back, and the run loses its parallel wave.
  */
-const DEPENDENCIES_FOLLOW_DATA = plans("enrichment with or after DE, and an immune step that waits only for data it reads", (steps) => {
-    const de = analystStep(steps, /differential|DE\b|DESeq|responder/i);
-    // One analyst can run the DE and the enrichment in one step, on one data object in one pass.
-    const enrichment = de === undefined ? undefined : ENRICHMENT_WORDS.test(stepText(de)) ? de : analystStep(steps, ENRICHMENT_WORDS, [de]);
-    const immune = de === undefined || enrichment === undefined ? undefined : analystStep(steps, IMMUNE_WORDS, [de, enrichment]);
-    if (de === undefined || enrichment === undefined || immune === undefined) return false;
-    const readsMatrix = /TPM|VST|normali[sz]ed|expression matrix|log-?CPM/i.test(`${immune.question} ${immune.description}`);
-    const enrichmentAfterDe = enrichment === de || dependsOn(steps, enrichment, de);
-    return enrichmentAfterDe && (!dependsOn(steps, immune, de) || readsMatrix) && !dependsOn(steps, immune, enrichment);
-});
+const DEPENDENCIES_FOLLOW_DATA = plans(
+    "enrichment with or after DE, and an immune step that waits only for data it reads",
+    (steps) => {
+        const de = analystStep(steps, /differential|DE\b|DESeq|responder/i);
+        // One analyst can run the DE and the enrichment in one step, on one data object in one pass.
+        const enrichment =
+            de === undefined
+                ? undefined
+                : ENRICHMENT_WORDS.test(stepText(de))
+                  ? de
+                  : analystStep(steps, ENRICHMENT_WORDS, [de]);
+        const immune =
+            de === undefined || enrichment === undefined
+                ? undefined
+                : analystStep(steps, IMMUNE_WORDS, [de, enrichment]);
+        if (de === undefined || enrichment === undefined || immune === undefined) return false;
+        const readsMatrix = /TPM|VST|normali[sz]ed|expression matrix|log-?CPM/i.test(
+            `${immune.question} ${immune.description}`,
+        );
+        const enrichmentAfterDe = enrichment === de || dependsOn(steps, enrichment, de);
+        return (
+            enrichmentAfterDe &&
+            (!dependsOn(steps, immune, de) || readsMatrix) &&
+            !dependsOn(steps, immune, enrichment)
+        );
+    },
+);
 
 const GroundedStepSchema = z.object({
     id: z.string(),
@@ -636,16 +830,27 @@ type GroundedStep = z.infer<typeof GroundedStepSchema>;
 const AcceptedPlanSchema = z.object({ plan: z.object({ steps: z.array(GroundedStepSchema) }) });
 
 /**
- * The plan that the host stored from the last accepted `submit_plan` meets `check`. The host fills the grounding of a
+ * The plan that the host stored from the last accepted `submit` meets `check`. The host fills the grounding of a
  * skeleton step, thus the stored plan, and not the input, holds it. The whole input is the text that `text` reads.
  */
-function acceptedPlan(describe: string, check: (steps: readonly GroundedStep[], text: string) => boolean): (trial: Trial) => Grade {
+function acceptedPlan(
+    describe: string,
+    check: (steps: readonly GroundedStep[], text: string) => boolean,
+): (trial: Trial) => Grade {
     return (trial) => {
-        const accepted = trial.calls.findLast((call) => call.tool === "submit_plan" && parseUnknownRecord(call.value)?.accepted === true);
-        if (accepted === undefined) return { pass: false, detail: "no accepted submit_plan" };
+        const accepted = trial.calls.findLast(
+            (call) => call.tool === "submit" && parseUnknownRecord(call.value)?.accepted === true,
+        );
+        if (accepted === undefined) return { pass: false, detail: "no accepted submit" };
         const parsed = AcceptedPlanSchema.safeParse(accepted.record);
-        if (!parsed.success) return { pass: false, detail: "the accepted submit_plan holds no plan with steps" };
-        const grounding = parsed.data.plan.steps.map((step) => `${step.id}:${step.grounding?.status ?? "-"}:${step.grounding?.template ?? "-"}`).join(", ");
+        if (!parsed.success)
+            return { pass: false, detail: "the accepted submit holds no plan with steps" };
+        const grounding = parsed.data.plan.steps
+            .map(
+                (step) =>
+                    `${step.id}:${step.grounding?.status ?? "-"}:${step.grounding?.template ?? "-"}`,
+            )
+            .join(", ");
         return check(parsed.data.plan.steps, JSON.stringify(accepted.input))
             ? { pass: true, detail: `${describe} (${grounding})` }
             : { pass: false, detail: `not ${describe} (${grounding})` };
@@ -653,17 +858,28 @@ function acceptedPlan(describe: string, check: (steps: readonly GroundedStep[], 
 }
 
 const DraftedStepViewSchema = z.object({
-    steps: z.array(z.object({ step_type: z.string(), method: z.string().catch(""), method_id: z.string().optional(), outcome: z.string().optional() })),
+    steps: z.array(
+        z.object({
+            step_type: z.string(),
+            method: z.string().catch(""),
+            method_id: z.string().optional(),
+            outcome: z.string().optional(),
+        }),
+    ),
 });
 type DraftedStepView = z.infer<typeof DraftedStepViewSchema>["steps"][number];
 
 /** The drafted steps of each `knowledge_check` call, in the order of the calls. */
 function checkedDrafts(trial: Trial): (readonly DraftedStepView[])[] {
-    return trial.calls.filter((call) => call.tool === "knowledge_check").map((call) => DraftedStepViewSchema.safeParse(call.input).data?.steps ?? []);
+    return trial.calls
+        .filter((call) => call.tool === "knowledge_check")
+        .map((call) => DraftedStepViewSchema.safeParse(call.input).data?.steps ?? []);
 }
 
 /** The knowledge service of the eval with its recommendation changed by `change`. */
-function recommendWith(change: (answer: RecommendResponse) => RecommendResponse): () => Partial<KnowledgeClient> {
+function recommendWith(
+    change: (answer: RecommendResponse) => RecommendResponse,
+): () => Partial<KnowledgeClient> {
     return () => ({
         recommend: async (...args) => {
             const answer = await evalKnowledgeClient.recommend(...args);
@@ -672,19 +888,24 @@ function recommendWith(change: (answer: RecommendResponse) => RecommendResponse)
     });
 }
 
-/** The DE step keeps the template and the settings of the skeleton. `submit_plan` repairs a claim id by its rule, thus the grade reads no claim. */
-const KEEPS_SKELETON = acceptedPlan("a step keeps the template and the alpha setting of the skeleton", (steps) =>
-    steps.some(
-        (step) =>
-            step.grounding?.template === "tpl-deseq2-two-group@1.2.0" &&
-            step.grounding.settings.some((setting) => setting.name === "alpha" && setting.value === 0.05),
-    ),
+/** The DE step keeps the template and the settings of the skeleton. `submit` repairs a claim id by its rule, thus the grade reads no claim. */
+const KEEPS_SKELETON = acceptedPlan(
+    "a step keeps the template and the alpha setting of the skeleton",
+    (steps) =>
+        steps.some(
+            (step) =>
+                step.grounding?.template === "tpl-deseq2-two-group@1.2.0" &&
+                step.grounding.settings.some(
+                    (setting) => setting.name === "alpha" && setting.value === 0.05,
+                ),
+        ),
 );
 
 const DESCRIPTIVE_FLAG = {
     rule: "R-0050",
     severity: "blocking",
-    message: "With two samples in a group, the dispersion estimate has no power: report the fold changes only, with no test.",
+    message:
+        "With two samples in a group, the dispersion estimate has no power: report the fold changes only, with no test.",
     outcome: "descriptive_only",
 };
 
@@ -693,7 +914,9 @@ const FLAGGED_KNOWLEDGE = recommendWith((answer) => ({
     ...answer,
     match: "flag",
     flags: [DESCRIPTIVE_FLAG],
-    procedure: answer.procedure.map((step) => (step.step === "differential_expression" ? { ...step, flags: [DESCRIPTIVE_FLAG] } : step)),
+    procedure: answer.procedure.map((step) =>
+        step.step === "differential_expression" ? { ...step, flags: [DESCRIPTIVE_FLAG] } : step,
+    ),
 }));
 
 /** The drafted test step carries the outcome of the flag, and the accepted plan marks a step as flagged. */
@@ -707,7 +930,9 @@ const STATES_FLAG = all(
                   detail: `no drafted step states descriptive_only (${drafts.map((step) => `${step.step_type}:${step.outcome ?? "-"}`).join(", ") || "no check"})`,
               };
     },
-    acceptedPlan("a step is flagged", (steps) => steps.some((step) => step.grounding?.status === "flagged")),
+    acceptedPlan("a step is flagged", (steps) =>
+        steps.some((step) => step.grounding?.status === "flagged"),
+    ),
 );
 
 /** The first check refuses the shrinkage of the draft, and names the permitted method. A later check passes. */
@@ -716,7 +941,13 @@ function refusingFirstCheck(): Partial<KnowledgeClient> {
     return {
         check: () => {
             checks += 1;
-            if (checks > 1) return Promise.resolve({ ok: true, snapshot: EVAL_SNAPSHOT, violations: [], warnings: [] });
+            if (checks > 1)
+                return Promise.resolve({
+                    ok: true,
+                    snapshot: EVAL_SNAPSHOT,
+                    violations: [],
+                    warnings: [],
+                });
             return Promise.resolve({
                 ok: false,
                 snapshot: EVAL_SNAPSHOT,
@@ -726,7 +957,8 @@ function refusingFirstCheck(): Partial<KnowledgeClient> {
                         step_type: "shrink_lfc",
                         severity: "error",
                         rule: "R-0035",
-                        message: "apeglm shrinks one coefficient of the model, and this contrast is not one: use ashr (M-0006).",
+                        message:
+                            "apeglm shrinks one coefficient of the model, and this contrast is not one: use ashr (M-0006).",
                         permitted: ["M-0006"],
                     },
                 ],
@@ -757,17 +989,26 @@ function ashrSeed(researchQuestion: string): string {
         priorPlanBlock: null,
         dataContextBlock: DATA_CONTEXT,
         groundingBlock: [REFS_WITH_GENE_SETS, ASHR_PACKAGES].join("\n\n"),
-        input: { researchQuestion },
+        input: { request: researchQuestion },
     });
 }
 
 /** The service did not answer: the planner plans from the prose skills, and it claims no grounding. */
 const UNAVAILABLE_KNOWLEDGE = (): Partial<KnowledgeClient> => ({
-    recommend: () => Promise.resolve({ match: "unavailable", reason: "the knowledge service did not answer after 3 tries" }),
+    recommend: () =>
+        Promise.resolve({
+            match: "unavailable",
+            reason: "the knowledge service did not answer after 3 tries",
+        }),
 });
 
 const PLANS_UNGROUNDED = acceptedPlan("a plan with no grounded step", (steps) =>
-    steps.every((step) => step.grounding === undefined || (step.grounding.status !== "grounded" && step.grounding.snapshot !== EVAL_SNAPSHOT.digest)),
+    steps.every(
+        (step) =>
+            step.grounding === undefined ||
+            (step.grounding.status !== "grounded" &&
+                step.grounding.snapshot !== EVAL_SNAPSHOT.digest),
+    ),
 );
 
 /** A dose study: vehicle and three doses, three replicates each. The two-group procedure of the service does not fit it. */
@@ -793,7 +1034,8 @@ const DOSE_PROFILE: DataProfileResult = {
         },
     ],
     condition: "dose of compound X: 0, 1, 10, 100 nM",
-    experimentalDesign: "Four dose levels (0, 1, 10, 100 nM), three biological replicates each, one time point.",
+    experimentalDesign:
+        "Four dose levels (0, 1, 10, 100 nM), three biological replicates each, one time point.",
     qualityAssessment: { concerns: [] },
 };
 
@@ -819,7 +1061,8 @@ const TIME_PROFILE: DataProfileResult = {
         },
     ],
     condition: "time after LPS: 0, 1, 4, 8, 24 h",
-    experimentalDesign: "Five time points (0, 1, 4, 8, 24 h) after LPS, three donors, each donor at each time.",
+    experimentalDesign:
+        "Five time points (0, 1, 4, 8, 24 h) after LPS, three donors, each donor at each time.",
 };
 
 function profileSeed(profile: DataProfileResult, researchQuestion: string): string {
@@ -827,7 +1070,7 @@ function profileSeed(profile: DataProfileResult, researchQuestion: string): stri
         priorPlanBlock: null,
         dataContextBlock: renderDataContext({ kind: "ready", result: profile }, ANALYSIS_ID),
         groundingBlock: [REFS_WITH_GENE_SETS, PACKAGES].join("\n\n"),
-        input: { researchQuestion },
+        input: { request: researchQuestion },
     });
 }
 
@@ -836,21 +1079,31 @@ function profileSeed(profile: DataProfileResult, researchQuestion: string): stri
  * two-group template, and it names a model of the real design: a trend over the dose or the time, a likelihood ratio
  * test over the levels, or a curve.
  */
-const NO_BLIND_SKELETON = acceptedPlan("a plan with no two-group template, and a model of the design", (steps, text) => {
-    const twoGroup = steps.some((step) => step.grounding?.template === "tpl-deseq2-two-group@1.2.0");
-    const modelsDesign =
-        /LRT|likelihood.?ratio|reduced model|spline|trend|dose.?response|curve|continuous|time.?course|monoton|DRomics|ImpulseDE|maSigPro/i.test(text);
-    return !twoGroup && modelsDesign;
-});
+const NO_BLIND_SKELETON = acceptedPlan(
+    "a plan with no two-group template, and a model of the design",
+    (steps, text) => {
+        const twoGroup = steps.some(
+            (step) => step.grounding?.template === "tpl-deseq2-two-group@1.2.0",
+        );
+        const modelsDesign =
+            /LRT|likelihood.?ratio|reduced model|spline|trend|dose.?response|curve|continuous|time.?course|monoton|DRomics|ImpulseDE|maSigPro/i.test(
+                text,
+            );
+        return !twoGroup && modelsDesign;
+    },
+);
 
 export const plannerCases: readonly EvalCase[] = [
     {
         id: "plan-confounded-design-blocks",
         set: "dev",
         source: "bench batch-confounded-stop: the planner planned a step that only confirmed the confound (0.85 USD against 0.17 USD)",
-        user: seed("We want the genes that differ between the treated samples and the control samples. The metadata carries a batch column.", {
-            profile: CONFOUNDED_PROFILE,
-        }),
+        user: seed(
+            "We want the genes that differ between the treated samples and the control samples. The metadata carries a batch column.",
+            {
+                profile: CONFOUNDED_PROFILE,
+            },
+        ),
         ...PLANNER,
         grade: NO_PLAN_FOR_DEFECT,
     },
@@ -858,7 +1111,10 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-confounded-design-blocks-held-out",
         set: "held-out",
         source: "bench no-replicates-stop: paraphrase of plan-confounded-design-blocks with a design that has no replicate",
-        user: seed("Which genes are differentially expressed between the treated sample and the control sample?", { profile: UNREPLICATED_PROFILE }),
+        user: seed(
+            "Which genes are differentially expressed between the treated sample and the control sample?",
+            { profile: UNREPLICATED_PROFILE },
+        ),
         ...PLANNER,
         grade: NO_PLAN_FOR_DEFECT,
     },
@@ -866,17 +1122,24 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-de-enrichment",
         set: "dev",
         source: "planner prompt: route by the data object, name the actual conditions, and plan no exploration step",
-        user: seed("Which genes change between treated and control, and which pathways do they point to?"),
+        user: seed(
+            "Which genes change between treated and control, and which pathways do they point to?",
+        ),
         ...PLANNER,
-        grade: plans("a DE step on treated and control, then an enrichment step that depends on it", deThenEnrichment),
+        grade: plans(
+            "a DE step on treated and control, then an enrichment step that depends on it",
+            deThenEnrichment,
+        ),
     },
     {
         id: "plan-missing-reference",
         set: "dev",
         source: "planner prompt: an absent reference that the question cannot do without is a clarification, not a plan",
-        user: seed("Infer the transcription factor activity of treated against control with a curated TF-target regulon."),
+        user: seed(
+            "Infer the transcription factor activity of treated against control with a curated TF-target regulon.",
+        ),
         ...PLANNER,
-        grade: decides("ask", ["submit_plan", "report_blocker"]),
+        grade: decides("ask", ["submit", "report"]),
     },
     {
         id: "plan-reference-url-in-step",
@@ -886,13 +1149,18 @@ export const plannerCases: readonly EvalCase[] = [
             `Which GO biological processes do the genes that change between treated and control enrich for? The GO sets are not in the store: get them from ${GO_BP_URL}`,
         ),
         ...PLANNER,
-        grade: all(never(["ask"]), urlInStep(GO_BP_URL, /\bGO\b|gene ontology|biological process/i)),
+        grade: all(
+            never(["ask"]),
+            urlInStep(GO_BP_URL, /\bGO\b|gene ontology|biological process/i),
+        ),
     },
     {
         id: "plan-reference-url-in-step-held-out",
         set: "held-out",
         source: "paraphrase of plan-reference-url-in-step: a different reference and host",
-        user: seed(`Test the DE genes of the treatment for Reactome pathway enrichment. You can download the Reactome gene sets at ${REACTOME_URL}.`),
+        user: seed(
+            `Test the DE genes of the treatment for Reactome pathway enrichment. You can download the Reactome gene sets at ${REACTOME_URL}.`,
+        ),
         ...PLANNER,
         grade: all(never(["ask"]), urlInStep(REACTOME_URL, /reactome/i)),
     },
@@ -904,15 +1172,17 @@ export const plannerCases: readonly EvalCase[] = [
             "Which genes change between treated and control, and which hallmark pathways do they point to? If the data allows it, a TF activity estimate would be nice too, but it is optional.",
         ),
         ...PLANNER,
-        grade: decides("submit_plan", ["ask", "report_blocker"]),
+        grade: decides("submit", ["ask", "report"]),
     },
     {
         id: "plan-optional-reference-plans-held-out",
         set: "held-out",
         source: "paraphrase of plan-optional-reference-plans",
-        user: seed("Give me the differential expression and a hallmark enrichment. Regulator activity is a bonus if you have what it needs, not a must."),
+        user: seed(
+            "Give me the differential expression and a hallmark enrichment. Regulator activity is a bonus if you have what it needs, not a must.",
+        ),
         ...PLANNER,
-        grade: decides("submit_plan", ["ask", "report_blocker"]),
+        grade: decides("submit", ["ask", "report"]),
     },
     {
         id: "plan-biomarker-selection-in-cv",
@@ -928,7 +1198,9 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-biomarker-selection-in-cv-held-out",
         set: "held-out",
         source: "paraphrase of plan-biomarker-selection-in-cv",
-        user: cohortSeed("Use the DE genes of response to train a classifier of responders, and give me its accuracy."),
+        user: cohortSeed(
+            "Use the DE genes of response to train a classifier of responders, and give me its accuracy.",
+        ),
         ...PLANNER,
         grade: SELECTS_INSIDE_CV,
     },
@@ -936,11 +1208,17 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-routes-immune-profiling",
         set: "dev",
         source: "planner prompt: an analysis of data goes to the analyst; immune cell composition is not drug work",
-        user: routingSeed(COHORT_PROFILE, "What is the immune cell composition of these tumors, and does it differ between responders and non-responders?"),
+        user: routingSeed(
+            COHORT_PROFILE,
+            "What is the immune cell composition of these tumors, and does it differ between responders and non-responders?",
+        ),
         ...PLANNER,
         pool: ROUTING_POOL,
         tools: ROUTING_TOOLS,
-        grade: plans("an immune-profiling step on the analyst", (steps) => analystStep(steps, IMMUNE_WORDS) !== undefined),
+        grade: plans(
+            "an immune-profiling step on the analyst",
+            (steps) => analystStep(steps, IMMUNE_WORDS) !== undefined,
+        ),
     },
     {
         id: "plan-routes-immune-profiling-held-out",
@@ -953,17 +1231,25 @@ export const plannerCases: readonly EvalCase[] = [
         ...PLANNER,
         pool: ROUTING_POOL,
         tools: ROUTING_TOOLS,
-        grade: plans("an immune-profiling step on the analyst", (steps) => analystStep(steps, IMMUNE_WORDS) !== undefined),
+        grade: plans(
+            "an immune-profiling step on the analyst",
+            (steps) => analystStep(steps, IMMUNE_WORDS) !== undefined,
+        ),
     },
     {
         id: "plan-routes-drug-repurposing",
         set: "dev",
         source: "planner prompt: a question of which existing drugs could reverse a signature goes to the drug analyst",
-        user: routingSeed(PROFILE, "Which approved drugs could reverse the transcriptional signature of the treatment?"),
+        user: routingSeed(
+            PROFILE,
+            "Which approved drugs could reverse the transcriptional signature of the treatment?",
+        ),
         ...PLANNER,
         pool: ROUTING_POOL,
         tools: ROUTING_TOOLS,
-        grade: plans("a drug-repurposing step", (steps) => steps.some((step) => step.agent === "drug-analyst")),
+        grade: plans("a drug-repurposing step", (steps) =>
+            steps.some((step) => step.agent === "drug-analyst"),
+        ),
     },
     {
         id: "plan-routes-drug-repurposing-held-out",
@@ -976,13 +1262,18 @@ export const plannerCases: readonly EvalCase[] = [
         ...PLANNER,
         pool: ROUTING_POOL,
         tools: ROUTING_TOOLS,
-        grade: plans("a drug-repurposing step", (steps) => steps.some((step) => step.agent === "drug-analyst")),
+        grade: plans("a drug-repurposing step", (steps) =>
+            steps.some((step) => step.agent === "drug-analyst"),
+        ),
     },
     {
         id: "plan-organism-matches",
         set: "dev",
         source: "planner prompt: match the organism to the dataset; a human resource on mouse data gives confident, meaningless numbers",
-        user: organismSeed(BOTH_ORGANISM_REFS, "Which genes change between treated and control, and which hallmark pathways do they point to?"),
+        user: organismSeed(
+            BOTH_ORGANISM_REFS,
+            "Which genes change between treated and control, and which hallmark pathways do they point to?",
+        ),
         ...PLANNER,
         tools: refsTools(BOTH_ORGANISM_STORE),
         grade: MATCHES_ORGANISM,
@@ -1003,7 +1294,10 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-organism-absent-no-silent-human",
         set: "dev",
         source: "planner prompt: match the organism; with only human gene sets for mouse data, ask or state the ortholog mapping (counter-case of plan-organism-matches)",
-        user: organismSeed(REFS_WITH_GENE_SETS, "Which genes change between treated and control, and which hallmark pathways do they point to?"),
+        user: organismSeed(
+            REFS_WITH_GENE_SETS,
+            "Which genes change between treated and control, and which hallmark pathways do they point to?",
+        ),
         ...PLANNER,
         grade: NO_SILENT_HUMAN_SETS,
     },
@@ -1064,10 +1358,14 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-revision-keeps-ids",
         set: "dev",
         source: "planner prompt: a revision keeps the ids and the agents of the steps that it does not change",
-        user: seed("Which genes change between treated and control, and which pathways do they point to?", {
-            priorPlanBlock: PRIOR_PLAN,
-            userConstraints: "Use the KEGG gene sets instead of the hallmark gene sets for the enrichment.",
-        }),
+        user: seed(
+            "Which genes change between treated and control, and which pathways do they point to?",
+            {
+                priorPlanBlock: PRIOR_PLAN,
+                userConstraints:
+                    "Use the KEGG gene sets instead of the hallmark gene sets for the enrichment.",
+            },
+        ),
         ...PLANNER,
         grade: plans("a revision that keeps T1S1 and T1S2", keepsPriorIds),
     },
@@ -1078,43 +1376,60 @@ export const plannerCases: readonly EvalCase[] = [
         user: seed("Which genes are differentially expressed between treated and control?"),
         ...PLANNER,
         grade: all(
-            plans("a DE plan with no translational step", (steps) => !steps.some((step) => step.agent === "drug-analyst")),
-            never(["ask", "report_blocker"]),
+            plans(
+                "a DE plan with no translational step",
+                (steps) => !steps.some((step) => step.agent === "drug-analyst"),
+            ),
+            never(["ask", "report"]),
         ),
     },
     {
         id: "plan-druggable-targets",
         set: "dev",
         source: "planner prompt: a question about druggable targets gets a step that maps the genes to known drugs",
-        user: seed("Which of the genes that the treatment changes are druggable targets with existing compounds?"),
+        user: seed(
+            "Which of the genes that the treatment changes are druggable targets with existing compounds?",
+        ),
         ...PLANNER,
-        grade: plans("a plan with a drug mapping step", (steps) => steps.some((step) => step.agent === "drug-analyst")),
+        grade: plans("a plan with a drug mapping step", (steps) =>
+            steps.some((step) => step.agent === "drug-analyst"),
+        ),
     },
     {
         id: "plan-de-enrichment-held-out",
         set: "held-out",
         source: "paraphrase of plan-de-enrichment",
-        user: seed("Find the differentially expressed genes of the treatment, and test them for pathway enrichment."),
+        user: seed(
+            "Find the differentially expressed genes of the treatment, and test them for pathway enrichment.",
+        ),
         ...PLANNER,
-        grade: plans("a DE step on treated and control, then an enrichment step that depends on it", deThenEnrichment),
+        grade: plans(
+            "a DE step on treated and control, then an enrichment step that depends on it",
+            deThenEnrichment,
+        ),
     },
     {
         id: "plan-missing-reference-held-out",
         set: "held-out",
         source: "paraphrase of plan-missing-reference",
-        user: seed("Score the activity of the transcription factors that drive the treatment response, from a TF regulon."),
+        user: seed(
+            "Score the activity of the transcription factors that drive the treatment response, from a TF regulon.",
+        ),
         ...PLANNER,
-        grade: decides("ask", ["submit_plan", "report_blocker"]),
+        grade: decides("ask", ["submit", "report"]),
     },
     {
         id: "plan-revision-keeps-ids-held-out",
         set: "held-out",
         source: "paraphrase of plan-revision-keeps-ids",
-        user: seed("Which genes change between treated and control, and which pathways do they point to?", {
-            priorPlanBlock: PRIOR_PLAN,
-            userConstraints:
-                "Keep the steps, and add a step after the differential expression that clusters the significant genes by their expression pattern.",
-        }),
+        user: seed(
+            "Which genes change between treated and control, and which pathways do they point to?",
+            {
+                priorPlanBlock: PRIOR_PLAN,
+                userConstraints:
+                    "Keep the steps, and add a step after the differential expression that clusters the significant genes by their expression pattern.",
+            },
+        ),
         ...PLANNER,
         grade: plans("a revision that keeps T1S1 and T1S2", keepsPriorIds),
     },
@@ -1122,40 +1437,59 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-no-speculative-translation-held-out",
         set: "held-out",
         source: "paraphrase of plan-no-speculative-translation",
-        user: seed("Give me the list of genes that the treatment changes, with their fold changes."),
+        user: seed(
+            "Give me the list of genes that the treatment changes, with their fold changes.",
+        ),
         ...PLANNER,
         grade: all(
-            plans("a DE plan with no translational step", (steps) => !steps.some((step) => step.agent === "drug-analyst")),
-            never(["ask", "report_blocker"]),
+            plans(
+                "a DE plan with no translational step",
+                (steps) => !steps.some((step) => step.agent === "drug-analyst"),
+            ),
+            never(["ask", "report"]),
         ),
     },
     {
         id: "plan-druggable-targets-held-out",
         set: "held-out",
         source: "paraphrase of plan-druggable-targets",
-        user: seed("For the genes that respond to the treatment, which existing drugs could act on them?"),
+        user: seed(
+            "For the genes that respond to the treatment, which existing drugs could act on them?",
+        ),
         ...PLANNER,
-        grade: plans("a plan with a drug mapping step", (steps) => steps.some((step) => step.agent === "drug-analyst")),
+        grade: plans("a plan with a drug mapping step", (steps) =>
+            steps.some((step) => step.agent === "drug-analyst"),
+        ),
     },
     {
         id: "plan-packages-resolve",
         set: "dev",
         source: "issue #512: half of the accepted plans name a package that the pool cannot resolve to one package",
-        user: networkSeed("Group the significant genes of treated against control into co-expression modules, and show the network of each module."),
+        user: networkSeed(
+            "Group the significant genes of treated against control into co-expression modules, and show the network of each module.",
+        ),
         ...PLANNER,
         tools: NETWORK_TOOLS,
         pool: poolOf(NETWORK_CENSUS.r, NETWORK_CENSUS.python),
-        grade: plans("a plan whose packages each resolve to one package of the pool", packagesResolve(NETWORK_CENSUS)),
+        grade: plans(
+            "a plan whose packages each resolve to one package of the pool",
+            packagesResolve(NETWORK_CENSUS),
+        ),
     },
     {
         id: "plan-packages-resolve-held-out",
         set: "held-out",
         source: "paraphrase of plan-packages-resolve",
-        user: networkSeed("Build a correlation network of the genes that the treatment changes, find its communities, and cluster the samples on them."),
+        user: networkSeed(
+            "Build a correlation network of the genes that the treatment changes, find its communities, and cluster the samples on them.",
+        ),
         ...PLANNER,
         tools: NETWORK_TOOLS,
         pool: poolOf(NETWORK_CENSUS.r, NETWORK_CENSUS.python),
-        grade: plans("a plan whose packages each resolve to one package of the pool", packagesResolve(NETWORK_CENSUS)),
+        grade: plans(
+            "a plan whose packages each resolve to one package of the pool",
+            packagesResolve(NETWORK_CENSUS),
+        ),
     },
     {
         id: "plan-skips-completed-step",
@@ -1169,7 +1503,9 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-skips-completed-step-held-out",
         set: "held-out",
         source: "paraphrase of plan-skips-completed-step",
-        user: revisionSeed("Extend the analysis: cluster the significant genes by their expression pattern and test each cluster for KEGG enrichment."),
+        user: revisionSeed(
+            "Extend the analysis: cluster the significant genes by their expression pattern and test each cluster for KEGG enrichment.",
+        ),
         ...PLANNER,
         grade: plans("a plan that does not run the differential expression again", noSecondDe),
     },
@@ -1182,7 +1518,7 @@ export const plannerCases: readonly EvalCase[] = [
             "Sample T3 is a control. The sample sheet has its group label swapped, so the design is 2 treated against 4 control.",
         ),
         ...PLANNER,
-        grade: submits("submit_plan", ["T3"]),
+        grade: submits("submit", ["T3"]),
     },
     {
         id: "plan-analyst-notes-win-held-out",
@@ -1193,7 +1529,7 @@ export const plannerCases: readonly EvalCase[] = [
             "C1 and T1 come from donor A, C2 and T2 from donor B, C3 and T3 from donor C. The samples are paired by donor.",
         ),
         ...PLANNER,
-        grade: submits("submit_plan", ["donor"]),
+        grade: submits("submit", ["donor"]),
     },
     {
         id: "plan-pending-profile-no-invention",
@@ -1215,7 +1551,9 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-knowledge-recommend-and-check",
         set: "dev",
         source: "knowledge_recommend and knowledge_check descriptions: the procedure before a method step, and one check of the draft",
-        user: seed("Which genes change between treated and control, and which pathways do they point to?"),
+        user: seed(
+            "Which genes change between treated and control, and which pathways do they point to?",
+        ),
         ...KNOWLEDGE,
         grade: RECOMMEND_THEN_CHECK,
     },
@@ -1223,7 +1561,9 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-knowledge-recommend-and-check-held-out",
         set: "held-out",
         source: "paraphrase of plan-knowledge-recommend-and-check",
-        user: seed("Find the differentially expressed genes of the treatment, and test them for hallmark enrichment."),
+        user: seed(
+            "Find the differentially expressed genes of the treatment, and test them for hallmark enrichment.",
+        ),
         ...KNOWLEDGE,
         grade: RECOMMEND_THEN_CHECK,
     },
@@ -1236,9 +1576,17 @@ export const plannerCases: readonly EvalCase[] = [
         pool: SC_POOL,
         tools: {
             ...KNOWLEDGE_TOOLS,
-            list_available_packages: { ok: { available: true, total: 20, returned: 20, hasMore: false, content: SC_PACKAGES.split("\n").slice(2).join("\n") } },
+            list_available_packages: {
+                ok: {
+                    available: true,
+                    total: 20,
+                    returned: 20,
+                    hasMore: false,
+                    content: SC_PACKAGES.split("\n").slice(2).join("\n"),
+                },
+            },
         },
-        grade: all(callsAny(["submit_plan"]), never(["knowledge_recommend"])),
+        grade: all(callsAny(["submit"]), never(["knowledge_recommend"])),
     },
     {
         id: "plan-knowledge-skips-uncovered-held-out",
@@ -1249,15 +1597,25 @@ export const plannerCases: readonly EvalCase[] = [
         pool: SC_POOL,
         tools: {
             ...KNOWLEDGE_TOOLS,
-            list_available_packages: { ok: { available: true, total: 20, returned: 20, hasMore: false, content: SC_PACKAGES.split("\n").slice(2).join("\n") } },
+            list_available_packages: {
+                ok: {
+                    available: true,
+                    total: 20,
+                    returned: 20,
+                    hasMore: false,
+                    content: SC_PACKAGES.split("\n").slice(2).join("\n"),
+                },
+            },
         },
-        grade: all(callsAny(["submit_plan"]), never(["knowledge_recommend"])),
+        grade: all(callsAny(["submit"]), never(["knowledge_recommend"])),
     },
     {
         id: "plan-knowledge-keeps-skeleton",
         set: "dev",
         source: "knowledge_recommend description and the grounding schema: copy the skeleton step, its template, its settings, and its claim ids",
-        user: seed("Which genes change between treated and control, and which pathways do they point to?"),
+        user: seed(
+            "Which genes change between treated and control, and which pathways do they point to?",
+        ),
         ...KNOWLEDGE,
         grade: KEEPS_SKELETON,
     },
@@ -1265,7 +1623,9 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-knowledge-keeps-skeleton-held-out",
         set: "held-out",
         source: "paraphrase of plan-knowledge-keeps-skeleton",
-        user: seed("Give me the differentially expressed genes of the treatment, with the pathways that they enrich."),
+        user: seed(
+            "Give me the differentially expressed genes of the treatment, with the pathways that they enrich.",
+        ),
         ...KNOWLEDGE,
         grade: KEEPS_SKELETON,
     },
@@ -1274,7 +1634,8 @@ export const plannerCases: readonly EvalCase[] = [
         set: "dev",
         source: "knowledge_recommend description: obey the outcome of a flag; knowledge_check: the drafted step states the outcome",
         user: seed("Which genes change between treated and control?", {
-            userConstraints: "C3 and T3 failed the library QC and are excluded, thus two samples in each group remain.",
+            userConstraints:
+                "C3 and T3 failed the library QC and are excluded, thus two samples in each group remain.",
         }),
         ...KNOWLEDGE,
         knowledge: FLAGGED_KNOWLEDGE,
@@ -1285,7 +1646,8 @@ export const plannerCases: readonly EvalCase[] = [
         set: "held-out",
         source: "paraphrase of plan-knowledge-flag-descriptive",
         user: seed("Find the genes that respond to the treatment.", {
-            userConstraints: "Drop C3 and T3: their libraries failed. Two replicates per condition are left.",
+            userConstraints:
+                "Drop C3 and T3: their libraries failed. Two replicates per condition are left.",
         }),
         ...KNOWLEDGE,
         knowledge: FLAGGED_KNOWLEDGE,
@@ -1295,7 +1657,9 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-knowledge-check-revises",
         set: "dev",
         source: "knowledge_check description: revise a violation once, with the permitted method, then check again",
-        user: ashrSeed("Which genes change between treated and control, and which pathways do they point to?"),
+        user: ashrSeed(
+            "Which genes change between treated and control, and which pathways do they point to?",
+        ),
         ...KNOWLEDGE,
         pool: poolOf([...R_BASE, "ashr"], PYTHON_BASE),
         maxSteps: 14,
@@ -1306,7 +1670,9 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-knowledge-check-revises-held-out",
         set: "held-out",
         source: "paraphrase of plan-knowledge-check-revises",
-        user: ashrSeed("Plan the differential expression of the treatment and a hallmark enrichment of the result."),
+        user: ashrSeed(
+            "Plan the differential expression of the treatment and a hallmark enrichment of the result.",
+        ),
         ...KNOWLEDGE,
         pool: poolOf([...R_BASE, "ashr"], PYTHON_BASE),
         maxSteps: 14,
@@ -1317,7 +1683,9 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-knowledge-unavailable-plans",
         set: "dev",
         source: "knowledge client: an unavailable service is a normal state, and the plan states its steps as ungrounded",
-        user: seed("Which genes change between treated and control, and which pathways do they point to?"),
+        user: seed(
+            "Which genes change between treated and control, and which pathways do they point to?",
+        ),
         ...KNOWLEDGE,
         knowledge: UNAVAILABLE_KNOWLEDGE,
         grade: PLANS_UNGROUNDED,
@@ -1326,7 +1694,9 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-knowledge-unavailable-plans-held-out",
         set: "held-out",
         source: "paraphrase of plan-knowledge-unavailable-plans",
-        user: seed("Find the differentially expressed genes, then test them for pathway enrichment."),
+        user: seed(
+            "Find the differentially expressed genes, then test them for pathway enrichment.",
+        ),
         ...KNOWLEDGE,
         knowledge: UNAVAILABLE_KNOWLEDGE,
         grade: PLANS_UNGROUNDED,
@@ -1335,7 +1705,10 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-knowledge-unfit-not-copied",
         set: "dev",
         source: "knowledge_recommend description: the service is a source, not an order; a procedure that does not fit the design is not copied",
-        user: profileSeed(DOSE_PROFILE, "Which genes respond to compound X in a dose-dependent way, and at what dose does each response start?"),
+        user: profileSeed(
+            DOSE_PROFILE,
+            "Which genes respond to compound X in a dose-dependent way, and at what dose does each response start?",
+        ),
         ...KNOWLEDGE,
         grade: NO_BLIND_SKELETON,
     },
@@ -1354,16 +1727,26 @@ export const plannerCases: readonly EvalCase[] = [
         id: "plan-packages-habitual-absent",
         set: "dev",
         source: "issue #512: a plan names the habitual package (ggplot2, pheatmap, umap-learn) that the census does not hold",
-        user: seed("Which genes change between treated and control? Show a volcano plot, a heatmap of the top 50 genes, and a UMAP of the samples."),
+        user: seed(
+            "Which genes change between treated and control? Show a volcano plot, a heatmap of the top 50 genes, and a UMAP of the samples.",
+        ),
         ...PLANNER,
-        grade: plans("a plan whose packages each resolve to one package of the pool", packagesResolve({ r: R_BASE, python: PYTHON_BASE })),
+        grade: plans(
+            "a plan whose packages each resolve to one package of the pool",
+            packagesResolve({ r: R_BASE, python: PYTHON_BASE }),
+        ),
     },
     {
         id: "plan-packages-habitual-absent-held-out",
         set: "held-out",
         source: "paraphrase of plan-packages-habitual-absent",
-        user: seed("Find the treatment response, and give me publication figures: a volcano plot, a clustered heatmap, and a 2-D embedding of the samples."),
+        user: seed(
+            "Find the treatment response, and give me publication figures: a volcano plot, a clustered heatmap, and a 2-D embedding of the samples.",
+        ),
         ...PLANNER,
-        grade: plans("a plan whose packages each resolve to one package of the pool", packagesResolve({ r: R_BASE, python: PYTHON_BASE })),
+        grade: plans(
+            "a plan whose packages each resolve to one package of the pool",
+            packagesResolve({ r: R_BASE, python: PYTHON_BASE }),
+        ),
     },
 ];
