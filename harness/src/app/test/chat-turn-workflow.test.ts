@@ -3893,6 +3893,10 @@ describe("start_agent with a planner in a chat turn workflow", () => {
             { thread_id: instanceThreadIdOf(threadId, "planner", `${turnId}-p1`), instance_key: "1", active_turn_id: `${turnId}-p1` },
             { thread_id: instanceThreadIdOf(threadId, "planner", `${turnId}-p2`), instance_key: "2", active_turn_id: `${turnId}-p2` },
         ]);
+        // The placeholder of each call names its agent, thus the chat can send to it before its report.
+        const results = await toolResultsOf(threadId);
+        expect(results).toContain("The call runs a turn of the agent planner-1.");
+        expect(results).toContain("The call runs a turn of the agent planner-2.");
 
         releasePlanners();
         await DBOS.retrieveWorkflow(`${turnId}-p1`).getResult();
