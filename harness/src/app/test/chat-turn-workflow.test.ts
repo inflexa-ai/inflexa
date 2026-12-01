@@ -22,7 +22,10 @@ import type { LlmUsageRecord, UsageRecorder } from "../../billing/usage-recorder
 import type { ChatFrame } from "../../contracts/chat-events.js";
 import { applyChatFrame } from "../../contracts/chat-frame.js";
 import type { ChatMessage } from "../../contracts/message.js";
-import type { Connectable } from "../../lib/db-result.js";
+import { withTransaction, type Connectable } from "../../lib/db-result.js";
+import { unwrapOrThrow } from "../../lib/result.js";
+import { runAgentHandleOf } from "../../agents/run-agent.js";
+import { insertRun } from "../../state/index.js";
 import { parseJsonAs } from "../../lib/parse-json.js";
 import { CONTINUE_REQUEST, finalText, runLoop } from "../../loop/run-loop.js";
 import { registerSubAgent } from "../../loop/sub-agent.js";
@@ -57,7 +60,7 @@ import { createInMemoryCatalog } from "../../catalog/memory.js";
 import { createPlannerRole } from "../../tools/research/generate-plan.js";
 import { createAgentTools } from "../../tools/agents.js";
 import { createCallLock } from "../../loop/call-lock.js";
-import { instanceThreadIdOf } from "../../state/agent-instances.js";
+import { insertRunAgent, instanceThreadIdOf, runAgentThreadIdOf } from "../../state/agent-instances.js";
 import { createWork, type Work } from "../work.js";
 
 /** The deps of a work surface in this file: a local run authorizer, and the stops that a test does not reach. */
@@ -3788,6 +3791,50 @@ describe("the attention of a thread", () => {
             await reader.stop();
         }
     }, 30_000);
+});
+
+describe("the subscription of a chat to a run", () => {
+    it("subscribes a new chat, gives it the open ask of the run agent with its fallback, and refuses a chat of another analysis", async () => {
+        credentialAfterRestart = makeLocalAuth();
+        provider = scriptedModel([reply([text("Seen.")])]).provider;
+        // The handle of a run agent takes the hex digits of its run id.
+        const runId = randomUUID();
+        const first = `thread-${rig.nextWorkflowId()}`;
+        const later = `thread-${rig.nextWorkflowId()}`;
+        await newThreadOf(first);
+        await newThreadOf(later);
+        unwrapOrThrow(await insertRun(rig.pool, { runId, analysisId: ANALYSIS, planId: null, workflowName: "executeAnalysis" }));
+        unwrapOrThrow(await withTransaction(rig.pool, "test.runAgent", (client) => insertRunAgent(client, { runId, analysisId: ANALYSIS, userId: "user-1" })));
+        const runThreadId = runAgentThreadIdOf(runId);
+        const askId = `${runThreadId}:call-1`;
+        await rig.pool.query("UPDATE cortex_analysis_threads SET pending_ask_id = $2, pending_ask_question = 'Keep C3?' WHERE thread_id = $1", [
+            runThreadId,
+            askId,
+        ]);
+        const asked = {
+            from: runAgentHandleOf(runId),
+            instance: runThreadId,
+            generation: 1,
+            runId,
+            askId,
+            question: "Keep C3?",
+            fallback: "accept the blocker",
+            fallbackAt: "2026-12-02T12:00:00.000Z",
+        };
+        const made = defaultKindRegistry().itemOf("agent.ask", { threadId: first, source: `instance:${runThreadId}`, payload: asked });
+        unwrapOrThrow(await putItem(rig.pool, { ...made, id: `${made.id}:${first}`, wake: false }));
+        const other = `thread-${rig.nextWorkflowId()}`;
+        (
+            await createThreadStore(rig.pool).createThread({ threadId: other, analysisId: "analysis-other", title: "A thread", userId: "user-1" })
+        )._unsafeUnwrap();
+
+        expect(await turns.subscribeToRun(later, runId)).toEqual({ kind: "subscribed" });
+        expect(await turns.subscribeToRun(other, runId)).toEqual({ kind: "not_found" });
+
+        const { rows } = await rig.pool.query<{ kind: string; payload: unknown }>("SELECT kind, payload FROM cortex_inbox_items WHERE thread_id = $1", [later]);
+        expect(rows).toEqual([{ kind: "agent.ask", payload: asked }]);
+        expect(await turns.attentionOf(later)).toMatchObject({ reason: "approval", what: "Keep C3?", workId: runId });
+    });
 });
 
 /** The text of each stored user row of a thread that a person wrote, in order. */
