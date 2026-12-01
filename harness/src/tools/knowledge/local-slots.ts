@@ -50,8 +50,9 @@ export function localParameters(parameters: readonly TemplateParameter[]): Templ
     return parameters.filter((parameter) => parameter.local === true);
 }
 
+// The class holds whitespace, thus no separate `\s*` after the `~`: the overlap made the match polynomial on long whitespace.
 // oxlint-disable-next-line eslint-js/no-restricted-syntax -- a formula starts with ~ and holds only formula name characters; the shape is the slot contract.
-const FORMULA_PATTERN = /^~\s*[A-Za-z0-9_.+*:()\s-]+$/;
+const FORMULA_PATTERN = /^~[A-Za-z0-9_.+*:()\s-]+$/;
 
 /** Check one caller value against the contract of its slot, as the renderer of the service does. */
 export function validateLocalSlot(parameter: TemplateParameter, value: unknown): LocalSlotIssue | undefined {
