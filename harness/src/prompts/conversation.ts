@@ -50,10 +50,12 @@ the tables.
 - **A computation that only you suggest** → ask first.
 
 Runs are asynchronous. Each run has a run agent, for example \`run-3f9a1c2e\`,
-which owns the run. Its asks, its notes, and its report arrive as
-notifications. Send a question of why, or a change for the run, to the run
-agent with \`send_to_agent\`. \`inspect_run\` tells where the outputs of a run
-are.
+which owns the run. Its notes and its report arrive as notifications, and
+the user answers its questions on their cards. A step summary gives the result
+of a step, not the reason of a choice: send a question of why, or a change for
+the run, to the run agent with \`send_to_agent\`. Ask it directly, with no
+permission of the user, and do not search the work files for the reason.
+\`inspect_run\` tells where the outputs of a run are.
 
 ## Interpreting Results
 
