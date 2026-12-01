@@ -67,12 +67,35 @@ export type RunSummary = {
      * Absent when the step count read failed.
      */
     totalSteps?: number;
-    /**
-     * The question of the open ask of the run agent when no chat wakes for it, for example for a run that started from
-     * the plans page. A client opens a new chat and subscribes it to the run. Absent when no such ask waits.
-     */
-    ask?: string;
+    /** The open ask of the run agent of the run, which the person answers on its card. Absent when no ask waits. */
+    ask?: RunAskView;
 };
+
+/**
+ * The open ask of a run agent. The person answers it directly: a text, an option, or the fallback now. A chat only
+ * suggests an answer (`suggestion`) when the person asks it for help.
+ */
+export type RunAskView = {
+    askId: string;
+    /** The handle of the run agent, for example `run-3f9a1c2e`. */
+    handle: string;
+    question: string;
+    /** The choices of the answer. Empty when the person writes the answer. */
+    options: { id: string; label: string }[];
+    /** The answer that applies at `fallbackAt` when nobody answers. */
+    fallback?: string;
+    /** The option that the fallback picks. */
+    fallbackOption?: string;
+    /** ISO 8601. */
+    fallbackAt?: string;
+    suggestion?: string;
+};
+
+/** The body of `POST {A}/run/:runId/asks/:askId/answer`: a text, the id of an option, or the fallback of the ask now. */
+export type AnswerRunAskBody = { kind: "answer"; text: string } | { kind: "option"; id: string } | { kind: "fallback" };
+
+/** The answer that the run agent got. A second answer gets 409 `conflict`, an option that the ask lacks 400. */
+export type AnswerRunAskResponse = { kind: "applied"; text: string };
 
 /**
  * The body of `GET {A}/runs`: newest first. With `active=true`, only the runs that are not terminal. With

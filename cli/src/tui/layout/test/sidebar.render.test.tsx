@@ -314,7 +314,12 @@ describe("Sidebar DATA PROFILE / RUNS live sections", () => {
 
 describe("Sidebar RUNS ask of a run agent", () => {
     test("a run whose run agent asks with no chat shows the question, and a click answers it in a new chat, not in the runs view", async () => {
-        await refreshSidebarData("A", refreshOpts(null, [runRow({ runId: "run-aabbccddeeff", ask: "Which column is the batch?" })]));
+        await refreshSidebarData(
+            "A",
+            refreshOpts(null, [
+                runRow({ runId: "run-aabbccddeeff", ask: { askId: "ask-1", handle: "run-aabbccdd", question: "Which column is the batch?", options: [] } }),
+            ]),
+        );
         const answered: string[] = [];
         const opened: string[] = [];
         const setup = await testRender(

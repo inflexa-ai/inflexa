@@ -184,6 +184,7 @@ function appOver(
                 cancelRun: () => Promise.reject(new Error("unused")),
                 decisionsOf: () => Promise.reject(new Error("unused")),
                 runAsks: () => Promise.resolve(new Map()),
+                answerRunAsk: () => Promise.reject(new Error("unused")),
                 ensureParity: () => Promise.reject(new Error("unused")),
                 forceReprofile: () => Promise.reject(new Error("unused")),
                 threadAnalysisId: () => okAsync(null),

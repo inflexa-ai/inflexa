@@ -48,7 +48,7 @@ import type { ThreadAttention, ThreadSummary } from "../../api/conversation.ts";
 import { openThreadAttention } from "../hooks/conversation.ts";
 import { AGENT_STATE_WORD, agentInstances, railAgents } from "../hooks/agents.ts";
 import type { AgentInstance } from "../../api/conversation.ts";
-import type { RunSummary, StagingProgress } from "../../api/runs.ts";
+import type { RunAskView, RunSummary, StagingProgress } from "../../api/runs.ts";
 import { formatIecBytes } from "../../lib/bytes.ts";
 
 /** Props for {@link Sidebar}. Only the live message count is passed; analysis/session/project come from the workspace store, which repaints the sidebar on an in-place swap. */
@@ -1066,10 +1066,9 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                                                 each poll mints a fresh snapshot object, and keyed would tear down and
                                                 remount the RunBlock every tick — non-keyed updates props in place.
                                                 heading off: the run row above IS the heading. */}
-                                                {/* The ask of a run agent that no chat wakes for, for example of a run from
-                                                the plans page. A click opens a new chat for it, not the runs view. */}
+                                                {/* The open ask of the run agent. A click opens the answer of the person, not the runs view. */}
                                                 <Show when={run.ask}>
-                                                    {(ask: Accessor<string>) => (
+                                                    {(ask: Accessor<RunAskView>) => (
                                                         <text
                                                             onMouseUp={(e: { stopPropagation(): void }) => {
                                                                 e.stopPropagation();
@@ -1077,7 +1076,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                                                             }}
                                                         >
                                                             <Fg role="warning">{`${GLYPHS.warning} `}</Fg>
-                                                            <Fg role="fg">{`needs you: ${ask()}`}</Fg>
+                                                            <Fg role="fg">{`needs you: ${ask().question}`}</Fg>
                                                         </text>
                                                     )}
                                                 </Show>

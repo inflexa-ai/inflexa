@@ -252,7 +252,11 @@ function recordingSeams(calls: string[]): BootSeams {
                     closeSignals: () => Promise.resolve(),
                     backgroundCalls: { sweep: () => Promise.resolve(0), drain: () => Promise.resolve(), wakeWaiting: () => Promise.resolve(0) },
                     mcpServerFailures: () => new Map(),
-                    runs: { decisionsOf: () => Promise.resolve([]) },
+                    runs: {
+                        decisionsOf: () => Promise.resolve([]),
+                        openAsksOf: () => Promise.resolve([]),
+                        answerAsk: () => Promise.resolve({ kind: "not_found" }),
+                    },
                 },
                 shutdown: async () => {},
             };
