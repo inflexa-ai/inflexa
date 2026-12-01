@@ -134,7 +134,9 @@ const candidate = (name: string) => ({
     ],
 });
 
-const submit = (id: string, name: string) => callTools(toolCall(id, "submit", { plan: candidate(name) }));
+/** The brief of the runner that each submitted plan carries. */
+const RUNNER_BRIEF = { goal: "Compare the treated samples with the controls.", matters: [], limits: [], latitude: "fixed" } as const;
+const submit = (id: string, name: string) => callTools(toolCall(id, "submit", { plan: candidate(name), runner_brief: RUNNER_BRIEF }));
 
 const promptText = (call: { prompt: unknown }): string => JSON.stringify(call.prompt);
 

@@ -29,6 +29,11 @@ export function agentReportSummary(from: string, generation: number, result: str
     return `${headerOf(from, "report", String(generation))}\n${result}`;
 }
 
+/** The line of an ask with a fallback: the deadline and the answer that applies then. Empty for an ask with no fallback. */
+function fallbackNote(payload: ItemPayload): string {
+    return typeof payload.fallbackAt === "string" ? `\nIf nobody answers by ${payload.fallbackAt}: ${textOf(payload.fallback)}.` : "";
+}
+
 function entry(fields: Omit<KindEntry, "audience" | "priority">): KindEntry {
     return { audience: "notification", priority: CALL_ITEM_PRIORITY, ...fields };
 }
@@ -51,8 +56,9 @@ export const AGENT_KINDS: Readonly<Record<AgentItemKind, KindEntry>> = {
         wakes: () => true,
         render: (item) =>
             `${agentHeader(item)}\nQuestion: ${textOf(item.payload.question)}\n` +
-            `The ${textOf(item.payload.from)} waits for the answer. Answer with send_to_agent to ${textOf(item.payload.from)}. If only the user knows the answer, ask the user first.`,
-        display: (item) => ({ title: `${textOf(item.payload.from)} asks`, detail: textOf(item.payload.question) }),
+            `The ${textOf(item.payload.from)} waits for the answer. Answer with send_to_agent to ${textOf(item.payload.from)}. If only the user knows the answer, ask the user first.` +
+            fallbackNote(item.payload),
+        display: (item) => ({ title: `${textOf(item.payload.from)} asks`, detail: `${textOf(item.payload.question)}${fallbackNote(item.payload)}` }),
     }),
     "agent.progress": entry({
         idOf: (payload) => `agent.progress:${textOf(payload.instance)}:${textOf(payload.seq)}`,

@@ -237,7 +237,9 @@ function validCandidate(stepOverrides: Record<string, unknown> = {}) {
     };
 }
 
-const submitPlan = (id: string, plan: unknown) => toolCall(id, "submit", { plan });
+/** The brief of the runner that each submitted plan carries. */
+const RUNNER_BRIEF = { goal: "Compare the treated samples with the controls.", matters: [], limits: [], latitude: "fixed" } as const;
+const submitPlan = (id: string, plan: unknown) => toolCall(id, "submit", { plan, runner_brief: RUNNER_BRIEF });
 
 // ── Profile fixtures ─────────────────────────────────────────────────
 

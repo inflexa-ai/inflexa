@@ -350,6 +350,19 @@ export function runAgentsOfThread(pool: Querier, request: { readonly analysisId:
     });
 }
 
+/** The step instances of run agents, in one read, in the order of the run agent and the start. */
+export function stepInstancesOfRuns(pool: Querier, runThreadIds: readonly string[]): ResultAsync<AgentInstance[], DbError> {
+    if (runThreadIds.length === 0) return okAsync([]);
+    return tryQuery("agentInstances.stepsOfRuns", async () => {
+        const { rows } = await pool.query(
+            `SELECT ${INSTANCE_COLUMNS} FROM cortex_analysis_threads
+              WHERE parent_thread_id = ANY($1::text[]) AND thread_type = 'step' ORDER BY parent_thread_id, created_at, instance_key`,
+            [[...runThreadIds]],
+        );
+        return rows.map(instanceOf);
+    });
+}
+
 /** Record a send that the strict tree refused, with the thread that sent it. */
 export function recordDeadLetter(
     pool: Querier,

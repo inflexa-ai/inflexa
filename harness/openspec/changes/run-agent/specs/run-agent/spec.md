@@ -212,6 +212,12 @@ The prompts MUST state that the plan was approved, thus a question is rare. An a
 
 `ask({ question, fallback? })` of the run agent MUST put one `agent.ask` item into each subscribed thread. Only a `wake` subscription wakes. The first answer from any subscribed chat MUST be the answer, and a later message waits as a message. The thread of each `wake` subscriber MUST show the attention `approval` while the ask waits.
 
+#### Scenario: An ask with a fallback shows its deadline
+
+- **WHEN** the run agent asks with a fallback
+- **THEN** the `agent.ask` item of each subscribed thread holds `fallback` and `fallbackAt`, the ISO time of the deadline
+- **AND** the display detail of the item is the question, then a second line `If nobody answers by <fallbackAt>: <fallback>.`
+
 #### Scenario: The first answer wins
 
 - **GIVEN** an ask in two subscribed chats
@@ -309,9 +315,21 @@ The run agent MUST send `progress` with no wake and coalesced per run, `ask`, an
 - **WHEN** the run agent submits the synthesis
 - **THEN** the thread gets the report of `run-3f9a1c2e` with the summary and the path, and a wake turn starts
 
+#### Scenario: Each item of the run agent names its run
+
+- **WHEN** the run agent puts `agent.ask`, `agent.progress`, or `agent.report` into a subscribed thread
+- **THEN** the payload holds `from` (the handle), `instance` (the thread of the run agent), `generation`, and `runId`
+- **AND** `agent.report` also holds `text` and `synthesisPath`, which is `null` for a run with no synthesis
+
 ### Requirement: A chat subscribes to a run
 
 The launch MUST subscribe the launching thread with `wake`. `ChatTurns.subscribeToRun(threadId, runId, mode)` MUST subscribe another thread of the analysis with `wake` or `observe`. A `wake` subscription MUST put each open ask of the run agent into the new thread. A run with no `wake` subscriber MUST show its open ask in the attention of the analysis.
+
+#### Scenario: The attention of a run ask names the run
+
+- **GIVEN** a run agent that asks with no fallback
+- **WHEN** a host reads the attention of a `wake` subscriber
+- **THEN** the attention is `approval`, its `what` is the question, and its `workId` is the run id
 
 #### Scenario: A run from the plans page needs a person
 
@@ -363,6 +381,21 @@ The run agent thread MUST stay after the end of its run. A message after the end
 - **WHEN** a chat asks it why step `T2S1` used a lower threshold
 - **THEN** a turn of the run agent answers from its context, and the report comes as the end of the call
 - **AND** the synthesis of the run does not change
+
+### Requirement: The agent list of a thread gives the run agents with their steps
+
+`ChatTurns.instancesOf(threadId)` MUST give the instances of the thread, then each run agent that the roster lists, with its `runId` and its step instances as `children`. A step whose turn waits for the answer of its ask MUST have the state `asking`. A list of the sessions of an analysis MUST leave out the threads of the types `run` and `step`.
+
+#### Scenario: A step that asks in the agent list
+
+- **GIVEN** a thread that launched a run, and a step of the run that waits in its `ask`
+- **WHEN** a host lists the agents of the thread
+- **THEN** the list holds `run-3f9a1c2e` with its run id, and its children hold the step with the state `asking`
+
+#### Scenario: The sessions of an analysis
+
+- **WHEN** a host lists the threads of an analysis that has a run
+- **THEN** the list holds no thread of the type `run` or `step`
 
 ### Requirement: The roster lists the run agents
 

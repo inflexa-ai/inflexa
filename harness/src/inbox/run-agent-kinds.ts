@@ -16,6 +16,36 @@ const listOf = (value: ItemPayload[string] | undefined): string[] =>
 
 export type RunAgentItemKind = "step.submitted" | "step.reported" | "step.failed" | "run.steps.ended" | "agent.report";
 
+/**
+ * The payload of the items that a run agent puts into a subscribed thread. Each one carries the run id, thus a host
+ * can show it on the launch of that run. The ask, the progress, and the report share the header fields of an agent.
+ */
+export type RunAgentChatItemPayload = {
+    /** The handle of the run agent, for example `run-3f9a1c2e`. */
+    readonly from: string;
+    /** The thread of the run agent. */
+    readonly instance: string;
+    readonly generation: number;
+    readonly runId: string;
+};
+
+/**
+ * `agent.ask` of a run agent: the open question. Only a `wake` subscription wakes. An ask with a fallback carries the
+ * answer that applies (`fallback`: its text, or the words "accept the blocker") and the deadline (`fallbackAt`, ISO 8601).
+ */
+export type RunAgentAskPayload = RunAgentChatItemPayload & {
+    readonly askId: string;
+    readonly question: string;
+    readonly fallback?: string;
+    readonly fallbackAt?: string;
+};
+
+/** `agent.progress` of a run agent: a note that wakes nobody. A later note of the same run agent replaces it. */
+export type RunAgentProgressPayload = RunAgentChatItemPayload & { readonly seq: string; readonly text: string };
+
+/** `agent.report` of a run agent at the end of its run: the synthesis and its path, or the reason of the report. It wakes. */
+export type RunAgentReportPayload = RunAgentChatItemPayload & { readonly text: string; readonly synthesisPath: string | null };
+
 function entry(fields: Omit<KindEntry, "audience" | "priority">): KindEntry {
     return { audience: "notification", priority: CALL_ITEM_PRIORITY, ...fields };
 }

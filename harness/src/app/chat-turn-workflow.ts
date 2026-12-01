@@ -44,7 +44,16 @@ import {
 import { inboxItemOf, messageAuthorOf, withTurnStart, type TurnOrigin } from "../memory/ai-sdk-message-storage.js";
 import type { LoopMessage } from "../loop/types.js";
 import { createInboxHub, createInterruptHub, type InboxHub, type InterruptHub } from "../inbox/hub.js";
-import { firstItemKind, hasNewItems, putItem, readItemState, returnUnstoredItems, withdrawItem, type WithdrawCause } from "../inbox/items.js";
+import {
+    firstItemKind,
+    hasNewItems,
+    ItemPayloadSchema,
+    putItem,
+    readItemState,
+    returnUnstoredItems,
+    withdrawItem,
+    type WithdrawCause,
+} from "../inbox/items.js";
 import { allWithConcurrency } from "../lib/async-utils.js";
 import { defaultKindRegistry, type KindRegistry } from "../inbox/kinds.js";
 import { sendSignal, type SignalListener } from "../inbox/signals.js";
@@ -58,7 +67,7 @@ import {
     type ThreadWatches,
 } from "./thread-stream.js";
 import { readAttention, type Attention } from "./attention.js";
-import { instancesOf, runAgentOfRun, type AgentInstance } from "../state/agent-instances.js";
+import { instancesOf, runAgentOfRun, runAgentsOfThread, stepInstancesOfRuns, type AgentInstance } from "../state/agent-instances.js";
 import { subscribeThread, type SubscriptionMode } from "../state/run-subscriptions.js";
 import type { RunAgentTurns } from "../agents/run-agent-turn.js";
 import { createTurnInbox } from "./turn-inbox.js";
@@ -225,7 +234,10 @@ export type ChatTurns = {
     threadCursor(threadId: string): Promise<ThreadCursor>;
     /** Why the thread waits for a person: an approval, or a message that waits for a turn. `null`: it waits for nobody. */
     attentionOf(threadId: string): Promise<Attention | null>;
-    /** The agent instances of a thread: the handle, the kind, the thread of each one, and its state. */
+    /**
+     * The agent instances of a thread: the handle, the kind, the thread of each one, and its state. Then the run agents
+     * that the thread subscribes to and the run agents of the running runs, each with its run and its steps as children.
+     */
     instancesOf(threadId: string): Promise<InstanceView[]>;
     /**
      * Subscribe a thread of the analysis to a run. A `wake` subscription puts the open ask of the run agent into the
@@ -238,8 +250,16 @@ export type ChatTurns = {
 /** How a subscription to a run ended: subscribed, or the thread or the run is not of the same analysis. */
 export type RunSubscribe = { readonly kind: "subscribed" } | { readonly kind: "not_found" };
 
-/** An agent instance of a thread, as a host lists it. */
-export type InstanceView = Pick<AgentInstance, "handle" | "kind" | "threadId" | "state" | "generation" | "lastActiveAt">;
+/**
+ * An agent instance of a thread, as a host lists it. A run agent carries its run, and its step instances as children.
+ * A step whose turn waits for the answer of its ask has the state `asking`.
+ */
+export type InstanceView = Pick<AgentInstance, "handle" | "kind" | "threadId" | "state" | "generation" | "lastActiveAt"> & {
+    readonly runId?: string;
+    /** The ended steps of the run of a run agent against the steps of its plan. */
+    readonly steps?: { readonly ended: number; readonly total: number };
+    readonly children?: readonly InstanceView[];
+};
 
 /** `sent`: a different process runs the turn, and it decides. The stream of the thread shows the result. */
 export type TurnInterrupt = { readonly kind: "interrupted" } | { readonly kind: "sent" } | { readonly kind: "no_request" } | { readonly kind: "not_found" };
@@ -712,16 +732,34 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
         },
 
         async instancesOf(threadId) {
-            return unwrapOrThrow(await instancesOf(deps.pool, threadId)).map(
-                ({ handle, kind, threadId: instanceThreadId, state, generation, lastActiveAt }) => ({
-                    handle,
-                    kind,
-                    threadId: instanceThreadId,
-                    state,
-                    generation,
-                    lastActiveAt,
-                }),
+            const view = ({ handle, kind, threadId: instanceThreadId, state, generation, lastActiveAt }: AgentInstance): InstanceView => ({
+                handle,
+                kind,
+                threadId: instanceThreadId,
+                state,
+                generation,
+                lastActiveAt,
+            });
+            const own = unwrapOrThrow(await instancesOf(deps.pool, threadId)).map(view);
+            const thread = unwrapOrThrow(await createThreadStore(deps.pool).getThread(threadId));
+            if (thread === null) return own;
+            // The run agents that the thread subscribes to, and those of the running runs, each with its steps.
+            const runAgents = unwrapOrThrow(await runAgentsOfThread(deps.pool, { analysisId: thread.analysisId, threadId }));
+            const steps = unwrapOrThrow(
+                await stepInstancesOfRuns(
+                    deps.pool,
+                    runAgents.map((agent) => agent.instance.threadId),
+                ),
             );
+            return [
+                ...own,
+                ...runAgents.map((agent) => ({
+                    ...view(agent.instance),
+                    runId: agent.runId,
+                    steps: { ended: agent.stepsEnded, total: agent.stepsTotal },
+                    children: steps.filter((step) => step.parentThreadId === agent.instance.threadId).map(view),
+                })),
+            ];
         },
 
         async subscribeToRun(threadId, runId, mode = "wake") {
@@ -731,11 +769,15 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             unwrapOrThrow(await subscribeThread(deps.pool, { runId, threadId, mode }));
             const ask = agent.pendingAsk;
             if (mode === "wake" && ask !== undefined) {
-                const made = kinds.itemOf("agent.ask", {
-                    threadId,
-                    source: `instance:${agent.threadId}`,
-                    payload: { from: agent.handle, instance: agent.threadId, generation: agent.generation, askId: ask.askId, question: ask.question, runId },
-                });
+                // The ask item of a subscriber carries the fallback and its deadline, thus the new thread gets the same item.
+                const { rows } = await deps.pool.query<{ payload: unknown }>("SELECT payload FROM cortex_inbox_items WHERE item_id LIKE $1 LIMIT 1", [
+                    `agent.ask:${ask.askId}:%`,
+                ]);
+                const earlier = ItemPayloadSchema.safeParse(rows[0]?.payload);
+                const payload = earlier.success
+                    ? earlier.data
+                    : { from: agent.handle, instance: agent.threadId, generation: agent.generation, askId: ask.askId, question: ask.question, runId };
+                const made = kinds.itemOf("agent.ask", { threadId, source: `instance:${agent.threadId}`, payload });
                 // The ids of the inbox are global, thus the id of the item of each thread names the thread.
                 unwrapOrThrow(await putItem(deps.pool, { ...made, id: `${made.id}:${threadId}` }));
                 await wakeThread(threadId);
