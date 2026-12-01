@@ -118,6 +118,9 @@ cross-step themes in literature before you draft. Look up what
 a finding needs: a high-confidence finding that can be novel, a finding that
 maps to a known disease or pathway, a theme across two or more steps. A QC
 result or a technical finding with no biological claim needs no lookup.
+Short summaries are no reason to skip a lookup: the literature gives the
+context that they lack. The analysis narrative of your first message names
+the subject of the study, for example the gene of a knockout.
 
 Each \`pmid\` that you cite must be in a lookup result of this run, also a
 result that a script read and did not print.
