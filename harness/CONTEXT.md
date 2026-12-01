@@ -39,29 +39,30 @@ harness. The hard decisions and their reasons are in the OpenSpec specs under
   the execution. A step ends in one
   of three terminal states:
   - **`completed`** — the agent stored its deliverables and ended cleanly.
-  - **`blocked`** — the agent called `report_blocker` to declare, with a reason,
-    that it could not do the step. This is a distinct, honest terminal status.
+  - **`blocked`** — the agent called `report` to declare, with a reason, that
+    it could not do the step. This is a distinct, honest terminal status, and
+    it is final.
   - **`failed`** — an unexpected error.
 
-  The execution is **fail-fast**. The first step that is `failed` *or* `blocked`
-  cancels the siblings that still run, and it stops the schedule of new steps.
+  A step that is `failed` *or* `blocked` skips only its transitive dependents.
+  The other branches of the plan continue.
 - **Step deliverable** — The output of a step is its **persisted files**: the
   scripts that it wrote (`scripts/`), the data that those scripts computed
   (`output/`), and the figures (`figures/`). The conclusions come from those
   computed output files, which come from the input data. A conclusion never comes
   from the stdout of `execute_command`. An agent that cannot make those files
-  calls `report_blocker`, and it does not improvise an inline result. The harness
+  calls `report`, and it does not improvise an inline result. The harness
   does not conclude that something went wrong from a count of the outputs. Honesty
   is structural, because the blocker tool gives it, and a real error shows as
   `failed`.
-- **Blocker** — The terminal escape hatch. An agent calls
-  `report_blocker({ reason })` when it genuinely cannot do its work. Examples are
-  absent data, a tool that is not available, and a broken environment.
-  The model is the `report_blocker` of the synthesizer (the shared `OutcomeHolder`
-  mechanism). For a **step** agent it gives the `blocked` status and it fails
-  fast. For the **synthesizer** it gives a `skipped` outcome that is not fatal,
-  because the analysis steps already delivered. Interpretive aggregation that
-  honestly has nothing to add is not a run failure.
+- **Blocker** — The terminal escape hatch. An agent calls `report({ reason })`
+  when it genuinely cannot do its work (`tools/sandbox/report-blocker.ts`).
+  Examples are absent data, a tool that is not available, and a broken
+  environment. For a **step** agent it gives the `blocked` status. For the
+  **run agent** it ends the run with the synthesis outcome `skipped_blocker`,
+  which is not fatal, because the analysis steps already delivered.
+  Interpretive aggregation that honestly has nothing to add is not a run
+  failure.
 - **Sandbox** — An ephemeral container that runs the sandbox HTTP worker. The
   harness submits a command with `POST /exec`, and then it polls
   `GET /exec/{execId}?since={cursor}` for `{ status, events[], cursor, result? }`.
@@ -393,7 +394,7 @@ its process bootstrap, and any adapter that is not local.
   - no choice of the billing that the injected `embedder` carries.
 
   Its members include `runOpenTurn`, `prepareChatTurn`,
-  `assembleMessages`, `synthesizeRun`, and `data-profile-policy`.
+  `assembleMessages`, and `data-profile-policy`.
 
 ### Decomposition
 
@@ -549,9 +550,9 @@ Other facts:
   latest-wins by `id` on read. Thus the read stays bounded although the storage is
   append-only. The coalescence (no heartbeats, and an on-change tree only) keeps
   the volume tractable on a run of many hours.
-- **A run puts its events into the inbox of each subscribed thread**: the done
-  steps, a blocked step, and the end of the run. The conversation agent reads the
-  details with `inspectRun`. The
+- **The run agent reports a run to each subscribed thread**: its `progress`, its
+  `ask`, and its report at the end of the run. The conversation agent reads
+  where the outputs are with `inspectRun`, and it asks the run agent why. The
   DAG schedule is dependency-gated and budget-admitted, not wave-batched. Refer to
   [harness-durable-runtime](openspec/specs/harness-durable-runtime/spec.md) and
   [resource-budgeted-scheduling](openspec/specs/resource-budgeted-scheduling/spec.md).
@@ -854,11 +855,14 @@ requirements.
   arrives in the inbox of its thread, or until its timeout. The cap of the host
   is 600 seconds by default. The tool takes no item, thus the turn takes the
   items at its next step boundary.
-- **Run items** — the thread that launches a run subscribes to it
-  (`cortex_run_subscriptions`, `state/run-subscriptions.ts`). The run puts
-  `run.step.done`, `run.step.blocked`, `run.done`, and `run.failed` into the
-  inbox of each subscribed thread (`inbox/run-items.ts`). A profile whose
-  trigger gave a thread id puts `profile.ended` into that thread.
+- **Run items** — the thread that launches a run subscribes to it with `wake`
+  (`cortex_run_subscriptions`, `state/run-subscriptions.ts`).
+  `ChatTurns.subscribeToRun` subscribes another thread with `wake` or
+  `observe`. The run agent puts `agent.progress`, `agent.ask`, and
+  `agent.report` into the inbox of each subscribed thread. Only a `wake`
+  subscription wakes. The run body puts `run.failed` when the run ends
+  `failed` or `canceled` (`inbox/run-items.ts`). A profile whose trigger gave a
+  thread id puts `profile.ended` into that thread.
 
 ### Agent instances
 
@@ -887,7 +891,52 @@ The OpenSpec capability `agent-instances` holds the requirements.
 - **Strict tree** — an instance sends only to its parent, and a parent sends
   only to its instances. A refused send goes to `cortex_agent_dead_letters`.
 - **Roster** — the context record `agent-roster` of a parent turn lists the
-  instances of the thread with their state.
+  instances of the thread with their state. It also lists the run agents that
+  the thread subscribes to and the running run agents of the analysis, with
+  the count of the ended steps against the total.
+
+### Run agent
+
+The OpenSpec capability `run-agent` holds the requirements.
+
+- **Run agent** — one instance thread for each run, of the type `run`, with no
+  parent thread and the run id in `run_id`. The launch inserts it with the run
+  row. Its handle is `run-` and the first 8 hex digits of the run id.
+  `start_agent` cannot start one. Its thread stays after the run.
+- **Wake turn of the run agent** — an item that wakes starts the workflow
+  `run-agent-turn` on its free thread. The turn runs under the `RunSession` of
+  the run, from the input of the run workflow. Only a decision wakes it:
+  `step.reported`, `step.failed`, a step `ask`, `run.steps.ended`, and a
+  message of a chat. `step.submitted` waits for the next turn
+  (`inbox/run-agent-kinds.ts`). A host cannot open a turn on the thread.
+- **Step instance** — each dispatched step is an instance thread of the type
+  `step` under the run agent. Its handle is the step id. The sandbox-step
+  workflow is its one turn. A chat cannot send to a step: the refusal reason is
+  `not_a_child`.
+- **Runner brief and latitude** — `submit` of the planner carries
+  `runner_brief`: the goal, what matters, the limits, and the latitude. `fixed`
+  answers facts and accepts blockers. `adapt` can also send a step a change of
+  a setting or a method, with a `departure`. No latitude changes the DAG. A plan
+  with no brief launches with `fixed`.
+- **Ladder** — the rungs of an intervention, in their order: answer, ask with a
+  fallback, ask with no fallback, report. A step answers itself, asks the run
+  agent, or reports. The run agent answers the step, or it asks the subscribed
+  chats. An ask with a fallback gives the fallback at the deadline
+  `runAskFallbackSeconds` (24 hours by default). An ask with no fallback waits
+  until an answer or a stop of the run, and its threads show the attention
+  `approval`.
+- **Decisions** — `cortex_run_decisions` records each rung that a tool call
+  shows, each fallback that applied, and each departure, keyed by the call
+  (`state/run-decisions.ts`). Each new row counts one in
+  `inflexa.run.decisions` with `kind`, `latitude`, and `actor`.
+  `CoreRuntime.runs.decisionsOf(runId)` gives the rows in their order.
+- **Outcome** — after `run.steps.ended`, the run body waits on the topic
+  `run-agent.outcome`. `submit` gives `produced`. `report` gives
+  `skipped_blocker`, or `skipped_no_summaries` when no step submitted a
+  summary. A turn of the run agent that ends failed ends the run
+  `failed`. After the run, a message of a chat starts a turn as the background
+  call of its `send_to_agent` call, and the call policy masks the tools that
+  change the run.
 
 ### Thread stream
 
