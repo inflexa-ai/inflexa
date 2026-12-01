@@ -1894,6 +1894,31 @@ async function promotedAndWaitingChildren(): Promise<{ threadId: string; turnId:
 }
 
 describe("the promoted sub-agents of a chat turn workflow", () => {
+    it("ends the call of a child that a cancel by id stopped, with no wait for the time limit of the recv", async () => {
+        let childWaiting = false;
+        let releaseChild: () => void = () => undefined;
+        childProvider = scriptedModel([
+            async () => {
+                childWaiting = true;
+                await new Promise<void>((resolve) => (releaseChild = resolve));
+                return reply([text("too late")]);
+            },
+        ]).provider;
+        provider = scriptedModel([callTools(toolCall("k1", "research", { brief: "cancel me" })), reply([text("The research was canceled.")])]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+
+        const turnId = await startTurn(threadId, "research it");
+        await waitUntil(() => childWaiting);
+        // An operator cancels the child by its id, not the stop of its turn.
+        await DBOS.cancelWorkflow(`${turnId}-k1`);
+        releaseChild();
+
+        const ended = await Promise.race([turns.outcome(turnId), Bun.sleep(20_000).then(() => "timed out" as const)]);
+        expect(ended).not.toBe("timed out");
+        expect(ended === "timed out" ? undefined : ended?.status).toBe("done");
+        expect(JSON.stringify((await createThreadHistory(rig.pool).loadRecent(threadId))._unsafeUnwrap())).toContain("The sub-agent was canceled.");
+    }, 40_000);
+
     it("gives the result of a child to a call of a run as one recorded message, with no wait for the result of the workflow", async () => {
         childProvider = scriptedModel([reply([text("a run report")])]).provider;
         provider = scriptedModel([callTools(toolCall("rr1", "research", { brief: "run" })), reply([text("The run is done.")])]).provider;
