@@ -54,6 +54,8 @@ import type { ExtendAnalysisFarm } from "../../sandbox/types.js";
 import type { ToolContext } from "../define-tool.js";
 import { awaitOk } from "../../lib/test/result-assert.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
+import { runAgentHandleOf } from "../../agents/run-agent.js";
+import { runAgentOfRun, runAgentThreadIdOf } from "../../state/agent-instances.js";
 import { RunDedupCollisionError, insertRun, queryNewestPlanRun, updateRunStatus, upsertAnalysis, upsertPlan } from "../../state/index.js";
 import {
     PlanAgentUnavailableError,
@@ -500,6 +502,7 @@ describe("createExecuteAnalysisTool plan mode", () => {
         expect(launches).toHaveLength(1);
         expect(presentAt(launches, 0).workflowId).toBe(result.runId);
         expect(result.status).toBe("in_progress");
+        expect(result.agent).toBe(runAgentHandleOf(result.runId));
         expect(revokes).toHaveLength(0);
     });
 
@@ -1240,6 +1243,22 @@ describe("the launch of a stored plan, over a real database", () => {
             expect(launches).toEqual([{ workflowId: launch.runId }]);
             expect(await runRows()).toEqual([{ run_id: launch.runId, plan_id: PLAN_ID, thread_id: "thread-1", status: "running", error: null }]);
             expect(await subscriptionRows()).toEqual([{ run_id: launch.runId, thread_id: "thread-1", mode: "wake" }]);
+        });
+
+        it("makes the run agent thread with the run, and a launch with no thread subscribes nobody", async () => {
+            await seedPlan(validPlan);
+            const plansPage: RequestSession = { ...session(), scope: { kind: "analysis", analysisId: ANALYSIS_ID } };
+
+            const launch = (await launchPlanRun(deps(), { session: plansPage, planId: PLAN_ID }))._unsafeUnwrap();
+
+            const agent = (await runAgentOfRun(pool, launch.runId))._unsafeUnwrap();
+            expect(agent).toMatchObject({
+                threadId: runAgentThreadIdOf(launch.runId),
+                handle: runAgentHandleOf(launch.runId),
+                kind: "run",
+                parentThreadId: null,
+            });
+            expect(await subscriptionRows()).toEqual([]);
         });
 
         it("records the user of the launching session on the run row of a plan", async () => {

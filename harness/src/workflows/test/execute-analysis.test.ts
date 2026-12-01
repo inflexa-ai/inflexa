@@ -140,6 +140,8 @@ type FakeDbosState = {
     runAgentOutcome: RunAgentOutcome;
     /** What `DBOS.patch` answers: true for a run that takes the patch, false for a run that replays from before it. */
     patched: boolean;
+    /** What `DBOS.patch` answers for the patch of the run agent. */
+    runAgentPatched: boolean;
     /** Each operation that the body consumed, in order: the step names, the clock reads, the stream writes, the child starts, and the waits. A patch call is not an operation, a replay answers it from the record. */
     ops: string[];
 };
@@ -343,7 +345,7 @@ async function mockDbos(): Promise<void> {
     Reflect.set(
         dbos.DBOS,
         "patch",
-        mock(() => Promise.resolve(dbosState.patched)),
+        mock((name: string) => Promise.resolve(name === "run-agent" ? dbosState.runAgentPatched : dbosState.patched)),
     );
 
     // `DBOS.cancelWorkflow` — record + resolve.
@@ -422,6 +424,7 @@ beforeEach(async () => {
         timeline: [],
         runAgentOutcome: { status: "reported", reason: "The run has no synthesis.", findings: [], text: "No synthesis." },
         patched: true,
+        runAgentPatched: true,
         ops: [],
     };
     // The run agent of the run, and the end of its steps with a summary, which the fake pool does not hold.
@@ -2625,6 +2628,19 @@ describe("executeAnalysis DAG detail", () => {
         await runExecuteAnalysisBody(input([{ id: "A" }], false), deps);
 
         for (const snapshot of dagSteps(dbosState.emittedParts)) expect(snapshot.map((step) => step.id)).toEqual(["A"]);
+    });
+
+    describe("a run that started before the run agent", () => {
+        it("fails at once with the reason, and consumes no operation", async () => {
+            await runInWorkflow();
+            dbosState.runAgentPatched = false;
+            const { deps } = makeDeps({ pool: makeFakePool(), childResults: completeResults("A") });
+
+            await expect(runExecuteAnalysisBody(input([{ id: "A" }]), deps)).rejects.toThrow("The run started before the run agent");
+
+            expect(dbosState.ops).toEqual([]);
+            expect(dbosState.childInputs).toEqual([]);
+        });
     });
 
     describe("a run that started before the patch", () => {

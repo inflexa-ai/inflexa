@@ -571,9 +571,12 @@ describe("the chat turns of the composition", () => {
         try {
             const runtime = assembleCoreRuntime(chatDeps());
 
-            for (const name of ["chat-turn", "sub-agent.planner", "sub-agent.analogical-reasoner"]) {
+            for (const name of ["chat-turn", "sub-agent.planner", "sub-agent.analogical-reasoner", "sub-agent.runner", "run-agent-turn"]) {
                 expect(registered).toContain(name);
             }
+            // A host open of a run or a step thread gives agent_unresolved: only a wake turn or a call runs those agents.
+            expect(runtime.agents.forThread("run").isErr()).toBe(true);
+            expect(runtime.agents.forThread("step").isErr()).toBe(true);
             expect(Object.keys(runtime.chatTurns).sort()).toEqual([
                 "answer",
                 "attentionOf",
