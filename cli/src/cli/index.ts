@@ -141,7 +141,7 @@ function joinOwnVersionValues(root: Command, argv: readonly string[]): string[] 
 /** The groups of the root help, in the order of the help, with the top-level commands of each. A test fails for a command in no group. */
 const HELP_GROUPS: readonly (readonly [heading: string, commands: readonly string[]])[] = [
     ["Analyses:", ["new", "ls", "resume", "open", "status", "usage", "inputs", "profile", "run", "chat", "analysis", "project"]],
-    ["Agents:", ["agent", "skill", "connector", "credential", "mcp"]],
+    ["Agents:", ["agent", "skill", "template", "connector", "credential", "mcp"]],
     ["Data:", ["geo", "refs"]],
     ["Provenance:", ["prov", "repair", "relocate", "prune"]],
     ["Server:", ["gui", "server", "up", "down"]],
