@@ -2384,14 +2384,55 @@ describe("the stream of the thread is the one writer of the live state", () => {
         expect(messages[0]?.delivery).toBe("not_delivered");
     });
 
-    test("the poll of the open thread gives its row and its agent instances to the rail and reads no transcript", async () => {
+    test("the poll of the open thread gives its row to the rail and reads no transcript", async () => {
         const row = conversationSummary({ id: SID, title: "Renamed" });
-        const planner = { handle: "planner", kind: "planner" as const, threadId: "planner-1", state: "asking" as const, generation: 1 };
-        await pollOpenThread(AID, SID, {
-            fetchThread: () => okAsync(row),
-            fetchAgents: () => okAsync({ agents: [planner], total: 1, page: 0, perPage: 1, hasMore: false }),
-        });
+        await pollOpenThread(AID, SID, { fetchThread: () => okAsync(row) });
         expect(messages.length).toBe(0);
+    });
+
+    test("the open reads the agent list, and the end of a call to an instance reads it again", async () => {
+        const planner = { handle: "planner", kind: "planner" as const, threadId: "planner-1", state: "working" as const, generation: 0 };
+        const reads: string[] = [];
+        const base = fakeServer(done(), async (emit) => {
+            await emit({ type: "tool-started", source: ROOT, toolUseId: "tool-plan", name: "generate_plan" });
+            await emit({
+                type: "tool-finished",
+                source: ROOT,
+                toolUseId: "tool-plan",
+                name: "generate_plan",
+                outcome: "backgrounded",
+                backgroundCallId: "call-1",
+            });
+        });
+        const server: FakeServer = {
+            ...base,
+            fetchAgents: (_analysisId, threadId) => {
+                reads.push(threadId);
+                return okAsync({ agents: reads.length === 1 ? [] : [planner], total: 0, page: 0, perPage: 0, hasMore: false });
+            },
+        };
+        await run(server, "plan it");
+        await Promise.sleep(0);
+        expect(reads).toEqual([SID, SID]);
+        expect(agentInstances()).toEqual([planner]);
+    });
+
+    test("a read of the agent list that a newer read outlived writes nothing", async () => {
+        const planner = { handle: "planner", kind: "planner" as const, threadId: "planner-1", state: "asking" as const, generation: 0 };
+        let releaseOld: () => void = () => undefined;
+        const old = refreshAgentInstances(AID, SID, {
+            fetchAgents: () =>
+                ResultAsync.fromSafePromise(new Promise<void>((resolve) => (releaseOld = resolve))).map(() => ({
+                    agents: [],
+                    total: 0,
+                    page: 0,
+                    perPage: 0,
+                    hasMore: false,
+                })),
+        });
+        await refreshAgentInstances(AID, SID, { fetchAgents: () => okAsync({ agents: [planner], total: 1, page: 0, perPage: 1, hasMore: false }) });
+        releaseOld();
+        await old;
         expect(agentInstances()).toEqual([planner]);
     });
 
@@ -2415,9 +2456,9 @@ describe("the stream of the thread is the one writer of the live state", () => {
             state: "queued",
             cursor: "c1",
         });
-        // The read runs beside the stream, thus it lands one task later.
+        // The open reads the list, and the item reads it again. Each read runs beside the stream, thus it lands one task later.
         await Promise.sleep(0);
-        expect(reads).toEqual([SID]);
+        expect(reads).toEqual([SID, SID]);
         expect(agentInstances()).toEqual([planner]);
 
         let release: () => void = () => undefined;

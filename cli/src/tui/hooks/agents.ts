@@ -43,12 +43,13 @@ export function setAgentInstances(list: readonly AgentInstance[]): void {
     setInstances([...list]);
 }
 
-// The token of the newest swap. A read that a swap outlived must not write the instances of the old thread.
-let swapGeneration = 0;
+// The token of the newest read or swap. Only the newest read writes: an older read, and a read that a swap outlived,
+// must not write over a newer list or over the list of a different thread.
+let latestRead = 0;
 
 /** Forget the agent instances, for a swap of the open thread. */
 export function clearAgentInstances(): void {
-    swapGeneration += 1;
+    latestRead += 1;
     setInstances([]);
 }
 
@@ -60,12 +61,15 @@ export type AgentsOpts = {
 
 export const DEFAULT_AGENTS_OPTS: AgentsOpts = { fetchAgents: (analysisId, threadId) => fetchAgents(analysisId, threadId) };
 
-/** Read the agent instances of the open thread again. A failed read keeps the list that the rail shows. */
+/**
+ * Read the agent instances of the open thread again. A failed read keeps the list that the rail shows. A read that a
+ * newer read or a swap outlived writes nothing.
+ */
 export async function refreshAgentInstances(analysisId: string, threadId: string, opts: AgentsOpts = DEFAULT_AGENTS_OPTS): Promise<void> {
-    const mine = swapGeneration;
+    const mine = ++latestRead;
     (await opts.fetchAgents(analysisId, threadId)).match(
         (list) => {
-            if (mine === swapGeneration) setInstances(list.agents);
+            if (mine === latestRead) setInstances(list.agents);
         },
         (e) => getLogger("chat").debug({ threadId, err: describeClientError(e) }, "the agent instances of the thread could not be read"),
     );
