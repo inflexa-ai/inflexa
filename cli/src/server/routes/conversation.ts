@@ -42,6 +42,7 @@ import {
     type ThreadList,
     type ThreadAttention,
     type ThreadSummary,
+    type ThreadType,
     type WithdrawResponse,
     type TurnFailure,
     type TurnList,
@@ -166,6 +167,9 @@ export const DEFAULT_CONVERSATION_ROUTE_OPTS: ConversationRouteOpts = {
     removeDir: (dir) => rmResultAsync(dir, "remove a report page folder"),
     sse: DEFAULT_SSE_OPTS,
 };
+
+/** The thread types of an agent instance. A person sends no message to such a thread. */
+const AGENT_THREAD_TYPES: ReadonlySet<ThreadType> = new Set<ThreadType>(["planner", "analogy"]);
 
 /** The cursor before the first event of a thread. */
 const THREAD_START: ThreadCursor = { turnId: null, frameOffset: -1, frameIndex: -1, shownChars: 0, itemSeq: 0, callSeq: 0, partSeq: 0 };
@@ -549,6 +553,12 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
         const { analysisId, threadId } = c.req.param();
         const body = await readBody(c, chatBody);
         if (body.isErr()) return body.error;
+        // Only the chat agent of the parent sends to an agent instance, through its tools.
+        const thread = await opts.threads(c.get("runtime").pool).getThread(threadId);
+        if (thread.isErr()) return internalError(c, thread.error, "read the thread");
+        if (thread.value !== null && thread.value.analysisId === analysisId && AGENT_THREAD_TYPES.has(thread.value.threadType)) {
+            return apiError(c, "agent_thread", "The thread belongs to an agent instance. Only the chat agent of its conversation sends to it.");
+        }
         return openChatTurn(c, analysisId, threadId, body.value, opts);
     });
 

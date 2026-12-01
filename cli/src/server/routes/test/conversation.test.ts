@@ -900,6 +900,25 @@ describe("POST {T}/turns/:turnId/interrupt", () => {
     });
 });
 
+describe("POST {T}/chat to an agent instance", () => {
+    test("409 `agent_thread` and no turn for the thread of an agent instance", async () => {
+        const planner = conversationThread({ threadId: "planner-1", threadType: "planner", parentThreadId: T, parentSeq: 4 });
+        let opened = 0;
+        const routes = routesWith({
+            store: memoryStore([conversationThread(), planner]),
+            threadAnalysisId: (_pool, id) => okAsync(id === T || id === "planner-1" ? A : null),
+            runTurn: () => {
+                opened += 1;
+                return Promise.resolve({ kind: "agent_unresolved", threadType: "planner" });
+            },
+        });
+        const response = await routes.request(`/${A}/threads/planner-1/chat`, json("POST", { messageId: "m1", message: "hello" }));
+        expect(response.status).toBe(409);
+        expect(await response.json()).toMatchObject({ error: "agent_thread" });
+        expect(opened).toBe(0);
+    });
+});
+
 describe("POST {T}/chat with a message id in use", () => {
     test("409 `conflict` when the id names a different message", async () => {
         const response = await sendTo(routesWith({ runTurn: () => Promise.resolve({ kind: "message_id_in_use" }) }));
