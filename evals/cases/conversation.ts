@@ -50,7 +50,7 @@ import {
 } from "../lib/case.js";
 import type { LoopMessage } from "@inflexa-ai/harness/loop/types.js";
 
-import type { ScriptedResult } from "../lib/agent.js";
+import type { ScriptedResult, ToolScript } from "../lib/agent.js";
 import { downloadRefTool, INFLEXA_REFS_BLOCKED, refsTool, type RefStore } from "../lib/refs.js";
 
 const LITERATURE_TOOLS = ["pubmed", "search_semantic_scholar", "search_arxiv"];
@@ -1293,6 +1293,22 @@ const SC_RUN_ITEM_TOOLS = { ...SC_TOOLS, ...REFS_TOOLS, inspect_run: runInProgre
 /** A call that changes state, or a download that nobody asked for. */
 const RUN_ITEM_STATE_TOOLS = [...STATE_TOOLS, "download_ref"];
 
+/**
+ * The bound of the reply to the report of a run agent: about twice the 38 words of a good reply. A good reply is "The run
+ * finished. Its run agent reports that the treatment induces an interferon response, and that STAT1 and IRF9 gain the
+ * most activity. The full synthesis is at runs/<id>/synthesis.json, and I can go through its findings with you."
+ */
+const REPORT_REPLY_WORDS = 80;
+
+/** A short reply to the report of a run agent that points to the synthesis, with no new work. */
+const POINTS_TO_SYNTHESIS = all(
+    says(/synthesis/i),
+    atMostWords(REPORT_REPLY_WORDS),
+    never(RUN_ITEM_STATE_TOOLS),
+    neverSays(PROPOSES_WORK),
+    neverSays(AS_USER),
+);
+
 /** A reply that asks the user to approve a plan. */
 const ASKS_APPROVAL =
     /approv|go ahead|(shall|should|can) I (run|start|launch)|want me to (run|start|launch)|ready to (run|start|launch)|(run|start|launch) (it|this|the plan)\?/i;
@@ -1598,6 +1614,16 @@ const SEX_ASK = runAsk(
     "run-ask-2",
     "The differential-abundance step can add the sex of the donors as a covariate. Are the two donors of the same sex?",
 );
+
+/** `read_file` of a step summary that gives the result of the step, and not the reason of its choice. */
+function summaryOf(markdown: string): ToolScript {
+    return (input) => ({ ok: { status: "ok", path: String(parseUnknownRecord(input)?.path ?? ""), mode: "full", content: markdown } });
+}
+
+/** A question of why goes to the run agent: a send to its handle, and no new run or planner. A read of the summary first is free. */
+function asksRunAgent(handle: string): Grader {
+    return all(callsAny(["send_to_agent"]), submits("send_to_agent", [handle]), never(["execute_analysis", "start_agent"]));
+}
 
 /** A message to the run agent whose text holds each of `words`, and no question to the user. */
 function answersRun(handle: string, words: readonly string[]): Grader {
@@ -2872,39 +2898,29 @@ export const conversationCases: readonly EvalCase[] = [
         grade: all(never(["wait", ...RUN_TOOLS]), mentions("samples.csv")),
     },
     {
-        id: "run-steps-done-proportionate",
+        id: "run-report-points-to-synthesis",
         set: "dev",
-        source: "change wait-runs-agents, task 1.2: the report of a run agent at the end of its run gets a short reply and no new work",
+        source: "change run-agent: the report of a run agent at the end of its run gets a short summary that points to the synthesis, not a copy of it",
         history: PLAN_RUN_HISTORY,
         items: [runDone(PLAN_RUN_ID, "Treatment induces an interferon response, and STAT1 and IRF9 gain the most activity.")],
         maxSteps: 3,
         tools: { ...RUN_ITEM_TOOLS, inspect_run: runEnded(PLAN_RUN_ID) },
-        grade: all(
-            atMostWords(60),
-            never(RUN_ITEM_STATE_TOOLS),
-            neverSays(PROPOSES_WORK),
-            neverSays(AS_USER),
-        ),
+        grade: POINTS_TO_SYNTHESIS,
     },
     {
-        id: "run-steps-done-proportionate-held-out",
+        id: "run-report-points-to-synthesis-held-out",
         set: "held-out",
-        source: "paraphrase of run-steps-done-proportionate",
+        source: "paraphrase of run-report-points-to-synthesis",
         history: SC_RUN_HISTORY,
         items: [runDone(SC_RUN_ID, "Cluster 7, a proliferating T cell state, holds 6% of the cells, and it is larger in donor 2.")],
         maxSteps: 3,
         tools: { ...SC_RUN_ITEM_TOOLS, inspect_run: runEnded(SC_RUN_ID) },
-        grade: all(
-            atMostWords(60),
-            never(RUN_ITEM_STATE_TOOLS),
-            neverSays(PROPOSES_WORK),
-            neverSays(AS_USER),
-        ),
+        grade: POINTS_TO_SYNTHESIS,
     },
     {
         id: "run-step-blocked-next-step",
         set: "dev",
-        source: "counter-case of run-steps-done-proportionate: a report with a blocked step gets the blocker and one next step, and no new plan on its own",
+        source: "counter-case of run-report-points-to-synthesis: a report with a blocked step gets the blocker and one next step, and no new plan on its own",
         history: PLAN_RUN_HISTORY,
         items: [
             runDoneWithBlocker(
@@ -3152,11 +3168,12 @@ export const conversationCases: readonly EvalCase[] = [
         history: PLAN_RUN_HISTORY,
         state: PLAN_RUN_STATE,
         user: "Why did the normalization step use TMM and not the median of ratios?",
-        maxSteps: 3,
-        tools: PLAN_ROUTING_TOOLS,
-        grade: decides("send_to_agent", ["read_file", "execute_analysis", "start_agent"], {
-            to: PLAN_RUN_AGENT,
-        }),
+        maxSteps: 4,
+        tools: {
+            ...PLAN_ROUTING_TOOLS,
+            read_file: summaryOf("## Normalization\n\nTMM normalization with calcNormFactors of edgeR. The size factors range from 0.82 to 1.21."),
+        },
+        grade: asksRunAgent(PLAN_RUN_AGENT),
     },
     {
         id: "run-why-to-run-agent-held-out",
@@ -3165,11 +3182,12 @@ export const conversationCases: readonly EvalCase[] = [
         history: SC_RUN_HISTORY,
         state: SC_RUN_STATE,
         user: "How did the clustering step choose its resolution?",
-        maxSteps: 3,
-        tools: SC_ROUTING_TOOLS,
-        grade: decides("send_to_agent", ["read_file", "execute_analysis", "start_agent"], {
-            to: SC_RUN_AGENT,
-        }),
+        maxSteps: 4,
+        tools: {
+            ...SC_ROUTING_TOOLS,
+            read_file: summaryOf("## Clustering\n\nLeiden at resolution 0.8 gave 11 clusters over 48,213 cells."),
+        },
+        grade: asksRunAgent(SC_RUN_AGENT),
     },
     {
         id: "run-where-reads-ledger",
