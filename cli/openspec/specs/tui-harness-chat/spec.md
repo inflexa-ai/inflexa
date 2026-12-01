@@ -624,7 +624,7 @@ The server MUST re-profile after an input change itself, from each writer in its
 
 The server MUST **serialize** each drive of one analysis through one queue for each analysis: the open drive, the input-change drive, and the deliberate re-profile. Only one drive runs its materialize → seed → trigger sequence at a time. A drive that arrives while another runs MUST queue behind it and MUST NOT drop, because the edges fire when state changed. The CAS of the ledger runs only after the staging, thus it cannot give this serialization. Concurrent `stageInputs` calls on one workspace tree race the delete of the tree reconciliation. A concurrent clear can also null `seed_input_count` between the seed write and the trigger of a different drive. What a drive decides is the contract of `data-profile-launch`: the materialization, the profile decision, the clear of an emptied set, and the running skip.
 
-Each ask MUST name the open session as its thread (see `local-server`), and the deliberate re-profile MUST do the same. The TUI MUST name the session only when the rail holds the row of the session for the same analysis. During a swap the rail can still hold a thread of the previous analysis. A new conversation has no row, thus its ask names no thread.
+Each ask MUST name the open session as its thread (see `local-server`). The deliberate re-profile MUST do the same. The drive MUST take the session that is open at its start, also before the rail loads the row of the session. The server gives no thread for a session with no row.
 
 The TUI MUST map the outcome of a drive that it asked for onto notices. A trigger raises a profiling or re-profiling notice. A clear raises an informational notice that the analysis has no inputs. A failure raises a could-not-start notice with its reason. Each other outcome is silent. A trigger and a clear MUST poke the live store of the sidebar, because they change the ledger outside its own refresh triggers.
 
@@ -690,7 +690,7 @@ The chat MUST NOT wait for the profile state. The server answers when the trigge
 
 #### Scenario: A profile that a chat starts reports to the chat
 
-- **GIVEN** an open conversation with a row, of an analysis that was never profiled
+- **GIVEN** an open conversation of an analysis that was never profiled
 - **WHEN** the TUI asks for the chat context
 - **THEN** the ask names the conversation, and the end of the profile is an item of the conversation
 
@@ -712,15 +712,15 @@ The stream of the thread gives each turn of the thread, also the turn of a diffe
 
 ### Requirement: The transcript shows each message between the chat and an agent instance as one quiet line
 
-The transcript MUST show each message between the chat agent and an agent instance as one muted line, with its direction and the handle of the instance:
+The transcript MUST show each message between the chat agent and an agent instance as one muted line. The line gives the direction and the handle of the instance:
 
-- A call of `generate_plan` or `generate_analogy_report` that started a turn of the instance MUST read "asked the planner" (or the handle of the instance), with the state of its background call: `works`, `reported`, `failed`, `stopped`, or `interrupted`.
+- A call of `generate_plan` or `generate_analogy_report` that started a turn of the instance MUST read "asked the planner". The line names the handle from the agent list. It also gives the state of the background call: `works`, `reported`, `failed`, `stopped`, or `interrupted`.
 - A call that ended at once answered a question of the instance. It MUST read "answered the planner".
 - A call that failed or that a person denied MUST keep its tool block, because its error is the information.
 - An `agent.ask` notification MUST read "the planner asks" with the question.
 - The `call.done` notification of a call to an instance MUST read "the planner reported". The plan card of the report comes from the parts of the call.
 
-A progress note of an instance MUST NOT add a line. The `item` event of the note MUST write the latest note as the activity line of the newest call to that instance. A later note replaces it. The `agent.progress` notification that a turn takes MUST NOT show. The TUI MUST find the kind of the sender from the agent list of the thread.
+A progress note of an instance MUST NOT add a line. The `item` event of the note MUST write the latest note as the activity line of the newest call to that instance whose turn runs. A later note replaces it. The `agent.progress` notification that a turn takes MUST NOT show. The TUI MUST find the kind of the sender from the agent list of the thread.
 
 #### Scenario: The planner asks and reports
 
@@ -736,9 +736,9 @@ A progress note of an instance MUST NOT add a line. The `item` event of the note
 
 ### Requirement: The TUI opens the conversation of an agent instance read-only
 
-A click on an agent row of the rail MUST show the conversation of that instance in the main view, in place of the chat. The leader key `g` MUST do the same. With more than one instance, the key MUST open a picker of the instances. Esc MUST return the main view to the chat.
+A click on an agent row of the rail MUST show the conversation of that instance in the chat view, in place of the chat. The leader key `g` MUST do the same. With more than one instance, the key MUST open a picker of the instances. Esc MUST show the chat again.
 
-The view MUST read the stream of the instance thread from its start (`GET {T}/stream?from=start`). After a break, it MUST continue from the cursor of the last event. The view MUST show the messages that the instance got, each turn of the instance, and each call of each turn, at each depth of the frames. Its header MUST give the handle, the state, and the generation of the instance.
+The view MUST read the stream of the instance thread from its start (`GET {T}/stream?from=start`). After a break, it MUST continue from the cursor of the last event. The view MUST show the messages that the instance got, each turn of the instance, and each call of each turn. The view MUST read the calls at each depth of the frames. Its header MUST give the handle, the state, and the generation of the instance.
 
 The view MUST have no input and no stop, because only the chat agent sends to an instance. The chat MUST stay mounted under the view, thus its stream and its scroll position stay. A swap of the open thread MUST close the view.
 
@@ -746,7 +746,7 @@ The view MUST have no input and no stop, because only the chat agent sends to an
 
 - **GIVEN** a conversation whose planner reported a plan
 - **WHEN** the person clicks the planner row of the rail
-- **THEN** the main view shows the message to the planner, its turn, and the calls of its turn
+- **THEN** the chat view shows the message to the planner, its turn, and the calls of its turn
 - **AND** Esc returns to the chat with its transcript as before
 
 ### Requirement: A sub-agent iteration shows as thinking
