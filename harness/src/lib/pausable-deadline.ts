@@ -19,6 +19,7 @@ export function createPausableDeadline(ms: number): PausableDeadline {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const arm = (): void => {
         startedAt = Date.now();
+        // The reason is the one that `AbortSignal.timeout` gives, so a reader of a timeout sees the same error. `DOMException` is a global of the runtime.
         // oxlint-disable-next-line eslint-js/no-restricted-syntax -- the timer is the deadline itself, and pause and dispose clear it.
         timer = setTimeout(() => controller.abort(new DOMException("The deadline passed.", "TimeoutError")), Math.max(remaining, 0));
     };
