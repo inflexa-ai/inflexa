@@ -68,6 +68,8 @@ import {
 import { RUN_TEMPLATE_TOOL_ID } from "../../tools/knowledge/run-template.js";
 import { RESUME_MESSAGE } from "../pause.js";
 import { presentAt, presentLast } from "../../lib/present.js";
+import type { AgentInstances } from "../../agents/instances.js";
+import { syntheticUserMessage } from "../../memory/ai-sdk-message-storage.js";
 
 const RUN = "run-9";
 
@@ -937,6 +939,65 @@ describe("sandbox-step blocker", () => {
 });
 
 // ── the agent of the step ───────────────────────────────────────────
+
+describe("sandbox-step step instance", () => {
+    /** The instances of a step whose run agent sent one message that waits at the first boundary after the start. */
+    function instancesWithMessage(message: string): { instances: AgentInstances; claims: string[] } {
+        const claims: string[] = [];
+        let sent = false;
+        const unused = (): never => {
+            throw new Error("the body of a step does not call this member");
+        };
+        const instances: AgentInstances = {
+            start: unused,
+            resolve: unused,
+            send: unused,
+            instancesOf: unused,
+            refuseUnknown: unused,
+            historyOf: unused,
+            endTurn: unused,
+            beginTurn: (threadId) => {
+                claims.push(`begin:${threadId}`);
+                return Promise.resolve({ opening: [], items: [], throughSeq: 0 });
+            },
+            releaseTurn: (threadId) => {
+                claims.push(`release:${threadId}`);
+                return Promise.resolve();
+            },
+            inboxOf: () => ({
+                take: ({ step }) => {
+                    if (step === 0 || sent) return Promise.resolve([]);
+                    sent = true;
+                    return Promise.resolve([syntheticUserMessage(message)]);
+                },
+            }),
+            toolsFor: () => [],
+        };
+        return { instances, claims };
+    }
+
+    it("claims the thread of the step, and gives a message of the run agent to the next request", async () => {
+        const MESSAGE = "From the run agent: use the column batch_id.";
+        const noop = defineTool({
+            id: "look",
+            description: "Look at nothing.",
+            inputSchema: z.object({}),
+            view: "none",
+            describeCall: () => "look",
+            execute: () => Promise.resolve(ok({ seen: true })),
+        });
+        const { provider, calls } = scriptedModel([callTools(toolCall("l1", "look", {})), reply([text("done")]), reply([text("## Summary")])]);
+        const { instances, claims } = instancesWithMessage(MESSAGE);
+        const input: SandboxStepInput = { ...usageStepInput(), instance: { threadId: "step-thread", runThreadId: "run-thread", latitude: "fixed" } };
+
+        const result = await runSandboxStepBody(input, { ...usageStepDeps(undefined), provider, services: stepServices([noop]), instances });
+
+        expect(result.status).toBe("complete");
+        expect(JSON.stringify(presentAt(calls, 0).prompt)).not.toContain(MESSAGE);
+        expect(JSON.stringify(presentAt(calls, 1).prompt)).toContain(MESSAGE);
+        expect(claims).toEqual(["begin:step-thread", "release:step-thread"]);
+    });
+});
 
 describe("sandbox-step agent identity", () => {
     it("builds the agent with the prompt of the identity of the input, not with the prompt of the catalog", async () => {

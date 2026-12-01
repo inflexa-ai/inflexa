@@ -349,8 +349,8 @@ function isBareEntries(checkpoint: StepFileMetadata | readonly FileMetadataEntry
  * Map an internal step failure to a user-safe string. Internal detail (file
  * paths, content hashes, managed-root rejection reasons, stack traces) stays in the pod
  * logs and in `lastErrorClass`; the surfaces a user sees — the live run panel
- * (`data-step-activity`), `cortex_step_executions.error` (read by `inspectRun`
- * and `routes/runs.ts`), and the parent's DAG snapshot / `cortex_runs.error` —
+ * (`data-step-activity`), `cortex_step_executions.error`, and the parent's DAG
+ * snapshot / `cortex_runs.error` —
  * carry only this phrase. A failed model call adds its class from the fixed set of
  * `modelFailureClass`, never the text of the provider.
  */
