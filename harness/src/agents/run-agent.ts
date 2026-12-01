@@ -15,8 +15,10 @@ import type { ThreadWatches } from "../app/thread-stream.js";
 import type { RoleSetup } from "../catalog/equip.js";
 import { buildDataProfileOrientation } from "../app/data-profile-orientation.js";
 import type { KindRegistry } from "../inbox/kinds.js";
-import type { RunAgentAskPayload, RunAgentProgressPayload } from "../inbox/run-agent-kinds.js";
-import { putItemWith } from "../inbox/items.js";
+import type { RunAgentProgressPayload } from "../inbox/run-agent-kinds.js";
+import { putItem, putItemWith } from "../inbox/items.js";
+import { isChatHandle } from "../inbox/agent-kinds.js";
+import { runOutside } from "../background/promote.js";
 import { tryMutation, tryQuery, withTransaction, type Connectable } from "../lib/db-result.js";
 import { unwrapOrThrow } from "../lib/result.js";
 import type { ToolOutputStore } from "../loop/tool-output.js";
@@ -203,7 +205,41 @@ function latitudeRefusal(latitude: Latitude): ToolError | undefined {
         : undefined;
 }
 
-/** `send_to_agent` of the run agent: one message to a running step of its run, with an optional departure. */
+/** The thread of the chat with the handle `handle` that wrote to the run agent last, or `null` when no such chat wrote. */
+async function chatThreadOf(pool: Querier, runThreadId: string, handle: string): Promise<string | null> {
+    const { rows } = await pool.query<{ reply_to: string }>(
+        `SELECT payload->>'replyTo' AS reply_to FROM cortex_inbox_items
+          WHERE thread_id = $1 AND kind = 'agent.message' AND payload->>'from' = $2 AND payload ? 'replyTo'
+          ORDER BY seq DESC LIMIT 1`,
+        [runThreadId, handle],
+    );
+    return rows[0]?.reply_to ?? null;
+}
+
+/** The reply of the run agent to a chat that wrote to it: a message in the inbox of the chat that wakes it. */
+async function replyToChat(
+    deps: RunAgentToolDeps,
+    turn: RunAgentTurnContext,
+    reply: { readonly to: string; readonly text: string; readonly callId: string },
+): Promise<Result<unknown, ToolError>> {
+    const { instance, run } = turn;
+    const chat = await chatThreadOf(deps.pool, instance.threadId, reply.to);
+    if (chat === null)
+        return err({ error: `No chat with the handle ${reply.to} wrote to you. Reply only to a chat that sent you a message.`, retryable: false });
+    const made = deps.kinds.itemOf("agent.message", {
+        threadId: chat,
+        source: `instance:${instance.threadId}`,
+        payload: { from: run.handle, to: reply.to, instance: instance.threadId, generation: instance.generation, callId: reply.callId, text: reply.text },
+    });
+    const put = unwrapOrThrow(await putItem(deps.pool, { ...made, wake: true }));
+    if (put !== "duplicate") await runOutside(() => deps.wake(chat));
+    return ok({ event: "replied", to: reply.to });
+}
+
+/**
+ * `send_to_agent` of the run agent: one message to a running step of its run, with an optional departure, or the reply
+ * to a chat that wrote to it.
+ */
 function createSendToStepTool(deps: RunAgentToolDeps, turn: RunAgentTurnContext): Tool {
     const { instance, run } = turn;
     return defineTool({
@@ -211,10 +247,11 @@ function createSendToStepTool(deps: RunAgentToolDeps, turn: RunAgentTurnContext)
         inline: true,
         description:
             "Send one message to a running step of this run by its step id: the answer to its ask, or a correction. A step that asks gets the message as the answer and continues. " +
+            "Or reply to a chat that wrote to you, by its handle, for example chat-1a2b3c4d: the reply wakes the chat. " +
             "A step that works takes the message at its next request. A step that ended or did not start cannot get a message. " +
             "A change of a setting or a method of the step needs `departure`, and only the latitude adapt permits one. No message changes the steps of the plan.",
         inputSchema: z.object({
-            to: z.string().min(1).describe("The step id, for example T1S2."),
+            to: z.string().min(1).describe("The step id, for example T1S2, or the handle of a chat that wrote to you."),
             message: z.string().min(1).describe("The message, complete in itself."),
             departure: DepartureSchema.optional().describe(
                 "The change of a setting or a method of the step that the message asks for. Absent for an answer of a fact.",
@@ -223,6 +260,11 @@ function createSendToStepTool(deps: RunAgentToolDeps, turn: RunAgentTurnContext)
         view: { input: (input) => input, error: true },
         describeCall: ({ to, message }) => `${to}: ${message}`,
         execute: async (input, ctx): Promise<Result<unknown, ToolError>> => {
+            if (isChatHandle(input.to)) {
+                if (input.departure !== undefined)
+                    return err({ error: "A reply to a chat carries no departure: a departure changes a step.", retryable: false });
+                return replyToChat(deps, turn, { to: input.to, text: input.message, callId: ctx.invocationId });
+            }
             if (input.departure !== undefined) {
                 const refused = latitudeRefusal(run.brief.latitude);
                 if (refused !== undefined) return err(refused);
@@ -307,7 +349,8 @@ function fallbackTextOf(fallback: Fallback, options: readonly RunAskOption[]): {
 
 /**
  * `ask` of the run agent: one question to the person, with optional options and an optional fallback at a deadline. The
- * subscribed chats show it, and none of them wakes for it, because the person answers it, not a chat.
+ * ask stays on the thread of the run agent: each person with access to the analysis sees it where the run shows, and no
+ * chat gets it, because the person answers it, not a chat.
  */
 function createRunAskTool(deps: RunAgentToolDeps, turn: RunAgentTurnContext): Tool {
     const { instance, run } = turn;
@@ -356,24 +399,12 @@ function createRunAskTool(deps: RunAgentToolDeps, turn: RunAgentTurnContext): To
                 detail.fallbackAt = deadline;
                 if (fallback?.kind === "option" && fallback.option !== undefined) detail.fallbackOption = fallback.option;
             }
-            const payload: RunAgentAskPayload = {
-                from: run.handle,
-                instance: instance.threadId,
-                generation: instance.generation,
-                runId: run.runId,
-                askId,
-                ...detail,
-            };
             unwrapOrThrow(
-                await withTransaction(deps.pool, "runAgent.ask.pending", (client) =>
-                    tryMutation("runAgent.ask.pending.mark", () =>
-                        client.query(
-                            "UPDATE cortex_analysis_threads SET pending_ask_id = $2, pending_ask_question = $3, pending_ask_detail = $4::jsonb WHERE thread_id = $1",
-                            [instance.threadId, askId, input.question, JSON.stringify(detail)],
-                        ),
-                    ).map(() => undefined),
-                ).andThen(() =>
-                    putToSubscribers(deps.pool, deps.kinds, { runId: run.runId, kind: "agent.ask", source: `instance:${instance.threadId}`, payload }),
+                await tryMutation("runAgent.ask.pending", () =>
+                    deps.pool.query(
+                        "UPDATE cortex_analysis_threads SET pending_ask_id = $2, pending_ask_question = $3, pending_ask_detail = $4::jsonb WHERE thread_id = $1",
+                        [instance.threadId, askId, input.question, JSON.stringify(detail)],
+                    ),
                 ),
             );
             const answered = await waitForAnswerItem({
@@ -445,13 +476,15 @@ function createRunAskTool(deps: RunAgentToolDeps, turn: RunAgentTurnContext): To
     });
 }
 
-/** `progress` of the run agent: a short note to each subscribed chat, which wakes nobody, and a later note replaces it. */
+/** `progress` of the run agent: the status line of the run where it shows. It wakes nobody, and a later note replaces it. */
 function createRunProgressTool(deps: RunAgentToolDeps, turn: RunAgentTurnContext): Tool {
     const { instance, run } = turn;
     return defineTool({
         id: "progress",
         inline: true,
-        description: "Tell the chats of this run how the run goes, in one or two sentences. It wakes nobody, and a later note replaces it.",
+        description:
+            "Set the status line of this run, in one or two sentences: what happened and what comes next. The user sees it where the run shows. " +
+            "It is no message: it wakes nobody, and a later note replaces it.",
         inputSchema: z.object({ text: z.string().min(1).describe("What happened and what comes next.") }),
         view: "none",
         describeCall: "none",

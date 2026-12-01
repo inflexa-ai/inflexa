@@ -324,7 +324,7 @@ const RunAgentViewRowSchema = z.looseObject({ run_status: z.string(), steps_ende
 export const ROSTER_RUN_AGENTS_LIMIT = 20;
 
 /**
- * The run agents that a chat thread lists: each run agent of a run that the thread subscribes to, and each run agent
+ * The run agents that a chat thread lists: each run agent of a run that the thread launched, and each run agent
  * of the analysis whose run runs. The newest run comes first. The reserved synthesis row is no step.
  */
 export function runAgentsOfThread(pool: Querier, request: { readonly analysisId: string; readonly threadId: string }): ResultAsync<RunAgentView[], DbError> {

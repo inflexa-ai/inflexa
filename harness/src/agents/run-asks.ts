@@ -1,7 +1,7 @@
 /**
  * The open ask of a run agent. The run agent is a child of the analysis, not of a chat, thus its parent is the person:
- * the person answers its ask directly, and no chat answers it. The subscribed chats show the ask, and a chat helps only
- * when the person asks it to: it puts a suggestion on the ask, and the person sends it or changes it.
+ * each person with access to the analysis can answer its ask, where the run shows, and no chat answers it. A chat can
+ * put a suggestion on the ask, and the person sends it or changes it.
  *
  * The ask lives on the thread of the run agent: `pending_ask_id`, `pending_ask_question`, and `pending_ask_detail`
  * with the options, the fallback, its deadline, and the suggestion of a chat.
@@ -77,6 +77,20 @@ export function openRunAsksOf(pool: Querier, analysisId: string): ResultAsync<Ru
               WHERE analysis_id = $1 AND thread_type = 'run' AND pending_ask_id IS NOT NULL AND pending_ask_detail IS NOT NULL
               ORDER BY created_at`,
             [analysisId],
+        );
+        return rows.map(runAskOf);
+    });
+}
+
+/** The open asks of the run agents of the runs `runIds`, over the analyses, in one read. A run with no open ask gives none. */
+export function openRunAsksOfRuns(pool: Querier, runIds: readonly string[]): ResultAsync<RunAsk[], DbError> {
+    if (runIds.length === 0) return okAsync([]);
+    return tryQuery("runAsks.openOfRuns", async () => {
+        const { rows } = await pool.query(
+            `SELECT run_id, instance_key, pending_ask_id, pending_ask_detail FROM cortex_analysis_threads
+              WHERE run_id = ANY($1::text[]) AND thread_type = 'run' AND pending_ask_id IS NOT NULL AND pending_ask_detail IS NOT NULL
+              ORDER BY created_at`,
+            [[...runIds]],
         );
         return rows.map(runAskOf);
     });

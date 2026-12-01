@@ -590,7 +590,6 @@ describe("the chat turns of the composition", () => {
                 "readThread",
                 "stop",
                 "stopCall",
-                "subscribeToRun",
                 "threadCursor",
                 "withdraw",
             ]);
