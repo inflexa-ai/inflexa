@@ -13,6 +13,7 @@ import type { SandboxClient } from "../../../sandbox/client.js";
 import type { ExecRequest } from "../../../sandbox/types.js";
 import { makeToolContext } from "../../../tools/__fixtures__/tool-context.js";
 import { createFileMetadataCell } from "../../../tools/sandbox/submit-file-metadata.js";
+import { createStepReportTool, REPORT_TOOL_ID } from "../../../tools/sandbox/report-blocker.js";
 import { createPubMedTool } from "../../../tools/bio/pubmed.js";
 import { searchGeneTool } from "../../../tools/bio/search-gene.js";
 import { equipAttachments } from "../../../catalog/equip.js";
@@ -393,8 +394,8 @@ describe("createSandboxAgent — the farm-extension seam", () => {
 });
 
 describe("createSandboxAgent — the file-metadata output tool", () => {
-    it("a file-metadata cell adds submit_file_metadata as the last tool, after report_blocker", () => {
-        const deps = { ...makeFakeSandboxAgentDeps(), reportsBlocker: true };
+    it("a file-metadata cell adds submit_file_metadata as the last tool, after the step tools", () => {
+        const deps = { ...makeFakeSandboxAgentDeps(), stepTools: [createStepReportTool()] };
 
         const withCell = createSandboxAgent({ ...deps, fileMetadata: createFileMetadataCell() }, spec);
         const withoutCell = createSandboxAgent(deps, spec);
@@ -402,7 +403,7 @@ describe("createSandboxAgent — the file-metadata output tool", () => {
         const ids = withCell.tools.map((t) => t.id);
         expect(ids.at(-1)).toBe("submit_file_metadata");
         expect(ids.slice(0, -1)).toEqual(withoutCell.tools.map((t) => t.id));
-        expect(ids.at(-2)).toBe("report_blocker");
+        expect(ids.at(-2)).toBe(REPORT_TOOL_ID);
     });
 
     it("an agent with no cell, such as the data profiler, has no submit_file_metadata", () => {

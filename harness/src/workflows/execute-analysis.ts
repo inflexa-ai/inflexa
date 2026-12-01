@@ -1139,13 +1139,15 @@ export async function runExecuteAnalysisBody(input: ExecuteAnalysisInput, deps: 
 
     // (5) The run agent. The end of the steps wakes it, and the body waits for its outcome with no deadline. The run
     // agent writes the synthesis, or it reports, or it failed. Only a failed run agent fails the run.
-    const synthStartedAtMs = await DBOS.now();
-    const synthStartedAt = new Date(synthStartedAtMs).toISOString();
     const ended = await DBOS.runStep(() => putStepsEnded(deps, { input, runId, runThreadId, completed: [...final.completed], synthesisEnabled }), {
         name: "run-agent.steps-ended",
     });
+    // The clock reads time the synthesis row, thus a run with no summary to synthesize makes none.
+    const synthesizes = synthesisEnabled && ended.summaries;
+    const synthStartedAtMs = synthesizes ? await DBOS.now() : 0;
+    const synthStartedAt = new Date(synthStartedAtMs).toISOString();
     await wakeRunAgent(deps, runThreadId);
-    if (synthesisEnabled && ended.summaries) {
+    if (synthesizes) {
         // The same upsert the DAG children use: it stamps started_at on the seeded row. A progress row must never fail a run.
         await ledgerStep(logger.with({ runId }), "mark-synthesis-running", () =>
             insertStepExecution(deps.pool, {
@@ -1160,7 +1162,7 @@ export async function runExecuteAnalysisBody(input: ExecuteAnalysisInput, deps: 
         if (detailed) await emitSynthesisSnapshot({ status: "running", startedAt: synthStartedAt });
     }
     const outcome = await waitForRunAgent(runId);
-    const synthEndedAtMs = await DBOS.now();
+    const synthEndedAtMs = synthesizes ? await DBOS.now() : 0;
 
     let synthesisError: string | null = null;
     let synthesisFindings: readonly RunFinding[] = [];
@@ -1184,7 +1186,7 @@ export async function runExecuteAnalysisBody(input: ExecuteAnalysisInput, deps: 
             logger.named("run-agent").warn("the run ended with no synthesis", { runId, reason: ended.summaries ? (outcome.reason ?? null) : "no-summaries" });
         }
     }
-    if (synthesisOutcome !== null && (ended.summaries || synthesisOutcome.status === "failed")) {
+    if (synthesisOutcome !== null) {
         const rowOutcome = synthesisOutcome;
         // The terminal stamp of the `synthesis` row comes before the run row, thus no reader sees a terminal run beside a running row.
         const rowUpdate = synthesisRowUpdate(rowOutcome, synthEndedAtMs - synthStartedAtMs);
@@ -1196,7 +1198,13 @@ export async function runExecuteAnalysisBody(input: ExecuteAnalysisInput, deps: 
                 recordStepCompleted({ agentId: RUN_AGENT_ID, status: stepOutcome, durationMs: synthEndedAtMs - synthStartedAtMs });
             return written;
         });
-        if (detailed) await emitSynthesisSnapshot(synthesisDagState(rowOutcome, synthStartedAt, synthEndedAtMs - synthStartedAtMs));
+        // A run with no summary has no synthesis to time: its entry ends as skipped with no start.
+        if (detailed)
+            await emitSynthesisSnapshot(
+                synthesizes
+                    ? synthesisDagState(rowOutcome, synthStartedAt, synthEndedAtMs - synthStartedAtMs)
+                    : { status: rowOutcome.status === "failed" ? "failed" : "skipped" },
+            );
     } else if (detailed && synthesisEnabled) {
         await emitSynthesisSnapshot({ status: "skipped" });
     }

@@ -818,7 +818,7 @@ describe("sandbox-step blocker", () => {
 
     it("stops the run at a blocker, and blocks the step with the reason of the call", async () => {
         // The script holds one reply, thus a second request of the run would fail the step.
-        const { provider, calls } = scriptedModel([callTools(toolCall("b1", "report_blocker", { reason: REASON }))]);
+        const { provider, calls } = scriptedModel([callTools(toolCall("b1", "report", { reason: REASON }))]);
 
         const result = await runSandboxStepBody(usageStepInput(), blockerDeps(provider));
 
@@ -828,7 +828,7 @@ describe("sandbox-step blocker", () => {
     });
 
     it("forwards the tool events of the loop to the run stream with none of the three shown values", async () => {
-        const { provider } = scriptedModel([callTools(toolCall("s1", "show", { label: "x" }), toolCall("b1", "report_blocker", { reason: REASON }))]);
+        const { provider } = scriptedModel([callTools(toolCall("s1", "show", { label: "x" }), toolCall("b1", "report", { reason: REASON }))]);
 
         // A view that shows the input and the result: without the strip, the forwarded events would carry them.
         const showing = defineTool({
@@ -853,7 +853,7 @@ describe("sandbox-step blocker", () => {
 
     it("refuses a placeholder reason with an error result, records no blocker, and the run continues", async () => {
         const { provider, calls } = scriptedModel([
-            callTools(toolCall("b1", "report_blocker", { reason: "TODO: fill in the reason" })),
+            callTools(toolCall("b1", "report", { reason: "TODO: fill in the reason" })),
             reply([text("done")]),
             reply([text("## Summary")]),
         ]);
@@ -867,12 +867,12 @@ describe("sandbox-step blocker", () => {
         expect(blockedParts()).toEqual([]);
     });
 
-    it("takes the reason of the first report_blocker call whose result is ok, not of a call that failed its input schema", async () => {
+    it("takes the reason of the first report call whose result is ok, not of a call that failed its input schema", async () => {
         const { provider } = scriptedModel([
             callTools(
-                toolCall("b0", "report_blocker", { reason: "" }),
-                toolCall("b1", "report_blocker", { reason: "first recorded" }),
-                toolCall("b2", "report_blocker", { reason: "second recorded" }),
+                toolCall("b0", "report", { reason: "" }),
+                toolCall("b1", "report", { reason: "first recorded" }),
+                toolCall("b2", "report", { reason: "second recorded" }),
             ),
         ]);
 
@@ -881,7 +881,7 @@ describe("sandbox-step blocker", () => {
         expect(result).toMatchObject({ status: "blocked", error: "first recorded" });
     });
 
-    it("keeps the blocked status on a replay, which returns the recorded model call and report_blocker call and runs neither again", async () => {
+    it("keeps the blocked status on a replay, which returns the recorded model call and report call and runs neither again", async () => {
         const dbos = await import("@dbos-inc/dbos-sdk");
         // Inside a workflow, the loop runs each model call and each tool call as a step.
         Reflect.set(
@@ -901,7 +901,7 @@ describe("sandbox-step blocker", () => {
         );
         const first = await runSandboxStepBody(
             usageStepInput(),
-            blockerDeps(scriptedModel([callTools(toolCall("b1", "report_blocker", { reason: REASON }))]).provider),
+            blockerDeps(scriptedModel([callTools(toolCall("b1", "report", { reason: REASON }))]).provider),
         );
 
         // DBOS returns the recorded steps of a replay in the order of their function ids, and it refuses a step of a different name.
@@ -927,12 +927,12 @@ describe("sandbox-step blocker", () => {
 
         const names = recorded.map((step) => step.name);
         expect(names).toContain(`${USAGE_AGENT_ID}.model`);
-        expect(names).toContain("report_blocker.b1");
+        expect(names).toContain("report.b1");
         expect(first).toMatchObject({ status: "blocked", error: REASON });
         expect(replayed).toMatchObject({ status: "blocked", error: REASON });
         expect(replay.calls).toHaveLength(0);
         expect(ranAgain).not.toContain(`${USAGE_AGENT_ID}.model`);
-        expect(ranAgain).not.toContain("report_blocker.b1");
+        expect(ranAgain).not.toContain("report.b1");
     });
 });
 
@@ -1465,7 +1465,7 @@ describe("sandbox-step capped-out empty manifest", () => {
         const { pool } = makeRecordingPool();
         const { provider } = scriptedModel([
             ...echoCalls(SANDBOX_AGENT_DEFAULT_MAX_ITERATIONS - 1),
-            callTools(toolCall("b1", "report_blocker", { reason: "the input has no batch column" })),
+            callTools(toolCall("b1", "report", { reason: "the input has no batch column" })),
         ]);
         const deps: SandboxStepDeps = { ...usageStepDeps(undefined), pool, provider, services: stepServices([echo]) };
 
@@ -1517,9 +1517,7 @@ describe("sandbox-step usage in the step row", () => {
 
     it("writes the usage of the result in the same write as the blocked status", async () => {
         const { pool, statements } = statementPool();
-        const { provider } = scriptedModel([
-            { ...callTools(toolCall("b1", "report_blocker", { reason: REASON })), usage: { inputTokens: 8, outputTokens: 3 } },
-        ]);
+        const { provider } = scriptedModel([{ ...callTools(toolCall("b1", "report", { reason: REASON })), usage: { inputTokens: 8, outputTokens: 3 } }]);
         const deps: SandboxStepDeps = {
             ...usageStepDeps(undefined),
             pool,

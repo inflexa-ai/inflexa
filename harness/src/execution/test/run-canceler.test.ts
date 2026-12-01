@@ -138,6 +138,7 @@ function fakeDb(
             }
             if (text.includes("FROM cortex_runs"))
                 return Promise.resolve({ rows: state.run === null ? [] : [state.run], rowCount: state.run === null ? 0 : 1 });
+            if (text.includes("FROM cortex_analysis_threads") && text.includes("thread_type = 'run'")) return Promise.resolve({ rows: [], rowCount: 0 });
             if (text.includes("SET status = $1")) {
                 if (opts.runWriteFails) return Promise.reject(new Error("run write exploded"));
                 if (state.run === null || state.run.status !== "running") return Promise.resolve({ rowCount: 0 });
