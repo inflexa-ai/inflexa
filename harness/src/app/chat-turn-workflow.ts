@@ -242,7 +242,8 @@ export type ChatTurns = {
     /**
      * Subscribe a thread of the analysis to a run. A `wake` subscription puts the open ask of the run agent into the
      * thread and wakes it, thus a new chat can answer a run that started from the plans page. An `observe`
-     * subscription gets the items of the run agent with no wake.
+     * subscription gets the items of the run agent with no wake. A thread id with no row makes a new conversation
+     * thread in the analysis of the run.
      */
     subscribeToRun(threadId: string, runId: string, mode?: SubscriptionMode): Promise<RunSubscribe>;
 };
@@ -763,9 +764,14 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
         },
 
         async subscribeToRun(threadId, runId, mode = "wake") {
-            const thread = unwrapOrThrow(await createThreadStore(deps.pool).getThread(threadId));
+            const store = createThreadStore(deps.pool);
             const agent = unwrapOrThrow(await runAgentOfRun(deps.pool, runId));
-            if (thread === null || agent === null || agent.analysisId !== thread.analysisId) return { kind: "not_found" };
+            if (agent === null) return { kind: "not_found" };
+            // A new chat of the run has no message yet, thus the subscription makes its thread in the analysis of the run.
+            const thread =
+                unwrapOrThrow(await store.getThread(threadId)) ??
+                unwrapOrThrow(await store.createThread({ threadId, analysisId: agent.analysisId, title: `The run ${agent.handle}` }));
+            if (thread.analysisId !== agent.analysisId || thread.deletedAt !== null) return { kind: "not_found" };
             unwrapOrThrow(await subscribeThread(deps.pool, { runId, threadId, mode }));
             const ask = agent.pendingAsk;
             if (mode === "wake" && ask !== undefined) {

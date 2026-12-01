@@ -3834,6 +3834,15 @@ describe("the subscription of a chat to a run", () => {
         const { rows } = await rig.pool.query<{ kind: string; payload: unknown }>("SELECT kind, payload FROM cortex_inbox_items WHERE thread_id = $1", [later]);
         expect(rows).toEqual([{ kind: "agent.ask", payload: asked }]);
         expect(await turns.attentionOf(later)).toMatchObject({ reason: "approval", what: "Keep C3?", workId: runId });
+
+        // A new chat of the run has no row yet: the subscription makes its thread in the analysis of the run.
+        const fresh = `thread-${rig.nextWorkflowId()}`;
+        expect(await turns.subscribeToRun(fresh, runId)).toEqual({ kind: "subscribed" });
+        const freshThread = unwrapOrThrow(await createThreadStore(rig.pool).getThread(fresh));
+        expect(freshThread).toMatchObject({ analysisId: ANALYSIS, threadType: "conversation" });
+        const { rows: freshItems } = await rig.pool.query<{ kind: string }>("SELECT kind FROM cortex_inbox_items WHERE thread_id = $1", [fresh]);
+        expect(freshItems).toEqual([{ kind: "agent.ask" }]);
+        expect(await turns.subscribeToRun(`thread-${rig.nextWorkflowId()}`, randomUUID())).toEqual({ kind: "not_found" });
     });
 });
 
