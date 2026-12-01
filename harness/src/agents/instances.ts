@@ -19,7 +19,7 @@ import { ok, okAsync, ResultAsync, type Result } from "neverthrow";
 import { z } from "zod";
 
 import type { ThreadWatches } from "../app/thread-stream.js";
-import { runOutside } from "../background/promote.js";
+import { BackgroundedCallSignal, runOutside } from "../background/promote.js";
 import { CLAIM_START_GRACE_SECONDS, claimThreadForUser, releaseThreadWith } from "../inbox/claim.js";
 import { putItemWith, takeItems, type InboxItem } from "../inbox/items.js";
 import type { KindRegistry } from "../inbox/kinds.js";
@@ -616,7 +616,14 @@ export async function callInstance<R>(args: {
         if (reply !== undefined || sent === undefined) return { reply: reply ?? { kind: "refused", error: "The message reached no agent." } };
         // The turn of an instance is a background call from its start: the promote does not wait for a message of the user.
         const background = ctx.background === undefined ? undefined : { ...ctx.background, whenPromoted: () => Promise.resolve() };
-        return { running: args.instance(sent.instance, { ...ctx, background }) };
+        const { handle } = sent.instance;
+        const running = args.instance(sent.instance, { ...ctx, background }).catch((err: unknown) => {
+            // The placeholder names the agent, thus the parent can send to a new agent before its report.
+            if (err instanceof BackgroundedCallSignal)
+                throw new BackgroundedCallSignal({ ...err.backgrounded, text: `${err.backgrounded.text} The call runs a turn of the agent ${handle}.` });
+            throw err;
+        });
+        return { running };
     });
     return "reply" in started ? started : { result: await started.running };
 }
