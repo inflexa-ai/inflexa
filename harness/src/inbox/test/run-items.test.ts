@@ -5,7 +5,7 @@
 import { describe, expect, it } from "bun:test";
 
 import type { InboxItem } from "../items.js";
-import { defaultKindRegistry, NOTIFICATION_ENVELOPE, renderItems } from "../kinds.js";
+import { defaultKindRegistry, renderItems } from "../kinds.js";
 
 const kinds = defaultKindRegistry();
 

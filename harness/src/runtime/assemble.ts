@@ -28,7 +28,7 @@ import { createThreadWatches } from "../app/thread-stream.js";
 import { createAgentInstances } from "../agents/instances.js";
 import { registerRunAgentTurns, type RunAgentDeps } from "../agents/run-agent-turn.js";
 import { decisionsOf, type RunDecision } from "../state/run-decisions.js";
-import { answerRunAsk, openRunAsksOf, type RunAsk, type RunAskAnswerOutcome, type RunAskReply } from "../agents/run-asks.js";
+import { answerRunAsk, openRunAsksOf, openRunAsksOfRuns, type RunAsk, type RunAskAnswerOutcome, type RunAskReply } from "../agents/run-asks.js";
 import { createWork, type WorkSurface } from "../app/work.js";
 import { createRunCanceler, type RunCanceler } from "../execution/run-canceler.js";
 import { createReportSessionRuntime, type ReportSessionRuntime } from "../app/report-session-runtime.js";
@@ -401,6 +401,8 @@ export type CoreRuntime = {
     readonly runs: {
         readonly decisionsOf: (runId: string) => Promise<RunDecision[]>;
         readonly openAsksOf: (analysisId: string) => Promise<RunAsk[]>;
+        /** The open asks of the run agents of some runs, over the analyses, in one read. */
+        readonly openAsksOfRuns: (runIds: readonly string[]) => Promise<RunAsk[]>;
         readonly answerAsk: (input: { readonly runId: string; readonly askId: string; readonly reply: RunAskReply }) => Promise<RunAskAnswerOutcome>;
     };
     /**
@@ -724,6 +726,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         runs: {
             decisionsOf: async (runId) => unwrapOrThrow(await decisionsOf(conversation.pool, runId)),
             openAsksOf: async (analysisId) => unwrapOrThrow(await openRunAsksOf(conversation.pool, analysisId)),
+            openAsksOfRuns: async (runIds) => unwrapOrThrow(await openRunAsksOfRuns(conversation.pool, runIds)),
             answerAsk: async (input) => unwrapOrThrow(await answerRunAsk(conversation.pool, inboxKinds, input)),
         },
         approvePlan: (input) =>

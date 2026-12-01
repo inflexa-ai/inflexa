@@ -149,7 +149,7 @@ Each dispatched step MUST get an instance thread of the type `step`, with the ru
 
 ### Requirement: A step agent asks the run agent
 
-A step agent MUST declare `ask`, `progress`, `report`, and `submit`, and it MUST NOT declare `report_blocker`. `ask({ question })` MUST put `agent.ask` with the wake flag into the inbox of the run agent and wait for the answer. The wait has no cap of its own, and a stop of the run ends it. `progress({ text })` MUST put `agent.progress` with no wake, coalesced per step.
+A step agent MUST declare `ask`, `progress`, `report`, and `submit`, and it MUST NOT declare `report_blocker`. `ask({ question })` MUST put `agent.ask` with the wake flag and the step id into the inbox of the run agent and wait for the answer. The wait has no cap of its own, and a stop of the run ends it. `progress({ text })` MUST put `agent.progress` with no wake, coalesced per step.
 
 #### Scenario: A step asks for a fact
 
@@ -214,13 +214,13 @@ The prompts MUST state that the plan was approved, thus a question is rare and t
 
 ### Requirement: The person answers the ask of the run agent
 
-The run agent is a child of the analysis, thus its parent is the person. Its `ask` MUST put one `agent.ask` item into each subscribed thread with no wake, and MUST keep the open ask on its thread. `CoreRuntime.runs.openAsksOf(analysisId)` MUST give the open asks. `CoreRuntime.runs.answerAsk({ runId, askId, reply })` MUST give the answer of the person: a text, an option, or the fallback now. The first answer MUST win. A chat message to a run agent that asks MUST wait as a message.
+The run agent is a child of the analysis, thus its parent is the person: each person with access to the analysis can answer its ask. Its `ask` MUST keep the open ask on its thread, and MUST put no item into a chat. `CoreRuntime.runs.openAsksOf(analysisId)` MUST give the open asks of an analysis, and `CoreRuntime.runs.openAsksOfRuns(runIds)` MUST give the open asks of some runs in one read. `CoreRuntime.runs.answerAsk({ runId, askId, reply })` MUST give the answer of the person: a text, an option, or the fallback now. The first answer MUST win. A chat message to a run agent that asks MUST wait as a message.
 
 #### Scenario: An ask with options and a fallback
 
 - **WHEN** the run agent asks with the options `a: Human` and `b: Mouse`, and the fallback option `a`
-- **THEN** the `agent.ask` item of each subscribed thread holds the options, `fallback` "Human", `fallbackOption` "a", and `fallbackAt`, and it wakes no chat
-- **AND** `openAsksOf` of the analysis gives the same ask with its run, its handle, and its id
+- **THEN** `openAsksOf` of the analysis gives the ask with its run, its handle, its id, the options, `fallback` "Human", `fallbackOption` "a", and `fallbackAt`
+- **AND** the launching thread gets no item, and no chat wakes
 
 #### Scenario: The first answer wins
 
@@ -242,7 +242,7 @@ The run agent is a child of the analysis, thus its parent is the person. Its `as
 
 ### Requirement: A chat helps the person with the ask on request
 
-The `agent.ask` item of a run agent MUST tell the chat that the person answers the ask, and that the chat suggests an answer only when the person asks for help. `suggest_answer({ to, text })` of the chat MUST put the suggestion on the open ask, and `openAsksOf` MUST give it. It MUST NOT answer the ask.
+A chat gets the ask only from the person, for example from the request for help of the card of the ask, which carries the question. `suggest_answer({ to, text })` of the chat MUST put the suggestion on the open ask, and `openAsksOf` MUST give it. It MUST NOT answer the ask.
 
 #### Scenario: The chat suggests an answer
 
@@ -326,7 +326,7 @@ Each row of `cortex_run_decisions` MUST add one to the counter `inflexa.run.deci
 
 ### Requirement: The run agent reports to the subscribed threads
 
-The run agent MUST send `progress` with no wake and coalesced per run, `ask`, and its report to each subscribed thread. Each item MUST start with the agent header. The report MUST carry the summary of the synthesis and its path, or the reason of the `report`. A subscribed thread MUST get no item for a step event. The run body MUST put `run.failed` when the run ends `failed` or `canceled`.
+The run agent MUST send `progress` with no wake and coalesced per run, and its report, to each subscribed thread. `progress` is the status line of the run, not a message. Each item MUST start with the agent header. The report MUST carry the summary of the synthesis and its path, or the reason of the `report`. A subscribed thread MUST get no item for a step event. The run body MUST put `run.failed` when the run ends `failed` or `canceled`.
 
 #### Scenario: A blocked step that the run agent accepts
 
@@ -342,19 +342,20 @@ The run agent MUST send `progress` with no wake and coalesced per run, `ask`, an
 
 #### Scenario: Each item of the run agent names its run
 
-- **WHEN** the run agent puts `agent.ask`, `agent.progress`, or `agent.report` into a subscribed thread
+- **WHEN** the run agent puts `agent.progress` or `agent.report` into a subscribed thread
 - **THEN** the payload holds `from` (the handle), `instance` (the thread of the run agent), `generation`, and `runId`
 - **AND** `agent.report` also holds `text` and `synthesisPath`, which is `null` for a run with no synthesis
 
-### Requirement: A chat subscribes to a run
+### Requirement: The launching thread follows the run
 
-The launch MUST subscribe the launching thread with `wake`. `ChatTurns.subscribeToRun(threadId, runId, mode)` MUST subscribe another thread of the analysis with `wake` or `observe`. A run with no `wake` subscriber MUST show its open ask in the attention of the analysis.
+The launch MUST subscribe the launching thread with `wake`, and no other call subscribes a thread. The open ask of a run agent MUST show in the attention of the analysis, on the thread of the run agent, and in the attention of no chat.
 
 #### Scenario: The attention of a run ask names the run
 
 - **GIVEN** a run agent that asks with no fallback
-- **WHEN** a host reads the attention of a `wake` subscriber
+- **WHEN** a host reads the attention of the thread of the run agent
 - **THEN** the attention is `approval`, its `what` is the question, and its `workId` is the run id
+- **AND** the attention of the launching thread does not hold the ask
 
 #### Scenario: A run from the plans page needs a person
 
@@ -364,13 +365,20 @@ The launch MUST subscribe the launching thread with `wake`. `ChatTurns.subscribe
 
 ### Requirement: A chat steers a run through the run agent
 
-`send_to_agent` from a chat MUST resolve a `run-<hex>` handle among the run agents of the analysis. A message during the run MUST go into the inbox of the run agent, with the wake flag.
+`send_to_agent` from a chat MUST resolve a `run-<hex>` handle among the run agents of the analysis. A message during the run MUST go into the inbox of the run agent, with the wake flag. The message MUST name the chat as `chat-<first 8 characters of the thread id>` and carry its thread. `send_to_agent` of the run agent to that handle MUST put an `agent.message` with the wake flag into the inbox of that chat. A chat handle that sent no message to the run agent MUST be refused.
 
 #### Scenario: A chat sends a change to a running run
 
 - **GIVEN** a running run `run-3f9a1c2e`
 - **WHEN** a second chat of the analysis sends it "Use FDR 0.1 for the enrichment."
 - **THEN** a turn of the run agent takes the message, and the call of the chat returns at once
+
+#### Scenario: The run agent replies to a chat
+
+- **GIVEN** a running run `run-3f9a1c2e`, and a chat `chat-1a2b3c4d` that asked it why a step used TMM
+- **WHEN** the run agent calls `send_to_agent` to `chat-1a2b3c4d`
+- **THEN** the chat gets the reply as `agent.message` from `run-3f9a1c2e`, and a wake turn of the chat starts
+- **AND** a `send_to_agent` to a chat handle that sent no message gets an error result
 
 ### Requirement: The run agent writes the synthesis
 
@@ -424,7 +432,7 @@ The run agent thread MUST stay after the end of its run. A message after the end
 
 ### Requirement: The roster lists the run agents
 
-The roster record of a chat turn MUST list the run agents that the thread subscribes to, and the running run agents of the analysis. Each line MUST give the handle, the run id, the state, and the count of the ended steps against the total.
+The roster record of a chat turn MUST list the run agents of the runs that the thread launched, and the running run agents of the analysis. Each line MUST give the handle, the run id, the state, and the count of the ended steps against the total.
 
 #### Scenario: A running run in the roster
 

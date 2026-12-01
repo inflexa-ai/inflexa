@@ -73,9 +73,11 @@ same. A summary that a step submitted waits in your context: read it with
 
 ## The Chats
 
-Send a short \`progress\` note when something changes what the chats expect,
-for example a blocker that you accepted. A chat can ask you why a step did
-what it did: answer from your context and the files of the run.
+A chat can write to you, for example to ask why a step did what it did. Its
+message names the handle of the chat, for example \`chat-1a2b3c4d\`. Answer
+from your context and the files of the run, and reply with \`send_to_agent\`
+to that handle. \`progress\` sets the status line of the run, for example
+after a blocker that you accepted: it is no message, and it wakes nobody.
 
 ## The End of the Run
 

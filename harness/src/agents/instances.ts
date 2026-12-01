@@ -23,6 +23,7 @@ import { BackgroundedCallSignal, runOutside } from "../background/promote.js";
 import { CLAIM_START_GRACE_SECONDS, claimThreadForUser, releaseThreadWith } from "../inbox/claim.js";
 import { putItemWith, takeItem, takeItems, type InboxItem, type ItemPayload } from "../inbox/items.js";
 import type { KindRegistry } from "../inbox/kinds.js";
+import { chatHandleOf } from "../inbox/agent-kinds.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import { tryMutation, tryQuery, withTransaction, type Connectable, type DbError, type TransactionQuerier } from "../lib/db-result.js";
 import type { Logger } from "../lib/logger.js";
@@ -118,6 +119,8 @@ export type AgentInstances = {
         readonly turnId: string;
         /** The handle of the sender. Absent: the conversation agent of the parent thread. */
         readonly from?: string;
+        /** The thread of the chat that sends. A run agent replies to it under its chat handle. */
+        readonly fromThread?: string;
         /** The message only reaches a turn that runs, and it starts no turn: a message of a run agent to a step. */
         readonly onlyRunning?: boolean;
     }): Promise<SendOutcome>;
@@ -204,7 +207,14 @@ export function createAgentInstances(deps: AgentInstancesDeps): AgentInstances {
     const decide = (
         client: TransactionQuerier,
         target: AgentInstance,
-        request: { readonly text: string; readonly callId: string; readonly turnId: string; readonly from?: string; readonly onlyRunning?: boolean },
+        request: {
+            readonly text: string;
+            readonly callId: string;
+            readonly turnId: string;
+            readonly from?: string;
+            readonly fromThread?: string;
+            readonly onlyRunning?: boolean;
+        },
     ): ResultAsync<SendOutcome, DbError> =>
         readInstance(client, target.threadId, { lock: true }).andThen((locked) => {
             const instance = locked ?? target;
@@ -227,19 +237,22 @@ export function createAgentInstances(deps: AgentInstancesDeps): AgentInstances {
     const decideForRun = (
         client: TransactionQuerier,
         instance: AgentInstance,
-        request: { readonly text: string; readonly callId: string; readonly from?: string },
+        request: { readonly text: string; readonly callId: string; readonly from?: string; readonly fromThread?: string },
     ): ResultAsync<SendOutcome, DbError> => {
-        const base = {
-            from: request.from ?? PARENT_HANDLE,
+        const payload: ItemPayload = {
+            from: request.from ?? (request.fromThread === undefined ? PARENT_HANDLE : chatHandleOf(request.fromThread)),
             to: instance.handle,
             instance: instance.threadId,
             generation: instance.generation,
             text: request.text,
+            callId: request.callId,
         };
+        // The run agent replies to the thread of the chat that wrote, under the handle of the chat.
+        if (request.fromThread !== undefined) payload.replyTo = request.fromThread;
         const made = deps.kinds.itemOf("agent.message", {
             threadId: instance.threadId,
-            source: `thread:${request.from ?? "chat"}`,
-            payload: { ...base, callId: request.callId },
+            source: `thread:${request.fromThread ?? request.from ?? "chat"}`,
+            payload,
         });
         const message = { ...made, wake: true };
         const queue = (): ResultAsync<SendOutcome, DbError> =>
@@ -457,7 +470,10 @@ export function createAgentInstances(deps: AgentInstancesDeps): AgentInstances {
                     const item = deps.kinds.itemOf("agent.ask", {
                         threadId: parentThreadId,
                         source: `instance:${instance.threadId}`,
-                        payload: { ...common, askId, question: input.question },
+                        payload:
+                            step === undefined
+                                ? { ...common, askId, question: input.question }
+                                : { ...common, askId, question: input.question, stepId: step.stepId },
                     });
                     const put = unwrapOrThrow(
                         await withTransaction(deps.pool, "instances.ask", (client) =>
@@ -697,7 +713,10 @@ export function replyOfSend(sent: SendOutcome): SendReply | undefined {
         case "queued":
             return {
                 kind: "queued",
-                message: `The ${sent.instance.handle} works, and it takes the message at its next step. Its report comes as a notification.`,
+                message:
+                    sent.instance.kind === "run"
+                        ? `The ${sent.instance.handle} works, and it takes the message at its next step. Its reply comes as a message.`
+                        : `The ${sent.instance.handle} works, and it takes the message at its next step. Its report comes as a notification.`,
             };
         case "refused":
             return { kind: "refused", error: `The turn of the ${sent.instance.handle} ended, thus it takes no message.` };
@@ -778,7 +797,7 @@ export async function callInstance<R>(args: {
                 return { sent: undefined, reply: { kind: "refused" as const, error: `No agent has the handle ${handle}. ${names}` } };
             }
             const { instance } = resolved;
-            const outcome = await target.instances.send({ instance, text: args.text(), callId: ctx.invocationId, turnId });
+            const outcome = await target.instances.send({ instance, text: args.text(), callId: ctx.invocationId, turnId, fromThread: threadId });
             return { sent: outcome, reply: replyOfSend(outcome) };
         });
         if (reply !== undefined || sent === undefined) return { reply: reply ?? { kind: "refused", error: "The message reached no agent." } };

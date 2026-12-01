@@ -39,6 +39,7 @@ import { insertRunAgent, readInstance, runAgentThreadIdOf, startStepInstance } f
 import { insertRun, upsertAnalysis } from "../../../../state/index.js";
 import { decisionsOf } from "../../../../state/run-decisions.js";
 import { subscribeThread } from "../../../../state/run-subscriptions.js";
+import { chatHandleOf } from "../../../../inbox/agent-kinds.js";
 import { callTools, reply, scriptedModel, text, toolCall, type ScriptStep } from "../../../../testing.js";
 import { stepSummaryPaths } from "../../../../workspace/paths.js";
 
@@ -313,7 +314,7 @@ describe("the wake turn of a run agent", () => {
 });
 
 describe("the ask of a run agent", () => {
-    it("puts the ask with its fallback into the chat with no wake, and applies the fallback when nobody answers", async () => {
+    it("keeps the ask on the thread of the run agent, puts nothing into the chat, and applies the fallback when nobody answers", async () => {
         const run = await runOf(FIXED);
         await putRunItem(run, "step.reported", { stepId: "T2S1", reason: "Which organism?" });
 
@@ -324,12 +325,7 @@ describe("the ask of a run agent", () => {
             ]),
         ).getResult();
 
-        const [asked] = (await itemsOf(run.chat)).filter((item) => item.kind === "agent.ask");
-        expect(asked).toMatchObject({
-            wake: false,
-            payload: { question: "Which organism is the data from?", options: [], fallback: "accept the blocker", runId: run.runId },
-        });
-        expect(typeof asked?.payload.fallbackAt).toBe("string");
+        expect((await itemsOf(run.chat)).filter((item) => item.kind === "agent.ask")).toEqual([]);
         expect(woken).not.toContain(run.chat);
         expect(toolResultsOf(current.calls[1]).a1).toContain("the fallback applies");
         expect(await decisionKinds(run.runId)).toEqual(["run_ask_fallback", "fallback_applied", "blocker_accepted"]);
@@ -427,6 +423,50 @@ describe("the ask of a run agent", () => {
         expect(toolResultsOf(current.calls[1]).a1).toContain("The latitude of this run is fixed");
         expect((await itemsOf(run.chat)).filter((item) => item.kind === "agent.ask")).toEqual([]);
         expect(await decisionKinds(run.runId)).toEqual([]);
+    });
+});
+
+describe("the reply of a run agent to a chat", () => {
+    it("replies to the chat that wrote, with a message that wakes the chat, and refuses a chat that did not write", async () => {
+        const run = await runOf(FIXED);
+        const handle = chatHandleOf(run.chat);
+        unwrapOrThrow(
+            await putItem(rig.pool, {
+                ...kinds.itemOf("agent.message", {
+                    threadId: run.runThreadId,
+                    source: `thread:${run.chat}`,
+                    payload: {
+                        from: handle,
+                        to: runAgentHandleOf(run.runId),
+                        instance: run.runThreadId,
+                        generation: 0,
+                        callId: "c-1",
+                        text: "Why TMM?",
+                        replyTo: run.chat,
+                    },
+                }),
+                wake: true,
+            }),
+        );
+
+        await DBOS.retrieveWorkflow(
+            await wakeTurn(run, [
+                callTools(
+                    toolCall("r1", "send_to_agent", { to: handle, message: "TMM fits the composition bias of the libraries." }),
+                    toolCall("r2", "send_to_agent", { to: "chat-00000000", message: "Hello." }),
+                ),
+                reply([text("Done.")]),
+            ]),
+        ).getResult();
+
+        expect(toolResultsOf(current.calls[1]).r1).toContain("replied");
+        expect(toolResultsOf(current.calls[1]).r2).toContain("No chat with the handle chat-00000000 wrote to you");
+        const [replied] = (await itemsOf(run.chat)).filter((item) => item.kind === "agent.message");
+        expect(replied).toMatchObject({
+            wake: true,
+            payload: { from: runAgentHandleOf(run.runId), to: handle, text: "TMM fits the composition bias of the libraries." },
+        });
+        expect(woken).toContain(run.chat);
     });
 });
 

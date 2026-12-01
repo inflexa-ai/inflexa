@@ -2,9 +2,8 @@
  * The attention of a thread: why the thread waits for a person, derived from the rows that exist. An approval comes
  * first: a pending ask of a turn, then a paused work of the thread. Results come next: a thread whose wake waits for the
  * next conversation of a person, because the host gave no credential or the cap of the hour held it. The open ask of a
- * run agent is an approval of each thread that subscribes to its run with `wake`. A run with no such thread shows its
- * ask on the thread of its run agent, in the attention of the analysis. The reason `ask` belongs to the messages between
- * agents, and nothing gives it yet.
+ * run agent goes to the person, not to a chat: it shows on the thread of its run agent, in the attention of the
+ * analysis. The reason `ask` belongs to the messages between agents, and nothing gives it yet.
  */
 
 import type { ResultAsync } from "neverthrow";
@@ -58,9 +57,7 @@ function attentionSql(thread: ThreadRef): string {
         UNION ALL
         SELECT 2, 'approval', COALESCE(runs.active_turn_claimed_at, clock_timestamp()), runs.pending_ask_question, NULL::json, runs.run_id
           FROM cortex_analysis_threads runs
-         WHERE runs.thread_type = 'run' AND runs.pending_ask_id IS NOT NULL
-           AND (runs.thread_id = ${thread}
-                OR runs.run_id IN (SELECT subs.run_id FROM cortex_run_subscriptions subs WHERE subs.thread_id = ${thread} AND subs.mode = 'wake'))
+         WHERE runs.thread_type = 'run' AND runs.pending_ask_id IS NOT NULL AND runs.thread_id = ${thread}
         UNION ALL
         SELECT 3, 'results', marks.waits_for_person_since, NULL,
                (SELECT row_to_json(newest) FROM (
@@ -130,7 +127,6 @@ export function attentionOfAnalysis(
                  UNION SELECT thread_id FROM cortex_analysis_threads WHERE analysis_id = $1 AND waits_for_person_since IS NOT NULL AND deleted_at IS NULL
                  UNION SELECT agents.thread_id FROM cortex_analysis_threads agents
                         WHERE agents.analysis_id = $1 AND agents.thread_type = 'run' AND agents.pending_ask_id IS NOT NULL
-                          AND NOT EXISTS (SELECT 1 FROM cortex_run_subscriptions subs WHERE subs.run_id = agents.run_id AND subs.mode = 'wake')
                  ORDER BY thread_id LIMIT $2
              ) waiting CROSS JOIN LATERAL (${attentionSql("waiting.thread_id")}) attention
              ORDER BY waiting.thread_id`,

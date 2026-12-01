@@ -1,7 +1,7 @@
 /**
  * The kinds of the items of a run agent. The run workflow puts the events of the steps into the inbox of the run agent:
  * a submitted summary, a reported blocker, a failed step, and the end of the steps. Only a decision wakes the run agent,
- * thus a submitted summary waits for its next turn. The run agent reports to the subscribed threads with `agent.report`.
+ * thus a submitted summary waits for its next turn. The run agent reports to the thread that launched the run with `agent.report`.
  */
 
 import { CALL_ITEM_PRIORITY } from "../background/kinds.js";
@@ -17,8 +17,8 @@ const listOf = (value: ItemPayload[string] | undefined): string[] =>
 export type RunAgentItemKind = "step.submitted" | "step.reported" | "step.failed" | "run.steps.ended" | "agent.report";
 
 /**
- * The payload of the items that a run agent puts into a subscribed thread. Each one carries the run id, thus a host
- * can show it on the launch of that run. The ask, the progress, and the report share the header fields of an agent.
+ * The payload of the items that a run agent puts into the thread that launched its run. Each one carries the run id,
+ * thus a host can show it on the launch of that run. The progress and the report share the header fields of an agent.
  */
 export type RunAgentChatItemPayload = {
     /** The handle of the run agent, for example `run-3f9a1c2e`. */
@@ -27,22 +27,6 @@ export type RunAgentChatItemPayload = {
     readonly instance: string;
     readonly generation: number;
     readonly runId: string;
-};
-
-/**
- * `agent.ask` of a run agent: the open question to the person. It wakes no chat, because the person answers it. An ask
- * with a fallback carries the answer that applies (`fallback`: its text, or the words "accept the blocker") and the
- * deadline (`fallbackAt`, ISO 8601).
- */
-export type RunAgentAskPayload = RunAgentChatItemPayload & {
-    readonly askId: string;
-    readonly question: string;
-    /** The choices of the answer. Empty when the person writes the answer. */
-    readonly options: { id: string; label: string }[];
-    readonly fallback?: string;
-    /** The option that the fallback picks. */
-    readonly fallbackOption?: string;
-    readonly fallbackAt?: string;
 };
 
 /** `agent.progress` of a run agent: a note that wakes nobody. A later note of the same run agent replaces it. */
