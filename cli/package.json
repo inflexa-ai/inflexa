@@ -1,6 +1,6 @@
 {
     "name": "inflexa",
-    "version": "0.26.2",
+    "version": "0.27.0",
     "description": "Local-first AI agent for reproducible biological data analysis",
     "keywords": [
         "bioinformatics",
