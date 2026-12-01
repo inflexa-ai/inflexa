@@ -319,7 +319,7 @@ function createRunAskTool(deps: RunAgentToolDeps, turn: RunAgentTurnContext): To
             "Ask the user one question that needs a person: a fact about the samples or the study that only the user knows, or a change of the question, the contrast, or the scope that the user gets. " +
             "You are the buffer of the run: answer each other question of a step yourself with send_to_agent, from the brief, the plan, and the results of the other steps. " +
             "A question of method is yours: when you can name a safe answer to it, answer the step, and do not ask. " +
-            "Give `options` when the user must pick one of a few choices: the user picks one or writes an answer. " +
+            "Give `options` when the fact or the scope is one of a few choices: the user picks one or writes an answer. A choice of method gets no options, because it is yours. " +
             "Give a `fallback` when you can pick a safe answer within your latitude: the call gives the fallback when nobody answers in time. " +
             "Ask with no fallback when no answer within your latitude is safe: the call then waits until the user answers. Accepting the blocker is no fallback for a question that the user can answer. " +
             "When no answer can save the work, for example when the data lacks what the step needs, do not ask: tell the step to report its blocker.",
