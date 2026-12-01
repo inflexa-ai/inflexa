@@ -10,9 +10,6 @@ import { buildAnalysis, buildWorkspace } from "../../../test_support/builders.ts
 import type { Notice } from "../../theme.ts";
 import type { Workspace } from "../../contexts/workspace.ts";
 import { __resetBootForTest, __setBootStateForTest } from "../boot.ts";
-import { __resetOpenThreadForTest, refreshOpenThread } from "../thread.ts";
-import { conversationSummary } from "../../../test_support/threads.ts";
-import type { ThreadList } from "../../../api/conversation.ts";
 import { __resetSidebarLiveForTest, refreshSidebarData, type RefreshOpts } from "../sidebar_live.ts";
 import {
     __resetProfileParityForTest,
@@ -20,7 +17,6 @@ import {
     driveProfileParity,
     gatedForceReprofile,
     gatedProfileParity,
-    openThreadOf,
     watchProfileParity,
     type ForceDriverOpts,
     type ParityDriverOpts,
@@ -95,7 +91,7 @@ describe("driveProfileParity — sidebar poke", () => {
     for (const outcome of pokeOutcomes) {
         test(`${outcome.kind} refreshes the sidebar with the analysis id`, async () => {
             const { opts, refreshedWith } = driverOpts(outcome);
-            await driveProfileParity(ANALYSIS, () => ANALYSIS.id, opts);
+            await driveProfileParity(ANALYSIS, { currentAnalysisId: () => ANALYSIS.id }, opts);
             expect(refreshedWith).toEqual([ANALYSIS.id]);
         });
     }
@@ -112,7 +108,7 @@ describe("driveProfileParity — sidebar poke", () => {
     for (const outcome of silentOutcomes) {
         test(`${outcome.kind} does not refresh the sidebar`, async () => {
             const { opts, refreshedWith } = driverOpts(outcome);
-            await driveProfileParity(ANALYSIS, () => ANALYSIS.id, opts);
+            await driveProfileParity(ANALYSIS, { currentAnalysisId: () => ANALYSIS.id }, opts);
             expect(refreshedWith).toEqual([]);
         });
     }
@@ -121,37 +117,37 @@ describe("driveProfileParity — sidebar poke", () => {
 describe("driveProfileParity — notices", () => {
     test("asks the chat context of the captured analysis", async () => {
         const { opts, checks } = driverOpts({ kind: "already_profiled", materialized: true });
-        await driveProfileParity(ANALYSIS, () => ANALYSIS.id, opts);
+        await driveProfileParity(ANALYSIS, { currentAnalysisId: () => ANALYSIS.id }, opts);
         expect(checks).toEqual([ANALYSIS.id]);
     });
 
     test("triggered (restarted: false) raises the first-time Profiling notice", async () => {
         const { opts, notices } = driverOpts({ kind: "triggered", restarted: false, materialized: true });
-        await driveProfileParity(ANALYSIS, () => ANALYSIS.id, opts);
+        await driveProfileParity(ANALYSIS, { currentAnalysisId: () => ANALYSIS.id }, opts);
         expect(notices).toEqual([{ kind: "info", text: `Profiling "${ANALYSIS.name}" data${GLYPHS.ellipsis}` }]);
     });
 
     test("triggered (restarted: true) words it as Re-profiling", async () => {
         const { opts, notices } = driverOpts({ kind: "triggered", restarted: true, materialized: true });
-        await driveProfileParity(ANALYSIS, () => ANALYSIS.id, opts);
+        await driveProfileParity(ANALYSIS, { currentAnalysisId: () => ANALYSIS.id }, opts);
         expect(notices).toEqual([{ kind: "info", text: `Re-profiling "${ANALYSIS.name}" data${GLYPHS.ellipsis}` }]);
     });
 
     test("cleared raises an info notice", async () => {
         const { opts, notices } = driverOpts({ kind: "cleared", materialized: false });
-        await driveProfileParity(ANALYSIS, () => ANALYSIS.id, opts);
+        await driveProfileParity(ANALYSIS, { currentAnalysisId: () => ANALYSIS.id }, opts);
         expect(notices).toEqual([{ kind: "info", text: `Data profile cleared — "${ANALYSIS.name}" has no inputs` }]);
     });
 
     test("failed raises a warn notice carrying the reason", async () => {
         const { opts, notices } = driverOpts({ kind: "failed", reason: "boom", materialized: false });
-        await driveProfileParity(ANALYSIS, () => ANALYSIS.id, opts);
+        await driveProfileParity(ANALYSIS, { currentAnalysisId: () => ANALYSIS.id }, opts);
         expect(notices).toEqual([{ kind: "warn", text: `Could not start profiling "${ANALYSIS.name}": boom` }]);
     });
 
     test("a client error raises the same warn notice, with the error of the client as the reason", async () => {
         const { opts, refreshedWith, notices } = driverOpts({ kind: "already_profiled", materialized: true });
-        await driveProfileParity(ANALYSIS, () => ANALYSIS.id, { ...opts, check: () => errAsync(SERVER_ERROR) });
+        await driveProfileParity(ANALYSIS, { currentAnalysisId: () => ANALYSIS.id }, { ...opts, check: () => errAsync(SERVER_ERROR) });
         expect(notices).toEqual([{ kind: "warn", text: `Could not start profiling "${ANALYSIS.name}": ${describeClientError(SERVER_ERROR)}` }]);
         expect(refreshedWith).toEqual([]);
     });
@@ -167,7 +163,7 @@ describe("driveProfileParity — notices", () => {
     for (const outcome of silentOutcomes) {
         test(`${outcome.kind} raises no notice`, async () => {
             const { opts, notices } = driverOpts(outcome);
-            await driveProfileParity(ANALYSIS, () => ANALYSIS.id, opts);
+            await driveProfileParity(ANALYSIS, { currentAnalysisId: () => ANALYSIS.id }, opts);
             expect(notices).toEqual([]);
         });
     }
@@ -178,7 +174,7 @@ describe("driveProfileParity — analysis swap guard", () => {
         const { opts, refreshedWith, notices, checks } = driverOpts({ kind: "triggered", restarted: false, materialized: true });
         // Open at the start of the drive, moved off the captured analysis by the time the response lands.
         let reads = 0;
-        await driveProfileParity(ANALYSIS, () => (reads++ === 0 ? ANALYSIS.id : "a2"), opts);
+        await driveProfileParity(ANALYSIS, { currentAnalysisId: () => (reads++ === 0 ? ANALYSIS.id : "a2") }, opts);
         expect(checks).toEqual([ANALYSIS.id]);
         expect(refreshedWith).toEqual([]);
         expect(notices).toEqual([]);
@@ -187,14 +183,14 @@ describe("driveProfileParity — analysis swap guard", () => {
     test("a drive whose analysis is no longer open asks the server nothing", async () => {
         // A gated drive can wait on the sandbox gate while the user swaps away.
         const { opts, checks, notices } = driverOpts({ kind: "triggered", restarted: false, materialized: true });
-        await driveProfileParity(ANALYSIS, () => "a2", opts);
+        await driveProfileParity(ANALYSIS, { currentAnalysisId: () => "a2" }, opts);
         expect(checks).toEqual([]);
         expect(notices).toEqual([]);
     });
 
     test("unswapped pokes the sidebar and notifies", async () => {
         const { opts, refreshedWith, notices } = driverOpts({ kind: "triggered", restarted: false, materialized: true });
-        await driveProfileParity(ANALYSIS, () => ANALYSIS.id, opts);
+        await driveProfileParity(ANALYSIS, { currentAnalysisId: () => ANALYSIS.id }, opts);
         expect(refreshedWith).toEqual([ANALYSIS.id]);
         expect(notices).toEqual([{ kind: "info", text: `Profiling "${ANALYSIS.name}" data${GLYPHS.ellipsis}` }]);
     });
@@ -203,45 +199,45 @@ describe("driveProfileParity — analysis swap guard", () => {
 describe("driveForceReprofile — deliberate re-profile speaks its skips", () => {
     test("triggered pokes the sidebar and words the notice by restarted", async () => {
         const first = forceOpts({ kind: "triggered", restarted: false, materialized: true });
-        await driveForceReprofile(ANALYSIS, () => ANALYSIS.id, first.opts);
+        await driveForceReprofile(ANALYSIS, { currentAnalysisId: () => ANALYSIS.id }, first.opts);
         expect(first.refreshedWith).toEqual([ANALYSIS.id]);
         expect(first.notices).toEqual([{ kind: "info", text: `Profiling "${ANALYSIS.name}" data${GLYPHS.ellipsis}` }]);
 
         const again = forceOpts({ kind: "triggered", restarted: true, materialized: true });
-        await driveForceReprofile(ANALYSIS, () => ANALYSIS.id, again.opts);
+        await driveForceReprofile(ANALYSIS, { currentAnalysisId: () => ANALYSIS.id }, again.opts);
         expect(again.notices).toEqual([{ kind: "info", text: `Re-profiling "${ANALYSIS.name}" data${GLYPHS.ellipsis}` }]);
     });
 
     test("already_running refuses with an info notice and no poke", async () => {
         const { opts, refreshedWith, notices } = forceOpts({ kind: "already_running", materialized: false });
-        await driveForceReprofile(ANALYSIS, () => ANALYSIS.id, opts);
+        await driveForceReprofile(ANALYSIS, { currentAnalysisId: () => ANALYSIS.id }, opts);
         expect(refreshedWith).toEqual([]);
         expect(notices).toEqual([{ kind: "info", text: "A profile run is already in progress" }]);
     });
 
     test("no_inputs refuses with a warn notice and no poke", async () => {
         const { opts, refreshedWith, notices } = forceOpts({ kind: "no_inputs", materialized: false });
-        await driveForceReprofile(ANALYSIS, () => ANALYSIS.id, opts);
+        await driveForceReprofile(ANALYSIS, { currentAnalysisId: () => ANALYSIS.id }, opts);
         expect(refreshedWith).toEqual([]);
         expect(notices).toEqual([{ kind: "warn", text: "No inputs to profile — add inputs first" }]);
     });
 
     test("failed raises the same warn notice parity does", async () => {
         const { opts, notices } = forceOpts({ kind: "failed", reason: "boom", materialized: false });
-        await driveForceReprofile(ANALYSIS, () => ANALYSIS.id, opts);
+        await driveForceReprofile(ANALYSIS, { currentAnalysisId: () => ANALYSIS.id }, opts);
         expect(notices).toEqual([{ kind: "warn", text: `Could not start profiling "${ANALYSIS.name}": boom` }]);
     });
 
     test("a client error raises the warn notice, with the error of the client as the reason", async () => {
         const { opts, refreshedWith, notices } = forceOpts({ kind: "triggered", restarted: false, materialized: true });
-        await driveForceReprofile(ANALYSIS, () => ANALYSIS.id, { ...opts, force: () => errAsync(SERVER_ERROR) });
+        await driveForceReprofile(ANALYSIS, { currentAnalysisId: () => ANALYSIS.id }, { ...opts, force: () => errAsync(SERVER_ERROR) });
         expect(notices).toEqual([{ kind: "warn", text: `Could not start profiling "${ANALYSIS.name}": ${describeClientError(SERVER_ERROR)}` }]);
         expect(refreshedWith).toEqual([]);
     });
 
     test("swapped while the request was in flight neither pokes the sidebar nor notifies", async () => {
         const { opts, refreshedWith, notices } = forceOpts({ kind: "triggered", restarted: false, materialized: true });
-        await driveForceReprofile(ANALYSIS, () => "a2", opts);
+        await driveForceReprofile(ANALYSIS, { currentAnalysisId: () => "a2" }, opts);
         expect(refreshedWith).toEqual([]);
         expect(notices).toEqual([]);
     });
@@ -251,12 +247,16 @@ describe("the sandbox gate", () => {
     /** Run one gated drive to its decision, and give the analyses that the drive reached. */
     async function gatedRun(verdict: "ready" | "blocked", gated: typeof gatedProfileParity | typeof gatedForceReprofile): Promise<string[]> {
         const driven: string[] = [];
-        gated(ANALYSIS, () => ANALYSIS.id, {
-            gate: () => Promise.resolve(verdict),
-            drive: (analysis) => {
-                driven.push(analysis.id);
+        gated(
+            ANALYSIS,
+            { currentAnalysisId: () => ANALYSIS.id },
+            {
+                gate: () => Promise.resolve(verdict),
+                drive: (analysis) => {
+                    driven.push(analysis.id);
+                },
             },
-        });
+        );
         // The decision lands on a microtask after the gate answers; a macrotask runs after each of them.
         await Promise.sleep(0);
         return driven;
@@ -456,22 +456,44 @@ describe("watchProfileParity — run-terminal edge", () => {
 });
 
 describe("the thread that a profile drive names", () => {
-    afterEach(() => __resetOpenThreadForTest());
+    test("the watch names the session that is open at the drive, also before its row loads", () => {
+        const scopes: (string | undefined)[] = [];
+        const ws = buildWorkspace({ analysis: buildAnalysis({ id: "A", name: asStr256("n-A") }), sessionId: "s1" });
+        const dispose = mountWatch(ws, { drive: (_analysis, scope) => scopes.push(scope.threadId) });
+        try {
+            bootReady();
+            expect(scopes).toEqual(["s1"]);
+        } finally {
+            dispose();
+        }
+    });
 
-    test("the open session with a row of the analysis, and nothing for a thread of a different analysis or with no row", async () => {
-        const row = conversationSummary({ id: "thread-open", resourceId: "a1" });
-        const opts = {
-            ready: () => true,
-            listThreads: () => errAsync<ThreadList, ClientError>({ type: "aborted" }),
-            getThread: (_analysisId: string, threadId: string) => okAsync(threadId === "thread-open" ? row : null),
-            notify: () => undefined,
-        };
-        expect(openThreadOf("a1")).toBeUndefined();
-        await refreshOpenThread("a1", "thread-open", opts);
-        expect(openThreadOf("a1")).toBe("thread-open");
-        // During a swap the rail can still hold the thread of the previous analysis.
-        expect(openThreadOf("a2")).toBeUndefined();
-        await refreshOpenThread("a1", "thread-new", opts);
-        expect(openThreadOf("a1")).toBeUndefined();
+    test("a parity drive and a force drive give the thread of their scope to the server", async () => {
+        const threads: (string | undefined)[] = [];
+        const parity = driverOpts({ kind: "already_profiled", materialized: true }).opts;
+        await driveProfileParity(
+            ANALYSIS,
+            { currentAnalysisId: () => ANALYSIS.id, threadId: "s1" },
+            {
+                ...parity,
+                check: (analysisId, threadId) => {
+                    threads.push(threadId);
+                    return parity.check(analysisId, threadId);
+                },
+            },
+        );
+        const force = forceOpts({ kind: "already_running", materialized: false }).opts;
+        await driveForceReprofile(
+            ANALYSIS,
+            { currentAnalysisId: () => ANALYSIS.id, threadId: "s2" },
+            {
+                ...force,
+                force: (analysisId, threadId) => {
+                    threads.push(threadId);
+                    return force.force(analysisId, threadId);
+                },
+            },
+        );
+        expect(threads).toEqual(["s1", "s2"]);
     });
 });

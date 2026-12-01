@@ -4,7 +4,6 @@ import type { ResultAsync } from "neverthrow";
 import type { ChatContext, DataProfileState, ProfileOutcome, ProfileRerunResult } from "../../api/runs.ts";
 import { describeClientError, type ClientError } from "../../client/api.ts";
 import { fetchChatContext, rerunDataProfile } from "../../client/runs.ts";
-import { openThread } from "./thread.ts";
 import { GLYPHS } from "../../lib/design_system.ts";
 import type { Analysis } from "../../types/analysis.ts";
 import type { Notice } from "../theme.ts";
@@ -38,17 +37,26 @@ export function __resetProfileParityForTest(): void {
 }
 
 /**
+ * Where a drive reports. `currentAnalysisId` is a live read of the open analysis, thus a drive drops what a swap made
+ * stale. `threadId` is the session that was open when the drive started.
+ */
+export type DriveScope = {
+    readonly currentAnalysisId: () => string | null;
+    readonly threadId?: string;
+};
+
+/**
  * The reactive watch's effectful edge, injectable so the boot/swap and completion triggers are
  * unit-testable offline. Every trigger funnels through `drive`, so one test spy covers both edges.
  * Production callers omit the argument and get the real edge.
  */
 export type ParityWatchOpts = {
     /** Run the profile driver for a live analysis, fire-and-forget. Real: {@link gatedProfileParity}. */
-    readonly drive: (analysis: Analysis, currentAnalysisId: () => string | null) => void;
+    readonly drive: (analysis: Analysis, scope: DriveScope) => void;
 };
 
 const DEFAULT_PARITY_WATCH_OPTS: ParityWatchOpts = {
-    drive: (analysis, currentAnalysisId) => gatedProfileParity(analysis, currentAnalysisId),
+    drive: (analysis, scope) => gatedProfileParity(analysis, scope),
 };
 
 /**
@@ -66,17 +74,17 @@ const realSandboxGate: SandboxGate = async () => {
 /** The effectful edges of a gated drive, injectable so the gating decision is unit-tested without the real gate. */
 export type GatedDriveOpts = {
     readonly gate: SandboxGate;
-    readonly drive: (analysis: Analysis, currentAnalysisId: () => string | null) => void;
+    readonly drive: (analysis: Analysis, scope: DriveScope) => void;
 };
 
 const DEFAULT_GATED_PARITY_OPTS: GatedDriveOpts = {
     gate: realSandboxGate,
-    drive: (analysis, currentAnalysisId) => void driveProfileParity(analysis, currentAnalysisId),
+    drive: (analysis, scope) => void driveProfileParity(analysis, scope),
 };
 
 const DEFAULT_GATED_FORCE_OPTS: GatedDriveOpts = {
     gate: realSandboxGate,
-    drive: (analysis, currentAnalysisId) => void driveForceReprofile(analysis, currentAnalysisId),
+    drive: (analysis, scope) => void driveForceReprofile(analysis, scope),
 };
 
 /**
@@ -84,17 +92,17 @@ const DEFAULT_GATED_FORCE_OPTS: GatedDriveOpts = {
  * {@link driveProfileParity}. A blocked hold drops the drive with its reason already reported. The
  * chat itself stays open — only this sandbox-making action waits (the package-store-transfers spec).
  */
-export function gatedProfileParity(analysis: Analysis, currentAnalysisId: () => string | null, opts: GatedDriveOpts = DEFAULT_GATED_PARITY_OPTS): void {
+export function gatedProfileParity(analysis: Analysis, scope: DriveScope, opts: GatedDriveOpts = DEFAULT_GATED_PARITY_OPTS): void {
     void opts.gate().then((verdict) => {
         // A swap during the wait is caught again by `driveProfileParity`'s own guards.
-        if (verdict === "ready") opts.drive(analysis, currentAnalysisId);
+        if (verdict === "ready") opts.drive(analysis, scope);
     });
 }
 
 /** The deliberate re-profile behind the same hold — the force twin of {@link gatedProfileParity}. */
-export function gatedForceReprofile(analysis: Analysis, currentAnalysisId: () => string | null, opts: GatedDriveOpts = DEFAULT_GATED_FORCE_OPTS): void {
+export function gatedForceReprofile(analysis: Analysis, scope: DriveScope, opts: GatedDriveOpts = DEFAULT_GATED_FORCE_OPTS): void {
     void opts.gate().then((verdict) => {
-        if (verdict === "ready") opts.drive(analysis, currentAnalysisId);
+        if (verdict === "ready") opts.drive(analysis, scope);
     });
 }
 
@@ -129,7 +137,7 @@ export function watchProfileParity(workspace: Workspace, opts: ParityWatchOpts =
                 lastTriggeredAnalysisId = analysisId;
                 // Hand the driver a LIVE read of the open analysis (not the captured `analysis`) so it
                 // can detect a mid-check swap when its request resolves — see `driveProfileParity`.
-                opts.drive(analysis, () => workspace.analysis?.id ?? null);
+                opts.drive(analysis, { currentAnalysisId: () => workspace.analysis?.id ?? null, threadId: workspace.sessionId ?? undefined });
             },
         ),
     );
@@ -156,7 +164,7 @@ export function watchProfileParity(workspace: Workspace, opts: ParityWatchOpts =
         if (!(prev.status === "running" && settled && prev.analysisId === analysisId)) return;
         const analysis = workspace.analysis;
         if (bootState().phase !== "ready" || !analysis) return;
-        opts.drive(analysis, () => workspace.analysis?.id ?? null);
+        opts.drive(analysis, { currentAnalysisId: () => workspace.analysis?.id ?? null, threadId: workspace.sessionId ?? undefined });
     });
 }
 
@@ -171,22 +179,12 @@ function couldNotStartNotice(analysis: Analysis, reason: string): Notice {
 }
 
 /**
- * The open session when it is a thread of the analysis with a row, else `undefined`. The profile that a drive starts
- * for it ends with an item in its inbox. During a swap the rail can still hold a thread of the previous analysis,
- * which the drive of the new analysis must not name.
- */
-export function openThreadOf(analysisId: string): string | undefined {
-    const snapshot = openThread();
-    return snapshot.kind === "loaded" && snapshot.thread.resourceId === analysisId ? snapshot.thread.id : undefined;
-}
-
-/**
  * The parity driver's effectful edges, injectable so the outcome→side-effect mapping is unit-testable
  * offline. Production callers omit the argument and get the real edges.
  */
 export type ParityDriverOpts = {
     /** The chat-open drive: materialize, never re-profile. Real: `GET {A}/chat-context`. */
-    readonly check: (analysisId: string) => ResultAsync<ChatContext, ClientError>;
+    readonly check: (analysisId: string, threadId: string | undefined) => ResultAsync<ChatContext, ClientError>;
     /** Re-read the sidebar's snapshots for an analysis. Real: {@link refreshSidebarData}. */
     readonly refreshSidebar: (analysisId: string) => Promise<void>;
     /** Raise a transient toast. Real: {@link notify}. Injected so the swap-guard test can observe it. */
@@ -194,7 +192,7 @@ export type ParityDriverOpts = {
 };
 
 const DEFAULT_PARITY_DRIVER_OPTS: ParityDriverOpts = {
-    check: (analysisId) => fetchChatContext(analysisId, openThreadOf(analysisId)),
+    check: (analysisId, threadId) => fetchChatContext(analysisId, threadId),
     refreshSidebar: refreshSidebarData,
     notify,
 };
@@ -204,7 +202,7 @@ const DEFAULT_PARITY_DRIVER_OPTS: ParityDriverOpts = {
  * channel; managed-parity skips stay silent. Exported for the unit test — production calls it via
  * {@link watchProfileParity} with the real edges.
  *
- * `currentAnalysisId` is a LIVE read of the open analysis. The drive stages the analysis's inputs
+ * `scope.currentAnalysisId` is a LIVE read of the open analysis. The drive stages the analysis's inputs
  * (hundreds of ms, or longer), during which the user can swap analyses. `refreshSidebarData`'s
  * generation token is last-STARTED-wins, not analysis-keyed, so poking it with this now-stale captured
  * id would tear the OLD analysis's snapshots into the shared store the user is viewing for the NEW one —
@@ -214,13 +212,13 @@ const DEFAULT_PARITY_DRIVER_OPTS: ParityDriverOpts = {
  */
 export async function driveProfileParity(
     analysis: Analysis,
-    currentAnalysisId: () => string | null,
+    scope: DriveScope,
     opts: ParityDriverOpts = DEFAULT_PARITY_DRIVER_OPTS,
 ): Promise<void> {
     // A drive that waited on the transfer hold while the user swapped away is not asked for at all.
-    if (currentAnalysisId() !== analysis.id) return;
-    const context = await opts.check(analysis.id);
-    if (currentAnalysisId() !== analysis.id) return;
+    if (scope.currentAnalysisId() !== analysis.id) return;
+    const context = await opts.check(analysis.id, scope.threadId);
+    if (scope.currentAnalysisId() !== analysis.id) return;
     context.match(
         (body) => applyParityOutcome(analysis, body.parity, opts),
         (e) => opts.notify(couldNotStartNotice(analysis, describeClientError(e))),
@@ -289,7 +287,7 @@ function applyParityOutcome(analysis: Analysis, outcome: ProfileOutcome, opts: P
  */
 export type ForceDriverOpts = {
     /** Ask for the deliberate re-profile. Real: `POST {A}/data-profile/rerun`. */
-    readonly force: (analysisId: string) => ResultAsync<ProfileRerunResult, ClientError>;
+    readonly force: (analysisId: string, threadId: string | undefined) => ResultAsync<ProfileRerunResult, ClientError>;
     /** Re-read the sidebar's snapshots for an analysis. Real: {@link refreshSidebarData}. */
     readonly refreshSidebar: (analysisId: string) => Promise<void>;
     /** Raise a transient toast. Real: {@link notify}. */
@@ -297,7 +295,7 @@ export type ForceDriverOpts = {
 };
 
 const DEFAULT_FORCE_DRIVER_OPTS: ForceDriverOpts = {
-    force: (analysisId) => rerunDataProfile(analysisId, openThreadOf(analysisId)),
+    force: (analysisId, threadId) => rerunDataProfile(analysisId, threadId),
     refreshSidebar: refreshSidebarData,
     notify,
 };
@@ -311,11 +309,11 @@ const DEFAULT_FORCE_DRIVER_OPTS: ForceDriverOpts = {
  */
 export async function driveForceReprofile(
     analysis: Analysis,
-    currentAnalysisId: () => string | null,
+    scope: DriveScope,
     opts: ForceDriverOpts = DEFAULT_FORCE_DRIVER_OPTS,
 ): Promise<void> {
-    const result = await opts.force(analysis.id);
-    if (currentAnalysisId() !== analysis.id) return;
+    const result = await opts.force(analysis.id, scope.threadId);
+    if (scope.currentAnalysisId() !== analysis.id) return;
     if (result.isErr()) {
         opts.notify(couldNotStartNotice(analysis, describeClientError(result.error)));
         return;

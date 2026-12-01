@@ -726,7 +726,7 @@ export function App(props: AppProps): JSX.Element {
                               label: "re-profile",
                               enabled: canReprofile,
                               onAction: () => {
-                                  gatedForceReprofile(analysis, () => workspace.analysis?.id ?? null);
+                                  gatedForceReprofile(analysis, { currentAnalysisId: () => workspace.analysis?.id ?? null, threadId: workspace.sessionId ?? undefined });
                                   dialogClose();
                               },
                           }
