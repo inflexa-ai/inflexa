@@ -204,9 +204,7 @@ describe("createConversationAgent", () => {
 
     test("the prompt and the tool description point to the analogy block, and ask for a summary in the reply", async () => {
         const agent = await buildAgent();
-        const description = collapseWhitespace(
-            [...agent.tools, ...(agent.scriptTools ?? [])].find((tool) => tool.id === "start_agent")?.description ?? "",
-        );
+        const description = collapseWhitespace([...agent.tools, ...(agent.scriptTools ?? [])].find((tool) => tool.id === "start_agent")?.description ?? "");
         const prompt = collapseWhitespace(agent.systemPrompt);
 
         expect(prompt).toContain("The analogy block shows the full report to the user, thus do not copy the report into your reply");
