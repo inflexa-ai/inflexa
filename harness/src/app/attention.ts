@@ -21,6 +21,11 @@ export type Attention = {
     readonly since: string;
     /** The title of the held item, the title of the ask, or the cause of the pause. */
     readonly what: string;
+    /**
+     * The `id` of the background item of the thread that waits on the ask or the pause: a promoted sub-agent whose
+     * workflow, or a workflow under it, asks or pauses. Absent when the turn itself waits, and for `results`.
+     */
+    readonly workId?: string;
 };
 
 /** The threads that the attention of an analysis gives at most. */
@@ -31,21 +36,35 @@ export const ATTENTION_THREADS_LIMIT = 50;
  * partial index on the pending asks, the index on the thread of the paused work, and the key of the thread serve it.
  */
 function attentionSql(thread: string): string {
-    return `SELECT reason, since, what, item FROM (
-        SELECT 1 AS rank, 'approval' AS reason, asks.created_at::timestamptz AS since, asks.title AS what, NULL::json AS item
+    return `SELECT reason, since, what, item, work_id FROM (
+        SELECT 1 AS rank, 'approval' AS reason, asks.created_at::timestamptz AS since, asks.title AS what, NULL::json AS item,
+               ${backgroundItemOf(thread, "asks.workflow_id")} AS work_id
           FROM cortex_asks asks WHERE asks.status = 'pending' AND asks.thread_id = ${thread}
         UNION ALL
         SELECT 2, 'approval', pauses.paused_at,
                CASE WHEN pauses.state = 'retrying' THEN 'retry' WHEN pauses.cause->>'kind' = 'host' THEN pauses.cause->>'reason' ELSE pauses.cause->>'kind' END,
-               NULL::json
+               NULL::json, ${backgroundItemOf(thread, "pauses.workflow_id")}
           FROM cortex_paused_work pauses WHERE pauses.thread_id = ${thread}
         UNION ALL
         SELECT 3, 'results', marks.waits_for_person_since, NULL,
                (SELECT row_to_json(newest) FROM (
                     SELECT item_id, thread_id, seq, kind, source, wake, priority, coalesce_key, payload, payload_ref, count
-                      FROM cortex_inbox_items WHERE thread_id = ${thread} AND state = 'new' ORDER BY seq DESC LIMIT 1) newest)
+                      FROM cortex_inbox_items WHERE thread_id = ${thread} AND state = 'new' ORDER BY seq DESC LIMIT 1) newest),
+               NULL::text
           FROM cortex_analysis_threads marks WHERE marks.thread_id = ${thread} AND marks.waits_for_person_since IS NOT NULL
       ) candidates ORDER BY rank, since LIMIT 1`;
+}
+
+/**
+ * The id of the running background call of the thread whose child workflow is the workflow `workflow`, or an ancestor
+ * of it: a child of a child has the id of its parent and a suffix. The partial index on the live calls of a thread
+ * serves it, thus its cost grows with the running calls of the thread.
+ */
+function backgroundItemOf(thread: string, workflow: string): string {
+    return `(SELECT calls.call_id FROM cortex_background_calls calls
+              WHERE calls.thread_id = ${thread} AND calls.state = 'running' AND calls.child_workflow_id IS NOT NULL
+                AND (${workflow} = calls.child_workflow_id OR starts_with(${workflow}, calls.child_workflow_id || '-'))
+              ORDER BY length(calls.child_workflow_id) DESC LIMIT 1)`;
 }
 
 const AttentionRowSchema = z.object({
@@ -53,11 +72,15 @@ const AttentionRowSchema = z.object({
     since: z.date(),
     what: z.string().nullable(),
     item: z.looseObject({}).nullable(),
+    work_id: z.string().nullable(),
 });
 
 function attentionOf(row: unknown, kinds: KindRegistry): Attention {
     const parsed = AttentionRowSchema.parse(row);
-    if (parsed.reason === "approval") return { reason: "approval", since: parsed.since.toISOString(), what: parsed.what ?? "" };
+    if (parsed.reason === "approval") {
+        const approval: Attention = { reason: "approval", since: parsed.since.toISOString(), what: parsed.what ?? "" };
+        return parsed.work_id === null ? approval : { ...approval, workId: parsed.work_id };
+    }
     const item = parsed.item === null ? undefined : itemOf(parsed.item);
     const entry = item === undefined ? undefined : kinds.entryOf(item.kind);
     const what = item === undefined ? "" : entry === undefined ? item.kind : entry.display(item).title;
