@@ -6,7 +6,6 @@ import type { JSX } from "solid-js";
 import { DEFAULT_THEME_ID, GLYPHS, themes } from "../../../lib/design_system.ts";
 import { setTheme } from "../../theme.ts";
 import { MessageBlock } from "../message_block.tsx";
-import { clearAgentInstances, setAgentInstances } from "../../hooks/agents.ts";
 import { formatTokenFigure } from "../../../lib/usage_format.ts";
 import { spanFg } from "../../../test_support/tui.ts";
 import { WithTerminalSize } from "../../../test_support/terminal_size.tsx";
@@ -20,7 +19,9 @@ import type { Part } from "../../../types/session.ts";
 const LIGHT = "github-light";
 
 /** An assistant turn with one body part; the header props under test are passed straight through. */
-function renderAssistant(header: { interrupted?: boolean; durationMs?: number; turnUsage?: TokenUsageRollup } = {}): ReturnType<typeof testRender> {
+function renderAssistant(
+    header: { interrupted?: boolean; durationMs?: number; turnUsage?: TokenUsageRollup } = {},
+): ReturnType<typeof testRender> {
     const parts: Part[] = [{ type: "text", text: "an answer that began" }];
     return testRender(
         () => (
@@ -72,12 +73,26 @@ describe("MessageBlock interrupted marker", () => {
 describe("MessageBlock delivery suffix", () => {
     afterEach(() => setTheme(DEFAULT_THEME_ID));
 
-    function renderUser(delivery: "sending" | "queued" | "taken" | "not_delivered" | undefined): ReturnType<typeof testRender> {
+    function renderUser(
+        delivery: "sending" | "queued" | "taken" | "not_delivered" | undefined,
+    ): ReturnType<typeof testRender> {
         const parts: Part[] = [{ type: "text", text: "also check the QC" }];
-        return testRender(() => <MessageBlock index={2} role="user" parts={parts} delivery={delivery} streamPartId={() => null} streamText={() => ""} />, {
-            width: 60,
-            height: 8,
-        });
+        return testRender(
+            () => (
+                <MessageBlock
+                    index={2}
+                    role="user"
+                    parts={parts}
+                    delivery={delivery}
+                    streamPartId={() => null}
+                    streamText={() => ""}
+                />
+            ),
+            {
+                width: 60,
+                height: 8,
+            },
+        );
     }
 
     test("a queued message carries a muted `queued` suffix, and a failed post a `not delivered` suffix in the error role", async () => {
@@ -118,7 +133,9 @@ describe("MessageBlock delivery suffix", () => {
         );
         try {
             await setup.renderOnce();
-            expect(setup.captureCharFrame()).toContain(`queued ${GLYPHS.middot} ctrl+x enter sends now ${GLYPHS.middot} up withdraws`);
+            expect(setup.captureCharFrame()).toContain(
+                `queued ${GLYPHS.middot} ctrl+x enter sends now ${GLYPHS.middot} up withdraws`,
+            );
         } finally {
             setup.renderer.destroy();
         }
@@ -128,7 +145,16 @@ describe("MessageBlock delivery suffix", () => {
         setTheme(LIGHT);
         const parts: Part[] = [{ type: "text", text: "The run ended." }];
         const setup = await testRender(
-            () => <MessageBlock index={5} role="assistant" origin="notification" parts={parts} streamPartId={() => null} streamText={() => ""} />,
+            () => (
+                <MessageBlock
+                    index={5}
+                    role="assistant"
+                    origin="notification"
+                    parts={parts}
+                    streamPartId={() => null}
+                    streamText={() => ""}
+                />
+            ),
             { width: 80, height: 8 },
         );
         try {
@@ -145,7 +171,8 @@ describe("MessageBlock delivery suffix", () => {
         try {
             await setup.renderOnce();
             const frame = setup.captureCharFrame();
-            for (const word of ["sending", "queued", "taken", "delivered"]) expect(frame).not.toContain(word);
+            for (const word of ["sending", "queued", "taken", "delivered"])
+                expect(frame).not.toContain(word);
         } finally {
             setup.renderer.destroy();
         }
@@ -240,46 +267,72 @@ describe("MessageBlock turn-usage figures", () => {
 describe("MessageBlock agent lines", () => {
     afterEach(() => setTheme(DEFAULT_THEME_ID));
 
-    async function frameOf(block: () => JSX.Element): Promise<{ frame: string; setup: Awaited<ReturnType<typeof testRender>> }> {
-        const setup = await testRender(() => <WithTerminalSize>{block()}</WithTerminalSize>, { width: 80, height: 8 });
+    async function frameOf(
+        block: () => JSX.Element,
+    ): Promise<{ frame: string; setup: Awaited<ReturnType<typeof testRender>> }> {
+        const setup = await testRender(() => <WithTerminalSize>{block()}</WithTerminalSize>, {
+            width: 80,
+            height: 8,
+        });
         await setup.renderOnce();
         return { frame: setup.captureCharFrame(), setup };
     }
 
     function call(over: Partial<Extract<Part, { type: "tool-call" }>>): Part {
-        return { type: "tool-call", toolCallId: "call-1", toolName: "generate_plan", ...over };
+        return {
+            type: "tool-call",
+            toolCallId: "call-1",
+            toolName: "send_to_agent",
+            detail: "planner-1: Add a QC step.",
+            ...over,
+        };
     }
 
-    test("a call that sends to the planner is one quiet line with the state of the planner and its latest note", async () => {
+    test("a message to the planner is one quiet line with the state of the planner and its latest note", async () => {
         setTheme(LIGHT);
         const { frame, setup } = await frameOf(() => (
             <MessageBlock
                 index={1}
                 role="assistant"
-                parts={[call({ outcome: "backgrounded", backgroundState: "running", activity: "reads the data profile" })]}
+                parts={[
+                    call({
+                        outcome: "backgrounded",
+                        backgroundState: "running",
+                        activity: "reads the data profile",
+                    }),
+                ]}
                 streamPartId={() => null}
                 streamText={() => ""}
             />
         ));
         try {
-            expect(frame).toContain(`${GLYPHS.arrowRight} asked the planner ${GLYPHS.middot} works`);
+            expect(frame).toContain(
+                `${GLYPHS.arrowRight} asked the planner-1 ${GLYPHS.middot} works`,
+            );
             expect(frame).toContain("reads the data profile");
-            expect(frame).not.toContain("generate_plan");
-            const fg = spanFg(setup, "asked the planner");
+            expect(frame).not.toContain("send_to_agent");
+            const fg = spanFg(setup, "asked the planner-1");
             expect(fg && parseColor(themes[LIGHT].colors.fgMuted).equals(fg)).toBe(true);
         } finally {
             setup.renderer.destroy();
         }
     });
 
-    test("a call that ended at once answered the planner, a report ends the line, and an error keeps the tool block", async () => {
+    test("a message that ended at once messaged the planner, a start names the role, and an error keeps the tool block", async () => {
         const { frame, setup } = await frameOf(() => (
             <MessageBlock
                 index={1}
                 role="assistant"
                 parts={[
                     call({ toolCallId: "c1", outcome: "ok" }),
-                    call({ toolCallId: "c2", toolName: "generate_analogy_report", outcome: "backgrounded", backgroundState: "done", activity: "stale" }),
+                    call({
+                        toolCallId: "c2",
+                        toolName: "start_agent",
+                        detail: "analogy: Find analogies.",
+                        outcome: "backgrounded",
+                        backgroundState: "done",
+                        activity: "stale",
+                    }),
                     call({ toolCallId: "c3", outcome: "error" }),
                 ]}
                 streamPartId={() => null}
@@ -287,22 +340,32 @@ describe("MessageBlock agent lines", () => {
             />
         ));
         try {
-            expect(frame).toContain(`${GLYPHS.arrowRight} answered the planner`);
-            expect(frame).toContain(`${GLYPHS.arrowRight} asked the analogy ${GLYPHS.middot} reported`);
+            expect(frame).toContain(`${GLYPHS.arrowRight} messaged the planner-1`);
+            expect(frame).toContain(
+                `${GLYPHS.arrowRight} started the analogy agent ${GLYPHS.middot} reported`,
+            );
             expect(frame).not.toContain("stale");
-            expect(frame).toContain("generate_plan");
+            expect(frame).toContain("send_to_agent");
         } finally {
             setup.renderer.destroy();
         }
     });
 
-    test("a call line and a report line name the handle of the instance from the agent list", async () => {
-        setAgentInstances([{ handle: "planner:deep", kind: "planner", threadId: "planner-2", state: "working", generation: 0 }]);
+    test("a call line names the handle of its message, and a report line names the handle of the header of its report", async () => {
         const call = await frameOf(() => (
             <MessageBlock
                 index={1}
                 role="assistant"
-                parts={[{ type: "tool-call", toolCallId: "c1", toolName: "generate_plan", outcome: "backgrounded", backgroundState: "running" }]}
+                parts={[
+                    {
+                        type: "tool-call",
+                        toolCallId: "c1",
+                        toolName: "send_to_agent",
+                        detail: "planner-2: Use a paired design.",
+                        outcome: "backgrounded",
+                        backgroundState: "running",
+                    },
+                ]}
                 streamPartId={() => null}
                 streamText={() => ""}
             />
@@ -312,16 +375,20 @@ describe("MessageBlock agent lines", () => {
                 index={0}
                 role="system"
                 notification={{ kind: "call.done", itemId: "call.done:1" }}
-                parts={[{ type: "text", text: "generate_plan finished\n{}" }]}
+                parts={[
+                    {
+                        type: "text",
+                        text: "send_to_agent finished\n[from planner-2, report, generation 3] This message comes from an agent.",
+                    },
+                ]}
                 streamPartId={() => null}
                 streamText={() => ""}
             />
         ));
         try {
-            expect(call.frame).toContain("asked the planner:deep");
-            expect(report.frame).toContain("the planner:deep reported");
+            expect(call.frame).toContain("asked the planner-2");
+            expect(report.frame).toContain("the planner-2 reported");
         } finally {
-            clearAgentInstances();
             call.setup.renderer.destroy();
             report.setup.renderer.destroy();
         }
@@ -340,13 +407,20 @@ describe("MessageBlock agent lines", () => {
                     streamText={() => ""}
                 />
             );
-        const ask = await frameOf(notice("agent.ask", "planner asks\nWhich organism?"));
-        const report = await frameOf(notice("call.done", 'generate_plan finished\n{"event":"plan_complete"}'));
-        const progress = await frameOf(notice("agent.progress", "planner works\nreads the profile"));
+        const ask = await frameOf(notice("agent.ask", "planner-1 asks\nWhich organism?"));
+        const report = await frameOf(
+            notice(
+                "call.done",
+                'start_agent finished\n[from planner-1, report, generation 1] This message comes from an agent.\n{"event":"plan_complete"}',
+            ),
+        );
+        const progress = await frameOf(
+            notice("agent.progress", "planner works\nreads the profile"),
+        );
         const other = await frameOf(notice("call.done", "execute_command finished\nexit 0"));
         try {
-            expect(ask.frame).toContain(`${GLYPHS.arrowLeft} the planner asks: Which organism?`);
-            expect(report.frame).toContain(`${GLYPHS.arrowLeft} the planner reported`);
+            expect(ask.frame).toContain(`${GLYPHS.arrowLeft} the planner-1 asks: Which organism?`);
+            expect(report.frame).toContain(`${GLYPHS.arrowLeft} the planner-1 reported`);
             expect(report.frame).not.toContain("plan_complete");
             expect(progress.frame.trim()).toBe("");
             // Each other notification keeps the rule of a system entry, and its markdown body paints after the first frame.

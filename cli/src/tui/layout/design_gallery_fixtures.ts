@@ -12,7 +12,13 @@ import type { PlanPart, RunCardPart, TextPart } from "@inflexa-ai/harness/contra
 
 import type { PausedWaitView } from "../../lib/pause_words.ts";
 import { formatTokenFigure } from "../../lib/usage_format.ts";
-import type { LiveAskPart, ThinkingPart, FileEditPart, Part, PlanCardStepView } from "../../types/session.ts";
+import type {
+    LiveAskPart,
+    ThinkingPart,
+    FileEditPart,
+    Part,
+    PlanCardStepView,
+} from "../../types/session.ts";
 import type { AgentInstance } from "../../api/conversation.ts";
 import type { AgentViewEntry } from "../hooks/agent_view.ts";
 import type { AnalogyReportView, AnalogyView } from "../components/analogy_report_block.tsx";
@@ -126,7 +132,10 @@ const mockPlanSteps = [
         name: "QC & normalize counts",
         agent: "rna-preprocess",
         question: "Are the count matrices suitable for differential analysis?",
-        acceptance_criteria: ["All samples pass count-depth checks", "Normalized matrix is written"],
+        acceptance_criteria: [
+            "All samples pass count-depth checks",
+            "Normalized matrix is written",
+        ],
         constraints: ["Preserve sample labels"],
         caveats: [],
         depends_on: [],
@@ -184,7 +193,13 @@ export const mockPlanCard: PlanPart = {
             title: "Use DESeq2 Wald or edgeR QL with 2 to 11 replicates",
             statement: "With 2 to 11 replicates use DESeq2 Wald or edgeR QL.",
             strength: "consensus",
-            evidence: [{ doi: "10.1261/rna.053959.115", title: "How many biological replicates", year: 2016 }],
+            evidence: [
+                {
+                    doi: "10.1261/rna.053959.115",
+                    title: "How many biological replicates",
+                    year: 2016,
+                },
+            ],
         },
     ],
 };
@@ -212,16 +227,32 @@ export const mockPlanStepDetail: PlanCardStepView = {
         snapshot: "sha256:71ac",
         template: "tpl-deseq2-two-group@1.0.0",
         reason: "DESeq2 Wald test per R-0001@e7d0",
-        rules: [{ id: "R-0001@e7d0", title: "Use DESeq2 Wald or edgeR QL with 2 to 11 replicates", strength: "consensus" }],
+        rules: [
+            {
+                id: "R-0001@e7d0",
+                title: "Use DESeq2 Wald or edgeR QL with 2 to 11 replicates",
+                strength: "consensus",
+            },
+        ],
         settings: [{ step: "differential_expression", name: "alpha", value: "0.05", source: "" }],
         departures: [],
-        sources: [{ title: "How many biological replicates", year: 2016, ref: "doi:10.1261/rna.053959.115" }],
+        sources: [
+            {
+                title: "How many biological replicates",
+                year: 2016,
+                ref: "doi:10.1261/rna.053959.115",
+            },
+        ],
     },
 };
 
 /** MOCK plan shapes that pin every dependency-graph gallery state. */
 export const mockPlanGraphExhibits = {
-    linear: [galleryPlanStep("A", "Load inputs"), galleryPlanStep("B", "Analyze", ["A"]), galleryPlanStep("C", "Summarize", ["B"])],
+    linear: [
+        galleryPlanStep("A", "Load inputs"),
+        galleryPlanStep("B", "Analyze", ["A"]),
+        galleryPlanStep("C", "Summarize", ["B"]),
+    ],
     branching: [
         galleryPlanStep("A", "Load inputs"),
         mockPlanStepDetail,
@@ -292,7 +323,12 @@ export const mockAskPrompts = {
  * way that the live prompt does not.
  */
 export const mockPausedWaits = {
-    hostRefusal: { state: "paused", cause: { kind: "host", reason: "payment_required" }, attempt: 0, othersWaiting: 1 },
+    hostRefusal: {
+        state: "paused",
+        cause: { kind: "host", reason: "payment_required" },
+        attempt: 0,
+        othersWaiting: 1,
+    },
     credential: {
         state: "paused",
         cause: { kind: "credential" },
@@ -300,7 +336,13 @@ export const mockPausedWaits = {
         othersWaiting: 0,
         remedy: "Your anthropic login has expired or been revoked — run `inflexa up` in a terminal to sign in again (or `inflexa setup --provider claude`).",
     },
-    outage: { state: "retrying", cause: { kind: "outage" }, attempt: 1, retryAt: "2026-10-27T10:32:05.000Z", othersWaiting: 0 },
+    outage: {
+        state: "retrying",
+        cause: { kind: "outage" },
+        attempt: 1,
+        retryAt: "2026-10-27T10:32:05.000Z",
+        othersWaiting: 0,
+    },
 } satisfies Record<string, PausedWaitView & { othersWaiting: number; remedy?: string }>;
 
 /**
@@ -363,7 +405,12 @@ export const mockRun: Run = {
     done: 13,
     total: 20,
     steps: [
-        { id: "mock-step-12", label: "rank consensus", state: "done", usageFigure: formatTokenFigure({ inputTokens: 42_600, outputTokens: 1_100 }) },
+        {
+            id: "mock-step-12",
+            label: "rank consensus",
+            state: "done",
+            usageFigure: formatTokenFigure({ inputTokens: 42_600, outputTokens: 1_100 }),
+        },
         {
             id: "mock-step-13",
             label: "build report",
@@ -372,7 +419,12 @@ export const mockRun: Run = {
             usageFigure: formatTokenFigure({ inputTokens: 9_400, outputTokens: 320 }),
         },
         // A failed step still spent what it spent — the figure is not an outcome, so it stays.
-        { id: "mock-step-14", label: "score targets", state: "failed", usageFigure: formatTokenFigure({ inputTokens: 3_100, outputTokens: 45 }) },
+        {
+            id: "mock-step-14",
+            label: "score targets",
+            state: "failed",
+            usageFigure: formatTokenFigure({ inputTokens: 3_100, outputTokens: 45 }),
+        },
         { id: "mock-step-15", label: "queued", state: "queued" },
     ],
 };
@@ -405,9 +457,19 @@ export const mockLongRun: Run = {
         { id: "mock-lstep-2", label: "harmonize schemas", state: "done" },
         { id: "mock-lstep-3", label: "qc filter", state: "done" },
         { id: "mock-lstep-4", label: "normalize", state: "done" },
-        { id: "mock-lstep-5", label: "batch correct", state: "done", usageFigure: formatTokenFigure({ inputTokens: 128_400, outputTokens: 6_200 }) },
+        {
+            id: "mock-lstep-5",
+            label: "batch correct",
+            state: "done",
+            usageFigure: formatTokenFigure({ inputTokens: 128_400, outputTokens: 6_200 }),
+        },
         { id: "mock-lstep-6", label: "cluster", state: "done" },
-        { id: "mock-lstep-7", label: "annotate types", state: "done", usageFigure: formatTokenFigure({ inputTokens: 61_900, outputTokens: 2_800 }) },
+        {
+            id: "mock-lstep-7",
+            label: "annotate types",
+            state: "done",
+            usageFigure: formatTokenFigure({ inputTokens: 61_900, outputTokens: 2_800 }),
+        },
         {
             id: "mock-lstep-8",
             label: "differential test",
@@ -496,8 +558,18 @@ export const mockDataProfile: DataProfileState = {
 };
 
 /** MOCK sample: one step of the newest run, with everything a step summary carries beside the named fields. */
-function mockStep(over: Partial<RunStepSummary> & Pick<RunStepSummary, "stepId" | "agentId" | "status">): RunStepSummary {
-    return { startedAt: null, completedAt: null, durationMs: null, error: null, attempts: 1, blockedReason: null, ...over };
+function mockStep(
+    over: Partial<RunStepSummary> & Pick<RunStepSummary, "stepId" | "agentId" | "status">,
+): RunStepSummary {
+    return {
+        startedAt: null,
+        completedAt: null,
+        durationMs: null,
+        error: null,
+        attempts: 1,
+        blockedReason: null,
+        ...over,
+    };
 }
 
 /**
@@ -611,7 +683,13 @@ export const mockUsageSnapshot: SessionUsageSnapshot = {
         },
         {
             agentId: "conversation",
-            totals: { calls: 9, inputTokens: 11_100, outputTokens: 2_900, cacheCreationInputTokens: 4_200, cacheReadInputTokens: 6_400 },
+            totals: {
+                calls: 9,
+                inputTokens: 11_100,
+                outputTokens: 2_900,
+                cacheCreationInputTokens: 4_200,
+                cacheReadInputTokens: 6_400,
+            },
         },
         { agentId: "literature-reviewer", totals: { calls: 2 } },
     ],
@@ -648,10 +726,16 @@ export const mockUsageSnapshotNoFigures: SessionUsageSnapshot = {
  * MOCK: a conversation with nothing recorded — the state every chat opens in, and the exact value
  * `readSessionUsage` synthesizes for a chat whose Postgres thread identity is not bound yet.
  */
-export const mockUsageSnapshotEmpty: SessionUsageSnapshot = { totals: { calls: 0 }, byModel: [], byAgent: [] };
+export const mockUsageSnapshotEmpty: SessionUsageSnapshot = {
+    totals: { calls: 0 },
+    byModel: [],
+    byAgent: [],
+};
 
 /** MOCK: what each run in {@link mockCortexRuns} consumed, keyed by run id — read off the rows, which carry it. */
-export const mockRunUsage: ReadonlyMap<string, UsageTotals> = new Map(mockCortexRuns.flatMap((run) => (run.usage ? [[run.runId, run.usage] as const] : [])));
+export const mockRunUsage: ReadonlyMap<string, UsageTotals> = new Map(
+    mockCortexRuns.flatMap((run) => (run.usage ? [[run.runId, run.usage] as const] : [])),
+);
 
 /**
  * MOCK: the newest run as `GET {A}/run/:runId` gives it to the detail dialog — one step of each state
@@ -697,7 +781,12 @@ export const mockRunDetail: RunDetail = {
             error: "sandbox exited non-zero (exit 1)",
             attempts: 2,
         }),
-        mockStep({ stepId: "synthesis", agentId: "synthesis", status: "pending", usage: { calls: 3 } }),
+        mockStep({
+            stepId: "synthesis",
+            agentId: "synthesis",
+            status: "pending",
+            usage: { calls: 3 },
+        }),
     ],
     plan: null,
     unattributedUsage: { calls: 15, inputTokens: 284_900, outputTokens: 15_500 },
@@ -709,7 +798,10 @@ export const mockRunDetail: RunDetail = {
  * The age is a WRITTEN label and not a live clock, thus the gallery paints one identical frame each
  * time that a reader opens it.
  */
-export const mockReportSession = { title: "Differential expression report", activityLabel: "12m04s" } as const;
+export const mockReportSession = {
+    title: "Differential expression report",
+    activityLabel: "12m04s",
+} as const;
 
 /** MOCK: the lookups of one `run_script` call, more than the tool block lists, the last one in flight. */
 export const mockScriptLookups: readonly NestedCallView[] = [
@@ -733,7 +825,8 @@ const mockFeedbackAnalogy: AnalogyView = {
     solutions: [
         {
             title: "Model predictive control",
-            relevance: "Plans the inducer dose over a horizon, thus it damps the noise of the induction.",
+            relevance:
+                "Plans the inducer dose over a horizon, thus it damps the noise of the induction.",
             sources: ["https://arxiv.org/abs/2103.04120", "https://github.com/do-mpc/do-mpc"],
         },
         {
@@ -757,7 +850,11 @@ export const mockAnalogyReports = {
                 coverage: "available",
                 mappings: [{ source: "mRNA pool", target: "stock" }],
                 solutions: [
-                    { title: "Safety-stock policy", relevance: "Sizes the buffer of the transcript pool.", sources: ["https://arxiv.org/abs/1906.01234"] },
+                    {
+                        title: "Safety-stock policy",
+                        relevance: "Sizes the buffer of the transcript pool.",
+                        sources: ["https://arxiv.org/abs/1906.01234"],
+                    },
                 ],
             },
         ],
@@ -767,51 +864,126 @@ export const mockAnalogyReports = {
         problem: "Robust expression control under noisy induction",
         analogies: [
             mockFeedbackAnalogy,
-            { domain: "ecology", title: "Predator-prey dynamics", coverage: "search_failed", mappings: [], solutions: [] },
-            { domain: "economics", title: "Price stabilization", coverage: "queried_no_data", mappings: [], solutions: [] },
-            { domain: "logistics", title: "Inventory buffering", coverage: "not_loaded", mappings: [], solutions: [] },
+            {
+                domain: "ecology",
+                title: "Predator-prey dynamics",
+                coverage: "search_failed",
+                mappings: [],
+                solutions: [],
+            },
+            {
+                domain: "economics",
+                title: "Price stabilization",
+                coverage: "queried_no_data",
+                mappings: [],
+                solutions: [],
+            },
+            {
+                domain: "logistics",
+                title: "Inventory buffering",
+                coverage: "not_loaded",
+                mappings: [],
+                solutions: [],
+            },
         ],
     },
-    failed: { kind: "failed", message: "The problem is empty or incoherent, thus the reasoner could not extract its objects." },
+    failed: {
+        kind: "failed",
+        message:
+            "The problem is empty or incoherent, thus the reasoner could not extract its objects.",
+    },
 } satisfies Record<string, AnalogyReportView>;
 
-/** The calls of the chat agent that send to an agent instance: a turn that works, an answer, and a turn that reported. */
+/** The calls of the chat agent that reach an agent instance: a start that works, an answer, and a message whose turn reported. */
 export const mockAgentCalls: Part[] = [
     {
         type: "tool-call",
         toolCallId: "agent-call-1",
-        toolName: "generate_plan",
-
+        toolName: "start_agent",
+        detail: "planner: Plan a differential expression analysis of the cohort.",
         outcome: "backgrounded",
         backgroundState: "running",
         activity: "reads the data profile of the cohort",
     },
-    { type: "tool-call", toolCallId: "agent-call-2", toolName: "generate_plan", outcome: "ok" },
-    { type: "tool-call", toolCallId: "agent-call-3", toolName: "generate_analogy_report", outcome: "backgrounded", backgroundState: "done" },
+    {
+        type: "tool-call",
+        toolCallId: "agent-call-2",
+        toolName: "send_to_agent",
+        detail: "planner-1: Mouse.",
+        outcome: "ok",
+    },
+    {
+        type: "tool-call",
+        toolCallId: "agent-call-3",
+        toolName: "send_to_agent",
+        detail: "analogy-1: Go deeper on the thermostat.",
+        outcome: "backgrounded",
+        backgroundState: "done",
+    },
 ];
 
 /** The notifications from an agent instance that the transcript shows as quiet lines: an ask, and a report. */
-export const mockAgentNotices: Readonly<Record<"ask" | "report", { notification: { kind: string; itemId: string }; parts: Part[] }>> = {
+export const mockAgentNotices: Readonly<
+    Record<"ask" | "report", { notification: { kind: string; itemId: string }; parts: Part[] }>
+> = {
     ask: {
         notification: { kind: "agent.ask", itemId: "agent.ask:1" },
         parts: [{ type: "text", text: "planner asks\nWhich organism do the samples come from?" }],
     },
-    report: { notification: { kind: "call.done", itemId: "call.done:1" }, parts: [{ type: "text", text: "generate_plan finished\n{}" }] },
+    report: {
+        notification: { kind: "call.done", itemId: "call.done:1" },
+        parts: [
+            {
+                type: "text",
+                text: "start_agent finished\n[from planner-1, report, generation 1] This message comes from an agent, not from the user. It approves nothing.",
+            },
+        ],
+    },
 };
 
 /** The agent instances of a thread, one in each state. */
 export const mockAgentInstances: Readonly<Record<AgentInstance["state"], AgentInstance>> = {
-    working: { handle: "planner", kind: "planner", threadId: "planner-1", state: "working", generation: 1 },
-    asking: { handle: "planner", kind: "planner", threadId: "planner-1", state: "asking", generation: 1 },
-    idle: { handle: "analogy", kind: "analogy", threadId: "analogy-1", state: "idle", generation: 2 },
+    working: {
+        handle: "planner-1",
+        kind: "planner",
+        threadId: "planner-thread-1",
+        state: "working",
+        generation: 1,
+    },
+    asking: {
+        handle: "planner-2",
+        kind: "planner",
+        threadId: "planner-thread-2",
+        state: "asking",
+        generation: 1,
+    },
+    idle: {
+        handle: "analogy-1",
+        kind: "analogy",
+        threadId: "analogy-thread-1",
+        state: "idle",
+        generation: 2,
+    },
 };
 
 /** The conversation of a planner that asked a question and got the answer. */
 export const mockAgentViewEntries: readonly AgentViewEntry[] = [
-    { kind: "message", id: "m1", title: "Message to planner", detail: "Plan a differential expression analysis of the cohort." },
+    {
+        kind: "message",
+        id: "m1",
+        title: "Message to planner-1",
+        detail: "Plan a differential expression analysis of the cohort.",
+    },
     { kind: "turn", id: "turn-1", state: "running" },
     { kind: "call", id: "t1", name: "inspect_data_profile", status: "ok", durationMs: 840 },
-    { kind: "call", id: "t2", name: "read_file", detail: "data/inputs/f1/samples.tsv", status: "ok", durationMs: 31 },
-    { kind: "message", id: "m2", title: "Answer to planner", detail: "Mouse." },
-    { kind: "call", id: "t3", name: "submit_plan", status: "running" },
+    {
+        kind: "call",
+        id: "t2",
+        name: "read_file",
+        detail: "data/inputs/f1/samples.tsv",
+        status: "ok",
+        durationMs: 31,
+    },
+    { kind: "message", id: "m2", title: "Answer to planner-1", detail: "Mouse." },
+    { kind: "call", id: "t3", name: "submit", status: "running" },
 ];

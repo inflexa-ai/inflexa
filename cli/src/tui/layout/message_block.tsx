@@ -1,8 +1,17 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import type { Accessor, JSX } from "solid-js";
 import { unwrap } from "solid-js/store";
-import type { AnalogyReportPart, ChatMessage, FileReferencePart, SubAgentActivityEntry, TokenUsageRollup } from "@inflexa-ai/harness/contracts/index.js";
-import { repeatedPlanIndexes, supersededFileReferences } from "@inflexa-ai/harness/contracts/index.js";
+import type {
+    AnalogyReportPart,
+    ChatMessage,
+    FileReferencePart,
+    SubAgentActivityEntry,
+    TokenUsageRollup,
+} from "@inflexa-ai/harness/contracts/index.js";
+import {
+    repeatedPlanIndexes,
+    supersededFileReferences,
+} from "@inflexa-ai/harness/contracts/index.js";
 import type { ToolCallOutcome } from "@inflexa-ai/harness/contracts/chat-events.js";
 
 import { syntaxStyle, theme } from "../theme.ts";
@@ -22,15 +31,27 @@ import { AnalogyReportBlock, type AnalogyReportView } from "../components/analog
 import { Bold, Fg, Italic } from "../components/emphasis.tsx";
 import { useWorkspace } from "../contexts/workspace.ts";
 import { reportChildren } from "../hooks/report_children.ts";
-import { agentKindOfTool, handleOfKind } from "../hooks/agents.ts";
+import { agentTargetOf, reporterOf } from "../hooks/agents.ts";
 import { AgentLine, type AgentLineView } from "../components/agent_line.tsx";
-import { isKnownPart, readFileReference, readPlanCard, readPresentation, type FileReferenceReadout } from "../../modules/harness/chat_printer.ts";
+import {
+    isKnownPart,
+    readFileReference,
+    readPlanCard,
+    readPresentation,
+    type FileReferenceReadout,
+} from "../../modules/harness/chat_printer.ts";
 import type { ResolvedArtifact } from "../../api/artifacts.ts";
 import { resolveArtifacts } from "../../client/artifacts.ts";
 import { openArtifact, openArtifactFolder } from "../hooks/artifacts.ts";
 import { activeRunProgress, runsSnapshot, RUN_STATUS_TERMINAL } from "../hooks/sidebar_live.ts";
 import type { ThreadSummary } from "../../api/conversation.ts";
-import type { LiveAskPart, LiveToolCallPart, MessageDelivery, OpenableEntry, Part } from "../../types/session.ts";
+import type {
+    LiveAskPart,
+    LiveToolCallPart,
+    MessageDelivery,
+    OpenableEntry,
+    Part,
+} from "../../types/session.ts";
 
 /**
  * Resolve a run card's settled state from the sidebar's ledger snapshots, by the `runId` the card
@@ -71,7 +92,12 @@ export function resolveRunCardState(runId: string): RunCardState | undefined {
 }
 
 /** The header suffix of each delivery state of a message. */
-const DELIVERY_LABEL: Record<MessageDelivery, string> = { sending: "sending", queued: "queued", taken: "taken", not_delivered: "not delivered" };
+const DELIVERY_LABEL: Record<MessageDelivery, string> = {
+    sending: "sending",
+    queued: "queued",
+    taken: "taken",
+    not_delivered: "not delivered",
+};
 
 /** Props for {@link MessageBlock}. */
 export type MessageBlockProps = {
@@ -163,7 +189,10 @@ function toolStatus(outcome: ToolCallOutcome | undefined): ToolBlockProps["statu
 type NestedCalls = { readonly nested: NestedCallView[]; readonly dropped: number };
 
 function nestedCallOf(entry: SubAgentActivityEntry): NestedCallView {
-    const durationMs = entry.endedAt === undefined ? undefined : Date.parse(entry.endedAt) - Date.parse(entry.startedAt);
+    const durationMs =
+        entry.endedAt === undefined
+            ? undefined
+            : Date.parse(entry.endedAt) - Date.parse(entry.startedAt);
     return {
         tool: entry.tool,
         label: entry.label,
@@ -183,11 +212,17 @@ function analogyReportViewOf(part: AnalogyReportPart): AnalogyReportView {
             domain: analogy.targetDomain,
             title: analogy.analogyTitle,
             coverage: analogy.coverage,
-            mappings: analogy.objectMappings.map((mapping) => ({ source: mapping.source, target: mapping.target })),
+            mappings: analogy.objectMappings.map((mapping) => ({
+                source: mapping.source,
+                target: mapping.target,
+            })),
             solutions: analogy.solutions.map((solution) => ({
                 title: solution.title,
                 relevance: solution.relevance,
-                sources: [...solution.sources.map((source) => source.url), ...solution.githubRepos.map((repo) => repo.url)],
+                sources: [
+                    ...solution.sources.map((source) => source.url),
+                    ...solution.githubRepos.map((repo) => repo.url),
+                ],
             })),
         })),
     };
@@ -201,7 +236,10 @@ export function nestedCallsByCall(parts: readonly Part[]): ReadonlyMap<string, N
     const byCall = new Map<string, NestedCalls>();
     for (const part of parts) {
         if (!isKnownPart(part) || part.type !== "data-subagent-activity") continue;
-        byCall.set(part.toolCallId, { nested: part.entries.map(nestedCallOf), dropped: part.dropped });
+        byCall.set(part.toolCallId, {
+            nested: part.entries.map(nestedCallOf),
+            dropped: part.dropped,
+        });
     }
     return byCall;
 }
@@ -241,13 +279,14 @@ function MarkdownBody(props: { content: string; paddingLeft: number }): JSX.Elem
 }
 
 /** What an instance did with the call that started its turn, by the state of the background call. */
-const AGENT_CALL_STATE: Readonly<Record<NonNullable<LiveToolCallPart["backgroundState"]>, string>> = {
-    running: "works",
-    done: "reported",
-    failed: "failed",
-    canceled: "stopped",
-    interrupted: "interrupted",
-};
+const AGENT_CALL_STATE: Readonly<Record<NonNullable<LiveToolCallPart["backgroundState"]>, string>> =
+    {
+        running: "works",
+        done: "reported",
+        failed: "failed",
+        canceled: "stopped",
+        interrupted: "interrupted",
+    };
 
 /**
  * The line of a call of the chat agent that sends to an agent instance, or `undefined` for each other call. A call
@@ -255,19 +294,31 @@ const AGENT_CALL_STATE: Readonly<Record<NonNullable<LiveToolCallPart["background
  * background. A refused or a failed call keeps its tool block, because its error is the information.
  */
 export function agentCallLine(part: LiveToolCallPart): AgentLineView | undefined {
-    const kind = agentKindOfTool(part.toolName);
-    if (kind === undefined || part.outcome === "error" || part.outcome === "denied") return undefined;
-    const handle = handleOfKind(kind);
-    if (part.outcome === "ok") return { way: "out", text: `answered the ${handle}` };
+    const target = agentTargetOf(part);
+    if (target === undefined || part.outcome === "error" || part.outcome === "denied")
+        return undefined;
+    if (part.outcome === "ok")
+        return {
+            way: "out",
+            text: target.start ? `started the ${target.name} agent` : `messaged the ${target.name}`,
+        };
     const state = AGENT_CALL_STATE[part.backgroundState ?? "running"];
-    return { way: "out", text: `asked the ${handle}`, state, activity: state === "works" ? part.activity : undefined };
+    return {
+        way: "out",
+        text: target.start ? `started the ${target.name} agent` : `asked the ${target.name}`,
+        state,
+        activity: state === "works" ? part.activity : undefined,
+    };
 }
 
 /**
  * The line of a notification from an agent instance: `null` for a note that the line of its call shows already, and
  * `undefined` for each other notification. The text of a notification is the title of its item, then its detail.
  */
-export function agentNotificationLine(notification: ChatMessage["notification"], text: string): AgentLineView | null | undefined {
+export function agentNotificationLine(
+    notification: ChatMessage["notification"],
+    text: string,
+): AgentLineView | null | undefined {
     if (notification === undefined) return undefined;
     const [title = "", ...rest] = text.split("\n");
     const detail = rest.join(" ").trim();
@@ -277,10 +328,11 @@ export function agentNotificationLine(notification: ChatMessage["notification"],
         case "agent.progress":
             return null;
         case "call.done": {
-            // The harness titles the end of a call `<tool> finished`.
-            const suffix = " finished";
-            const kind = title.endsWith(suffix) ? agentKindOfTool(title.slice(0, -suffix.length)) : undefined;
-            return kind === undefined ? undefined : { way: "in", text: `the ${handleOfKind(kind)} reported` };
+            // The result of a call that ran a turn of an agent starts with the header of its report.
+            const reporter = reporterOf(text);
+            return reporter === undefined
+                ? undefined
+                : { way: "in", text: `the ${reporter} reported` };
         }
         default:
             return undefined;
@@ -302,7 +354,10 @@ export function MessageBlock(props: MessageBlockProps): JSX.Element {
     // was not incurred by the party that sent the message — and a not-yet-finished turn has none.
     const meta = (): string => {
         const assistant = props.role === "assistant";
-        const dur = assistant && props.durationMs !== undefined ? ` ${GLYPHS.middot} ${Date.formatDuration(props.durationMs)}` : "";
+        const dur =
+            assistant && props.durationMs !== undefined
+                ? ` ${GLYPHS.middot} ${Date.formatDuration(props.durationMs)}`
+                : "";
         // The LONG form, unlike the rail's run and step rows. This header runs the full width of the
         // stream and carries three or four facts at most, so it has the cells to spend; and it is the
         // one place a figure appears on EVERY turn, which makes it the place a reader learns to read
@@ -311,7 +366,10 @@ export function MessageBlock(props: MessageBlockProps): JSX.Element {
         // The headline pair only. The rollup's other three quantities are breakdowns, and a breakdown
         // is honest only where there is room to label what it is a breakdown OF — which a one-line
         // header does not have. The formatter yields "" when the provider reported neither.
-        const usage = assistant && props.turnUsage !== undefined ? formatTokenFigureLabelled(props.turnUsage) : "";
+        const usage =
+            assistant && props.turnUsage !== undefined
+                ? formatTokenFigureLabelled(props.turnUsage)
+                : "";
         // Guarded so an unreported turn appends nothing at all — not a separator with empty figures
         // after it, which would read as a measurement that failed to print.
         const spend = usage === "" ? "" : ` ${GLYPHS.middot} ${usage}`;
@@ -327,12 +385,17 @@ export function MessageBlock(props: MessageBlockProps): JSX.Element {
     const queuedHint = (delivery: MessageDelivery): string => {
         const keys = props.queuedKeys;
         if (delivery !== "queued" || keys === undefined) return "";
-        const sendNow = keys.sendNow === undefined ? "" : ` ${GLYPHS.middot} ${keys.sendNow} sends now`;
-        const withdraw = keys.withdraw === undefined ? "" : ` ${GLYPHS.middot} ${keys.withdraw} withdraws`;
+        const sendNow =
+            keys.sendNow === undefined ? "" : ` ${GLYPHS.middot} ${keys.sendNow} sends now`;
+        const withdraw =
+            keys.withdraw === undefined ? "" : ` ${GLYPHS.middot} ${keys.withdraw} withdraws`;
         return `${sendNow}${withdraw}`;
     };
     // A reloaded compaction divider spans the transcript on its own, thus it takes no event rule.
-    const dividerOnly = (): boolean => props.role === "system" && props.parts.length === 1 && props.parts[0]?.type === "data-compaction";
+    const dividerOnly = (): boolean =>
+        props.role === "system" &&
+        props.parts.length === 1 &&
+        props.parts[0]?.type === "data-compaction";
     // A part object never changes in place: each edit of the store gives a fresh object, which `<For>`
     // mounts as a new item. Thus a card reads its part through the shared reader one time, here.
     const nestedByCall = (): ReadonlyMap<string, NestedCalls> => nestedCallsByCall(props.parts);
@@ -353,7 +416,12 @@ export function MessageBlock(props: MessageBlockProps): JSX.Element {
                             // The content switches source: the live `streamText` while the part streams, and
                             // the stored `part.text` once it is flushed.
                             const isStreaming = (): boolean => props.streamPartId() === part.key;
-                            return <MarkdownBody content={isStreaming() ? props.streamText() : part.text} paddingLeft={bodyPadLeft()} />;
+                            return (
+                                <MarkdownBody
+                                    content={isStreaming() ? props.streamText() : part.text}
+                                    paddingLeft={bodyPadLeft()}
+                                />
+                            );
                         }
                         case "thinking":
                             return <ThinkingBlock text={part.text} durationMs={part.durationMs} />;
@@ -372,7 +440,9 @@ export function MessageBlock(props: MessageBlockProps): JSX.Element {
                                                   endedTurn:
                                                       part.backgroundEndedInTurnId === undefined
                                                           ? undefined
-                                                          : props.turnNumberOf?.(part.backgroundEndedInTurnId),
+                                                          : props.turnNumberOf?.(
+                                                                part.backgroundEndedInTurnId,
+                                                            ),
                                               }
                                             : undefined
                                     }
@@ -384,9 +454,21 @@ export function MessageBlock(props: MessageBlockProps): JSX.Element {
                             );
                         }
                         case "file-edit":
-                            return <DiffBlock path={part.path} diff={part.diff} added={part.added} removed={part.removed} />;
+                            return (
+                                <DiffBlock
+                                    path={part.path}
+                                    diff={part.diff}
+                                    added={part.added}
+                                    removed={part.removed}
+                                />
+                            );
                         default:
-                            return <MarkdownBody content={mention(part.type)} paddingLeft={bodyPadLeft()} />;
+                            return (
+                                <MarkdownBody
+                                    content={mention(part.type)}
+                                    paddingLeft={bodyPadLeft()}
+                                />
+                            );
                     }
                 }
                 switch (part.type) {
@@ -394,14 +476,30 @@ export function MessageBlock(props: MessageBlockProps): JSX.Element {
                         const plan = readPlanCard(part);
                         return (
                             <Show when={!repeatedPlans().has(index())}>
-                                <PlanCardBlock planId={plan.planId} title={plan.title} steps={plan.steps} />
+                                <PlanCardBlock
+                                    planId={plan.planId}
+                                    title={plan.title}
+                                    steps={plan.steps}
+                                />
                             </Show>
                         );
                     }
                     case "data-run-card":
-                        return <RunCardBlock runId={part.runId} title={part.title} stepCount={part.stepCount} state={resolveRunCardState(part.runId)} />;
+                        return (
+                            <RunCardBlock
+                                runId={part.runId}
+                                title={part.title}
+                                stepCount={part.stepCount}
+                                state={resolveRunCardState(part.runId)}
+                            />
+                        );
                     case "data-plan-approval":
-                        return <MarkdownBody content={`Approved ${part.planId}.`} paddingLeft={bodyPadLeft()} />;
+                        return (
+                            <MarkdownBody
+                                content={`Approved ${part.planId}.`}
+                                paddingLeft={bodyPadLeft()}
+                            />
+                        );
                     case "data-presentation": {
                         // The reader deep-copies the chart spec, and a store proxy cannot be cloned, thus
                         // the reader gets the plain part that the proxy wraps.
@@ -430,7 +528,13 @@ export function MessageBlock(props: MessageBlockProps): JSX.Element {
                         });
                         return (
                             <Show when={view()}>
-                                {(v): JSX.Element => <OpenableCard title={v().title} entries={v().entries} folderPath={v().folderPath} />}
+                                {(v): JSX.Element => (
+                                    <OpenableCard
+                                        title={v().title}
+                                        entries={v().entries}
+                                        folderPath={v().folderPath}
+                                    />
+                                )}
                             </Show>
                         );
                     }
@@ -440,7 +544,10 @@ export function MessageBlock(props: MessageBlockProps): JSX.Element {
                         return part.threadType === "report" ? (
                             <ReportSessionEntry threadId={part.threadId} />
                         ) : (
-                            <MarkdownBody content={mention(part.type)} paddingLeft={bodyPadLeft()} />
+                            <MarkdownBody
+                                content={mention(part.type)}
+                                paddingLeft={bodyPadLeft()}
+                            />
                         );
                     case "data-compaction":
                         return (
@@ -459,7 +566,9 @@ export function MessageBlock(props: MessageBlockProps): JSX.Element {
                     case "data-subagent-activity":
                         return null;
                     case "data-report-rendered":
-                        return <ReportRenderedEntry title={part.title} renderedAt={part.renderedAt} />;
+                        return (
+                            <ReportRenderedEntry title={part.title} renderedAt={part.renderedAt} />
+                        );
                     // The parts that the conversation has no first-class renderer for: the sidebar parts of a run.
                     case "data-run-started":
                     case "data-dag-state":
@@ -474,7 +583,12 @@ export function MessageBlock(props: MessageBlockProps): JSX.Element {
                     case "data-synthesis-progress":
                     case "data-run-completed":
                     case "data-run-failed":
-                        return <MarkdownBody content={mention(part.type)} paddingLeft={bodyPadLeft()} />;
+                        return (
+                            <MarkdownBody
+                                content={mention(part.type)}
+                                paddingLeft={bodyPadLeft()}
+                            />
+                        );
                     case "data-model-retry":
                         // The header shows a retry of a model request, and the part never lands in a message.
                         return null;
@@ -484,14 +598,22 @@ export function MessageBlock(props: MessageBlockProps): JSX.Element {
                     // The banner of a filtered turn shows a stop.
                     case "data-model-refusal":
                         return part.outcome === "fallback" ? (
-                            <MarkdownBody content={`_Answered by ${part.model}, because the requested model declined._`} paddingLeft={bodyPadLeft()} />
+                            <MarkdownBody
+                                content={`_Answered by ${part.model}, because the requested model declined._`}
+                                paddingLeft={bodyPadLeft()}
+                            />
                         ) : null;
                     default: {
                         // Exhaustive: a new part kind without a case fails the build here. The registry guard
                         // above already routed every type this build does not know to its own rendering, thus
                         // this arm is unreachable at run time and only the `never` assignment does work.
                         const unknownPart: never = part;
-                        return <MarkdownBody content={mention(String(unknownPart))} paddingLeft={bodyPadLeft()} />;
+                        return (
+                            <MarkdownBody
+                                content={mention(String(unknownPart))}
+                                paddingLeft={bodyPadLeft()}
+                            />
+                        );
                     }
                 }
             }}
@@ -499,10 +621,19 @@ export function MessageBlock(props: MessageBlockProps): JSX.Element {
     );
     const agentNotice = (): AgentLineView | null | undefined => {
         const first = props.parts[0];
-        return props.role === "system" && first?.type === "text" ? agentNotificationLine(props.notification, first.text) : undefined;
+        return props.role === "system" && first?.type === "text"
+            ? agentNotificationLine(props.notification, first.text)
+            : undefined;
     };
     return (
-        <Show when={agentNotice() === undefined} fallback={<Show when={agentNotice()}>{(view: Accessor<AgentLineView>) => <AgentLine view={view()} />}</Show>}>
+        <Show
+            when={agentNotice() === undefined}
+            fallback={
+                <Show when={agentNotice()}>
+                    {(view: Accessor<AgentLineView>) => <AgentLine view={view()} />}
+                </Show>
+            }
+        >
             <box width="100%" flexDirection="column" paddingBottom={space.sm}>
                 {/* An event entry carries NEITHER turn marker and no turn number: it is not a turn, and the
             transcript's turn-scoped affordances must not count it. Its whole body renders behind a
@@ -514,8 +645,20 @@ export function MessageBlock(props: MessageBlockProps): JSX.Element {
                     when={props.role === "system"}
                     fallback={
                         <>
-                            <text fg={theme()[props.role === "user" ? MARKERS.you.role : MARKERS.assistant.role]}>
-                                <Bold>{props.role === "user" ? `${MARKERS.you.glyph} You` : `${MARKERS.assistant.glyph} Inflexa`}</Bold>
+                            <text
+                                fg={
+                                    theme()[
+                                        props.role === "user"
+                                            ? MARKERS.you.role
+                                            : MARKERS.assistant.role
+                                    ]
+                                }
+                            >
+                                <Bold>
+                                    {props.role === "user"
+                                        ? `${MARKERS.you.glyph} You`
+                                        : `${MARKERS.assistant.glyph} Inflexa`}
+                                </Bold>
                                 <Fg role="fgMuted">{meta()}</Fg>
                                 {/* Muted suffix marking a turn the user interrupted after it began streaming. It rides the
                             header row, never the fixed gutter, so its separator can be the same registry middot the
@@ -529,7 +672,9 @@ export function MessageBlock(props: MessageBlockProps): JSX.Element {
                                 <Show when={props.delivery}>
                                     {(delivery: Accessor<MessageDelivery>) => (
                                         <Fg
-                                            role={delivery() === "not_delivered" ? "error" : "fgMuted"}
+                                            role={
+                                                delivery() === "not_delivered" ? "error" : "fgMuted"
+                                            }
                                         >{` ${GLYPHS.middot} ${DELIVERY_LABEL[delivery()]}${queuedHint(delivery())}`}</Fg>
                                     )}
                                 </Show>
@@ -538,7 +683,11 @@ export function MessageBlock(props: MessageBlockProps): JSX.Element {
                         shared with the thinking / plan-card / run blocks). The header sits OUTSIDE this box so its
                         gutter marker column never shifts; only the body is indented under the rule. */}
                             <Show when={props.role === "user"} fallback={parts()}>
-                                <box flexDirection="column" border={["left"]} borderColor={theme().user}>
+                                <box
+                                    flexDirection="column"
+                                    border={["left"]}
+                                    borderColor={theme().user}
+                                >
                                     {parts()}
                                 </box>
                             </Show>
@@ -546,7 +695,12 @@ export function MessageBlock(props: MessageBlockProps): JSX.Element {
                     }
                 >
                     <Show when={!dividerOnly()} fallback={parts()}>
-                        <box flexDirection="column" border={["left"]} borderColor={theme().fgSubtle} paddingLeft={space.sm}>
+                        <box
+                            flexDirection="column"
+                            border={["left"]}
+                            borderColor={theme().fgSubtle}
+                            paddingLeft={space.sm}
+                        >
                             {parts()}
                         </box>
                     </Show>
@@ -566,7 +720,13 @@ function ReportRenderedEntry(props: { title?: string; renderedAt: string }): JSX
     const open = (): void => {
         void import("../commands.tsx").then((commands) => commands.openReportPage(ws));
     };
-    return <ReportRenderedBlock title={props.title} renderedLabel={Date.relativeAge(Date.parse(props.renderedAt))} onOpen={open} />;
+    return (
+        <ReportRenderedBlock
+            title={props.title}
+            renderedLabel={Date.relativeAge(Date.parse(props.renderedAt))}
+            onOpen={open}
+        />
+    );
 }
 
 /**
@@ -582,7 +742,8 @@ function ReportRenderedEntry(props: { title?: string; renderedAt: string }): JSX
  */
 export function ReportSessionEntry(props: { threadId: string }): JSX.Element {
     const ws = useWorkspace();
-    const row = (): ThreadSummary | undefined => reportChildren().find((child) => child.id === props.threadId);
+    const row = (): ThreadSummary | undefined =>
+        reportChildren().find((child) => child.id === props.threadId);
     // An unscoped chat has no analysis to open a session against, thus the click does nothing.
     const open = (): void => {
         const analysis = ws.analysis;
@@ -594,7 +755,11 @@ export function ReportSessionEntry(props: { threadId: string }): JSX.Element {
     return (
         <Show when={row()}>
             {(child: Accessor<ThreadSummary>): JSX.Element => (
-                <ReportSessionBlock title={child().title ?? "untitled"} activityLabel={Date.relativeAge(Date.parse(child().updatedAt))} onOpen={open} />
+                <ReportSessionBlock
+                    title={child().title ?? "untitled"}
+                    activityLabel={Date.relativeAge(Date.parse(child().updatedAt))}
+                    onOpen={open}
+                />
             )}
         </Show>
     );
@@ -614,7 +779,11 @@ export function ReportSessionEntry(props: { threadId: string }): JSX.Element {
  * no path shows: a row reads "path could not be resolved", and only an `unavailable` entry is degraded,
  * because that is the one fact the reference itself holds.
  */
-function OpenableCard(props: { title?: string; entries: OpenableEntry[]; folderPath?: string }): JSX.Element {
+function OpenableCard(props: {
+    title?: string;
+    entries: OpenableEntry[];
+    folderPath?: string;
+}): JSX.Element {
     const ws = useWorkspace();
     const analysisId = (): string => ws.analysis?.id ?? "";
     const [resolved, setResolved] = createSignal<readonly ResolvedArtifact[] | null>(null);
@@ -627,7 +796,10 @@ function OpenableCard(props: { title?: string; entries: OpenableEntry[]; folderP
         onCleanup(() => {
             current = false;
         });
-        void resolveArtifacts(id, { entries: props.entries.map((entry) => entry.target), materialize: false }).match(
+        void resolveArtifacts(id, {
+            entries: props.entries.map((entry) => entry.target),
+            materialize: false,
+        }).match(
             ({ entries }) => {
                 if (current) setResolved(entries);
             },

@@ -12,39 +12,50 @@ import { getLogger } from "../../lib/log.ts";
 /** The kind of an agent instance. */
 export type AgentKind = AgentInstance["kind"];
 
-/**
- * The tool of the chat agent that sends a message to each kind of instance. A call of the tool is the message: it
- * starts a turn of the instance, or it answers the question of the instance.
- */
-const TOOL_OF_KIND: Readonly<Record<AgentKind, string>> = { planner: "generate_plan", analogy: "generate_analogy_report" };
+/** The tool of the chat agent that starts an agent instance, and the tool that sends a message to one by its handle. */
+const START_AGENT_TOOL = "start_agent";
+const SEND_TO_AGENT_TOOL = "send_to_agent";
 
-/** The kind of the instance that a tool of the chat agent sends to, or `undefined` for each other tool. */
-export function agentKindOfTool(toolName: string): AgentKind | undefined {
-    if (toolName === TOOL_OF_KIND.planner) return "planner";
-    if (toolName === TOOL_OF_KIND.analogy) return "analogy";
-    return undefined;
+/** True for a call of the chat agent that reaches an agent instance. */
+export function isAgentTool(toolName: string): boolean {
+    return toolName === START_AGENT_TOOL || toolName === SEND_TO_AGENT_TOOL;
 }
 
-/** The tool of the chat agent that sends to an instance of the kind. */
-export function toolOfAgentKind(kind: AgentKind): string {
-    return TOOL_OF_KIND[kind];
+/**
+ * The agent that a call of the chat agent names, from the detail of the call: `<role>: <brief>` for a start, and
+ * `<handle>: <message>` for a send. A start names the role, because the handle of a new agent comes with its report.
+ */
+export function agentTargetOf(part: {
+    readonly toolName: string;
+    readonly detail?: string;
+}): { readonly start: boolean; readonly name: string } | undefined {
+    if (!isAgentTool(part.toolName)) return undefined;
+    const name = (part.detail ?? "").split(":", 1)[0]?.trim() ?? "";
+    return { start: part.toolName === START_AGENT_TOOL, name: name === "" ? "agent" : name };
+}
+
+const REPORT_HEADER_START = "[from ";
+const REPORT_HEADER_KIND = ", report";
+
+/** The handle of the agent whose report a text carries, from the header of the report, for example `[from planner-2, report, generation 1]`. */
+export function reporterOf(text: string): string | undefined {
+    const start = text.indexOf(REPORT_HEADER_START);
+    if (start === -1) return undefined;
+    const end = text.indexOf(REPORT_HEADER_KIND, start);
+    return end === -1 ? undefined : text.slice(start + REPORT_HEADER_START.length, end);
 }
 
 /** The word of each state of an instance. An instance that asks waits for the answer of the chat agent. */
-export const AGENT_STATE_WORD: Readonly<Record<AgentInstance["state"], string>> = { working: "works", asking: "waits for answer", idle: "idle" };
+export const AGENT_STATE_WORD: Readonly<Record<AgentInstance["state"], string>> = {
+    working: "works",
+    asking: "waits for answer",
+    idle: "idle",
+};
 
 const [instances, setInstances] = createSignal<readonly AgentInstance[]>([]);
 
 /** The agent instances of the open thread, in the order of the kind. Read in a tracking scope. */
 export const agentInstances = instances;
-
-/**
- * The handle of the instance of a kind in the open thread. Before the agent list holds the instance, the handle of the
- * one instance of the kind, which is the kind.
- */
-export function handleOfKind(kind: AgentKind): string {
-    return instances().find((instance) => instance.kind === kind)?.handle ?? kind;
-}
 
 /** Replace the agent instances with the list of the open thread. */
 export function setAgentInstances(list: readonly AgentInstance[]): void {
@@ -64,21 +75,34 @@ export function clearAgentInstances(): void {
 /** The read of the agent list. Tests replace it. */
 export type AgentsOpts = {
     /** `GET {T}/agents`. Real: {@link fetchAgents}. */
-    readonly fetchAgents: (analysisId: string, threadId: string) => ResultAsync<AgentList, ClientError>;
+    readonly fetchAgents: (
+        analysisId: string,
+        threadId: string,
+    ) => ResultAsync<AgentList, ClientError>;
 };
 
-export const DEFAULT_AGENTS_OPTS: AgentsOpts = { fetchAgents: (analysisId, threadId) => fetchAgents(analysisId, threadId) };
+export const DEFAULT_AGENTS_OPTS: AgentsOpts = {
+    fetchAgents: (analysisId, threadId) => fetchAgents(analysisId, threadId),
+};
 
 /**
  * Read the agent instances of the open thread again. A failed read keeps the list that the rail shows. A read that a
  * newer read or a swap outlived writes nothing.
  */
-export async function refreshAgentInstances(analysisId: string, threadId: string, opts: AgentsOpts = DEFAULT_AGENTS_OPTS): Promise<void> {
+export async function refreshAgentInstances(
+    analysisId: string,
+    threadId: string,
+    opts: AgentsOpts = DEFAULT_AGENTS_OPTS,
+): Promise<void> {
     const mine = ++latestRead;
     (await opts.fetchAgents(analysisId, threadId)).match(
         (list) => {
             if (mine === latestRead) setInstances(list.agents);
         },
-        (e) => getLogger("chat").debug({ threadId, err: describeClientError(e) }, "the agent instances of the thread could not be read"),
+        (e) =>
+            getLogger("chat").debug(
+                { threadId, err: describeClientError(e) },
+                "the agent instances of the thread could not be read",
+            ),
     );
 }
