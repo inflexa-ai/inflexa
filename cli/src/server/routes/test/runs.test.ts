@@ -41,7 +41,6 @@ import type { ServerBoot } from "../../boot.ts";
 import type { ServerEnv } from "../../http.ts";
 import { __resetProfileQueueForTest, profileWorkInFlight, serializeProfileWork, watchInputDrift } from "../../profile_queue.ts";
 import { __resetTurnsForTest, refuseNewTurns, startTurn } from "../../turns.ts";
-import { runAgentThreadIdOf } from "@inflexa-ai/harness/state/agent-instances.js";
 import { DEFAULT_RUN_ROUTES_OPTS, planStepNames, runAsksOf, planTitleOf, runRoutes, type RunRoutesOpts } from "../runs.ts";
 import { anything, objectContaining } from "../../../test_support/matchers.ts";
 import { present } from "../../../lib/present.ts";
@@ -104,6 +103,19 @@ function failing(name: string): () => never {
     };
 }
 
+const OPEN_ASK = {
+    askId: "ask-1",
+    handle: "run-r1",
+    question: "Which column is the batch?",
+    options: [
+        { id: "a", label: "batch_id" },
+        { id: "b", label: "plate" },
+    ],
+    fallback: "batch_id",
+    fallbackOption: "a",
+    fallbackAt: "2026-12-02T10:00:00.000Z",
+};
+
 const UNEXPECTED: RunRoutesOpts<Runtime> = {
     listRuns: failing("listRuns"),
     listThreadRuns: failing("listThreadRuns"),
@@ -123,6 +135,7 @@ const UNEXPECTED: RunRoutesOpts<Runtime> = {
     cancelRun: failing("cancelRun"),
     decisionsOf: failing("decisionsOf"),
     runAsks: () => Promise.resolve(new Map()),
+    answerRunAsk: failing("answerRunAsk"),
     ensureParity: failing("ensureParity"),
     forceReprofile: failing("forceReprofile"),
     threadAnalysisId: failing("threadAnalysisId"),
@@ -294,10 +307,10 @@ describe("GET {A}/runs", () => {
         expect(list.runs[0]).toMatchObject({ workflowId: "r1", status: "running", completedAt: null, threadId: null });
     });
 
-    test("a run whose run agent asks with no chat that wakes carries the question, and a failed read costs only the asks", async () => {
+    test("a run whose run agent asks carries the open ask, and a failed read costs only the asks", async () => {
         const analysisId = seedAnalysis();
         const rows = [runRow({ runId: "r1", analysisId }), runRow({ runId: "r2", analysisId })];
-        const asks = appWith({ listRuns: () => okAsync({ rows, total: 2 }), runAsks: () => Promise.resolve(new Map([["r2", "Which column is the batch?"]])) });
+        const asks = appWith({ listRuns: () => okAsync({ rows, total: 2 }), runAsks: () => Promise.resolve(new Map([["r2", OPEN_ASK]])) });
         const failed = appWith({ listRuns: () => okAsync({ rows, total: 2 }), runAsks: () => Promise.reject(new Error("the attention read failed")) });
 
         const list = runListBody.parse(await jsonBody(asks.request(`/api/v1/analyses/${analysisId}/runs`)));
@@ -305,7 +318,7 @@ describe("GET {A}/runs", () => {
 
         expect(list.runs.map((run) => [run.runId, run.ask])).toEqual([
             ["r1", undefined],
-            ["r2", "Which column is the batch?"],
+            ["r2", OPEN_ASK],
         ]);
         expect(degraded.runs.map((run) => [run.runId, run.ask])).toEqual([
             ["r1", undefined],
@@ -313,18 +326,10 @@ describe("GET {A}/runs", () => {
         ]);
     });
 
-    test("the open asks of the runs are the attention entries whose thread is the thread of the run agent of their work", async () => {
-        const approval = (what: string, workId?: string) => ({ reason: "approval" as const, since: "2026-12-01T10:00:00Z", what, workId });
-        const work = {
-            attention: () =>
-                Promise.resolve([
-                    { threadId: runAgentThreadIdOf("r1"), attention: approval("Which column is the batch?", "r1") },
-                    { threadId: "chat-1", attention: approval("Keep C3?", "r2") },
-                    { threadId: "chat-2", attention: approval("Approve the write?") },
-                ]),
-        };
+    test("the open asks of the runs are the open asks of the run agents, by run id", async () => {
+        const runs = { openAsksOf: () => Promise.resolve([{ ...OPEN_ASK, runId: "r1" }]) };
 
-        expect([...(await runAsksOf(work, "a1"))]).toEqual([["r1", "Which column is the batch?"]]);
+        expect([...(await runAsksOf(runs, "a1"))]).toEqual([["r1", OPEN_ASK]]);
     });
 
     test("each run carries its plan id, or null, and the list reads no plan record and no run ids", async () => {
@@ -998,6 +1003,63 @@ describe("GET {A}/run/:runId/methods", () => {
         const app = appWith({ getRun: () => okAsync(runRow({ runId: "r1", analysisId: "a2" })), readMethods: failing("readMethods") });
 
         const response = await app.request(`/api/v1/analyses/${seedAnalysis()}/run/r1/methods`);
+
+        expect(response.status).toBe(404);
+        expect(await jsonBody(response)).toMatchObject({ error: "not_found" });
+    });
+});
+
+describe("POST {A}/run/:runId/asks/:askId/answer", () => {
+    const path = (analysisId: string): string => `/api/v1/analyses/${analysisId}/run/r1/asks/ask-1/answer`;
+    const post = (body: unknown): RequestInit => ({ method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+
+    test("gives the answer of the person to the run agent, and 409 `conflict` for a second answer", async () => {
+        const analysisId = seedAnalysis();
+        const replies: unknown[] = [];
+        let answered = false;
+        const app = appWith({
+            getRun: () => okAsync(runRow({ runId: "r1", analysisId })),
+            answerRunAsk: (_runtime, input) => {
+                replies.push(input);
+                const outcome = answered ? { kind: "already_answered" as const } : { kind: "applied" as const, text: "Human" };
+                answered = true;
+                return Promise.resolve(outcome);
+            },
+        });
+
+        const first = await app.request(path(analysisId), post({ kind: "option", id: "a" }));
+        const second = await app.request(path(analysisId), post({ kind: "answer", text: "Mouse." }));
+
+        expect(first.status).toBe(200);
+        expect(await jsonBody(first)).toEqual({ kind: "applied", text: "Human" });
+        expect(second.status).toBe(409);
+        expect(await jsonBody(second)).toMatchObject({ error: "conflict" });
+        expect(replies).toEqual([
+            { runId: "r1", askId: "ask-1", reply: { kind: "option", id: "a" } },
+            { runId: "r1", askId: "ask-1", reply: { kind: "answer", text: "Mouse." } },
+        ]);
+    });
+
+    test("400 for an option that the ask lacks, and for a body of no known kind", async () => {
+        const analysisId = seedAnalysis();
+        const app = appWith({
+            getRun: () => okAsync(runRow({ runId: "r1", analysisId })),
+            answerRunAsk: () => Promise.resolve({ kind: "invalid" as const, error: "The ask has no option z." }),
+        });
+
+        const invalid = await app.request(path(analysisId), post({ kind: "option", id: "z" }));
+        const unknown = await app.request(path(analysisId), post({ kind: "approve" }));
+
+        expect(invalid.status).toBe(400);
+        expect(await jsonBody(invalid)).toMatchObject({ error: "validation_error", message: "The ask has no option z." });
+        expect(unknown.status).toBe(400);
+        expect(await jsonBody(unknown)).toMatchObject({ error: "validation_error" });
+    });
+
+    test("404 `not_found` for a run of a different analysis, with no answer", async () => {
+        const app = appWith({ getRun: () => okAsync(runRow({ runId: "r1", analysisId: "a2" })), answerRunAsk: failing("answerRunAsk") });
+
+        const response = await app.request(path(seedAnalysis()), post({ kind: "fallback" }));
 
         expect(response.status).toBe(404);
         expect(await jsonBody(response)).toMatchObject({ error: "not_found" });

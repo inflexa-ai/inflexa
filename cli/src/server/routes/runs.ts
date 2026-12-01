@@ -38,13 +38,12 @@ import {
     type RunStepCounts,
     type RunEventSubscribeOptions,
     type StepExecutionRow,
-    type WorkSurface,
 } from "@inflexa-ai/harness";
 import type { Querier } from "@inflexa-ai/harness/state/db.js";
 import type { RunSynthesisPart } from "@inflexa-ai/harness/contracts/index.js";
 import { CONVERSATION_AGENT_ID } from "@inflexa-ai/harness/agents/conversation-agent.js";
 import { queryRunsByThread } from "@inflexa-ai/harness/state/runs.js";
-import { runAgentThreadIdOf } from "@inflexa-ai/harness/state/agent-instances.js";
+import type { RunAskAnswerOutcome } from "@inflexa-ai/harness/agents/run-asks.js";
 import { readRunMethods } from "@inflexa-ai/harness/execution/run-methods.js";
 
 import { describeBusyReason, type BusyReason } from "../../api/analyses.ts";
@@ -63,6 +62,9 @@ import type {
     PlanView,
     ProfileOutcome,
     ProfileRerunResult,
+    AnswerRunAskBody,
+    AnswerRunAskResponse,
+    RunAskView,
     RunDecisionList,
     RunDetail,
     RunPlan,
@@ -169,11 +171,10 @@ export type RunRoutesOpts<R extends PoolRuntime = HarnessRuntime> = {
     readonly subscribeRun: (pool: R["pool"], options: RunEventSubscribeOptions) => Promise<void>;
     /** Cancel the run and its children, and converge the ledgers. Rejects with {@link UnknownRunError} for an unknown run. */
     readonly cancelRun: (runtime: R, runId: string, session: AgentSession) => Promise<CancelRunResult>;
-    /**
-     * The open ask of each run agent of the analysis that no chat wakes for, by run id. It rejects on a failure. Real:
-     * the attention of the analysis, whose entry of such an ask names the thread of the run agent.
-     */
-    readonly runAsks: (runtime: R, analysisId: string) => Promise<ReadonlyMap<string, string>>;
+    /** The open ask of each run agent of the analysis, by run id. It rejects on a failure. Real: `CoreRuntime.runs.openAsksOf`. */
+    readonly runAsks: (runtime: R, analysisId: string) => Promise<ReadonlyMap<string, RunAskView>>;
+    /** The answer of the person to the open ask of a run agent. The first answer wins. Real: `CoreRuntime.runs.answerAsk`. */
+    readonly answerRunAsk: (runtime: R, input: { runId: string; askId: string; reply: AnswerRunAskBody }) => Promise<RunAskAnswerOutcome>;
     /** The decisions of a run in their order. It rejects on a failure. Real: `CoreRuntime.runs.decisionsOf`. */
     readonly decisionsOf: (runtime: R, runId: string) => Promise<RunDecisionList["decisions"]>;
     /** The parity drive of a chat open. A profile that it starts for the thread `threadId` ends with an item in the inbox of the thread. */
@@ -227,7 +228,8 @@ export const DEFAULT_RUN_ROUTES_OPTS = {
     subscribeRun: (pool, options) => createRunEventStream({ pool }).subscribe(options),
     cancelRun: (runtime: Pick<HarnessRuntime, "runCanceler">, runId, session) => runtime.runCanceler.cancel(runId, session),
     decisionsOf: (runtime: Pick<HarnessRuntime, "runs">, runId) => runtime.runs.decisionsOf(runId),
-    runAsks: (runtime: Pick<HarnessRuntime, "work">, analysisId) => runAsksOf(runtime.work, analysisId),
+    runAsks: (runtime: Pick<HarnessRuntime, "runs">, analysisId) => runAsksOf(runtime.runs, analysisId),
+    answerRunAsk: (runtime: Pick<HarnessRuntime, "runs">, input) => runtime.runs.answerAsk(input),
     ensureParity: (runtime, analysis, threadId) => ensureProfileAtParity(runtime, analysis, undefined, { threadId }),
     forceReprofile: (runtime, analysis, threadId) => forceReprofile(runtime, analysis, undefined, { threadId }),
     threadAnalysisId,
@@ -237,17 +239,16 @@ export const DEFAULT_RUN_ROUTES_OPTS = {
     approvePlan: (runtime: Pick<HarnessRuntime, "approvePlan">, input) => runtime.approvePlan(input),
 } satisfies RunRoutesOpts;
 
-/**
- * The open ask of each run agent of the analysis that no chat wakes for, by run id. The attention of the analysis gives
- * such an ask on the thread of the run agent, with its run as the work.
- */
-export async function runAsksOf(work: Pick<WorkSurface, "attention">, analysisId: string): Promise<ReadonlyMap<string, string>> {
-    return new Map(
-        (await work.attention(analysisId)).flatMap(({ threadId, attention }) =>
-            attention.workId !== undefined && threadId === runAgentThreadIdOf(attention.workId) ? [[attention.workId, attention.what] as const] : [],
-        ),
-    );
+/** The open ask of each run agent of the analysis, by run id. */
+export async function runAsksOf(runs: Pick<HarnessRuntime["runs"], "openAsksOf">, analysisId: string): Promise<ReadonlyMap<string, RunAskView>> {
+    return new Map((await runs.openAsksOf(analysisId)).map(({ runId, ...ask }) => [runId, ask] as const));
 }
+
+const answerRunAskBody: z.ZodType<AnswerRunAskBody> = z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("answer"), text: z.string().min(1) }),
+    z.object({ kind: z.literal("option"), id: z.string().min(1) }),
+    z.object({ kind: z.literal("fallback") }),
+]);
 
 /**
  * The routes of draft 2.4 under `/api/v1/analyses/:analysisId`: the runs, the run stream and the cancel, the
@@ -271,7 +272,7 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
             // A failed read costs the asks, never the list.
             opts.runAsks(c.get("runtime"), analysisId).catch((error: unknown) => {
                 getLogger("server").warn({ err: error, analysisId }, "could not read the open asks of the run agents");
-                return new Map<string, string>();
+                return new Map<string, RunAskView>();
             }),
         ]);
         const withAsks = runs.map((run) => {
@@ -407,6 +408,34 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
         const read = await opts.readMethods({ pool, analysisId, runId, planId: row.value.planId, stepIds });
         if (read.isErr()) return internalError(c, read.error, "read the methods of the run");
         return c.json<RunMethodsView>({ steps: read.value.map(({ stepId, methods }) => ({ stepId, methods })) });
+    });
+
+    routes.post("/run/:runId/asks/:askId/answer", runtimeGate, async (c) => {
+        const analysisId = analysisParam(c);
+        const { runId, askId } = c.req.param();
+        const body = await readBody(c, answerRunAskBody);
+        if (body.isErr()) return body.error;
+        const row = await opts.getRun(c.get("runtime").pool, runId);
+        if (row.isErr()) return internalError(c, row.error, "read the run");
+        if (row.value === null || row.value.analysisId !== analysisId) return runNotFound(c, runId);
+        const answered = await ResultAsync.fromPromise(opts.answerRunAsk(c.get("runtime"), { runId, askId, reply: body.value }), (cause) => cause);
+        if (answered.isErr()) return internalError(c, answered.error, "answer the ask of the run agent");
+        const outcome = answered.value;
+        switch (outcome.kind) {
+            case "applied":
+                noteAnalysisActivity(analysisId, Date.now());
+                return c.json<AnswerRunAskResponse>({ kind: "applied", text: outcome.text });
+            case "not_found":
+                return runNotFound(c, runId);
+            case "already_answered":
+                return apiError(c, "conflict", "The ask is already answered.");
+            case "invalid":
+                return apiError(c, "validation_error", outcome.error);
+            default: {
+                const exhaustive: never = outcome;
+                throw new Error(`unhandled answer outcome: ${JSON.stringify(exhaustive)}`);
+            }
+        }
     });
 
     routes.get("/run/:runId/decisions", runtimeGate, async (c) => {
