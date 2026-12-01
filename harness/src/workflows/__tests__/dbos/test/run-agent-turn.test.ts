@@ -29,10 +29,12 @@ import { defaultKindRegistry } from "../../../../inbox/kinds.js";
 import { createSignalListener, type SignalListener } from "../../../../inbox/signals.js";
 import { withTransaction } from "../../../../lib/db-result.js";
 import { unwrapOrThrow } from "../../../../lib/result.js";
+import { createCallLock } from "../../../../loop/call-lock.js";
 import type { LoopOptions } from "../../../../loop/run-loop.js";
+import { makeSession } from "../../../../providers/__fixtures__/session.js";
 import type { ChatProvider } from "../../../../providers/types.js";
 import type { RunnerBrief } from "../../../../schemas/workflow-state.js";
-import { insertRunAgent, runAgentThreadIdOf, startStepInstance } from "../../../../state/agent-instances.js";
+import { insertRunAgent, readInstance, runAgentThreadIdOf, startStepInstance } from "../../../../state/agent-instances.js";
 import { insertRun, upsertAnalysis } from "../../../../state/index.js";
 import { decisionsOf } from "../../../../state/run-decisions.js";
 import { subscribeThread } from "../../../../state/run-subscriptions.js";
@@ -488,5 +490,46 @@ describe("a paused turn of the run agent", () => {
         }
 
         expect(await outcomeOf(run)).toMatchObject({ status: "reported", reason: "No step completed." });
+    });
+});
+
+describe("the ask of a step instance", () => {
+    it("waits for the run agent, and gives the answer of its send_to_agent to the step", async () => {
+        const run = await runOf(ADAPT);
+        const stepThread = await runningStep(run, "T2S1");
+        const row = unwrapOrThrow(await readInstance(rig.pool, stepThread));
+        if (row === null) throw new Error("the step instance was not made");
+        // The turn of the step is the row that runningStep claimed, and no workflow holds it here.
+        const stepInstances = createAgentInstances({ pool: rig.pool, kinds, watches, wake, stillRuns: () => Promise.resolve(true) });
+        const ask = stepInstances
+            .toolsFor(row, { turnId: `${run.runId}-T2S1`, generation: 1, step: { runId: run.runId, stepId: "T2S1", latitude: "adapt" } })
+            .find((tool) => tool.id === "ask");
+        if (ask === undefined) throw new Error("the step has no ask");
+
+        const answered = ask.execute(
+            { question: "Which column holds the batch?" },
+            {
+                invocationId: "q1",
+                session: makeSession({
+                    scope: { kind: "analysis", analysisId: run.analysisId, threadId: stepThread },
+                    agentId: "analyst",
+                    callPath: ["analyst"],
+                }),
+                signal: new AbortController().signal,
+                callLock: createCallLock(),
+                emit: () => undefined,
+            },
+        );
+        while (!(await itemsOf(run.runThreadId)).some((item) => item.kind === "agent.ask")) await sleep(20);
+        await DBOS.retrieveWorkflow(
+            await wakeTurn(run, [
+                callTools(toolCall("s1", "send_to_agent", { to: "T2S1", message: "The column batch_id holds the batch." })),
+                reply([text("Answered.")]),
+            ]),
+        ).getResult();
+
+        expect(JSON.stringify(unwrapOrThrow(await answered))).toContain("The column batch_id holds the batch.");
+        expect(promptTextOf(current.calls[0])).toContain("Which column holds the batch?");
+        expect(await decisionKinds(run.runId)).toEqual(["step_ask", "step_ask_answered"]);
     });
 });
