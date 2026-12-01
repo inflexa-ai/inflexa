@@ -35,26 +35,11 @@ import { freshDb } from "../../../test_support/db.ts";
 import { jsonBody } from "../../../test_support/response_body.ts";
 import { streamOf } from "../../../test_support/stream.ts";
 import type { RunChatTurnArgs, TurnOutcome } from "../../../modules/harness/turn.ts";
-import {
-    conversationThread,
-    FIXTURE_ANALYSIS_ID,
-    reportThread,
-} from "../../../test_support/threads.ts";
+import { conversationThread, FIXTURE_ANALYSIS_ID, reportThread } from "../../../test_support/threads.ts";
 import { idleBoot } from "../../../test_support/server.ts";
 import type { ServerBoot } from "../../boot.ts";
-import {
-    __resetTurnsForTest,
-    findTurn,
-    hasRunningTurn,
-    refuseNewTurns,
-    startTurn,
-} from "../../turns.ts";
-import {
-    conversationRoutes,
-    DEFAULT_CONVERSATION_ROUTE_OPTS,
-    type ConversationRouteOpts,
-    type ConversationRuntime,
-} from "../conversation.ts";
+import { __resetTurnsForTest, findTurn, hasRunningTurn, refuseNewTurns, startTurn } from "../../turns.ts";
+import { conversationRoutes, DEFAULT_CONVERSATION_ROUTE_OPTS, type ConversationRouteOpts, type ConversationRuntime } from "../conversation.ts";
 import { anyOf } from "../../../test_support/matchers.ts";
 import { present } from "../../../lib/present.ts";
 
@@ -118,8 +103,7 @@ const T = "thread-conversation";
 function memoryStore(rows: Thread[]): ThreadStore & { listed: unknown[]; purged: string[] } {
     const listed: unknown[] = [];
     const purged: string[] = [];
-    const live = (id: string): Thread | undefined =>
-        rows.find((r) => r.threadId === id && r.deletedAt === null);
+    const live = (id: string): Thread | undefined => rows.find((r) => r.threadId === id && r.deletedAt === null);
     const store: ThreadStore = {
         createThread: () => errAsync(UNUSED),
         setAutoTitle: () => errAsync(UNUSED),
@@ -148,18 +132,12 @@ function memoryStore(rows: Thread[]): ThreadStore & { listed: unknown[]; purged:
         },
         purgeThread: (id) => {
             purged.push(id);
-            const erased = rows
-                .filter((r) => r.threadId === id || r.parentThreadId === id)
-                .map((r) => r.threadId);
+            const erased = rows.filter((r) => r.threadId === id || r.parentThreadId === id).map((r) => r.threadId);
             return okAsync(erased);
         },
         listThreads: (input) => {
             listed.push(input);
-            const threads = rows.filter(
-                (r) =>
-                    r.analysisId === input.analysisId &&
-                    (input.includeArchived === true || r.deletedAt === null),
-            );
+            const threads = rows.filter((r) => r.analysisId === input.analysisId && (input.includeArchived === true || r.deletedAt === null));
             const page: ThreadPage = {
                 threads,
                 total: threads.length,
@@ -175,10 +153,7 @@ function memoryStore(rows: Thread[]): ThreadStore & { listed: unknown[]; purged:
 }
 
 /** An ask gateway over a fixed pending set, which records each answer. */
-function fakeGateway(
-    pending: PendingAsk[],
-    outcome: AnswerOutcome = "applied",
-): AskGateway & { answers: { id: string; reply: AskReply }[] } {
+function fakeGateway(pending: PendingAsk[], outcome: AnswerOutcome = "applied"): AskGateway & { answers: { id: string; reply: AskReply }[] } {
     const answers: { id: string; reply: AskReply }[] = [];
     return {
         answers,
@@ -190,8 +165,7 @@ function fakeGateway(
             return Promise.resolve(outcome);
         },
         pending: () => Promise.resolve(pending),
-        pendingByAnalyses: () =>
-            Promise.reject(new Error("the routes never list the asks of other analyses")),
+        pendingByAnalyses: () => Promise.reject(new Error("the routes never list the asks of other analyses")),
         scopeOf: () => Promise.reject(new Error("the routes never read the scope of an ask")),
         workflowOf: () => Promise.reject(new Error("the routes never read the workflow of an ask")),
         sweepExpired: () => Promise.resolve(0),
@@ -212,8 +186,7 @@ function readyBoot(
         readonly attention?: { readonly threadId: string; readonly attention: ThreadAttention }[];
         readonly agents?: readonly AgentInstance[];
     } = {},
-    stop: (turnId: string) => Promise<void> = () =>
-        Promise.reject(new Error("the route must not stop a turn through the harness")),
+    stop: (turnId: string) => Promise<void> = () => Promise.reject(new Error("the route must not stop a turn through the harness")),
 ): ServerBoot<Handle> {
     const chatTurns: ChatTurns = {
         open: () => Promise.reject(new Error("the routes open a turn through `runTurn`")),
@@ -226,13 +199,7 @@ function readyBoot(
         backgroundOf: () => Promise.resolve([...(thread.background ?? [])]),
         instancesOf: () => Promise.resolve([...(thread.agents ?? [])]),
         interrupt: (turnId) =>
-            Promise.resolve(
-                turnId === "turn-live"
-                    ? { kind: "interrupted" }
-                    : turnId === "turn-remote"
-                      ? { kind: "sent" }
-                      : { kind: "no_request" },
-            ),
+            Promise.resolve(turnId === "turn-live" ? { kind: "interrupted" } : turnId === "turn-remote" ? { kind: "sent" } : { kind: "no_request" }),
         threadCursor: () =>
             Promise.resolve({
                 turnId: "turn-9",
@@ -244,8 +211,7 @@ function readyBoot(
                 partSeq: 1,
             }),
         attentionOf: () => Promise.resolve(null),
-        withdraw: (_threadId, messageId) =>
-            Promise.resolve(messageId === "m-new" ? { kind: "withdrawn" } : { kind: "not_new" }),
+        withdraw: (_threadId, messageId) => Promise.resolve(messageId === "m-new" ? { kind: "withdrawn" } : { kind: "not_new" }),
         stop,
         outcome: () => Promise.resolve(null),
         stopCall: () => Promise.resolve({ kind: "not_found" }),
@@ -275,9 +241,7 @@ function turnRow(index: number): StoredMessage[] {
             seq: index,
             envelope: { kind: "ai-sdk-model-message", aiSdkMajor: 7, message },
             message,
-            displayEnvelope: envelopeDisplayMessages([
-                { id: `m${index}`, role: "user", parts: [{ type: "text", text: `turn ${index}` }] },
-            ]),
+            displayEnvelope: envelopeDisplayMessages([{ id: `m${index}`, role: "user", parts: [{ type: "text", text: `turn ${index}` }] }]),
         },
     ];
 }
@@ -295,11 +259,7 @@ function textOf(message: z.infer<typeof messageList>["messages"][number]): strin
  */
 function turnStore(count: number): {
     calls: LoadPageOptions[];
-    loadPage: (
-        pool: unknown,
-        threadId: string,
-        options: LoadPageOptions,
-    ) => ResultAsync<TurnPage, DbError>;
+    loadPage: (pool: unknown, threadId: string, options: LoadPageOptions) => ResultAsync<TurnPage, DbError>;
 } {
     const calls: LoadPageOptions[] = [];
     const all = Array.from({ length: count }, (_, i) => turnRow(i));
@@ -330,8 +290,7 @@ function routesWith(o: Options = {}): ReturnType<typeof conversationRoutes<Queri
         threadAnalysisId: (_pool, id) => okAsync(id === T ? A : null),
         activeTurnId: () => okAsync(null),
         liveTurns: () => okAsync([]),
-        runTurn: () =>
-            Promise.resolve({ kind: "ok", opened: true, finishReason: "stop", fallbackText: "" }),
+        runTurn: () => Promise.resolve({ kind: "ok", opened: true, finishReason: "stop", fallbackText: "" }),
         connection: () => ({ provider: "anthropic", mode: "direct" }),
         readCredentialVerdict: () => Promise.resolve(err({ type: "no_key" })),
         flushPendingAdds: () => undefined,
@@ -350,8 +309,7 @@ function json(method: string, body: unknown): RequestInit {
 async function framesOf(response: Response): Promise<unknown[]> {
     const frames: unknown[] = [];
     // `sseResponse` always gives a stream body.
-    for await (const item of readSseFrames<unknown>(present(response.body), "http://test"))
-        frames.push(item._unsafeUnwrap());
+    for await (const item of readSseFrames<unknown>(present(response.body), "http://test")) frames.push(item._unsafeUnwrap());
     return frames;
 }
 
@@ -374,13 +332,8 @@ afterEach(() => {
 
 describe("the thread routes", () => {
     test("GET {A}/threads gives the envelope of thread summaries, and passes the filters to the store", async () => {
-        const store = memoryStore([
-            conversationThread({ title: null }),
-            reportThread({ deletedAt: new Date("2026-07-09T00:00:00.000Z") }),
-        ]);
-        const response = await routesWith({ store }).request(
-            `/${A}/threads?type=conversation&parentThreadId=p1&includeArchived=true&perPage=5`,
-        );
+        const store = memoryStore([conversationThread({ title: null }), reportThread({ deletedAt: new Date("2026-07-09T00:00:00.000Z") })]);
+        const response = await routesWith({ store }).request(`/${A}/threads?type=conversation&parentThreadId=p1&includeArchived=true&perPage=5`);
         expect(response.status).toBe(200);
         const list = threadList.parse(await jsonBody(response));
         expect(list).toMatchObject({ total: 2, page: 0, perPage: 5, hasMore: false });
@@ -430,18 +383,12 @@ describe("the thread routes", () => {
 
     test("GET {T}/messages gives the cursor of the stream on the newest page alone", async () => {
         const routes = routesWith({ loadPage: turnStore(30).loadPage });
-        const newest = messageList.parse(
-            await jsonBody(routes.request(`/${A}/threads/${T}/messages`)),
-        );
+        const newest = messageList.parse(await jsonBody(routes.request(`/${A}/threads/${T}/messages`)));
         expect(decodeThreadCursor(present(newest.cursor))).toMatchObject({
             turnId: "turn-9",
             itemSeq: 3,
         });
-        const older = messageList.parse(
-            await jsonBody(
-                routes.request(`/${A}/threads/${T}/messages?before=${present(newest.before)}`),
-            ),
-        );
+        const older = messageList.parse(await jsonBody(routes.request(`/${A}/threads/${T}/messages?before=${present(newest.before)}`)));
         expect(older.cursor).toBeNull();
     });
 
@@ -456,9 +403,7 @@ describe("the thread routes", () => {
 
     test("GET {T} gives the live thread, and 404 for a thread of a different analysis or with no row", async () => {
         const routes = routesWith();
-        expect(
-            threadSummary.parse(await jsonBody(routes.request(`/${A}/threads/${T}`))).title,
-        ).toBe("Cohort survival questions");
+        expect(threadSummary.parse(await jsonBody(routes.request(`/${A}/threads/${T}`))).title).toBe("Cohort survival questions");
         for (const path of [`/other/threads/${T}`, `/${A}/threads/missing`]) {
             const response = await routes.request(path);
             expect(response.status).toBe(404);
@@ -471,10 +416,7 @@ describe("the thread routes", () => {
 
     test("PATCH {T} trims the title, refuses a blank one, and gives 404 for a thread that is gone", async () => {
         const routes = routesWith();
-        const renamed = await routes.request(
-            `/${A}/threads/${T}`,
-            json("PATCH", { title: "  New name " }),
-        );
+        const renamed = await routes.request(`/${A}/threads/${T}`, json("PATCH", { title: "  New name " }));
         expect(renamed.status).toBe(200);
         expect(threadSummary.parse(await jsonBody(renamed)).title).toBe("New name");
 
@@ -482,9 +424,7 @@ describe("the thread routes", () => {
         expect(blank.status).toBe(400);
         expect(await blank.json()).toMatchObject({ error: "validation_error" });
 
-        expect(
-            (await routes.request(`/${A}/threads/missing`, json("PATCH", { title: "x" }))).status,
-        ).toBe(404);
+        expect((await routes.request(`/${A}/threads/missing`, json("PATCH", { title: "x" }))).status).toBe(404);
     });
 
     describe("the turn and ask fields of a thread", () => {
@@ -506,26 +446,10 @@ describe("the thread routes", () => {
         });
 
         test("a thread with a running turn and open asks carries the turn id and the count, and an idle thread carries none", async () => {
-            startTurn(
-                { turnId: "turn-old", threadId: T, analysisId: A },
-                new Date("2026-10-02T10:00:00.000Z"),
-                new AbortController(),
-            );
-            startTurn(
-                { turnId: "turn-new", threadId: T, analysisId: A },
-                new Date("2026-10-02T10:05:00.000Z"),
-                new AbortController(),
-            );
-            const store = memoryStore([
-                conversationThread(),
-                conversationThread({ threadId: "thread-idle" }),
-            ]);
-            const asks = [
-                openAsk("k1", T),
-                openAsk("k2", T),
-                openAsk("k3", "thread-idle-other"),
-                openAsk("k4", null),
-            ];
+            startTurn({ turnId: "turn-old", threadId: T, analysisId: A }, new Date("2026-10-02T10:00:00.000Z"), new AbortController());
+            startTurn({ turnId: "turn-new", threadId: T, analysisId: A }, new Date("2026-10-02T10:05:00.000Z"), new AbortController());
+            const store = memoryStore([conversationThread(), conversationThread({ threadId: "thread-idle" })]);
+            const asks = [openAsk("k1", T), openAsk("k2", T), openAsk("k3", "thread-idle-other"), openAsk("k4", null)];
             const routes = routesWith({ store, boot: readyBoot(fakeGateway(asks)) });
 
             const list = threadList.parse(await jsonBody(routes.request(`/${A}/threads`)));
@@ -533,23 +457,13 @@ describe("the thread routes", () => {
             expect(byId.get(T)).toMatchObject({ runningTurnId: "turn-new", pendingAsks: 2 });
             expect(byId.get("thread-idle")).toMatchObject({ runningTurnId: null, pendingAsks: 0 });
 
-            const single = threadSummary.parse(
-                await jsonBody(routes.request(`/${A}/threads/${T}`)),
-            );
+            const single = threadSummary.parse(await jsonBody(routes.request(`/${A}/threads/${T}`)));
             expect(single).toMatchObject({ runningTurnId: "turn-new", pendingAsks: 2 });
         });
 
         test("a thread whose turn a recovery runs carries that turn, and the registry turn of a thread wins", async () => {
-            startTurn(
-                { turnId: "turn-registry", threadId: "thread-both", analysisId: A },
-                new Date("2026-10-02T10:00:00.000Z"),
-                new AbortController(),
-            );
-            const store = memoryStore([
-                conversationThread(),
-                conversationThread({ threadId: "thread-both" }),
-                conversationThread({ threadId: "thread-idle" }),
-            ]);
+            startTurn({ turnId: "turn-registry", threadId: "thread-both", analysisId: A }, new Date("2026-10-02T10:00:00.000Z"), new AbortController());
+            const store = memoryStore([conversationThread(), conversationThread({ threadId: "thread-both" }), conversationThread({ threadId: "thread-idle" })]);
             const reads: string[][] = [];
             const routes = routesWith({
                 store,
@@ -585,20 +499,12 @@ describe("the thread routes", () => {
             );
             expect(reads).toEqual([[T, "thread-both", "thread-idle"]]);
 
-            const single = threadSummary.parse(
-                await jsonBody(routes.request(`/${A}/threads/${T}`)),
-            );
+            const single = threadSummary.parse(await jsonBody(routes.request(`/${A}/threads/${T}`)));
             expect(single.runningTurnId).toBe("turn-recovered");
-            const renamed = threadSummary.parse(
-                await jsonBody(
-                    routes.request(`/${A}/threads/${T}`, json("PATCH", { title: "New" })),
-                ),
-            );
+            const renamed = threadSummary.parse(await jsonBody(routes.request(`/${A}/threads/${T}`, json("PATCH", { title: "New" }))));
             expect(renamed.runningTurnId).toBe("turn-recovered");
             await routes.request(`/${A}/threads/${T}`, { method: "DELETE" });
-            const restored = threadSummary.parse(
-                await jsonBody(routes.request(`/${A}/threads/${T}/restore`, { method: "POST" })),
-            );
+            const restored = threadSummary.parse(await jsonBody(routes.request(`/${A}/threads/${T}/restore`, { method: "POST" })));
             expect(restored.runningTurnId).toBe("turn-recovered");
         });
 
@@ -617,25 +523,15 @@ describe("the thread routes", () => {
                 expect(response.status).toBe(500);
                 expect(await response.json()).toMatchObject({ error: "internal_error" });
             }
-            expect((await store.getThread(T))._unsafeUnwrap()?.title).toBe(
-                "Cohort survival questions",
-            );
+            expect((await store.getThread(T))._unsafeUnwrap()?.title).toBe("Cohort survival questions");
         });
 
         test("PATCH {T} and POST {T}/restore carry the fields too", async () => {
-            startTurn(
-                { turnId: "turn-1", threadId: T, analysisId: A },
-                new Date("2026-10-02T10:00:00.000Z"),
-                new AbortController(),
-            );
+            startTurn({ turnId: "turn-1", threadId: T, analysisId: A }, new Date("2026-10-02T10:00:00.000Z"), new AbortController());
             const store = memoryStore([conversationThread()]);
             const routes = routesWith({ store, boot: readyBoot(fakeGateway([openAsk("k1", T)])) });
 
-            const renamed = threadSummary.parse(
-                await jsonBody(
-                    routes.request(`/${A}/threads/${T}`, json("PATCH", { title: "New" })),
-                ),
-            );
+            const renamed = threadSummary.parse(await jsonBody(routes.request(`/${A}/threads/${T}`, json("PATCH", { title: "New" }))));
             expect(renamed).toMatchObject({
                 title: "New",
                 runningTurnId: "turn-1",
@@ -643,16 +539,12 @@ describe("the thread routes", () => {
             });
 
             await routes.request(`/${A}/threads/${T}`, { method: "DELETE" });
-            const restored = threadSummary.parse(
-                await jsonBody(routes.request(`/${A}/threads/${T}/restore`, { method: "POST" })),
-            );
+            const restored = threadSummary.parse(await jsonBody(routes.request(`/${A}/threads/${T}/restore`, { method: "POST" })));
             expect(restored).toMatchObject({ id: T, runningTurnId: "turn-1", pendingAsks: 1 });
         });
 
         test("the list reads the asks one time, whatever the count of threads", async () => {
-            const rows = Array.from({ length: 20 }, (_, i) =>
-                conversationThread({ threadId: `thread-${i}` }),
-            );
+            const rows = Array.from({ length: 20 }, (_, i) => conversationThread({ threadId: `thread-${i}` }));
             let reads = 0;
             const gateway: AskGateway = {
                 ...fakeGateway([]),
@@ -675,34 +567,21 @@ describe("the thread routes", () => {
             const store = memoryStore([conversationThread()]);
             const routes = routesWith({ store, boot: readyBoot(ledgerDown()) });
 
-            for (const response of [
-                await routes.request(`/${A}/threads`),
-                await routes.request(`/${A}/threads/${T}`),
-            ]) {
+            for (const response of [await routes.request(`/${A}/threads`), await routes.request(`/${A}/threads/${T}`)]) {
                 expect(response.status).toBe(500);
                 expect(await response.json()).toMatchObject({ error: "internal_error" });
             }
 
-            const patched = await routes.request(
-                `/${A}/threads/${T}`,
-                json("PATCH", { title: "Changed" }),
-            );
+            const patched = await routes.request(`/${A}/threads/${T}`, json("PATCH", { title: "Changed" }));
             expect(patched.status).toBe(500);
             expect(await patched.json()).toMatchObject({ error: "internal_error" });
-            expect((await store.getThread(T))._unsafeUnwrap()?.title).toBe(
-                "Cohort survival questions",
-            );
+            expect((await store.getThread(T))._unsafeUnwrap()?.title).toBe("Cohort survival questions");
         });
 
         test("a rejected ask read leaves an archived thread archived on POST {T}/restore", async () => {
-            const store = memoryStore([
-                conversationThread({ deletedAt: new Date("2026-07-09T00:00:00.000Z") }),
-            ]);
+            const store = memoryStore([conversationThread({ deletedAt: new Date("2026-07-09T00:00:00.000Z") })]);
 
-            const response = await routesWith({ store, boot: readyBoot(ledgerDown()) }).request(
-                `/${A}/threads/${T}/restore`,
-                { method: "POST" },
-            );
+            const response = await routesWith({ store, boot: readyBoot(ledgerDown()) }).request(`/${A}/threads/${T}/restore`, { method: "POST" });
 
             expect(response.status).toBe(500);
             expect((await store.getThread(T))._unsafeUnwrap()).toBeNull();
@@ -739,10 +618,7 @@ describe("the thread routes", () => {
                 return okAsync(undefined);
             },
         });
-        const response = await routes.request(
-            `/${A}/threads/${T}/purge`,
-            json("POST", { files: "keep" }),
-        );
+        const response = await routes.request(`/${A}/threads/${T}/purge`, json("POST", { files: "keep" }));
         expect(response.status).toBe(200);
         expect(await response.json()).toEqual({
             purged: [T, "thread-report"],
@@ -757,14 +633,9 @@ describe("the thread routes", () => {
         const routes = routesWith({
             store,
             workspaceRoot: () => Promise.resolve({ kind: "root", root: "/ws" }),
-            removeDir: (dir) =>
-                dir.endsWith("thread-report")
-                    ? errAsync({ type: "io_failed", op: "test", cause: "EACCES" })
-                    : okAsync(undefined),
+            removeDir: (dir) => (dir.endsWith("thread-report") ? errAsync({ type: "io_failed", op: "test", cause: "EACCES" }) : okAsync(undefined)),
         });
-        const body = await jsonBody(
-            routes.request(`/${A}/threads/${T}/purge`, json("POST", { files: "remove" })),
-        );
+        const body = await jsonBody(routes.request(`/${A}/threads/${T}/purge`, json("POST", { files: "remove" })));
         expect(body).toHaveProperty("pages", {
             kind: "stayed",
             dirs: [join("/ws", "report-sessions", "thread-report")],
@@ -783,9 +654,7 @@ describe("the thread routes", () => {
             removeDir: () => ResultAsync.fromSafePromise(removing),
         });
         let purged = false;
-        const purging = Promise.resolve(
-            routes.request(`/${A}/threads/${T}/purge`, json("POST", { files: "remove" })),
-        ).then((response) => {
+        const purging = Promise.resolve(routes.request(`/${A}/threads/${T}/purge`, json("POST", { files: "remove" }))).then((response) => {
             purged = true;
             return response;
         });
@@ -802,25 +671,17 @@ describe("the thread routes", () => {
         const unlocatable = routesWith({
             workspaceRoot: () => Promise.resolve({ kind: "unlocatable" }),
         });
-        const body = await jsonBody(
-            unlocatable.request(`/${A}/threads/${T}/purge`, json("POST", { files: "remove" })),
-        );
+        const body = await jsonBody(unlocatable.request(`/${A}/threads/${T}/purge`, json("POST", { files: "remove" })));
         expect(body).toHaveProperty("pages", { kind: "unlocatable" });
-        expect(
-            (await routesWith().request(`/${A}/threads/${T}/purge`, json("POST", {}))).status,
-        ).toBe(400);
+        expect((await routesWith().request(`/${A}/threads/${T}/purge`, json("POST", {}))).status).toBe(400);
     });
 
     test("GET {T}/messages gives the newest turns, in chat order, with a cursor for the next older page", async () => {
         const thread = turnStore(30);
-        const response = await routesWith({ loadPage: thread.loadPage }).request(
-            `/${A}/threads/${T}/messages`,
-        );
+        const response = await routesWith({ loadPage: thread.loadPage }).request(`/${A}/threads/${T}/messages`);
         expect(response.status).toBe(200);
         const list = messageList.parse(await jsonBody(response));
-        expect(list.messages.map(textOf)).toEqual(
-            Array.from({ length: 20 }, (_, i) => `turn ${i + 10}`),
-        );
+        expect(list.messages.map(textOf)).toEqual(Array.from({ length: 20 }, (_, i) => `turn ${i + 10}`));
         expect(list).toMatchObject({
             total: 20,
             page: 0,
@@ -833,19 +694,11 @@ describe("the thread routes", () => {
     test("GET {T}/messages with the cursor of a page gives the turns before it, and the last page has a null cursor", async () => {
         const thread = turnStore(30);
         const routes = routesWith({ loadPage: thread.loadPage });
-        const first = messageList.parse(
-            await jsonBody(routes.request(`/${A}/threads/${T}/messages`)),
-        );
+        const first = messageList.parse(await jsonBody(routes.request(`/${A}/threads/${T}/messages`)));
         const last = messageList.parse(
-            await jsonBody(
-                routes.request(
-                    `/${A}/threads/${T}/messages?before=${present(first.before, "the cursor of the first page")}`,
-                ),
-            ),
+            await jsonBody(routes.request(`/${A}/threads/${T}/messages?before=${present(first.before, "the cursor of the first page")}`)),
         );
-        expect(last.messages.map(textOf)).toEqual(
-            Array.from({ length: 10 }, (_, i) => `turn ${i}`),
-        );
+        expect(last.messages.map(textOf)).toEqual(Array.from({ length: 10 }, (_, i) => `turn ${i}`));
         expect(last).toMatchObject({
             total: 10,
             page: 0,
@@ -856,21 +709,13 @@ describe("the thread routes", () => {
     });
 
     test("GET {T}/messages gives a short thread in one page", async () => {
-        const list = messageList.parse(
-            await jsonBody(
-                routesWith({ loadPage: turnStore(3).loadPage }).request(
-                    `/${A}/threads/${T}/messages`,
-                ),
-            ),
-        );
+        const list = messageList.parse(await jsonBody(routesWith({ loadPage: turnStore(3).loadPage }).request(`/${A}/threads/${T}/messages`)));
         expect(list.messages.map(textOf)).toEqual(["turn 0", "turn 1", "turn 2"]);
         expect(list).toMatchObject({ total: 3, hasMore: false, before: null });
     });
 
     test("GET {T}/messages gives a page of no turns for a thread that holds none", async () => {
-        const list = messageList.parse(
-            await jsonBody(routesWith().request(`/${A}/threads/${T}/messages`)),
-        );
+        const list = messageList.parse(await jsonBody(routesWith().request(`/${A}/threads/${T}/messages`)));
         expect(list).toMatchObject({
             messages: [],
             total: 0,
@@ -885,8 +730,7 @@ describe("the thread routes", () => {
         const thread = turnStore(500);
         const routes = routesWith({ loadPage: thread.loadPage });
         const perPageOf = async (query: string): Promise<number> =>
-            messageList.parse(await jsonBody(routes.request(`/${A}/threads/${T}/messages${query}`)))
-                .perPage;
+            messageList.parse(await jsonBody(routes.request(`/${A}/threads/${T}/messages${query}`))).perPage;
         expect(await perPageOf("")).toBe(20);
         expect(await perPageOf("?limit=500")).toBe(100);
         expect(await perPageOf("?limit=abc")).toBe(20);
@@ -901,14 +745,8 @@ describe("the thread routes", () => {
         await routes.request(`/${A}/threads/${T}/messages?limit=20`);
         await routes.request(`/${A}/threads/${T}/messages?limit=20&before=480`);
         await routes.request(`/${A}/threads/${T}/messages?before=0`);
-        expect(thread.calls).toEqual([
-            { limit: 20 },
-            { limit: 20, before: 480 },
-            { limit: 20, before: 0 },
-        ]);
-        expect(
-            thread.calls.every((call) => !("before" in call) || typeof call.before === "number"),
-        ).toBe(true);
+        expect(thread.calls).toEqual([{ limit: 20 }, { limit: 20, before: 480 }, { limit: 20, before: 0 }]);
+        expect(thread.calls.every((call) => !("before" in call) || typeof call.before === "number")).toBe(true);
     });
 
     test("GET {T}/messages refuses a cursor that is not a decimal safe integer with 400 `validation_error`, and reads no turn", async () => {
@@ -947,23 +785,13 @@ describe("the thread routes", () => {
         const routes = routesWith({
             retract: (_pool, _id, ifOrphan) => {
                 calls.push(ifOrphan);
-                return okAsync(
-                    ifOrphan ? { kind: "not-orphaned" } : { kind: "retracted", messages: 3 },
-                );
+                return okAsync(ifOrphan ? { kind: "not-orphaned" } : { kind: "retracted", messages: 3 });
             },
         });
-        expect(
-            await (await routes.request(`/${A}/threads/${T}/retract`, json("POST", {}))).json(),
-        ).toEqual({ kind: "retracted", messages: 3 });
-        expect(
-            await (
-                await routes.request(`/${A}/threads/${T}/retract`, json("POST", { ifOrphan: true }))
-            ).json(),
-        ).toEqual({ kind: "not-orphaned" });
+        expect(await (await routes.request(`/${A}/threads/${T}/retract`, json("POST", {}))).json()).toEqual({ kind: "retracted", messages: 3 });
+        expect(await (await routes.request(`/${A}/threads/${T}/retract`, json("POST", { ifOrphan: true }))).json()).toEqual({ kind: "not-orphaned" });
         expect(calls).toEqual([false, true]);
-        expect(
-            (await routes.request(`/${A}/threads/missing/retract`, json("POST", {}))).status,
-        ).toBe(404);
+        expect((await routes.request(`/${A}/threads/missing/retract`, json("POST", {}))).status).toBe(404);
     });
 
     test("a thread route gives 503 `unavailable` until the runtime is ready", async () => {
@@ -977,14 +805,8 @@ describe("the thread routes", () => {
 });
 
 /** Send `message` to the thread `T` with the id `messageId`. */
-function sendTo(
-    routes: ReturnType<typeof routesWith>,
-    message = "hi",
-    messageId = "m-1",
-): Promise<Response> {
-    return Promise.resolve(
-        routes.request(`/${A}/threads/${T}/chat`, json("POST", { messageId, message })),
-    );
+function sendTo(routes: ReturnType<typeof routesWith>, message = "hi", messageId = "m-1"): Promise<Response> {
+    return Promise.resolve(routes.request(`/${A}/threads/${T}/chat`, json("POST", { messageId, message })));
 }
 
 /** The 202 body of a send. */
@@ -993,6 +815,12 @@ const sent = z.object({
     turnId: z.string(),
     disposition: z.enum(["started", "queued"]),
 });
+
+/** A turn that opens as `turn-1` and fails because the model endpoint refused the credential. */
+function failsOnCredential(args: Parameters<ConversationRouteOpts<Querier>["runTurn"]>[0]): ReturnType<ConversationRouteOpts<Querier>["runTurn"]> {
+    args.onOpened?.("turn-1");
+    return Promise.resolve({ kind: "failed", opened: true, reason: "The model endpoint refused the credential.", code: "credential" });
+}
 
 describe("POST {T}/chat", () => {
     test("a server that stops refuses a new turn with 503 `draining`, and starts no turn", async () => {
@@ -1045,9 +873,7 @@ describe("POST {T}/chat", () => {
         });
 
         await finished.wait;
-        const summary = turnSummary.parse(
-            await jsonBody(routes.request(`/${A}/threads/${T}/turns/turn-1`)),
-        );
+        const summary = turnSummary.parse(await jsonBody(routes.request(`/${A}/threads/${T}/turns/turn-1`)));
         expect(summary).toMatchObject({
             turnId: "turn-1",
             threadId: T,
@@ -1063,8 +889,7 @@ describe("POST {T}/chat", () => {
 
     test("answers 202 `queued` with the turn that runs, and the registry holds no turn of its own", async () => {
         const routes = routesWith({
-            runTurn: () =>
-                Promise.resolve({ kind: "queued", turnId: "turn-running", itemId: "m-2" }),
+            runTurn: () => Promise.resolve({ kind: "queued", turnId: "turn-running", itemId: "m-2" }),
         });
         const response = await sendTo(routes, "and also this", "m-2");
 
@@ -1115,9 +940,7 @@ describe("POST {T}/chat", () => {
             flushPendingAdds: () => finished.open(),
             runTurn: (args) => {
                 args.onOpened?.(crypto.randomUUID());
-                return Promise.resolve(
-                    outcomes.shift() ?? { kind: "failed", opened: true, reason: "no outcome left" },
-                );
+                return Promise.resolve(outcomes.shift() ?? { kind: "failed", opened: true, reason: "no outcome left" });
             },
         });
         const summaries: (TurnSummary | null)[] = [];
@@ -1172,9 +995,7 @@ describe("POST {T}/chat", () => {
         const response = await sendTo(routes);
         expect(response.status).toBe(404);
         expect(await response.json()).toEqual({ error: "not_found", message: "Thread not found." });
-        expect(
-            turnList.parse(await jsonBody(routes.request(`/${A}/threads/${T}/turns`))).turns,
-        ).toEqual([]);
+        expect(turnList.parse(await jsonBody(routes.request(`/${A}/threads/${T}/turns`))).turns).toEqual([]);
     });
 
     test("500 `internal_error` for a thread type with no agent, and for a turn that could not prepare", async () => {
@@ -1191,8 +1012,7 @@ describe("POST {T}/chat", () => {
 
         const prepare = await sendTo(
             routesWith({
-                runTurn: () =>
-                    Promise.resolve({ kind: "prepare_failed", cause: new Error("pg down") }),
+                runTurn: () => Promise.resolve({ kind: "prepare_failed", cause: new Error("pg down") }),
             }),
         );
         expect(prepare.status).toBe(500);
@@ -1207,10 +1027,7 @@ describe("POST {T}/chat", () => {
         expect(empty.status).toBe(400);
         expect(await empty.json()).toMatchObject({ error: "validation_error" });
 
-        const anonymous = await routesWith().request(
-            `/${A}/threads/${T}/chat`,
-            json("POST", { message: "hi" }),
-        );
+        const anonymous = await routesWith().request(`/${A}/threads/${T}/chat`, json("POST", { message: "hi" }));
         expect(anonymous.status).toBe(400);
     });
 
@@ -1218,15 +1035,7 @@ describe("POST {T}/chat", () => {
         const finished = gate();
         const routes = routesWith({
             flushPendingAdds: () => finished.open(),
-            runTurn: (args) => {
-                args.onOpened?.("turn-1");
-                return Promise.resolve({
-                    kind: "failed",
-                    opened: true,
-                    reason: "The model endpoint refused the credential.",
-                    code: "credential",
-                });
-            },
+            runTurn: failsOnCredential,
         });
         await sendTo(routes);
         await finished.wait;
@@ -1234,9 +1043,7 @@ describe("POST {T}/chat", () => {
         // server, and the next command starts one that reads the key again.
         const message =
             "The anthropic endpoint rejected your API key — check INFLEXA_MODEL_API_KEY, then run `inflexa server stop`. The next `inflexa` command starts the server with the new key.";
-        const summary = turnSummary.parse(
-            await jsonBody(routes.request(`/${A}/threads/${T}/turns/turn-1`)),
-        );
+        const summary = turnSummary.parse(await jsonBody(routes.request(`/${A}/threads/${T}/turns/turn-1`)));
         expect(summary.status).toBe("failed");
         expect(summary.failure).toMatchObject({
             message,
@@ -1250,21 +1057,11 @@ describe("POST {T}/chat", () => {
         const routes = routesWith({
             connection: () => ({ provider: "anthropic", mode: "cliproxy" }),
             flushPendingAdds: () => finished.open(),
-            runTurn: (args) => {
-                args.onOpened?.("turn-1");
-                return Promise.resolve({
-                    kind: "failed",
-                    opened: true,
-                    reason: "The model endpoint refused the credential.",
-                    code: "credential",
-                });
-            },
+            runTurn: failsOnCredential,
         });
         await sendTo(routes);
         await finished.wait;
-        const text =
-            turnSummary.parse(await jsonBody(routes.request(`/${A}/threads/${T}/turns/turn-1`)))
-                .failure?.message ?? "";
+        const text = turnSummary.parse(await jsonBody(routes.request(`/${A}/threads/${T}/turns/turn-1`))).failure?.message ?? "";
         expect(text).toContain("run `inflexa up` in a terminal to sign in again");
         expect(text).not.toContain("inflexa server start");
     });
@@ -1273,10 +1070,7 @@ describe("POST {T}/chat", () => {
         const finished = gate();
         const routes = routesWith({
             connection: () => ({ provider: "anthropic", mode: "cliproxy" }),
-            readCredentialVerdict: () =>
-                Promise.resolve(
-                    ok({ kind: "rate_limited", retryAt: new Date("2026-10-02T12:00:00.000Z") }),
-                ),
+            readCredentialVerdict: () => Promise.resolve(ok({ kind: "rate_limited", retryAt: new Date("2026-10-02T12:00:00.000Z") })),
             flushPendingAdds: () => finished.open(),
             runTurn: (args) => {
                 args.onOpened?.("turn-1");
@@ -1290,9 +1084,7 @@ describe("POST {T}/chat", () => {
         });
         await sendTo(routes);
         await finished.wait;
-        const summary = turnSummary.parse(
-            await jsonBody(routes.request(`/${A}/threads/${T}/turns/turn-1`)),
-        );
+        const summary = turnSummary.parse(await jsonBody(routes.request(`/${A}/threads/${T}/turns/turn-1`)));
         expect(summary.failure?.credential).toEqual({
             kind: "rate_limited",
             retryAt: "2026-10-02T12:00:00.000Z",
@@ -1350,10 +1142,7 @@ describe("POST {T}/chat to an agent instance", () => {
                 return Promise.resolve({ kind: "agent_unresolved", threadType: "planner" });
             },
         });
-        const response = await routes.request(
-            `/${A}/threads/planner-1/chat`,
-            json("POST", { messageId: "m1", message: "hello" }),
-        );
+        const response = await routes.request(`/${A}/threads/planner-1/chat`, json("POST", { messageId: "m1", message: "hello" }));
         expect(response.status).toBe(409);
         expect(await response.json()).toMatchObject({ error: "agent_thread" });
         expect(opened).toBe(0);
@@ -1362,9 +1151,7 @@ describe("POST {T}/chat to an agent instance", () => {
 
 describe("POST {T}/chat with a message id in use", () => {
     test("409 `conflict` when the id names a different message", async () => {
-        const response = await sendTo(
-            routesWith({ runTurn: () => Promise.resolve({ kind: "message_id_in_use" }) }),
-        );
+        const response = await sendTo(routesWith({ runTurn: () => Promise.resolve({ kind: "message_id_in_use" }) }));
         expect(response.status).toBe(409);
         expect(await response.json()).toMatchObject({ error: "conflict" });
     });
@@ -1413,22 +1200,13 @@ describe("GET {T}/stream", () => {
     ];
 
     test("sends each event of the thread with its cursor as the SSE id and in the body", async () => {
-        const response = await routesWith({ boot: readyBoot(fakeGateway([]), { events }) }).request(
-            `/${A}/threads/${T}/stream`,
-        );
+        const response = await routesWith({ boot: readyBoot(fakeGateway([]), { events }) }).request(`/${A}/threads/${T}/stream`);
         expect(response.status).toBe(200);
         const text = await sseText(response);
-        for (const event of events)
-            expect(text).toContain(`id: ${encodeThreadCursor(event.cursor)}\n`);
+        for (const event of events) expect(text).toContain(`id: ${encodeThreadCursor(event.cursor)}\n`);
 
-        const frames = await framesOf(
-            await routesWith({ boot: readyBoot(fakeGateway([]), { events }) }).request(
-                `/${A}/threads/${T}/stream`,
-            ),
-        );
-        expect(frames).toEqual(
-            events.map(({ cursor, ...body }) => ({ ...body, cursor: encodeThreadCursor(cursor) })),
-        );
+        const frames = await framesOf(await routesWith({ boot: readyBoot(fakeGateway([]), { events }) }).request(`/${A}/threads/${T}/stream`));
+        expect(frames).toEqual(events.map(({ cursor, ...body }) => ({ ...body, cursor: encodeThreadCursor(cursor) })));
     });
 
     test("continues after the cursor of `Last-Event-ID`, and refuses a text that is no cursor", async () => {
@@ -1458,9 +1236,7 @@ describe("GET {T}/stream", () => {
         });
         expect((await routes.request(`/${A}/threads/${T}/stream`)).status).toBe(404);
         expect((await routes.request(`/${A}/threads/${T}/background`)).status).toBe(404);
-        expect(
-            (await routes.request(`/${A}/threads/${T}/inbox/m-new`, { method: "DELETE" })).status,
-        ).toBe(404);
+        expect((await routes.request(`/${A}/threads/${T}/inbox/m-new`, { method: "DELETE" })).status).toBe(404);
     });
 
     test("a thread of a different analysis gives 404, and a thread with no row streams", async () => {
@@ -1517,9 +1293,7 @@ describe("GET {T}/stream", () => {
             store: memoryStore([conversationThread(), planner]),
             threadAnalysisId: (_pool, id) => okAsync(id === T || id === "planner-1" ? A : null),
         });
-        const frames = await framesOf(
-            await routes.request(`/${A}/threads/planner-1/stream?from=start`),
-        );
+        const frames = await framesOf(await routes.request(`/${A}/threads/planner-1/stream?from=start`));
         expect(frames).toHaveLength(events.length);
     });
 });
@@ -1567,23 +1341,13 @@ describe("GET {T}/agents", () => {
 describe("DELETE {T}/inbox/:messageId", () => {
     test("withdraws a message that waits, and says when a turn took it already", async () => {
         const routes = routesWith();
-        expect(
-            await (
-                await routes.request(`/${A}/threads/${T}/inbox/m-new`, { method: "DELETE" })
-            ).json(),
-        ).toEqual({ kind: "withdrawn" });
-        expect(
-            await (
-                await routes.request(`/${A}/threads/${T}/inbox/m-taken`, { method: "DELETE" })
-            ).json(),
-        ).toEqual({ kind: "not_new" });
+        expect(await (await routes.request(`/${A}/threads/${T}/inbox/m-new`, { method: "DELETE" })).json()).toEqual({ kind: "withdrawn" });
+        expect(await (await routes.request(`/${A}/threads/${T}/inbox/m-taken`, { method: "DELETE" })).json()).toEqual({ kind: "not_new" });
     });
 
     test("a thread of a different analysis gives 404", async () => {
         const routes = routesWith({ threadAnalysisId: () => okAsync("other") });
-        expect(
-            (await routes.request(`/${A}/threads/${T}/inbox/m-new`, { method: "DELETE" })).status,
-        ).toBe(404);
+        expect((await routes.request(`/${A}/threads/${T}/inbox/m-new`, { method: "DELETE" })).status).toBe(404);
     });
 });
 
@@ -1622,9 +1386,7 @@ describe("the turn registry routes", () => {
             flushPendingAdds: () => finished.open(),
             runTurn: async (args) => {
                 args.onOpened?.("turn-1");
-                await new Promise<void>((resolve) =>
-                    args.signal.addEventListener("abort", () => resolve(), { once: true }),
-                );
+                await new Promise<void>((resolve) => args.signal.addEventListener("abort", () => resolve(), { once: true }));
                 sawAbort = args.signal.aborted;
                 return { kind: "aborted", opened: true };
             },
@@ -1641,10 +1403,7 @@ describe("the turn registry routes", () => {
         expect(await aborted.json()).toEqual({ turnId, outcome: "aborting" });
         await finished.wait;
         expect(sawAbort).toBe(true);
-        expect(
-            turnSummary.parse(await jsonBody(routes.request(`/${A}/threads/${T}/turns/${turnId}`)))
-                .status,
-        ).toBe("aborted");
+        expect(turnSummary.parse(await jsonBody(routes.request(`/${A}/threads/${T}/turns/${turnId}`))).status).toBe("aborted");
 
         const again = await routes.request(`/${A}/threads/${T}/turns/${turnId}/abort`, {
             method: "POST",
@@ -1683,10 +1442,7 @@ describe("the turn registry routes", () => {
             },
         });
         expect((await routes.request(`/${A}/threads/${T}/turns/nope`)).status).toBe(404);
-        expect(
-            (await routes.request(`/${A}/threads/${T}/turns/nope/abort`, { method: "POST" }))
-                .status,
-        ).toBe(404);
+        expect((await routes.request(`/${A}/threads/${T}/turns/nope/abort`, { method: "POST" })).status).toBe(404);
 
         await sendTo(routes);
         await finished.wait;
@@ -1719,10 +1475,7 @@ describe("the turn registry routes", () => {
         });
         expect(await response.json()).toEqual({ turnId: "turn-recovered", outcome: "aborting" });
         expect(stopped).toEqual(["turn-recovered"]);
-        expect(
-            (await routes.request(`/${A}/threads/${T}/turns/turn-other/abort`, { method: "POST" }))
-                .status,
-        ).toBe(404);
+        expect((await routes.request(`/${A}/threads/${T}/turns/turn-other/abort`, { method: "POST" })).status).toBe(404);
         expect(stopped).toEqual(["turn-recovered"]);
     });
 
@@ -1755,17 +1508,11 @@ describe("the turn registry routes", () => {
         expect(list.total).toBe(1);
         expect(reads).toEqual([[T]]);
         // The live turn of the thread is not a turn of a different analysis.
-        expect(
-            turnList.parse(await jsonBody(routes.request(`/other/threads/${T}/turns`))).turns,
-        ).toEqual([]);
+        expect(turnList.parse(await jsonBody(routes.request(`/other/threads/${T}/turns`))).turns).toEqual([]);
     });
 
     test("GET {T}/turns gives a turn that the registry holds one time, as the registry holds it", async () => {
-        startTurn(
-            { turnId: "turn-1", threadId: T, analysisId: A },
-            new Date("2026-10-02T10:00:00.000Z"),
-            new AbortController(),
-        );
+        startTurn({ turnId: "turn-1", threadId: T, analysisId: A }, new Date("2026-10-02T10:00:00.000Z"), new AbortController());
         const routes = routesWith({
             liveTurns: () =>
                 okAsync([
@@ -1836,14 +1583,9 @@ describe("the ask routes", () => {
 
     test("POST {A}/asks/:askId/answer applies the reply", async () => {
         const gateway = fakeGateway([ask("k1", A)]);
-        const response = await routesWith({ boot: readyBoot(gateway) }).request(
-            `/${A}/asks/k1/answer`,
-            json("POST", { kind: "reject", feedback: "not now" }),
-        );
+        const response = await routesWith({ boot: readyBoot(gateway) }).request(`/${A}/asks/k1/answer`, json("POST", { kind: "reject", feedback: "not now" }));
         expect(await response.json()).toEqual({ applied: true });
-        expect(gateway.answers).toEqual([
-            { id: "k1", reply: { kind: "reject", feedback: "not now" } },
-        ]);
+        expect(gateway.answers).toEqual([{ id: "k1", reply: { kind: "reject", feedback: "not now" } }]);
     });
 
     test("an answered ask gives 409 `conflict`, an unknown or foreign ask gives 404, and a bad reply gives 400", async () => {
@@ -1856,24 +1598,15 @@ describe("the ask routes", () => {
             message: "The ask is already answered.",
         });
 
-        const unknown = await routesWith({ boot: readyBoot(fakeGateway([], "not_found")) }).request(
-            `/${A}/asks/k1/answer`,
-            json("POST", { kind: "once" }),
-        );
+        const unknown = await routesWith({ boot: readyBoot(fakeGateway([], "not_found")) }).request(`/${A}/asks/k1/answer`, json("POST", { kind: "once" }));
         expect(unknown.status).toBe(404);
 
         const gateway = fakeGateway([ask("k2", "other")]);
-        const foreign = await routesWith({ boot: readyBoot(gateway) }).request(
-            `/${A}/asks/k2/answer`,
-            json("POST", { kind: "always" }),
-        );
+        const foreign = await routesWith({ boot: readyBoot(gateway) }).request(`/${A}/asks/k2/answer`, json("POST", { kind: "always" }));
         expect(foreign.status).toBe(404);
         expect(gateway.answers).toEqual([]);
 
-        const bad = await routesWith().request(
-            `/${A}/asks/k1/answer`,
-            json("POST", { kind: "maybe" }),
-        );
+        const bad = await routesWith().request(`/${A}/asks/k1/answer`, json("POST", { kind: "maybe" }));
         expect(bad.status).toBe(400);
         expect(await bad.json()).toMatchObject({ error: "validation_error" });
     });
@@ -1965,10 +1698,7 @@ describe("the activity time of the analysis", () => {
     });
 
     test("an applied answer raises it", async () => {
-        const response = await routesWith({ boot: readyBoot(fakeGateway([pendingAsk])) }).request(
-            `/${A}/asks/k1/answer`,
-            json("POST", { kind: "once" }),
-        );
+        const response = await routesWith({ boot: readyBoot(fakeGateway([pendingAsk])) }).request(`/${A}/asks/k1/answer`, json("POST", { kind: "once" }));
 
         expect(response.status).toBe(200);
         expect(activityAt()).toBeGreaterThan(SEEDED);
