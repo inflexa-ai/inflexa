@@ -365,6 +365,7 @@ The stop MUST use the path of the kind of the work:
 - A turn: `chatTurns.stop` of the runtime.
 - A run: a run canceler that the runtime makes with `createRunCanceler`, with the run charge, the run authorizer, and the provenance hook of the runtime.
 - A data profile: `stopDataProfile` (see the `data-profile-init` capability).
+- A background call: the stop of the call (see the `background-calls` capability).
 
 #### Scenario: A stop of a paused run through the surface
 
@@ -377,6 +378,12 @@ The stop MUST use the path of the kind of the work:
 - **GIVEN** a data profile that waits in `paused`
 - **WHEN** a host calls `stop` with the id of the profile workflow
 - **THEN** the result is `stopped` with the item of the profile, and the profile row is `failed` with the error `DATA_PROFILE_STOPPED`
+
+#### Scenario: A stop of a background call through the surface
+
+- **GIVEN** a running background call
+- **WHEN** a host calls `stop` with the id of the call
+- **THEN** the result is `stopped` with the item of the call, the row of the call is `canceled`, and the inbox holds one `call.canceled` item
 
 ### Requirement: A pause for a person suspends the run credential
 
@@ -506,3 +513,37 @@ The `list` of `WorkSurface` MUST keep its behavior.
 
 - **WHEN** a host calls `listByAnalyses` for a list of 20 analyses
 - **THEN** it sends one app query and one DBOS status read
+
+### Requirement: A background call is a kind of work
+
+`WorkKind` MUST have the member `call`. `list` MUST give one item for each `running` background call of the analysis, with its tool, its turn, its start time, its state, its short id, and its deadline when one exists: the same fields as the background descriptor of the thread stream. A promoted sub-agent that waits in a pause MUST list as a `call`. A stop of that work MUST stop the call and not the turn. The list MUST also give, for each thread, whether an item waits for a person.
+
+#### Scenario: A promoted call lists as work
+
+- **GIVEN** a promoted call
+- **WHEN** the host lists the work of the analysis
+- **THEN** the list holds the call with its tool, its turn, its state, and its short id
+
+#### Scenario: A stop of the call keeps the turn
+
+- **GIVEN** a promoted call and its turn
+- **WHEN** the host stops the work of the call
+- **THEN** the call row is `canceled`, and the turn runs on
+
+#### Scenario: A running call is active work
+
+- **GIVEN** a promoted call whose turn ended
+- **WHEN** a host lists the active work of the analysis
+- **THEN** the list holds the call with the kind `call`, and it does not hold the ended turn
+
+#### Scenario: A paused promoted sub-agent lists as a call
+
+- **GIVEN** a promoted planner that waits in `paused` with the cause `credential`
+- **WHEN** a host lists the active work of the analysis
+- **THEN** the list holds one item with the kind `call` and the waiter of the planner
+
+#### Scenario: A thread that waits for a person
+
+- **GIVEN** a thread with a `new` wake item and no credential
+- **WHEN** a host lists the active work of the analysis
+- **THEN** the list reports that the thread waits for a person

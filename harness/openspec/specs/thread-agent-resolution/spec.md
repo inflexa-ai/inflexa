@@ -77,3 +77,29 @@ Resolution MUST be synchronous. It MUST refuse a `ThreadType` with no registered
 - **GIVEN** a thread row whose `thread_type` is `report`, written directly through the store (no production path creates one yet)
 - **WHEN** `prepareChatTurn` prepares a turn on that thread
 - **THEN** the `ok` result carries `threadType: "report"`
+
+### Requirement: An instance thread resolves to no agent
+
+The thread types `planner` and `analogy` MUST resolve to no agent of the registry. A turn that a host opens on an instance thread MUST give `agent_unresolved`. The turns of an instance run only as the background call of a call of its parent (see the agent-instances capability).
+
+#### Scenario: A host opens a turn on the planner thread
+
+- **GIVEN** the planner thread of a conversation
+- **WHEN** a host opens a turn on it
+- **THEN** the result is `agent_unresolved`, and the planner thread holds no new turn
+
+### Requirement: A run thread and a step thread resolve to no host turn
+
+The thread types `run` and `step` MUST resolve to no agent for a turn that a host opens, and such a turn MUST give `agent_unresolved`. The harness MUST resolve the run agent for a wake turn of a `run` thread. A `step` thread has one turn, the sandbox-step workflow of its step.
+
+#### Scenario: A host opens a turn on a run agent thread
+
+- **GIVEN** the run agent thread of a run
+- **WHEN** a host opens a turn on it
+- **THEN** the result is `agent_unresolved`, and the thread holds no new turn
+
+#### Scenario: A wake turn of a run agent thread
+
+- **GIVEN** a free run agent thread
+- **WHEN** an item that wakes arrives in its inbox
+- **THEN** a turn of the run agent starts

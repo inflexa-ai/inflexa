@@ -34,7 +34,7 @@ The planner MUST refuse a search call whose input the run already sent more than
 #### Scenario: A terminal tool is never refused
 
 - **GIVEN** a run past the total budget
-- **WHEN** the model calls `submit_plan`
+- **WHEN** the model calls `submit`
 - **THEN** the call runs
 
 #### Scenario: A replay refuses the same calls
@@ -54,10 +54,10 @@ The planner run MUST stop after the guard refused a fixed number of calls. The s
 
 ### Requirement: A placeholder text gets a refusal
 
-A terminal tool that takes a text MUST refuse a text that is a placeholder or shorter than a few characters. The clarification question of the planner and the reason of the blocker tool are such texts. The refusal names the fault, it records no outcome, and the run continues.
+A terminal tool or `ask` that takes a text MUST refuse a text that is a placeholder or shorter than a few characters. The question of the `ask` tool and the reason of the blocker tool are such texts. The refusal names the fault, it records no outcome, and the run continues.
 
 #### Scenario: A placeholder clarification
 
-- **GIVEN** a planner that calls `request_clarification` with the question "Placeholder, not used"
+- **GIVEN** a planner that calls `ask` with the question "Placeholder, not used"
 - **WHEN** the tool runs
-- **THEN** it gives a refusal, no outcome is recorded, and a later call with a real question records the clarification
+- **THEN** it gives a refusal, no item goes to the parent, and a later call with a real question puts the `agent.ask` item

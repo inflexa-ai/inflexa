@@ -129,6 +129,8 @@ the accepted consequence of the exclusion, not a defect: the alternative — let
 message open a turn — would split one turn in two for the token window and hand retraction
 a mid-turn cut point, which is the failure the marker exists to prevent.
 
+A synthetic message that carries the turn-start marker is the exception. It opens the turn that it starts (see the harness-thread-history capability). A wake turn starts with such a row.
+
 #### Scenario: A host-appended notice does not split a turn
 
 - **GIVEN** a completed exchange of one user message and one assistant reply
@@ -146,6 +148,12 @@ a mid-turn cut point, which is the failure the marker exists to prevent.
 - **GIVEN** a host-appended synthetic message followed by a genuine user message and its reply
 - **WHEN** the last turn is retracted
 - **THEN** only that later turn is removed and the synthetic message remains
+
+#### Scenario: A marked synthetic row opens a turn
+
+- **GIVEN** a closed user turn, and then a synthetic row with the turn-start marker and the origin `notification`
+- **WHEN** the thread is paged
+- **THEN** the synthetic row starts a second turn
 
 ### Requirement: A context record carries its kind and its hash
 
@@ -265,3 +273,17 @@ The key rides in the stored row, and it never reaches the wire. Thus the next tu
 - **GIVEN** a request whose messages hold an assistant message with the figure
 - **WHEN** the Anthropic arm, the OpenAI-compatible arm, or the OpenAI arm renders the request
 - **THEN** the body holds the text of the message, and no key of the harness namespace
+
+### Requirement: The turn-start marker and the inbox item are keys of the harness namespace
+
+The harness MUST mark the first row of a turn with a turn-start key in its `providerOptions` namespace. The key MUST hold the origin of the turn. A row that holds a rendered notification item MUST carry the synthetic marker, the kind, and the id of the item in the same namespace. A later user message of a turn is stored as a user row with its author and the id of its item, and it MUST NOT carry the synthetic marker.
+
+#### Scenario: The first row carries the origin
+
+- **WHEN** a user turn stores its opening
+- **THEN** the user row carries the turn-start key with the origin `user`, and no later row of the turn carries the key
+
+#### Scenario: A rendered item carries its id
+
+- **WHEN** a turn stores a round that holds a `call.done` item
+- **THEN** the row of the item carries the synthetic marker, the kind `call.done`, and the id of the item

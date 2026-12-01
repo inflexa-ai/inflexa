@@ -56,24 +56,24 @@ Each operation of the client MUST answer a typed value and MUST NOT throw on a s
 
 ### Requirement: A plan after a recommend answer waits for a check
 
-After a `knowledge_recommend` answer in one plan generation, `submit_plan` MUST refuse a plan until a `knowledge_check` of the draft ran after that answer. A later recommend answer MUST reset the state. `knowledge_check` MUST record its run in the call record of its result, thus a replay of the generation restores the state. A plan generation with no recommend answer MUST submit as before.
+After a `knowledge_recommend` answer in one plan generation, `submit` MUST refuse a plan until a `knowledge_check` of the draft ran after that answer. A later recommend answer MUST reset the state. `knowledge_check` MUST record its run in the call record of its result, thus a replay of the generation restores the state. A plan generation with no recommend answer MUST submit as before.
 
 #### Scenario: A submit with no check refuses
 
 - **GIVEN** a plan generation in which `knowledge_recommend` answered
-- **WHEN** the planner calls `submit_plan` before any `knowledge_check`
+- **WHEN** the planner calls `submit` before any `knowledge_check`
 - **THEN** the submit is refused, and the issue tells the planner to check the draft first
 
 #### Scenario: A submit after a check passes
 
 - **GIVEN** a plan generation in which `knowledge_check` ran after the last `knowledge_recommend` answer
-- **WHEN** the planner calls `submit_plan`
+- **WHEN** the planner calls `submit`
 - **THEN** the gate does not refuse the plan
 
 #### Scenario: No knowledge client
 
 - **GIVEN** an embedder that binds no knowledge client
-- **WHEN** the planner calls `submit_plan`
+- **WHEN** the planner calls `submit`
 - **THEN** the gate does not refuse the plan
 
 ### Requirement: The recommend answer carries the environment and a plan skeleton
@@ -413,7 +413,7 @@ A template gives each slot a value, and an omitted slot takes the default of the
 
 ### Requirement: The plan step carries an optional grounding
 
-`AnalysisStepSchema` and `PlanStepSchema` MUST carry an optional `grounding` object with `status` (`grounded`, `ungrounded`, `flagged`), `snapshot`, `claims`, an optional `template`, an optional `settings` list, and `reason`. The object MUST also carry an optional `departures` list. Each entry of `settings` MUST carry the procedure step, the name, the value, an optional source, and an optional `rule`. The `rule` is the claim id of the rule that gives the value. A setting of a plan that the harness stored before the field has no `rule`, and the harness MUST NOT derive one. The value is a string, a number, a boolean, or a list of strings. A step that keeps the id of a skeleton step takes the settings of that skeleton step from `submit_plan`. A plan without the field MUST validate as before. The briefing MUST render the field beside the task fields. The briefing MUST render the template only for a template step.
+`AnalysisStepSchema` and `PlanStepSchema` MUST carry an optional `grounding` object with `status` (`grounded`, `ungrounded`, `flagged`), `snapshot`, `claims`, an optional `template`, an optional `settings` list, and `reason`. The object MUST also carry an optional `departures` list. Each entry of `settings` MUST carry the procedure step, the name, the value, an optional source, and an optional `rule`. The `rule` is the claim id of the rule that gives the value. A setting of a plan that the harness stored before the field has no `rule`, and the harness MUST NOT derive one. The value is a string, a number, a boolean, or a list of strings. A step that keeps the id of a skeleton step takes the settings of that skeleton step from `submit`. A plan without the field MUST validate as before. The briefing MUST render the field beside the task fields. The briefing MUST render the template only for a template step.
 
 A departure states where a grounded step keeps its method and departs from a rule that it cites. Each entry of `departures` MUST carry the claim id of the rule and the reason. An entry MUST name the setting that it changes, unless it leaves out a part of the rule that no setting carries. An entry MUST carry the value of the plan, unless the plan does not apply the setting. The Grounding section of the briefing MUST render each departure with its rule, its setting, the value of the plan, and the reason.
 
@@ -424,7 +424,7 @@ The validation of the plan MUST refuse a departure in these conditions:
 - it carries a value and no setting
 - a second departure names the same setting.
 
-A departure can name a rule id in place of a claim id. If exactly one claim of the step has that rule id, `submit_plan` MUST give the departure that claim id before the validation.
+A departure can name a rule id in place of a claim id. If exactly one claim of the step has that rule id, `submit` MUST give the departure that claim id before the validation.
 
 #### Scenario: A stored plan without grounding loads
 
@@ -459,7 +459,7 @@ A departure can name a rule id in place of a claim id. If exactly one claim of t
 #### Scenario: A departure from a rule that the step does not cite
 
 - **WHEN** the planner submits a step whose departure names `R-0010@2b3c`, and the step does not cite `R-0010@2b3c`
-- **THEN** `submit_plan` refuses the plan, and the issue names the claims of the step
+- **THEN** `submit` refuses the plan, and the issue names the claims of the step
 
 #### Scenario: A step with a departure reaches its agent
 
@@ -469,18 +469,18 @@ A departure can name a rule id in place of a claim id. If exactly one claim of t
 
 ### Requirement: The planner restores the template of a skeleton step
 
-The recommend tool MUST give each answer to the planner invocation that holds it. `submit_plan` MUST restore an absent `grounding.template` of a candidate step from the skeleton step with the same id. The restore applies only when the snapshot of the candidate step is not `none`. The restore MUST NOT change these steps:
+The recommend tool MUST give each answer to the planner invocation that holds it. `submit` MUST restore an absent `grounding.template` of a candidate step from the skeleton step with the same id. The restore applies only when the snapshot of the candidate step is not `none`. The restore MUST NOT change these steps:
 
 - a step that carries a template
 - a step whose status is `ungrounded`
 - a step that the model made open
 - a step that the skeleton does not hold.
 
-`submit_plan` MUST stamp the snapshot digest of the answer on a skeleton step, and on a step the skeleton does not hold when one of its claims is a claim of the answer. A step with no claim of the answer keeps the digest it carries. A step whose snapshot is `none` is never stamped. The tool MUST log the ids of the restored steps and of the stamped steps.
+`submit` MUST stamp the snapshot digest of the answer on a skeleton step, and on a step the skeleton does not hold when one of its claims is a claim of the answer. A step with no claim of the answer keeps the digest it carries. A step whose snapshot is `none` is never stamped. The tool MUST log the ids of the restored steps and of the stamped steps.
 
-A candidate step can keep the id of a skeleton step and give no settings. `submit_plan` MUST then write the `grounding.settings` of the skeleton step on it, unless its status is `ungrounded` or its snapshot is `none`. Settings that the model wrote MUST stay as they are. A step under another id can name the template of a skeleton step that has settings. `submit_plan` MUST refuse such a step when it gives no settings, unless its status is `ungrounded`.
+A candidate step can keep the id of a skeleton step and give no settings. `submit` MUST then write the `grounding.settings` of the skeleton step on it, unless its status is `ungrounded` or its snapshot is `none`. Settings that the model wrote MUST stay as they are. A step under another id can name the template of a skeleton step that has settings. `submit` MUST refuse such a step when it gives no settings, unless its status is `ungrounded`.
 
-`submit_plan` MUST stamp `kind: template` on a skeleton step that names a template and has no kind. A step that the model made open MUST stay open.
+`submit` MUST stamp `kind: template` on a skeleton step that names a template and has no kind. A step that the model made open MUST stay open.
 
 #### Scenario: The model drops the template
 

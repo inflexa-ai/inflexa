@@ -2,18 +2,18 @@
 
 ## Purpose
 
-Analysis plans are produced by the `generate_plan` tool
-(`src/tools/research/generate-plan.ts`), which the conversation agent calls with
-structured context. The tool does not make a single structured model call — it
+Analysis plans are produced by the planner agent
+(`src/tools/research/generate-plan.ts`), which the conversation agent starts with
+`start_agent`. The role does not make a single structured model call — it
 drives an internal `planner` sub-agent (`AgentDefinition`, id `"planner"`)
 through `runWithSalvage` (the salvage wrapper around `runLoop`). The planner
 communicates results EXCLUSIVELY through tool calls; its text reply is
-discarded, and the tool selects the outcome from the recorded results of the
+discarded, and the role selects the outcome from the recorded results of the
 terminal tool calls.
 
 The planner's inner tools divide by whether they record an outcome. The terminal
-set is `submit_plan` (check a candidate), `request_clarification`, and
-`report_blocker` (the planner's honest "no viable plan" exit); everything else is
+set is `submit` (check a candidate), `request_clarification`, and
+`report` (the planner's honest "no viable plan" exit); everything else is
 non-terminal and may be called freely — `list_available_refs` (reference-store
 discovery, so a step is only
 committed to reference data the environment actually holds). That split, not the
@@ -29,22 +29,22 @@ anywhere in the planning path.
 
 ### Requirement: Plan generation runs as an internal planner sub-agent loop
 
-The conversation agent SHALL generate plans by calling the `generate_plan` tool,
-which SHALL drive an internal `planner` `AgentDefinition` via `runWithSalvage`
+The conversation agent SHALL generate plans by starting a planner with `start_agent`.
+A call of the planner SHALL drive an internal `planner` `AgentDefinition` via `runWithSalvage`
 (wrapping `runLoop`) under a child session derived with
 `forSubAgent(ctx.session, "planner")`. The planner SHALL communicate its result
 only through terminal tool calls; its text reply SHALL be discarded.
 
-#### Scenario: Conversation agent invokes generate_plan
+#### Scenario: Conversation agent starts a planner
 
 - **WHEN** the conversation agent needs an analysis plan
-- **THEN** it calls `generate_plan` with `{ dataContext, researchQuestion, priorRuns?, userConstraints?, parentPlanId? }`
-- **AND** the tool runs the planner sub-agent via `runWithSalvage` under a `forSubAgent` child session
+- **THEN** it calls `start_agent` with `{ role: "planner", brief, request }`
+- **AND** the call runs the planner sub-agent via `runWithSalvage` under a `forSubAgent` child session
 
 #### Scenario: Planner outcome selected from the recorded tool results
 
 - **WHEN** the planner finishes its loop
-- **THEN** the tool selects the outcome from the recorded results of the terminal tool calls, not from the planner's text reply
+- **THEN** the role selects the outcome from the recorded results of the terminal tool calls, not from the planner's text reply
 
 ### Requirement: A single wall-clock guard bounds the whole invocation
 
@@ -72,18 +72,17 @@ per-attempt timeout and no internal retry counter.
 
 ### Requirement: The tool returns a typed outcome and never throws
 
-The tool SHALL translate the recorded outcome into a `PlanningAgentOutput` whose
-`event` is one of `"plan_complete"`, `"clarification_needed"`, or `"error"`, and
-SHALL return it as a data result (`ok(...)`) in every case — it SHALL NOT throw.
+The planner turn SHALL translate the recorded outcome into a `PlanningAgentOutput` whose
+`event` is one of `"plan_complete"` or `"error"`, and it SHALL NOT throw. The
+`PlanningAgentOutput` is the report that the `call.done` item of the parent call carries
+(see the agent-instances capability).
 
 The tool SHALL also **record** that outcome through an injected `Logger`, exactly once per
 invocation, carrying the outcome kind, the elapsed wall-clock of the invocation, and the
-`analysisId`. Returning the outcome is not recording it: `generate_plan` is a conversation-layer
-tool that runs outside a workflow, so it writes no ledger row and owns no durable stream, and the returned
-string is otherwise the entire evidence that the tool ran at all.
+`analysisId`.
 
 The record's level SHALL follow the outcome rather than the return type, which is uniformly
-`ok(...)`: a submitted plan and a clarification request are both the tool working as designed and
+`ok(...)`: a submitted plan is the tool working as designed and
 SHALL be recorded at `info`; a reported blocker SHALL be recorded at `warn`; and an invocation that
 produced no plan through failure — the wall-clock guard elapsing, the invocation being cancelled, a
 thrown loop error, a persistence failure, or a run that ended with no terminal outcome recorded —
@@ -96,7 +95,7 @@ without any other context.
 #### Scenario: Successful plan
 
 - **WHEN** the planner submits a valid plan
-- **THEN** the output is `{ event: "plan_complete", planId, plan, claims? }`
+- **THEN** the report in the `call.done` item of the parent call is `{ event: "plan_complete", planId, plan, claims? }`
 - **AND** the `plan` of the output is the outline of the plan that `read_plan` gives with no step id
 - **AND** the `plan` of the output has no `grounding.settings` on a step, because the stored plan and the plan card hold them
 - **AND** `claims` gives the id, the title, and the strength of each claim view that the stored plan keeps
@@ -104,12 +103,12 @@ without any other context.
 
 #### Scenario: Clarification needed
 
-- **WHEN** the planner calls `request_clarification`
-- **THEN** the output is `{ event: "clarification_needed", question, questionContext? }`
+- **WHEN** the planner calls `ask`
+- **THEN** the inbox of the parent holds one `agent.ask` item, and the turn of the instance waits for the answer
 
 #### Scenario: Blocker or failure
 
-- **WHEN** the planner calls `report_blocker`, or persistence fails, or the invocation times out or is cancelled
+- **WHEN** the planner calls `report`, or persistence fails, or the invocation times out or is cancelled
 - **THEN** the output is an `{ event: "error", error }` data result and no exception is thrown
 
 #### Scenario: A successful invocation is recorded once
@@ -125,20 +124,32 @@ without any other context.
 
 #### Scenario: A blocker is recorded as degraded, not failed
 
-- **WHEN** the planner calls `report_blocker`
+- **WHEN** the planner calls `report`
 - **THEN** the outcome record is written at `warn`
 
 ### Requirement: The agent catalog is injected into the planner prompt
 
-The planner system prompt SHALL be built by `plannerPrompt(formatAgentCatalog())`,
-substituting the rendered `PLANNABLE_AGENT_CATALOG` for the prompt's
-`{{AGENT_CATALOG}}` placeholder, so the planner can only route to plannable
-agents.
+When the planner makes a plan, it MUST read the agent catalog. It MUST render
+the id and the description of each enabled executor into the
+`{{AGENT_CATALOG}}` placeholder of its prompt. The plan step `agent` field MUST accept only an id
+from that list. The planner prompt MUST NOT hold a routing rule that names an
+agent, because the user can add and remove executors.
 
 #### Scenario: Planner prompt carries the rendered catalog
 
 - **WHEN** the planner system prompt is assembled
-- **THEN** its `{{AGENT_CATALOG}}` placeholder is replaced with the markdown rendered from `PLANNABLE_AGENT_CATALOG`
+- **THEN** its `{{AGENT_CATALOG}}` placeholder is replaced with the id and the description of each enabled executor
+
+#### Scenario: A custom executor is in the planner catalog
+
+- **GIVEN** a catalog with the enabled custom executor `lipid-analyst`
+- **WHEN** the planner makes a plan
+- **THEN** the planner catalog lists `lipid-analyst`, and a step can name it
+
+#### Scenario: A plan that names an unknown agent is refused
+
+- **WHEN** the planner gives a step whose `agent` is not an enabled executor
+- **THEN** the plan validation refuses the plan and names the step
 
 ### Requirement: Each plan step names its packages
 
@@ -175,9 +186,9 @@ not re-litigate it.
 - **WHEN** the link pass parses the entries
 - **THEN** the queries carry the tracks `python`, `r`, none, and none, with the spellings `igraph`, `decoupleR`, `scanpy`, and `numpy`
 
-### Requirement: submit_plan resolves each package against the census
+### Requirement: submit resolves each package against the census
 
-`submit_plan` MUST resolve each `packages` entry against the package census of the session with `resolveQuery`, the ladder of the link pass. It MUST refuse a bare name that both tracks hold, and the issue MUST name the two prefixed forms. It MUST refuse a name that the pool does not hold, and the issue MUST name the spelling that the pool holds when the ladder finds one. A census that the planner cannot read MUST refuse no entry, because the link pass judges each entry at launch.
+`submit` MUST resolve each `packages` entry against the package census of the session with `resolveQuery`, the ladder of the link pass. It MUST refuse a bare name that both tracks hold, and the issue MUST name the two prefixed forms. It MUST refuse a name that the pool does not hold, and the issue MUST name the spelling that the pool holds when the ladder finds one. A census that the planner cannot read MUST refuse no entry, because the link pass judges each entry at launch.
 
 #### Scenario: A name of both tracks is refused
 
@@ -201,7 +212,7 @@ not re-litigate it.
 
 The shared plan validation MUST parse each package entry with `parseQuery`,
 and it MUST report one issue for each parse error. The two callers of the
-validation are the re-validation of `submit_plan` and the pre-launch
+validation are the re-validation of `submit` and the pre-launch
 re-validation of a stored plan. The issue MUST name the step and the
 offending entry. An absent `packages` array MUST pass, because the stored
 plans from before this change carry none. The validation holds no parser
@@ -338,7 +349,7 @@ return at once.
 
 ### Requirement: Validation rejections are recorded
 
-A rejecting `submit_plan` SHALL record each rejection at `debug` through the tool's `Logger`,
+A rejecting `submit` SHALL record each rejection at `debug` through the tool's `Logger`,
 carrying the issue count and the issues themselves.
 
 A rejection is the direct evidence of why plan generation is struggling, and it is otherwise
@@ -352,13 +363,13 @@ recording them exposes nothing the conversation transcript does not hold.
 
 #### Scenario: A rejecting submit records its issues
 
-- **GIVEN** a planner that calls `submit_plan` with a plan that fails re-validation
+- **GIVEN** a planner that calls `submit` with a plan that fails re-validation
 - **WHEN** the tool returns `{accepted: false, issues}`
 - **THEN** a record is written at `debug` carrying the issue count and the issues
 
 #### Scenario: An accepted plan records no rejection
 
-- **GIVEN** a planner whose first `submit_plan` call validates
+- **GIVEN** a planner whose first `submit` call validates
 - **WHEN** the tool returns `{accepted: true, plan}`
 - **THEN** no rejection record is written
 
@@ -390,7 +401,7 @@ The planner output schema MUST accept an optional `grounding` object on each ste
 
 ### Requirement: The planner submits through terminal tools, and an accepted plan ends its run
 
-The planner MUST declare its search tools first and the terminal tools `submit_plan`, `request_clarification`, and `report_blocker` last. `submit_plan` checks a candidate. It gives back `{ accepted: true, steps }` with the count of the steps, or the structured issues. The call record of an accepted submission MUST hold the plan, and the model does not read it. A candidate that arrives as a JSON-encoded string MUST be decoded before the check. A request that ends with an accepted plan MUST end the run, and the salvage request too. No other terminal tool ends the run, and no terminal tool writes to the database.
+The planner MUST declare its search tools first and the terminal tools `submit` and `report` last. The instance tools `ask` and `progress` come before the terminal tools. `submit` checks a candidate. It gives back `{ accepted: true, steps }` with the count of the steps, or the structured issues. The call record of an accepted submission MUST hold the plan, and the model does not read it. A candidate that arrives as a JSON-encoded string MUST be decoded before the check. A request that ends with an accepted plan MUST end the run, and the salvage request too. No other terminal tool ends the run, and no terminal tool writes to the database.
 
 #### Scenario: A refused candidate gets its issues
 
@@ -415,7 +426,7 @@ The planner MUST declare its search tools first and the terminal tools `submit_p
 
 ### Requirement: The tool persists the selected plan after the run
 
-After the run, `generate_plan` MUST select the outcome: the last accepted plan, else the last clarification, else the first blocker. It MUST persist an accepted plan once, under an id that a rerun gives again. The host MUST stamp the snapshot of each grounded step from the knowledge answer of the run. It MUST also fill an absent template and absent settings of a skeleton step (see the knowledge-plane-tools spec). The model does not copy them.
+After the run, the planner turn MUST select the outcome: the last accepted plan, else the first blocker. It MUST persist an accepted plan once, under an id that a rerun gives again. The host MUST stamp the snapshot of each grounded step from the knowledge answer of the run. It MUST also fill an absent template and absent settings of a skeleton step (see the knowledge-plane-tools spec). The model does not copy them.
 
 #### Scenario: A rerun persists no second plan
 
@@ -435,40 +446,40 @@ The planner run MUST have a step cap that `PLANNER_MAX_ITERATIONS` owns. When th
 #### Scenario: A salvage after the cap
 
 - **WHEN** the planner reaches its cap with no outcome
-- **THEN** one salvage request follows, and only `submit_plan`, `request_clarification`, and `report_blocker` can run in it
+- **THEN** one salvage request follows, and only `submit` and `report` can run in it
 
-### Requirement: generate_plan shows the card of the plan that it makes
+### Requirement: The report of a planner shows the card of its plan
 
-When the planner of `generate_plan` ends with an accepted plan, the tool MUST emit one `data-plan` part for that plan, with the provenance of the caller. It MUST build the card from the result of the planner, with no read of the plan store, thus a replay gives the same card under the same id. Any other outcome MUST emit no plan card.
+When a planner ends with an accepted plan, the call that ran it MUST give one `data-plan` part for that plan, with the provenance of the caller: from the conversation agent when the planner runs in the call, and as the part 0 of the background call when a planner instance runs. It MUST build the card from the result of the planner, with no read of the plan store, thus a replay gives the same card under the same id. Any other outcome MUST emit no plan card.
 
-The result of the planner MUST also give the full views of the claims of an accepted plan. The card MUST carry these views, thus the live card equals the card of the stored plan. The tool MUST remove the views from the result before the model gets it, because `claims` of `plan_complete` gives their titles. A result that an older version checkpointed has no views, and its card then has no `claims`.
+The result of the planner MUST also give the full views of the claims of an accepted plan. The card MUST carry these views, thus the live card equals the card of the stored plan. The call MUST remove the views from the result before the model gets it, because `claims` of `plan_complete` gives their titles. A result that an older version checkpointed has no views, and its card then has no `claims`.
 
 #### Scenario: A completed plan shows its card
 
-- **WHEN** `generate_plan` ends with `plan_complete` for the plan `pln-1a2b3c4d`
+- **WHEN** a planner ends with `plan_complete` for the plan `pln-1a2b3c4d`
 - **THEN** the call emits one `data-plan` part whose `planId` is `pln-1a2b3c4d`
 - **AND** the part carries the provenance of the conversation agent
 
 #### Scenario: A blocker shows no card
 
 - **WHEN** the planner reports a blocker
-- **THEN** `generate_plan` emits no `data-plan` part
+- **THEN** the call gives no `data-plan` part
 
 #### Scenario: The live card carries the claim views
 
 - **GIVEN** a planner that submits a plan whose step cites `R-0001@e7d0`
-- **WHEN** `generate_plan` ends with `plan_complete`
+- **WHEN** a planner ends with `plan_complete`
 - **THEN** the `data-plan` part holds the view of `R-0001@e7d0`, equal to the view of the card of the stored plan
 - **AND** the result that the model gets has no `claimViews` key
 
 ### Requirement: show_plan shows an earlier plan again
 
-The conversation prompt and the description of `show_plan` MUST NOT tell the agent to show a new plan with `show_plan`, because `generate_plan` shows it. `show_plan` shows a stored plan again.
+The conversation prompt and the description of `show_plan` MUST NOT tell the agent to show a new plan with `show_plan`, because the report of the planner shows it. `show_plan` shows a stored plan again.
 
 #### Scenario: The prompt has no show step after a new plan
 
 - **WHEN** the conversation prompt and the `show_plan` description are read
-- **THEN** neither tells the agent to call `show_plan` for the plan that `generate_plan` just made
+- **THEN** neither tells the agent to call `show_plan` for the plan that a planner just made
 
 ### Requirement: The planner reads the workspace and writes nothing
 

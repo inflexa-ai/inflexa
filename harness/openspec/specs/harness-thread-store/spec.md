@@ -216,7 +216,7 @@ The idempotency rule already specified for `createThread` takes precedence over 
 
 ### Requirement: The thread type is a closed set the store validates
 
-`thread_type` SHALL hold one value from a closed set the harness defines: `conversation` and `report`. `conversation` is the default and describes the analysis conversation the product has always had. `report` describes a report session spawned from one.
+`thread_type` SHALL hold one value from a closed set the harness defines: `conversation`, `report`, `planner`, and `analogy`. `conversation` is the default and describes the analysis conversation the product has always had. `report` describes a report session spawned from one. `planner` and `analogy` describe an agent instance of a thread (see the agent-instances capability).
 
 The set SHALL be expressed as a type in the store's public surface, so `Thread.threadType` and `CreateThreadInput.type` both carry it and a caller cannot name a value outside it at compile time. `createThread` SHALL also reject an out-of-set value at run time, because a value read from a database row or crossing a package boundary is not covered by the compile-time type.
 
@@ -229,12 +229,12 @@ The set is closed rather than free-form because the thread's type selects the ag
 
 #### Scenario: Each member of the set round-trips
 
-- **WHEN** a thread is created with `conversation` and another with `report`
+- **WHEN** a thread is created with each member of the set
 - **THEN** each row reads back the type it was created with
 
 #### Scenario: A type outside the set is rejected
 
-- **WHEN** `createThread` is called with a `type` that is in neither set member
+- **WHEN** `createThread` is called with a `type` that is in no member of the set
 - **THEN** the create fails and no row is written
 
 ### Requirement: Archive acts on the whole subtree and unarchive acts on one thread

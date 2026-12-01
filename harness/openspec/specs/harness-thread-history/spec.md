@@ -133,11 +133,11 @@ The two reads MUST be distinct from `loadRecent` (which gives the view of the lo
 
 ### Requirement: The tail turn can be retracted
 
-`retractLastTurn(threadId)` MUST remove the most recent turn of the thread in one transaction. It removes each row from the last genuine-user-start `seq` onward, and each turn record whose `start_seq` is at or past that `seq`. It also removes each recorded message id whose `seq` is at or past that `seq`.
+`retractLastTurn(threadId)` MUST remove the most recent turn of the thread in one transaction. It removes each row from the last turn-start `seq` onward, and each turn record whose `start_seq` is at or past that `seq`. It also removes each recorded message id whose `seq` is at or past that `seq`. A turn start is a row with the turn-start marker. A genuine user row with no marker is also a turn start, for a thread that was stored before the marker existed.
 
 The retract obeys the append-only rule of the stored conversation. When the last turn goes, each earlier prefix stays byte-identical. Thus each earlier thinking block and each cache entry stays valid. The rule is: a later request never sees a changed earlier record. Only the last turn can go.
 
-A thread whose rows hold no genuine user start MUST NOT change. The operation deletes nothing, and it reports the distinct outcome `no-user-turn`. A write of the harness cannot make such rows, and a refusal is better than a thread that the store empties in silence.
+A thread whose rows hold no turn start MUST NOT change. The operation deletes nothing, and it reports the distinct outcome `no-user-turn`. A write of the harness cannot make such rows, and a refusal is better than a thread that the store empties in silence.
 
 The operation MUST take the per-thread lock of `appendTurn` and `writeTurn`. Thus it removes a whole group, and never a part of a group that a write still makes. A host MUST NOT retract a turn whose status is `open`, because a later round of that turn would land after the cut.
 
@@ -196,6 +196,18 @@ The success value MUST give the count of the `messages` rows that the operation 
 - **GIVEN** a write of a group with more than one row, in a race with `retractLastTurn` on the same thread
 - **WHEN** both complete
 - **THEN** the thread holds the whole group or none of it, and never a part of it
+
+#### Scenario: A mid-turn user message is not a cut point
+
+- **GIVEN** a tail turn that holds two user rows, and only the first one carries the turn-start marker
+- **WHEN** `retractLastTurn` is called
+- **THEN** the store removes the whole turn from the marked row, and the second user row goes with it
+
+#### Scenario: A wake turn is its own turn
+
+- **GIVEN** a thread whose tail is a turn with the origin `notification`, after a closed user turn
+- **WHEN** `retractLastTurn` is called
+- **THEN** only the wake turn goes, and the user turn before it stays
 
 ### Requirement: The reported rollup and the windowing token count are not interchangeable
 
@@ -855,3 +867,19 @@ A row that a writer of an earlier version stores behind the cursor gets no recor
 - **GIVEN** a database with no `messages` row
 - **WHEN** `backfillMessageIds` runs
 - **THEN** it stores the completion time, and it reports no row read and no id recorded
+
+### Requirement: A turn starts at a turn-start marker
+
+The reader of the turn boundaries MUST read a row with the turn-start marker as a turn start. The display paging, the token window, and the retract MUST use the same definition. A user row with no marker in a thread that was stored before this change MUST also read as a turn start. A user row with no marker in a turn that holds a marked row MUST NOT read as a turn start.
+
+#### Scenario: Paging groups by the marker
+
+- **GIVEN** a thread with one turn that holds two user rows, the first one marked
+- **WHEN** the display read pages the thread
+- **THEN** the page holds the two user rows and the reply in one turn
+
+#### Scenario: An old thread keeps its boundaries
+
+- **GIVEN** a thread stored before the marker existed, with three genuine user rows and no marker
+- **WHEN** the display read pages the thread
+- **THEN** the page holds three turns
