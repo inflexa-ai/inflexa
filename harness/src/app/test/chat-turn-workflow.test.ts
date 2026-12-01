@@ -51,6 +51,11 @@ import { defaultKindRegistry } from "../../inbox/kinds.js";
 import { putItem } from "../../inbox/items.js";
 import { createSignalListener, sendSignal, type SignalListener } from "../../inbox/signals.js";
 import { createLocalRunAuthorizer } from "../../auth/local-run-authorizer.js";
+import { AGENT_INSTANCES_PATCH, createAgentInstances, type AgentInstances } from "../../agents/instances.js";
+import { makeFakeWorkspaceFs } from "../../agents/sandbox/__fixtures__/deps.js";
+import { createInMemoryCatalog } from "../../catalog/memory.js";
+import { createGeneratePlanTool } from "../../tools/research/generate-plan.js";
+import { instanceThreadIdOf } from "../../state/agent-instances.js";
 import { createWork, type Work } from "../work.js";
 
 /** The deps of a work surface in this file: a local run authorizer, and the stops that a test does not reach. */
@@ -397,6 +402,42 @@ const pausingResearch = defineTool({
     },
 });
 
+/** The model of the planner of `generate_plan`, which a test sets. */
+let plannerProvider: ChatProvider = scriptedModel([]).provider;
+let agentInstances: AgentInstances | undefined;
+/** The planner tool over the planner workflow of the harness, with the instances of the threads of this file. */
+const generatePlan = createGeneratePlanTool(
+    {
+        conversation: {
+            get provider() {
+                return plannerProvider;
+            },
+            model: "scripted-model",
+        },
+        get pool() {
+            return rig.pool;
+        },
+        services: { catalog: createInMemoryCatalog(), connectorBase: {} },
+        workspace: {
+            workspaceFs: makeFakeWorkspaceFs(),
+            get pool() {
+                return rig.pool;
+            },
+            resolveWorkspaceRoot: () => Promise.resolve("/workspace"),
+        },
+        get instances() {
+            agentInstances ??= createAgentInstances({
+                pool: rig.pool,
+                kinds: defaultKindRegistry(),
+                watches: createThreadWatches(() => (signalListener ??= createSignalListener(rig.pool))),
+                wake: () => Promise.resolve(),
+            });
+            return agentInstances;
+        },
+    },
+    (name, body, options) => registerSubAgent(name, body, undefined, options),
+);
+
 const agent = {
     id: "conversation-agent",
     systemPrompt: "Test.",
@@ -413,6 +454,7 @@ const agent = {
         partsLookup,
         bigLookup,
         countedLookup,
+        generatePlan,
         // The loop keeps the text of a cut result only for an agent that can read it again.
         createReadToolOutputTool(createToolOutputStore({ query: (text, values) => rig.pool.query(text, values) })),
     ],
@@ -3713,3 +3755,96 @@ function rowsOfModel(groups: readonly (readonly { readonly message: { readonly r
         return text.startsWith("[") || text.startsWith("This is a system") || text.length === 0 ? [] : [`user:${text}`];
     });
 }
+
+describe("generate_plan in a chat turn workflow", () => {
+    const candidate = {
+        title: "DE plan",
+        analytical_narrative: "One DE step answers the question directly.",
+        created_at: "2025-01-01T00:00:00Z",
+        steps: [
+            {
+                id: "T1S1",
+                name: "Differential expression",
+                track: "T1",
+                step_type: "analysis",
+                question: "Which genes are differentially expressed between the two conditions?",
+                acceptance_criteria: ["A ranked DE table is produced."],
+                depends_on: [],
+                agent: "analyst",
+                packages: [],
+            },
+        ],
+    };
+
+    async function seedAnalysis(): Promise<void> {
+        const now = new Date().toISOString();
+        await rig.pool.query(
+            "INSERT INTO cortex_analysis_state (analysis_id, status, created_at, updated_at) VALUES ($1, 'active', $2, $2) ON CONFLICT DO NOTHING",
+            [ANALYSIS, now],
+        );
+    }
+
+    /** The text of the tool results of a thread, as the stored history holds them. */
+    async function toolResultsOf(threadId: string): Promise<string> {
+        const messages = (await createThreadHistory(rig.pool).loadRecent(threadId))._unsafeUnwrap();
+        return JSON.stringify(messages.filter((message) => message.role === "tool"));
+    }
+
+    it("runs the planner in the call for a turn from before the instances, and the child ends", async () => {
+        await seedAnalysis();
+        plannerProvider = scriptedModel([callTools(toolCall("s1", "submit_plan", { plan: candidate }))]).provider;
+        provider = scriptedModel([callTools(toolCall("p1", "generate_plan", { researchQuestion: "Which genes differ?" })), reply([text("Planned.")])]).provider;
+        const realPatch = DBOS.patch.bind(DBOS);
+        // A patch that gives false makes the body run the calls of a turn from before the agent instances.
+        const patch = spyOn(DBOS, "patch").mockImplementation((name) => (name === AGENT_INSTANCES_PATCH ? Promise.resolve(false) : realPatch(name)));
+        try {
+            const threadId = `thread-${rig.nextWorkflowId()}`;
+            const turnId = await startTurn(threadId, "plan it");
+
+            expect((await turns.outcome(turnId))?.status).toBe("done");
+            expect((await DBOS.getWorkflowStatus(`${turnId}-p1`))?.status).toBe("SUCCESS");
+            const results = await toolResultsOf(threadId);
+            expect(results).toContain("plan_complete");
+            expect(results).not.toContain('\\"from\\"');
+            const { rows } = await rig.pool.query("SELECT 1 FROM cortex_analysis_threads WHERE parent_thread_id = $1", [threadId]);
+            expect(rows).toEqual([]);
+        } finally {
+            patch.mockRestore();
+        }
+    });
+
+    it("starts the child of the first of two calls of one reply, and the second call finds the planner busy", async () => {
+        await seedAnalysis();
+        let releasePlanner: () => void = () => undefined;
+        plannerProvider = scriptedModel([
+            async () => {
+                await new Promise<void>((resolve) => (releasePlanner = resolve));
+                return callTools(toolCall("s1", "submit_plan", { plan: candidate }));
+            },
+        ]).provider;
+        provider = scriptedModel([
+            callTools(
+                toolCall("p1", "generate_plan", { researchQuestion: "Which genes differ?" }),
+                toolCall("p2", "generate_plan", { researchQuestion: "Which pathways differ?" }),
+            ),
+            reply([text("The planner works.")]),
+            reply([text("The plan is ready.")]),
+        ]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+
+        const turnId = await startTurn(threadId, "plan two things");
+        expect((await turns.outcome(turnId))?.status).toBe("done");
+
+        expect(await DBOS.getWorkflowStatus(`${turnId}-p1`)).not.toBeNull();
+        expect(await DBOS.getWorkflowStatus(`${turnId}-p2`)).toBeNull();
+        expect(await toolResultsOf(threadId)).toContain("The planner works on an earlier message");
+        const planner = instanceThreadIdOf(threadId, "planner", "default");
+        const { rows } = await rig.pool.query<{ active_turn_id: string | null }>("SELECT active_turn_id FROM cortex_analysis_threads WHERE thread_id = $1", [
+            planner,
+        ]);
+        expect(rows).toEqual([{ active_turn_id: `${turnId}-p1` }]);
+
+        releasePlanner();
+        await DBOS.retrieveWorkflow(`${turnId}-p1`).getResult();
+    });
+});
