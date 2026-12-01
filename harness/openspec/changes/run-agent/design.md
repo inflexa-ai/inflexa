@@ -76,14 +76,14 @@ Why: one mechanism for the planner, the run agent, and the steps. The post-step 
 
 The run agent and the step agents obey one ladder. The prompts and the tool descriptions state it in these words:
 
-1. **Answer.** The answer is clear from the brief, the latitude, and the context. The agent does not ask. Most questions of a step end here.
-2. **Ask with a fallback.** An answer can save the work, and the agent can imagine an answer within its latitude. It asks, and it gives that answer as the fallback.
-3. **Ask with no fallback.** An answer can save the work, but the agent cannot imagine one within its latitude.
+1. **Answer.** The context of the agent gives the answer. For the run agent, the context is the brief, the latitude, the plan, the results of the other steps, and the methods. The agent does not ask. Most questions of a step end here.
+2. **Ask with a fallback.** The question needs a person, and the agent can pick a safe answer within its latitude. It asks, and it gives that answer as the fallback.
+3. **Ask with no fallback.** The question needs a person, and no answer within the latitude of the agent is safe.
 4. **Report.** No answer can save the work.
 
 The plan was made and approved, thus rungs 3 and 4 are rare. The descriptions tell the agent not to ask unless the question is truly ambiguous.
 
-A step only answers itself, asks the run agent, or reports. The run agent answers the step, or it escalates with rung 2 or 3 to the chat.
+A step only answers itself, asks the run agent, or reports. The run agent is the buffer between the steps and the chats: it has more context than a step and the overview of the run. Thus it answers most asks itself, and it escalates with rung 2 or 3 only a question that needs a person or the context of a chat.
 
 ### D6. The ask of the run agent to the chat
 
