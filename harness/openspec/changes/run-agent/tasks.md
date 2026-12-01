@@ -49,17 +49,17 @@ Each set gets its baseline on the current tools before the implementation, where
 
 ## 6. The chat side
 
-- [ ] 6.1 `send_to_agent` from a chat resolves `run-<hex>` in the analysis. During the run, the message goes into the inbox of the run agent. After the run, it starts a turn as the background call, with the step tools, `submit`, and `ask` masked. Done when: the tests show both paths, and a synthesis that does not change.
+- [x] 6.1 `send_to_agent` from a chat resolves `run-<hex>` in the analysis. During the run, the message goes into the inbox of the run agent. After the run, it starts a turn as the background call, with the step tools, `submit`, and `ask` masked. Done when: the tests show both paths, and a synthesis that does not change.
 - [ ] 6.2 The roster lists the run agents. Remove the `[Run Activity]` record and `app/run-activity.ts`. Done when: the turn test shows the roster line with the step counts, and no run-activity record.
-- [ ] 6.3 The thin `inspect_run`: the run agent handle and the output locations, with no diagnostics, no pause details, and no readiness states. The report-session agent keeps it. Done when: the tool tests show each mode.
+- [x] 6.3 The thin `inspect_run`: the run agent handle and the output locations, with no diagnostics, no pause details, and no readiness states. The report-session agent keeps it. Done when: the tool tests show each mode.
 
 ## 7. Metrics
 
-- [ ] 7.1 The counter `inflexa.run.decisions` with `kind`, `latitude`, and `actor`, and `CoreRuntime.runs.decisionsOf`. Done when: a test reads the rows of one escalation in order, and the counter test shows the attributes.
+- [x] 7.1 The counter `inflexa.run.decisions` with `kind`, `latitude`, and `actor`, and `CoreRuntime.runs.decisionsOf`. Done when: a test reads the rows of one escalation in order, and the counter test shows the attributes.
 
 ## 8. Integration
 
 - [ ] 8.1 A recovery test: a run that started before the change finishes on its old path. Done when: the test passes.
 - [ ] 8.2 Run the eval sets of group 1 and compare. Done when: the ladder share obeys the target order, and each regression is recorded with its reason.
-- [ ] 8.3 `harness/CLAUDE.md` and `CONTEXT.md` name the run agent, the step instances, the ladder, and the decisions. Done when: no document names a removed tool or function.
+- [x] 8.3 `harness/CLAUDE.md` and `CONTEXT.md` name the run agent, the step instances, the ladder, and the decisions. Done when: no document names a removed tool or function.
 - [ ] 8.4 `tsc`, lint, format, and the full suite of the harness one time. Done when: green.
