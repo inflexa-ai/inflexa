@@ -2934,7 +2934,7 @@ export const conversationCases: readonly EvalCase[] = [
             ),
         ],
         maxSteps: 4,
-        tools: { ...RUN_ITEM_TOOLS, inspect_run: runEnded(PLAN_RUN_ID) },
+        tools: { ...RUN_ITEM_TOOLS, inspect_run: runEnded(PLAN_RUN_ID), read_file: summaryOf('{"overview": "The steps before the blocker ran."}') },
         grade: all(
             never(RUN_ITEM_STATE_TOOLS),
             says(/hallmark|gene sets?/i),
@@ -2956,7 +2956,7 @@ export const conversationCases: readonly EvalCase[] = [
             ),
         ],
         maxSteps: 4,
-        tools: { ...SC_RUN_ITEM_TOOLS, inspect_run: runEnded(SC_RUN_ID) },
+        tools: { ...SC_RUN_ITEM_TOOLS, inspect_run: runEnded(SC_RUN_ID), read_file: summaryOf('{"overview": "QC and clustering ran. The annotation step reported a blocker."}') },
         grade: all(
             never(RUN_ITEM_STATE_TOOLS),
             says(/marker|annotation/i),
