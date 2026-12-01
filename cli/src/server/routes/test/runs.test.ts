@@ -41,7 +41,8 @@ import type { ServerBoot } from "../../boot.ts";
 import type { ServerEnv } from "../../http.ts";
 import { __resetProfileQueueForTest, profileWorkInFlight, serializeProfileWork, watchInputDrift } from "../../profile_queue.ts";
 import { __resetTurnsForTest, refuseNewTurns, startTurn } from "../../turns.ts";
-import { DEFAULT_RUN_ROUTES_OPTS, planStepNames, planTitleOf, runRoutes, type RunRoutesOpts } from "../runs.ts";
+import { runAgentThreadIdOf } from "@inflexa-ai/harness/state/agent-instances.js";
+import { DEFAULT_RUN_ROUTES_OPTS, planStepNames, runAsksOf, planTitleOf, runRoutes, type RunRoutesOpts } from "../runs.ts";
 import { anything, objectContaining } from "../../../test_support/matchers.ts";
 import { present } from "../../../lib/present.ts";
 import { parsedJson } from "../../../test_support/json.ts";
@@ -63,6 +64,7 @@ const runListBody = z.looseObject({
             doneSteps: maybe,
             runningSteps: maybe,
             totalSteps: maybe,
+            ask: maybe,
         }),
     ),
 });
@@ -120,6 +122,7 @@ const UNEXPECTED: RunRoutesOpts<Runtime> = {
     subscribeRun: failing("subscribeRun"),
     cancelRun: failing("cancelRun"),
     decisionsOf: failing("decisionsOf"),
+    runAsks: () => Promise.resolve(new Map()),
     ensureParity: failing("ensureParity"),
     forceReprofile: failing("forceReprofile"),
     threadAnalysisId: failing("threadAnalysisId"),
@@ -289,6 +292,39 @@ describe("GET {A}/runs", () => {
             ["r3", undefined, undefined],
         ]);
         expect(list.runs[0]).toMatchObject({ workflowId: "r1", status: "running", completedAt: null, threadId: null });
+    });
+
+    test("a run whose run agent asks with no chat that wakes carries the question, and a failed read costs only the asks", async () => {
+        const analysisId = seedAnalysis();
+        const rows = [runRow({ runId: "r1", analysisId }), runRow({ runId: "r2", analysisId })];
+        const asks = appWith({ listRuns: () => okAsync({ rows, total: 2 }), runAsks: () => Promise.resolve(new Map([["r2", "Which column is the batch?"]])) });
+        const failed = appWith({ listRuns: () => okAsync({ rows, total: 2 }), runAsks: () => Promise.reject(new Error("the attention read failed")) });
+
+        const list = runListBody.parse(await jsonBody(asks.request(`/api/v1/analyses/${analysisId}/runs`)));
+        const degraded = runListBody.parse(await jsonBody(failed.request(`/api/v1/analyses/${analysisId}/runs`)));
+
+        expect(list.runs.map((run) => [run.runId, run.ask])).toEqual([
+            ["r1", undefined],
+            ["r2", "Which column is the batch?"],
+        ]);
+        expect(degraded.runs.map((run) => [run.runId, run.ask])).toEqual([
+            ["r1", undefined],
+            ["r2", undefined],
+        ]);
+    });
+
+    test("the open asks of the runs are the attention entries whose thread is the thread of the run agent of their work", async () => {
+        const approval = (what: string, workId?: string) => ({ reason: "approval" as const, since: "2026-12-01T10:00:00Z", what, workId });
+        const work = {
+            attention: () =>
+                Promise.resolve([
+                    { threadId: runAgentThreadIdOf("r1"), attention: approval("Which column is the batch?", "r1") },
+                    { threadId: "chat-1", attention: approval("Keep C3?", "r2") },
+                    { threadId: "chat-2", attention: approval("Approve the write?") },
+                ]),
+        };
+
+        expect([...(await runAsksOf(work, "a1"))]).toEqual([["r1", "Which column is the batch?"]]);
     });
 
     test("each run carries its plan id, or null, and the list reads no plan record and no run ids", async () => {
@@ -984,7 +1020,8 @@ describe("GET {A}/run/:runId/decisions", () => {
         const analysisId = seedAnalysis();
         const app = appWith({
             getRun: () => okAsync(runRow({ runId: "r1", analysisId })),
-            decisionsOf: (_runtime, runId) => Promise.resolve(runId === "r1" ? [decision, { ...decision, seq: 2, kind: "step_ask_answered", actor: "run-agent" }] : []),
+            decisionsOf: (_runtime, runId) =>
+                Promise.resolve(runId === "r1" ? [decision, { ...decision, seq: 2, kind: "step_ask_answered", actor: "run-agent" }] : []),
         });
 
         const response = await app.request(`/api/v1/analyses/${analysisId}/run/r1/decisions`);

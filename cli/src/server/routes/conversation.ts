@@ -496,8 +496,8 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
         const runtimeHandle = c.get("runtime");
         const known = await threadOfAnalysis(runtimeHandle.pool, analysisId, threadId, opts);
         if (known.isErr()) return internalError(c, known.error, "read the thread");
-        if (known.value !== "live") return threadNotFound(c);
-        // The harness refuses a run of a different analysis than the thread.
+        if (known.value === "gone") return threadNotFound(c);
+        // The harness refuses a run of a different analysis than the thread, and it makes the thread of a new chat.
         const subscribed = await ResultAsync.fromPromise(runtimeHandle.chatTurns.subscribeToRun(threadId, runId, body.value.mode), (cause) => cause);
         return subscribed.match(
             (outcome) => (outcome.kind === "subscribed" ? c.json<SubscribeRunResponse>(outcome) : apiError(c, "not_found", "Run not found.")),

@@ -67,6 +67,11 @@ export type RunSummary = {
      * Absent when the step count read failed.
      */
     totalSteps?: number;
+    /**
+     * The question of the open ask of the run agent when no chat wakes for it, for example for a run that started from
+     * the plans page. A client opens a new chat and subscribes it to the run. Absent when no such ask waits.
+     */
+    ask?: string;
 };
 
 /**

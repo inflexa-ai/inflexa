@@ -1347,7 +1347,11 @@ describe("GET {T}/agents", () => {
 
 describe("POST {T}/runs/:runId/subscribe", () => {
     const subscribe = (routes: ReturnType<typeof routesWith>, threadId: string, runId: string, body: unknown) =>
-        routes.request(`/${A}/threads/${threadId}/runs/${runId}/subscribe`, { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json" } });
+        routes.request(`/${A}/threads/${threadId}/runs/${runId}/subscribe`, {
+            method: "POST",
+            body: JSON.stringify(body),
+            headers: { "content-type": "application/json" },
+        });
 
     test("subscribes the thread to a run of its analysis with the mode of the body", async () => {
         const subscriptions: { threadId: string; runId: string; mode?: string }[] = [];
@@ -1360,20 +1364,24 @@ describe("POST {T}/runs/:runId/subscribe", () => {
         expect(subscriptions).toEqual([{ threadId: T, runId: "run-1", mode: "wake" }]);
     });
 
-    test("404 `not_found` for a run of a different analysis, a thread with no row, and a thread of a different analysis", async () => {
+    test("subscribes a new chat whose thread has no row yet", async () => {
+        const subscriptions: { threadId: string; runId: string; mode?: string }[] = [];
+        const routes = routesWith({ boot: readyBoot(fakeGateway([]), { subscriptions }) });
+
+        expect((await subscribe(routes, "new-thread", "run-1", {})).status).toBe(200);
+        expect(subscriptions).toEqual([{ threadId: "new-thread", runId: "run-1", mode: undefined }]);
+    });
+
+    test("404 `not_found` for a run of a different analysis and a thread of a different analysis", async () => {
         const subscriptions: { threadId: string; runId: string; mode?: string }[] = [];
         const routes = routesWith({
             boot: readyBoot(fakeGateway([]), { subscriptions }),
             threadAnalysisId: (_pool, id) => okAsync(id === T ? A : id === "other-thread" ? "other" : null),
         });
 
-        const statuses = [
-            (await subscribe(routes, T, "run-2", {})).status,
-            (await subscribe(routes, "new-thread", "run-1", {})).status,
-            (await subscribe(routes, "other-thread", "run-1", {})).status,
-        ];
+        const statuses = [(await subscribe(routes, T, "run-2", {})).status, (await subscribe(routes, "other-thread", "run-1", {})).status];
 
-        expect(statuses).toEqual([404, 404, 404]);
+        expect(statuses).toEqual([404, 404]);
         expect(subscriptions).toEqual([]);
     });
 

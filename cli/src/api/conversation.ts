@@ -261,6 +261,7 @@ export type WithdrawResponse = { kind: "withdrawn" | "not_new" | "not_found" };
 /**
  * The body of `POST {T}/runs/:runId/subscribe`. A `wake` subscription wakes the thread for each ask and for the report
  * of the run agent, and it puts the open ask of the run agent into the thread. An `observe` subscription wakes nothing.
+ * A thread id with no row makes a new chat of the analysis.
  */
 export type SubscribeRunBody = { mode?: "wake" | "observe" };
 
