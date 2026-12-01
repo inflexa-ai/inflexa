@@ -1,12 +1,12 @@
-import { randomUUIDv7 } from "bun";
-import { createEffect, createSignal, on, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, on, Show } from "solid-js";
 import type { Accessor, JSX } from "solid-js";
 import type { BoxRenderable, CliRenderer, Renderable, TextareaRenderable, ScrollBoxRenderable } from "@opentui/core";
 import { useRenderer, useTerminalDimensions } from "@opentui/solid";
 import type { AskReply } from "../api/conversation.ts";
 import { describeClientError } from "../client/api.ts";
-import { answerAsk as answerAskOnServer, subscribeToRun } from "../client/conversation.ts";
-import type { RunSummary } from "../api/runs.ts";
+import { answerAsk as answerAskOnServer } from "../client/conversation.ts";
+import { answerRunAsk } from "../client/runs.ts";
+import type { AnswerRunAskBody, RunAskView } from "../api/runs.ts";
 import { holdPausedWork, resumePausedWork } from "../client/paused_work.ts";
 import { GLYPHS, size, zIndex } from "../lib/design_system.ts";
 import { describePauseCause, nextRetryOf } from "../lib/pause_words.ts";
@@ -23,7 +23,7 @@ import { clearTurnPause, dockedPause, pausedProfileOf, refreshPausedWork, remedy
 import { currentNotice, notify } from "./hooks/notice.ts";
 import { openArtifact } from "./hooks/artifacts.ts";
 import { backgroundItems } from "./hooks/background.ts";
-import { profileSnapshot, watchSidebarData, profileDetailLines } from "./hooks/sidebar_live.ts";
+import { profileSnapshot, runsSnapshot, watchSidebarData, profileDetailLines } from "./hooks/sidebar_live.ts";
 import { usePromptRecall } from "./hooks/prompt_recall.ts";
 import { openThread, watchOpenThread, type ThreadSnapshot } from "./hooks/thread.ts";
 import {
@@ -71,6 +71,7 @@ import { agentViewEntries, closeAgentView, openAgentView, viewedAgent } from "./
 import type { AgentInstance } from "../api/conversation.ts";
 import { BootIndicator } from "./components/boot_indicator.tsx";
 import { AskPrompt } from "./components/ask_prompt.tsx";
+import { fallbackCountdown, RunAskPrompt } from "./components/run_ask_prompt.tsx";
 import { PausePrompt } from "./components/pause_prompt.tsx";
 import { seedTextareaText } from "./components/text_area.tsx";
 import { ChatBar } from "./layout/chat_bar.tsx";
@@ -827,19 +828,10 @@ export function App(props: AppProps): JSX.Element {
         if (renderer.getSelection()?.getSelectedText()) return;
         openAgentConversation(agent);
     }
-    /**
-     * Open a new chat for the open ask of a run that no chat wakes for. The subscription makes the thread of the chat
-     * and puts the ask into it, thus the chat opens on the turn that the ask wakes.
-     */
-    function answerRunFromSidebar(run: RunSummary): void {
+    /** Focus the docked ask of a run agent, thus the person answers it with its keys. */
+    function answerRunFromSidebar(): void {
         if (renderer.getSelection()?.getSelectedText()) return;
-        const analysis = workspace.analysis;
-        if (!analysis) return;
-        const threadId = randomUUIDv7();
-        void subscribeToRun(analysis.id, threadId, run.runId, { mode: "wake" }).match(
-            () => workspace.openSession(threadId, workspace.workingDir, analysis),
-            (e) => notify({ kind: "error", text: `Could not open a chat for the run: ${describeClientError(e)}` }),
-        );
+        queueMicrotask(() => runAskPromptRef?.focus());
     }
     function openRunsFromSidebar(): void {
         if (renderer.getSelection()?.getSelectedText()) return;
@@ -1011,6 +1003,57 @@ export function App(props: AppProps): JSX.Element {
     // The pause that docks: none while an ask is docked, because the two prompts share the slot and the ask needs
     // an answer before its turn can go on.
     const shownPause = (): ReturnType<typeof dockedPause> => (activeAsk() === null ? dockedPause() : null);
+
+    // The open ask of a run agent that docks: none while an approval or a pause docks, because the three prompts share
+    // the slot. The person answers it here, and no chat answers it. It takes no focus by itself, thus the chat stays
+    // usable while the run waits. An answered ask hides at once, before the next read of the runs drops it.
+    const [answeredRunAsks, setAnsweredRunAsks] = createSignal<ReadonlySet<string>>(new Set());
+    const [runAskBusy, setRunAskBusy] = createSignal(false);
+    // The countdown of a fallback reads the clock at each read of the runs, thus it needs no timer of its own.
+    const clockMs = createMemo(() => {
+        runsSnapshot();
+        return Date.now();
+    });
+    let runAskPromptRef: BoxRenderable | null = null;
+    const openRunAsks = (): { readonly runId: string; readonly ask: RunAskView }[] => {
+        const snap = runsSnapshot();
+        if (snap.kind !== "loaded") return [];
+        return snap.runs.flatMap((run) => (run.ask === undefined || answeredRunAsks().has(run.ask.askId) ? [] : [{ runId: run.runId, ask: run.ask }]));
+    };
+    const shownRunAsk = (): { readonly runId: string; readonly ask: RunAskView } | null =>
+        activeAsk() === null && shownPause() === null ? (openRunAsks()[0] ?? null) : null;
+    // Each read of the runs makes new objects, thus the dock keys on the id of the ask and keeps its mode.
+    const shownRunAskId = createMemo(() => shownRunAsk()?.ask.askId);
+    function answerDockedRunAsk(runId: string, ask: RunAskView, reply: AnswerRunAskBody): void {
+        const analysis = workspace.analysis;
+        if (!analysis || runAskBusy()) return;
+        setRunAskBusy(true);
+        const hide = (): void => {
+            setAnsweredRunAsks((answered) => new Set([...answered, ask.askId]));
+        };
+        void answerRunAsk(analysis.id, runId, ask.askId, reply)
+            .match(
+                () => {
+                    hide();
+                    notify({ kind: "info", text: `${ask.handle} got your answer.` });
+                },
+                (e) => {
+                    if (e.type === "http" && e.status === 409) {
+                        hide();
+                        notify({ kind: "info", text: `The question of ${ask.handle} is answered already.` });
+                    } else notify({ kind: "error", text: `Could not answer ${ask.handle}: ${describeClientError(e)}` });
+                },
+            )
+            .then(() => {
+                setRunAskBusy(false);
+                queueMicrotask(() => textareaRef?.focus());
+            });
+    }
+    function askChatAboutRunAsk(ask: RunAskView): void {
+        if (!textareaRef) return;
+        seedTextareaText(textareaRef, `Help me answer the question of ${ask.handle}.`);
+        textareaRef.focus();
+    }
 
     // The remedy of the server for the wait that the prompt shows: only the cause `credential` has one.
     function remedyFor(pause: TurnScope & { readonly wait: TurnWait }): string | undefined {
@@ -1543,6 +1586,29 @@ export function App(props: AppProps): JSX.Element {
                                         onReject={(feedback?: string) => answerAsk(ask.askId, { kind: "reject", feedback: feedback || undefined })}
                                         onFocusReady={(r: BoxRenderable) => (promptRef = r)}
                                     />
+                                )}
+                            </Show>
+
+                            {/* Docked ask of a run agent — in the slot of the approval prompt when no approval and no
+                        pause docks. Keyed on the ask, thus each ask mounts a fresh prompt in its choice mode. */}
+                            <Show when={shownRunAskId()} keyed>
+                                {(_askId: string) => (
+                                    <Show when={shownRunAsk()}>
+                                        {(shown: Accessor<{ readonly runId: string; readonly ask: RunAskView }>) => (
+                                            <RunAskPrompt
+                                                ask={shown().ask}
+                                                countdown={(() => {
+                                                    const at = shown().ask.fallbackAt;
+                                                    return at === undefined ? undefined : fallbackCountdown(at, clockMs());
+                                                })()}
+                                                queuedCount={openRunAsks().length - 1}
+                                                busy={runAskBusy()}
+                                                onAnswer={(reply: AnswerRunAskBody) => answerDockedRunAsk(shown().runId, shown().ask, reply)}
+                                                onAskChat={() => askChatAboutRunAsk(shown().ask)}
+                                                onFocusReady={(r: BoxRenderable) => (runAskPromptRef = r)}
+                                            />
+                                        )}
+                                    </Show>
                                 )}
                             </Show>
 

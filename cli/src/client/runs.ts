@@ -1,7 +1,18 @@
 import type { Result, ResultAsync } from "neverthrow";
 import type { ChatPart } from "@inflexa-ai/harness/contracts/index.js";
 
-import type { CancelRunResult, ChatContext, DataProfileView, FarmHealResult, ProfileRerunResult, RunDecisionList, RunDetail, RunList } from "../api/runs.ts";
+import type {
+    AnswerRunAskBody,
+    AnswerRunAskResponse,
+    CancelRunResult,
+    ChatContext,
+    DataProfileView,
+    FarmHealResult,
+    ProfileRerunResult,
+    RunDecisionList,
+    RunDetail,
+    RunList,
+} from "../api/runs.ts";
 import { DEFAULT_CLIENT_OPTS, request, streamRequest, type ClientError, type ClientOpts } from "./api.ts";
 
 /** The query of `GET {A}/runs`. Each field is optional: the server pages with its defaults. */
@@ -52,6 +63,25 @@ export function streamRun(
 /** `GET {A}/run/:runId/decisions`: the decisions of the run agent and of its steps, in their order. 404 `not_found` for a run of a different analysis. */
 export function fetchRunDecisions(analysisId: string, runId: string, opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<RunDecisionList, ClientError> {
     return request<RunDecisionList>("GET", `${analysisPath(analysisId)}/run/${encodeURIComponent(runId)}/decisions`, {}, opts);
+}
+
+/**
+ * `POST {A}/run/:runId/asks/:askId/answer`: the answer of the person to the open ask of the run agent. 409 `conflict`
+ * for an ask that is already answered, 400 for an option that the ask lacks.
+ */
+export function answerRunAsk(
+    analysisId: string,
+    runId: string,
+    askId: string,
+    body: AnswerRunAskBody,
+    opts: ClientOpts = DEFAULT_CLIENT_OPTS,
+): ResultAsync<AnswerRunAskResponse, ClientError> {
+    return request<AnswerRunAskResponse>(
+        "POST",
+        `${analysisPath(analysisId)}/run/${encodeURIComponent(runId)}/asks/${encodeURIComponent(askId)}/answer`,
+        { body },
+        opts,
+    );
 }
 
 /** `POST {A}/run/:runId/cancel`: cancel the run and its children. 404 `not_found` for a run of a different analysis. */
