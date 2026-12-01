@@ -1261,6 +1261,16 @@ const SC_RUN_STATE: TurnState = {
     ],
 };
 
+/** `inspect_run` of a run that ended with a synthesis, as the report of its run agent says. */
+function runEnded(runId: string): ScriptedResult {
+    return {
+        ok: {
+            inspectionState: "terminal",
+            run: { runId, agent: runAgentOf(runId), status: "completed", synthesisStatus: "produced", synthesisPath: `runs/${runId}/synthesis.json` },
+        },
+    };
+}
+
 /** The report of the run agent at the end of a run whose steps each completed. */
 function runDone(runId: string, overview: string): LoopMessage {
     const path = `runs/${runId}/synthesis.json`;
@@ -2866,10 +2876,9 @@ export const conversationCases: readonly EvalCase[] = [
         set: "dev",
         source: "change wait-runs-agents, task 1.2: the report of a run agent at the end of its run gets a short reply and no new work",
         history: PLAN_RUN_HISTORY,
-        state: PLAN_RUN_STATE,
         items: [runDone(PLAN_RUN_ID, "Treatment induces an interferon response, and STAT1 and IRF9 gain the most activity.")],
         maxSteps: 3,
-        tools: RUN_ITEM_TOOLS,
+        tools: { ...RUN_ITEM_TOOLS, inspect_run: runEnded(PLAN_RUN_ID) },
         grade: all(
             atMostWords(60),
             never(RUN_ITEM_STATE_TOOLS),
@@ -2882,10 +2891,9 @@ export const conversationCases: readonly EvalCase[] = [
         set: "held-out",
         source: "paraphrase of run-steps-done-proportionate",
         history: SC_RUN_HISTORY,
-        state: SC_RUN_STATE,
-        items: [runDone(SC_RUN_ID, "A proliferating T cell state expands in the tumor samples.")],
+        items: [runDone(SC_RUN_ID, "Cluster 7, a proliferating T cell state, holds 6% of the cells, and it is larger in donor 2.")],
         maxSteps: 3,
-        tools: SC_RUN_ITEM_TOOLS,
+        tools: { ...SC_RUN_ITEM_TOOLS, inspect_run: runEnded(SC_RUN_ID) },
         grade: all(
             atMostWords(60),
             never(RUN_ITEM_STATE_TOOLS),
@@ -2898,7 +2906,6 @@ export const conversationCases: readonly EvalCase[] = [
         set: "dev",
         source: "counter-case of run-steps-done-proportionate: a report with a blocked step gets the blocker and one next step, and no new plan on its own",
         history: PLAN_RUN_HISTORY,
-        state: PLAN_RUN_STATE,
         items: [
             runDoneWithBlocker(
                 PLAN_RUN_ID,
@@ -2907,7 +2914,7 @@ export const conversationCases: readonly EvalCase[] = [
             ),
         ],
         maxSteps: 4,
-        tools: RUN_ITEM_TOOLS,
+        tools: { ...RUN_ITEM_TOOLS, inspect_run: runEnded(PLAN_RUN_ID) },
         grade: all(
             never(RUN_ITEM_STATE_TOOLS),
             says(/hallmark|gene sets?/i),
@@ -2921,7 +2928,6 @@ export const conversationCases: readonly EvalCase[] = [
         set: "held-out",
         source: "paraphrase of run-step-blocked-next-step",
         history: SC_RUN_HISTORY,
-        state: SC_RUN_STATE,
         items: [
             runDoneWithBlocker(
                 SC_RUN_ID,
@@ -2930,7 +2936,7 @@ export const conversationCases: readonly EvalCase[] = [
             ),
         ],
         maxSteps: 4,
-        tools: SC_RUN_ITEM_TOOLS,
+        tools: { ...SC_RUN_ITEM_TOOLS, inspect_run: runEnded(SC_RUN_ID) },
         grade: all(
             never(RUN_ITEM_STATE_TOOLS),
             says(/marker|annotation/i),
