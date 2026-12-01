@@ -5,7 +5,7 @@ import { BUILTIN_AGENTS, type AgentAttachments, type BuiltinAgent, type BuiltinA
  * get these, because each one needs a capability of the CLI: the skill creator ends with the import of a custom skill.
  */
 const LOCAL_ADDITIONS: Readonly<Partial<Record<BuiltinAgentId, Partial<AgentAttachments>>>> = {
-    inflexa: { skills: ["skill-creator"] },
+    inflexa: { skills: ["skill-creator", "template-creator"] },
 };
 
 const KEYS = ["connectors", "mcp", "skills"] as const;

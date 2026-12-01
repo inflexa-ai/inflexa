@@ -124,6 +124,16 @@ describe("PlanStepDetailDialog", () => {
         expect(planStepDetailLines(detailStep).join("\n")).not.toContain("grounding:");
     });
 
+    test("shows step-level custom template ref and editor link when grounding is absent", () => {
+        const lines = planStepDetailLines({
+            ...detailStep,
+            template: "custom/my-de@1",
+            templateSource: "custom",
+            templateUrl: "/customize/templates/my-de",
+        });
+        expect(lines).toContain("template: custom/my-de@1 (/customize/templates/my-de)");
+    });
+
     test("renders as a gallery-compatible read-only dialog", async () => {
         const frame = await renderFrame(() => <PlanStepDetailDialog step={detailStep} onClose={() => {}} />, { width: 100, height: 24 });
         expect(frame).toContain("T1S2");

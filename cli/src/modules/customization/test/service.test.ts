@@ -193,10 +193,13 @@ describe("clone", () => {
 describe("the local additions", () => {
     test("the chat agent lists the skill creator as a default, and a detach removes it", async () => {
         writeSkill(fixture.builtinSkillsDir, "skill-creator");
+        writeSkill(fixture.builtinSkillsDir, "template-creator");
 
         const chat = await awaitOk(service.showAgent("inflexa"));
         expect(chat.defaults?.skills).toContain("skill-creator");
+        expect(chat.defaults?.skills).toContain("template-creator");
         expect(chat.attachments.skills).toContain("skill-creator");
+        expect(chat.attachments.skills).toContain("template-creator");
         expect(chat.gaps).toEqual([]);
 
         const detached = await awaitOk(service.detach("inflexa", "skill", "skill-creator"));

@@ -1,6 +1,8 @@
 import { resolve } from "node:path";
 
 import type { Result } from "neverthrow";
+import { z } from "zod";
+import "../../extensions/json.ext.ts";
 
 import {
     ATTACHMENT_KINDS,
@@ -15,6 +17,7 @@ import {
     type PutCredentialRequest,
     type RegistryServerView,
     type SkillList,
+    type TemplateList,
 } from "../../api/customization.ts";
 import { fail, promptSecret } from "../../lib/cli.ts";
 import { terminalEnv } from "../../lib/env.ts";
@@ -41,8 +44,13 @@ import {
     importAgent,
     exportAgent,
     deleteSkill,
+    deleteTemplate,
+    exportTemplate,
     fetchFoundAgents,
+    fetchTemplate,
+    fetchTemplates,
     importMcpServer,
+    importTemplate,
     installMcpServer,
     importSkill,
     exportSkill,
@@ -50,6 +58,7 @@ import {
     patchConnector,
     patchMcpServer,
     putCredential,
+    renderTemplate,
     searchMcpRegistry,
     signInMcpServer,
     signOutMcpServer,
@@ -374,6 +383,125 @@ export async function skillRm(names: readonly string[], opts: ClientOpts = DEFAU
         (await deleteSkill(name, opts)).match(identity, failOn);
         console.log(`Removed the skill "${name}".`);
     }
+}
+
+function parseVersionFlag(raw: string | undefined): number | undefined {
+    if (raw === undefined) return undefined;
+    const parsed = Number(raw);
+    if (!Number.isInteger(parsed) || parsed < 1) {
+        return fail(`Invalid version "${raw}". Pass a positive integer.`);
+    }
+    return parsed;
+}
+
+function printTemplates(list: TemplateList): void {
+    if (list.templates.length === 0) {
+        console.log("\n  No custom templates.\n");
+        return;
+    }
+    console.log();
+    const width = Math.max(...list.templates.map((t) => t.ref.length));
+    for (const t of list.templates) {
+        const flags: string[] = [];
+        if (t.language !== undefined) flags.push(t.language);
+        if (t.pinned) flags.push("pinned");
+        if (t.draft) flags.push("draft");
+        const suffix = flags.length > 0 ? ` (${flags.join(", ")})` : "";
+        console.log(`  ${t.ref.padEnd(width)}  ${t.description || t.label}${suffix}`);
+        for (const gap of t.gaps) {
+            console.log(`  ${" ".repeat(width)}  ! ${gap.message}`);
+        }
+    }
+    console.log();
+}
+
+export async function templateLs(flags: JsonFlag, opts: ClientOpts = DEFAULT_CLIENT_OPTS): Promise<void> {
+    const list = (await fetchTemplates(opts)).match(identity, failOn);
+    if (flags.json === true) {
+        printJson(list);
+        return;
+    }
+    printTemplates(list);
+}
+
+export async function templateShow(id: string, flags: JsonFlag & { version?: string }, opts: ClientOpts = DEFAULT_CLIENT_OPTS): Promise<void> {
+    const version = parseVersionFlag(flags.version);
+    const tpl = (await fetchTemplate(id, version, opts)).match(identity, failOn);
+    if (flags.json === true) {
+        printJson(tpl);
+        return;
+    }
+    const meta = [tpl.language, tpl.pinned ? "pinned" : "editable", tpl.draft ? "draft" : "valid"].filter(Boolean).join(", ");
+    console.log(`\n  ${tpl.label}  (${tpl.ref}; ${meta})`);
+    console.log(`  ${tpl.directory}`);
+    if (tpl.realizes.length > 0) console.log(`  realizes: ${tpl.realizes.join(", ")}`);
+    if (tpl.packages.length > 0) console.log(`  packages: ${tpl.packages.join(", ")}`);
+    if (tpl.files.length > 0) console.log(`  files: ${tpl.files.join(", ")}`);
+    for (const gap of tpl.gaps) console.log(`  ! ${gap.message}`);
+    console.log(`\n${tpl.body}`);
+}
+
+export async function templateExport(
+    id: string,
+    dir: string,
+    flags: ImportFlags & { version?: string },
+    opts: ClientOpts = DEFAULT_CLIENT_OPTS,
+): Promise<void> {
+    const version = parseVersionFlag(flags.version);
+    const exported = (await exportTemplate(id, { ...importBodyOf(dir, flags), version }, opts)).match(identity, failOn);
+    console.log(
+        `Copied template "${id}" (v${String(exported.version)}) to ${flags.analysis === undefined ? exported.path : dir}. \`inflexa template import --replace\` takes the edited copy back.`,
+    );
+}
+
+export async function templateImport(dirs: readonly string[], flags: ImportFlags, opts: ClientOpts = DEFAULT_CLIENT_OPTS): Promise<void> {
+    for (const dir of dirs) {
+        const tpl = (await importTemplate(importBodyOf(dir, flags), opts)).match(identity, failOn);
+        console.log(`Imported template "${tpl.ref}" to ${tpl.directory}${tpl.draft ? " (draft)" : ""}.`);
+        for (const gap of tpl.gaps) console.log(`  ! ${gap.message}`);
+        printPrevious(tpl.previous);
+    }
+}
+
+export async function templateRm(ids: readonly string[], flags: { version?: string; force?: boolean }, opts: ClientOpts = DEFAULT_CLIENT_OPTS): Promise<void> {
+    const version = parseVersionFlag(flags.version);
+    for (const id of ids) {
+        (await deleteTemplate(id, { version, force: flags.force }, opts)).match(identity, failOn);
+        console.log(version === undefined ? `Removed template "${id}".` : `Removed template "${id}" version ${String(version)}.`);
+    }
+}
+
+const templateSlotsSchema = z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string())]));
+
+export async function templateRender(
+    target: string,
+    flags: JsonFlag & { slots?: string; version?: string; analysis?: string },
+    opts: ClientOpts = DEFAULT_CLIENT_OPTS,
+): Promise<void> {
+    const version = parseVersionFlag(flags.version);
+    let slots: Record<string, string | number | boolean | string[]> = {};
+    if (flags.slots !== undefined) {
+        slots = JSON.parseResult(flags.slots, templateSlotsSchema).match(
+            (parsed) => parsed,
+            () => fail("--slots must be a JSON object mapping slot names to scalar or string-list values."),
+        );
+    }
+    const isPathTarget = target.includes("/") && !target.startsWith("custom/");
+    const resolvedTarget = isPathTarget && flags.analysis === undefined ? resolve(target) : target;
+    const result = (await renderTemplate({ target: resolvedTarget, version, analysis: flags.analysis, slots }, opts)).match(identity, failOn);
+    if (flags.json === true) {
+        printJson(result);
+        return;
+    }
+    if (!result.ok) {
+        console.error(result.message);
+        for (const issue of result.issues) {
+            const label = issue.slot ?? issue.field ?? "template";
+            console.error(`  - ${label}: ${issue.message ?? issue.reason ?? "invalid"}`);
+        }
+        fail("Template render failed.");
+    }
+    console.log(result.script);
 }
 
 /** `inflexa connector ls`: each connector, its settings, and whether each credential gives a value. */

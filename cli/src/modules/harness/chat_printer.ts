@@ -1,6 +1,6 @@
 import { basename, dirname } from "node:path";
 
-import type { EventSource, FileReferencePart, PlanPart, PresentationPart } from "@inflexa-ai/harness";
+import { parseCustomTemplateRef, templateSourceOf, type EventSource, type FileReferencePart, type PlanPart, type PresentationPart } from "@inflexa-ai/harness";
 import { PART_REGISTRY, type ChatFrame, type KnownChatPart } from "@inflexa-ai/harness/contracts/index.js";
 
 import type {
@@ -165,19 +165,28 @@ export function readPlanCard(part: PlanPart): { planId: string; title: string; s
     return {
         planId: part.planId,
         title: part.title ?? "",
-        steps: (part.steps ?? []).map((step) => ({
-            id: step.id,
-            name: step.name,
-            agent: step.agent,
-            question: step.question,
-            acceptance_criteria: [...(step.acceptance_criteria ?? [])],
-            constraints: [...(step.constraints ?? [])],
-            caveats: [...(step.caveats ?? [])],
-            depends_on: [...step.depends_on],
-            track: step.track ?? "",
-            step_type: step.step_type ?? "",
-            grounding: step.grounding === undefined ? undefined : groundingViewOf(step.grounding, part.claims ?? []),
-        })),
+        steps: (part.steps ?? []).map((step) => {
+            const template = step.template ?? step.grounding?.template;
+            const templateSource = template === undefined ? undefined : (step.templateSource ?? templateSourceOf(template));
+            const parsedCustom = template === undefined ? undefined : parseCustomTemplateRef(template);
+            const templateUrl = parsedCustom === undefined ? undefined : `/customize/templates/${parsedCustom.id}`;
+            return {
+                id: step.id,
+                name: step.name,
+                agent: step.agent,
+                question: step.question,
+                acceptance_criteria: [...(step.acceptance_criteria ?? [])],
+                constraints: [...(step.constraints ?? [])],
+                caveats: [...(step.caveats ?? [])],
+                depends_on: [...step.depends_on],
+                track: step.track ?? "",
+                step_type: step.step_type ?? "",
+                template,
+                templateSource,
+                templateUrl,
+                grounding: step.grounding === undefined ? undefined : groundingViewOf(step.grounding, part.claims ?? []),
+            };
+        }),
     };
 }
 

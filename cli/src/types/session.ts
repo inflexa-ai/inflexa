@@ -67,6 +67,12 @@ export type PlanCardStepView = {
     depends_on: string[];
     track: string;
     step_type: string;
+    /** The template ref of the step (`tpl-...` or `custom/<id>@<n>`). Absent on an open step. */
+    template?: string;
+    /** Whether `template` comes from the custom catalog or the knowledge plane. */
+    templateSource?: "custom" | "knowledge";
+    /** Link to the template editor page (`/customize/templates/<id>`) when `templateSource` is `custom`. */
+    templateUrl?: string;
     /** The grounding of the step in the knowledge release. Absent on a step that the planner made with no knowledge service. */
     grounding?: PlanCardGroundingView;
 };
