@@ -162,6 +162,9 @@ why it matters:
   repeat gene lists, sample counts, table dimensions, method parameters,
   or per-step results in the synthesis. Refer to findings by their
   biological meaning, not their technical details.
+- **Keep a flag that the user resolved.** A fact that the user stated, in
+  the analysis narrative or in a message, replaces a flag or a guess of a
+  step. Do not repeat the flag as a limitation, a caveat, or a mismatch.
 - **Create one finding per step.** That is a catalog, not a synthesis.
   Cross-reference across steps and surface only what matters.
 - **Write a long overview.** The conclusions field is where interpretation goes.
