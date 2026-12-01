@@ -971,6 +971,8 @@ const PLAN_PENDING_TOOLS = {
     ...PROFILE_TOOLS,
     ...REFS_TOOLS,
     start_agent: PLAN_RESULT,
+    // A message to the planner that works waits in its inbox, as the real tool does.
+    send_to_agent: { ok: { event: "queued", message: "The planner-1 works, and it takes the message at its next step. Its report comes as a notification." } },
     inspect_run: { error: "inspect_run: no run c-7f3a" },
     read_plan: { error: "read_plan: no plan for this thread yet" },
 };
