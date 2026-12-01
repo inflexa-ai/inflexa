@@ -628,6 +628,8 @@ export const env = Object.freeze({
     agentsDir: join(configDir(), "inflexa", "agents"),
     /** The custom skills of the user: one directory with a `SKILL.md` for each skill. A release never writes here. */
     userSkillsDir: join(configDir(), "inflexa", "skills"),
+    /** The custom templates of the user: `<id>/<version>/` directories with a `TEMPLATE.md` and script. A release never writes here. */
+    templatesDir: join(configDir(), "inflexa", "templates"),
     logLevel: process.env[logLevelVar],
     otelEndpoint: process.env[otelEndpointVar],
     /**
@@ -917,6 +919,7 @@ export const envDoc: Readonly<
     provKeyPath: { kind: "path", label: "provenance key", description: "Ed25519 keypair for signing provenance chain hashes", baseVar: configVar },
     agentsDir: { kind: "path", label: "agents", description: "custom agents, one `<id>.md` file each", baseVar: configVar },
     userSkillsDir: { kind: "path", label: "skills", description: "custom skills, one directory with a SKILL.md each", baseVar: configVar },
+    templatesDir: { kind: "path", label: "templates", description: "custom templates, versioned `<id>/<n>/` directories with TEMPLATE.md", baseVar: configVar },
     logLevel: { kind: "var", name: logLevelVar, description: "log verbosity: trace|debug|info|warn|error|fatal (default: info)" },
     otelEndpoint: { kind: "var", name: otelEndpointVar, description: "OTLP endpoint for log export; requires telemetry enabled via `inflexa config`" },
 });

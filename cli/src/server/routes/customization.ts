@@ -26,12 +26,20 @@ import {
     type CredentialView,
     type DeleteAgentResponse,
     type DeleteMcpServerResponse,
+    type DeleteTemplateFileResponse,
+    type DeleteTemplateResponse,
+    type ExportTemplateResponse,
+    type ImportTemplateResponse,
     type McpAuthFrame,
     type McpAuthorization,
     type McpLogoutResponse,
     type McpServerList,
     type McpServerView,
+    type RenderTemplateResponse,
     type SkillList,
+    type TemplateDetail,
+    type TemplateFileView,
+    type TemplateList,
 } from "../../api/customization.ts";
 import type { ApiError, ApiErrorCode } from "../../api/common.ts";
 import { mcpServerEntrySchema } from "../../lib/config.ts";
@@ -58,6 +66,19 @@ const importBody = z.object({ path: z.string().min(1), ...importOptions });
 const importAgentBody = z.object({ path: z.string().min(1), role: z.string().optional(), ...importOptions });
 const putAgentFileBody = z.object({ content: z.string() });
 const putSkillFileBody = z.object({ path: z.string().min(1), content: z.string() });
+const putTemplateFileBody = z.object({ path: z.string().min(1), content: z.string() });
+const exportTemplateBody = z.object({
+    path: z.string().min(1),
+    version: z.number().int().positive().optional(),
+    ...importOptions,
+});
+const templateSlotValueSchema = z.union([z.string(), z.number(), z.boolean(), z.array(z.string())]);
+const renderTemplateBody = z.object({
+    target: z.string().min(1),
+    version: z.number().int().positive().optional(),
+    analysis: z.string().min(1).optional(),
+    slots: z.record(z.string(), templateSlotValueSchema).default({}),
+});
 const patchConnectorBody = z.object({
     endpoint: z.string().nullable().optional(),
     credentials: z.record(z.string(), z.string().nullable()).optional(),
@@ -95,9 +116,14 @@ function codeOf(e: CustomizationError): ApiErrorCode | null {
         case "unknown_credential":
         case "unknown_candidate":
         case "unknown_skill_file":
+        case "unknown_template":
+        case "unknown_template_version":
+        case "unknown_template_file":
             return "not_found";
         case "agent_exists":
         case "skill_exists":
+        case "template_exists":
+        case "template_pinned":
         case "path_exists":
         case "mcp_server_exists":
             return "conflict";
@@ -121,6 +147,11 @@ function codeOf(e: CustomizationError): ApiErrorCode | null {
         case "not_text_file":
         case "skill_file_too_large":
         case "skill_md_required":
+        case "invalid_template_id":
+        case "invalid_template":
+        case "invalid_template_path":
+        case "template_md_required":
+        case "template_file_too_large":
         case "unknown_slot":
         case "invalid_credential_name":
         case "invalid_mcp_name":
@@ -357,6 +388,93 @@ export function customizationRoutes(service: CustomizationService): Hono<ServerE
             (e) => customizationError(c, e),
         );
     });
+
+    routes.get("/templates", async (c) =>
+        (await service.listTemplates()).match(
+            (list) => c.json(list satisfies TemplateList),
+            (e) => customizationError(c, e),
+        ),
+    );
+
+    routes.post("/templates/import", async (c) => {
+        const body = await readBody(c, importBody);
+        if (body.isErr()) return body.error;
+        return (await service.importTemplate(body.value.path, importOptionsOf(body.value))).match(
+            (template) => c.json(template satisfies ImportTemplateResponse, 201),
+            (e) => customizationError(c, e),
+        );
+    });
+
+    routes.post("/templates/render", async (c) => {
+        const body = await readBody(c, renderTemplateBody);
+        if (body.isErr()) return body.error;
+        return (await service.renderTemplate(body.value)).match(
+            (rendered) => c.json(rendered satisfies RenderTemplateResponse),
+            (e) => customizationError(c, e),
+        );
+    });
+
+    routes.get("/templates/:id", async (c) => {
+        const rawVersion = c.req.query("version");
+        const version = rawVersion === undefined || rawVersion.length === 0 ? undefined : Number(rawVersion);
+        if (version !== undefined && (!Number.isInteger(version) || version < 1)) {
+            return apiError(c, "validation_error", "version must be a positive integer.");
+        }
+        return (await service.showTemplate(c.req.param("id"), version)).match(
+            (template) => c.json(template satisfies TemplateDetail),
+            (e) => customizationError(c, e),
+        );
+    });
+
+    routes.post("/templates/:id/export", async (c) => {
+        const body = await readBody(c, exportTemplateBody);
+        if (body.isErr()) return body.error;
+        return (await service.exportTemplate(c.req.param("id"), body.value.path, { ...importOptionsOf(body.value), version: body.value.version })).match(
+            (exported) => c.json(exported satisfies ExportTemplateResponse, 201),
+            (e) => customizationError(c, e),
+        );
+    });
+
+    routes.delete("/templates/:id", async (c) => {
+        const rawVersion = c.req.query("version");
+        const version = rawVersion === undefined || rawVersion.length === 0 ? undefined : Number(rawVersion);
+        if (version !== undefined && (!Number.isInteger(version) || version < 1)) {
+            return apiError(c, "validation_error", "version must be a positive integer.");
+        }
+        const force = c.req.query("force") === "true";
+        return (await service.removeTemplate(c.req.param("id"), { version, force })).match(
+            (result) => c.json(result satisfies DeleteTemplateResponse),
+            (e) => customizationError(c, e),
+        );
+    });
+
+    routes.get("/templates/:id/file", async (c) => {
+        const rawVersion = c.req.query("version");
+        const version = rawVersion === undefined || rawVersion.length === 0 ? undefined : Number(rawVersion);
+        if (version !== undefined && (!Number.isInteger(version) || version < 1)) {
+            return apiError(c, "validation_error", "version must be a positive integer.");
+        }
+        return (await service.readTemplateFile(c.req.param("id"), c.req.query("path") ?? "", version)).match(
+            (file) => c.json(file satisfies TemplateFileView),
+            (e) => customizationError(c, e),
+        );
+    });
+
+    routes.put("/templates/:id/file", async (c) => {
+        const body = await readBody(c, putTemplateFileBody);
+        if (body.isErr()) return body.error;
+        return (await service.writeTemplateFile(c.req.param("id"), body.value.path, body.value.content)).match(
+            (file) => c.json(file satisfies TemplateFileView),
+            (e) => customizationError(c, e),
+        );
+    });
+
+    routes.delete("/templates/:id/file", async (c) =>
+        (await service.removeTemplateFile(c.req.param("id"), c.req.query("path") ?? "")).match(
+            (result) => c.json(result satisfies DeleteTemplateFileResponse),
+            (e) => customizationError(c, e),
+        ),
+    );
 
     routes.get("/connectors", async (c) =>
         (await service.listConnectors()).match(

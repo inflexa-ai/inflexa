@@ -520,3 +520,115 @@ export type InstallMcpServerRequest = {
     name: string;
     inputs: Record<string, string>;
 };
+
+export type TemplateGapView = {
+    reason: string;
+    reference?: string;
+    message: string;
+};
+
+export type TemplateVersionSummaryView = {
+    version: number;
+    ref: string;
+    draft: boolean;
+    pinned: boolean;
+    directory: string;
+    modifiedAt?: string;
+    gaps: TemplateGapView[];
+};
+
+export type TemplateView = {
+    id: string;
+    version: number;
+    ref: string;
+    label: string;
+    description: string;
+    language?: "R" | "python";
+    realizes: string[];
+    packages: string[];
+    entrypoint?: string;
+    draft: boolean;
+    pinned: boolean;
+    versions: TemplateVersionSummaryView[];
+    directory: string;
+    modifiedAt?: string;
+    gaps: TemplateGapView[];
+};
+
+export type TemplateDetail = TemplateView & {
+    body: string;
+    files: string[];
+    notes?: string;
+};
+
+export type TemplateList = {
+    templates: TemplateView[];
+};
+
+export type ImportTemplateRequest = {
+    path: string;
+    analysis?: string;
+    replace?: boolean;
+};
+
+export type ImportTemplateResponse = TemplateDetail & {
+    previous?: string;
+};
+
+export type ExportTemplateRequest = {
+    path: string;
+    analysis?: string;
+    version?: number;
+    replace?: boolean;
+};
+
+export type ExportTemplateResponse = {
+    path: string;
+    version: number;
+};
+
+export type TemplateFileView = {
+    id: string;
+    version: number;
+    path: string;
+    content: string;
+};
+
+export type PutTemplateFileRequest = {
+    path: string;
+    content: string;
+};
+
+export type DeleteTemplateResponse = {
+    deleted: true;
+    version?: number;
+};
+
+export type DeleteTemplateFileResponse = {
+    deleted: true;
+    version: number;
+};
+
+export type RenderTemplateRequest = {
+    /** Installed template id (`my-de`), custom ref (`custom/my-de@1`), or local directory path. */
+    target: string;
+    version?: number;
+    analysis?: string;
+    slots: Record<string, unknown>;
+};
+
+export type RenderTemplateResponse =
+    | {
+          ok: true;
+          ref: string;
+          language: "R" | "python";
+          entrypoint: string;
+          script: string;
+          files: { path: string; content: string }[];
+          slots: { name: string; value?: unknown; source: string; adaptable: boolean; lines: number[] }[];
+      }
+    | {
+          ok: false;
+          message: string;
+          issues: { slot?: string; field?: string; reason?: string; message?: string; permitted?: string[] }[];
+      };

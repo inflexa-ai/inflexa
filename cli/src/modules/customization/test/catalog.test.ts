@@ -66,7 +66,7 @@ describe("createFileCatalog — agents", () => {
         expect(await catalog.agents()).toEqual([
             { kind: "builtin", id: "analyst", enabled: true, add: { skills: ["lab-protocols"] }, remove: { connectors: ["chembl"] } },
             { kind: "builtin", id: "planner", enabled: false, add: {}, remove: {} },
-            { kind: "builtin", id: "inflexa", enabled: true, add: { skills: ["skill-creator"] }, remove: {} },
+            { kind: "builtin", id: "inflexa", enabled: true, add: { skills: ["skill-creator", "template-creator"] }, remove: {} },
         ]);
     });
 
@@ -74,8 +74,12 @@ describe("createFileCatalog — agents", () => {
         const kept = catalogOver(() => config());
         const removed = catalogOver(() => config({ agents: { inflexa: { remove: { skills: ["skill-creator"] } } } }));
 
-        expect(await kept.agents()).toEqual([{ kind: "builtin", id: "inflexa", enabled: true, add: { skills: ["skill-creator"] }, remove: {} }]);
-        expect(await removed.agents()).toEqual([{ kind: "builtin", id: "inflexa", enabled: true, add: {}, remove: { skills: ["skill-creator"] } }]);
+        expect(await kept.agents()).toEqual([
+            { kind: "builtin", id: "inflexa", enabled: true, add: { skills: ["skill-creator", "template-creator"] }, remove: {} },
+        ]);
+        expect(await removed.agents()).toEqual([
+            { kind: "builtin", id: "inflexa", enabled: true, add: { skills: ["template-creator"] }, remove: { skills: ["skill-creator"] } },
+        ]);
     });
 
     test("a valid agent file becomes a custom entry, and a draft is left out", async () => {

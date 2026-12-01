@@ -36,7 +36,17 @@ import type {
     PatchAgentRequest,
     PatchConnectorRequest,
     PutCredentialRequest,
+    RenderTemplateRequest,
+    RenderTemplateResponse,
     SkillList,
+    TemplateDetail,
+    TemplateFileView,
+    TemplateList,
+    ImportTemplateRequest,
+    ImportTemplateResponse,
+    ExportTemplateRequest,
+    ExportTemplateResponse,
+    DeleteTemplateResponse,
 } from "../api/customization.ts";
 import { DEFAULT_CLIENT_OPTS, request, streamRequest, type ClientError, type ClientOpts } from "./api.ts";
 
@@ -124,6 +134,54 @@ export function fetchSkillFile(name: string, path: string, opts: ClientOpts = DE
 /** `DELETE /api/v1/skills/:name`: delete a custom skill. 403 `forbidden` for a built-in skill. */
 export function deleteSkill(name: string, opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<DeleteSkillResponse, ClientError> {
     return request<DeleteSkillResponse>("DELETE", `/api/v1/skills/${encodeURIComponent(name)}`, {}, opts);
+}
+
+export function fetchTemplates(opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<TemplateList, ClientError> {
+    return request<TemplateList>("GET", "/api/v1/templates", {}, opts);
+}
+
+export function fetchTemplate(id: string, version?: number, opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<TemplateDetail, ClientError> {
+    const query = version === undefined ? "" : `?version=${encodeURIComponent(String(version))}`;
+    return request<TemplateDetail>("GET", `/api/v1/templates/${encodeURIComponent(id)}${query}`, {}, opts);
+}
+
+export function importTemplate(body: ImportTemplateRequest, opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<ImportTemplateResponse, ClientError> {
+    return request<ImportTemplateResponse>("POST", "/api/v1/templates/import", { body }, opts);
+}
+
+export function exportTemplate(
+    id: string,
+    body: ExportTemplateRequest,
+    opts: ClientOpts = DEFAULT_CLIENT_OPTS,
+): ResultAsync<ExportTemplateResponse, ClientError> {
+    return request<ExportTemplateResponse>("POST", `/api/v1/templates/${encodeURIComponent(id)}/export`, { body }, opts);
+}
+
+export function deleteTemplate(
+    id: string,
+    options: { readonly version?: number; readonly force?: boolean } = {},
+    opts: ClientOpts = DEFAULT_CLIENT_OPTS,
+): ResultAsync<DeleteTemplateResponse, ClientError> {
+    const params = new URLSearchParams();
+    if (options.version !== undefined) params.set("version", String(options.version));
+    if (options.force === true) params.set("force", "true");
+    const qs = params.toString();
+    return request<DeleteTemplateResponse>("DELETE", `/api/v1/templates/${encodeURIComponent(id)}${qs.length > 0 ? `?${qs}` : ""}`, {}, opts);
+}
+
+export function fetchTemplateFile(
+    id: string,
+    path: string,
+    version?: number,
+    opts: ClientOpts = DEFAULT_CLIENT_OPTS,
+): ResultAsync<TemplateFileView, ClientError> {
+    const params = new URLSearchParams({ path });
+    if (version !== undefined) params.set("version", String(version));
+    return request<TemplateFileView>("GET", `/api/v1/templates/${encodeURIComponent(id)}/file?${params.toString()}`, {}, opts);
+}
+
+export function renderTemplate(body: RenderTemplateRequest, opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<RenderTemplateResponse, ClientError> {
+    return request<RenderTemplateResponse>("POST", "/api/v1/templates/render", { body }, opts);
 }
 
 /** `GET /api/v1/connectors`: each connector with its settings and the state of each credential slot. */
