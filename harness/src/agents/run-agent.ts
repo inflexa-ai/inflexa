@@ -289,9 +289,10 @@ function createRunAskTool(deps: RunAgentToolDeps, turn: RunAgentTurnContext): To
         id: RUN_ASK_TOOL_ID,
         inline: true,
         description:
-            "Ask the chats of this run one question that only a person or the context of a chat can answer. The plan was approved, thus ask only a question that is truly ambiguous. " +
-            "Give a `fallback` when nothing in the brief or the context gives the answer, but you can pick a safe one within your latitude: the call gives the fallback when nobody answers in time. " +
-            "Ask with no fallback when an answer can save the work and you cannot imagine one: the call then waits until a person answers. " +
+            "Ask the chats of this run one question that needs a person: a fact about the samples or the study that only the user knows, or a choice that changes what the user gets. " +
+            "Answer each other question of a step yourself with send_to_agent, from the brief, the plan, and the results of the other steps. " +
+            "Give a `fallback` when you can pick a safe answer within your latitude: the call gives the fallback when nobody answers in time. " +
+            "Ask with no fallback when no answer within your latitude is safe: the call then waits until a person answers. " +
             "When no answer can save the work, do not ask: accept the blocker.",
         inputSchema: z.object({
             question: terminalTextSchema("One short question that names the missing fact, the step that needs it, and why."),

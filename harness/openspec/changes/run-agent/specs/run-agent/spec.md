@@ -181,9 +181,9 @@ A step agent MUST declare `ask`, `progress`, `report`, and `submit`, and it MUST
 
 The prompts of the run and step agents, and the descriptions of `ask` and `report`, MUST define one ladder:
 
-1. Answer: the brief, the latitude, and the context make the answer clear.
-2. Ask with a fallback: an answer can save the work, and the agent can imagine one within its latitude.
-3. Ask with no fallback: an answer can save the work, and the agent cannot imagine one.
+1. Answer: the context of the agent gives the answer. For the run agent, the context is the brief, the latitude, the plan, the results of the other steps, and the methods.
+2. Ask with a fallback: the question needs a person, and the agent can pick a safe answer within its latitude.
+3. Ask with no fallback: the question needs a person, and no answer within the latitude of the agent is safe.
 4. Report: no answer can save the work.
 
 
@@ -193,6 +193,12 @@ The prompts of the run and step agents, and the descriptions of `ask` and `repor
 - **WHEN** a step asks which contrast to test
 - **THEN** the run agent answers the step, and it puts no ask into a chat
 
+#### Scenario: The result of another step answers the question
+
+- **GIVEN** a step summary that names the file and the statistic of a ranking
+- **WHEN** a dependent step asks which ranking to use
+- **THEN** the run agent answers the step from the summary, and it puts no ask into a chat
+
 #### Scenario: The prompts state the ladder
 
 - **WHEN** the run agent and a step agent are built
@@ -200,7 +206,7 @@ The prompts of the run and step agents, and the descriptions of `ask` and `repor
 
 ### Requirement: An ask needs a question that is truly ambiguous
 
-The prompts MUST state that the plan was approved, thus a question is rare. An ask MUST need a question that is truly ambiguous. A step agent answers itself, asks the run agent, or reports. Its `ask` has no fallback, because the run agent answers it. The run agent MUST answer a step when rung 1 applies. Otherwise, it MUST escalate to the chat with rung 2 or 3.
+The prompts MUST state that the plan was approved, thus a question is rare. An ask MUST need a question that is truly ambiguous. A step agent answers itself, asks the run agent, or reports. Its `ask` has no fallback, because the run agent answers it. The run agent is the buffer between the steps and the chats. It MUST answer a step when rung 1 applies, also with a choice of method within the plan and its latitude. It MUST escalate to the chat with rung 2 or 3 only for a question that needs a person or the context of a chat.
 
 #### Scenario: A step asks what the brief answers
 
