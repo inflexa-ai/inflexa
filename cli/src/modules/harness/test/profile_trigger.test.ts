@@ -142,7 +142,7 @@ function trackingSeams(over: Partial<ProfileParitySeams>): { seams: ProfileParit
 describe("ensureProfileAtParity — empty input set", () => {
     test("a settled profile over an emptied input set is cleared", async () => {
         const { seams, ran } = trackingSeams({ enumerate: () => okAsync(found([])), loadStatus: () => okAsync(completedWith()) });
-        const outcome = await ensureProfileAtParity(stubRuntime, ANALYSIS, undefined, seams);
+        const outcome = await ensureProfileAtParity(stubRuntime, ANALYSIS, seams);
         expect(outcome).toEqual({ kind: "cleared", materialized: false });
         expect(ran).toEqual({ stage: false, seed: false, trigger: false });
     });
@@ -153,7 +153,7 @@ describe("ensureProfileAtParity — empty input set", () => {
             loadStatus: () => okAsync(completedWith()),
             clear: () => okAsync(false),
         });
-        expect(await ensureProfileAtParity(stubRuntime, ANALYSIS, undefined, seams)).toEqual({ kind: "already_running", materialized: false });
+        expect(await ensureProfileAtParity(stubRuntime, ANALYSIS, seams)).toEqual({ kind: "already_running", materialized: false });
     });
 
     test("a clear fault is failed", async () => {
@@ -162,7 +162,7 @@ describe("ensureProfileAtParity — empty input set", () => {
             loadStatus: () => okAsync(completedWith()),
             clear: () => errAsync({ type: "query_failed", op: "clearDataProfile", cause: new Error("db down") }),
         });
-        expect((await ensureProfileAtParity(stubRuntime, ANALYSIS, undefined, seams)).kind).toBe("failed");
+        expect((await ensureProfileAtParity(stubRuntime, ANALYSIS, seams)).kind).toBe("failed");
     });
 
     test("an emptied set that was never profiled is no_inputs (no clear)", async () => {
@@ -175,7 +175,7 @@ describe("ensureProfileAtParity — empty input set", () => {
                 return okAsync(true);
             },
         });
-        expect(await ensureProfileAtParity(stubRuntime, ANALYSIS, undefined, seams)).toEqual({ kind: "no_inputs", materialized: false });
+        expect(await ensureProfileAtParity(stubRuntime, ANALYSIS, seams)).toEqual({ kind: "no_inputs", materialized: false });
         expect(clearCalled).toBe(false);
     });
 
@@ -189,7 +189,7 @@ describe("ensureProfileAtParity — empty input set", () => {
                 return okAsync(true);
             },
         });
-        expect(await ensureProfileAtParity(stubRuntime, ANALYSIS, undefined, seams)).toEqual({ kind: "already_running", materialized: false });
+        expect(await ensureProfileAtParity(stubRuntime, ANALYSIS, seams)).toEqual({ kind: "already_running", materialized: false });
         expect(clearCalled).toBe(false);
     });
 });
@@ -263,7 +263,7 @@ describe("ensureProfileAtParity — a completed row on a chat open", () => {
             loadStatus: () => okAsync(completedWith()),
             materialized: () => okAsync(true),
         });
-        expect(await ensureProfileAtParity(stubRuntime, ANALYSIS, undefined, seams)).toEqual({ kind: "already_profiled", materialized: true });
+        expect(await ensureProfileAtParity(stubRuntime, ANALYSIS, seams)).toEqual({ kind: "already_profiled", materialized: true });
         expect(ran).toEqual({ stage: false, seed: false, trigger: false });
     });
 
@@ -276,7 +276,7 @@ describe("ensureProfileAtParity — a completed row on a chat open", () => {
             loadStatus: () => okAsync(completedWithSignature([file("f1"), file("f2")])),
             materialized: () => okAsync(true),
         });
-        expect(await ensureProfileAtParity(stubRuntime, ANALYSIS, undefined, seams)).toEqual({ kind: "already_profiled", materialized: true });
+        expect(await ensureProfileAtParity(stubRuntime, ANALYSIS, seams)).toEqual({ kind: "already_profiled", materialized: true });
         expect(ran).toEqual({ stage: false, seed: false, trigger: false });
     });
 
@@ -288,7 +288,7 @@ describe("ensureProfileAtParity — a completed row on a chat open", () => {
             loadStatus: () => okAsync(completedWith()),
             materialized: () => okAsync(false),
         });
-        expect(await ensureProfileAtParity(stubRuntime, ANALYSIS, undefined, seams)).toEqual({ kind: "already_profiled", materialized: true });
+        expect(await ensureProfileAtParity(stubRuntime, ANALYSIS, seams)).toEqual({ kind: "already_profiled", materialized: true });
         expect(ran.stage).toBe(true);
         expect(ran).toMatchObject({ seed: false, trigger: false });
     });
@@ -301,7 +301,7 @@ describe("ensureProfileAtParity — a completed row on a chat open", () => {
             loadStatus: () => okAsync(statusOf("completed")),
             materialized: () => okAsync(true),
         });
-        expect(await ensureProfileAtParity(stubRuntime, ANALYSIS, undefined, seams)).toEqual({ kind: "already_profiled", materialized: true });
+        expect(await ensureProfileAtParity(stubRuntime, ANALYSIS, seams)).toEqual({ kind: "already_profiled", materialized: true });
         expect(ran).toEqual({ stage: false, seed: false, trigger: false });
     });
 
@@ -318,7 +318,7 @@ describe("ensureProfileAtParity — a completed row on a chat open", () => {
             loadStatus: () => okAsync(statusOf("failed")),
             materialized: () => okAsync(true),
         });
-        expect(await ensureProfileAtParity(stubRuntime, ANALYSIS, undefined, seams)).toEqual({ kind: "skipped_failed", materialized: true });
+        expect(await ensureProfileAtParity(stubRuntime, ANALYSIS, seams)).toEqual({ kind: "skipped_failed", materialized: true });
         expect(ran).toEqual({ stage: false, seed: false, trigger: false });
     });
 
@@ -342,7 +342,7 @@ describe("ensureProfileAtParity — a completed row on a chat open", () => {
                 return okAsync(undefined);
             },
         });
-        expect(await ensureProfileAtParity(stubRuntime, ANALYSIS, undefined, seams)).toEqual({ kind: "triggered", restarted: true, materialized: true });
+        expect(await ensureProfileAtParity(stubRuntime, ANALYSIS, seams)).toEqual({ kind: "triggered", restarted: true, materialized: true });
         expect(ran.stage).toBe(true);
         expect(ran.seed).toBe(true);
         expect(claimed).toBe(true);
@@ -360,7 +360,7 @@ describe("ensureProfileAtParity — a completed row on a chat open", () => {
             materialized: () => okAsync(false),
             retryClaim: () => okAsync(false),
         });
-        const outcome = await ensureProfileAtParity(stubRuntime, ANALYSIS, undefined, seams);
+        const outcome = await ensureProfileAtParity(stubRuntime, ANALYSIS, seams);
         expect(outcome.kind).toBe("failed");
         expect(outcome.materialized).toBe(true);
         expect(ran.stage).toBe(true);
@@ -373,7 +373,7 @@ describe("ensureProfileAtParity — a completed row on a chat open", () => {
                 return Promise.resolve(err({ type: "staging_failed", cause: new Error("disk full") }));
             },
         });
-        const outcome = await ensureProfileAtParity(stubRuntime, ANALYSIS, undefined, seams);
+        const outcome = await ensureProfileAtParity(stubRuntime, ANALYSIS, seams);
         expect(outcome).toEqual({ kind: "failed", reason: "staging inputs failed (staging_failed)", materialized: false });
         // Materialization is a precondition for seeding: there is nothing coherent to decide about a
         // profile over a tree that did not materialize.
@@ -394,20 +394,20 @@ describe("ensureProfileAtParity — a completed row on a chat open", () => {
                 return okAsync(true);
             },
         });
-        expect(await ensureProfileAtParity(stubRuntime, ANALYSIS, undefined, seams)).toEqual({ kind: "already_profiled", materialized: true });
+        expect(await ensureProfileAtParity(stubRuntime, ANALYSIS, seams)).toEqual({ kind: "already_profiled", materialized: true });
         expect(askedMaterialized).toBe(true);
         expect(ran).toEqual({ stage: false, seed: false, trigger: false });
     });
 
     test("a pending / never-profiled analysis triggers (not restarted)", async () => {
         const { seams, ran } = trackingSeams({ enumerate: () => okAsync(found(["f1", "f2"])), loadStatus: () => okAsync(null) });
-        expect(await ensureProfileAtParity(stubRuntime, ANALYSIS, undefined, seams)).toEqual({ kind: "triggered", restarted: false, materialized: true });
+        expect(await ensureProfileAtParity(stubRuntime, ANALYSIS, seams)).toEqual({ kind: "triggered", restarted: false, materialized: true });
         expect(ran.stage).toBe(true);
     });
 
     test("a running profile skips without staging", async () => {
         const { seams, ran } = trackingSeams({ enumerate: () => okAsync(found(["f1", "f2"])), loadStatus: () => okAsync(statusOf("running")) });
-        expect(await ensureProfileAtParity(stubRuntime, ANALYSIS, undefined, seams)).toEqual({ kind: "already_running", materialized: false });
+        expect(await ensureProfileAtParity(stubRuntime, ANALYSIS, seams)).toEqual({ kind: "already_running", materialized: false });
         expect(ran.stage).toBe(false);
     });
 });
@@ -484,7 +484,7 @@ describe("ensureProfileAtParity — faults", () => {
                 return okAsync(null);
             },
         });
-        const outcome = await ensureProfileAtParity(stubRuntime, ANALYSIS, undefined, seams);
+        const outcome = await ensureProfileAtParity(stubRuntime, ANALYSIS, seams);
         expect(outcome.kind).toBe("failed");
         expect(statusRead).toBe(false);
         expect(ran.stage).toBe(false);
@@ -494,7 +494,7 @@ describe("ensureProfileAtParity — faults", () => {
         const { seams, ran } = trackingSeams({
             loadStatus: () => errAsync({ type: "query_failed", op: "loadDataProfileStatus", cause: new Error("db down") }),
         });
-        const outcome = await ensureProfileAtParity(stubRuntime, ANALYSIS, undefined, seams);
+        const outcome = await ensureProfileAtParity(stubRuntime, ANALYSIS, seams);
         expect(outcome.kind).toBe("failed");
         expect(ran.stage).toBe(false);
     });
@@ -503,26 +503,26 @@ describe("ensureProfileAtParity — faults", () => {
         const { seams, ran } = trackingSeams({
             seed: () => errAsync({ type: "query_failed", op: "analyses.upsertAnalysis", cause: new Error("db down") }),
         });
-        const outcome = await ensureProfileAtParity(stubRuntime, ANALYSIS, undefined, seams);
+        const outcome = await ensureProfileAtParity(stubRuntime, ANALYSIS, seams);
         expect(outcome.kind).toBe("failed");
         expect(ran.trigger).toBe(false);
     });
 
     test("a trigger CAS lost to another attempt is already_running", async () => {
         const { seams } = trackingSeams({ trigger: () => okAsync("already_running") });
-        expect(await ensureProfileAtParity(stubRuntime, ANALYSIS, undefined, seams)).toEqual({ kind: "already_running", materialized: true });
+        expect(await ensureProfileAtParity(stubRuntime, ANALYSIS, seams)).toEqual({ kind: "already_running", materialized: true });
     });
 
     test("a trigger failure is failed with a reason (parity never retries)", async () => {
         const { seams } = trackingSeams({ trigger: () => okAsync("failed") });
-        const outcome = await ensureProfileAtParity(stubRuntime, ANALYSIS, undefined, seams);
+        const outcome = await ensureProfileAtParity(stubRuntime, ANALYSIS, seams);
         expect(outcome.kind).toBe("failed");
         if (outcome.kind === "failed") expect(outcome.reason.length).toBeGreaterThan(0);
     });
 
     test("a trigger ledger fault is failed with its reason", async () => {
         const { seams } = trackingSeams({ trigger: () => errAsync({ type: "query_failed", op: "dataProfile.loadSeedInputFileIds", cause: null }) });
-        expect(await ensureProfileAtParity(stubRuntime, ANALYSIS, undefined, seams)).toEqual({
+        expect(await ensureProfileAtParity(stubRuntime, ANALYSIS, seams)).toEqual({
             kind: "failed",
             reason: "the profile trigger failed (query_failed)",
             materialized: true,
@@ -561,7 +561,7 @@ describe("ensureProfileAtParity — trigger path (real seed)", () => {
             run: () => okAsync(undefined),
         };
 
-        const outcome = await ensureProfileAtParity(runtime, ANALYSIS, undefined, seams);
+        const outcome = await ensureProfileAtParity(runtime, ANALYSIS, seams);
 
         expect(outcome).toEqual({ kind: "triggered", restarted: false, materialized: true });
         expect(capturedParams).toBeDefined();
@@ -599,8 +599,8 @@ describe("the thread of a drive", () => {
             run: () => okAsync(undefined),
         };
 
-        await ensureProfileAtParity(runtime, ANALYSIS, "thread-open", seams);
-        await forceReprofile(runtime, ANALYSIS, "thread-rerun", seams);
+        await ensureProfileAtParity(runtime, ANALYSIS, seams, { threadId: "thread-open" });
+        await forceReprofile(runtime, ANALYSIS, seams, { threadId: "thread-rerun" });
         await reprofileForInputChange(runtime, ANALYSIS, seams);
 
         expect(captured.map((params) => params.threadId)).toEqual(["thread-open", "thread-rerun", undefined]);
@@ -621,14 +621,14 @@ describe("ensureProfileAtParity — orphaned-profile reconcile (S2)", () => {
             },
             loadStatus: () => (reconciled ? okAsync(null) : okAsync(statusOf("running"))),
         });
-        expect(await ensureProfileAtParity(stubRuntime, ANALYSIS, undefined, seams)).toEqual({ kind: "triggered", restarted: false, materialized: true });
+        expect(await ensureProfileAtParity(stubRuntime, ANALYSIS, seams)).toEqual({ kind: "triggered", restarted: false, materialized: true });
     });
 
     test("a reconcile fault is swallowed (best-effort) — parity still proceeds", async () => {
         const { seams } = trackingSeams({
             reconcile: () => errAsync({ type: "query_failed", op: "reconcileOrphanedDataProfile", cause: new Error("db blip") }),
         });
-        expect(await ensureProfileAtParity(stubRuntime, ANALYSIS, undefined, seams)).toEqual({ kind: "triggered", restarted: false, materialized: true });
+        expect(await ensureProfileAtParity(stubRuntime, ANALYSIS, seams)).toEqual({ kind: "triggered", restarted: false, materialized: true });
     });
 });
 
@@ -639,7 +639,7 @@ describe("forceReprofile", () => {
             loadStatus: () => okAsync(completedWith()),
             trigger: () => okAsync("restarted"),
         });
-        expect(await forceReprofile(stubRuntime, ANALYSIS, undefined, seams)).toEqual({ kind: "triggered", restarted: true, materialized: true });
+        expect(await forceReprofile(stubRuntime, ANALYSIS, seams)).toEqual({ kind: "triggered", restarted: true, materialized: true });
         expect(ran.stage).toBe(true);
     });
 
@@ -654,26 +654,26 @@ describe("forceReprofile", () => {
                 return okAsync(true);
             },
         });
-        expect((await forceReprofile(stubRuntime, ANALYSIS, undefined, seams)).kind).toBe("triggered");
+        expect((await forceReprofile(stubRuntime, ANALYSIS, seams)).kind).toBe("triggered");
         expect(askedMaterialized).toBe(false);
         expect(ran.stage).toBe(true);
     });
 
     test("an empty input set is no_inputs — nothing staged", async () => {
         const { seams, ran } = trackingSeams({ enumerate: () => okAsync(found([])) });
-        expect(await forceReprofile(stubRuntime, ANALYSIS, undefined, seams)).toEqual({ kind: "no_inputs", materialized: false });
+        expect(await forceReprofile(stubRuntime, ANALYSIS, seams)).toEqual({ kind: "no_inputs", materialized: false });
         expect(ran.stage).toBe(false);
     });
 
     test("a live run is already_running — nothing staged", async () => {
         const { seams, ran } = trackingSeams({ loadStatus: () => okAsync(statusOf("running")) });
-        expect(await forceReprofile(stubRuntime, ANALYSIS, undefined, seams)).toEqual({ kind: "already_running", materialized: false });
+        expect(await forceReprofile(stubRuntime, ANALYSIS, seams)).toEqual({ kind: "already_running", materialized: false });
         expect(ran.stage).toBe(false);
     });
 
     test("a trigger CAS lost passes through as already_running", async () => {
         const { seams } = trackingSeams({ trigger: () => okAsync("already_running") });
-        expect(await forceReprofile(stubRuntime, ANALYSIS, undefined, seams)).toEqual({ kind: "already_running", materialized: true });
+        expect(await forceReprofile(stubRuntime, ANALYSIS, seams)).toEqual({ kind: "already_running", materialized: true });
     });
 
     test("a failed row is retry-claimed and re-run → triggered (restarted)", async () => {
@@ -686,7 +686,7 @@ describe("forceReprofile", () => {
                 return okAsync(undefined);
             },
         });
-        expect(await forceReprofile(stubRuntime, ANALYSIS, undefined, seams)).toEqual({ kind: "triggered", restarted: true, materialized: true });
+        expect(await forceReprofile(stubRuntime, ANALYSIS, seams)).toEqual({ kind: "triggered", restarted: true, materialized: true });
         expect(ranRun).toBe(true);
     });
 
@@ -700,7 +700,7 @@ describe("forceReprofile", () => {
                 return okAsync(undefined);
             },
         });
-        expect((await forceReprofile(stubRuntime, ANALYSIS, undefined, seams)).kind).toBe("failed");
+        expect((await forceReprofile(stubRuntime, ANALYSIS, seams)).kind).toBe("failed");
         expect(ranRun).toBe(false);
     });
 
@@ -710,6 +710,6 @@ describe("forceReprofile", () => {
             retryClaim: () => okAsync(true),
             run: () => errAsync({ type: "start_failed", cause: new Error("start rejected") }),
         });
-        expect((await forceReprofile(stubRuntime, ANALYSIS, undefined, seams)).kind).toBe("failed");
+        expect((await forceReprofile(stubRuntime, ANALYSIS, seams)).kind).toBe("failed");
     });
 });
