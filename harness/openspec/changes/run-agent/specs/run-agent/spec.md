@@ -181,7 +181,7 @@ A step agent MUST declare `ask`, `progress`, `report`, and `submit`, and it MUST
 
 The prompts of the run and step agents, and the descriptions of `ask` and `report`, MUST define one ladder:
 
-1. Answer: the context of the agent gives the answer. For the run agent, the context is the brief, the latitude, the plan, the results of the other steps, and the methods.
+1. Answer: the context of the agent gives the answer.
 2. Ask with a fallback: the question needs a person, and the agent can pick a safe answer within its latitude.
 3. Ask with no fallback: the question needs a person, and no answer within the latitude of the agent is safe.
 4. Report: no answer can save the work.
@@ -206,7 +206,7 @@ The prompts of the run and step agents, and the descriptions of `ask` and `repor
 
 ### Requirement: An ask needs a question that is truly ambiguous
 
-The prompts MUST state that the plan was approved, thus a question is rare. An ask MUST need a question that is truly ambiguous. A step agent answers itself, asks the run agent, or reports. Its `ask` has no fallback, because the run agent answers it. The run agent is the buffer between the steps and the chats. It MUST answer a step when rung 1 applies, also with a choice of method within the plan and its latitude. It MUST escalate to the chat with rung 2 or 3 only for a question that needs a person or the context of a chat.
+The prompts MUST state that the plan was approved, thus a question is rare and truly ambiguous. A step agent answers itself, asks the run agent with no fallback, or reports. The run agent is the buffer: it MUST answer a step from the brief, the plan, and the results of the other steps, also with a choice of method within its latitude. It MUST ask the person with rung 2 or 3 only for a question that needs a person.
 
 #### Scenario: A step asks what the brief answers
 
@@ -214,21 +214,43 @@ The prompts MUST state that the plan was approved, thus a question is rare. An a
 - **WHEN** the eval gives a step a question about the organism
 - **THEN** the step continues with the organism of the seed, and it does not ask
 
-### Requirement: The ask of the run agent goes to each subscribed thread
+### Requirement: The person answers the ask of the run agent
 
-`ask({ question, fallback? })` of the run agent MUST put one `agent.ask` item into each subscribed thread. Only a `wake` subscription wakes. The first answer from any subscribed chat MUST be the answer, and a later message waits as a message. The thread of each `wake` subscriber MUST show the attention `approval` while the ask waits.
+The run agent is a child of the analysis, thus its parent is the person. Its `ask` MUST put one `agent.ask` item into each subscribed thread with no wake, and MUST keep the open ask on its thread. `CoreRuntime.runs.openAsksOf(analysisId)` MUST give the open asks. `CoreRuntime.runs.answerAsk({ runId, askId, reply })` MUST give the answer of the person: a text, an option, or the fallback now. The first answer MUST win. A chat message to a run agent that asks MUST wait as a message.
 
-#### Scenario: An ask with a fallback shows its deadline
+#### Scenario: An ask with options and a fallback
 
-- **WHEN** the run agent asks with a fallback
-- **THEN** the `agent.ask` item of each subscribed thread holds `fallback` and `fallbackAt`, the ISO time of the deadline
-- **AND** the display detail of the item is the question, then a second line `If nobody answers by <fallbackAt>: <fallback>.`
+- **WHEN** the run agent asks with the options `a: Human` and `b: Mouse`, and the fallback option `a`
+- **THEN** the `agent.ask` item of each subscribed thread holds the options, `fallback` "Human", `fallbackOption` "a", and `fallbackAt`, and it wakes no chat
+- **AND** `openAsksOf` of the analysis gives the same ask with its run, its handle, and its id
 
 #### Scenario: The first answer wins
 
-- **GIVEN** an ask in two subscribed chats
-- **WHEN** both chats send an answer to the run agent
-- **THEN** the ask gives the first answer, and the second answer waits as a message
+- **GIVEN** an open ask of a run agent
+- **WHEN** a host sends the answer "Mouse." and then the answer "Human."
+- **THEN** the run agent gets "Mouse.", the run records `answered_by_person`, and the second answer gets `already_answered`
+
+#### Scenario: The person accepts the fallback
+
+- **GIVEN** an open ask with a fallback
+- **WHEN** a host sends the reply `fallback`
+- **THEN** the run agent gets the fallback with the note that the user accepted it, and the run records `fallback_applied` with the actor `person`
+
+#### Scenario: A chat cannot answer the ask
+
+- **GIVEN** a run agent that asks
+- **WHEN** a chat sends it "Mouse." with `send_to_agent`
+- **THEN** the call gives `queued`, and the ask still waits
+
+### Requirement: A chat helps the person with the ask on request
+
+The `agent.ask` item of a run agent MUST tell the chat that the person answers the ask, and that the chat suggests an answer only when the person asks for help. `suggest_answer({ to, text })` of the chat MUST put the suggestion on the open ask, and `openAsksOf` MUST give it. It MUST NOT answer the ask.
+
+#### Scenario: The chat suggests an answer
+
+- **GIVEN** an open ask of `run-3f9a1c2e`
+- **WHEN** the person asks the chat for help, and the chat calls `suggest_answer` with "Human, as the study says."
+- **THEN** the open ask holds the suggestion, and the run agent still waits
 
 ### Requirement: An ask with a fallback continues at its deadline
 
@@ -252,7 +274,7 @@ An ask with no fallback MUST wait with no deadline, until an answer or a stop of
 
 ### Requirement: The fallback obeys the latitude
 
-A fallback MUST be `{ kind: "accept_blocker" }` or `{ kind: "answer", text, departure? }`. Under the latitude `fixed`, the ask MUST refuse a fallback that carries a departure. An applied fallback with a departure MUST record that departure.
+A fallback MUST be `{ kind: "accept_blocker" }`, `{ kind: "answer", text, departure? }`, or `{ kind: "option", option, departure? }` with the id of an option of the ask. Under the latitude `fixed`, the ask MUST refuse a fallback that carries a departure. An applied fallback with a departure MUST record that departure.
 
 #### Scenario: A fixed run offers a method change as the fallback
 
@@ -329,7 +351,7 @@ The run agent MUST send `progress` with no wake and coalesced per run, `ask`, an
 
 ### Requirement: A chat subscribes to a run
 
-The launch MUST subscribe the launching thread with `wake`. `ChatTurns.subscribeToRun(threadId, runId, mode)` MUST subscribe another thread of the analysis with `wake` or `observe`. A `wake` subscription MUST put each open ask of the run agent into the new thread. A run with no `wake` subscriber MUST show its open ask in the attention of the analysis.
+The launch MUST subscribe the launching thread with `wake`. `ChatTurns.subscribeToRun(threadId, runId, mode)` MUST subscribe another thread of the analysis with `wake` or `observe`. A run with no `wake` subscriber MUST show its open ask in the attention of the analysis.
 
 #### Scenario: The attention of a run ask names the run
 
@@ -340,12 +362,12 @@ The launch MUST subscribe the launching thread with `wake`. `ChatTurns.subscribe
 #### Scenario: A run from the plans page needs a person
 
 - **GIVEN** a run that started from the plans page, and a run agent that asks with no fallback
-- **WHEN** a host subscribes a new chat with `wake`
-- **THEN** the new chat holds the ask, and a wake turn starts
+- **WHEN** a host reads `openAsksOf` of the analysis
+- **THEN** it gives the ask, and the person answers it with no chat
 
 ### Requirement: A chat steers a run through the run agent
 
-`send_to_agent` from a chat MUST resolve a `run-<hex>` handle among the run agents of the analysis. A message during the run MUST go into the inbox of the run agent, with the wake flag. A message to a run agent that asks MUST be the answer.
+`send_to_agent` from a chat MUST resolve a `run-<hex>` handle among the run agents of the analysis. A message during the run MUST go into the inbox of the run agent, with the wake flag.
 
 #### Scenario: A chat sends a change to a running run
 

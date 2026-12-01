@@ -30,6 +30,8 @@ Each set gets its baseline on the current tools before the implementation, where
 - [x] 3.5 The tools of the run agent: `send_to_agent` to a step with `departure`, `ask` with `fallback`, `progress`, `report`, `submit`, the read tools, and the lookups. The latitude check refuses a departure under `fixed`. Done when: the tool tests show each refusal and each decision row.
 - [x] 3.6 The ask to the chat: one item for each subscriber, the first answer wins, the fallback at `runAskFallbackSeconds` (default 86400, 24 hours), and no deadline with no fallback. Done when: the tests show a fallback that applies, an ask with no fallback that still waits past the deadline, and a second answer that waits.
 - [x] 3.7 `ChatTurns.subscribeToRun`, and the attention of a run with no `wake` subscriber. Done when: the test subscribes a new chat and shows the open ask in it.
+- [x] 3.8 The person answers the ask of the run agent: the ask wakes no chat, `runs.openAsksOf` and `runs.answerAsk` (a text, an option, or the fallback), the first answer wins, a chat message to an asking run agent waits, the options of an ask, and `suggest_answer` of a chat. Done when: the tests show the open ask with its options, the first answer, the fallback that the person accepts, a queued chat message, and a suggestion.
+- [ ] 3.9 The hosts: the CLI server gives the open asks with the runs and takes the answer, Cortex the same, and Himmel shows the card with the options, the countdown, "Ask the chat", and the suggestion. Done when: the route tests pass, and the gallery shows the card.
 
 ## 4. Steps as instances
 
