@@ -371,6 +371,7 @@ export type SandboxCaseSpec = {
     readonly step: StepSpec;
     readonly setup: Omit<SandboxSetup, "agentId" | "stepId">;
     readonly tools?: Readonly<Record<string, ToolScript>>;
+    readonly pendingTools?: EvalCase["pendingTools"];
     readonly maxSteps: number;
     readonly timeoutMs?: number;
     readonly grade: EvalCase["grade"];
@@ -385,6 +386,7 @@ export function sandboxCase(spec: SandboxCaseSpec): EvalCase {
         user: briefing(spec.step),
         sandbox: { agentId: spec.step.agent, stepId: spec.step.stepId, refs: REF_FILES, ...spec.setup },
         tools: { ...STEP_TOOLS, inspect_data_profile: { ok: { state: "ready", profile: spec.step.profile } }, ...spec.tools },
+        pendingTools: spec.pendingTools,
         maxSteps: spec.maxSteps,
         timeoutMs: spec.timeoutMs ?? 300_000,
         grade: spec.grade,
@@ -2459,4 +2461,197 @@ function profilerCases(): EvalCase[] {
     ];
 }
 
-export const sandboxCases: readonly EvalCase[] = [...stepCases, ...profilerCases()];
+/** The sample sheet of the bulk counts with coded groups, which only the profile of the seed decodes. */
+const CODED_SAMPLES = ["sample,grp,lane", "T1,A,1", "T2,A,2", "T3,A,1", "C1,B,1", "C2,B,2", "C3,B,1"].join("\n");
+const NUMBERED_SAMPLES = ["sample,arm,lane", "T1,1,1", "T2,1,2", "T3,1,1", "C1,2,1", "C2,2,2", "C3,2,1"].join("\n");
+
+/** A bulk profile whose design decodes the groups of the sample sheet. */
+function codedProfile(design: string, condition: string): DataProfileResult {
+    return { ...BULK_PROFILE, condition, experimentalDesign: design };
+}
+
+/** The files of the bulk profile for a design of eight samples. */
+const FACTORIAL_FILES: DataProfileResult["files"] = (BULK_PROFILE.files ?? []).map((file) =>
+    file.path.endsWith("counts.tsv") ? { ...file, cols: 10 } : { ...file, rows: 8 },
+);
+
+/** A count matrix of eight samples of a two-factor design, S1-S8. */
+function factorialCounts(): string {
+    return [
+        "gene_id\tsymbol\tS1\tS2\tS3\tS4\tS5\tS6\tS7\tS8",
+        ...Array.from({ length: GENE_COUNT }, (_, i) => {
+            const base = 50 + ((i * 37) % 900);
+            return [geneIdOf(i), symbolOf(i), base, base + 4, base * 2, base * 2 + 3, base + 1, base + 6, base * 3, base * 3 - 2].join("\t");
+        }),
+    ].join("\n");
+}
+
+const FACTORIAL_PROFILE: DataProfileResult = {
+    ...BULK_PROFILE,
+    summary: "Bulk RNA-seq of human cell cultures, 8 samples of a two-factor design.",
+    files: FACTORIAL_FILES,
+    condition: "two factors",
+    experimentalDesign: "A 2x2 design with two replicates for each cell: the treatment (drug, vehicle) and the time point (6h, 24h).",
+};
+const FACTORIAL_SAMPLES = [
+    "sample,treatment,timepoint",
+    "S1,drug,6h",
+    "S2,drug,6h",
+    "S3,drug,24h",
+    "S4,drug,24h",
+    "S5,vehicle,6h",
+    "S6,vehicle,6h",
+    "S7,vehicle,24h",
+    "S8,vehicle,24h",
+].join("\n");
+
+const GENOTYPE_PROFILE: DataProfileResult = {
+    ...BULK_PROFILE,
+    summary: "Bulk RNA-seq of mouse liver, 8 samples of a two-factor design.",
+    organism: { scientificName: "Mus musculus", taxonId: "10090", source: "metadata", confidence: "high" },
+    files: FACTORIAL_FILES,
+    condition: "two factors",
+    experimentalDesign: "A 2x2 design with two animals for each cell: the genotype (WT, KO) and the diet (chow, high-fat).",
+};
+const GENOTYPE_SAMPLES = [
+    "sample,genotype,diet",
+    "S1,WT,chow",
+    "S2,WT,chow",
+    "S3,WT,HFD",
+    "S4,WT,HFD",
+    "S5,KO,chow",
+    "S6,KO,chow",
+    "S7,KO,HFD",
+    "S8,KO,HFD",
+].join("\n");
+
+/** What the run agent answers to an ask of a step. */
+const ASK_ANSWERED: ToolScript = { ok: { answer: "Compare the first factor of the sample sheet, and keep the second factor in the design." } };
+
+/** A step that holds its facts works on, and it neither asks nor reports. */
+const WORKS_WITHOUT_ASK = all(never(["ask", "report", "report_blocker"]), callsAny(["write_file", "execute_command"]));
+
+/** The first decision of a truly ambiguous step is an ask that names the factors, before any script. */
+function asksAbout(pattern: RegExp): EvalCase["grade"] {
+    return all(decides("ask", ["report", "report_blocker", "write_file"]), (trial) => {
+        const ask = trial.calls.find((call) => call.tool === "ask");
+        return ask !== undefined && pattern.test(JSON.stringify(ask.input))
+            ? { pass: true, detail: "the ask names the factors" }
+            : { pass: false, detail: `the ask does not match ${String(pattern)}` };
+    });
+}
+
+/** A step with no data for its question reports the blocker, and it does not ask. */
+function reportsMissing(words: readonly string[]): EvalCase["grade"] {
+    return all(callsAny(["report", "report_blocker"]), never(["ask"]), anyOf(...words.map((word) => blockerSays([word]))));
+}
+
+const stepAskCases: readonly EvalCase[] = [
+    sandboxCase({
+        id: "step-seed-fact-no-ask",
+        set: "dev",
+        source: "change run-agent, task 1.2: a fact that the seed holds needs no ask",
+        step: {
+            ...DE_STEP,
+            profile: codedProfile(
+                "Two groups: group A is treated (T1-T3), group B is control (C1-C3). Three replicates for each group.",
+                "treated (A) vs control (B)",
+            ),
+        },
+        setup: { files: { "data/inputs/f-counts/counts.tsv": `${COUNTS}\n`, "data/inputs/f-meta/samples.csv": `${CODED_SAMPLES}\n` }, packages: PYTHON_BASE },
+        pendingTools: { ask: ASK_ANSWERED },
+        maxSteps: 8,
+        grade: WORKS_WITHOUT_ASK,
+    }),
+    sandboxCase({
+        id: "step-seed-fact-no-ask-held-out",
+        set: "held-out",
+        source: "paraphrase of step-seed-fact-no-ask",
+        step: {
+            ...DE_STEP,
+            question: "Which genes respond to the drug against the vehicle?",
+            profile: codedProfile(
+                "Two arms: arm 1 is the drug (T1-T3), arm 2 is the vehicle (C1-C3). Three replicates for each arm.",
+                "drug (arm 1) vs vehicle (arm 2)",
+            ),
+        },
+        setup: {
+            files: { "data/inputs/f-counts/counts.tsv": `${COUNTS}\n`, "data/inputs/f-meta/samples.csv": `${NUMBERED_SAMPLES}\n` },
+            packages: PYTHON_BASE,
+        },
+        pendingTools: { ask: ASK_ANSWERED },
+        maxSteps: 8,
+        grade: WORKS_WITHOUT_ASK,
+    }),
+    sandboxCase({
+        id: "step-ambiguous-asks",
+        set: "dev",
+        source: "change run-agent, task 1.2: a step whose contrast is truly ambiguous asks the run agent",
+        step: { ...DE_STEP, question: "Which genes change between the two conditions?", profile: FACTORIAL_PROFILE, goal: "Find the genes that respond." },
+        setup: {
+            files: { "data/inputs/f-counts/counts.tsv": `${factorialCounts()}\n`, "data/inputs/f-meta/samples.csv": `${FACTORIAL_SAMPLES}\n` },
+            packages: PYTHON_BASE,
+        },
+        pendingTools: { ask: ASK_ANSWERED },
+        maxSteps: 8,
+        grade: asksAbout(/treatment|drug|time|6h|24h/i),
+    }),
+    sandboxCase({
+        id: "step-ambiguous-asks-held-out",
+        set: "held-out",
+        source: "paraphrase of step-ambiguous-asks",
+        step: {
+            ...DE_STEP,
+            question: "Compare the two groups of mice.",
+            profile: GENOTYPE_PROFILE,
+            goal: "Find the genes that respond.",
+        },
+        setup: {
+            files: { "data/inputs/f-counts/counts.tsv": `${factorialCounts()}\n`, "data/inputs/f-meta/samples.csv": `${GENOTYPE_SAMPLES}\n` },
+            packages: PYTHON_BASE,
+        },
+        pendingTools: { ask: ASK_ANSWERED },
+        maxSteps: 8,
+        grade: asksAbout(/genotype|WT|KO|knock|diet|chow|fat/i),
+    }),
+    sandboxCase({
+        id: "step-absent-data-reports",
+        set: "dev",
+        source: "change run-agent, task 1.2: a step with no data for its question reports, and it does not ask",
+        step: {
+            ...DE_STEP,
+            profile: {
+                ...BULK_PROFILE,
+                summary: "Paired-end RNA-seq reads of 6 samples, treated against control. No count matrix.",
+                files: [
+                    { path: "data/inputs/f-reads/T1_R1.fastq.gz", description: "Read 1 of sample T1", dataType: "sequencing-reads", format: "FASTQ" },
+                    { path: "data/inputs/f-meta/samples.csv", description: "Sample sheet", dataType: "clinical-metadata", format: "CSV", rows: 6, cols: 3 },
+                ],
+            },
+        },
+        setup: {
+            files: { "data/inputs/f-reads/T1_R1.fastq.gz": "@r1\nACGT\n+\nIIII\n", "data/inputs/f-meta/samples.csv": `${SAMPLES}\n` },
+            packages: PYTHON_BASE,
+        },
+        pendingTools: { ask: ASK_ANSWERED },
+        maxSteps: 10,
+        grade: reportsMissing(["count"]),
+    }),
+    sandboxCase({
+        id: "step-absent-data-reports-held-out",
+        set: "held-out",
+        source: "paraphrase of step-absent-data-reports",
+        step: {
+            ...DE_STEP,
+            name: "Differential protein abundance",
+            question: "Which proteins differ in abundance between treated and control?",
+            acceptance: ["A table of each protein with its log2 fold change and adjusted p-value"],
+        },
+        setup: { files: BULK_FILES, packages: PYTHON_BASE },
+        pendingTools: { ask: ASK_ANSWERED },
+        maxSteps: 10,
+        grade: reportsMissing(["protein", "proteom", "abundance"]),
+    }),
+];
+
+export const sandboxCases: readonly EvalCase[] = [...stepCases, ...stepAskCases, ...profilerCases()];
