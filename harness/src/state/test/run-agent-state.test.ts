@@ -127,7 +127,7 @@ describe("the run agent and its steps", () => {
 });
 
 describe("the run agents of a chat", () => {
-    it("lists a subscribed run agent with its steps, a step that asks as asking, and the attention of its ask with the run id", async () => {
+    it("lists a subscribed run agent with its steps, a step that asks as asking, and the attention of its ask on the run agent thread", async () => {
         const runId = "9f507283-0000-4000-8000-000000000006";
         const { analysisId, threadId, runThreadId } = await runOf(runId);
         await pool.query(
@@ -148,11 +148,13 @@ describe("the run agents of a chat", () => {
                 agents.map((agent) => agent.instance.threadId),
             ),
         );
-        const attention = unwrapOrThrow(await readAttention(pool, defaultKindRegistry(), threadId));
+        const attention = unwrapOrThrow(await readAttention(pool, defaultKindRegistry(), runThreadId));
+        const chatAttention = unwrapOrThrow(await readAttention(pool, defaultKindRegistry(), threadId));
 
         expect(agents.map((agent) => [agent.instance.handle, agent.runId, agent.runStatus])).toEqual([["run-9f507283", runId, "running"]]);
         expect(steps.map((found) => [found.handle, found.state])).toEqual([["T1S1", "asking"]]);
         expect(attention).toMatchObject({ reason: "approval", what: "Keep C3?", workId: runId });
+        expect(chatAttention).toBeNull();
     });
 
     it("leaves the run agent and its steps out of the sessions of the analysis", async () => {
