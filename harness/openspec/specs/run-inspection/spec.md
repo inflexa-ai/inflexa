@@ -6,72 +6,40 @@ Expose bounded, unambiguous run listing and targeted inspection, including an op
 
 ## Requirements
 
-### Requirement: Targeted inspection exposes readiness as a top-level state
+### Requirement: Targeted inspection gives the run, its run agent, and its output locations
 
-`inspect_run` targeted mode SHALL return `inspectionState` as `not_found`, `in_progress`, `paused`, or `terminal`. A found result SHALL retain the run's domain status. An in-progress result SHALL carry `elapsedMs` and state directly that results are not ready. A paused result is the state of a `running` run with a waiting workflow in `cortex_paused_work`. It SHALL give the state and the cause of each waiting workflow. It SHALL state that the run waits until the user resumes it or stops it, or, in `retrying`, until the next retry. Step summary paths and run synthesis paths SHALL be advertised only when `inspectionState` is `terminal`, while preserving the existing per-step and synthesis-outcome rules that determine which terminal paths can exist.
+`inspect_run` targeted mode SHALL return `not_found`, or the run with these fields: the run id, the handle of its run agent, the plan id, the status, the start and end times, and the step counts. It SHALL give each step with its status and the location of its output. It SHALL give the path of the summary of each step that submitted one. It SHALL give the path of the synthesis only when the synthesis outcome is `produced`. It SHALL NOT give the diagnostic fields of a step, the details of a pause, or prose about readiness.
+
+The conversation agent and the report-session agent SHALL hold `inspect_run`. A sandbox agent and the run agent SHALL NOT hold it.
 
 #### Scenario: Running run is unmistakably in progress
 
 - **GIVEN** a run row with `status: "running"`
-- **WHEN** it is inspected by id without waiting
-- **THEN** the result has `inspectionState: "in_progress"`
-- **AND** it carries the underlying running status, start time, elapsed milliseconds, and prose that results are not ready
-- **AND** it advertises no summary or synthesis paths
+- **WHEN** it is inspected by id
+- **THEN** the result carries the status `running`, the handle `run-3f9a1c2e`, and the output location of each started step
+- **AND** it carries no synthesis path
 
 #### Scenario: Suspended run returns immediately
 
-- **GIVEN** a `running` run whose step the host suspended with the reason `payment_required`, thus the step waits in `paused`
+- **GIVEN** a `running` run whose step waits in `paused`
 - **WHEN** it is inspected by id
-- **THEN** the result has `inspectionState: "paused"`, with the state `paused` and the cause of the step
-- **AND** it explains that the run waits until the user resumes it or stops it
-- **AND** it advertises no summary or synthesis paths
+- **THEN** the result carries the status `running` at once, and it carries no detail of the pause
 
 #### Scenario: Terminal run exposes only paths that can exist
 
 - **GIVEN** a terminal run with completed and unstarted steps and a recorded synthesis outcome
 - **WHEN** it is inspected by id
-- **THEN** the result has `inspectionState: "terminal"`
-- **AND** it exposes per-step summary paths only for eligible executed steps
-- **AND** it exposes a synthesis path only when the synthesis outcome is `produced`
+- **THEN** it gives a summary path only for each step that submitted a summary
+- **AND** it gives a synthesis path only when the synthesis outcome is `produced`
 
 #### Scenario: Missing run is a normal state
 
 - **WHEN** the requested run does not exist in the current analysis
-- **THEN** the tool returns `inspectionState: "not_found"` on the success channel
-
-### Requirement: Targeted inspection can wait for terminal state within a cutoff
-
-`inspect_run` targeted mode SHALL accept `waitForTerminalSeconds` as an optional integer from 1 through 30, valid only when `runId` is present. For a running run, the tool SHALL re-read the run ledger at an approximately one-second interval until the run leaves `running`, a workflow of the run pauses, the requested cutoff expires, or the request signal aborts. Terminal, paused, and missing runs SHALL return immediately. A cutoff SHALL return a successful in-progress result with wait metadata including `requestedSeconds` and `cutoffReached: true`; it SHALL NOT be an error.
-
-#### Scenario: Run becomes terminal during the wait
-
-- **GIVEN** a running run and `waitForTerminalSeconds: 30`
-- **WHEN** its ledger status becomes terminal before 30 seconds elapse
-- **THEN** `inspect_run` returns promptly with `inspectionState: "terminal"`
-- **AND** `cutoffReached` is false
-
-#### Scenario: Wait reaches its cutoff
-
-- **GIVEN** a run remains running for the entire requested wait
-- **WHEN** the cutoff elapses
-- **THEN** `inspect_run` returns `inspectionState: "in_progress"`
-- **AND** its wait metadata carries the requested seconds and `cutoffReached: true`
-
-#### Scenario: Waiting is canceled with the chat turn
-
-- **GIVEN** a targeted wait is in progress
-- **WHEN** `ctx.signal` aborts
-- **THEN** the wait stops promptly
-- **AND** cancellation follows the loop's fatal-cancellation path rather than becoming an in-progress result
-
-#### Scenario: Invalid wait parameters are rejected
-
-- **WHEN** `waitForTerminalSeconds` is outside 1 through 30 or is supplied without `runId`
-- **THEN** input validation fails without querying run state
+- **THEN** the tool returns `not_found` on the success channel
 
 ### Requirement: Run listing gives the running runs before the terminal runs
 
-`inspect_run` list mode SHALL order runs deterministically as running newest-first, then terminal runs newest-first. A run with a paused step is a running run. The ordering SHALL be applied before pagination. List mode SHALL accept optional `page` and `pageSize`, defaulting to page 1 and 50 rows, with `pageSize` limited to 100, and SHALL return `runs`, `total`, `page`, `pageSize`, and `hasMore`.
+`inspect_run` list mode SHALL order runs deterministically as running newest-first, then terminal runs newest-first. A run with a paused step is a running run. The ordering SHALL be applied before pagination. Each row SHALL carry the run id, the handle of its run agent, the plan id, the status, the start and end times, and the step counts. List mode SHALL accept optional `page` and `pageSize`, defaulting to page 1 and 50 rows, with `pageSize` limited to 100. It SHALL return `runs`, `total`, `page`, `pageSize`, and `hasMore`.
 
 #### Scenario: Old running run precedes newer completed runs
 

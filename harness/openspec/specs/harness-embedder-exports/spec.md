@@ -38,21 +38,6 @@ it MUST take no deep import to do so.
 - **WHEN** a consumer imports `@inflexa-ai/harness/<subpath>.js`
 - **THEN** the import resolves, and the front door removes no deep subpath
 
-### Requirement: The bio-tool key slice is importable from the root
-
-The harness MUST export the `BioToolKeys` type from `src/index.ts`.
-
-`BioToolKeys` is the slice of API keys for the external bio and chem data
-sources. `ConversationAgentDeps.bioKeys` has this type, and the barrel exports
-`ConversationAgentDeps` already. Thus an embedder that assembles the
-conversation agent cannot write that dependency without the name.
-
-#### Scenario: An embedder types bioKeys from the root
-
-- **GIVEN** an embedder that builds a `ConversationAgentDeps` value
-- **WHEN** it names the type of the `bioKeys` field
-- **THEN** it imports `BioToolKeys` from `@inflexa-ai/harness`
-
 ### Requirement: The root barrel carries one factory for a chat provider
 
 The root barrel MUST carry `createConfiguredAiSdkProvider` as the only factory for a chat provider. The barrel MUST NOT
@@ -90,3 +75,18 @@ The root barrel MUST carry the opening and the run of a chat turn, and the wire 
 
 - **WHEN** an embedder defines a host tool with `defineTool` from `@inflexa-ai/harness`
 - **THEN** its code imports no name from `ai`
+
+### Requirement: The catalog types are importable from the root
+
+The harness MUST export these names from `src/index.ts`: `AgentCatalog`, `AgentEntry`, `CustomAgent`, `AgentAttachments`, `BuiltinAgentId`, `SkillStore`, `SkillInfo`, `McpServerConfig` and `ConnectorSettings`. It MUST also export the list of the connector ids and the release defaults of each built-in agent. Thus a host can build a catalog and show the defaults without a deep import.
+
+#### Scenario: An embedder builds a catalog from the root
+
+- **GIVEN** an embedder that implements `AgentCatalog`
+- **WHEN** it names each type of the catalog
+- **THEN** it imports each name from `@inflexa-ai/harness`
+
+#### Scenario: A host lists the connectors
+
+- **WHEN** a host shows the connectors that a user can attach
+- **THEN** it reads the connector ids and descriptions from `@inflexa-ai/harness`

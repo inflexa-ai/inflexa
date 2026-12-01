@@ -10,7 +10,7 @@ the two client-side by `stepId`.
 Two status values beyond the ordinary set matter here. `canceled` records a step
 the parent's fail-fast / pause cascade tore down. `blocked` records a step whose
 agent honestly declared it could not produce its deliverable via the
-`report_blocker` tool — the harness never *infers* failure from output counts;
+`report` tool — the harness never *infers* failure from output counts;
 honesty is structural. The blocker decision and its fail-fast semantics are owned
 by the harness-sandbox-agents spec; this spec owns only how the resulting status
 and its reason are persisted (the `blocked_reason` column).
@@ -90,7 +90,7 @@ It MUST define no `execId` and no `sandboxRef`.
 
 #### Scenario: StepExecutionRow includes blocked status and reason
 
-- **WHEN** a step row is read after its agent called `report_blocker`
+- **WHEN** a step row is read after its agent called `report`
 - **THEN** `status` is `"blocked"` and `blockedReason` carries the agent-declared reason
 
 #### Scenario: StepExecutionRow includes canceled status
@@ -239,7 +239,7 @@ outcome). The frontend SHALL join them client-side by `stepId`.
 
 `cortex_step_executions` SHALL carry at most one reserved **run-phase** row per
 run for run-level synthesis, identified by `step_id = "synthesis"` and
-`agent_id = "run-synthesizer"`, with `wave` strictly greater than every DAG
+`agent_id = "runner"`, the catalog agent of the run agent, with `wave` strictly greater than every DAG
 step's topological level so ledger-ordered readers (`queryStepsByRun`'s
 `ORDER BY wave, started_at NULLS LAST, step_id`) render it after every DAG
 step. The row SHALL use only the existing columns and status vocabulary — no
@@ -260,7 +260,7 @@ starts.
 
 - **GIVEN** `executeAnalysis` starts a 5-step plan with `synthesisEnabled: true`
 - **WHEN** the step ledger is seeded at run start
-- **THEN** `queryStepsByRun` returns 6 rows — the 5 DAG steps plus a `pending` `synthesis` row with `agent_id = "run-synthesizer"` — and the `synthesis` row orders last
+- **THEN** `queryStepsByRun` returns 6 rows — the 5 DAG steps plus a `pending` `synthesis` row with `agent_id = "runner"` — and the `synthesis` row orders last
 
 #### Scenario: Not seeded when synthesis is disabled
 

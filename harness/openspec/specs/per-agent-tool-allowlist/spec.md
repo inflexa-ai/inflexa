@@ -67,73 +67,92 @@ array; the absence surfaces only when the tool is called, as a
 
 ### Requirement: Unknown tool names fail at composition time
 
-`createSandboxAgent` MUST throw at composition time when `meta.tools` names a `SandboxToolName` that the registry does not realize. `SandboxToolName` MUST have no member for the template tool. `run_template` follows the kind of the step and not the agent: `createSandboxAgent` attaches it to the agent of a template step only (see the knowledge-plane-tools spec).
+`createSandboxAgent` MUST throw at composition time when a connector of the
+registry names a `SandboxToolName` that the tool registry does not realize.
+`SandboxToolName` MUST have no member for the template tool, and no connector
+MUST name it. `run_template` follows the kind of the step and not the agent:
+`createSandboxAgent` attaches it to the agent of a template step only (see the
+knowledge-plane-tools spec).
+
+An unknown connector id in a catalog entry is a gap, not a throw (refer to the
+`agent-catalog` capability).
 
 #### Scenario: Unknown tool name throws during agent construction
 
-- **GIVEN** an agent meta that names a tool with no realization
-- **WHEN** the agent is built
+- **GIVEN** a connector that names a tool with no realization
+- **WHEN** an agent that attaches the connector is built
 - **THEN** construction throws and names the tool
 - **AND** no agent definition is produced
 
 #### Scenario: The template tool is not in the allowlist
 
-- **WHEN** the base tool list and the meta of each sandbox agent are read
+- **WHEN** the connectors of the registry and the role tools are read
 - **THEN** no list names a template tool
 
-### Requirement: AgentMeta.tools is a required SandboxToolName array
+### Requirement: A built-in executor declares its default connectors
 
-`AgentMeta` (`src/agents/sandbox/types.ts`) SHALL include a required
-`tools: readonly SandboxToolName[]` field, and every sandbox-agent meta SHALL
-declare a non-empty `tools` array.
+Each built-in executor MUST declare its default connectors as connector ids of
+the registry. A CI test MUST make sure that each default connector exists. The
+`SandboxToolName` union MUST stay the closed set of the tools that the
+connectors and the role tools name.
 
 #### Scenario: AgentMeta type requires tools
 
-- **WHEN** the `AgentMeta` type is inspected
-- **THEN** `tools: readonly SandboxToolName[]` is present and non-optional
+- **WHEN** the type of a built-in executor definition is inspected
+- **THEN** its list of default connectors is present and non-optional
 
 #### Scenario: Every agent meta declares tools
 
-- **WHEN** the entries of `SANDBOX_AGENT_META` are inspected
-- **THEN** every entry has a non-empty `tools` array
+- **WHEN** the built-in executor definitions are inspected
+- **THEN** each declares a non-empty list of default connectors
 
-### Requirement: createSandboxAgent wires the allowlist plus the always-on substrate
+#### Scenario: A typo in a default connector fails CI
 
-`createSandboxAgent(deps, meta, body, opts?)` MUST resolve `meta.tools` through `resolveSandboxTools` and add the result to the tools of the agent, beside the always-on substrate. The substrate is these tools:
+- **GIVEN** a built-in executor whose default connectors name `pubmd`
+- **WHEN** the CI test runs
+- **THEN** the test fails and names the executor and `pubmd`
+
+### Requirement: createSandboxAgent wires the connector tools plus the role tools
+
+`createSandboxAgent(deps, agent, opts?)` MUST resolve the tools of each
+connector of the resolved agent through `resolveSandboxTools`. It MUST add them to the
+tools of the agent, beside the role tools. The role tools of an executor are
+these tools:
 
 - the workspace read tools
 - the workspace mutate tools, omitted in read-only mode
 - `read_tool_output` when a tool output store is supplied, directly after the workspace tools
+- `list_available_packages` and `list_available_refs`
 - the skill tools of the agent
-- `report_blocker` when the deps set `reportsBlocker`
+- the instance tools `ask`, `progress`, `report`, and `submit` when the agent runs as a step instance of a run agent
 - `submit_file_metadata` when a file-metadata cell is supplied, as the last tool of the agent
 
-`BASE_SANDBOX_TOOLS` is part of the allowlist that each meta spreads into its own `tools`, not an extra tool that the root adds. `read_tool_output` is part of the substrate, thus no meta declares it.
+No connector names a role tool.
 
 #### Scenario: Agent with only the base set receives base plus substrate
 
-- **GIVEN** a meta whose `tools` is exactly `BASE_SANDBOX_TOOLS`
-- **WHEN** `createSandboxAgent(deps, meta, body)` is invoked
-- **THEN** the tool array of the agent contains each base tool that resolves, plus the always-on workspace substrate
-- **AND** no other research or bio-lookup tool is present
+- **GIVEN** a resolved agent that attaches no connector and no MCP server
+- **WHEN** `createSandboxAgent(deps, agent)` is invoked
+- **THEN** the tool array of the agent contains only the role tools
+- **AND** no research or bio-lookup tool is present
 
 #### Scenario: Agent with extra declared tools receives them all
 
-- **GIVEN** a meta whose `tools` declares the ChEMBL family beside the base set
-- **WHEN** `createSandboxAgent(deps, meta, body)` is invoked
-- **THEN** the tool array of the agent contains each declared tool plus the workspace substrate
+- **GIVEN** a resolved agent that attaches the `chembl` connector
+- **WHEN** `createSandboxAgent(deps, agent)` is invoked
+- **THEN** the tool array of the agent contains the tools of `chembl` plus the role tools
 
 #### Scenario: A file-metadata cell adds submit_file_metadata as the last tool
 
 - **GIVEN** deps that carry a file-metadata cell
-- **WHEN** `createSandboxAgent(deps, meta, body)` is invoked
+- **WHEN** `createSandboxAgent(deps, agent)` is invoked
 - **THEN** the last tool of the agent is `submit_file_metadata`
 - **AND** the same deps with no cell give the same tool array without `submit_file_metadata`
 
 #### Scenario: A tool output store adds read_tool_output after the workspace tools
 
 - **GIVEN** deps that carry a tool output store
-- **WHEN** `createSandboxAgent(deps, meta, body)` is invoked
+- **WHEN** `createSandboxAgent(deps, agent)` is invoked
 - **THEN** `read_tool_output` directly follows the last workspace tool
 - **AND** the same deps with no store give the same tool array without `read_tool_output`
 

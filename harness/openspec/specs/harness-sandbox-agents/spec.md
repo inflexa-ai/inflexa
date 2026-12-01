@@ -18,7 +18,7 @@ fix (flag a step that "ran code but wrote no files") was rejected as a brittle
 heuristic that mislabels legitimately-empty inspection steps. Instead a step
 agent's deliverable is its persisted files; a clean end-of-turn after writing
 them is the implicit success, and an agent that cannot fulfil its step calls a
-terminal `report_blocker` tool. The harness records the real outcome and surfaces
+terminal `report` tool. The harness records the real outcome and surfaces
 genuine errors but runs no output-count "wrongness" heuristic. Because the
 deliverables contract plus the blocker make inline-narrate-and-stop the wrong
 move, the post-step summarizers keep drawing on the agent's transcript and also
@@ -28,22 +28,30 @@ gain a scoped `read_file` to ground every claim in the actual persisted outputs.
 
 ### Requirement: Code-defined sandbox agents in a directory structure
 
-The harness MUST define every sandbox agent under `harness/src/agents/sandbox/`.
-The directory MUST contain `shared.ts` (the composition root: tool registry,
-`BASE_SANDBOX_TOOLS`, `createSandboxAgent`, `resolveSandboxTools`), `types.ts`
-(the `AgentMeta` type, the `SandboxToolName` union, and
-`SANDBOX_AGENT_DEFAULT_MAX_ITERATIONS`), `index.ts` (the `SANDBOX_AGENT_META`
-record and the `createSandboxAgents(deps)` builder), and one file per agent. The
-agent set MUST be the data profiler, the analyst, and the drug analyst. It MUST NOT
-contain a special ephemeral executor. Each `AgentDefinition` MUST carry the
-five fields that `runLoop` reads: `id`, `systemPrompt`, `model`, `tools`, and
-`maxIterations`.
+The harness MUST define each built-in sandbox agent under
+`harness/src/agents/sandbox/`. The directory MUST contain these files:
+
+- `shared.ts`: the composition root, the tool registry and `createSandboxAgent`.
+- `types.ts`: the built-in definition type, the `SandboxToolName` union and `SANDBOX_AGENT_DEFAULT_MAX_ITERATIONS`.
+- `index.ts`: the built-in definitions and the builder of an agent from its resolved definition.
+- One file for each built-in agent.
+
+The built-in sandbox agents MUST be the data profiler, the analyst and the drug
+analyst. The set MUST NOT contain a special ephemeral executor. A custom
+executor MUST be built from its resolved definition by the same composition root. Each
+`AgentDefinition` MUST carry the five fields that `runLoop` reads: `id`,
+`systemPrompt`, `model`, `tools`, and `maxIterations`.
 
 #### Scenario: Catalog covers every agent
 
-- **WHEN** the keys of `SANDBOX_AGENT_META` are compared to `createSandboxAgents(deps)`
-- **THEN** every agent id MUST map to an `AgentMeta` entry
-- **AND** every id MUST resolve to an `AgentDefinition` built by `createSandboxAgent(deps, meta, body)`
+- **WHEN** each built-in sandbox agent is built from its resolved definition
+- **THEN** each id resolves to an `AgentDefinition` built by `createSandboxAgent`
+
+#### Scenario: A custom executor builds from its resolved definition
+
+- **GIVEN** the resolved definition of a custom executor
+- **WHEN** the step agent is built
+- **THEN** `createSandboxAgent` builds it with its prompt and the role tools
 
 #### Scenario: Each definition is fully populated
 
@@ -57,31 +65,35 @@ five fields that `runLoop` reads: `id`, `systemPrompt`, `model`, `tools`, and
 
 ### Requirement: Composition root resolves each agent's tools from a central registry
 
-`createSandboxAgent` MUST give each agent exactly its `meta.tools` allowlist, resolved against the central registry in `resolveSandboxTools`, plus the always-on substrate. No meta declares the substrate. The substrate is these tools:
+`createSandboxAgent` MUST give each executor three tool sets: the role tools,
+the tools of each connector that it attaches, and the tools of each MCP server that it attaches. The
+connector tools MUST resolve against the central registry in
+`resolveSandboxTools`. The role tools of an executor are these tools:
 
 - the sandbox surface: `acquire_sandbox` and `release_sandbox`
 - the mutate surface: `execute_command`, `write_file`, and `edit_file`
 - the read surface: `read_file`, `list_files`, `file_stat`, `grep`, and `workspace_search` when an embedding provider is wired
 - `read_tool_output` when a tool output store is supplied, after the workspace tools
 - `inspect_data_profile`
-- the skill tools that `meta.skills` declares
-- `report_blocker` when a blocker cell is supplied
+- `list_available_packages` and `list_available_refs`
+- the skill tools
+- the instance tools `ask`, `progress`, `report`, and `submit` when the agent runs as a step instance of a run agent
 - `submit_file_metadata` when a file-metadata cell is supplied
 
 `inspect_data_profile` is always on, because the persisted profile is the only record of what the input dataset of the analysis is. No file on disk carries it, because the profiler deletes its scratch tree on completion. Thus an agent that cannot read the profile must derive the organism, the dimensions, and the format again from the raw bytes. Under `readOnly`, the agent MUST NOT get `write_file` and `edit_file`. It MUST keep the sandbox surface, `execute_command`, the read tools, and `inspect_data_profile`. A lease and a read of the profile are not a mutation of the analysis.
 
 `read_tool_output` reads the kept text of a tool result that the loop cut (refer to the harness-tools capability). `SandboxAgentDeps.toolOutputStore` supplies the store, and the step body gives the same store to the loop of the agent. Under `readOnly`, the agent MUST keep `read_tool_output`, because a read of a kept text is not a mutation.
 
-An unknown `SandboxToolName` MUST throw at composition time, not at the first LLM call. A tool with a dependency (the sandbox module, `WorkspaceFilesystem`, `ChatProvider`, `Pool`, the tool output store) MUST get it through its factory closure at the root, never through `ToolContext` or ambient state. Each agent MUST spread `BASE_SANDBOX_TOOLS` into its `meta.tools`. Thus the planner metadata and the resolved tool record stay in sync.
+A tool with a dependency (the sandbox module, `WorkspaceFilesystem`, `ChatProvider`, `Pool`, the tool output store, the catalog credentials) MUST get it through its factory closure at the root, never through `ToolContext` or ambient state.
 
-A sandbox agent MUST NOT get `inspect_run`. A step runs inside its own run, and `inspect_run` gives the step paths only for a finished run. The briefing names the path of each completed dependency instead.
+A sandbox agent MUST NOT get a tool that reads the state of a run. A question about the run goes to the run agent with `ask`. The briefing names the path of each completed dependency.
 
 #### Scenario: Compute-pipeline agent receives only its allowlisted tools
 
-- **GIVEN** an agent whose meta declares `tools: [...BASE_SANDBOX_TOOLS, "searchPubMed", "getArticleDetails", "searchGeoDatasets"]`
+- **GIVEN** an executor that attaches the `pubmed` and the `geo` connectors
 - **WHEN** the resolved tool list is inspected
-- **THEN** it MUST contain exactly those tools plus the always-on substrate
-- **AND** it MUST NOT contain `searchCompounds`, `searchFaers`, `searchToxcast`, or any tool outside the allowlist
+- **THEN** it MUST contain the tools of those connectors plus the role tools
+- **AND** it MUST NOT contain `chembl`, `search_faers`, or any tool of another connector
 
 #### Scenario: No sandbox agent inspects a run
 
@@ -90,22 +102,22 @@ A sandbox agent MUST NOT get `inspect_run`. A step runs inside its own run, and 
 
 #### Scenario: inspect_data_profile is wired without any meta declaring it
 
-- **GIVEN** a sandbox agent whose `meta.tools` never names a data-profile tool
+- **GIVEN** an executor that attaches no connector
 - **WHEN** its resolved tool list is inspected
 - **THEN** it MUST contain `inspect_data_profile`
 - **AND** it MUST still contain it when the agent is built `readOnly`
 
 #### Scenario: The lease tools are wired without any meta declaring them
 
-- **GIVEN** a sandbox agent whose `meta.tools` names no lease tool
+- **GIVEN** an executor that attaches no connector
 - **WHEN** its resolved tool list is inspected
 - **THEN** it MUST contain `acquire_sandbox` and `release_sandbox`
 - **AND** it MUST still contain them when the agent is built `readOnly`
 
 #### Scenario: Unknown tool name fails at composition time
 
-- **GIVEN** an `AgentMeta` whose `tools` names a `SandboxToolName` with no registry entry
-- **WHEN** `createSandboxAgent` builds the agent
+- **GIVEN** a connector that names a `SandboxToolName` with no registry entry
+- **WHEN** `createSandboxAgent` builds an agent that attaches the connector
 - **THEN** it MUST throw at composition time, not at the first LLM call
 
 #### Scenario: No SandboxClient on ToolContext
@@ -113,6 +125,13 @@ A sandbox agent MUST NOT get `inspect_run`. A step runs inside its own run, and 
 - **GIVEN** the harness `ToolContext` type
 - **WHEN** the `execute` of a sandbox-agent tool is typed against it
 - **THEN** the sandbox module and the `SandboxClient` MUST NOT be reachable through `ToolContext`, because the factory closure of the tool captures the module
+
+#### Scenario: A step instance gets the instance tools
+
+- **GIVEN** an executor that runs a step of a run with a run agent
+- **WHEN** its resolved tool list is inspected
+- **THEN** it contains `ask`, `progress`, `report`, and `submit`, and it does not contain `report_blocker`
+- **AND** the data profiler contains none of them
 
 #### Scenario: A file-metadata cell adds the output tool
 
@@ -128,26 +147,25 @@ A sandbox agent MUST NOT get `inspect_run`. A step runs inside its own run, and 
 - **THEN** it contains `read_tool_output` directly after the workspace tools, also when the agent is built `readOnly`
 - **AND** the same deps with no store give the same tool list without `read_tool_output`
 
-### Requirement: AgentMeta declares per-agent planner metadata and tool allowlist
+### Requirement: A built-in executor declares its planner metadata and default attachments
 
-The harness SHALL export an `AgentMeta` entry per sandbox agent with: `id`
-(string), `description` (string), `skills`
-(skill directory names), `tools` (`SandboxToolName[]`), an optional
-`defaultMaxSteps` (number), and an optional `plannable` (boolean, defaults true).
-The agent's runaway cap SHALL be `meta.defaultMaxSteps ??
-SANDBOX_AGENT_DEFAULT_MAX_ITERATIONS` (50).
+Each built-in executor MUST declare an `id`, a `name`, a `description`, its
+default connectors, its default skills and an optional `defaultMaxSteps`. The
+runaway cap of an executor MUST be `defaultMaxSteps ??
+SANDBOX_AGENT_DEFAULT_MAX_ITERATIONS` (50). A custom executor MUST use
+`SANDBOX_AGENT_DEFAULT_MAX_ITERATIONS`.
 
 #### Scenario: Every meta has a non-empty tools field
 
-- **WHEN** all entries in `SANDBOX_AGENT_META` are inspected
-- **THEN** every entry SHALL have a non-empty `tools` array of `SandboxToolName` values
+- **WHEN** the built-in executor definitions are inspected
+- **THEN** each has a non-empty list of default connectors
 
 #### Scenario: defaultMaxSteps overrides the runaway cap
 
-- **GIVEN** an agent whose meta sets `defaultMaxSteps: 35`
+- **GIVEN** a built-in executor that sets `defaultMaxSteps: 35`
 - **WHEN** its `AgentDefinition` is built
-- **THEN** `maxIterations` SHALL be `35`
-- **AND** an agent with no `defaultMaxSteps` SHALL use `SANDBOX_AGENT_DEFAULT_MAX_ITERATIONS` (50)
+- **THEN** `maxIterations` MUST be `35`
+- **AND** an agent with no `defaultMaxSteps` MUST use `SANDBOX_AGENT_DEFAULT_MAX_ITERATIONS` (50)
 
 ### Requirement: The link_packages tool exists only when the seam is bound
 
@@ -238,26 +256,24 @@ extend the farm from the pool.
 
 Each sandbox `AgentDefinition.systemPrompt` MUST be assembled at construction
 time by `composeSystemPrompt` (with the conversational style disabled). The
-composition concatenates the per-agent prompt body
-(`harness/src/prompts/sandbox/<agent>.ts`), the orient core, and
-`sandboxAnalysisStepStandardsPrompt` (the last omitted under
-`appendAnalysisStepStandards: false`). The agent of a template step also gets
-the template-step section after them. The composed string MUST be a pure
-function of the agent type, the declared `toolchainSource`, and the kind of the
-step. From `SandboxStepCoords`, only the presence of a step template MUST reach
-it: no path, no `analysisId`/`runId`/`stepId`, no template reference, and no
-placeholder for one. Two steps of one kind in one run — and in two runs of one
-analysis — send a byte-identical prefix.
+composition concatenates the prompt of the agent identity, the skill index of
+its attached skills, the orient core, and `sandboxAnalysisStepStandardsPrompt`
+(the last omitted under `appendAnalysisStepStandards: false`). The agent of a
+template step also gets the template-step section after them. The composed
+string MUST be a pure function of the agent identity, its attached skills, the
+declared `toolchainSource`, and the kind of the step. From `SandboxStepCoords`,
+only the presence of a step template MUST reach it: no path, no
+`analysisId`/`runId`/`stepId`, no template reference, and no placeholder for
+one. Two steps of one kind with one agent identity send a byte-identical prefix.
 
 This is a **prompt-cache** invariant, not a style rule. The cache keys on an
-exact prefix. A single interpolated id or path makes every step's system
-string unique, so each step pays a full cache write and reads nothing back.
+exact prefix. A single interpolated id or path makes the system string of each
+step unique. Then each step pays a full cache write and reads nothing back.
 The per-step values belong in the step's seed
 (`harness/src/prompts/briefing.ts`), which names the working directory, the
 analysis root, the dataset, and the summary and the work directory of each
-dependency. The prompt MUST be
-a frozen string by the time `runLoop` sees it — there is no request-time
-processor pipeline.
+dependency. The prompt MUST be a frozen string by the time `runLoop` sees it —
+there is no request-time processor pipeline.
 
 The orient core MUST key its text on the `toolchainSource` of the sandbox
 client, and on no field of the agent deps. With `"store"`, it is
@@ -267,11 +283,11 @@ client, and on no field of the agent deps. With `"store"`, it is
 
 - **GIVEN** any sandbox `AgentDefinition`
 - **WHEN** `definition.systemPrompt` is read
-- **THEN** it is a `string` that holds the agent prompt body, the orient core, and `sandboxAnalysisStepStandardsPrompt` unless the agent opts out
+- **THEN** it is a `string` that holds the prompt of the identity, the orient core, and `sandboxAnalysisStepStandardsPrompt` unless the agent opts out
 
 #### Scenario: The prompt is byte-identical across steps and leaks no per-step value
 
-- **GIVEN** the same sandbox agent built twice for two open steps with different `SandboxStepCoords` (different run, step, and write prefix)
+- **GIVEN** one agent identity built twice for two open steps with different `SandboxStepCoords` (different run, step, and write prefix)
 - **WHEN** the two `systemPrompt` strings are compared
 - **THEN** they are byte-identical
 - **AND** neither contains a step path, a `runId`/`stepId`/`analysisId`, or an unsubstituted `{{…}}` placeholder
@@ -289,29 +305,29 @@ client, and on no field of the agent deps. With `"store"`, it is
 - **WHEN** the system prompt is composed
 - **THEN** it contains `sandboxOrientCorePrompt` unchanged
 
-### Requirement: Planner catalog derives from the sandbox-agent meta
+### Requirement: Planner catalog derives from the resolved catalog
 
-`SANDBOX_AGENT_META` (`harness/src/agents/sandbox/index.ts`) MUST be the source
-of truth of the planner catalog (`harness/src/agents/sandbox-catalog.ts`). The catalog derives
-`PLANNABLE_AGENT_CATALOG` from it: it projects `{ id, description, liveSources }`
-and keeps each meta with `plannable !== false`. `generatePlan` MUST read the rendered
-markdown of `formatAgentCatalog()`. The catalog MUST exclude the data profiler.
+The planner catalog MUST derive from the resolved `AgentCatalog` when the
+planner makes a plan (refer to the `agent-catalog` capability). It MUST project
+`{ id, description, liveSources }` for each enabled executor. `generatePlan`
+MUST read the rendered markdown of that catalog. The catalog MUST exclude the
+data profiler and each agent of another role.
 
 #### Scenario: Planner catalog excludes non-plannable agents
 
-- **WHEN** `formatAgentCatalog()` renders `PLANNABLE_AGENT_CATALOG`
-- **THEN** it MUST list each plannable agent with its `description`
+- **WHEN** the planner catalog is rendered
+- **THEN** it MUST list each enabled executor with its `description`
 - **AND** `data-profiler` MUST NOT appear
 
-### Requirement: Step agents declare inability via report_blocker, not output inference
+### Requirement: Step agents declare inability via report, not output inference
 
-A step agent MUST get a terminal `report_blocker({ reason })` tool when its deps set `reportsBlocker`. The step agent MUST NOT get a `submit` or `done` tool for its task, because the deliverable of a step is its persisted files. A clean end of the turn after the agent writes the files is the implicit success. The `submit_file_metadata` output tool does not end a task: the task masks it, and only the file-metadata continuation lets it run.
+A step agent MUST get a terminal `report({ reason })` tool when it runs as a step instance. Its `submit` gives the step summary in the summary continuation only. The task masks `submit`, because the deliverable of a step is its persisted files. A clean end of the turn after the agent writes the files is the implicit success. The `submit_file_metadata` output tool does not end a task: the task masks it, and only the file-metadata continuation lets it run.
 
-A call of `report_blocker` MUST give back `{ kind: "blocker", reason }` in its result, and a blocker result MUST end the run. After `runLoop`, the workflow body MUST select the blocker from the recorded calls of the run (`blockerOf`): the reason of the first `report_blocker` call whose result is ok. A durable replay returns the recorded result of the tool step and runs no `execute`. Thus a replay selects the same blocker as the first run.
+A call of `report` MUST give back `{ kind: "blocker", reason }` in its result, and a blocker result MUST end the run. After `runLoop`, the workflow body MUST select the blocker from the recorded calls of the run (`blockerOf`): the reason of the first `report` call whose result is ok. A durable replay returns the recorded result of the tool step and runs no `execute`. Thus a replay selects the same blocker as the first run.
 
 `blocked` MUST be a distinct terminal step status, separate from `failed` and `completed`. It carries the reason to the `cortex_step_executions.blocked_reason` column, to a `data-step-blocked` run-event part, and to the step return.
 
-The parent scheduler MUST treat a blocker exactly like a step failure: only the transitive dependents of the blocked step become unreachable. In-flight siblings and independent ready steps continue (refer to the harness-durable-runtime capability). The harness MUST NOT infer a failure from output or artifact counts for a step that finished on its own initiative. A step that is empty for a valid reason (no files, no blocker, a clean finish before the iteration cap) MUST stay `completed`.
+A blocker is final. The run agent gets the `step.reported` item, and it sends the step no retry. The parent scheduler MUST treat a blocker exactly like a step failure: only the transitive dependents of the blocked step become unreachable. In-flight siblings and independent ready steps continue (refer to the harness-durable-runtime capability). The harness MUST NOT infer a failure from output or artifact counts for a step that finished on its own initiative. A step that is empty for a valid reason (no files, no blocker, a clean finish before the iteration cap) MUST stay `completed`.
 
 The exception is narrow. If the loop hits its iteration cap, the artifact
 manifest is empty, and no blocker exists, the step MUST terminate `blocked`.
@@ -326,14 +342,14 @@ reason.
 
 #### Scenario: Blocker yields a distinct blocked status
 
-- **GIVEN** a step agent that calls `report_blocker({ reason })` and stops
+- **GIVEN** a step agent that calls `report({ reason })` and stops
 - **WHEN** the workflow body reads the blocker after the loop
 - **THEN** the step MUST end with the status `blocked`, persist the reason to `blocked_reason`, and emit a `data-step-blocked` part
 - **AND** the in-flight siblings MUST continue, and only the transitive dependents of the blocked step are never dispatched
 
 #### Scenario: A replayed blocker keeps the blocked status
 
-- **GIVEN** a durable step whose agent called `report_blocker`, and a recovery that replays the step
+- **GIVEN** a durable step whose agent called `report`, and a recovery that replays the step
 - **WHEN** the replay returns the cached result of the tool step, and the cell stays empty
 - **THEN** the body reads the blocker from the transcript, and the step ends `blocked` with the same reason
 
@@ -376,9 +392,9 @@ The file-metadata continuation MUST use the accounting agent id `file-metadata-d
 
 `submit_file_metadata` MUST validate the `path` of each entry against the known artifact set. It MUST match a description to a file by path, never by array index. The result MUST be lossless: each input artifact appears exactly once, and a file with no description gets a deterministic fallback description.
 
-The step-summary continuation MUST run after the file-metadata exchange, over the transcript and the messages of that exchange. Thus it reads the cache that the exchange wrote. It MUST use the accounting agent id `step-summary-writer` and a cap of 12 requests. Its mask MUST let only `read_file`, `grep`, and `read_tool_output` run. When the file-metadata stage gives no exchange, the summary MUST continue the transcript directly.
+The step-summary continuation MUST run after the file-metadata exchange, over the transcript and the messages of that exchange. Thus it reads the cache that the exchange wrote. It MUST use the accounting agent id `step-summary-writer` and a cap of 12 requests. Its mask MUST let `submit`, `read_file`, `grep`, and `read_tool_output` run. When the file-metadata stage gives no exchange, the summary MUST continue the transcript directly.
 
-The summary continuation MUST return `{ stepId, agentId, markdown }`, validated by `StepSummarySchema`, on a final text that is not empty. On an empty text or a throw, it MUST return `undefined`, and a summary failure MUST NOT fail the step.
+The summary continuation MUST return `{ stepId, agentId, markdown }` from the last accepted `submit` of the continuation, validated by `StepSummarySchema`. With no accepted `submit`, or a throw, it MUST return `undefined`, and a summary failure MUST NOT fail the step. The accepted summary is the `step.submitted` item of the run agent.
 
 Each producer MUST stay inside its `DBOS.runStep` wrapper. The file-metadata step MUST return the messages of its exchange with its entries. Thus a replay gives the summary the same prefix. A step agent can lack `submit_file_metadata`. Then the body MUST log one warn and give the fallback description to each file, with no model call.
 
@@ -411,6 +427,7 @@ Each producer MUST stay inside its `DBOS.runStep` wrapper. The file-metadata ste
 - **GIVEN** a summary continuation whose model calls `read_file` and `write_file` in one reply
 - **WHEN** the loop dispatches the calls
 - **THEN** `read_file` runs, and `write_file` gets the error result of the mask
+- **AND** a later `submit` of the summary runs
 
 #### Scenario: Summary loop grounds claims via read_file
 

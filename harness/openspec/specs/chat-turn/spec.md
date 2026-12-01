@@ -7,9 +7,11 @@ The harness runs the whole chat turn for each host. A turn stores its opening an
 
 ### Requirement: A turn stores its opening before the first model request
 
-Before the first model request of a turn, the turn MUST write its opening in one transaction. The opening holds the user message and each context record that the loop sent with it. The same transaction MUST add the turn record with the status `open`. When that write fails, the next write of the turn stores the opening first.
+Before the first model request of a turn, the turn MUST write its opening in one transaction. The opening holds the turn-start marker, the user message when the turn has one, and each context record that the loop sent with it. The same transaction MUST add the turn record with the status `open`. When that write fails, the next write of the turn stores the opening first.
 
 The turn MUST NOT write the opening before the run. It MUST give the loop the user message and its context records as `turnInput` (see the harness-agent-loop capability). The round sink gets them as one round, directly before the first request. Thus the stored thread holds each message in the order that the harness sent it.
+
+A turn with the origin `notification` has no user message. Its opening holds the turn-start marker, the items that started it, and the context records.
 
 A turn-start compaction comes before the opening. After a turn-start summary, the opening holds the user message and no context record, because the records after the marker restate the context. When the exchange gives no summary, the opening keeps its context records. A mid-turn compaction before the first request comes directly after the opening.
 
@@ -49,15 +51,23 @@ The row of the user message carries the author of the turn and the display proje
 - **THEN** the thread holds the exchange and no user message of the turn
 - **AND** no turn record exists for the turn, and the result carries `opened: false`
 
+#### Scenario: A wake turn opens with no user message
+
+- **GIVEN** a `call.done` item that starts a turn on a free thread
+- **WHEN** the turn stores its opening
+- **THEN** the rows hold the turn-start marker with the origin `notification`, the item as a synthetic message, and no user row
+- **AND** the turn record is `open`
+
 ### Requirement: The per-turn context is a record after the user message
 
 The preparation MUST put the per-turn context after the user message of the turn, as `user` messages. Each message is a context record of one kind:
 
 - `analysis-context`: the analysis context of the host, when it is not null and not empty.
 - `run-activity`: the Run Activity render.
+- `agent-roster`: the roster of the agent instances of the thread, when the thread has an instance (see the agent-instances capability).
 - `working-memory`: the working-memory render. A `report` thread gets no record of this kind.
 
-The order of the records MUST be: analysis context, run activity, working memory. The text of a record MUST start with the tag of its kind in square brackets, on its own line. An empty working memory MUST give a record that states that the memory is empty.
+The order of the records MUST be: analysis context, run activity, agent roster, working memory. The text of a record MUST start with the tag of its kind in square brackets, on its own line. An empty working memory MUST give a record that states that the memory is empty.
 
 A record MUST NOT be a `system` message. The agent writes the working memory from data that it read, and the harness does not trust that data. Also, Claude Sonnet 5 refuses a `system` message inside the conversation.
 
@@ -453,10 +463,11 @@ The rows of a mid-turn compaction belong to the turn that made them. A tail retr
 
 ### Requirement: A chat turn opens before it runs
 
-The harness MUST give an open call that takes the session and `{ analysisId, threadId, userInput }`. It MUST open the thread, resolve the agent of the thread type, claim the thread, and start the turn workflow. The workflow stores the opening. The open MUST give one of these results:
+The harness MUST give an open call that takes the session and `{ analysisId, threadId, userInput }`. It MUST open the thread, resolve the agent of the thread type, and put the message into the inbox of the thread. When the thread has no turn, it MUST claim the thread and start the turn workflow. The workflow stores the opening. The open MUST give one of these results:
 
-- `prepare_failed`, `not_found`, `agent_unresolved`, or `turn_in_progress`
+- `prepare_failed`, `not_found`, or `agent_unresolved`
 - `started`, with the turn id and the resolved agent
+- `queued`, with the id of the turn that runs on the thread and the id of the item
 
 A refusal MUST come back before the turn writes a row or a turn record. Thus a host can answer a refusal before it reads a stream.
 
@@ -493,6 +504,12 @@ The open MUST make an absent thread as a `conversation` thread of the analysis o
 - **GIVEN** no thread with the id of the turn, and a store that fails the make of the thread
 - **WHEN** a host opens a turn on that id
 - **THEN** the result is `prepare_failed`, and no turn runs
+
+#### Scenario: A message to a busy thread is queued
+
+- **GIVEN** a thread with a turn that runs
+- **WHEN** a host opens a turn on that thread
+- **THEN** the result is `queued` with the id of the running turn, and the running turn takes the message at its next boundary
 
 ### Requirement: The harness sets the provenance of the root agent of a chat turn
 
@@ -590,7 +607,7 @@ After its opening, a chat turn MUST run as a DBOS workflow. The workflow id MUST
 
 ### Requirement: A turn reads the live credential of its host
 
-The harness MUST get the credential of a turn from a function that the host gives, by the turn id. The turn MUST ask before each model request. A sub-agent of the turn MUST ask for the credential of its root turn. When the function gives no credential, the request MUST NOT run, and the turn MUST pause with the cause `credential` (see the `work-pause` capability). After the resume, each later call of the turn MUST use the credential that the resume put. The `auth` of the session of a turn or of a sub-agent MUST read the credential at each read, also through a copy of the session. Thus a session that a loop or a sub-agent body copied before the resume also reads the credential that the resume put.
+The harness MUST get the credential of a turn from a function that the host gives, by the thread id and the turn id. The turn MUST ask before each model request. A sub-agent of the turn MUST ask for the credential of its root thread. A background call MUST ask for the credential of its thread. When the function gives no credential, the request MUST NOT run, and the turn MUST pause with the cause `credential` (see the `work-pause` capability). After the resume, each later call of the turn MUST use the credential that the resume put. The `auth` of the session of a turn or of a sub-agent MUST read the credential at each read, also through a copy of the session. Thus a session that a loop or a sub-agent body copied before the resume also reads the credential that the resume put.
 
 #### Scenario: A recovered turn of a host with a fixed credential
 
@@ -622,24 +639,42 @@ The harness MUST get the credential of a turn from a function that the host give
 - **WHEN** a host resumes the turn with a session that holds a new credential
 - **THEN** the next model request of the turn uses the new credential
 
+#### Scenario: A background call after its turn reads the credential of the thread
+
+- **GIVEN** a promoted sub-agent whose turn ended, and a host function that gives a credential for the thread
+- **WHEN** the sub-agent sends its next model request
+- **THEN** the request carries that credential
+
 ### Requirement: One turn runs on a thread at a time
 
-The opening MUST refuse a turn on a thread that has an open turn record. The refusal MUST be `turn_in_progress`, and it MUST come before the turn writes a row.
+The harness MUST run at most one turn on a thread at a time. A message for a thread with a running turn MUST go to that turn through the inbox, and the open MUST give `queued`. The claim and the release of a thread MUST lock the row of the thread. Thus no two turns run on one thread, and no message stays on a free thread without a turn.
 
 #### Scenario: A second message during a turn
 
 - **GIVEN** a thread with a turn that runs
 - **WHEN** the host opens a second turn on that thread
-- **THEN** the result is `turn_in_progress`, and the thread holds no row of the second turn
+- **THEN** the result is `queued`, no second turn runs, and the running turn takes the message
+
+#### Scenario: A message at the release
+
+- **GIVEN** a turn that releases its thread, and a message that arrives at the same time
+- **WHEN** both complete
+- **THEN** one turn holds the message: the turn that released, before its release, or a new turn
 
 ### Requirement: A host stops a turn by its id
 
-A host MUST be able to stop a turn by its id. The process that runs the turn MUST stop the turn through the abort path of the loop. Thus the turn closes as `aborted`, with the partial text and the interruption note. When no process of the host runs the turn, the stop MUST cancel the workflow and close the turn record as `aborted`.
+A host MUST be able to stop a turn by its id. The process that runs the turn MUST stop the turn through the abort path of the loop. Thus the turn closes as `aborted`, with the partial text and the interruption note. When no process of the host runs the turn, the stop MUST cancel the workflow and close the turn record as `aborted`. The stop MUST NOT stop a background call of the turn, and it MUST NOT cancel a promoted child. The items that the turn did not take stay `new`, and the thread is released.
 
 #### Scenario: A stop during the reply
 
 - **WHEN** a host stops a turn while its reply streams
 - **THEN** the turn record is `aborted`, the thread holds the partial reply with the interruption note, and the stream ends with a `finish` frame
+
+#### Scenario: A stop keeps the background calls
+
+- **GIVEN** a turn with a promoted call
+- **WHEN** a host stops the turn
+- **THEN** the turn record is `aborted`, and the call continues until its own end
 
 ### Requirement: Each write of a turn is safe to run again
 
@@ -741,3 +776,125 @@ A report session thread that a turn spawns MUST get the user of the session of t
 - **GIVEN** a turn of `u1` that holds its thread
 - **WHEN** the turn ends and releases the thread
 - **THEN** the thread holds no active turn id and no active turn user
+
+### Requirement: A turn stores each later user message as a row of the turn
+
+A turn can take a user message after its opening. The turn MUST store that message as a user row, in the round of the request that holds it. The row MUST carry the author and the display projection of the message. It MUST NOT carry the turn-start marker. The stream of the turn MUST carry a `message-start` for it before the frames of that request.
+
+#### Scenario: A mid-turn message is one row of the turn
+
+- **GIVEN** a turn that took a second user message at a step boundary
+- **WHEN** the thread is read back
+- **THEN** the turn holds two user rows, and only the first one carries the turn-start marker
+
+### Requirement: A turn has an origin
+
+Each turn MUST carry its origin: `user` for a turn that a user message opened, or `notification` for a turn that an item started. The turn record and the turn-start marker MUST hold the origin. The frames of the turn MUST carry it.
+
+#### Scenario: A wake turn reports its origin
+
+- **WHEN** a `call.done` item starts a turn
+- **THEN** the turn record and the first frame of the turn carry the origin `notification`
+
+### Requirement: A message before the first token enters the same request
+
+A user message can arrive before the first output part of a model request. Then the turn MUST cancel that request and send it again with the message. The step of the model call MUST record one call. When the message arrives after the first output part, it MUST wait for the step boundary.
+
+#### Scenario: A message before the first token
+
+- **GIVEN** a turn whose model request gave no output part
+- **WHEN** a person sends a message
+- **THEN** the provider gets a second request that ends with the message, the step records one model call, and the turn gets no abort
+
+#### Scenario: A message after the first token
+
+- **GIVEN** a turn whose model streams a text
+- **WHEN** a person sends a message
+- **THEN** the text completes, the message enters the next request, and the same turn answers it
+
+### Requirement: The host names the message, and the open gives a disposition
+
+`ChatTurns.open` MUST take the id of the user message from the host, and it MUST use it as the id of the inbox item. A second open with the same id MUST change nothing, and it MUST give the same result as the first one. The result `started` and the result `queued` MUST both carry the turn id and the item id. The host answers its client with the message id, the turn id, and the disposition, and it gives no stream.
+
+#### Scenario: A resend is a no-op
+
+- **GIVEN** an open with the message id `m-1` that gave `started`
+- **WHEN** the host opens again with `m-1` and the same text
+- **THEN** the result is `started` with the same turn id, and the thread holds one item `m-1`
+
+#### Scenario: A queued open names its item
+
+- **GIVEN** a running turn
+- **WHEN** the host opens with the message id `m-2`
+- **THEN** the result is `queued` with the running turn id and the item id `m-2`
+
+### Requirement: The turn record names its turn
+
+The record of a turn in `cortex_thread_turns` MUST hold the id of the turn workflow from its open. A record stored before this change has no turn id. A thread reader starts at the turn in flight or at the next turn, thus it never yields such a record.
+
+#### Scenario: The record of a wake turn
+
+- **WHEN** the turn `notify-<itemId>` opens
+- **THEN** its turn record holds the turn id and the origin `notification`
+
+### Requirement: The host withdraws a queued message
+
+`ChatTurns.withdraw(threadId, messageId)` MUST withdraw a message of a person that is still new in the inbox of the thread, and it MUST send the signal of the thread. A message that a turn took MUST give `not_new`, and an id that names no message of the thread MUST give `not_found`.
+
+#### Scenario: The person takes back a queued message
+
+- **GIVEN** a running turn, and a message `m-2` that `open` queued
+- **WHEN** the host withdraws `m-2`
+- **THEN** the result is `withdrawn`, the thread stream yields `item` with the state `withdrawn`, and no turn takes `m-2`
+
+#### Scenario: A taken message stays
+
+- **GIVEN** a message that a turn took at a boundary
+- **WHEN** the host withdraws it
+- **THEN** the result is `not_new`
+
+### Requirement: The host refuses the start of a turn with a hook
+
+The process that runs a turn MUST call the hook `onTurnStarted` of the host with the analysis, the thread, the turn, and the origin, before the first model request of the turn. A recovery of the turn in another process MUST call it again, and it MUST take the answer of the first call. A throw of the first call MUST fail the turn before its open with the code `turn_start_refused`. The turn MUST write no row, it MUST withdraw the message of a person, and it MUST hold each wake item of the thread.
+
+#### Scenario: A refused turn
+
+- **GIVEN** a hook that throws
+- **WHEN** a person opens a turn
+- **THEN** the turn ends `failed` with the code `turn_start_refused`, it has no turn record, and its message is withdrawn
+
+#### Scenario: A recovery calls the hook again
+
+- **GIVEN** a turn whose process stops after a tool step
+- **WHEN** a recovery runs the turn
+- **THEN** the hook ran at least two times for the turn, and the turn ends `done`
+
+### Requirement: The function of the host gives the credential of a thread, also async
+
+`credentialFor` MUST be able to give a promise. The claim of a wake turn, the start of a turn, and the start of a sub-agent child MUST await it, and they MUST put a credential that it gives into the cache of the process. A wake turn MUST ask the host before the cache. A sync function MUST work as before.
+
+#### Scenario: An async credential
+
+- **GIVEN** a function of the host that gives the credential after 10 ms
+- **WHEN** a wake item starts a turn
+- **THEN** the turn runs, and a function that gives no credential leaves the thread waiting for a person
+
+### Requirement: The host keeps a mandate for each thread
+
+The thread MUST keep the nullable columns of a mandate of the host: the id, the expiry, the organization, and the subject. `setThreadMandate` MUST write them, and `readThreadMandate` MUST give them, or `null` when one of them is absent. The harness MUST NOT act on them.
+
+#### Scenario: A set and a read
+
+- **GIVEN** a thread with no mandate
+- **WHEN** the host sets a mandate and reads it
+- **THEN** the read gives `null` before the set, and the same mandate after it
+
+### Requirement: A message id names one message on one thread
+
+The turn of an open MUST take its id from the thread id and the message id, thus a resend on the same thread names the same turn. An open with the id of a message of a different thread, or with a different text, MUST give the refusal `message_id_in_use`, and it MUST change nothing.
+
+#### Scenario: The same id on another thread
+
+- **GIVEN** an open with the message id `m-1` on a thread
+- **WHEN** the host opens with `m-1` on a different thread, or with a different text
+- **THEN** the result is `message_id_in_use`

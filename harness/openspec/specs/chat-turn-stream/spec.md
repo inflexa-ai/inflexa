@@ -94,16 +94,24 @@ After the stop, the read MUST NOT start a new read of the stream of the turn, or
 
 ### Requirement: The stream of a turn includes the frames of its sub-agents
 
-A sub-agent of a turn writes to the stream of its own workflow. The stream of the caller MUST name the child workflow when the child starts. The reader of a turn MUST merge the frames of each child that the turn names, and each frame keeps its source.
+A sub-agent of a turn writes to the stream of its own workflow. The stream of the caller MUST name the child workflow when the child starts. The reader of a turn MUST merge the frames of each child that the turn names, and each frame keeps its source. When a child is promoted, the reader of the turn MUST stop its merge of that child at the promote. The read of the turn MUST end with the turn, and not wait for a promoted child.
 
 #### Scenario: The planner streams under the conversation agent
 
-- **WHEN** the conversation agent calls `generate_plan`, and the planner calls tools
+- **WHEN** the conversation agent starts a planner with `start_agent`, and the planner calls tools
 - **THEN** the reader of the turn gives the tool frames of the planner, with the call path of the conversation agent and then the planner
+
+#### Scenario: A promoted planner does not hold the read
+
+- **GIVEN** a turn whose planner call was promoted
+- **WHEN** the turn ends and the planner still runs
+- **THEN** the read of the turn ends with the `finish` frame of the turn, and the later frames of the planner are not in it
 
 ### Requirement: The stream of a turn carries the user message
 
 The turn MUST write the `message-start` of the user message before the first frame of the reply. The frame MUST carry the sanitized user text, which is the text that the model gets. When the open of the turn names an author, the frame MUST also carry that author. The turn stores the same author on its user row. The turn stores the user message only with its first round, thus the stream is the only source of it before that round.
+
+A user message that the turn takes at a later boundary MUST get its own `message-start` frame. A notification item that the turn takes at a later boundary MUST get the same frame, with the author system and the kind of the item. The frame comes before the frames of the request that holds it. The frame carries the id of the item, its text, and its author. A turn with the origin `notification` writes no user `message-start` for its opening.
 
 The fold of the frames MUST give the user message with the id of the stream and its text. When the frame carries an author, the folded message MUST carry it too. A frame of a turn with no author MUST carry no author key.
 
@@ -132,6 +140,12 @@ The fold of the frames MUST give the user message with the id of the stream and 
 - **WHEN** a client reads the turn
 - **THEN** the user `message-start` frame has no author key
 
+#### Scenario: A mid-turn message gets its own frame
+
+- **GIVEN** a turn that takes a second user message at a step boundary
+- **WHEN** a client reads the turn
+- **THEN** the stream holds a second user `message-start` with the id of the item, before the frames of the request that holds it
+
 ### Requirement: The stream of a turn carries each retry of a model request
 
 The turn MUST write each `data-model-retry` part of a model request to the durable stream of the workflow that runs the request. Each reader of the turn MUST get each retry part that the stream holds. A reader that opens during the retries of a request MUST get the earlier parts in order, and then each later part. The fold of the frames of a reader thus shows the newest retry of the request. The stored transcript of the turn MUST NOT hold a `data-model-retry` part.
@@ -155,3 +169,22 @@ The turn MUST write each `data-model-retry` part of a model request to the durab
 - **GIVEN** a turn whose model request needed a retry, and then gave a reply
 - **WHEN** the turn ends
 - **THEN** the stored messages of the turn hold no `data-model-retry` part
+
+### Requirement: The frames of a turn carry its origin
+
+The first frame of a turn MUST carry the origin of the turn, `user` or `notification`. A reader that folds the frames MUST give the origin with the turn.
+
+#### Scenario: A wake turn names its origin
+
+- **WHEN** a client reads a turn that a `call.done` item started
+- **THEN** the first frame carries the origin `notification`
+
+### Requirement: A reader reads a turn from an offset
+
+`ChatTurns.read(turnId, { offset? })` MUST start at the given frame offset of the turn stream, and it MUST yield no frame before the offset. Each frame that the reader yields MUST carry its offset. A read with no offset MUST start at the first frame.
+
+#### Scenario: A read from the middle
+
+- **GIVEN** a turn whose stream holds 20 frames
+- **WHEN** the host reads from the offset of the twelfth frame
+- **THEN** the read yields the frames from the twelfth one, each with its offset
