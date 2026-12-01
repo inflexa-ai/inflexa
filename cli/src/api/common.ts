@@ -13,6 +13,7 @@ export type ApiErrorCode =
     | "conflict"
     | "busy"
     | "locked"
+    | "agent_thread"
     | "range_not_satisfiable"
     | "internal_error"
     | "unavailable"
@@ -28,6 +29,7 @@ export const API_ERROR_STATUS = {
     conflict: 409,
     busy: 409,
     locked: 409,
+    agent_thread: 409,
     range_not_satisfiable: 416,
     internal_error: 500,
     unavailable: 503,
