@@ -163,7 +163,7 @@ function recordingSeams(calls: string[]): BootSeams {
             expect(typeof workflows.dataProfile.embedding.embed).toBe("function");
             // The conversation bundle carries the shared launcher.
             expect(typeof conversation.runLauncher.launch).toBe("function");
-            // The Logger seam reaches every conversation tool that takes one — `generate_plan`
+            // The Logger seam reaches every conversation tool that takes one — the planner of `start_agent`
             // above all, which drives a whole sub-agent loop and writes no ledger row, so its
             // records are the only account of an invocation. `ConversationAgentDeps.logger` is
             // OPTIONAL and falls back to `createNoopLogger()`, so omitting this field is not a

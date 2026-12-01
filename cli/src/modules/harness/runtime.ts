@@ -1291,7 +1291,7 @@ async function bootHarnessRuntimeOnce(
         // it names no browser endpoint, thus a report session reports the absent
         // browser instead of a failed connection.
         const conversation: ConversationAssemblyDeps = {
-            // Reaches every conversation tool that takes a logger — `generate_plan` above all,
+            // Reaches every conversation tool that takes a logger — the planner of `start_agent` above all,
             // which drives a whole sub-agent loop outside any workflow: no ledger row, no
             // durable stream, so its records are the only account of an invocation that
             // outlives the turn. Omitted, it resolves to `createNoopLogger()` and a planner
@@ -1305,7 +1305,7 @@ async function bootHarnessRuntimeOnce(
             resolveWorkspaceRoot,
             runAuthorizer,
             runLauncher,
-            // The planner of `generate_plan` gains the two knowledge tools when the client is bound.
+            // The planner of `start_agent` gains the two knowledge tools when the client is bound.
             knowledge,
             // The web-search engine over the SearXNG service the CLI's compose stack runs, so
             // `web_search` attaches. The URL is a derived stack constant the CLI owns — no

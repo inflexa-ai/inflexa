@@ -49,10 +49,25 @@ import {
 import { readChatTail } from "../../lib/chat_tail.ts";
 import { getLogger } from "../../lib/log.ts";
 import { runAfter, sleepUntilAbort } from "../../lib/timer.ts";
-import { isKnownPart, isSubAgentEvent, readFileReference, readPlanCard, readPresentation, subAgentActivityLabel } from "../../modules/harness/chat_printer.ts";
+import {
+    isKnownPart,
+    isSubAgentEvent,
+    readFileReference,
+    readPlanCard,
+    readPresentation,
+    subAgentActivityLabel,
+} from "../../modules/harness/chat_printer.ts";
 import { leaderSeq, sequenceLabel } from "../keymap.ts";
 import { closeAgentView } from "./agent_view.ts";
-import { agentInstances, agentKindOfTool, clearAgentInstances, DEFAULT_AGENTS_OPTS, refreshAgentInstances, type AgentsOpts } from "./agents.ts";
+import {
+    agentInstances,
+    agentTargetOf,
+    clearAgentInstances,
+    DEFAULT_AGENTS_OPTS,
+    isAgentTool,
+    refreshAgentInstances,
+    type AgentsOpts,
+} from "./agents.ts";
 import { clearTurnAsks, pushAsk, settleAsk } from "./asks.ts";
 import { clearBackground, setBackgroundItems, upsertBackgroundItem } from "./background.ts";
 import { clearTurnPause, notePausePart, pausePartOf } from "./pauses.ts";
@@ -61,7 +76,13 @@ import { bootState } from "./boot.ts";
 import { notify } from "./notice.ts";
 import { chatStatus, setChatStatus, setModelRetry } from "./status.ts";
 import { publishThreadRow } from "./thread.ts";
-import type { LiveToolCallPart, MessageDelivery, OpenableEntry, Part, PlanCardStepView } from "../../types/session.ts";
+import type {
+    LiveToolCallPart,
+    MessageDelivery,
+    OpenableEntry,
+    Part,
+    PlanCardStepView,
+} from "../../types/session.ts";
 
 // The chat's hot state — the message list, the in-flight streaming buffer, and the last error —
 // held here (not inside `app.tsx`) so the holder of the state is decoupled from its renderer, the
@@ -146,7 +167,10 @@ function setServerStateError(text: string): void {
 
 /** True when `e` says that no server answers, or that the server drains or has no runtime. */
 function isServerStateError(e: ClientError): boolean {
-    return e.type === "unreachable" || (e.type === "http" && (e.body.error === "unavailable" || e.body.error === "draining"));
+    return (
+        e.type === "unreachable" ||
+        (e.type === "http" && (e.body.error === "unavailable" || e.body.error === "draining"))
+    );
 }
 
 /**
@@ -234,7 +258,12 @@ function disarmInterrupt(): void {
 // that the next frames go to: an assistant `message-start` names it, and the store holds the message from
 // its first part. `openTools` pairs a `tool-finished` with its `tool-started` by tool-use id (storing only
 // the start timestamp — a primitive). Module-private: only the stream loop touches them.
-let threadStream: { readonly analysisId: string; readonly threadId: string; readonly controller: AbortController; readonly agents: AgentsOpts } | null = null;
+let threadStream: {
+    readonly analysisId: string;
+    readonly threadId: string;
+    readonly controller: AbortController;
+    readonly agents: AgentsOpts;
+} | null = null;
 let currentTurnId: string | null = null;
 let assistantId: string | null = null;
 // The start of the live turn, for the duration that the header shows at its end.
@@ -330,7 +359,12 @@ function applyFrame(frame: ChatFrame): void {
     for (const [index, part] of after.entries()) {
         if (part === before[index]) continue;
         const opens = index >= before.length;
-        if (part.type === "text" && index === after.length - 1 && (opens || streamPartId() !== null)) streamLastText(id, part.text, opens);
+        if (
+            part.type === "text" &&
+            index === after.length - 1 &&
+            (opens || streamPartId() !== null)
+        )
+            streamLastText(id, part.text, opens);
         else if (opens) appendPart(id, { ...part });
         else replacePart(id, index, part);
     }
@@ -346,7 +380,11 @@ function assistantMessageOfTurn(): string | null {
     if (!messages.some((m) => m.id === id)) {
         const turnId = currentTurnId;
         const origin = turnOrigin === "user" ? {} : { origin: turnOrigin };
-        setMessages(produce((msgs) => insertBeforePending(msgs, { id, role: "assistant", parts: [], turnId, ...origin })));
+        setMessages(
+            produce((msgs) =>
+                insertBeforePending(msgs, { id, role: "assistant", parts: [], turnId, ...origin }),
+            ),
+        );
     }
     return id;
 }
@@ -393,8 +431,10 @@ function replacePart(assistantId: string, index: number, part: MessagePart): voi
  * an outcome instead. Leaving it would strand "planner: bash" under a chip that already says `ok · 14ms`.
  */
 function withScreenState(part: MessagePart, previous: Part): Part {
-    if (part.type === "text" && previous.type === "text" && previous.key !== undefined) return { ...part, key: previous.key };
-    if (part.type === "data-ask" && previous.type === "data-ask" && previous.feedback !== undefined) return { ...part, feedback: previous.feedback };
+    if (part.type === "text" && previous.type === "text" && previous.key !== undefined)
+        return { ...part, key: previous.key };
+    if (part.type === "data-ask" && previous.type === "data-ask" && previous.feedback !== undefined)
+        return { ...part, feedback: previous.feedback };
     return { ...part };
 }
 
@@ -454,7 +494,9 @@ function setToolActivity(messageId: string, toolUseId: string, activity: string)
         produce((msgs) => {
             const msg = msgs.find((m) => m.id === messageId);
             if (!msg) return;
-            const idx = msg.parts.findIndex((p) => p.type === "tool-call" && p.toolCallId === toolUseId);
+            const idx = msg.parts.findIndex(
+                (p) => p.type === "tool-call" && p.toolCallId === toolUseId,
+            );
             const part = msg.parts[idx];
             // Fresh object so Solid reconciles the edit — the same rule every other part write here
             // follows. The line is screen state of the store alone: the harness part of the call never
@@ -518,14 +560,23 @@ export function noteAskFeedback(askId: string, feedback: string): void {
 export function applyServerFrame(frame: ChatFrame): void {
     // A frame outside a turn has no message to land in.
     if (currentTurnId === null) return;
-    if (frame.type === "finish" && !isSubAgentEvent(frame)) turnTerminal = frame.turnUsage === undefined ? {} : { turnUsage: frame.turnUsage };
+    if (frame.type === "finish" && !isSubAgentEvent(frame))
+        turnTerminal = frame.turnUsage === undefined ? {} : { turnUsage: frame.turnUsage };
     if (frame.type === "error" && !isSubAgentEvent(frame)) turnTerminal = { error: frame.message };
     // A retry of a model request shows in the header until a later frame of the turn: the request then gave a part
     // of its reply, or it failed and the turn moved on. The part is transient, thus it never lands in the message.
     if (frame.type === "data-model-retry") {
         const checked = checkChatPart(frame);
-        if (checked.ok && isKnownPartFrame(checked.frame) && checked.frame.type === "data-model-retry") {
-            setModelRetry({ attempt: checked.frame.attempt, maxRetries: checked.frame.maxRetries, status: checked.frame.status });
+        if (
+            checked.ok &&
+            isKnownPartFrame(checked.frame) &&
+            checked.frame.type === "data-model-retry"
+        ) {
+            setModelRetry({
+                attempt: checked.frame.attempt,
+                maxRetries: checked.frame.maxRetries,
+                status: checked.frame.status,
+            });
         }
         return;
     }
@@ -562,8 +613,12 @@ export function applyServerFrame(frame: ChatFrame): void {
             return;
         case "tool-finished": {
             // A call to an instance starts its turn, or answers its question: the state of the instance changed.
-            if (agentKindOfTool(frame.name) !== undefined && threadStream !== null) {
-                void refreshAgentInstances(threadStream.analysisId, threadStream.threadId, threadStream.agents);
+            if (isAgentTool(frame.name) && threadStream !== null) {
+                void refreshAgentInstances(
+                    threadStream.analysisId,
+                    threadStream.threadId,
+                    threadStream.agents,
+                );
             }
             const startedAt = openTools.get(frame.toolUseId);
             openTools.delete(frame.toolUseId);
@@ -576,14 +631,23 @@ export function applyServerFrame(frame: ChatFrame): void {
             //
             // The bracket stays as the fallback for a harness that sends no
             // duration, which is the read that `ToolFinishedEvent` asks a host for.
-            applyFrame(frame.durationMs === undefined && startedAt !== undefined ? { ...frame, durationMs: Date.now() - startedAt } : frame);
+            applyFrame(
+                frame.durationMs === undefined && startedAt !== undefined
+                    ? { ...frame, durationMs: Date.now() - startedAt }
+                    : frame,
+            );
             return;
         }
         case "data-tool-progress": {
             // The progress of a call is the activity line of its block. The part is transient, thus it never lands in the message.
             const checked = checkChatPart(frame);
             const id = assistantId;
-            if (id !== null && checked.ok && isKnownPartFrame(checked.frame) && checked.frame.type === "data-tool-progress") {
+            if (
+                id !== null &&
+                checked.ok &&
+                isKnownPartFrame(checked.frame) &&
+                checked.frame.type === "data-tool-progress"
+            ) {
                 setToolActivity(id, checked.frame.toolUseId, checked.frame.text);
             }
             return;
@@ -601,7 +665,12 @@ function applyDataFrame(frame: ChatPartFrame): void {
         // The ask part reconciles under one id: `pending` opens the card and docks the prompt; a
         // terminal re-emission folds latest-wins onto the same card and drains the queue entry.
         if (frame.status === "pending") {
-            pushAsk({ askId: frame.id, title: frame.title, command: frame.command, detail: frame.detail });
+            pushAsk({
+                askId: frame.id,
+                title: frame.title,
+                command: frame.command,
+                detail: frame.detail,
+            });
         } else {
             settleAsk(frame.id);
         }
@@ -611,7 +680,8 @@ function applyDataFrame(frame: ChatPartFrame): void {
         // The spawn wrote its thread row BEFORE it emitted this part, thus a read now finds the
         // row and the entry paints inside the turn. The settle-edge read of `watchReportChildren`
         // stays the authority for the title, which pg seeds after the child's first message.
-        if (threadStream !== null) void refreshReportChildren(threadStream.analysisId, threadStream.threadId);
+        if (threadStream !== null)
+            void refreshReportChildren(threadStream.analysisId, threadStream.threadId);
     }
 }
 
@@ -716,7 +786,11 @@ function applyMessageStart(frame: MessageStartEvent): void {
                 insertBeforePending(msgs, { ...mine, delivery: "taken" });
                 return;
             }
-            if (landed !== undefined) insertBeforePending(msgs, { ...landed, parts: landed.parts.map((part) => ({ ...part })) });
+            if (landed !== undefined)
+                insertBeforePending(msgs, {
+                    ...landed,
+                    parts: landed.parts.map((part) => ({ ...part })),
+                });
         }),
     );
 }
@@ -749,7 +823,8 @@ function detailsHint(): string {
 
 /** Surface a store fault of the turn as a non-fatal notice — the turn itself may have succeeded. */
 function reportStoreFault(storeFailed: boolean | undefined): void {
-    if (storeFailed === true) notify({ kind: "warn", text: "Could not save the turn to the thread." });
+    if (storeFailed === true)
+        notify({ kind: "warn", text: "Could not save the turn to the thread." });
 }
 
 /**
@@ -774,7 +849,14 @@ function drainOpenTools(): void {
     if (id !== null) {
         for (const toolUseId of openTools.keys()) {
             const call = turnToolCall(id, toolUseId);
-            if (call !== undefined) applyFrame({ type: "tool-finished", toolUseId, name: call.toolName, outcome: "error", source: TOP_LEVEL_SOURCE });
+            if (call !== undefined)
+                applyFrame({
+                    type: "tool-finished",
+                    toolUseId,
+                    name: call.toolName,
+                    outcome: "error",
+                    source: TOP_LEVEL_SOURCE,
+                });
         }
     }
     openTools.clear();
@@ -791,7 +873,11 @@ function drainOpenTools(): void {
  * An absent `turnUsage` is left absent rather than written as `undefined`: nothing reported is not
  * zero spent, and the field's absence is what the meta line reads to render no figure at all.
  */
-function stampTurnCost(assistantId: string | null, startedAt: number, turnUsage: TokenUsageRollup | undefined): void {
+function stampTurnCost(
+    assistantId: string | null,
+    startedAt: number,
+    turnUsage: TokenUsageRollup | undefined,
+): void {
     if (assistantId === null) return;
     const durationMs = Date.now() - startedAt;
     setMessages(
@@ -878,11 +964,15 @@ export function canRetract(): boolean {
  * emission order.
  */
 function applyFallbackText(fallbackText: string): void {
-    if (streamText().length === 0 && fallbackText.trim().length > 0) applyFrame({ type: "text-delta", text: fallbackText, source: TOP_LEVEL_SOURCE });
+    if (streamText().length === 0 && fallbackText.trim().length > 0)
+        applyFrame({ type: "text-delta", text: fallbackText, source: TOP_LEVEL_SOURCE });
 }
 
 /** What the client knows about a turn that ended: the summary of the server, or the outcome that the stream gave. */
-type TurnEnd = Pick<TurnSummary, "status" | "opened" | "turnUsage" | "fallbackText" | "storeFailed" | "failure">;
+type TurnEnd = Pick<
+    TurnSummary,
+    "status" | "opened" | "turnUsage" | "fallbackText" | "storeFailed" | "failure"
+>;
 
 /**
  * Reduce how the live turn ended onto the store: flush the streamed text (or the engine's `fallbackText`
@@ -917,7 +1007,11 @@ function finishTurn(end: TurnEnd): void {
             commitStream();
             drainOpenTools();
             stampTurnCost(assistantId, turnStartedAt, end.turnUsage);
-            setLastTurnFailure(end.failure?.detailLines ?? ["The model declined this request and stopped the turn."]);
+            setLastTurnFailure(
+                end.failure?.detailLines ?? [
+                    "The model declined this request and stopped the turn.",
+                ],
+            );
             setErrorMsg(
                 `The model declined this request and stopped the turn (content filter). Switch the chat model ("Switch chat model" in the command palette), then send the message again. — ${detailsHint()}`,
             );
@@ -971,13 +1065,23 @@ export type LoadOpts = {
      * the page that the cursor `before` of an earlier page names. Real: {@link fetchMessages}, at the maximum
      * page size.
      */
-    readonly fetchMessages: (analysisId: string, threadId: string, before?: string) => ResultAsync<MessageList, ClientError>;
+    readonly fetchMessages: (
+        analysisId: string,
+        threadId: string,
+        before?: string,
+    ) => ResultAsync<MessageList, ClientError>;
 };
 
 /** The production {@link LoadOpts}. */
 export const DEFAULT_LOAD_OPTS: LoadOpts = {
     fetchMessages: (analysisId, threadId, before) =>
-        fetchMessages(analysisId, threadId, before === undefined ? { limit: MAX_TRANSCRIPT_TURNS } : { before, limit: MAX_TRANSCRIPT_TURNS }),
+        fetchMessages(
+            analysisId,
+            threadId,
+            before === undefined
+                ? { limit: MAX_TRANSCRIPT_TURNS }
+                : { before, limit: MAX_TRANSCRIPT_TURNS },
+        ),
 };
 
 // Monotonic token of the newest transcript load. Two rapid session swaps race their page reads, and the
@@ -1003,7 +1107,11 @@ let loadGeneration = 0;
  * Gives `mounted` with the cursor of the stream when the transcript is on screen, `failed` for a failed read that
  * raised the banner, and `superseded` for a load that a newer one replaced.
  */
-export async function loadMessages(analysisId: string, sessionId: string, opts: LoadOpts = DEFAULT_LOAD_OPTS): Promise<LoadResult> {
+export async function loadMessages(
+    analysisId: string,
+    sessionId: string,
+    opts: LoadOpts = DEFAULT_LOAD_OPTS,
+): Promise<LoadResult> {
     const myLoad = ++loadGeneration;
     let replayed: ChatMessage[] = [];
     let failure: ClientError | null = null;
@@ -1038,22 +1146,34 @@ export async function loadMessages(analysisId: string, sessionId: string, opts: 
  * How a transcript load ended. `mounted` carries the cursor of the stream of the thread from the newest page, or `null`
  * for a thread with no row.
  */
-export type LoadResult = { readonly kind: "mounted"; readonly cursor: string | null } | { readonly kind: "failed" } | { readonly kind: "superseded" };
+export type LoadResult =
+    | { readonly kind: "mounted"; readonly cursor: string | null }
+    | { readonly kind: "failed" }
+    | { readonly kind: "superseded" };
 
 /** The reads of {@link pollOpenThread}. Tests replace each one. */
 export type ThreadPollOpts = {
     /** The row of a thread, or `null` when it has no live row. Real: {@link fetchThread}. */
-    readonly fetchThread: (analysisId: string, threadId: string) => ResultAsync<ThreadSummary | null, ClientError>;
+    readonly fetchThread: (
+        analysisId: string,
+        threadId: string,
+    ) => ResultAsync<ThreadSummary | null, ClientError>;
 };
 
 /** The production {@link ThreadPollOpts}. */
-export const DEFAULT_THREAD_POLL_OPTS: ThreadPollOpts = { fetchThread: (analysisId, threadId) => fetchThread(analysisId, threadId) };
+export const DEFAULT_THREAD_POLL_OPTS: ThreadPollOpts = {
+    fetchThread: (analysisId, threadId) => fetchThread(analysisId, threadId),
+};
 
 /**
  * Read the row of the open thread at a tick of the poll, for the rail: its title and its activity. The stream of
  * the thread carries the turns and the changes of the agent instances, thus the poll reads no transcript and no agent list.
  */
-export async function pollOpenThread(analysisId: string, threadId: string, opts: ThreadPollOpts = DEFAULT_THREAD_POLL_OPTS): Promise<void> {
+export async function pollOpenThread(
+    analysisId: string,
+    threadId: string,
+    opts: ThreadPollOpts = DEFAULT_THREAD_POLL_OPTS,
+): Promise<void> {
     const row = await opts.fetchThread(analysisId, threadId);
     if (row.isOk()) publishThreadRow(threadId, row.value);
 }
@@ -1114,9 +1234,16 @@ export type ThreadStreamOpts = AgentsOpts & {
         signal: AbortSignal,
     ) => ResultAsync<AsyncGenerator<Result<ThreadStreamEvent, ClientError>>, ClientError>;
     /** The background calls of the thread at the open: `GET {T}/background`. Real: {@link fetchBackground}. */
-    readonly fetchBackground: (analysisId: string, threadId: string) => ResultAsync<BackgroundList, ClientError>;
+    readonly fetchBackground: (
+        analysisId: string,
+        threadId: string,
+    ) => ResultAsync<BackgroundList, ClientError>;
     /** The summary of an ended turn, with its remedy: `GET {T}/turns/:turnId?wait=end`. Real: {@link fetchEndedTurn}. */
-    readonly fetchTurn: (analysisId: string, threadId: string, turnId: string) => ResultAsync<TurnSummary, ClientError>;
+    readonly fetchTurn: (
+        analysisId: string,
+        threadId: string,
+        turnId: string,
+    ) => ResultAsync<TurnSummary, ClientError>;
     /** Wait `ms`, or less when `signal` aborts. Real: `Promise.sleep` with the abort. */
     readonly sleep: (ms: number, signal: AbortSignal) => Promise<void>;
 };
@@ -1124,7 +1251,8 @@ export type ThreadStreamOpts = AgentsOpts & {
 /** The production {@link ThreadStreamOpts}. */
 export const DEFAULT_THREAD_STREAM_OPTS: ThreadStreamOpts = {
     ...DEFAULT_AGENTS_OPTS,
-    streamThread: (analysisId, threadId, after, signal) => streamThread(analysisId, threadId, after, signal),
+    streamThread: (analysisId, threadId, after, signal) =>
+        streamThread(analysisId, threadId, after, signal),
     fetchBackground: (analysisId, threadId) => fetchBackground(analysisId, threadId),
     fetchTurn: (analysisId, threadId, turnId) => fetchEndedTurn(analysisId, threadId, turnId),
     sleep: (ms, signal) => sleepUntilAbort(ms, signal),
@@ -1143,7 +1271,12 @@ export async function openConversation(
 ): Promise<void> {
     const result = await loadMessages(analysisId, threadId, opts.load);
     if (result.kind === "superseded") return;
-    await openThreadStream(analysisId, threadId, opts.stream, result.kind === "mounted" ? result.cursor : null);
+    await openThreadStream(
+        analysisId,
+        threadId,
+        opts.stream,
+        result.kind === "mounted" ? result.cursor : null,
+    );
 }
 
 /**
@@ -1168,7 +1301,11 @@ export async function openThreadStream(
         (list) => {
             if (threadStream === mine) setBackgroundItems(list.items);
         },
-        (e) => getLogger("chat").debug({ threadId, err: describeClientError(e) }, "the background calls of the thread could not be read"),
+        (e) =>
+            getLogger("chat").debug(
+                { threadId, err: describeClientError(e) },
+                "the background calls of the thread could not be read",
+            ),
     );
     // A function and not an inline test: a swap changes `threadStream` during each await below.
     const current = (): boolean => threadStream === mine && !signal.aborted;
@@ -1180,8 +1317,16 @@ export async function openThreadStream(
             for await (const item of opened.value) {
                 if (!current()) return;
                 if (item.isErr()) {
-                    if (item.error.type === "bad_json") getLogger("chat").warn({ detail: item.error.detail }, "thread event dropped: it is not JSON");
-                    else getLogger("chat").debug({ threadId, err: describeClientError(item.error) }, "the stream of the thread broke");
+                    if (item.error.type === "bad_json")
+                        getLogger("chat").warn(
+                            { detail: item.error.detail },
+                            "thread event dropped: it is not JSON",
+                        );
+                    else
+                        getLogger("chat").debug(
+                            { threadId, err: describeClientError(item.error) },
+                            "the stream of the thread broke",
+                        );
                     continue;
                 }
                 breaks = 0;
@@ -1189,7 +1334,10 @@ export async function openThreadStream(
                 cursor = item.value.cursor;
             }
         } else if (opened.error.type !== "aborted") {
-            getLogger("chat").debug({ threadId, err: describeClientError(opened.error) }, "the stream of the thread could not open");
+            getLogger("chat").debug(
+                { threadId, err: describeClientError(opened.error) },
+                "the stream of the thread could not open",
+            );
         }
         if (!current()) return;
         breaks += 1;
@@ -1204,7 +1352,11 @@ export function closeThreadStream(): void {
 }
 
 /** Apply one event of the stream of the thread to the store. */
-async function applyThreadEvent(event: ThreadStreamEvent, stream: NonNullable<typeof threadStream>, opts: ThreadStreamOpts): Promise<void> {
+async function applyThreadEvent(
+    event: ThreadStreamEvent,
+    stream: NonNullable<typeof threadStream>,
+    opts: ThreadStreamOpts,
+): Promise<void> {
     switch (event.type) {
         case "turn-started":
             // A turn whose end the stream did not give (a cursor at a later turn after a break) ends here.
@@ -1216,7 +1368,9 @@ async function applyThreadEvent(event: ThreadStreamEvent, stream: NonNullable<ty
             if (currentTurnId === event.turnId) return;
             currentTurnId = event.turnId;
             turnOrigin = event.origin;
-            turnStartedAt = Number.isNaN(Date.parse(event.openedAt)) ? Date.now() : Date.parse(event.openedAt);
+            turnStartedAt = Number.isNaN(Date.parse(event.openedAt))
+                ? Date.now()
+                : Date.parse(event.openedAt);
             setErrorMsg(null);
             setLastTurnFailure(null);
             setChatStatus("busy");
@@ -1229,19 +1383,30 @@ async function applyThreadEvent(event: ThreadStreamEvent, stream: NonNullable<ty
             const summary = await opts.fetchTurn(stream.analysisId, stream.threadId, event.turnId);
             if (threadStream !== stream || currentTurnId !== event.turnId) return;
             // A wake turn has no summary in the registry of the server: the outcome of the stream ends it.
-            finishTurn(summary.isOk() && summary.value.status !== "running" ? summary.value : endOfStream(event.outcome));
+            finishTurn(
+                summary.isOk() && summary.value.status !== "running"
+                    ? summary.value
+                    : endOfStream(event.outcome),
+            );
             closeTurnState();
             return;
         }
         case "item":
             // An item from an instance changes its state, for example an ask. The poll reads the rest.
-            if (event.source.startsWith(INSTANCE_SOURCE_PREFIX)) void refreshAgentInstances(stream.analysisId, stream.threadId, opts);
-            if (event.kind === AGENT_PROGRESS_KIND) applyAgentProgress(event.source, event.state, event.display.detail ?? event.display.title);
+            if (event.source.startsWith(INSTANCE_SOURCE_PREFIX))
+                void refreshAgentInstances(stream.analysisId, stream.threadId, opts);
+            if (event.kind === AGENT_PROGRESS_KIND)
+                applyAgentProgress(
+                    event.source,
+                    event.state,
+                    event.display.detail ?? event.display.title,
+                );
             else applyItemState(event.itemId, event.state);
             return;
         case "background-item":
             // A call that sends to an instance starts or ends the turn of the instance.
-            if (agentKindOfTool(event.item.title) !== undefined) void refreshAgentInstances(stream.analysisId, stream.threadId, opts);
+            if (isAgentTool(event.item.title))
+                void refreshAgentInstances(stream.analysisId, stream.threadId, opts);
             upsertBackgroundItem(event.item);
             noteBackgroundState(event.item);
             return;
@@ -1262,7 +1427,8 @@ async function applyThreadEvent(event: ThreadStreamEvent, stream: NonNullable<ty
 function endOfStream(outcome: ThreadTurnOutcome): TurnEnd {
     const end: TurnEnd = { status: outcome };
     if (turnTerminal.turnUsage !== undefined) end.turnUsage = turnTerminal.turnUsage;
-    if (turnTerminal.error !== undefined) end.failure = { message: turnTerminal.error, detailLines: [turnTerminal.error] };
+    if (turnTerminal.error !== undefined)
+        end.failure = { message: turnTerminal.error, detailLines: [turnTerminal.error] };
     return end;
 }
 
@@ -1300,26 +1466,37 @@ const INSTANCE_SOURCE_PREFIX = "instance:";
  * answer to a question ends at once, thus it has no turn to report on.
  */
 function runsTurnOfAgent(part: LiveToolCallPart): boolean {
-    return part.outcome === undefined || (part.outcome === "backgrounded" && (part.backgroundState ?? "running") === "running");
+    return (
+        part.outcome === undefined ||
+        (part.outcome === "backgrounded" && (part.backgroundState ?? "running") === "running")
+    );
 }
 
 /**
  * Write the progress of an agent instance as the activity line of the newest call that sends to it, whose turn runs. A later note
- * replaces the line, the same as the harness merges the notes into one item. The kind of the sender comes from the
+ * replaces the line, the same as the harness merges the notes into one item. The handle of the sender comes from the
  * agent list of the thread. A sender that the list does not hold yet goes to the newest call to any instance.
  */
 function applyAgentProgress(source: string, state: ThreadItemState, text: string): void {
     if (state !== "queued" && state !== "returned") return;
-    const instanceThreadId = source.startsWith(INSTANCE_SOURCE_PREFIX) ? source.slice(INSTANCE_SOURCE_PREFIX.length) : undefined;
-    const kind = agentInstances().find((instance) => instance.threadId === instanceThreadId)?.kind;
+    const instanceThreadId = source.startsWith(INSTANCE_SOURCE_PREFIX)
+        ? source.slice(INSTANCE_SOURCE_PREFIX.length)
+        : undefined;
+    const sender = agentInstances().find((instance) => instance.threadId === instanceThreadId);
     for (let mi = messages.length - 1; mi >= 0; mi--) {
         const msg = messages[mi];
         if (msg === undefined) continue;
         for (let pi = msg.parts.length - 1; pi >= 0; pi--) {
             const part = msg.parts[pi];
             if (part?.type !== "tool-call") continue;
-            const target = agentKindOfTool(part.toolName);
-            if (target === undefined || (kind !== undefined && target !== kind) || !runsTurnOfAgent(part)) continue;
+            const target = agentTargetOf(part);
+            if (target === undefined || !runsTurnOfAgent(part)) continue;
+            // A start names the role of its agent, and a send names the handle.
+            if (
+                sender !== undefined &&
+                target.name !== (target.start ? sender.kind : sender.handle)
+            )
+                continue;
             setToolActivity(msg.id, part.toolCallId, text);
             return;
         }
@@ -1331,11 +1508,17 @@ function noteBackgroundState(item: BackgroundItem): void {
     setMessages(
         produce((msgs) => {
             for (const msg of msgs) {
-                const index = msg.parts.findIndex((part) => part.type === "tool-call" && part.toolCallId === item.toolCallId);
+                const index = msg.parts.findIndex(
+                    (part) => part.type === "tool-call" && part.toolCallId === item.toolCallId,
+                );
                 const part = msg.parts[index];
                 if (part?.type !== "tool-call") continue;
                 // Fresh object so Solid reconciles the edit.
-                msg.parts[index] = { ...part, backgroundState: item.state, backgroundEndedInTurnId: item.endedInTurnId };
+                msg.parts[index] = {
+                    ...part,
+                    backgroundState: item.state,
+                    backgroundEndedInTurnId: item.endedInTurnId,
+                };
                 return;
             }
         }),
@@ -1350,7 +1533,12 @@ function applyCallPart(callId: string, part: ChatFrame): void {
     let label: string | null = null;
     if (part.type === "data-tool-progress") {
         const checked = checkChatPart(part);
-        if (checked.ok && isKnownPartFrame(checked.frame) && checked.frame.type === "data-tool-progress") label = checked.frame.text;
+        if (
+            checked.ok &&
+            isKnownPartFrame(checked.frame) &&
+            checked.frame.type === "data-tool-progress"
+        )
+            label = checked.frame.text;
     } else {
         label = subAgentActivityLabel(part);
     }
@@ -1367,12 +1555,18 @@ function applyCallPart(callId: string, part: ChatFrame): void {
 /** How {@link send} reaches the server. Tests replace it. Production callers omit the argument. */
 export type SendOpts = {
     /** `POST {T}/chat`. Real: {@link sendMessage}. */
-    readonly postMessage: (analysisId: string, threadId: string, messageId: string, message: string) => ResultAsync<SendMessageResponse, ClientError>;
+    readonly postMessage: (
+        analysisId: string,
+        threadId: string,
+        messageId: string,
+        message: string,
+    ) => ResultAsync<SendMessageResponse, ClientError>;
 };
 
 /** The production {@link SendOpts}. */
 export const DEFAULT_SEND_OPTS: SendOpts = {
-    postMessage: (analysisId, threadId, messageId, message) => sendMessage(analysisId, threadId, { messageId, message }),
+    postMessage: (analysisId, threadId, messageId, message) =>
+        sendMessage(analysisId, threadId, { messageId, message }),
 };
 
 /**
@@ -1381,7 +1575,10 @@ export const DEFAULT_SEND_OPTS: SendOpts = {
  * turn, its frames, and the move of a queued message to the place where a turn took it. A refusal leaves the
  * message `not_delivered` and raises the banner.
  */
-export async function send(turn: { sessionId: string; analysisId: string; userText: string }, opts: SendOpts = DEFAULT_SEND_OPTS): Promise<void> {
+export async function send(
+    turn: { sessionId: string; analysisId: string; userText: string },
+    opts: SendOpts = DEFAULT_SEND_OPTS,
+): Promise<void> {
     const myLoad = loadGeneration;
     const messageId = randomUUIDv7();
     if (currentTurnId === null) {
@@ -1397,7 +1594,9 @@ export async function send(turn: { sessionId: string; analysisId: string; userTe
         (e) => {
             setDelivery(messageId, "not_delivered");
             const gone = e.type === "http" && e.body.error === "not_found";
-            const line = gone ? "This conversation thread is no longer available." : `Could not send the message: ${describeClientError(e)}`;
+            const line = gone
+                ? "This conversation thread is no longer available."
+                : `Could not send the message: ${describeClientError(e)}`;
             setLastTurnFailure([line]);
             if (isServerStateError(e)) setServerStateError(`${line} — ${detailsHint()}`);
             else setErrorMsg(`${line} — ${detailsHint()}`);
@@ -1409,11 +1608,17 @@ export async function send(turn: { sessionId: string; analysisId: string; userTe
 /** How {@link abort} and {@link stopPausedTurn} reach the server. Tests replace it. */
 export type AbortOpts = {
     /** Stop the turn: `POST {T}/turns/:turnId/abort`. Real: the client `abortTurn`. */
-    readonly abortTurn: (analysisId: string, threadId: string, turnId: string) => ResultAsync<unknown, ClientError>;
+    readonly abortTurn: (
+        analysisId: string,
+        threadId: string,
+        turnId: string,
+    ) => ResultAsync<unknown, ClientError>;
 };
 
 /** The production {@link AbortOpts}. */
-export const DEFAULT_ABORT_OPTS: AbortOpts = { abortTurn: (analysisId, threadId, turnId) => abortTurn(analysisId, threadId, turnId) };
+export const DEFAULT_ABORT_OPTS: AbortOpts = {
+    abortTurn: (analysisId, threadId, turnId) => abortTurn(analysisId, threadId, turnId),
+};
 
 /**
  * Stop the live turn of the open thread (the abort keybinding). The stop ends the turn only: a background call of
@@ -1430,33 +1635,48 @@ export function abort(opts: AbortOpts = DEFAULT_ABORT_OPTS): void {
     abortSent = true;
     void opts.abortTurn(stream.analysisId, stream.threadId, turnId).match(
         () => undefined,
-        (e) => notify({ kind: "error", text: `Could not stop the turn: ${describeClientError(e)}` }),
+        (e) =>
+            notify({ kind: "error", text: `Could not stop the turn: ${describeClientError(e)}` }),
     );
 }
 
 /** Stop the turn of the pause prompt. The stream ends the turn as aborted, and the prompt goes. */
-export function stopPausedTurn(scope: { analysisId: string; threadId: string; turnId: string }, opts: AbortOpts = DEFAULT_ABORT_OPTS): void {
+export function stopPausedTurn(
+    scope: { analysisId: string; threadId: string; turnId: string },
+    opts: AbortOpts = DEFAULT_ABORT_OPTS,
+): void {
     void opts.abortTurn(scope.analysisId, scope.threadId, scope.turnId).match(
         () => undefined,
-        (e) => notify({ kind: "error", text: `Could not stop the turn: ${describeClientError(e)}` }),
+        (e) =>
+            notify({ kind: "error", text: `Could not stop the turn: ${describeClientError(e)}` }),
     );
 }
 
 /** How {@link sendNow} reaches the server. Tests replace it. */
 export type SendNowOpts = {
     /** `POST {T}/turns/:turnId/interrupt`. Real: {@link interruptTurn}. */
-    readonly interruptTurn: (analysisId: string, threadId: string, turnId: string) => ResultAsync<InterruptTurnResponse, ClientError>;
+    readonly interruptTurn: (
+        analysisId: string,
+        threadId: string,
+        turnId: string,
+    ) => ResultAsync<InterruptTurnResponse, ClientError>;
 };
 
 /** The production {@link SendNowOpts}. */
-export const DEFAULT_SEND_NOW_OPTS: SendNowOpts = { interruptTurn: (analysisId, threadId, turnId) => interruptTurn(analysisId, threadId, turnId) };
+export const DEFAULT_SEND_NOW_OPTS: SendNowOpts = {
+    interruptTurn: (analysisId, threadId, turnId) => interruptTurn(analysisId, threadId, turnId),
+};
 
 // True while a send-now request is in flight, thus a second press sends no second request.
 let sendNowInFlight = false;
 
 /** Whether a message of this client waited long enough in the inbox of the live turn to send it now. Read in a tracking scope. */
 export function canSendNow(): boolean {
-    return currentTurnId !== null && !sendNowInFlight && messages.some((m) => m.delivery === "queued" && m.sendNow === true);
+    return (
+        currentTurnId !== null &&
+        !sendNowInFlight &&
+        messages.some((m) => m.delivery === "queued" && m.sendNow === true)
+    );
 }
 
 /**
@@ -1477,18 +1697,30 @@ export async function sendNow(opts: SendNowOpts = DEFAULT_SEND_NOW_OPTS): Promis
                     case "sent":
                         return;
                     case "no_request":
-                        notify({ kind: "info", text: "The turn takes your message at its next step." });
+                        notify({
+                            kind: "info",
+                            text: "The turn takes your message at its next step.",
+                        });
                         return;
                     case "not_found":
-                        notify({ kind: "info", text: "The turn ended. Your message starts the next turn." });
+                        notify({
+                            kind: "info",
+                            text: "The turn ended. Your message starts the next turn.",
+                        });
                         return;
                     default: {
                         const _exhaustive: never = answer.outcome;
-                        throw new Error(`unhandled interrupt outcome: ${JSON.stringify(_exhaustive)}`);
+                        throw new Error(
+                            `unhandled interrupt outcome: ${JSON.stringify(_exhaustive)}`,
+                        );
                     }
                 }
             },
-            (e) => notify({ kind: "error", text: `Could not send the message now: ${describeClientError(e)}` }),
+            (e) =>
+                notify({
+                    kind: "error",
+                    text: `Could not send the message now: ${describeClientError(e)}`,
+                }),
         );
     } finally {
         sendNowInFlight = false;
@@ -1498,11 +1730,17 @@ export async function sendNow(opts: SendNowOpts = DEFAULT_SEND_NOW_OPTS): Promis
 /** How {@link retract} takes a message back. Tests replace it. Production callers omit the argument. */
 export type RetractOpts = {
     /** Withdraw a message that waits in the inbox: `DELETE {T}/inbox/:messageId`. Real: {@link withdrawMessage}. */
-    readonly withdraw: (analysisId: string, threadId: string, messageId: string) => ResultAsync<WithdrawResponse, ClientError>;
+    readonly withdraw: (
+        analysisId: string,
+        threadId: string,
+        messageId: string,
+    ) => ResultAsync<WithdrawResponse, ClientError>;
 };
 
 /** The production {@link RetractOpts}. */
-export const DEFAULT_RETRACT_OPTS: RetractOpts = { withdraw: (analysisId, threadId, messageId) => withdrawMessage(analysisId, threadId, messageId) };
+export const DEFAULT_RETRACT_OPTS: RetractOpts = {
+    withdraw: (analysisId, threadId, messageId) => withdrawMessage(analysisId, threadId, messageId),
+};
 
 /**
  * Take back the newest message of this client that waits in the inbox, for editing (see {@link canRetract}).
@@ -1510,7 +1748,10 @@ export const DEFAULT_RETRACT_OPTS: RetractOpts = { withdraw: (analysisId, thread
  * transcript only when the server withdrew it: a turn that took it already reads it, and the message stays with a
  * notice.
  */
-export async function retract(seedComposer: (text: string) => void, opts: RetractOpts = DEFAULT_RETRACT_OPTS): Promise<void> {
+export async function retract(
+    seedComposer: (text: string) => void,
+    opts: RetractOpts = DEFAULT_RETRACT_OPTS,
+): Promise<void> {
     if (!canRetract()) return;
     const stream = threadStream;
     const queued = newestQueuedMessage();
@@ -1537,7 +1778,11 @@ export async function retract(seedComposer: (text: string) => void, opts: Retrac
                 );
                 seedComposer(text);
             },
-            (e) => notify({ kind: "error", text: `Could not retract the message: ${describeClientError(e)}` }),
+            (e) =>
+                notify({
+                    kind: "error",
+                    text: `Could not retract the message: ${describeClientError(e)}`,
+                }),
         );
     } finally {
         retractInFlight = false;
@@ -1593,7 +1838,11 @@ export function sessionOpenables(analysisId: string): SessionOpenable[] {
 }
 
 /** The most recently emitted plan card in the mounted transcript, as the card renders it, or null when none exists. */
-export function latestPlanCard(): { planId: string; title: string; steps: PlanCardStepView[] } | null {
+export function latestPlanCard(): {
+    planId: string;
+    title: string;
+    steps: PlanCardStepView[];
+} | null {
     for (const message of [...messages].reverse()) {
         for (const part of [...message.parts].reverse()) {
             if (isKnownPart(part) && part.type === "data-plan") return readPlanCard(part);

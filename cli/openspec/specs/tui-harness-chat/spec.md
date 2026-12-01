@@ -714,23 +714,23 @@ The stream of the thread gives each turn of the thread, also the turn of a diffe
 
 The transcript MUST show each message between the chat agent and an agent instance as one muted line. The line gives the direction and the handle of the instance:
 
-- A call of `generate_plan` or `generate_analogy_report` that started a turn of the instance MUST read "asked the planner". The line names the handle from the agent list. It also gives the state of the background call: `works`, `reported`, `failed`, `stopped`, or `interrupted`.
-- A call that ended at once answered a question of the instance. It MUST read "answered the planner".
+- A call of `start_agent` MUST read "started the planner agent", with the role of the call. A call of `send_to_agent` that started a turn of the instance MUST read "asked the planner-1", with the handle of the call. Each line also gives the state of the background call: `works`, `reported`, `failed`, `stopped`, or `interrupted`.
+- A call of `send_to_agent` that ended at once answered a question of the instance, or left a message for its running turn. It MUST read "messaged the planner-1".
 - A call that failed or that a person denied MUST keep its tool block, because its error is the information.
-- An `agent.ask` notification MUST read "the planner asks" with the question.
-- The `call.done` notification of a call to an instance MUST read "the planner reported". The plan card of the report comes from the parts of the call.
+- An `agent.ask` notification MUST read "the planner-1 asks" with the question.
+- The `call.done` notification of a call to an instance MUST read "the planner-1 reported". The handle comes from the header of the report. The plan card of the report comes from the parts of the call.
 
-A progress note of an instance MUST NOT add a line. The `item` event of the note MUST write the latest note as the activity line of the newest call to that instance whose turn runs. A later note replaces it. The `agent.progress` notification that a turn takes MUST NOT show. The TUI MUST find the kind of the sender from the agent list of the thread.
+A progress note of an instance MUST NOT add a line. The `item` event of the note MUST write the latest note as the activity line of the newest call to that instance whose turn runs. A later note replaces it. The `agent.progress` notification that a turn takes MUST NOT show. The TUI MUST find the handle of the sender from the agent list of the thread.
 
 #### Scenario: The planner asks and reports
 
-- **GIVEN** a chat turn that called `generate_plan`
-- **WHEN** the planner asks "Which organism?", the chat agent answers, and the planner reports
-- **THEN** the transcript shows "asked the planner", "the planner asks: Which organism?", "answered the planner", and "the planner reported"
+- **GIVEN** a chat turn that called `start_agent` with the role planner
+- **WHEN** the planner-1 asks "Which organism?", the chat agent answers with `send_to_agent`, and the planner reports
+- **THEN** the transcript shows "started the planner agent", "the planner-1 asks: Which organism?", "messaged the planner-1", and "the planner-1 reported"
 
 #### Scenario: Progress updates the line of the call
 
-- **GIVEN** a call of `generate_plan` whose planner works
+- **GIVEN** a call of `start_agent` whose planner works
 - **WHEN** the planner sends two progress notes
 - **THEN** the line of the call shows the second note, and the transcript has no line for the notes
 
