@@ -429,7 +429,8 @@ is an embedder concern.
   instance of the type `step` under it. A step `ask`s the run agent, sends
   `progress`, and ends with `submit` (its summary) or `report` (its blocker).
   The run agent answers a step from its brief and its latitude, or it asks the
-  subscribed chats. Its `submit` is the synthesis, with the checks of
+  person: a host answers with `runs.answerAsk`, and a chat only suggests an
+  answer with `suggest_answer` (`agents/run-asks.ts`). Its `submit` is the synthesis, with the checks of
   `execution/run-synthesis.ts`: the check refuses each cited PMID that no lookup
   of the run returned. Its `report` ends the run with no synthesis. Each
   decision is a row of `cortex_run_decisions` (`state/run-decisions.ts`) and a

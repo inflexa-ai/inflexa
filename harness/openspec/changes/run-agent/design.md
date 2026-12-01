@@ -85,16 +85,19 @@ The plan was made and approved, thus rungs 3 and 4 are rare. The descriptions te
 
 A step only answers itself, asks the run agent, or reports. The run agent is the buffer between the steps and the chats: it has more context than a step and the overview of the run. Thus it answers most asks itself, and it escalates with rung 2 or 3 only a question that needs a person or the context of a chat.
 
-### D6. The ask of the run agent to the chat
+### D6. The person answers the ask of the run agent
 
-`ask({ question, fallback? })` puts one `agent.ask` item into each subscribed thread. Only a `wake` subscription wakes. The first answer from any subscribed chat wins, and a later answer waits as a message.
+The run agent is a child of the analysis, thus its parent is the person, not a chat. An ask goes to the parent: a planner asks its chat, and the run agent asks the person. A chat that relays the ask can answer in the place of the person, and an agent approves nothing.
+
+`ask({ question, options?, fallback? })` keeps the open ask on the thread of the run agent (`pending_ask_detail`), and puts one `agent.ask` item into each subscribed thread with no wake. A host reads the open asks with `CoreRuntime.runs.openAsksOf(analysisId)` and shows each one as a card: the question, the options, the fallback with its countdown, and the suggestion of a chat. The person answers on the card with `CoreRuntime.runs.answerAsk`: a text, an option, or the fallback now. The first answer wins.
 
 - **With a fallback:** the wait ends at the deadline `runAskFallbackSeconds`, a host setting with the default 86400 (24 hours). At the deadline, the call gives the fallback as the answer, with the note that nobody answered. The run records `fallback_applied` and the departure of the fallback.
 - **With no fallback:** the wait has no deadline. The thread shows the attention `approval`. The wait ends only with an answer, or with a stop of the run. The idle removal takes the sandbox machine of each step that waits.
+- **Options:** 2 to 4 choices, each with an id and a label. The person picks one or writes an answer. A fallback can pick an option.
 
-Code checks the fallback against the latitude. A fallback is `{ kind: "accept_blocker" }` or `{ kind: "answer", text, departure? }`. Under `fixed`, only `accept_blocker` and an answer with no departure pass.
+A chat does not answer the ask: a message of a chat to a run agent that asks waits as a message. The person can ask the chat for help: the chat calls `suggest_answer`, the suggestion shows on the card, and the person sends it or changes it. A run that started from the plans page needs no chat: the person answers on the card.
 
-A run that started from the plans page has no `wake` subscriber. Its ask shows in the attention of the analysis. A host opens a new chat and calls `ChatTurns.subscribeToRun(threadId, runId)`, which subscribes it with `wake` and puts the open ask into it.
+Code checks the fallback against the latitude. A fallback is `{ kind: "accept_blocker" }`, `{ kind: "answer", text, departure? }`, or `{ kind: "option", option, departure? }`. Under `fixed`, no departure passes.
 
 ### D7. The latitude, the brief, and the departures
 
