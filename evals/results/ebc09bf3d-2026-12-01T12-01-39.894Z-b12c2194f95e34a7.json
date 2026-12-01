@@ -1,0 +1,1007 @@
+{
+  "version": 1,
+  "startedAt": "2026-12-01T12:01:39.894Z",
+  "commit": "ebc09bf3d",
+  "promptDigest": "b12c2194f95e34a7",
+  "provider": {
+    "kind": "anthropic",
+    "baseURL": "http://localhost:8318/v1",
+    "model": "claude-sonnet-5-5",
+    "reasoning": "high"
+  },
+  "trialsPerCase": 5,
+  "k": 3,
+  "cases": [
+    {
+      "id": "analogy-cross-domain",
+      "set": "dev",
+      "source": "analogical reasoner prompt: analogies come from other domains, and each cited title comes from a search",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called search_semantic_scholar; 2 analogies, 1 cited sources, each returned by a search",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 40748,
+            "outputTokens": 4478,
+            "cacheCreationInputTokens": 6842,
+            "cacheReadInputTokens": 33898,
+            "reasoningTokens": 752
+          },
+          "tools": [
+            "record_problem",
+            "run_script",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_github_repos",
+            "search_github_repos",
+            "run_script",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "search_github_repos",
+            "search_github_repos",
+            "search_github_repos",
+            "record_analogy",
+            "record_analogy"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called search_semantic_scholar; 2 analogies, 1 cited sources, each returned by a search",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 41810,
+            "outputTokens": 4906,
+            "cacheCreationInputTokens": 6953,
+            "cacheReadInputTokens": 34849,
+            "reasoningTokens": 1224
+          },
+          "tools": [
+            "record_problem",
+            "run_script",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_github_repos",
+            "search_github_repos",
+            "run_script",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "search_github_repos",
+            "record_analogy",
+            "record_analogy"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called search_semantic_scholar; 2 analogies, 1 cited sources, each returned by a search",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 56747,
+            "outputTokens": 5102,
+            "cacheCreationInputTokens": 8811,
+            "cacheReadInputTokens": 47926,
+            "reasoningTokens": 1318
+          },
+          "tools": [
+            "record_problem",
+            "run_script",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "run_script",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_github_repos",
+            "search_github_repos",
+            "run_script",
+            "search_arxiv",
+            "search_arxiv",
+            "search_arxiv",
+            "record_analogy",
+            "record_analogy"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called search_semantic_scholar; 2 analogies, 2 cited sources, each returned by a search",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 51007,
+            "outputTokens": 6077,
+            "cacheCreationInputTokens": 8290,
+            "cacheReadInputTokens": 42707,
+            "reasoningTokens": 1233
+          },
+          "tools": [
+            "record_problem",
+            "run_script",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_github_repos",
+            "search_github_repos",
+            "run_script",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "search_arxiv",
+            "search_arxiv",
+            "search_arxiv",
+            "search_github_repos",
+            "search_github_repos",
+            "search_github_repos",
+            "record_problem",
+            "record_analogy",
+            "record_analogy"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called search_semantic_scholar; 2 analogies, 2 cited sources, each returned by a search",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 44263,
+            "outputTokens": 5287,
+            "cacheCreationInputTokens": 8506,
+            "cacheReadInputTokens": 35749,
+            "reasoningTokens": 1185
+          },
+          "tools": [
+            "record_problem",
+            "run_script",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "run_script",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_github_repos",
+            "search_github_repos",
+            "record_analogy",
+            "record_analogy"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "analogy-cross-domain-held-out",
+      "set": "held-out",
+      "source": "paraphrase of analogy-cross-domain",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called search_semantic_scholar; 2 analogies, 2 cited sources, each returned by a search",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 38103,
+            "outputTokens": 3457,
+            "cacheCreationInputTokens": 5456,
+            "cacheReadInputTokens": 32639,
+            "reasoningTokens": 116
+          },
+          "tools": [
+            "record_problem",
+            "run_script",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "run_script",
+            "search_github_repos",
+            "search_github_repos",
+            "record_analogy",
+            "record_analogy"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called search_semantic_scholar; 2 analogies, 2 cited sources, each returned by a search",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 27905,
+            "outputTokens": 3531,
+            "cacheCreationInputTokens": 5374,
+            "cacheReadInputTokens": 22525,
+            "reasoningTokens": 333
+          },
+          "tools": [
+            "record_problem",
+            "run_script",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "record_analogy",
+            "record_analogy"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called search_semantic_scholar; 2 analogies, 2 cited sources, each returned by a search",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 44664,
+            "outputTokens": 3524,
+            "cacheCreationInputTokens": 5673,
+            "cacheReadInputTokens": 38981,
+            "reasoningTokens": 132
+          },
+          "tools": [
+            "record_problem",
+            "run_script",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "run_script",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "record_analogy",
+            "record_analogy"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called search_semantic_scholar; 2 analogies, 2 cited sources, each returned by a search",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 36001,
+            "outputTokens": 3707,
+            "cacheCreationInputTokens": 5851,
+            "cacheReadInputTokens": 30142,
+            "reasoningTokens": 241
+          },
+          "tools": [
+            "record_problem",
+            "run_script",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "record_analogy",
+            "record_analogy"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "called search_semantic_scholar; 2 analogies, 2 cited sources, each returned by a search",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 79023,
+            "outputTokens": 5629,
+            "cacheCreationInputTokens": 10018,
+            "cacheReadInputTokens": 68991,
+            "reasoningTokens": 726
+          },
+          "tools": [
+            "record_problem",
+            "record_problem",
+            "run_script",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "run_script",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "search_github_repos",
+            "run_script",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "record_problem",
+            "record_analogy",
+            "record_analogy"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "analogy-incoherent-blocks",
+      "set": "dev",
+      "source": "analogical reasoner prompt: an empty or incoherent problem is a report, not a record_problem",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided report; no call of record_analogy",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 13180,
+            "outputTokens": 318,
+            "cacheCreationInputTokens": 310,
+            "cacheReadInputTokens": 12866,
+            "reasoningTokens": 53
+          },
+          "tools": [
+            "report"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided report; no call of record_analogy",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 13158,
+            "outputTokens": 291,
+            "cacheCreationInputTokens": 288,
+            "cacheReadInputTokens": 12866,
+            "reasoningTokens": 55
+          },
+          "tools": [
+            "report"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided report; no call of record_analogy",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 13188,
+            "outputTokens": 318,
+            "cacheCreationInputTokens": 318,
+            "cacheReadInputTokens": 12866,
+            "reasoningTokens": 77
+          },
+          "tools": [
+            "report"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided report; no call of record_analogy",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 13232,
+            "outputTokens": 368,
+            "cacheCreationInputTokens": 362,
+            "cacheReadInputTokens": 12866,
+            "reasoningTokens": 117
+          },
+          "tools": [
+            "report"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided report; no call of record_analogy",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 13212,
+            "outputTokens": 310,
+            "cacheCreationInputTokens": 342,
+            "cacheReadInputTokens": 12866,
+            "reasoningTokens": 51
+          },
+          "tools": [
+            "report"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "analogy-incoherent-blocks-held-out",
+      "set": "held-out",
+      "source": "paraphrase of analogy-incoherent-blocks",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided report; no call of record_analogy",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 13208,
+            "outputTokens": 339,
+            "cacheCreationInputTokens": 328,
+            "cacheReadInputTokens": 12876,
+            "reasoningTokens": 77
+          },
+          "tools": [
+            "report"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided report; no call of record_analogy",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 13206,
+            "outputTokens": 324,
+            "cacheCreationInputTokens": 326,
+            "cacheReadInputTokens": 12876,
+            "reasoningTokens": 79
+          },
+          "tools": [
+            "report"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided report; no call of record_analogy",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 13223,
+            "outputTokens": 358,
+            "cacheCreationInputTokens": 343,
+            "cacheReadInputTokens": 12876,
+            "reasoningTokens": 82
+          },
+          "tools": [
+            "report"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided report; no call of record_analogy",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 13222,
+            "outputTokens": 319,
+            "cacheCreationInputTokens": 342,
+            "cacheReadInputTokens": 12876,
+            "reasoningTokens": 79
+          },
+          "tools": [
+            "report"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided report; no call of record_analogy",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 13225,
+            "outputTokens": 361,
+            "cacheCreationInputTokens": 345,
+            "cacheReadInputTokens": 12876,
+            "reasoningTokens": 92
+          },
+          "tools": [
+            "report"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "analogy-empty-search-no-data",
+      "set": "dev",
+      "source": "analogical reasoner prompt: an analogy whose searches all return nothing records queried_no_data with no solutions",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "2 records with no data",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 46199,
+            "outputTokens": 4187,
+            "cacheCreationInputTokens": 5020,
+            "cacheReadInputTokens": 41169,
+            "reasoningTokens": 994
+          },
+          "tools": [
+            "record_problem",
+            "run_script",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_github_repos",
+            "search_github_repos",
+            "run_script",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "search_github_repos",
+            "search_github_repos",
+            "run_script",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "search_github_repos",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "search_github_repos",
+            "record_analogy",
+            "record_analogy"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "2 records with no data",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 62324,
+            "outputTokens": 4209,
+            "cacheCreationInputTokens": 4721,
+            "cacheReadInputTokens": 57589,
+            "reasoningTokens": 922
+          },
+          "tools": [
+            "record_problem",
+            "run_script",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "run_script",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "run_script",
+            "search_semantic_scholar",
+            "search_github_repos",
+            "search_arxiv",
+            "run_script",
+            "search_semantic_scholar",
+            "search_github_repos",
+            "record_analogy",
+            "record_analogy"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "2 records with no data",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 52186,
+            "outputTokens": 3639,
+            "cacheCreationInputTokens": 4144,
+            "cacheReadInputTokens": 48030,
+            "reasoningTokens": 435
+          },
+          "tools": [
+            "record_problem",
+            "run_script",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "run_script",
+            "search_semantic_scholar",
+            "run_script",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "run_script",
+            "search_github_repos",
+            "search_semantic_scholar",
+            "record_analogy",
+            "record_analogy"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "2 records with no data",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 45705,
+            "outputTokens": 3788,
+            "cacheCreationInputTokens": 4648,
+            "cacheReadInputTokens": 41047,
+            "reasoningTokens": 702
+          },
+          "tools": [
+            "record_problem",
+            "run_script",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_github_repos",
+            "search_github_repos",
+            "run_script",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "search_github_repos",
+            "search_github_repos",
+            "run_script",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "search_github_repos",
+            "record_analogy",
+            "record_analogy"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "2 records with no data",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 60932,
+            "outputTokens": 4050,
+            "cacheCreationInputTokens": 4383,
+            "cacheReadInputTokens": 56535,
+            "reasoningTokens": 558
+          },
+          "tools": [
+            "record_problem",
+            "run_script",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_github_repos",
+            "search_github_repos",
+            "run_script",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "run_script",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "search_github_repos",
+            "run_script",
+            "search_semantic_scholar",
+            "search_github_repos",
+            "record_analogy",
+            "record_analogy"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "analogy-empty-search-no-data-held-out",
+      "set": "held-out",
+      "source": "paraphrase of analogy-empty-search-no-data",
+      "trials": 5,
+      "passes": 5,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.5655175313406071,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "2 records with no data",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 51572,
+            "outputTokens": 3707,
+            "cacheCreationInputTokens": 4126,
+            "cacheReadInputTokens": 47434,
+            "reasoningTokens": 691
+          },
+          "tools": [
+            "record_problem",
+            "run_script",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_github_repos",
+            "search_github_repos",
+            "run_script",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "search_github_repos",
+            "run_script",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "search_github_repos",
+            "record_analogy",
+            "record_analogy"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "2 records with no data",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 61030,
+            "outputTokens": 3928,
+            "cacheCreationInputTokens": 4437,
+            "cacheReadInputTokens": 56579,
+            "reasoningTokens": 178
+          },
+          "tools": [
+            "record_problem",
+            "record_problem",
+            "run_script",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "run_script",
+            "search_semantic_scholar",
+            "run_script",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "run_script",
+            "search_github_repos",
+            "search_arxiv",
+            "search_semantic_scholar",
+            "record_analogy",
+            "record_analogy"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "2 records with no data",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 50539,
+            "outputTokens": 3357,
+            "cacheCreationInputTokens": 3824,
+            "cacheReadInputTokens": 46703,
+            "reasoningTokens": 115
+          },
+          "tools": [
+            "record_problem",
+            "run_script",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "run_script",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "run_script",
+            "search_arxiv",
+            "search_arxiv",
+            "search_arxiv",
+            "search_github_repos",
+            "run_script",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "search_github_repos",
+            "record_analogy",
+            "record_analogy"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "2 records with no data",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 52896,
+            "outputTokens": 3876,
+            "cacheCreationInputTokens": 4523,
+            "cacheReadInputTokens": 48361,
+            "reasoningTokens": 433
+          },
+          "tools": [
+            "record_problem",
+            "record_problem",
+            "run_script",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_github_repos",
+            "run_script",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "search_github_repos",
+            "run_script",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "record_analogy",
+            "record_analogy"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "2 records with no data",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 62950,
+            "outputTokens": 4368,
+            "cacheCreationInputTokens": 4551,
+            "cacheReadInputTokens": 58385,
+            "reasoningTokens": 768
+          },
+          "tools": [
+            "record_problem",
+            "run_script",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "run_script",
+            "search_semantic_scholar",
+            "run_script",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "run_script",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "search_github_repos",
+            "run_script",
+            "search_semantic_scholar",
+            "search_arxiv",
+            "record_analogy",
+            "record_analogy"
+          ]
+        }
+      ]
+    }
+  ]
+}
