@@ -61,6 +61,7 @@ import type {
     PlanView,
     ProfileOutcome,
     ProfileRerunResult,
+    RunDecisionList,
     RunDetail,
     RunPlan,
     RunSeenResponse,
@@ -166,6 +167,8 @@ export type RunRoutesOpts<R extends PoolRuntime = HarnessRuntime> = {
     readonly subscribeRun: (pool: R["pool"], options: RunEventSubscribeOptions) => Promise<void>;
     /** Cancel the run and its children, and converge the ledgers. Rejects with {@link UnknownRunError} for an unknown run. */
     readonly cancelRun: (runtime: R, runId: string, session: AgentSession) => Promise<CancelRunResult>;
+    /** The decisions of a run in their order. It rejects on a failure. Real: `CoreRuntime.runs.decisionsOf`. */
+    readonly decisionsOf: (runtime: R, runId: string) => Promise<RunDecisionList["decisions"]>;
     /** The parity drive of a chat open. A profile that it starts for the thread `threadId` ends with an item in the inbox of the thread. */
     readonly ensureParity: (runtime: R, analysis: Analysis, threadId?: string) => Promise<ProfileOutcome>;
     /** The deliberate re-profile. A profile that it starts for the thread `threadId` ends with an item in the inbox of the thread. */
@@ -216,6 +219,7 @@ export const DEFAULT_RUN_ROUTES_OPTS = {
     loadProfile: loadDataProfileStatus,
     subscribeRun: (pool, options) => createRunEventStream({ pool }).subscribe(options),
     cancelRun: (runtime: Pick<HarnessRuntime, "runCanceler">, runId, session) => runtime.runCanceler.cancel(runId, session),
+    decisionsOf: (runtime: Pick<HarnessRuntime, "runs">, runId) => runtime.runs.decisionsOf(runId),
     ensureParity: (runtime, analysis, threadId) => ensureProfileAtParity(runtime, analysis, undefined, { threadId }),
     forceReprofile: (runtime, analysis, threadId) => forceReprofile(runtime, analysis, undefined, { threadId }),
     threadAnalysisId,
@@ -372,6 +376,19 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
         const read = await opts.readMethods({ pool, analysisId, runId, planId: row.value.planId, stepIds });
         if (read.isErr()) return internalError(c, read.error, "read the methods of the run");
         return c.json<RunMethodsView>({ steps: read.value.map(({ stepId, methods }) => ({ stepId, methods })) });
+    });
+
+    routes.get("/run/:runId/decisions", runtimeGate, async (c) => {
+        const analysisId = analysisParam(c);
+        const runId = c.req.param("runId");
+        const row = await opts.getRun(c.get("runtime").pool, runId);
+        if (row.isErr()) return internalError(c, row.error, "read the run");
+        if (row.value === null || row.value.analysisId !== analysisId) return runNotFound(c, runId);
+        const decisions = await ResultAsync.fromPromise(opts.decisionsOf(c.get("runtime"), runId), (cause) => cause);
+        return decisions.match(
+            (list) => c.json<RunDecisionList>({ decisions: list }),
+            (cause) => internalError(c, cause, "read the decisions of the run"),
+        );
     });
 
     routes.get("/run/:runId/stream", runtimeGate, async (c) => {

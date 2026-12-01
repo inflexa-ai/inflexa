@@ -10,6 +10,7 @@ import type {
 } from "@inflexa-ai/harness/contracts/index.js";
 import type { CancelRunResult as HarnessCancelRunResult } from "@inflexa-ai/harness/execution/run-canceler.js";
 import type { StepMethods } from "@inflexa-ai/harness/execution/step-methods.js";
+import type { RunDecision } from "@inflexa-ai/harness/state/run-decisions.js";
 import type {
     RunStatus as HarnessRunStatus,
     StepExecutionStatus as HarnessStepExecutionStatus,
@@ -360,3 +361,9 @@ export type RunSynthesisView = {
 export type RunMethodsView = {
     steps: { stepId: string; methods: StepMethods }[];
 };
+
+/**
+ * The body of `GET {A}/run/:runId/decisions`: the decisions of the run in their order. Each rung of the ladder that a
+ * tool call showed, each fallback that applied, and each departure from the plan is one row.
+ */
+export type RunDecisionList = { decisions: RunDecision[] };

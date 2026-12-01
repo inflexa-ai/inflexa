@@ -19,6 +19,8 @@ import {
     type RetractResponse,
     type SendMessageRequest,
     type SendMessageResponse,
+    type SubscribeRunBody,
+    type SubscribeRunResponse,
     type ThreadList,
     type ThreadStreamEvent,
     type ThreadSummary,
@@ -235,6 +237,20 @@ export function withdrawMessage(
     opts: ClientOpts = DEFAULT_CLIENT_OPTS,
 ): ResultAsync<WithdrawResponse, ClientError> {
     return request<WithdrawResponse>("DELETE", `${threadPath(analysisId, threadId)}/inbox/${encodeURIComponent(messageId)}`, {}, opts);
+}
+
+/**
+ * `POST {T}/runs/:runId/subscribe`: subscribe the thread to a run of its analysis. A `wake` subscription puts the open
+ * ask of the run agent into the thread. 404 `not_found` for a run or a thread of a different analysis.
+ */
+export function subscribeToRun(
+    analysisId: string,
+    threadId: string,
+    runId: string,
+    body: SubscribeRunBody = {},
+    opts: ClientOpts = DEFAULT_CLIENT_OPTS,
+): ResultAsync<SubscribeRunResponse, ClientError> {
+    return request<SubscribeRunResponse>("POST", `${threadPath(analysisId, threadId)}/runs/${encodeURIComponent(runId)}/subscribe`, { body }, opts);
 }
 
 /** `GET {A}/asks`: the pending asks of an analysis. */
