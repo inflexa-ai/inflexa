@@ -162,6 +162,9 @@ export function setSubAgentCalls(calls: BackgroundCalls | undefined): void {
  */
 const CHILD_WAIT_SECONDS = 7 * 24 * 3600;
 
+/** The statuses of a parent that still waits for the end of its child. */
+const WAITING_STATUSES: ReadonlySet<string> = new Set(["PENDING", "ENQUEUED"]);
+
 /**
  * Register a sub-agent as a child workflow, and give the function that its tool calls. Call it one time for each
  * process, before DBOS launches, because DBOS finds the workflow of a recovery by its registered name.
@@ -270,8 +273,20 @@ export function registerSubAgent<P, R>(name: string, body: SubAgentBody<P, R>, p
                 return end;
             } catch (err) {
                 // A child that ends on an error with no message sent, also when its end step throws, still ends the wait of its parent.
-                if (!sent.told && !isWorkflowCancellation(err))
+                if (!sent.told && !isWorkflowCancellation(err)) {
                     await tell({ kind: "failed", error: errorMessageOf(err) ?? "The sub-agent stopped on an error." });
+                } else if (!sent.told && reply !== undefined) {
+                    // A cancel by id cancels the child and not its parent, which still waits on the topic of the call. A
+                    // canceled workflow refuses each DBOS call, thus the end goes from outside its context. A parent that
+                    // is canceled too gets nothing: a recovery resumes both, and the resumed child sends the end. A stop of
+                    // the parent sent its own message first, and the one recv of the parent took that one.
+                    await runOutside(async () => {
+                        const parent = await DBOS.getWorkflowStatus(reply.parentId);
+                        if (parent === null || !WAITING_STATUSES.has(parent.status)) return;
+                        const canceled: ChildCallMessage<never> = { kind: "failed", error: "The sub-agent was canceled." };
+                        await DBOS.send(reply.parentId, canceled, reply.topic, `end:${reply.callId}`);
+                    }).catch(() => undefined);
+                }
                 throw err;
             }
         },
