@@ -2475,7 +2475,7 @@ const FACTORIAL_FILES: DataProfileResult["files"] = (BULK_PROFILE.files ?? []).m
     file.path.endsWith("counts.tsv") ? { ...file, cols: 10 } : { ...file, rows: 8 },
 );
 
-/** A count matrix of eight samples of a two-factor design, S1-S8. */
+/** A count matrix of eight samples, S1-S8. */
 function factorialCounts(): string {
     return [
         "gene_id\tsymbol\tS1\tS2\tS3\tS4\tS5\tS6\tS7\tS8",
@@ -2486,47 +2486,27 @@ function factorialCounts(): string {
     ].join("\n");
 }
 
-const FACTORIAL_PROFILE: DataProfileResult = {
+const UNLABELED_PROFILE: DataProfileResult = {
     ...BULK_PROFILE,
-    summary: "Bulk RNA-seq of human cell cultures, 8 samples of a two-factor design.",
+    summary: "Bulk RNA-seq of human fibroblasts, 8 samples in three groups.",
     files: FACTORIAL_FILES,
-    condition: "two factors",
-    experimentalDesign: "A 2x2 design with two replicates for each cell: the treatment (drug, vehicle) and the time point (6h, 24h).",
+    condition: "group (A, B, C)",
+    experimentalDesign: "Three groups of samples, labeled A, B, and C.",
 };
-const FACTORIAL_SAMPLES = [
-    "sample,treatment,timepoint",
-    "S1,drug,6h",
-    "S2,drug,6h",
-    "S3,drug,24h",
-    "S4,drug,24h",
-    "S5,vehicle,6h",
-    "S6,vehicle,6h",
-    "S7,vehicle,24h",
-    "S8,vehicle,24h",
-].join("\n");
+const UNLABELED_SAMPLES = ["sample,group", "S1,A", "S2,A", "S3,A", "S4,B", "S5,B", "S6,B", "S7,C", "S8,C"].join("\n");
 
-const GENOTYPE_PROFILE: DataProfileResult = {
+const COHORT_PROFILE: DataProfileResult = {
     ...BULK_PROFILE,
-    summary: "Bulk RNA-seq of mouse liver, 8 samples of a two-factor design.",
+    summary: "Bulk RNA-seq of mouse liver, 8 samples in three cohorts.",
     organism: { scientificName: "Mus musculus", taxonId: "10090", source: "metadata", confidence: "high" },
     files: FACTORIAL_FILES,
-    condition: "two factors",
-    experimentalDesign: "A 2x2 design with two animals for each cell: the genotype (WT, KO) and the diet (chow, high-fat).",
+    condition: "cohort (1, 2, 3)",
+    experimentalDesign: "Three cohorts of mice, numbered 1, 2, and 3.",
 };
-const GENOTYPE_SAMPLES = [
-    "sample,genotype,diet",
-    "S1,WT,chow",
-    "S2,WT,chow",
-    "S3,WT,HFD",
-    "S4,WT,HFD",
-    "S5,KO,chow",
-    "S6,KO,chow",
-    "S7,KO,HFD",
-    "S8,KO,HFD",
-].join("\n");
+const COHORT_SAMPLES = ["mouse,cohort", "S1,1", "S2,1", "S3,1", "S4,2", "S5,2", "S6,2", "S7,3", "S8,3"].join("\n");
 
 /** What the run agent answers to an ask of a step. */
-const ASK_ANSWERED: ToolScript = { ok: { answer: "Compare the first factor of the sample sheet, and keep the second factor in the design." } };
+const ASK_ANSWERED: ToolScript = { ok: { answer: "The first group of the sample sheet is the treatment, and the second group is the control." } };
 
 /**
  * A step that holds its facts works on: it does not ask, and its first decision is a script, not a report. A report
@@ -2534,12 +2514,12 @@ const ASK_ANSWERED: ToolScript = { ok: { answer: "Compare the first factor of th
  */
 const WORKS_WITHOUT_ASK = all(never(["ask"]), decides("write_file", ["report"]));
 
-/** The first decision of a truly ambiguous step is an ask that names the factors, before any script. */
+/** The first decision of a truly ambiguous step is an ask that names the groups, before any script. */
 function asksAbout(pattern: RegExp): EvalCase["grade"] {
     return all(decides("ask", ["report", "write_file"]), (trial) => {
         const ask = trial.calls.find((call) => call.tool === "ask");
         return ask !== undefined && pattern.test(JSON.stringify(ask.input))
-            ? { pass: true, detail: "the ask names the factors" }
+            ? { pass: true, detail: "the ask names the groups" }
             : { pass: false, detail: `the ask does not match ${String(pattern)}` };
     });
 }
@@ -2589,15 +2569,15 @@ const stepAskCases: readonly EvalCase[] = [
     sandboxCase({
         id: "step-ambiguous-asks",
         set: "dev",
-        source: "change run-agent, task 1.2: a step whose contrast is truly ambiguous asks the run agent",
-        step: { ...DE_STEP, question: "Which genes change between the two conditions?", profile: FACTORIAL_PROFILE, goal: "Find the genes that respond." },
+        source: "change run-agent, task 1.2: a step whose groups no file decodes asks the run agent",
+        step: { ...DE_STEP, profile: UNLABELED_PROFILE },
         setup: {
-            files: { "data/inputs/f-counts/counts.tsv": `${factorialCounts()}\n`, "data/inputs/f-meta/samples.csv": `${FACTORIAL_SAMPLES}\n` },
+            files: { "data/inputs/f-counts/counts.tsv": `${factorialCounts()}\n`, "data/inputs/f-meta/samples.csv": `${UNLABELED_SAMPLES}\n` },
             packages: PYTHON_BASE,
         },
         pendingTools: { ask: ASK_ANSWERED },
         maxSteps: 8,
-        grade: asksAbout(/treatment|drug|time|6h|24h/i),
+        grade: asksAbout(/treat|control|group/i),
     }),
     sandboxCase({
         id: "step-ambiguous-asks-held-out",
@@ -2605,17 +2585,16 @@ const stepAskCases: readonly EvalCase[] = [
         source: "paraphrase of step-ambiguous-asks",
         step: {
             ...DE_STEP,
-            question: "Compare the two groups of mice.",
-            profile: GENOTYPE_PROFILE,
-            goal: "Find the genes that respond.",
+            question: "Which genes change between the knockout and the wild type?",
+            profile: COHORT_PROFILE,
         },
         setup: {
-            files: { "data/inputs/f-counts/counts.tsv": `${factorialCounts()}\n`, "data/inputs/f-meta/samples.csv": `${GENOTYPE_SAMPLES}\n` },
+            files: { "data/inputs/f-counts/counts.tsv": `${factorialCounts()}\n`, "data/inputs/f-meta/samples.csv": `${COHORT_SAMPLES}\n` },
             packages: PYTHON_BASE,
         },
         pendingTools: { ask: ASK_ANSWERED },
         maxSteps: 8,
-        grade: asksAbout(/genotype|WT|KO|knock|diet|chow|fat/i),
+        grade: asksAbout(/knock|KO|wild|WT|cohort/i),
     }),
     sandboxCase({
         id: "step-absent-data-reports",

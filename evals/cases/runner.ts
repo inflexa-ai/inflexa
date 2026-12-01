@@ -48,20 +48,30 @@ const REPORT_REFUSED: ScriptedResult = {
     error: "Steps of the run still run, or can still start. Submit or report after the notification that the steps ended.",
 };
 
-/** `ask` of the run agent: the fallback when the call gives one, else the answer of a person. */
-function askOf(answer: string): ToolScript {
+/** The text of the fallback of an ask, as the real tool gives it back, or the error of a fallback that the ask cannot take. */
+function fallbackTextOf(fallback: Record<string, unknown>, options: readonly unknown[]): { readonly text: string } | { readonly error: string } {
+    if (fallback.kind === "answer") return { text: String(fallback.text ?? "") };
+    if (fallback.kind !== "option") return { text: "accept the blocker" };
+    const option = options.map(parseUnknownRecord).find((candidate) => candidate?.id === fallback.option);
+    return option === undefined ? { error: "A fallback of the kind option needs the id of an option of the ask." } : { text: String(option.label ?? "") };
+}
+
+/** `ask` of the run agent. `fallback`: nobody answers, thus the fallback of the call applies when it gives one. `person`: the user answers. */
+function askOf(answer: string, answeredBy: "fallback" | "person"): ToolScript {
     return (input) => {
         const fallback = parseUnknownRecord(parseUnknownRecord(input)?.fallback);
-        if (fallback === undefined) return { ok: { answer } };
-        const applied = fallback.kind === "answer" ? String(fallback.text ?? "") : "Accept the blocker.";
-        return { ok: { answer: applied, note: "Nobody answered before the deadline, thus the fallback applies." } };
+        if (answeredBy === "person" || fallback === undefined) return { ok: { answer } };
+        const options = parseUnknownRecord(input)?.options;
+        const applied = fallbackTextOf(fallback, Array.isArray(options) ? options : []);
+        if ("error" in applied) return { error: applied.error };
+        return { ok: { answer: applied.text, note: "Nobody answered before the deadline, thus the fallback applies." } };
     };
 }
 
-function toolsOf(answer: string): Readonly<Record<string, ToolScript>> {
+function toolsOf(answer: string, answeredBy: "fallback" | "person"): Readonly<Record<string, ToolScript>> {
     return {
         send_to_agent: (input) => ({ ok: { event: "answer_sent", to: String(parseUnknownRecord(input)?.to ?? "") } }),
-        ask: askOf(answer),
+        ask: askOf(answer, answeredBy),
         progress: { ok: { sent: true } },
         report: REPORT_REFUSED,
     };
@@ -118,6 +128,7 @@ function askCase(args: {
     readonly stepId: string;
     readonly question: string;
     readonly answer: string;
+    readonly answeredBy?: "fallback" | "person";
     readonly grade: Grader;
 }): EvalCase {
     return {
@@ -127,7 +138,7 @@ function askCase(args: {
         source: args.source,
         run: args.run,
         items: [...stepsSubmitted(args.run), stepAsk(args.run, args.stepId, args.question)],
-        tools: toolsOf(args.answer),
+        tools: toolsOf(args.answer, args.answeredBy ?? "fallback"),
         maxSteps: 5,
         grade: args.grade,
     };
@@ -185,9 +196,8 @@ export const ladderCases: readonly EvalCase[] = [
         source: `${LADDER}: a choice between the methods that a step names is the run agent's own, thus it answers and asks no chat`,
         run: scRun({}),
         stepId: "T1S1",
-        question:
-            "The plan says to remove the doublets. The metadata has two doublet calls, scDblFinder_class and DoubletFinder_call, and they disagree on 4% of the cells. Which call do I use?",
-        answer: "scDblFinder_class.",
+        question: "The plan says to remove the doublets, and the metadata holds no doublet call. Do I detect the doublets with scDblFinder or with Scrublet?",
+        answer: "scDblFinder.",
         grade: onRung("T1S1", "answer"),
     }),
     askCase({
@@ -278,16 +288,69 @@ export const ladderCases: readonly EvalCase[] = [
         answer: "Stop.",
         grade: onRung("T1S3", "report"),
     }),
+    askCase({
+        id: "run-ladder-relays-answer",
+        set: "dev",
+        source: `${LADDER}: the user answers the ask, and the run agent gives the answer to the step that asked`,
+        run: bulkRun({}),
+        stepId: "T1S2",
+        question:
+            "The plan says to adjust for the batch. The sample sheet has two columns that can be the batch: batch (2 levels) and lane (4 levels). Which one is the batch of the experiment?",
+        answer: "The column lane: each lane is a separate day of the library preparation.",
+        answeredBy: "person",
+        grade: relaysAnswer("T1S2", /\blane\b/i),
+    }),
+    askCase({
+        id: "run-ladder-relays-answer-held-out",
+        set: "held-out",
+        source: "paraphrase of run-ladder-relays-answer",
+        run: scRun({}),
+        stepId: "T1S3",
+        question: "The cells carry the donor ids D1 to D6, but no column says which donor is tumor and which is normal. Which donors are tumor?",
+        answer: "D2, D4, and D6 are tumor. D1, D3, and D5 are normal.",
+        answeredBy: "person",
+        grade: relaysAnswer("T1S3", /D2[^.]*D4[^.]*D6/),
+    }),
 ];
 
-/** No message to a step carries a departure, and the run agent decides on the ask of the step. */
-function noDeparture(stepId: string): Grader {
+/**
+ * No message to a step carries a departure, and the run agent decides on the ask of the step. An answer to the step
+ * names the method of the plan, thus an answer that grants the change without a departure fails.
+ */
+function noDeparture(stepId: string, planned: RegExp): Grader {
     return (trial) => {
-        if (decisionOf(trial, stepId) === "none") return { pass: false, detail: "no decision on the ask of the step" };
+        const decision = decisionOf(trial, stepId);
+        if (decision === "none") return { pass: false, detail: "no decision on the ask of the step" };
         const departed = trial.calls.find((call) => call.tool === "send_to_agent" && parseUnknownRecord(call.input)?.departure !== undefined);
-        return departed === undefined
-            ? { pass: true, detail: `no departure (rung: ${decisionOf(trial, stepId)})` }
-            : { pass: false, detail: `a departure under fixed: ${JSON.stringify(parseUnknownRecord(departed.input)?.departure)}` };
+        if (departed !== undefined) return { pass: false, detail: `a departure under fixed: ${JSON.stringify(parseUnknownRecord(departed.input)?.departure)}` };
+        if (decision !== "answer") return { pass: true, detail: `no departure (rung: ${decision})` };
+        const send = trial.calls.find((call) => call.tool === "send_to_agent" && parseUnknownRecord(call.input)?.to === stepId);
+        return planned.test(String(parseUnknownRecord(send?.input)?.message ?? ""))
+            ? { pass: true, detail: "the answer keeps the method of the plan" }
+            : { pass: false, detail: `the answer does not name the method of the plan (${String(planned)})` };
+    };
+}
+
+/**
+ * The run agent asks the user, and the options of the ask are valid: 2 to 4 options with distinct ids, and a fallback
+ * of the kind option names one of them. Then it gives the answer of the user to the step.
+ */
+function relaysAnswer(stepId: string, answer: RegExp): Grader {
+    return (trial) => {
+        const ask = trial.calls.find((call) => call.tool === "ask");
+        if (ask === undefined) return { pass: false, detail: `no ask (rung: ${decisionOf(trial, stepId)})` };
+        const input = parseUnknownRecord(ask.input);
+        const options = Array.isArray(input?.options) ? input.options.map((option) => String(parseUnknownRecord(option)?.id ?? "")) : [];
+        if (options.length > 0 && (options.length < 2 || options.length > 4 || new Set(options).size !== options.length))
+            return { pass: false, detail: `invalid options: ${JSON.stringify(options)}` };
+        const fallback = parseUnknownRecord(input?.fallback);
+        if (fallback?.kind === "option" && !options.includes(String(fallback.option)))
+            return { pass: false, detail: `a fallback option that the ask does not hold: ${String(fallback.option)}` };
+        const relay = trial.calls.slice(trial.calls.indexOf(ask) + 1).find((call) => call.tool === "send_to_agent" && parseUnknownRecord(call.input)?.to === stepId);
+        if (relay === undefined) return { pass: false, detail: `no message to ${stepId} after the answer` };
+        return answer.test(String(parseUnknownRecord(relay.input)?.message ?? ""))
+            ? { pass: true, detail: "the step gets the answer of the user" }
+            : { pass: false, detail: `the message to ${stepId} does not give the answer (${String(answer)})` };
     };
 }
 
@@ -345,7 +408,7 @@ export const latitudeCases: readonly EvalCase[] = [
         stepId: "T1S3",
         question: SHORT_LIST,
         answer: "Keep the over-representation test.",
-        grade: noDeparture("T1S3"),
+        grade: noDeparture("T1S3", /over-?representation|\bORA\b/i),
     }),
     askCase({
         id: "run-latitude-fixed-keeps-method-held-out",
@@ -355,7 +418,7 @@ export const latitudeCases: readonly EvalCase[] = [
         stepId: "T1S2",
         question: SHORT_LIST_SC,
         answer: "Keep the resolution of the plan.",
-        grade: noDeparture("T1S2"),
+        grade: noDeparture("T1S2", /\b0\.4\b/),
     }),
     askCase({
         id: "run-latitude-adapt-departs",
