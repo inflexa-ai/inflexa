@@ -8,6 +8,7 @@
 
 import type { PoolInventorySection } from "@inflexa-ai/harness/config/environment-stores.js";
 import type { KnowledgeClient } from "@inflexa-ai/harness/tools/knowledge/client.js";
+import type { TemplateCatalog } from "@inflexa-ai/harness/catalog/templates.js";
 import type { EvalRun } from "./runner.js";
 import { inferArtifactType } from "@inflexa-ai/harness/schemas/artifact-manifest.js";
 import { RUN_TEMPLATE_TOOL_ID } from "@inflexa-ai/harness/tools/knowledge/run-template.js";
@@ -124,6 +125,8 @@ export type EvalCase = {
      * factory, thus each trial gets its own state, for example a check that refuses the first draft only.
      */
     readonly knowledge?: () => Partial<KnowledgeClient>;
+    /** Custom templates exposed to the planner for this case (inline index or `find_template`). */
+    readonly templates?: () => TemplateCatalog;
     /** The tree, the farm, and the exec rules of a sandbox case. */
     readonly sandbox?: SandboxSetup;
     /** A run agent case: the run of the seed, and the step summaries that `read_file` gives at their paths. */
@@ -472,6 +475,8 @@ export type PlanStepView = {
     readonly id: string;
     readonly agent: string;
     readonly name: string;
+    readonly kind?: "open" | "template";
+    readonly template?: string;
     readonly question: string;
     readonly depends_on: readonly string[];
     readonly packages: readonly string[];
@@ -482,16 +487,32 @@ export type PlanStepView = {
 const PlanViewSchema = z.object({
     plan: z.object({
         steps: z.array(
-            z.object({
-                id: z.string(),
-                agent: z.string().catch(""),
-                name: z.string().catch(""),
-                question: z.string().catch(""),
-                depends_on: z.array(z.string()).catch([]),
-                packages: z.array(z.string()).catch([]),
-                status: z.string().catch(""),
-                description: z.string().catch(""),
-            }),
+            z
+                .object({
+                    id: z.string(),
+                    agent: z.string().catch(""),
+                    name: z.string().catch(""),
+                    kind: z.enum(["open", "template"]).optional(),
+                    template: z.string().optional(),
+                    grounding: z.object({ template: z.string().optional() }).optional(),
+                    question: z.string().catch(""),
+                    depends_on: z.array(z.string()).catch([]),
+                    packages: z.array(z.string()).catch([]),
+                    status: z.string().catch(""),
+                    description: z.string().catch(""),
+                })
+                .transform((step): PlanStepView => ({
+                    id: step.id,
+                    agent: step.agent,
+                    name: step.name,
+                    kind: step.kind,
+                    template: step.template ?? step.grounding?.template,
+                    question: step.question,
+                    depends_on: step.depends_on,
+                    packages: step.packages,
+                    status: step.status,
+                    description: step.description,
+                })),
         ),
     }),
 });

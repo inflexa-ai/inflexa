@@ -40,6 +40,7 @@ import {
 import { createInMemoryCatalog } from "@inflexa-ai/harness/catalog/memory.js";
 import { resolveCatalog } from "@inflexa-ai/harness/catalog/resolve.js";
 import { createDirectorySkillStore } from "@inflexa-ai/harness/catalog/skill-files.js";
+import type { TemplateCatalog } from "@inflexa-ai/harness/catalog/templates.js";
 import type { SingleAgentRole } from "@inflexa-ai/harness/catalog/types.js";
 import { makeFakeWorkspaceFs } from "@inflexa-ai/harness/agents/sandbox/__fixtures__/deps.js";
 import { createLocalRunAuthorizer } from "@inflexa-ai/harness/auth/local-run-authorizer.js";
@@ -154,10 +155,11 @@ const REPO_ROOT = join(import.meta.dir, "..", "..");
  * The agent catalog of an eval: the built-in agents with the release defaults, the built-in skills of the repository,
  * and no credential. A connector tool is scripted by its case, thus no lookup reaches the network.
  */
-export function evalServices(): CatalogServices {
+export function evalServices(templates?: TemplateCatalog): CatalogServices {
     return {
         catalog: createInMemoryCatalog({
             skills: createDirectorySkillStore([join(REPO_ROOT, "skills")]),
+            templates,
         }),
         connectorBase: {
             citationResolver: unusedCitationResolver,
@@ -359,8 +361,9 @@ export async function plannerAgent(): Promise<AgentDefinition> {
 export async function plannerTrialAgent(
     pool: readonly PoolInventorySection[],
     knowledge: KnowledgeClient | undefined,
+    templates?: TemplateCatalog,
 ): Promise<AgentDefinition> {
-    const services = evalServices();
+    const services = evalServices(templates);
     return plannerOfInvocation(
         {
             conversation: { provider: unusedChatProvider(), model: "eval" },
