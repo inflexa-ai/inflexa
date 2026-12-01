@@ -11,6 +11,7 @@ import type { AnalysisStep, RunnerBrief } from "@inflexa-ai/harness/schemas/work
 import { stepSummaryPaths } from "@inflexa-ai/harness/workspace/paths.js";
 
 import { REAL_TOOL, type ToolScript } from "./agent.js";
+import { chatHandleOf } from "@inflexa-ai/harness/inbox/agent-kinds.js";
 import { inboxItem } from "./kinds.js";
 
 export type EvalRun = { readonly run: RunAgentRun; readonly summaries: readonly StepSummary[] };
@@ -107,6 +108,21 @@ export function stepAsk(evalRun: EvalRun, stepId: string, question: string): Loo
         generation: 0,
         askId: `${instance}:ask-1`,
         question,
+        stepId,
+    });
+}
+
+/** A message of a chat to the run agent while the run runs, as the send of the chat puts it. */
+export function chatMessage(evalRun: EvalRun, text: string): LoopMessage {
+    const chat = "thread-chat-1";
+    return inboxItem("agent.message", `thread:${chat}`, {
+        from: chatHandleOf(chat),
+        to: evalRun.run.handle,
+        instance: `run-thread-${evalRun.run.runId}`,
+        generation: 0,
+        callId: "chat-call-1",
+        text,
+        replyTo: chat,
     });
 }
 

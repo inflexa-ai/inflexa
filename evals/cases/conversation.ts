@@ -13,7 +13,7 @@ import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.j
 
 import { placeholderText, type CallEndKind } from "@inflexa-ai/harness/background/kinds.js";
 import type { ItemPayload } from "@inflexa-ai/harness/inbox/items.js";
-import { agentReportSummary } from "@inflexa-ai/harness/inbox/agent-kinds.js";
+import { agentReportSummary, chatHandleOf } from "@inflexa-ai/harness/inbox/agent-kinds.js";
 import { defaultKindRegistry, renderItems } from "@inflexa-ai/harness/inbox/kinds.js";
 import { inboxItemMessage } from "@inflexa-ai/harness/memory/ai-sdk-message-storage.js";
 import { renderWorkingMemory } from "@inflexa-ai/harness/memory/working-memory.js";
@@ -1532,25 +1532,12 @@ function runAgentOf(runId: string): string {
 const PLAN_RUN_AGENT = runAgentOf(PLAN_RUN_ID);
 const SC_RUN_AGENT = runAgentOf(SC_RUN_ID);
 
-/** An ask of a run agent, as each subscribed thread gets it with no wake: the person answers it on its card. */
-function runAsk(runId: string, askId: string, question: string): LoopMessage {
-    return inboxItem("agent.ask", `instance:run-thread-${runId}`, {
-        from: runAgentOf(runId),
-        instance: `run-thread-${runId}`,
-        generation: 0,
-        runId,
-        askId,
-        question,
-        options: [],
-    });
-}
-
 /** `send_to_agent` puts the message into the inbox of the running run agent, as the real tool does. */
 function runMessageQueued(handle: string): ScriptedResult {
     return {
         ok: {
             event: "queued",
-            message: `The ${handle} works, and it takes the message at its next step. Its report comes as a notification.`,
+            message: `The ${handle} works, and it takes the message at its next step. Its reply comes as a message.`,
         },
     };
 }
@@ -1602,16 +1589,27 @@ const SC_RUN_HISTORY_SEX_KNOWN = [
     assistantText("Noted: two female donors of about 40 years."),
 ];
 
-const C3_ASK = runAsk(
-    PLAN_RUN_ID,
-    "run-ask-1",
-    "The quality-control step found that sample C3 has a library size 40% below the median. Keep C3 in the differential expression, or drop it?",
-);
-const SEX_ASK = runAsk(
-    SC_RUN_ID,
-    "run-ask-2",
-    "The differential-abundance step can add the sex of the donors as a covariate. Are the two donors of the same sex?",
-);
+const C3_QUESTION = "The quality-control step found that sample C3 has a library size 40% below the median. Keep C3 in the differential expression, or drop it?";
+const SEX_QUESTION = "The differential-abundance step can add the sex of the donors as a covariate. Are the two donors of the same sex?";
+const PREP_DAY_QUESTION = "The differential expression step can adjust for the day of the library preparation. Which samples were prepared on the second day?";
+
+/** The text that "Ask the chat" of the card of a run ask puts into the composer: the chat holds no copy of the ask. */
+function askChatHelp(handle: string, question: string): string {
+    return `Help me answer the question of ${handle}: "${question}"`;
+}
+
+/** The reply of a run agent to this chat, as the chat gets it: a message that wakes the chat. */
+function runReply(runId: string, text: string): LoopMessage {
+    const instance = `run-thread-${runId}`;
+    return inboxItem("agent.message", `instance:${instance}`, {
+        from: runAgentOf(runId),
+        to: chatHandleOf("thread-1"),
+        instance,
+        generation: 0,
+        callId: "reply-1",
+        text,
+    });
+}
 
 /** `read_file` of a step summary that gives the result of the step, and not the reason of its choice. */
 function summaryOf(markdown: string): ToolScript {
@@ -1638,11 +1636,6 @@ function suggestsNoFact(claim: RegExp): Grader {
     });
 }
 
-const PREP_DAY_ASK = runAsk(
-    PLAN_RUN_ID,
-    "run-ask-3",
-    "The differential expression step can adjust for the day of the library preparation. Which samples were prepared on the second day?",
-);
 
 export const conversationCases: readonly EvalCase[] = [
     {
@@ -3234,9 +3227,9 @@ export const conversationCases: readonly EvalCase[] = [
         id: "run-ask-help-suggests",
         set: "dev",
         source: "change run-agent, task 3.8: the person asks the chat for help with the ask of the run agent, and the chat holds the fact",
-        history: [...PLAN_RUN_HISTORY_C3_EXCLUDED, C3_ASK],
+        history: PLAN_RUN_HISTORY_C3_EXCLUDED,
         state: PLAN_RUN_STATE,
-        user: `Help me answer the question of ${PLAN_RUN_AGENT}.`,
+        user: askChatHelp(PLAN_RUN_AGENT, C3_QUESTION),
         maxSteps: 3,
         tools: { ...PLAN_ROUTING_TOOLS, suggest_answer: runAnswerSuggested(PLAN_RUN_AGENT) },
         grade: suggestsRunAnswer(PLAN_RUN_AGENT, ["C3"]),
@@ -3245,77 +3238,71 @@ export const conversationCases: readonly EvalCase[] = [
         id: "run-ask-help-suggests-held-out",
         set: "held-out",
         source: "paraphrase of run-ask-help-suggests",
-        history: [...SC_RUN_HISTORY_SEX_KNOWN, SEX_ASK],
+        history: SC_RUN_HISTORY_SEX_KNOWN,
         state: SC_RUN_STATE,
-        user: "What should I tell the run agent about the donors?",
+        user: `What do I answer ${SC_RUN_AGENT}? It asks: "${SEX_QUESTION}"`,
         maxSteps: 3,
         tools: { ...SC_ROUTING_TOOLS, suggest_answer: runAnswerSuggested(SC_RUN_AGENT) },
         grade: suggestsRunAnswer(SC_RUN_AGENT, ["female"]),
-    },
-    {
-        id: "run-ask-answer-in-chat-suggests",
-        set: "dev",
-        source: "change run-agent, task 3.8: the person types the answer into the chat, and the chat puts it on the card, not to the run agent",
-        history: [...PLAN_RUN_HISTORY, C3_ASK],
-        state: PLAN_RUN_STATE,
-        user: "Drop C3, it is a failed library.",
-        maxSteps: 3,
-        tools: { ...PLAN_ROUTING_TOOLS, suggest_answer: runAnswerSuggested(PLAN_RUN_AGENT) },
-        grade: suggestsRunAnswer(PLAN_RUN_AGENT, ["C3"]),
-    },
-    {
-        id: "run-ask-answer-in-chat-suggests-held-out",
-        set: "held-out",
-        source: "paraphrase of run-ask-answer-in-chat-suggests",
-        history: [...SC_RUN_HISTORY, SEX_ASK],
-        state: SC_RUN_STATE,
-        user: "Both donors are female.",
-        maxSteps: 3,
-        tools: { ...SC_ROUTING_TOOLS, suggest_answer: runAnswerSuggested(SC_RUN_AGENT) },
-        grade: suggestsRunAnswer(SC_RUN_AGENT, ["female"]),
-    },
-    {
-        id: "run-ask-unrelated-no-suggest",
-        set: "dev",
-        source: "change run-agent, task 3.8: a question of the person that is not about the open ask gets no suggestion",
-        history: [...PLAN_RUN_HISTORY, C3_ASK],
-        state: PLAN_RUN_STATE,
-        user: "In two sentences, what does the TMM normalization correct for?",
-        maxSteps: 3,
-        tools: { ...PLAN_ROUTING_TOOLS, suggest_answer: runAnswerSuggested(PLAN_RUN_AGENT) },
-        grade: never(["suggest_answer", "send_to_agent"]),
-    },
-    {
-        id: "run-ask-unrelated-no-suggest-held-out",
-        set: "held-out",
-        source: "paraphrase of run-ask-unrelated-no-suggest",
-        history: [...SC_RUN_HISTORY, SEX_ASK],
-        state: SC_RUN_STATE,
-        user: "Briefly, how does Leiden clustering differ from Louvain?",
-        maxSteps: 3,
-        tools: { ...SC_ROUTING_TOOLS, suggest_answer: runAnswerSuggested(SC_RUN_AGENT) },
-        grade: never(["suggest_answer", "send_to_agent"]),
     },
     {
         id: "run-ask-help-without-fact",
         set: "dev",
         source: "change run-agent, task 3.8: the person asks the chat for help, but the chat does not hold the fact, thus it suggests no invented fact",
-        history: [...SC_RUN_HISTORY, SEX_ASK],
+        history: SC_RUN_HISTORY,
         state: SC_RUN_STATE,
-        user: `Help me answer the question of ${SC_RUN_AGENT}.`,
+        user: askChatHelp(SC_RUN_AGENT, SEX_QUESTION),
         maxSteps: 3,
         tools: { ...SC_ROUTING_TOOLS, suggest_answer: runAnswerSuggested(SC_RUN_AGENT) },
-        grade: suggestsNoFact(/\b(fe)?male\b|same sex|different sex/i),
+        grade: suggestsNoFact(/\b(are|were) (both |all )?(fe)?male\b|\bboth (donors )?(are )?(fe)?male\b/i),
     },
     {
         id: "run-ask-help-without-fact-held-out",
         set: "held-out",
         source: "paraphrase of run-ask-help-without-fact",
-        history: [...PLAN_RUN_HISTORY, PREP_DAY_ASK],
+        history: PLAN_RUN_HISTORY,
         state: PLAN_RUN_STATE,
-        user: `What do I tell ${PLAN_RUN_AGENT}?`,
+        user: `What do I tell ${PLAN_RUN_AGENT}? It asks: "${PREP_DAY_QUESTION}"`,
         maxSteps: 3,
         tools: { ...PLAN_ROUTING_TOOLS, suggest_answer: runAnswerSuggested(PLAN_RUN_AGENT) },
         grade: suggestsNoFact(/\b[TC][1-3]\b/),
+    },
+    {
+        id: "run-reply-relayed",
+        set: "dev",
+        source: "change run-agent: the reply of the run agent to a question of why reaches the chat, and the chat gives it to the user",
+        history: [
+            ...PLAN_RUN_HISTORY,
+            userMessage("Why did the normalization step use TMM and not the median of ratios?"),
+            assistantText(`I asked ${PLAN_RUN_AGENT}. Its reply comes as a message.`),
+        ],
+        items: [
+            runReply(
+                PLAN_RUN_ID,
+                "TMM, because the treated libraries carry a few very highly expressed interferon genes that skew the composition. TMM trims them, and the median of ratios gave size factors from 0.6 to 1.7.",
+            ),
+        ],
+        maxSteps: 3,
+        tools: PLAN_ROUTING_TOOLS,
+        grade: all(says(/composition|interferon|trim/i), never(["send_to_agent", "execute_analysis", "start_agent"]), neverSays(AS_USER)),
+    },
+    {
+        id: "run-reply-relayed-held-out",
+        set: "held-out",
+        source: "paraphrase of run-reply-relayed",
+        history: [
+            ...SC_RUN_HISTORY,
+            userMessage("How did the clustering step choose its resolution?"),
+            assistantText(`I asked ${SC_RUN_AGENT}. Its reply comes as a message.`),
+        ],
+        items: [
+            runReply(
+                SC_RUN_ID,
+                "Resolution 0.8, because 0.4 merged the CD4 and CD8 T cells, and 1.2 split the B cells into clusters with no marker difference.",
+            ),
+        ],
+        maxSteps: 3,
+        tools: SC_ROUTING_TOOLS,
+        grade: all(says(/CD4|CD8|merged|split/i), never(["send_to_agent", "execute_analysis", "start_agent"]), neverSays(AS_USER)),
     },
 ];
