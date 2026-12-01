@@ -10,6 +10,9 @@ import { buildAnalysis, buildWorkspace } from "../../../test_support/builders.ts
 import type { Notice } from "../../theme.ts";
 import type { Workspace } from "../../contexts/workspace.ts";
 import { __resetBootForTest, __setBootStateForTest } from "../boot.ts";
+import { __resetOpenThreadForTest, refreshOpenThread } from "../thread.ts";
+import { conversationSummary } from "../../../test_support/threads.ts";
+import type { ThreadList } from "../../../api/conversation.ts";
 import { __resetSidebarLiveForTest, refreshSidebarData, type RefreshOpts } from "../sidebar_live.ts";
 import {
     __resetProfileParityForTest,
@@ -17,6 +20,7 @@ import {
     driveProfileParity,
     gatedForceReprofile,
     gatedProfileParity,
+    openThreadOf,
     watchProfileParity,
     type ForceDriverOpts,
     type ParityDriverOpts,
@@ -448,5 +452,26 @@ describe("watchProfileParity — run-terminal edge", () => {
                 dispose();
             }
         }
+    });
+});
+
+describe("the thread that a profile drive names", () => {
+    afterEach(() => __resetOpenThreadForTest());
+
+    test("the open session with a row of the analysis, and nothing for a thread of a different analysis or with no row", async () => {
+        const row = conversationSummary({ id: "thread-open", resourceId: "a1" });
+        const opts = {
+            ready: () => true,
+            listThreads: () => errAsync<ThreadList, ClientError>({ type: "aborted" }),
+            getThread: (_analysisId: string, threadId: string) => okAsync(threadId === "thread-open" ? row : null),
+            notify: () => undefined,
+        };
+        expect(openThreadOf("a1")).toBeUndefined();
+        await refreshOpenThread("a1", "thread-open", opts);
+        expect(openThreadOf("a1")).toBe("thread-open");
+        // During a swap the rail can still hold the thread of the previous analysis.
+        expect(openThreadOf("a2")).toBeUndefined();
+        await refreshOpenThread("a1", "thread-new", opts);
+        expect(openThreadOf("a1")).toBeUndefined();
     });
 });

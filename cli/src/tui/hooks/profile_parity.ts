@@ -4,6 +4,7 @@ import type { ResultAsync } from "neverthrow";
 import type { ChatContext, DataProfileState, ProfileOutcome, ProfileRerunResult } from "../../api/runs.ts";
 import { describeClientError, type ClientError } from "../../client/api.ts";
 import { fetchChatContext, rerunDataProfile } from "../../client/runs.ts";
+import { openThread } from "./thread.ts";
 import { GLYPHS } from "../../lib/design_system.ts";
 import type { Analysis } from "../../types/analysis.ts";
 import type { Notice } from "../theme.ts";
@@ -170,6 +171,16 @@ function couldNotStartNotice(analysis: Analysis, reason: string): Notice {
 }
 
 /**
+ * The open session when it is a thread of the analysis with a row, else `undefined`. The profile that a drive starts
+ * for it ends with an item in its inbox. During a swap the rail can still hold a thread of the previous analysis,
+ * which the drive of the new analysis must not name.
+ */
+export function openThreadOf(analysisId: string): string | undefined {
+    const snapshot = openThread();
+    return snapshot.kind === "loaded" && snapshot.thread.resourceId === analysisId ? snapshot.thread.id : undefined;
+}
+
+/**
  * The parity driver's effectful edges, injectable so the outcome→side-effect mapping is unit-testable
  * offline. Production callers omit the argument and get the real edges.
  */
@@ -183,7 +194,7 @@ export type ParityDriverOpts = {
 };
 
 const DEFAULT_PARITY_DRIVER_OPTS: ParityDriverOpts = {
-    check: (analysisId) => fetchChatContext(analysisId),
+    check: (analysisId) => fetchChatContext(analysisId, openThreadOf(analysisId)),
     refreshSidebar: refreshSidebarData,
     notify,
 };
@@ -286,7 +297,7 @@ export type ForceDriverOpts = {
 };
 
 const DEFAULT_FORCE_DRIVER_OPTS: ForceDriverOpts = {
-    force: (analysisId) => rerunDataProfile(analysisId),
+    force: (analysisId) => rerunDataProfile(analysisId, openThreadOf(analysisId)),
     refreshSidebar: refreshSidebarData,
     notify,
 };

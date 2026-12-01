@@ -39,7 +39,7 @@ export const DEFAULT_PROFILE_RUN_OPTS: ProfileRunOpts = { client: DEFAULT_CLIENT
 export async function profileRun(analysis: AnalysisTarget, opts: ProfileRunOpts = DEFAULT_PROFILE_RUN_OPTS): Promise<void> {
     intro(`inflexa profile — ${analysis.name}`);
 
-    const outcome = (await rerunDataProfile(analysis.id, opts.client)).match(
+    const outcome = (await rerunDataProfile(analysis.id, undefined, opts.client)).match(
         (body) => body.outcome,
         (e) => fail(`Could not start profiling — ${describeClientError(e)}`),
     );
