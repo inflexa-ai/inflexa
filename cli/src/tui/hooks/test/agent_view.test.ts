@@ -12,12 +12,14 @@ const SOURCE = { agentId: "planner", callPath: ["chat", "planner"] };
 afterEach(() => closeAgentView());
 
 /** A fake server whose first stream is a channel, and which records each stream that the view opens. */
-function fakeStreams(): { opts: AgentViewOpts; channel: ReturnType<typeof channelOf<ThreadStreamEvent>>; opened: string[] } {
+function fakeStreams(): { opts: AgentViewOpts; channel: ReturnType<typeof channelOf<ThreadStreamEvent>>; opened: string[]; waits: number[] } {
     const channel = channelOf<ThreadStreamEvent>();
     const opened: string[] = [];
+    const waits: number[] = [];
     return {
         channel,
         opened,
+        waits,
         opts: {
             streamFromStart: (_analysisId, threadId) => {
                 opened.push(`start:${threadId}`);
@@ -28,8 +30,8 @@ function fakeStreams(): { opts: AgentViewOpts; channel: ReturnType<typeof channe
                 return errAsync({ type: "aborted" });
             },
             // The first wait ends at once. Each later wait ends at the close, thus a failed open does not spin.
-            sleep: (_ms, signal) =>
-                opened.length < 2
+            sleep: (ms, signal) =>
+                waits.push(ms) && opened.length < 2
                     ? Promise.resolve()
                     : new Promise((resolve) => {
                           signal.addEventListener("abort", () => resolve(), { once: true });
@@ -86,13 +88,16 @@ describe("the conversation of an agent instance", () => {
     });
 
     test("a break opens the stream again after the last event, and a close clears the view", async () => {
-        const { opts, channel, opened } = fakeStreams();
+        const { opts, channel, opened, waits } = fakeStreams();
         const reading = openAgentView(AID, planner, opts);
         await channel.send({ type: "turn-started", turnId: "turn-1", origin: "notification", openedAt: "2026-12-01T10:00:00.000Z", cursor: "c7" });
         channel.close();
         // The second open fails as aborted, and the loop waits, then opens again from the same cursor.
         while (opened.length < 2) await Promise.sleep(0);
         expect(opened.slice(0, 2)).toEqual(["start:planner-1", "after:planner-1:c7"]);
+        // The wait doubles after each break in a row, the same as the stream of the chat.
+        while (waits.length < 2) await Promise.sleep(0);
+        expect(waits).toEqual([1_000, 2_000]);
         closeAgentView();
         await reading;
         expect(viewedAgent()).toBeNull();

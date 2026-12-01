@@ -3,10 +3,10 @@ import { createSignal } from "solid-js";
 import { createStore, produce } from "solid-js/store";
 
 import type { AgentInstance, ThreadStreamEvent, ThreadTurnOutcome } from "../../api/conversation.ts";
-import { describeClientError, type ClientError } from "../../client/api.ts";
+import { describeClientError, streamRetryDelayMs, type ClientError } from "../../client/api.ts";
 import { streamThread, streamThreadFromStart } from "../../client/conversation.ts";
 import { getLogger } from "../../lib/log.ts";
-import { runAfter } from "../../lib/timer.ts";
+import { sleepUntilAbort } from "../../lib/timer.ts";
 
 // The read-only conversation of one agent instance, which the main view shows in place of the chat. The stream of
 // the instance thread is its one source: the stored display of an instance turn holds no message, and its sub-agent
@@ -63,26 +63,8 @@ export type AgentViewOpts = {
 export const DEFAULT_AGENT_VIEW_OPTS: AgentViewOpts = {
     streamFromStart: (analysisId, threadId, signal) => streamThreadFromStart(analysisId, threadId, signal),
     streamAfter: (analysisId, threadId, after, signal) => streamThread(analysisId, threadId, after, signal),
-    sleep: (ms, signal) =>
-        new Promise((resolve) => {
-            if (signal.aborted) {
-                resolve();
-                return;
-            }
-            const stop = runAfter(ms, () => resolve(), { unref: true });
-            signal.addEventListener(
-                "abort",
-                () => {
-                    stop();
-                    resolve();
-                },
-                { once: true },
-            );
-        }),
+    sleep: (ms, signal) => sleepUntilAbort(ms, signal),
 };
-
-/** The wait before the stream opens again after a break. */
-const RETRY_MS = 2_000;
 
 let controller: AbortController | null = null;
 
@@ -99,6 +81,7 @@ export async function openAgentView(analysisId: string, agent: AgentInstance, op
     // A function and not an inline test: a close changes the signal during each await below.
     const stopped = (): boolean => signal.aborted;
     let cursor: string | null = null;
+    let breaks = 0;
     while (!stopped()) {
         const after: string | null = cursor;
         const opened: Result<AsyncGenerator<Result<ThreadStreamEvent, ClientError>>, ClientError> = after === null
@@ -108,6 +91,7 @@ export async function openAgentView(analysisId: string, agent: AgentInstance, op
             for await (const event of opened.value) {
                 if (stopped()) return;
                 if (event.isErr()) continue;
+                breaks = 0;
                 applyAgentEvent(event.value);
                 cursor = event.value.cursor;
             }
@@ -115,7 +99,8 @@ export async function openAgentView(analysisId: string, agent: AgentInstance, op
             getLogger("chat").debug({ threadId: agent.threadId, err: describeClientError(opened.error) }, "the stream of the agent could not open");
         }
         if (stopped()) return;
-        await opts.sleep(RETRY_MS, signal);
+        breaks += 1;
+        await opts.sleep(streamRetryDelayMs(breaks), signal);
     }
 }
 

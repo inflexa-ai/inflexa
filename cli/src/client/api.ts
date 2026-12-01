@@ -154,6 +154,15 @@ export function request<T>(method: HttpMethod, path: string, req: ApiRequest = {
     );
 }
 
+/** The first wait before a broken stream opens again, and the longest one. The wait doubles between the two. */
+const STREAM_RETRY_FIRST_MS = 1_000;
+const STREAM_RETRY_MAX_MS = 10_000;
+
+/** The wait before a stream opens again after `breaks` breaks in a row: 1 s, 2 s, 4 s, up to 10 s. */
+export function streamRetryDelayMs(breaks: number): number {
+    return Math.min(STREAM_RETRY_MAX_MS, STREAM_RETRY_FIRST_MS * 2 ** Math.max(0, breaks - 1));
+}
+
 /**
  * Open an SSE response of the local server, and give its frames as they arrive.
  *
