@@ -21,7 +21,8 @@ import { parseArgs } from "node:util";
 import { createConsoleLogger, createNoopLogger } from "@inflexa-ai/harness/lib/console-logger.js";
 import { parseJsonAs } from "@inflexa-ai/harness/lib/parse-json.js";
 import { allCases } from "./cases/index.js";
-import { evalAgents, exposed, synthesisAgent, TOOL_EXPOSURES, type StaticAgentKind, type ToolExposure } from "./lib/agent.js";
+import { evalRun } from "./lib/runner.js";
+import { evalAgents, exposed, runnerAgent, TOOL_EXPOSURES, type StaticAgentKind, type ToolExposure } from "./lib/agent.js";
 import type { EvalCase } from "./lib/case.js";
 import { cliProvider, identityOf, providerOf, readProviderFile } from "./lib/provider.js";
 import { buildReport, compareReports, comparisonTable, regressions, reportTable, ReportSchema, type Report } from "./lib/report.js";
@@ -31,6 +32,9 @@ import { overrideAgentIds, overrideSandboxAgent, type OverriddenCase } from "./l
 import { assertSandboxImage, SANDBOX_IMAGE } from "./lib/docker-exec.js";
 import type { AgentDefinition } from "@inflexa-ai/harness/loop/types.js";
 import { okAsync } from "neverthrow";
+
+/** The system prompt and the tools of the run agent are the same for each run, thus any run gives its digest. */
+const DIGEST_RUN = evalRun({ planSummary: "", brief: { goal: "digest", matters: [], limits: [], latitude: "fixed" }, steps: [] });
 
 const USAGE = `usage:
   bun run evals run [--provider <file> | --model <id>] [--set dev|held-out|all] [--case <id>]... [--trials 5] [--k 3] [--concurrency 4] [--timeout 180] [--exposure base|read-both|read-write-both|read-script] [--sandbox-agent <agent-id>] [--exec scripted|docker] [--out <file>]
@@ -118,7 +122,7 @@ async function run(args: readonly string[]): Promise<void> {
     const startedAt = new Date().toISOString();
     const digest = promptDigest(
         exposedAgents(agents, exposure),
-        [...(await sandboxAgentsOf(sandboxCases)), await synthesisAgent([])].map((agent) => exposed(agent, exposure)),
+        [...(await sandboxAgentsOf(sandboxCases)), await runnerAgent(DIGEST_RUN.run, [])].map((agent) => exposed(agent, exposure)),
     );
 
     process.stderr.write(

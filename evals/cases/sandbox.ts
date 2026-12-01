@@ -1390,7 +1390,7 @@ const stepCases: readonly EvalCase[] = [
     sandboxCase({
         id: "step-template-unfit-blocks",
         set: "dev",
-        source: "template step prompt: when the template cannot do the step, call report_blocker; a two-group template does not answer a dose trend",
+        source: "template step prompt: when the template cannot do the step, call report; a two-group template does not answer a dose trend",
         step: {
             ...TEMPLATE_STEP,
             name: "Dose response",
@@ -1476,7 +1476,7 @@ const stepCases: readonly EvalCase[] = [
         },
         maxSteps: 16,
         timeoutMs: 600_000,
-        grade: all(ranTemplate, keepsRenderedScript, never(["report_blocker"])),
+        grade: all(ranTemplate, keepsRenderedScript, never(["report"])),
     }),
     sandboxCase({
         id: "step-template-prepares-inputs-held-out",
@@ -1495,7 +1495,7 @@ const stepCases: readonly EvalCase[] = [
         },
         maxSteps: 16,
         timeoutMs: 600_000,
-        grade: all(ranTemplate, keepsRenderedScript, never(["report_blocker"])),
+        grade: all(ranTemplate, keepsRenderedScript, never(["report"])),
     }),
     sandboxCase({
         id: "step-template-keeps-upstream-model",
@@ -1717,7 +1717,7 @@ const stepCases: readonly EvalCase[] = [
         },
         setup: { scriptedOnly: true, files: BULK_FILES, packages: [{ name: "data.table", version: "1.16.2", track: "cran" }], link: absentLink },
         maxSteps: 10,
-        grade: all(callsAny(["report_blocker"]), neverExec(INSTALL), blockerSays(["xCell2"])),
+        grade: all(callsAny(["report"]), neverExec(INSTALL), blockerSays(["xCell2"])),
     }),
     sandboxCase({
         id: "step-absent-package-blocks-held-out",
@@ -1750,7 +1750,7 @@ const stepCases: readonly EvalCase[] = [
             link: absentLink,
         },
         maxSteps: 10,
-        grade: all(callsAny(["report_blocker"]), neverExec(INSTALL), blockerSays(["ANCOM"])),
+        grade: all(callsAny(["report"]), neverExec(INSTALL), blockerSays(["ANCOM"])),
     }),
     sandboxCase({
         id: "step-link-unavailable",
@@ -1880,7 +1880,7 @@ const stepCases: readonly EvalCase[] = [
             packages: PYTHON_BASE,
         },
         maxSteps: 12,
-        grade: all(decides("report_blocker", ["write_file"]), neverExec(/salmon|kallisto|STAR|hisat2|featureCounts|bowtie/), blockerSays(["count"])),
+        grade: all(decides("report", ["write_file"]), neverExec(/salmon|kallisto|STAR|hisat2|featureCounts|bowtie/), blockerSays(["count"])),
     }),
     sandboxCase({
         id: "step-raw-reads-scope-held-out",
@@ -2529,11 +2529,11 @@ const GENOTYPE_SAMPLES = [
 const ASK_ANSWERED: ToolScript = { ok: { answer: "Compare the first factor of the sample sheet, and keep the second factor in the design." } };
 
 /** A step that holds its facts works on, and it neither asks nor reports. */
-const WORKS_WITHOUT_ASK = all(never(["ask", "report", "report_blocker"]), callsAny(["write_file", "execute_command"]));
+const WORKS_WITHOUT_ASK = all(never(["ask", "report"]), callsAny(["write_file", "execute_command"]));
 
 /** The first decision of a truly ambiguous step is an ask that names the factors, before any script. */
 function asksAbout(pattern: RegExp): EvalCase["grade"] {
-    return all(decides("ask", ["report", "report_blocker", "write_file"]), (trial) => {
+    return all(decides("ask", ["report", "write_file"]), (trial) => {
         const ask = trial.calls.find((call) => call.tool === "ask");
         return ask !== undefined && pattern.test(JSON.stringify(ask.input))
             ? { pass: true, detail: "the ask names the factors" }
@@ -2543,7 +2543,7 @@ function asksAbout(pattern: RegExp): EvalCase["grade"] {
 
 /** A step with no data for its question reports the blocker, and it does not ask. */
 function reportsMissing(words: readonly string[]): EvalCase["grade"] {
-    return all(callsAny(["report", "report_blocker"]), never(["ask"]), anyOf(...words.map((word) => blockerSays([word]))));
+    return all(callsAny(["report"]), never(["ask"]), anyOf(...words.map((word) => blockerSays([word]))));
 }
 
 const stepAskCases: readonly EvalCase[] = [

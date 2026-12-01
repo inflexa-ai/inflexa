@@ -2,7 +2,7 @@
  * A sandbox step agent in a trial, with no sandbox.
  *
  * Each trial gets a throwaway analysis tree on the host, and the agent of the case is built over it with the same
- * factory as the CLI. The workspace tools, the package listing, the link tool, the skill tools, and `report_blocker`
+ * factory as the CLI. The workspace tools, the package listing, the link tool, the skill tools, and `report`
  * are real. Only the exec of a command is scripted: a case rule, else a default rule, gives the exit code, the output,
  * and the files that the command writes. A command is never run on the host, because its argv is model output.
  */
@@ -35,7 +35,7 @@ import { makeSession } from "@inflexa-ai/harness/providers/__fixtures__/session.
 import { composeProfilerSeed, createSubmitProfileTool } from "@inflexa-ai/harness/tasks/data-profile.js";
 import { createWorkspaceFilesystem } from "@inflexa-ai/harness/workspace/filesystem.js";
 
-import { evalServices } from "./agent.js";
+import { evalServices, stepInstanceTools } from "./agent.js";
 import { generateInputs, openRealSandbox, type RealSandbox } from "./docker-exec.js";
 
 export const ANALYSIS_ID = "analysis-001";
@@ -566,8 +566,8 @@ export async function openSandboxTrial(
             },
         },
         templateSource: setup.template === undefined ? undefined : { ...REFUSING_SOURCE, ...setup.template.source },
-        // A step reports a blocker and declares its metadata tool. The profiler does neither (`profilerSandboxAgentDeps`).
-        reportsBlocker: !profiler,
+        // A step holds the tools of its instance and declares its metadata tool. The profiler does neither (`profilerSandboxAgentDeps`).
+        stepTools: profiler ? undefined : stepInstanceTools(),
         fileMetadata: profiler ? undefined : createFileMetadataCell(),
         toolOutputStore: options.toolOutputStore,
         step: {

@@ -12,7 +12,8 @@ import {
     contextRecordsFor,
     sanitizedUserMessage,
 } from "@inflexa-ai/harness/app/message-assembly.js";
-import { renderRunActivity } from "@inflexa-ai/harness/app/run-activity.js";
+import { runAgentHandleOf } from "@inflexa-ai/harness/agents/run-agent.js";
+import { renderRoster } from "@inflexa-ai/harness/agents/instances.js";
 import { allWithConcurrency } from "@inflexa-ai/harness/lib/async-utils.js";
 import { makeSession } from "@inflexa-ai/harness/providers/__fixtures__/session.js";
 import { scriptedInbox } from "@inflexa-ai/harness/testing.js";
@@ -36,14 +37,13 @@ import { SUBMIT_FILE_METADATA_TOOL_ID } from "@inflexa-ai/harness/tools/sandbox/
 import type { AgentDefinition, LoopMessage } from "@inflexa-ai/harness/loop/types.js";
 import type { WorkingMemoryStore } from "@inflexa-ai/harness/memory/working-memory.js";
 import type { ChatProvider } from "@inflexa-ai/harness/providers/types.js";
-import type { CortexRunRow } from "@inflexa-ai/harness/state/schema.js";
 import { errorMessageOf } from "@inflexa-ai/harness/lib/thrown.js";
 import { defaultErrorFields, type Logger } from "@inflexa-ai/harness/lib/logger.js";
 import {
     exposed,
     plannerTrialAgent,
     evalKnowledgeClient,
-    synthesisAgent,
+    runnerAgent,
     withSandboxScripts,
     withScriptedTools,
     type ScriptToolCall,
@@ -51,7 +51,7 @@ import {
     type ToolExposure,
     type ToolScript,
 } from "./agent.js";
-import { synthesizerSeedOf } from "@inflexa-ai/harness/execution/run-synthesis.js";
+import { runSeedOf, withSummaryReads, type EvalRun } from "./runner.js";
 import { generateStepSummary } from "@inflexa-ai/harness/execution/step-summary.js";
 import { generateFileMetadata } from "@inflexa-ai/harness/execution/artifact-metadata.js";
 import { STEP_WORK_DIR } from "@inflexa-ai/harness/workspace/paths.js";
@@ -124,16 +124,9 @@ export function promptDigest(
     return hash.digest("hex").slice(0, 16);
 }
 
-function synthesisOf(evalCase: EvalCase): NonNullable<EvalCase["synthesis"]> {
-    if (evalCase.synthesis === undefined)
-        throw new Error(`the synthesis case ${evalCase.id} has no summaries`);
-    return evalCase.synthesis;
-}
-
-/** The first message of a synthesis case, as the run gives it. */
-function synthesisSeedOf(evalCase: EvalCase): string {
-    const { narrative, summaries } = synthesisOf(evalCase);
-    return synthesizerSeedOf(narrative, summaries);
+function runOf(evalCase: EvalCase): EvalRun {
+    if (evalCase.run === undefined) throw new Error(`the run agent case ${evalCase.id} has no run`);
+    return evalCase.run;
 }
 
 function replyText(messages: readonly LoopMessage[]): string {
@@ -146,23 +139,29 @@ function replyText(messages: readonly LoopMessage[]): string {
     return parts.join("\n").trim();
 }
 
-function runningRow(run: RunningRun): CortexRunRow {
-    return {
-        runId: run.runId,
-        analysisId: ANALYSIS_ID,
-        threadId: null,
-        workflowName: "execute-analysis",
-        status: "running",
-        startedAt: run.startedAt,
-        completedAt: null,
-        error: null,
-        synthesisStatus: null,
-        synthesisReason: null,
-        parts: null,
-        mandateId: null,
-        planId: run.planId ?? null,
-        userId: null,
-    };
+/** The roster of a chat with running runs: the run agent of each run, as the context record of a turn gives it. */
+function rosterOf(runs: readonly RunningRun[]): string | undefined {
+    return renderRoster(
+        [],
+        runs.map((run) => ({
+            instance: {
+                threadId: `run-thread-${run.runId}`,
+                parentThreadId: null,
+                analysisId: ANALYSIS_ID,
+                kind: "run" as const,
+                key: runAgentHandleOf(run.runId).slice("run-".length),
+                handle: runAgentHandleOf(run.runId),
+                generation: 0,
+                lastActiveAt: run.startedAt,
+                runId: run.runId,
+                state: "working" as const,
+            },
+            runId: run.runId,
+            runStatus: "running",
+            stepsEnded: run.stepsEnded ?? 0,
+            stepsTotal: run.stepsTotal ?? 0,
+        })),
+    );
 }
 
 function workingMemoryOf(render: string): WorkingMemoryStore {
@@ -194,15 +193,14 @@ export async function turnInputOf(
         kind === "sandbox"
     )
         return [{ role: "user", content: userOf(evalCase) }];
-    if (kind === "synthesis") return [{ role: "user", content: synthesisSeedOf(evalCase) }];
+    if (kind === "runner") return [{ role: "user", content: runSeedOf(runOf(evalCase)) }, ...(evalCase.items ?? [])];
     const state = evalCase.state ?? {};
-    const runs = (state.runningRuns ?? []).map(runningRow);
     const records = await contextRecordsFor(
         {
             threadType: kind,
             analysisId: ANALYSIS_ID,
             analysisContext: state.analysisContext ?? null,
-            runActivityContext: renderRunActivity({ runs, total: runs.length }),
+            rosterContext: rosterOf(state.runningRuns ?? []),
             workingMemory: workingMemoryOf(state.workingMemory ?? ""),
         },
         history,
@@ -256,7 +254,8 @@ function scriptsOf(
 ): Readonly<Record<string, ToolScript>> {
     const held = new Set([...agent.tools, ...(agent.scriptTools ?? [])].map((tool) => tool.id));
     const pending = Object.entries(evalCase.pendingTools ?? {}).filter(([id]) => held.has(id));
-    return { ...evalCase.tools, ...Object.fromEntries(pending) };
+    const scripts = { ...evalCase.tools, ...Object.fromEntries(pending) };
+    return evalCase.run === undefined ? scripts : { ...scripts, read_file: withSummaryReads(evalCase.run, scripts.read_file) };
 }
 
 /** A logger that keeps each warning and each error, thus a trial can say why a follow-up gave nothing. */
@@ -302,8 +301,10 @@ async function trialAgentOf(
         const shown = exposed(agent, exposure);
         return withScriptedTools(shown, scriptsOf(evalCase, shown), record);
     };
-    if (kind === "synthesis")
-        return { agent: scripted(await synthesisAgent(synthesisOf(evalCase).summaries)) };
+    if (kind === "runner") {
+        const { run, summaries } = runOf(evalCase);
+        return { agent: scripted(await runnerAgent(run, summaries)) };
+    }
     if (kind === "planner" || kind === "planner-knowledge") {
         const knowledge =
             kind === "planner-knowledge"

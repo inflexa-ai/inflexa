@@ -20,7 +20,9 @@ import { createConversationAgent } from "@inflexa-ai/harness/agents/conversation
 import { createReportSessionAgent } from "@inflexa-ai/harness/agents/report-session-agent.js";
 import { createNoopLogger } from "@inflexa-ai/harness/lib/console-logger.js";
 import { analogyAgentOf } from "@inflexa-ai/harness/tools/research/generate-analogy-report.js";
-import { synthesizerAgentOf } from "@inflexa-ai/harness/execution/run-synthesis.js";
+import { createStepReportTool } from "@inflexa-ai/harness/tools/sandbox/report-blocker.js";
+import { createSubmitStepSummaryTool } from "@inflexa-ai/harness/tools/sandbox/submit-step-summary.js";
+import { runAgentOf, type RunAgentRun, type RunAgentToolDeps } from "@inflexa-ai/harness/agents/run-agent.js";
 import type { StepSummary } from "@inflexa-ai/harness/schemas/step-summary.js";
 import {
     buildPlannerSearchTools,
@@ -81,11 +83,11 @@ export type AgentKind =
     | "planner-knowledge"
     | "report"
     | "analogy"
-    | "synthesis"
+    | "runner"
     | "sandbox";
 
 /** The agents that one composition serves for the whole run. */
-export type StaticAgentKind = Exclude<AgentKind, "sandbox" | "synthesis">;
+export type StaticAgentKind = Exclude<AgentKind, "sandbox" | "runner">;
 
 export const UNSCRIPTED_ERROR = "This tool is not available now.";
 
@@ -306,6 +308,27 @@ function instanceTools(kind: InstanceKind): Tool[] {
     return unusedInstances().toolsFor(instance, { turnId: "eval-turn", generation: 1 });
 }
 
+/** The tools of a step instance, as the step workflow gives them: `ask` and `progress` to the run agent, `report`, and `submit`. */
+export function stepInstanceTools(): Tool[] {
+    const instance = {
+        threadId: "eval-step",
+        parentThreadId: "eval-run",
+        analysisId: "analysis-001",
+        kind: "step" as const,
+        key: "T1S1",
+        handle: "T1S1",
+        generation: 0,
+        lastActiveAt: "2026-12-01T09:00:00.000Z",
+        state: "working" as const,
+    };
+    const step = { runId: "run-001", stepId: "T1S1", latitude: "fixed" as const };
+    return [
+        ...unusedInstances().toolsFor(instance, { turnId: "eval-turn", generation: 1, step }),
+        createStepReportTool(),
+        createSubmitStepSummaryTool(),
+    ];
+}
+
 /** The planner that `start_agent` starts, with the terminal tools of a run with no knowledge answer. */
 export async function plannerAgent(): Promise<AgentDefinition> {
     const deps: GeneratePlanDeps = {
@@ -385,7 +408,7 @@ export async function analogyAgent(): Promise<AgentDefinition> {
     );
 }
 
-/** The read-only workspace of the planner and the synthesizer. Each read tool is scripted, thus nothing below is reached. */
+/** The read-only workspace of the planner and the run agent. Each read tool is scripted, thus nothing below is reached. */
 function evalWorkspace() {
     return {
         workspaceFs: makeFakeWorkspaceFs(),
@@ -395,15 +418,44 @@ function evalWorkspace() {
     };
 }
 
-/** The synthesizer of a run with these step summaries. Its submit tool checks the step ids of the summaries. */
-export async function synthesisAgent(summaries: readonly StepSummary[]): Promise<AgentDefinition> {
-    return synthesizerAgentOf({
-        model: "eval",
-        setup: await builtinSetup("synthesizer"),
-        summaries,
-        toolOutputStore: unusedToolOutputStore,
-        workspace: evalWorkspace(),
+/**
+ * A pool on which the steps of the run ended and the run has no outcome, thus `submit` and `report` of the run agent
+ * run their checks. A write changes nothing, thus a decision records no row.
+ */
+function stepsEndedPool(): ReturnType<typeof createPool> {
+    return Object.assign(unconnectedPool(), {
+        query: (config: string | { readonly text: string }) => {
+            const text = typeof config === "string" ? config : config.text;
+            return Promise.resolve(text.includes("kind = 'run.steps.ended'") ? { rows: [{ ended: 1 }], rowCount: 1 } : { rows: [], rowCount: 0 });
+        },
     });
+}
+
+/** The run agent of a run, after the steps ended. Its `submit` checks a synthesis against these step summaries. */
+export async function runnerAgent(run: RunAgentRun, summaries: readonly StepSummary[]): Promise<AgentDefinition> {
+    const deps: RunAgentToolDeps = {
+        pool: stepsEndedPool(),
+        kinds: defaultKindRegistry(),
+        watches: { watch: refuse },
+        instances: unusedInstances(),
+        wake: refuse,
+    };
+    const instance = {
+        threadId: `eval-run-${run.runId}`,
+        parentThreadId: null,
+        analysisId: run.analysisId,
+        kind: "run" as const,
+        key: run.handle.slice("run-".length),
+        handle: run.handle,
+        generation: 0,
+        lastActiveAt: "2026-12-01T09:00:00.000Z",
+        runId: run.runId,
+        state: "working" as const,
+    };
+    return runAgentOf(
+        { model: "eval", setup: await builtinSetup("run"), workspace: evalWorkspace(), toolOutputStore: unusedToolOutputStore },
+        { deps, turn: { instance, run, turnId: "eval-turn" }, inputs: () => Promise.resolve({ summaries, methods: [] }) },
+    );
 }
 
 /** The agent of each kind. */
@@ -476,7 +528,8 @@ const SANDBOX_REAL_TOOLS = new Set([
     "link_packages",
     "skill_search",
     "skill_read",
-    "report_blocker",
+    "report",
+    "submit",
     "run_template",
     "read_tool_output",
     "submit_file_metadata",

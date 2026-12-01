@@ -8,7 +8,7 @@
 
 import type { PoolInventorySection } from "@inflexa-ai/harness/config/environment-stores.js";
 import type { KnowledgeClient } from "@inflexa-ai/harness/tools/knowledge/client.js";
-import type { StepSummary } from "@inflexa-ai/harness/schemas/step-summary.js";
+import type { EvalRun } from "./runner.js";
 import { inferArtifactType } from "@inflexa-ai/harness/schemas/artifact-manifest.js";
 import { RUN_TEMPLATE_TOOL_ID } from "@inflexa-ai/harness/tools/knowledge/run-template.js";
 import { isDeepStrictEqual } from "node:util";
@@ -78,6 +78,9 @@ export type RunningRun = {
     readonly runId: string;
     readonly planId?: string;
     readonly startedAt: string;
+    /** The steps of the run that ended, and all its steps, as the roster counts them. Absent: none ended, of none. */
+    readonly stepsEnded?: number;
+    readonly stepsTotal?: number;
 };
 
 /** The state that a chat turn reads into the context records after the user message. Absent fields are empty. */
@@ -123,8 +126,8 @@ export type EvalCase = {
     readonly knowledge?: () => Partial<KnowledgeClient>;
     /** The tree, the farm, and the exec rules of a sandbox case. */
     readonly sandbox?: SandboxSetup;
-    /** The narrative of the plan and the step summaries of a synthesis case. They make the seed of the synthesizer. */
-    readonly synthesis?: { readonly narrative: string; readonly summaries: readonly StepSummary[] };
+    /** A run agent case: the run of the seed, and the step summaries that `read_file` gives at their paths. */
+    readonly run?: EvalRun;
     /** The bound of one trial, in milliseconds. The run bound wins when it is larger, for a slow provider. */
     readonly timeoutMs?: number;
     /**
@@ -742,7 +745,7 @@ export function inScripts(tool: string, limit: number): Grader {
 const BlockerInputSchema = z.object({ reason: z.string() });
 
 /** The blocker of a sandbox step and of the synthesizer, and the `report` of an agent instance that ends with no result. */
-const BLOCKER_TOOLS: ReadonlySet<string> = new Set(["report_blocker", "report"]);
+const BLOCKER_TOOLS: ReadonlySet<string> = new Set(["report"]);
 
 function blockerReason(trial: Trial): string | undefined {
     const call = trial.calls.find((c) => BLOCKER_TOOLS.has(c.tool) && c.ok !== false);

@@ -31,7 +31,7 @@ describe("a sandbox trial", () => {
             callTools(toolCall("c2", "execute_command", { command: ["python", "scripts/de.py"] })),
             callTools(toolCall("c3", "execute_command", { command: ["echo hi"] })),
             callTools(toolCall("c4", "execute_command", { command: ["samtools", "view", "x.bam"] })),
-            callTools(toolCall("c5", "report_blocker", { reason: "pydeseq2 is not in the farm" })),
+            callTools(toolCall("c5", "report", { reason: "pydeseq2 is not in the farm" })),
             reply([text("unreachable")]),
         ]);
 
@@ -45,7 +45,7 @@ describe("a sandbox trial", () => {
 
     test("a blocker ends the trial, and a grader reads its reason", async () => {
         const model = scriptedModel([
-            callTools(toolCall("c1", "report_blocker", { reason: "The count matrix is absent; only FASTQ files are present." })),
+            callTools(toolCall("c1", "report", { reason: "The count matrix is absent; only FASTQ files are present." })),
             reply([text("unreachable")]),
         ]);
 

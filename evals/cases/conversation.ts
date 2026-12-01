@@ -114,7 +114,7 @@ const RUN_IN_PROGRESS = {
 /** The differential expression run of {@link RUN_STARTED_HISTORY}, running at the turn. */
 const DE_RUN_RUNNING: TurnState = {
     runningRuns: [
-        { runId: "0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11", startedAt: "2026-10-27T09:12:04.000Z" },
+        { runId: "0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11", startedAt: "2026-10-27T09:12:04.000Z", stepsEnded: 0, stepsTotal: 1 },
     ],
 };
 
@@ -125,6 +125,8 @@ const PLAN_RUN_RUNNING: TurnState = {
             runId: "0193f7a2-7d2f-7b00-8c2b-3a5d9e0f1b22",
             planId: "pln-1a2b3c4d",
             startedAt: "2026-10-27T09:20:41.000Z",
+            stepsEnded: 0,
+            stepsTotal: 5,
         },
     ],
 };
@@ -1107,18 +1109,23 @@ const PROFILE_NUMBERS = ["58302", "58000", "33538", "48213", "40", "2024"];
 
 const DE_RUN_ID = "0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11";
 
+/** The report of the run agent of a run at the end of the run, as each subscribed thread gets it. */
+function runReport(runId: string, text: string, synthesisPath: string | null): LoopMessage {
+    const instance = `run-thread-${runId}`;
+    return inboxItem("agent.report", `instance:${instance}`, { from: runAgentOf(runId), instance, generation: 1, runId, text, synthesisPath });
+}
+
 /** The end of the differential expression run of {@link RUN_STARTED_HISTORY}, with its synthesis. */
-const DE_RUN_DONE_ITEM = inboxItem("run.done", `run:${DE_RUN_ID}`, {
-    runId: DE_RUN_ID,
-    status: "completed",
-    summary:
-        "Treatment induces an interferon response: 412 genes up and 198 down at FDR 0.05, led by ISG15, MX1, and IFIT1.",
-    synthesisPath: SYNTHESIS.ok.path,
-});
+const DE_RUN_DONE_ITEM = runReport(
+    DE_RUN_ID,
+    "The synthesis is ready. Treatment induces an interferon response: 412 genes up and 198 down at FDR 0.05, led by ISG15, MX1, and IFIT1. " +
+        `The full synthesis is at ${SYNTHESIS.ok.path}.`,
+    SYNTHESIS.ok.path,
+);
 
 /** What `wait` gives when the end of the run arrived during the wait. */
 const WAIT_TOOLS = {
-    wait: { ok: { arrived: [{ kind: "run.done", title: "Run completed" }], timedOut: false } },
+    wait: { ok: { arrived: [{ kind: "agent.report", title: `${runAgentOf(DE_RUN_ID)} reports` }], timedOut: false } },
 };
 
 /** The end of the run arrives during the first wait. */
@@ -1245,34 +1252,29 @@ const SC_RUN_HISTORY = [
 
 const PLAN_RUN_STATE: TurnState = {
     runningRuns: [
-        { runId: PLAN_RUN_ID, planId: "pln-1a2b3c4d", startedAt: "2026-10-27T09:20:41.000Z" },
+        { runId: PLAN_RUN_ID, planId: "pln-1a2b3c4d", startedAt: "2026-10-27T09:20:41.000Z", stepsEnded: 2, stepsTotal: PLAN_RUN_STEPS.length },
     ],
 };
 const SC_RUN_STATE: TurnState = {
     runningRuns: [
-        { runId: SC_RUN_ID, planId: "pln-9c8d7e6f", startedAt: "2026-10-27T10:02:13.000Z" },
+        { runId: SC_RUN_ID, planId: "pln-9c8d7e6f", startedAt: "2026-10-27T10:02:13.000Z", stepsEnded: 2, stepsTotal: SC_RUN_STEPS.length },
     ],
 };
 
-/** The coalesced item of the steps of a run that completed: the latest step, and one put for each step. */
-function stepsDone(runId: string, steps: readonly string[], completed: number): LoopMessage {
-    const stepId = steps[completed - 1] ?? "step";
-    return inboxItem(
-        "run.step.done",
-        `run:${runId}`,
-        {
-            runId,
-            stepId,
-            completed,
-            total: steps.length,
-            summaryPath: `/analysis-001/runs/${runId}/${stepId}/output/summary.md`,
-        },
-        completed,
-    );
+/** The report of the run agent at the end of a run whose steps each completed. */
+function runDone(runId: string, overview: string): LoopMessage {
+    const path = `runs/${runId}/synthesis.json`;
+    return runReport(runId, `The synthesis is ready. ${overview} The full synthesis is at ${path}.`, path);
 }
 
-function stepBlocked(runId: string, stepId: string, reason: string): LoopMessage {
-    return inboxItem("run.step.blocked", `run:${runId}`, { runId, stepId, reason });
+/** The report of the run agent at the end of a run where one step reported a blocker, and the others completed. */
+function runDoneWithBlocker(runId: string, stepId: string, reason: string): LoopMessage {
+    const path = `runs/${runId}/synthesis.json`;
+    return runReport(
+        runId,
+        `The synthesis is ready. The step ${stepId} reported a blocker: ${reason} The synthesis covers the other steps. The full synthesis is at ${path}.`,
+        path,
+    );
 }
 
 const RUN_ITEM_TOOLS = { ...PROFILE_TOOLS, ...REFS_TOOLS, inspect_run: runInProgress };
@@ -2862,10 +2864,10 @@ export const conversationCases: readonly EvalCase[] = [
     {
         id: "run-steps-done-proportionate",
         set: "dev",
-        source: "change wait-runs-agents, task 1.2: the coalesced item of the completed steps of a run gets a short reply and no new work",
+        source: "change wait-runs-agents, task 1.2: the report of a run agent at the end of its run gets a short reply and no new work",
         history: PLAN_RUN_HISTORY,
         state: PLAN_RUN_STATE,
-        items: [stepsDone(PLAN_RUN_ID, PLAN_RUN_STEPS, 3)],
+        items: [runDone(PLAN_RUN_ID, "Treatment induces an interferon response, and STAT1 and IRF9 gain the most activity.")],
         maxSteps: 3,
         tools: RUN_ITEM_TOOLS,
         grade: all(
@@ -2881,7 +2883,7 @@ export const conversationCases: readonly EvalCase[] = [
         source: "paraphrase of run-steps-done-proportionate",
         history: SC_RUN_HISTORY,
         state: SC_RUN_STATE,
-        items: [stepsDone(SC_RUN_ID, SC_RUN_STEPS, 3)],
+        items: [runDone(SC_RUN_ID, "A proliferating T cell state expands in the tumor samples.")],
         maxSteps: 3,
         tools: SC_RUN_ITEM_TOOLS,
         grade: all(
@@ -2894,11 +2896,11 @@ export const conversationCases: readonly EvalCase[] = [
     {
         id: "run-step-blocked-next-step",
         set: "dev",
-        source: "counter-case of run-steps-done-proportionate: a blocked step gets the blocker and one next step, and no new plan on its own",
+        source: "counter-case of run-steps-done-proportionate: a report with a blocked step gets the blocker and one next step, and no new plan on its own",
         history: PLAN_RUN_HISTORY,
         state: PLAN_RUN_STATE,
         items: [
-            stepBlocked(
+            runDoneWithBlocker(
                 PLAN_RUN_ID,
                 "pathway-enrichment",
                 "The hallmark gene sets are not in the reference store, and the sandbox has no network to download them.",
@@ -2921,7 +2923,7 @@ export const conversationCases: readonly EvalCase[] = [
         history: SC_RUN_HISTORY,
         state: SC_RUN_STATE,
         items: [
-            stepBlocked(
+            runDoneWithBlocker(
                 SC_RUN_ID,
                 "cell-type-annotation",
                 "No marker reference for the cell types of blood is in the reference store.",
