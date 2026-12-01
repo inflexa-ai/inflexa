@@ -30,13 +30,18 @@ export type RunAgentChatItemPayload = {
 };
 
 /**
- * `agent.ask` of a run agent: the open question. Only a `wake` subscription wakes. An ask with a fallback carries the
- * answer that applies (`fallback`: its text, or the words "accept the blocker") and the deadline (`fallbackAt`, ISO 8601).
+ * `agent.ask` of a run agent: the open question to the person. It wakes no chat, because the person answers it. An ask
+ * with a fallback carries the answer that applies (`fallback`: its text, or the words "accept the blocker") and the
+ * deadline (`fallbackAt`, ISO 8601).
  */
 export type RunAgentAskPayload = RunAgentChatItemPayload & {
     readonly askId: string;
     readonly question: string;
+    /** The choices of the answer. Empty when the person writes the answer. */
+    readonly options: { id: string; label: string }[];
     readonly fallback?: string;
+    /** The option that the fallback picks. */
+    readonly fallbackOption?: string;
     readonly fallbackAt?: string;
 };
 

@@ -11,7 +11,6 @@
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
-import { runOutside } from "../background/promote.js";
 import type { ThreadWatches } from "../app/thread-stream.js";
 import type { RoleSetup } from "../catalog/equip.js";
 import { buildDataProfileOrientation } from "../app/data-profile-orientation.js";
@@ -45,6 +44,7 @@ import { defineTool, type Tool, type ToolError } from "../tools/define-tool.js";
 import { terminalTextSchema } from "../tools/terminal-text.js";
 import type { ScriptRuntime } from "../tools/script/run-script.js";
 import { waitForAnswerItem, type AgentInstances } from "./instances.js";
+import type { RunAskDetail, RunAskOption } from "./run-asks.js";
 
 /** The catalog agent of the run agent, and the agent id of the synthesis row of a run. */
 export const RUN_AGENT_ID = "runner";
@@ -193,10 +193,6 @@ function okString(): ReturnType<typeof tryQuery<string[]>> {
     return tryQuery("runAgent.none", () => Promise.resolve<string[]>([]));
 }
 
-async function wakeAll(deps: RunAgentToolDeps, threads: readonly string[]): Promise<void> {
-    for (const threadId of threads) await runOutside(() => deps.wake(threadId)).catch(() => undefined);
-}
-
 /** The latitude refusal of a departure. */
 function latitudeRefusal(latitude: Latitude): ToolError | undefined {
     return latitude === "fixed"
@@ -273,15 +269,46 @@ function createSendToStepTool(deps: RunAgentToolDeps, turn: RunAgentTurnContext)
     });
 }
 
+const OptionSchema = z.object({
+    id: z.string().min(1).describe("A short id, for example a or b."),
+    label: z.string().min(1).describe("The answer that the option gives, in the words that you get back."),
+});
+
 const FallbackSchema = z.object({
     kind: z
-        .enum(["accept_blocker", "answer"])
-        .describe("accept_blocker: the step that asked stops, and the run continues without it. answer: the text below is the answer."),
+        .enum(["accept_blocker", "answer", "option"])
+        .describe(
+            "accept_blocker: the step that asked stops, and the run continues without it. answer: the text below is the answer. option: the option below.",
+        ),
     text: z.string().min(1).optional().describe("The answer that applies when nobody answers. Required for kind answer."),
+    option: z.string().min(1).optional().describe("The id of the option that applies when nobody answers. Required for kind option."),
     departure: DepartureSchema.optional().describe("The change of a setting or a method that the fallback answer makes. Only the latitude adapt permits one."),
 });
 
-/** `ask` of the run agent: one question to each subscribed chat, with an optional fallback at a deadline. */
+type Fallback = z.infer<typeof FallbackSchema>;
+
+/** The text of a fallback, as the run agent gets it back and as the person sees it, or the error of a fallback that the ask cannot take. */
+function fallbackTextOf(fallback: Fallback, options: readonly RunAskOption[]): { readonly text: string } | { readonly error: string } {
+    switch (fallback.kind) {
+        case "accept_blocker":
+            return { text: "accept the blocker" };
+        case "answer":
+            return fallback.text === undefined ? { error: "A fallback of the kind answer needs text." } : { text: fallback.text };
+        case "option": {
+            const option = options.find((candidate) => candidate.id === fallback.option);
+            return option === undefined ? { error: "A fallback of the kind option needs the id of an option of the ask." } : { text: option.label };
+        }
+        default: {
+            const exhaustive: never = fallback.kind;
+            throw new Error(`unknown fallback: ${JSON.stringify(exhaustive)}`);
+        }
+    }
+}
+
+/**
+ * `ask` of the run agent: one question to the person, with optional options and an optional fallback at a deadline. The
+ * subscribed chats show it, and none of them wakes for it, because the person answers it, not a chat.
+ */
 function createRunAskTool(deps: RunAgentToolDeps, turn: RunAgentTurnContext): Tool {
     const { instance, run } = turn;
     const fallbackMs = (deps.askFallbackSeconds ?? DEFAULT_RUN_ASK_FALLBACK_SECONDS) * 1000;
@@ -289,25 +316,28 @@ function createRunAskTool(deps: RunAgentToolDeps, turn: RunAgentTurnContext): To
         id: RUN_ASK_TOOL_ID,
         inline: true,
         description:
-            "Ask the chats of this run one question that needs a person: a fact about the samples or the study that only the user knows, or a choice that changes what the user gets. " +
-            "Answer each other question of a step yourself with send_to_agent, from the brief, the plan, and the results of the other steps. " +
+            "Ask the user one question that needs a person: a fact about the samples or the study that only the user knows, or a choice that changes what the user gets. " +
+            "You are the buffer of the run: answer each other question of a step yourself with send_to_agent, from the brief, the plan, and the results of the other steps. " +
+            "Give `options` when the answer is one of a few choices: the user picks one or writes an answer. " +
             "Give a `fallback` when you can pick a safe answer within your latitude: the call gives the fallback when nobody answers in time. " +
-            "Ask with no fallback when no answer within your latitude is safe: the call then waits until a person answers. " +
+            "Ask with no fallback when no answer within your latitude is safe: the call then waits until the user answers. " +
             "When no answer can save the work, do not ask: accept the blocker.",
         inputSchema: z.object({
             question: terminalTextSchema("One short question that names the missing fact, the step that needs it, and why."),
+            options: z.array(OptionSchema).min(2).max(4).optional().describe("The choices of the answer, when the answer is one of a few."),
             fallback: FallbackSchema.optional(),
         }),
         view: "none",
         describeCall: "none",
         execute: async (input, ctx): Promise<Result<{ answer: string; note?: string }, ToolError>> => {
             const fallback = input.fallback;
+            const options = input.options ?? [];
             if (fallback?.departure !== undefined) {
                 const refused = latitudeRefusal(run.brief.latitude);
                 if (refused !== undefined) return err(refused);
             }
-            if (fallback?.kind === "answer" && fallback.text === undefined)
-                return err({ error: "A fallback of the kind answer needs text.", retryable: false });
+            const fallbackText = fallback === undefined ? undefined : fallbackTextOf(fallback, options);
+            if (fallbackText !== undefined && "error" in fallbackText) return err({ error: fallbackText.error, retryable: false });
             const askId = `${instance.threadId}:${ctx.invocationId}`;
             await decide(deps.pool, {
                 runId: run.runId,
@@ -315,35 +345,36 @@ function createRunAskTool(deps: RunAgentToolDeps, turn: RunAgentTurnContext): To
                 kind: fallback === undefined ? "run_ask_hard" : "run_ask_fallback",
                 actor: "run-agent",
                 latitude: run.brief.latitude,
-                detail: { question: input.question, fallback: fallback ?? null },
+                detail: { question: input.question, options, fallback: fallback ?? null },
             });
             // The deadline is a wall-clock read inside the step of the call, thus a replay of the step gives the same item.
             const deadline = fallback === undefined ? undefined : new Date(Date.now() + fallbackMs).toISOString();
-            const asked: RunAgentAskPayload = {
+            const detail: RunAskDetail = { question: input.question, options: [...options] };
+            if (fallbackText !== undefined && deadline !== undefined) {
+                detail.fallback = fallbackText.text;
+                detail.fallbackAt = deadline;
+                if (fallback?.kind === "option" && fallback.option !== undefined) detail.fallbackOption = fallback.option;
+            }
+            const payload: RunAgentAskPayload = {
                 from: run.handle,
                 instance: instance.threadId,
                 generation: instance.generation,
                 runId: run.runId,
                 askId,
-                question: input.question,
+                ...detail,
             };
-            let payload = asked;
-            if (fallback !== undefined && deadline !== undefined)
-                payload = { ...asked, fallback: fallback.kind === "answer" ? (fallback.text ?? "") : "accept the blocker", fallbackAt: deadline };
-            const woken = unwrapOrThrow(
+            unwrapOrThrow(
                 await withTransaction(deps.pool, "runAgent.ask.pending", (client) =>
                     tryMutation("runAgent.ask.pending.mark", () =>
-                        client.query("UPDATE cortex_analysis_threads SET pending_ask_id = $2, pending_ask_question = $3 WHERE thread_id = $1", [
-                            instance.threadId,
-                            askId,
-                            input.question,
-                        ]),
+                        client.query(
+                            "UPDATE cortex_analysis_threads SET pending_ask_id = $2, pending_ask_question = $3, pending_ask_detail = $4::jsonb WHERE thread_id = $1",
+                            [instance.threadId, askId, input.question, JSON.stringify(detail)],
+                        ),
                     ).map(() => undefined),
                 ).andThen(() =>
                     putToSubscribers(deps.pool, deps.kinds, { runId: run.runId, kind: "agent.ask", source: `instance:${instance.threadId}`, payload }),
                 ),
             );
-            await wakeAll(deps, woken);
             const answered = await waitForAnswerItem({
                 pool: deps.pool,
                 watches: deps.watches,
@@ -356,29 +387,32 @@ function createRunAskTool(deps: RunAgentToolDeps, turn: RunAgentTurnContext): To
             unwrapOrThrow(
                 await tryMutation("runAgent.ask.clear", () =>
                     deps.pool.query(
-                        "UPDATE cortex_analysis_threads SET pending_ask_id = NULL, pending_ask_question = NULL WHERE thread_id = $1 AND pending_ask_id = $2",
+                        "UPDATE cortex_analysis_threads SET pending_ask_id = NULL, pending_ask_question = NULL, pending_ask_detail = NULL WHERE thread_id = $1 AND pending_ask_id = $2",
                         [instance.threadId, askId],
                     ),
                 ),
             );
-            if (answered !== null) {
+            const acceptedFallback = answered?.payload.acceptedFallback === true;
+            if (answered !== null && !acceptedFallback) {
                 await decide(deps.pool, {
                     runId: run.runId,
                     callKey: `${askId}:answered`,
                     kind: "answered_by_person",
                     actor: "person",
                     latitude: run.brief.latitude,
-                    detail: { answer: answered },
+                    detail:
+                        typeof answered.payload.option === "string" ? { answer: answered.text, option: answered.payload.option } : { answer: answered.text },
                 });
-                return ok({ answer: answered });
+                return ok({ answer: answered.text });
             }
-            // Only an ask with a fallback has a deadline, thus no answer means that the fallback applies.
+            // An ask with no fallback has no deadline and no fallback to accept, thus here the fallback applies: at the deadline, or at the word of the person.
             const applied = fallback ?? { kind: "accept_blocker" as const };
+            const actor = acceptedFallback ? "person" : "run-agent";
             await decide(deps.pool, {
                 runId: run.runId,
                 callKey: `${askId}:fallback`,
                 kind: "fallback_applied",
-                actor: "run-agent",
+                actor,
                 latitude: run.brief.latitude,
                 detail: { ...applied },
             });
@@ -387,7 +421,7 @@ function createRunAskTool(deps: RunAgentToolDeps, turn: RunAgentTurnContext): To
                     runId: run.runId,
                     callKey: `${askId}:accepted`,
                     kind: "blocker_accepted",
-                    actor: "run-agent",
+                    actor,
                     latitude: run.brief.latitude,
                     detail: { question: input.question },
                 });
@@ -400,9 +434,10 @@ function createRunAskTool(deps: RunAgentToolDeps, turn: RunAgentTurnContext): To
                     latitude: run.brief.latitude,
                     detail: { ...applied.departure },
                 });
-            const note = "Nobody answered before the deadline, thus the fallback applies.";
+            const note = acceptedFallback ? "The user accepted the fallback." : "Nobody answered before the deadline, thus the fallback applies.";
+            const text = fallbackText !== undefined && "text" in fallbackText ? fallbackText.text : "";
             return ok({
-                answer: applied.kind === "answer" ? (applied.text ?? "") : "Accept the blocker: the step stops, and the run continues without it.",
+                answer: applied.kind === "accept_blocker" ? "Accept the blocker: the step stops, and the run continues without it." : text,
                 note,
             });
         },

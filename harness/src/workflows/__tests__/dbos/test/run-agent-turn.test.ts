@@ -20,6 +20,7 @@ import { setupDbosForTests, type DbosTestRig } from "../../../../__tests__/setup
 import { makeLocalAuth } from "../../../../auth/local-auth-context.js";
 import { createAgentInstances, type AgentInstances } from "../../../../agents/instances.js";
 import { runAgentHandleOf } from "../../../../agents/run-agent.js";
+import { answerRunAsk, openRunAsksOf, type RunAsk } from "../../../../agents/run-asks.js";
 import { RUN_AGENT_OUTCOME_TOPIC, RunAgentOutcomeSchema, registerRunAgentTurns, type RunAgentOutcome } from "../../../../agents/run-agent-turn.js";
 import { makeFakeWorkspaceFs } from "../../../../agents/sandbox/__fixtures__/deps.js";
 import { createThreadWatches, type ThreadWatches } from "../../../../app/thread-stream.js";
@@ -312,7 +313,7 @@ describe("the wake turn of a run agent", () => {
 });
 
 describe("the ask of a run agent", () => {
-    it("puts the ask with its fallback into the chat, and applies the fallback when nobody answers", async () => {
+    it("puts the ask with its fallback into the chat with no wake, and applies the fallback when nobody answers", async () => {
         const run = await runOf(FIXED);
         await putRunItem(run, "step.reported", { stepId: "T2S1", reason: "Which organism?" });
 
@@ -325,11 +326,11 @@ describe("the ask of a run agent", () => {
 
         const [asked] = (await itemsOf(run.chat)).filter((item) => item.kind === "agent.ask");
         expect(asked).toMatchObject({
-            wake: true,
-            payload: { question: "Which organism is the data from?", fallback: "accept the blocker", runId: run.runId },
+            wake: false,
+            payload: { question: "Which organism is the data from?", options: [], fallback: "accept the blocker", runId: run.runId },
         });
         expect(typeof asked?.payload.fallbackAt).toBe("string");
-        expect(woken).toContain(run.chat);
+        expect(woken).not.toContain(run.chat);
         expect(toolResultsOf(current.calls[1]).a1).toContain("the fallback applies");
         expect(await decisionKinds(run.runId)).toEqual(["run_ask_fallback", "fallback_applied", "blocker_accepted"]);
         const { rows } = await rig.pool.query("SELECT pending_ask_id FROM cortex_analysis_threads WHERE thread_id = $1", [run.runThreadId]);
@@ -359,17 +360,57 @@ describe("the ask of a run agent", () => {
         expect((await DBOS.getWorkflowStatus(turnId))?.status).toBe("PENDING");
         expect(await decisionKinds(run.runId)).toEqual(["run_ask_hard"]);
 
-        const answer = kinds.itemOf("agent.answer", {
-            threadId: run.runThreadId,
-            source: `thread:${run.chat}`,
-            payload: { from: "parent", to: runAgentHandleOf(run.runId), instance: run.runThreadId, generation: 0, askId, text: "Mouse." },
-        });
-        unwrapOrThrow(await putItem(rig.pool, answer));
+        const answered = unwrapOrThrow(await answerRunAsk(rig.pool, kinds, { runId: run.runId, askId, reply: { kind: "answer", text: "Mouse." } }));
+        const later = unwrapOrThrow(await answerRunAsk(rig.pool, kinds, { runId: run.runId, askId, reply: { kind: "answer", text: "Human." } }));
         await DBOS.retrieveWorkflow(turnId).getResult();
 
+        expect(answered).toEqual({ kind: "applied", text: "Mouse." });
+        expect(later).toEqual({ kind: "already_answered" });
         expect(toolResultsOf(current.calls[1]).a1).toContain("Mouse.");
         expect(await decisionKinds(run.runId)).toEqual(["run_ask_hard", "answered_by_person"]);
     }, 20_000);
+
+    it("gives the open ask with its options to a host, and applies the fallback when the person accepts it", async () => {
+        const run = await runOf(FIXED);
+        await putRunItem(run, "step.reported", { stepId: "T2S1", reason: "Which organism?" });
+        const options = [
+            { id: "a", label: "Human" },
+            { id: "b", label: "Mouse" },
+        ];
+        const turnId = await wakeTurn(run, [
+            callTools(toolCall("a1", "ask", { question: "Which organism is the data from?", options, fallback: { kind: "option", option: "a" } })),
+            reply([text("Human, thus the step runs on.")]),
+        ]);
+
+        let open: RunAsk[] = [];
+        for (let tries = 0; open.length === 0 && tries < 100; tries += 1) {
+            open = unwrapOrThrow(await openRunAsksOf(rig.pool, run.analysisId));
+            if (open.length === 0) await sleep(50);
+        }
+        const [ask] = open;
+        if (ask === undefined) throw new Error("the run agent did not ask");
+        expect(ask).toMatchObject({
+            runId: run.runId,
+            handle: runAgentHandleOf(run.runId),
+            question: "Which organism is the data from?",
+            options,
+            fallback: "Human",
+            fallbackOption: "a",
+        });
+
+        const wrong = unwrapOrThrow(await answerRunAsk(rig.pool, kinds, { runId: run.runId, askId: ask.askId, reply: { kind: "option", id: "z" } }));
+        expect(wrong).toEqual({ kind: "invalid", error: "The ask has no option z." });
+        unwrapOrThrow(await answerRunAsk(rig.pool, kinds, { runId: run.runId, askId: ask.askId, reply: { kind: "fallback" } }));
+        await DBOS.retrieveWorkflow(turnId).getResult();
+
+        expect(toolResultsOf(current.calls[1]).a1).toContain("The user accepted the fallback.");
+        expect(toolResultsOf(current.calls[1]).a1).toContain("Human");
+        expect(unwrapOrThrow(await decisionsOf(rig.pool, run.runId)).map((decision) => [decision.kind, decision.actor])).toEqual([
+            ["run_ask_fallback", "run-agent"],
+            ["fallback_applied", "person"],
+        ]);
+        expect(unwrapOrThrow(await openRunAsksOf(rig.pool, run.analysisId))).toEqual([]);
+    });
 
     it("refuses a fallback with a departure under fixed, and asks nobody", async () => {
         const run = await runOf(FIXED);

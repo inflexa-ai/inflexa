@@ -53,6 +53,7 @@ import type { TurnAgent } from "./turn-agent.js";
 // Dependency-bearing tool factories.
 import { createAnalogyRole, createInspectDataProfileTool, createInspectRunTool, createPlannerRole } from "../tools/research/index.js";
 import { createAgentTools } from "../tools/agents.js";
+import { createSuggestAnswerTool } from "./run-asks.js";
 import { createCallLock } from "../loop/call-lock.js";
 import {
     createEditFileTool,
@@ -370,6 +371,8 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
             // The dataset's own record. No file backs it — the DB row is the only copy.
             createInspectDataProfileTool(pool),
             ...agentTools,
+            // The run agent asks the person. The chat helps on request with a suggestion that the person sends.
+            ...(runAgentRole === undefined ? [] : [createSuggestAnswerTool({ pool })]),
             createExecuteAnalysisTool(executeAnalysisDeps, plannerCatalogOf(resolved)),
             // The one report path. The tool starts a report thread as a child of the
             // conversation, and the user composes the report there with the Report

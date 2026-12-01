@@ -6,6 +6,8 @@
  * starts with the same header.
  */
 
+import { z } from "zod";
+
 import { CALL_ITEM_PRIORITY } from "../background/kinds.js";
 import type { InboxItem, ItemPayload } from "./items.js";
 import type { KindEntry } from "./kinds.js";
@@ -34,6 +36,14 @@ function fallbackNote(payload: ItemPayload): string {
     return typeof payload.fallbackAt === "string" ? `\nIf nobody answers by ${payload.fallbackAt}: ${textOf(payload.fallback)}.` : "";
 }
 
+const OptionsSchema = z.array(z.object({ id: z.string(), label: z.string() }));
+
+/** The options of an ask, one per line. Empty for an ask with no options. */
+function optionsNote(payload: ItemPayload): string {
+    const options = OptionsSchema.safeParse(payload.options);
+    return options.success ? options.data.map((option) => `\n- ${option.id}: ${option.label}`).join("") : "";
+}
+
 function entry(fields: Omit<KindEntry, "audience" | "priority">): KindEntry {
     return { audience: "notification", priority: CALL_ITEM_PRIORITY, ...fields };
 }
@@ -53,12 +63,18 @@ export const AGENT_KINDS: Readonly<Record<AgentItemKind, KindEntry>> = {
     }),
     "agent.ask": entry({
         idOf: (payload) => `agent.ask:${textOf(payload.askId)}`,
-        wakes: () => true,
+        // The ask of a run agent goes to the person, who answers it on its card, thus it wakes no chat.
+        wakes: (payload) => typeof payload.runId !== "string",
         render: (item) =>
-            `${agentHeader(item)}\nQuestion: ${textOf(item.payload.question)}\n` +
-            `The ${textOf(item.payload.from)} waits for the answer. Answer with send_to_agent to ${textOf(item.payload.from)} only from a fact that this conversation holds. ` +
-            "Otherwise put the question to the user, and send the answer of the user. A choice about the data or the method belongs to the user." +
-            fallbackNote(item.payload),
+            typeof item.payload.runId === "string"
+                ? `${agentHeader(item)}\nQuestion to the user: ${textOf(item.payload.question)}${optionsNote(item.payload)}\n` +
+                  `The user answers this question on its card, and the ${textOf(item.payload.from)} gets the answer directly. Do not answer it, and do not send an answer with send_to_agent. ` +
+                  `When the user asks you for help with it, suggest an answer with suggest_answer to ${textOf(item.payload.from)}, and say why.` +
+                  fallbackNote(item.payload)
+                : `${agentHeader(item)}\nQuestion: ${textOf(item.payload.question)}\n` +
+                  `The ${textOf(item.payload.from)} waits for the answer. Answer with send_to_agent to ${textOf(item.payload.from)} only from a fact that this conversation holds. ` +
+                  "Otherwise put the question to the user, and send the answer of the user. A choice about the data or the method belongs to the user." +
+                  fallbackNote(item.payload),
         display: (item) => ({ title: `${textOf(item.payload.from)} asks`, detail: `${textOf(item.payload.question)}${fallbackNote(item.payload)}` }),
     }),
     "agent.progress": entry({

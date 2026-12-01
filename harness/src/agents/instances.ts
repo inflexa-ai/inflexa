@@ -21,7 +21,7 @@ import { z } from "zod";
 import type { ThreadWatches } from "../app/thread-stream.js";
 import { BackgroundedCallSignal, runOutside } from "../background/promote.js";
 import { CLAIM_START_GRACE_SECONDS, claimThreadForUser, releaseThreadWith } from "../inbox/claim.js";
-import { putItemWith, takeItem, takeItems, type InboxItem } from "../inbox/items.js";
+import { putItemWith, takeItem, takeItems, type InboxItem, type ItemPayload } from "../inbox/items.js";
 import type { KindRegistry } from "../inbox/kinds.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import { tryMutation, tryQuery, withTransaction, type Connectable, type DbError, type TransactionQuerier } from "../lib/db-result.js";
@@ -223,7 +223,7 @@ export function createAgentInstances(deps: AgentInstancesDeps): AgentInstances {
             return rows[0]?.status === "running";
         });
 
-    /** A message to a run agent whose run runs: the answer of its ask, else a message in its inbox that wakes it. */
+    /** A message to a run agent whose run runs: a message in its inbox that wakes it. */
     const decideForRun = (
         client: TransactionQuerier,
         instance: AgentInstance,
@@ -244,16 +244,8 @@ export function createAgentInstances(deps: AgentInstancesDeps): AgentInstances {
         const message = { ...made, wake: true };
         const queue = (): ResultAsync<SendOutcome, DbError> =>
             putItemWith(client, message).map((): SendOutcome => ({ kind: "queued", instance, itemId: message.id }));
-        if (instance.pendingAsk === undefined) return queue();
-        const answer = deps.kinds.itemOf("agent.answer", {
-            threadId: instance.threadId,
-            source: `thread:${request.from ?? "chat"}`,
-            payload: { ...base, askId: instance.pendingAsk.askId },
-        });
-        // The first answer of any chat wins. A later message waits as a message.
-        return putItemWith(client, answer).andThen((put) =>
-            put === "duplicate" ? queue() : okAsync<SendOutcome, DbError>({ kind: "answered", instance, askId: instance.pendingAsk?.askId ?? "" }),
-        );
+        // The person answers the ask of a run agent, never a chat, thus a message waits for the next step of the run agent.
+        return queue();
     };
 
     const decideForInstance = (
@@ -496,7 +488,7 @@ export function createAgentInstances(deps: AgentInstancesDeps): AgentInstances {
                     if (put !== "duplicate" && item.wake) await runOutside(() => deps.wake(parentThreadId));
                     // The time of the wait is not time of the work, thus the clock of the turn stops during it.
                     turn.clock?.pause();
-                    let answer: string | null;
+                    let answer: Awaited<ReturnType<typeof waitForAnswerItem>>;
                     try {
                         answer = await waitForAnswerItem({
                             pool: deps.pool,
@@ -526,7 +518,7 @@ export function createAgentInstances(deps: AgentInstancesDeps): AgentInstances {
                     if (answer === null) {
                         return ok({ answer: null, note: "No answer arrived in time. Continue with what you have: finish the task, or report what blocks it." });
                     }
-                    return ok({ answer });
+                    return ok({ answer: answer.text });
                 },
             });
             const progressTool = defineTool({
@@ -567,7 +559,7 @@ export async function waitForAnswerItem(args: {
     readonly signal: AbortSignal;
     readonly deadlineMs: number | null;
     readonly stillRuns?: () => Promise<boolean>;
-}): Promise<string | null> {
+}): Promise<{ readonly text: string; readonly payload: ItemPayload } | null> {
     const watch = await args.watches.watch(args.threadId);
     const deadline = args.deadlineMs === null ? undefined : Date.now() + args.deadlineMs;
     const itemId = `agent.answer:${args.askId}`;
@@ -576,7 +568,7 @@ export async function waitForAnswerItem(args: {
             const answer = unwrapOrThrow(await takeItem(args.pool, args.threadId, itemId, { turnId: args.turnId, step: `ask:${args.askId}` }));
             if (answer !== null) {
                 if (typeof answer.payload.error === "string") throw new Error(answer.payload.error);
-                return textOf(answer);
+                return { text: textOf(answer), payload: answer.payload };
             }
             if (args.signal.aborted) throw args.signal.reason;
             await args.stillRuns?.();
