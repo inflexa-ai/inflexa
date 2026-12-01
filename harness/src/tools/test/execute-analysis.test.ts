@@ -1843,7 +1843,7 @@ describe("the launch of a stored plan, over a real database", () => {
             const second = (await run())._unsafeUnwrap();
 
             expect(first.status).toBe("in_progress");
-            expect(second).toEqual({ runId: first.runId, status: "in_progress" });
+            expect(second).toEqual({ runId: first.runId, agent: first.agent, status: "in_progress" });
             expect(emitted).toMatchObject([
                 { type: "data-run-card", data: { runId: first.runId, planId: PLAN_ID } },
                 { type: "data-run-card", data: { runId: first.runId, planId: PLAN_ID } },

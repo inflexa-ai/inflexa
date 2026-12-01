@@ -20,17 +20,17 @@
  *   10.14 collectAndComplete writes nothing to a conversation thread (no
  *         dep calls thread-writing helpers — the test asserts on the
  *         deps surface).
- *   Pause — a refused charge with the suspend flag, and a failed model
- *         request of the synthesis, wait in the body of the run. The fake
- *         `DBOS.recv` gives the resume message at once.
+ *   Pause — a refused charge with the suspend flag waits in the body of
+ *         the run. The fake `DBOS.recv` gives the resume message at once.
+ *   The run agent — the end of the steps waits for the outcome of the run
+ *         agent. The fake `DBOS.recv` gives the outcome that the test names.
  *
  * The deeper end-to-end paths (10.6 chaos recovery, the pause of a step and its
  * resume, 10.12 synthesis) need a real DBOS context and live outside this file.
  */
 
 import { dbosRecvRecorder, dbosWriteStreamRecorder } from "./__fixtures__/dbos-event-mocks.js";
-import { makeFakeWorkspaceFs } from "../../agents/sandbox/__fixtures__/deps.js";
-import { setupOf } from "../../catalog/memory.js";
+import { RUN_AGENT_OUTCOME_TOPIC, type RunAgentOutcome } from "../../agents/run-agent-turn.js";
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { collapseWhitespace } from "../../lib/text.js";
 import { errorOf } from "../../lib/thrown.js";
@@ -51,7 +51,7 @@ import {
 } from "./sql-writes.js";
 import { z } from "zod";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Error as DBOSErrors } from "@dbos-inc/dbos-sdk";
@@ -64,20 +64,20 @@ import { createWorkingMemory } from "../../memory/working-memory.js";
 import type { AgentSession } from "../../auth/types.js";
 import type { RunChargeOutcome } from "../../billing/run-charge.js";
 
-import { runExecuteAnalysisBody, synthesisRowUpdate, synthesizeFindings } from "../execute-analysis.js";
+import { runExecuteAnalysisBody, synthesisRowUpdate } from "../execute-analysis.js";
 import type { ExecuteAnalysisDeps, ExecuteAnalysisInput, RunObservation } from "../execute-analysis.js";
 import type { RunProvenanceEvent } from "../../provenance/seam.js";
 import type { SandboxStepInput, SandboxStepResult } from "../sandbox-step.js";
 import { RESUME_MESSAGE } from "../pause.js";
+import { persistSynthesis } from "../../execution/run-synthesis.js";
 import { unusedChatProvider } from "../../providers/__fixtures__/chat-provider.js";
-import type { ChatProvider } from "../../providers/types.js";
 import type { AnalysisStep } from "../../schemas/workflow-state.js";
+import type { SynthesisDraft } from "../../schemas/run-synthesis.js";
 import type { KnowledgeClient } from "../../tools/knowledge/client.js";
 import { contractAnswer, fakeKnowledgeClient } from "../../tools/knowledge/__fixtures__/fake-client.js";
 import { type CapturingLogger, createCapturingLogger } from "../../__tests__/setup/logger.js";
 import { RUN_END_EVENT_KEY } from "../../execution/run-end-record.js";
 import { captureMetrics } from "../../__tests__/setup/metrics.js";
-import { callTools, reply, scriptedModel, text, toolCall, type ScriptStep } from "../../testing.js";
 import { presentAt, presentFind, presentGet } from "../../lib/present.js";
 
 // ── Fake DBOS surface ────────────────────────────────────────────────
@@ -136,8 +136,8 @@ type FakeDbosState = {
     setEventError: Error | null;
     /** Order of the acts that a test marks, with the `setEvent` calls: a test pushes its own marks. */
     timeline: string[];
-    /** The model of the synthesizer that `scriptSynthesis` gives. Absent, a synthesis request fails the test. */
-    synthesizer: ChatProvider | undefined;
+    /** The outcome that the run agent sends after the end of the steps. */
+    runAgentOutcome: RunAgentOutcome;
     /** What `DBOS.patch` answers: true for a run that takes the patch, false for a run that replays from before it. */
     patched: boolean;
     /** Each operation that the body consumed, in order: the step names, the clock reads, the stream writes, the child starts, and the waits. A patch call is not an operation, a replay answers it from the record. */
@@ -146,27 +146,29 @@ type FakeDbosState = {
 
 let dbosState: FakeDbosState;
 
-type SynthesisScript = { readonly kind: "produced" } | { readonly kind: "blocker"; readonly reason: string } | { readonly kind: "no-summaries" };
+type RunAgentScript =
+    | { readonly kind: "produced" }
+    | { readonly kind: "blocker"; readonly reason: string }
+    | { readonly kind: "no-summaries" }
+    | { readonly kind: "failed"; readonly reason: string };
 
 /**
- * End the synthesis of the body with one outcome. The reads and the writes of the synthesis are stubbed, and a
- * scripted synthesizer submits the synthesis of the step A or reports a blocker. The real synthesizer classifies it.
- * `before` holds the requests that the synthesizer answers first, for example a failure. The result is the record
- * of the requests that the synthesizer got.
+ * End the run with one outcome of the run agent. The end of the steps is stubbed with whether a step submitted a
+ * summary, and the fake `DBOS.recv` gives the outcome that the run agent sends.
  */
-function scriptSynthesis(script: SynthesisScript, before: readonly ScriptStep[] = []): ReturnType<typeof scriptedModel>["calls"] {
-    const summaries = script.kind === "no-summaries" ? [] : [{ stepId: "A", agentId: "analyst", markdown: "## results" }];
-    dbosState.resultOnStep.set("synthesis.read-summaries", { workspaceRoot: "/unused", summaries });
-    dbosState.resultOnStep.set("synthesis.read-plan", "");
-    dbosState.resultOnStep.set("synthesis.index", undefined);
-    dbosState.resultOnStep.set("synthesis.persist", undefined);
-    const ending =
-        script.kind === "blocker"
-            ? callTools(toolCall("tu-1", "report_blocker", { reason: script.reason }))
-            : callTools(toolCall("tu-1", "submit_synthesis", { synthesis: synthesisOfStepA() }));
-    const synthesizer = scriptedModel([...before, ending, reply([text("done")])]);
-    dbosState.synthesizer = synthesizer.provider;
-    return synthesizer.calls;
+function scriptRunAgent(script: RunAgentScript): void {
+    dbosState.resultOnStep.set("run-agent.steps-ended", { summaries: script.kind !== "no-summaries" });
+    dbosState.runAgentOutcome =
+        script.kind === "produced"
+            ? {
+                  status: "produced",
+                  findings: [{ title: "FOXP3 marks the response", confidence: "high" }],
+                  text: "The synthesis is ready.",
+                  synthesisPath: "runs/run-test/synthesis.json",
+              }
+            : script.kind === "failed"
+              ? { status: "failed", reason: script.reason, findings: [], text: "" }
+              : { status: "reported", reason: script.kind === "blocker" ? script.reason : "No step submitted a summary.", findings: [], text: "No synthesis." };
 }
 
 /**
@@ -258,6 +260,8 @@ async function mockDbos(): Promise<void> {
             if (config?.name && dbosState.resultOnStep.has(config.name)) {
                 return dbosState.resultOnStep.get(config.name);
             }
+            // The thread of each step instance under the run agent, which the fake pool does not hold.
+            if (config?.name?.startsWith("run-agent.step-instance:") === true) return `step-thread-${config.name.slice("run-agent.step-instance:".length)}`;
             const maxAttempts = config?.retriesAllowed ? (config.maxAttempts ?? 3) : 1;
             const cancelAt = config?.name ? dbosState.cancelBeforeAttempt.get(config.name) : undefined;
             for (let attempt = 1; ; attempt++) {
@@ -365,7 +369,7 @@ async function mockDbos(): Promise<void> {
         }),
     );
 
-    await dbosRecvRecorder(dbosState, RESUME_MESSAGE);
+    await dbosRecvRecorder(dbosState, RESUME_MESSAGE, (topic) => (topic === RUN_AGENT_OUTCOME_TOPIC ? dbosState.runAgentOutcome : undefined));
 
     // `DBOS.now()` — a checkpointed clock in the real engine; here a deterministic
     // monotonic fake so every emitted provenance `atMs`/`durationMs` is
@@ -416,10 +420,14 @@ beforeEach(async () => {
         events: [],
         setEventError: null,
         timeline: [],
-        synthesizer: undefined,
+        runAgentOutcome: { status: "reported", reason: "The run has no synthesis.", findings: [], text: "No synthesis." },
         patched: true,
         ops: [],
     };
+    // The run agent of the run, and the end of its steps with a summary, which the fake pool does not hold.
+    dbosState.resultOnStep.set("run-agent.thread", "run-thread-test");
+    dbosState.resultOnStep.set("run-agent.steps-ended", { summaries: true });
+    dbosState.resultOnStep.set("run-agent.read-synthesis", null);
     await mockDbos();
 });
 
@@ -490,9 +498,6 @@ function pauseWrites(pool: FakePool): {
     };
 }
 
-/** A model request that fails with the status 402. The provider reads it as the host cause `payment_required`. */
-const PAYMENT_REQUIRED: ScriptStep = { fail: Object.assign(new Error("HTTP 402"), { statusCode: 402 }) };
-
 // ── Fake handle factory ──────────────────────────────────────────────
 
 function isStepResult(value: SandboxStepResult | Error): value is SandboxStepResult {
@@ -543,17 +548,14 @@ function makeDeps(opts: {
         threadWrites: [],
     };
 
-    const unused = unusedChatProvider();
     const deps: ExecuteAnalysisDeps = {
         pool: opts.pool.pool,
-        // The synthesis runs in the body, thus its model is the one that the test scripts.
-        provider: { capabilities: unused.capabilities, bind: (binding) => (dbosState.synthesizer ?? unused).bind(binding) },
+        provider: unusedChatProvider(),
         embedding: { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [0, 0, 0])) },
         sandboxStepCallable: () => {
             return Promise.reject(new Error("sandboxStepCallable should not be invoked directly"));
         },
         resolveWorkspaceRoot: (id: string) => Promise.resolve(join("/tmp/cortex-execute-analysis-test", id)),
-        workspaceFs: makeFakeWorkspaceFs(),
         workingMemory: createWorkingMemory({
             query: () => Promise.resolve({ rows: [], rowCount: 0 }),
             connect: () => {
@@ -561,7 +563,6 @@ function makeDeps(opts: {
             },
         }),
         synthesisModel: "test-synthesis-model",
-        synthesisSetup: () => Promise.resolve(setupOf("synthesizer")),
         runCharge: {
             open: () => okAsync(undefined),
             close: ({ outcome }) => {
@@ -1202,7 +1203,7 @@ describe("executeAnalysis body", () => {
             pool,
             childResults: completeResults("A"),
         });
-        scriptSynthesis({ kind: "produced" });
+        scriptRunAgent({ kind: "produced" });
 
         const result = await runExecuteAnalysisBody(input([{ id: "A" }]), deps);
 
@@ -1219,7 +1220,7 @@ describe("executeAnalysis body", () => {
             pool,
             childResults: completeResults("A"),
         });
-        scriptSynthesis({ kind: "blocker", reason: BLOCKER_REASON });
+        scriptRunAgent({ kind: "blocker", reason: BLOCKER_REASON });
 
         const result = await runExecuteAnalysisBody(input([{ id: "A" }]), deps);
 
@@ -1230,18 +1231,18 @@ describe("executeAnalysis body", () => {
         expect(presentAt(writes, 0).values).toEqual(["skipped_blocker", BLOCKER_REASON, "run-test"]);
     });
 
-    it("failed synthesis → records synthesis_status 'failed' with the error message before re-throwing", async () => {
+    it("a failed run agent → records synthesis_status 'failed' with its reason before the throw", async () => {
         const pool = makeFakePool();
         const { deps } = makeDeps({
             pool,
             childResults: completeResults("A"),
         });
-        dbosState.throwOnStep.set("synthesis.read-summaries", "synth boom");
+        scriptRunAgent({ kind: "failed", reason: "synth boom" });
 
         await expect(runExecuteAnalysisBody(input([{ id: "A" }]), deps)).rejects.toThrow("synth boom");
 
         // The terminal block persists the failure outcome even though the body
-        // re-throws afterward to drive the workflow record to ERROR.
+        // throws afterward to drive the workflow record to ERROR.
         const writes = synthesisWrites(pool);
         expect(writes.length).toBe(1);
         expect(presentAt(writes, 0).values).toEqual(["failed", "synth boom", "run-test"]);
@@ -1299,7 +1300,7 @@ describe("executeAnalysis body", () => {
                 ["B", { status: "complete", durationMs: 1, finishReason: "stop", error: null }],
             ]),
         });
-        scriptSynthesis({ kind: "produced" });
+        scriptRunAgent({ kind: "produced" });
 
         await runExecuteAnalysisBody(input([{ id: "A" }, { id: "B", depends_on: ["A"] }]), deps);
 
@@ -1312,7 +1313,7 @@ describe("executeAnalysis body", () => {
         expect(at).toBeGreaterThan(-1);
         // A is level 0, B level 1 → the synthesis row's wave sits after every DAG level.
         expect(values[at + 2]).toBe(2);
-        expect(values[at + 3]).toBe("run-synthesizer");
+        expect(values[at + 3]).toBe("runner");
     });
 
     it("does not seed a synthesis row when synthesis is disabled", async () => {
@@ -1337,22 +1338,21 @@ describe("executeAnalysis body", () => {
             pool,
             childResults: completeResults("A"),
         });
-        scriptSynthesis({ kind: "produced" });
+        scriptRunAgent({ kind: "produced" });
 
         await runExecuteAnalysisBody(input([{ id: "A" }]), deps);
 
         const marks = synthesisMarkRunning(pool);
         expect(marks.length).toBe(1);
-        expect(presentAt(marks, 0).values).toContain("run-synthesizer");
+        expect(presentAt(marks, 0).values).toContain("runner");
 
         const updates = synthesisStepUpdates(pool);
         expect(updates.length).toBe(1);
         const [status, completedAt, durationMs, error, runId, stepId] = presentAt(updates, 0).values ?? [];
         expect(status).toBe("completed");
         expect(typeof completedAt).toBe("string");
-        // The synthesis reads the fake clock once for each of its four progress
-        // phases, thus five ticks elapse between the two bracketing DBOS.now() reads.
-        expect(durationMs).toBe(5 * FAKE_CLOCK_STEP_MS);
+        // The run agent ends the run between the two bracketing DBOS.now() reads, thus one tick elapses.
+        expect(durationMs).toBe(FAKE_CLOCK_STEP_MS);
         expect(error).toBeNull();
         expect(runId).toBe("run-test");
         expect(stepId).toBe("synthesis");
@@ -1375,7 +1375,7 @@ describe("executeAnalysis body", () => {
                 pool,
                 childResults: completeResults("A"),
             });
-            scriptSynthesis(reason === null ? { kind: "no-summaries" } : { kind: "blocker", reason });
+            scriptRunAgent(reason === null ? { kind: "no-summaries" } : { kind: "blocker", reason });
 
             await runExecuteAnalysisBody(input([{ id: "A" }]), deps);
 
@@ -1388,13 +1388,13 @@ describe("executeAnalysis body", () => {
         }
     });
 
-    it("failed synthesis → row failed with the same reason as cortex_runs, stamped before the run fails", async () => {
+    it("a failed run agent → row failed with the same reason as cortex_runs, stamped before the run fails", async () => {
         const pool = makeFakePool();
         const { deps } = makeDeps({
             pool,
             childResults: completeResults("A"),
         });
-        dbosState.throwOnStep.set("synthesis.read-summaries", "synth boom");
+        scriptRunAgent({ kind: "failed", reason: "synth boom" });
 
         await expect(runExecuteAnalysisBody(input([{ id: "A" }]), deps)).rejects.toThrow("synth boom");
 
@@ -1408,31 +1408,31 @@ describe("executeAnalysis body", () => {
         expect(pool.queries.indexOf(presentAt(updates, 0))).toBeLessThan(pool.queries.indexOf(presentAt(runWrites, 0)));
     });
 
-    it("cancellation mid-synthesis re-propagates with the row untouched and no outcome persisted", async () => {
+    it("a cancel at the end of the steps re-propagates with the row untouched and no outcome persisted", async () => {
         const pool = makeFakePool();
         const { deps } = makeDeps({
             pool,
             childResults: completeResults("A"),
         });
-        dbosState.throwErrorOnStep.set("synthesis.read-summaries", new DBOSErrors.DBOSWorkflowCancelledError("run-test"));
+        dbosState.throwErrorOnStep.set("run-agent.steps-ended", new DBOSErrors.DBOSWorkflowCancelledError("run-test"));
 
         await expect(runExecuteAnalysisBody(input([{ id: "A" }]), deps)).rejects.toThrow("has been cancelled");
 
-        // The row was marked running and then left exactly there: no terminal
-        // stamp, no cortex_runs synthesis outcome, no run-status write at all —
+        // No terminal stamp, no cortex_runs synthesis outcome, no run-status write at all —
         // both ledgers stay `running` under the CANCELLED workflow.
-        expect(synthesisMarkRunning(pool).length).toBe(1);
+        expect(synthesisMarkRunning(pool)).toEqual([]);
         expect(synthesisStepUpdates(pool)).toEqual([]);
         expect(synthesisWrites(pool)).toEqual([]);
         expect(runStatusWrites(pool)).toEqual([]);
     });
 
-    it("gate never passes (zero completed steps) → no mark-running; the terminal sweep runs", async () => {
+    it("gate never passes (no summary) → no mark-running; the terminal sweep runs", async () => {
         const pool = makeFakePool();
         const { deps } = makeDeps({
             pool,
             childResults: new Map<string, SandboxStepResult | Error>([["A", { status: "failed", durationMs: 1, finishReason: null, error: "step died" }]]),
         });
+        scriptRunAgent({ kind: "no-summaries" });
 
         const result = await runExecuteAnalysisBody(input([{ id: "A" }], false), deps);
 
@@ -1441,59 +1441,6 @@ describe("executeAnalysis body", () => {
         expect(synthesisStepUpdates(pool)).toEqual([]);
         // The seeded synthesis row is finalized by the sweep (`pending` → `skipped`).
         expect(sweepWrites(pool).length).toBe(1);
-    });
-
-    it("a failed model request of the synthesis with a cause pauses in the synthesizer, and the synthesis sends the request again after the resume", async () => {
-        const pool = makeFakePool();
-        const { deps, record } = makeDeps({
-            pool,
-            childResults: completeResults("A"),
-        });
-        const calls = scriptSynthesis({ kind: "produced" }, [PAYMENT_REQUIRED]);
-        let atWait: { runWrites: number; synthesisRowWrites: number } | undefined;
-        dbosState.onRecv = () => {
-            atWait = { runWrites: runStatusWrites(pool).length, synthesisRowWrites: synthesisStepUpdates(pool).length };
-        };
-        await runInWorkflow();
-
-        const result = await runExecuteAnalysisBody(input([{ id: "A" }]), deps);
-
-        expect(result.status).toBe("completed");
-        // The failed request had no partial reply, thus the synthesizer sent the same messages again.
-        expect(calls).toHaveLength(3);
-        expect(presentAt(calls, 1).prompt).toEqual(presentAt(calls, 0).prompt);
-        // During the wait, the synthesis row and the run row were still `running`.
-        expect(atWait).toEqual({ runWrites: 0, synthesisRowWrites: 0 });
-
-        const { recorded } = pauseWrites(pool);
-        expect(recorded).toHaveLength(1);
-        const [workflowId, workId, workKind, waiter, , , , state, cause] = presentAt(recorded, 0).values ?? [];
-        expect([workflowId, workId, workKind, waiter, state]).toEqual(["run-test", "run-test", "run", JSON.stringify({ kind: "synthesis" }), "paused"]);
-        expect(cause).toBe(JSON.stringify({ kind: "host", reason: "payment_required" }));
-        expect(dbosState.recvTopics).toHaveLength(1);
-
-        expect(synthesisWrites(pool).map((q) => q.values)).toEqual([["produced", null, "run-test"]]);
-        expect(presentAt(synthesisStepUpdates(pool), 0).values?.[0]).toBe("completed");
-        expect(record.chargeCloseCalls).toEqual([{ outcome: { kind: "ok" } }]);
-        expect(analysisWrites(pool)).toEqual([]);
-    });
-
-    it("a failed model request of the synthesis with no cause fails the run, and nothing waits", async () => {
-        const pool = makeFakePool();
-        const { deps, record } = makeDeps({
-            pool,
-            childResults: completeResults("A"),
-        });
-        scriptSynthesis({ kind: "produced" }, [{ fail: Object.assign(new Error("HTTP 400"), { statusCode: 400 }) }]);
-        await runInWorkflow();
-
-        await expect(runExecuteAnalysisBody(input([{ id: "A" }]), deps)).rejects.toThrow("400");
-
-        expect(pauseWrites(pool).recorded).toEqual([]);
-        expect(dbosState.recvTopics).toEqual([]);
-        expect(presentAt(synthesisWrites(pool), 0).values?.[0]).toBe("failed");
-        expect(record.chargeCloseCalls).toEqual([{ outcome: { kind: "error" } }]);
-        expect(record.mandateRevokeCalls).toEqual([{ reason: "workflow-failed" }]);
     });
 
     // ── Pending seed + terminal sweep ──────────────────────────────────
@@ -2500,7 +2447,7 @@ describe("run and step outcome metrics", () => {
 });
 
 /** A synthesis of the step A that the checks of `submit_synthesis` accept. It cites no PMID, thus it needs no lookup. */
-function synthesisOfStepA() {
+function synthesisOfStepA(): SynthesisDraft {
     return {
         overview: "A test run analyzed gene expression.",
         conclusions: "The analysis establishes a signature.",
@@ -2521,51 +2468,23 @@ function synthesisOfStepA() {
     };
 }
 
-describe("synthesizeFindings run stream", () => {
-    it("writes data-run-synthesis flat, and the part passes RunSynthesisPartSchema", async () => {
+describe("the synthesis part of a run", () => {
+    it("writes data-run-synthesis flat from the synthesis.json of the run agent, and the part passes RunSynthesisPartSchema", async () => {
         const base = await mkdtemp(join(tmpdir(), "cortex-synthesis-stream-"));
         try {
-            const outDir = join(base, "a1", "runs", "run-test", "A", "output");
-            await mkdir(outDir, { recursive: true });
-            await writeFile(join(outDir, "summary.md"), "## results\n\nFOXP3 up.");
-            const synthesis = synthesisOfStepA();
-            // list_files declares a view of its input, its result, and its error: without the strip, its forwarded events would carry them.
-            const { provider } = scriptedModel([
-                callTools(toolCall("tu-0", "list_files", { path: "/a1" })),
-                callTools(toolCall("tu-1", "submit_synthesis", { synthesis })),
-                reply([text("done")]),
-            ]);
-            const { deps } = makeDeps({ pool: makeFakePool(), childResults: new Map() });
+            const synthesis = { runId: "run-test", ...synthesisOfStepA() };
+            await persistSynthesis({ workspaceRoot: join(base, "a1"), runId: "run-test", synthesis });
+            const { deps } = makeDeps({ pool: makeFakePool(), childResults: completeResults("A") });
+            scriptRunAgent({ kind: "produced" });
+            dbosState.resultOnStep.delete("run-agent.read-synthesis");
 
-            const result = await synthesizeFindings({
-                analysisId: "a1",
-                runId: "run-test",
-                completedSteps: ["A"],
-                // A call path of one entry makes the synthesizer a root loop, which is the only loop whose calls carry values.
-                session: { ...input([{ id: "A" }]).runSession, provenance: { agentId: "executeAnalysis", callPath: [] } },
-                deps: {
-                    ...deps,
-                    provider,
-                    embedding: { dimensions: 4, embed: (texts) => okAsync(texts.map(() => [0, 0, 0, 0])) },
-                    resolveWorkspaceRoot: (id) => Promise.resolve(join(base, id)),
-                },
-            });
+            const result = await runExecuteAnalysisBody(input([{ id: "A" }]), { ...deps, resolveWorkspaceRoot: (id) => Promise.resolve(join(base, id)) });
 
-            expect(result.synthesisStatus).toBe("produced");
+            expect(result.status).toBe("completed");
             const part = dbosState.emittedParts.find((p) => p.type === "data-run-synthesis");
-            expect(part).toBeDefined();
             expect(part).not.toHaveProperty("data");
             expect(part).toMatchObject({ id: "synthesis-run-test", runId: "run-test", overview: synthesis.overview });
             expect(RunSynthesisPartSchema.safeParse(part).success).toBe(true);
-
-            const loopEvents = dbosState.emittedParts
-                .filter((p) => p.type === "data-loop-event")
-                .flatMap((p) => parseUnknownRecord(parseUnknownRecord(p.data)?.event) ?? []);
-            expect(loopEvents).toContainEqual(expect.objectContaining({ type: "tool-started", name: "list_files", toolUseId: "tu-0" }));
-            expect(loopEvents).toContainEqual(expect.objectContaining({ type: "tool-finished", name: "list_files", toolUseId: "tu-0", outcome: "ok" }));
-            for (const event of loopEvents) {
-                for (const key of ["input", "result", "error"]) expect(event).not.toHaveProperty(key);
-            }
         } finally {
             await rm(base, { recursive: true, force: true });
         }
@@ -2627,7 +2546,7 @@ describe("executeAnalysis DAG detail", () => {
     it("follows the synthesis in the entry: pending, running with its start, and completed with its duration", async () => {
         const pool = makeFakePool();
         const { deps } = makeDeps({ pool, childResults: completeResults("A", "B") });
-        scriptSynthesis({ kind: "produced" });
+        scriptRunAgent({ kind: "produced" });
 
         await runExecuteAnalysisBody(input([{ id: "A" }, { id: "B", depends_on: ["A"] }]), deps);
 
@@ -2638,7 +2557,7 @@ describe("executeAnalysis DAG detail", () => {
         expect(presentAt(entries, 0)).toEqual({
             id: "synthesis",
             name: "Synthesis",
-            agent: "run-synthesizer",
+            agent: "runner",
             status: "pending",
             level: 2,
             dependsOn: ["A", "B"],
@@ -2649,13 +2568,13 @@ describe("executeAnalysis DAG detail", () => {
         expect(running?.startedAt).toEqual(expect.any(String));
         expect(running).not.toHaveProperty("durationMs");
         expect(completed).toMatchObject({ startedAt: running?.startedAt, durationMs });
-        expect(durationMs).toBe(5 * FAKE_CLOCK_STEP_MS);
+        expect(durationMs).toBe(FAKE_CLOCK_STEP_MS);
     });
 
     it("ends the synthesis entry as skipped for a blocker and as failed with its error for a failure", async () => {
         const blocked = makeFakePool();
         const { deps: blockedDeps } = makeDeps({ pool: blocked, childResults: completeResults("A") });
-        scriptSynthesis({ kind: "blocker", reason: "no lookup answers" });
+        scriptRunAgent({ kind: "blocker", reason: "no lookup answers" });
         await runExecuteAnalysisBody(input([{ id: "A" }]), blockedDeps);
         const blockedLast = dagSteps(dbosState.emittedParts).at(-1) ?? [];
         expect(entryOf(blockedLast, "synthesis").status).toBe("skipped");
@@ -2665,7 +2584,7 @@ describe("executeAnalysis DAG detail", () => {
         dbosState.emittedParts.length = 0;
         const failing = makeFakePool();
         const { deps: failingDeps } = makeDeps({ pool: failing, childResults: completeResults("A") });
-        dbosState.throwOnStep.set("synthesis.read-summaries", "synth boom");
+        scriptRunAgent({ kind: "failed", reason: "synth boom" });
         await expect(runExecuteAnalysisBody(input([{ id: "A" }]), failingDeps)).rejects.toThrow("synth boom");
         const failedLast = dagSteps(dbosState.emittedParts).at(-1) ?? [];
         expect(entryOf(failedLast, "synthesis")).toMatchObject({ status: "failed", error: "synth boom" });
@@ -2708,7 +2627,7 @@ describe("executeAnalysis DAG detail", () => {
             dbosState.patched = false;
             const pool = makeFakePool();
             const { deps } = makeDeps({ pool, childResults: completeResults("A", "B") });
-            scriptSynthesis({ kind: "produced" });
+            scriptRunAgent({ kind: "produced" });
 
             await runExecuteAnalysisBody(input([{ id: "A" }, { id: "B", depends_on: ["A"] }]), deps);
 
@@ -2728,7 +2647,7 @@ describe("executeAnalysis DAG detail", () => {
                 dbosState.nowMs = FAKE_CLOCK_BASE_MS;
                 const pool = makeFakePool();
                 const { deps } = makeDeps({ pool, childResults: completeResults("A", "B") });
-                scriptSynthesis({ kind: "produced" });
+                scriptRunAgent({ kind: "produced" });
                 await runExecuteAnalysisBody(input([{ id: "A" }, { id: "B", depends_on: ["A"] }]), deps);
                 return dbosState.ops;
             };

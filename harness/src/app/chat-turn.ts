@@ -32,13 +32,12 @@ import { MEMORY_COMPACTION_REQUEST, SUMMARY_COMPACTION_REQUEST } from "../prompt
 import { CONVERSATION_PROMPT_CACHE } from "../providers/prompt-cache.js";
 import type { ChatProvider, PromptCachePolicy } from "../providers/types.js";
 import type { ThreadAgentResolver } from "../runtime/assemble.js";
-import { loadAnalysisStatus, queryNonTerminalRunsByAnalysis } from "../state/index.js";
+import { loadAnalysisStatus } from "../state/index.js";
 import { createToolOutputStore } from "../state/tool-outputs.js";
-import { instancesOf } from "../state/agent-instances.js";
+import { instancesOf, runAgentsOfThread } from "../state/agent-instances.js";
 import { renderRoster } from "../agents/instances.js";
 import type { AskGateway } from "../tools/approval/gateway.js";
 import { assembleMessages, contextRecordsFor, type AssembledMessages } from "./message-assembly.js";
-import { renderRunActivity, renderRunActivityUnavailable, RUN_ACTIVITY_DETAIL_LIMIT } from "./run-activity.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { Logger } from "../lib/logger.js";
 import { bindSessionEmit, type ProvenanceSeam } from "../provenance/seam.js";
@@ -171,20 +170,18 @@ export async function openThread(
     return { kind: "ok", threadType: existing.threadType, model: existing.model };
 }
 
-/** The analysis context and the run activity of a turn. A failed read gives the fallback of its kind. */
+/** The analysis context and the roster of a turn. A failed read gives the fallback of its kind. */
 export async function readTurnContext(
     pool: Querier,
     analysisId: string,
     threadId: string,
-): Promise<{ readonly analysisContext: string | null; readonly runActivityContext: string; readonly rosterContext?: string }> {
+): Promise<{ readonly analysisContext: string | null; readonly rosterContext?: string }> {
     const analysisState = await loadAnalysisStatus(pool, analysisId).unwrapOr(null);
-    const runActivityContext = await queryNonTerminalRunsByAnalysis(pool, analysisId, RUN_ACTIVITY_DETAIL_LIMIT).match(
-        (activity) => renderRunActivity(activity),
-        () => renderRunActivityUnavailable(),
-    );
     // A failed read of the roster keeps the last stored roster record, because a record of a kind comes only with a new text.
-    const rosterContext = await instancesOf(pool, threadId).match(renderRoster, () => undefined);
-    return { analysisContext: analysisState?.context ?? null, runActivityContext, rosterContext };
+    const roster = await instancesOf(pool, threadId).andThen((instances) =>
+        runAgentsOfThread(pool, { analysisId, threadId }).map((runAgents) => renderRoster(instances, runAgents)),
+    );
+    return { analysisContext: analysisState?.context ?? null, rosterContext: roster.unwrapOr(undefined) };
 }
 
 /** The runtime values of a turn. `assembleCoreRuntime` gives them to the turn workflow. */

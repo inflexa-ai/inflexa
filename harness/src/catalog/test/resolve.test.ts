@@ -38,7 +38,7 @@ describe("resolveCatalog", () => {
             analyst: "executor",
             "drug-analyst": "executor",
             "data-profiler": "profiler",
-            synthesizer: "synthesizer",
+            runner: "run",
             analogy: "analogy",
             reporter: "reporter",
         });
@@ -161,18 +161,18 @@ describe("resolveCatalog", () => {
                     { kind: "custom", enabled: false, definition: custom({ id: "quiet-planner", role: "planner" }) },
                     { kind: "custom", enabled: true, definition: custom({ id: "lipid-analyst" }) },
                 ],
-                roles: { planner: "quiet-planner", synthesizer: "lipid-analyst", reporter: "nobody" },
+                roles: { planner: "quiet-planner", run: "lipid-analyst", reporter: "nobody" },
             }),
         );
 
-        expect([...resolved.roles.entries()].filter(([role]) => ["planner", "synthesizer", "reporter"].includes(role))).toEqual([
+        expect([...resolved.roles.entries()].filter(([role]) => ["planner", "run", "reporter"].includes(role))).toEqual([
             ["planner", "planner"],
-            ["synthesizer", "synthesizer"],
+            ["run", "runner"],
             ["reporter", "reporter"],
         ]);
         expect(resolved.gaps).toEqual([
             { reason: "role_agent_unavailable", subject: "planner", reference: "quiet-planner" },
-            { reason: "role_agent_unavailable", subject: "synthesizer", reference: "lipid-analyst" },
+            { reason: "role_agent_unavailable", subject: "run", reference: "lipid-analyst" },
             { reason: "role_agent_unavailable", subject: "reporter", reference: "nobody" },
         ]);
     });

@@ -4,12 +4,12 @@
  * signed thinking blocks valid.
  *
  * Contract:
- *   - Sends the step agent's system prompt and tools, masked to `read_file`
- *     and `grep` in the step's output tree plus `read_tool_output`, and emits the markdown
- *     summary as its final assistant text.
- *   - Returns `{ stepId, agentId, markdown }` on non-empty final text;
- *     `undefined` on empty text, on a throw, or when the request cap is hit
- *     before a final answer. Non-fatal.
+ *   - Sends the step agent's system prompt and tools, masked to `submit`, `read_file`
+ *     and `grep` in the step's output tree plus `read_tool_output`. The agent gives the markdown
+ *     summary with `submit`.
+ *   - Returns `{ stepId, agentId, markdown }` from the last accepted `submit`;
+ *     `undefined` with no accepted `submit`, on a throw, or when the request cap is hit
+ *     before a submit. Non-fatal.
  *   - `Session` is taken explicitly (see the harness-durable-runtime spec).
  *
  * Honest empty: with no output artifacts the request directs the model to
@@ -23,7 +23,8 @@
  */
 
 import type { AgentSession } from "../auth/types.js";
-import { continueLoop, finalText, type FollowUpResult } from "../loop/run-loop.js";
+import { continueLoop, type FollowUpResult } from "../loop/run-loop.js";
+import { SUBMIT_STEP_SUMMARY_TOOL_ID, submittedSummaryOf } from "../tools/sandbox/submit-step-summary.js";
 import { READ_TOOL_OUTPUT_TOOL_ID, type ToolOutputStore } from "../loop/tool-output.js";
 import type { AgentDefinition, LoopMessage } from "../loop/types.js";
 import type { ChatProvider } from "../providers/types.js";
@@ -41,7 +42,7 @@ Your prior conversation — tool calls, code output, intermediate results — is
 
 Ground every quantitative claim in a PERSISTED output file: open it with the read_file tool and report what the file actually contains. A number that appears only in command stdout is NOT a citable result — read the artifact that holds it. If there are no output files, say so plainly; do not invent numbers and do not synthesize results no artifact backs.
 
-When finished, write the markdown summary as your final message. It is stored as the step summary exactly as you write it.`;
+When finished, call submit with the markdown summary. It is stored as the step summary exactly as you submit it.`;
 
 const SUMMARY_AGENT_ID = "step-summary-writer";
 
@@ -49,7 +50,7 @@ const SUMMARY_AGENT_ID = "step-summary-writer";
 const SUMMARY_MAX_REQUESTS = 12;
 
 /** Must already be declared tools of the step agent — the mask only narrows. */
-const SUMMARY_TOOLS = ["read_file", "grep", READ_TOOL_OUTPUT_TOOL_ID];
+const SUMMARY_TOOLS = [SUBMIT_STEP_SUMMARY_TOOL_ID, "read_file", "grep", READ_TOOL_OUTPUT_TOOL_ID];
 
 function summaryRequest(artifactPaths: readonly string[]): string {
     return `${SYSTEM_PROMPT}\n\n${stepSummaryPrompt(artifactPaths.join("\n"))}`;
@@ -90,6 +91,7 @@ export async function generateStepSummary(opts: GenerateStepSummaryOptions): Pro
                 mask: { allow: SUMMARY_TOOLS },
                 maxRequests: SUMMARY_MAX_REQUESTS,
                 accountingAgentId: SUMMARY_AGENT_ID,
+                stopWhen: (steps) => submittedSummaryOf(steps) !== undefined,
             },
             opts.session,
             {
@@ -106,9 +108,9 @@ export async function generateStepSummary(opts: GenerateStepSummaryOptions): Pro
         return undefined;
     }
 
-    const markdown = finalText(result.messages);
-    if (!markdown || markdown.trim().length === 0) {
-        logger.warn("empty markdown");
+    const markdown = submittedSummaryOf(result.steps);
+    if (markdown === undefined || markdown.trim().length === 0) {
+        logger.warn("no submitted summary");
         incrementSummaryNullCount(opts.agentId, "empty");
         return undefined;
     }

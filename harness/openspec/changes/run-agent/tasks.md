@@ -28,7 +28,7 @@ Each set gets its baseline on the current tools before the implementation, where
 - [ ] 3.3 The wake turn of a `run` thread resolves the run agent and reads the `RunSession` from the input of the run workflow. A host open gives `agent_unresolved`. The run canceler cancels the active turn. Done when: the tests show a wake turn on a step report, a refused host open, and a cancel of the turn with the run.
 - [ ] 3.4 The seed and the system prompt of the run agent, with the ladder and the latitude rules. Done when: the prompt test shows two runs with byte-identical system prompts.
 - [ ] 3.5 The tools of the run agent: `send_to_agent` to a step with `departure`, `ask` with `fallback`, `progress`, `report`, `submit`, the read tools, and the lookups. The latitude check refuses a departure under `fixed`. Done when: the tool tests show each refusal and each decision row.
-- [ ] 3.6 The ask to the chat: one item for each subscriber, the first answer wins, the fallback at `runAskFallbackSeconds` (default 3600), and no deadline with no fallback. Done when: the tests show a fallback that applies, an ask with no fallback that still waits past the deadline, and a second answer that waits.
+- [ ] 3.6 The ask to the chat: one item for each subscriber, the first answer wins, the fallback at `runAskFallbackSeconds` (default 86400, 24 hours), and no deadline with no fallback. Done when: the tests show a fallback that applies, an ask with no fallback that still waits past the deadline, and a second answer that waits.
 - [ ] 3.7 `ChatTurns.subscribeToRun`, and the attention of a run with no `wake` subscriber. Done when: the test subscribes a new chat and shows the open ask in it.
 
 ## 4. Steps as instances

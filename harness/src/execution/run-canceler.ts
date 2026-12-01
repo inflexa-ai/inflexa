@@ -48,6 +48,11 @@ import type { RunStatus, StepExecutionRow } from "../state/schema.js";
 import { cancelRunningStepExecutions, queryStepsByRun, sweepPendingStepExecutions } from "../state/step-executions.js";
 import { clearPausesOfWork } from "../state/paused-work.js";
 import { abortPendingAsksOfRun } from "../tools/approval/queries.js";
+import { runAgentOfRun } from "../state/agent-instances.js";
+import { putRunItem } from "../inbox/run-items.js";
+import type { KindRegistry } from "../inbox/kinds.js";
+import { tryMutation, type DbError } from "../lib/db-result.js";
+import type { ResultAsync } from "neverthrow";
 import { createDbosWorkflowPurger, dbosClientFor } from "./dbos-workflow-purger.js";
 import type { RunAuthorizer } from "./run-authorizer.js";
 import { parseRecordedRunEnd, RUN_END_EVENT_KEY, type RecordedRunEnd } from "./run-end-record.js";
@@ -101,6 +106,8 @@ export type RunCancelerDeps = {
     readonly readRecordedRunEnd?: (runId: string) => Promise<unknown>;
     /** End the sandbox leases of the canceled workflows now, thus their machines and commands stop at once. */
     readonly releaseLeasesOf?: (workflowIds: readonly string[]) => Promise<void>;
+    /** The inbox of the threads: a canceled run puts `run.failed` into each subscribed thread. Absent: the cancel puts no item. */
+    readonly runItems?: { readonly kinds: KindRegistry; readonly wake: (threadId: string) => Promise<void> };
 };
 
 export type RunCanceler = {
@@ -150,6 +157,22 @@ export function createRunCanceler(deps: RunCancelerDeps): RunCanceler {
         }
     };
 
+    /** Put `run.failed` into each subscribed thread of a canceled run, and wake the threads whose item wakes. A failed put costs the item, never the cancel. */
+    const putCanceledItem = async (runId: string, handle: string | undefined): Promise<void> => {
+        const items = deps.runItems;
+        if (items === undefined) return;
+        const woken = await putRunItem(pool, items.kinds, {
+            runId,
+            kind: "run.failed",
+            payload: { runId, agent: handle ?? null, error: "A person stopped the run." },
+        });
+        if (woken.isErr()) {
+            logger.error("the run.failed item of a canceled run did not land", { runId, op: woken.error.op });
+            return;
+        }
+        for (const threadId of woken.value) await items.wake(threadId).catch(() => undefined);
+    };
+
     return {
         async cancel(runId, session) {
             const row = unwrapOrThrow(await queryRun(pool, runId));
@@ -172,7 +195,13 @@ export function createRunCanceler(deps: RunCancelerDeps): RunCanceler {
             // persisted ids and the post-cancel re-query are belt-and-braces over
             // both ledgers' lag.
             const knownChildren = childIds(await incompleteSteps(runId));
-            await cancelWorkflows([workflowId, ...knownChildren]);
+            // The run agent owns the run: its turn that runs ends with the steps, and it takes no later wake of the run.
+            const runAgent = unwrapOrThrow(await runAgentOfRun(pool, runId));
+            await cancelWorkflows([workflowId, ...knownChildren, ...(runAgent?.activeTurnId === undefined ? [] : [runAgent.activeTurnId])]);
+            if (runAgent !== null) {
+                const ended = await endRunAgent(pool, runAgent.threadId);
+                if (ended.isErr()) logger.error("the run agent of the run did not end", { runId, op: ended.error.op });
+            }
             // The steps the cancel cut: read after the cancel landed, so a child that
             // wrote its terminal row in the meantime is not among them.
             let cutSteps: StepExecutionRow[] | undefined;
@@ -245,6 +274,7 @@ export function createRunCanceler(deps: RunCancelerDeps): RunCanceler {
             }
             if (transitioned && recorded === null) {
                 recordRunCompleted({ workflow: "analysis", status: "canceled", durationMs: elapsedSinceIso(row.startedAt) });
+                await putCanceledItem(runId, runAgent?.handle);
                 for (const step of cutSteps ?? []) recordStepCompleted({ agentId: step.agentId, status: "canceled" });
 
                 // The end of the run rides the same condition. One wall-clock read stamps every event:
@@ -328,4 +358,16 @@ export function createRunCanceler(deps: RunCancelerDeps): RunCanceler {
             return { runId, workflowId, outcome: "canceled", finalStatus, converged: { steps, charge, mandate } };
         },
     };
+}
+
+/** End the run agent of a canceled run: its thread is free, its ask is gone, and its run has the outcome `canceled`. */
+function endRunAgent(pool: Pool, threadId: string): ResultAsync<unknown, DbError> {
+    return tryMutation("runCanceler.endRunAgent", () =>
+        pool.query(
+            `UPDATE cortex_analysis_threads SET active_turn_id = NULL, active_turn_user_id = NULL, active_turn_claimed_at = NULL,
+                    pending_ask_id = NULL, pending_ask_question = NULL, run_outcome = COALESCE(run_outcome, 'canceled')
+              WHERE thread_id = $1`,
+            [threadId],
+        ),
+    );
 }

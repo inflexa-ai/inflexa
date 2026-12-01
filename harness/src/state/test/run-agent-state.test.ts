@@ -1,0 +1,132 @@
+/**
+ * The state of the run agent: the migration, the run agent and the step instances of a run with their handles, and the
+ * decisions of a run.
+ */
+
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import type { Pool } from "pg";
+
+import { forgetMigrations, withSchema } from "../../__tests__/setup/postgres.js";
+import { withTransaction } from "../../lib/db-result.js";
+import { unwrapOrThrow } from "../../lib/result.js";
+import { insertRunAgent, resolveChatTarget, runAgentOfRun, runAgentThreadIdOf, startStepInstance, stepInstanceOf } from "../agent-instances.js";
+import { initCortexState } from "../init.js";
+import { decisionsOf, recordRunDecision } from "../run-decisions.js";
+
+let pool: Pool;
+let drop: () => Promise<void>;
+let counter = 0;
+
+beforeAll(async () => {
+    ({ pool, drop } = await withSchema("run_agent_state"));
+});
+
+afterAll(async () => {
+    await drop();
+});
+
+/** A conversation thread of a new analysis, and a run of the analysis with its run agent. */
+async function runOf(runId: string): Promise<{ analysisId: string; threadId: string; runThreadId: string }> {
+    counter += 1;
+    const analysisId = `a-run-agent-${counter}`;
+    const threadId = `chat-run-agent-${counter}`;
+    const now = new Date().toISOString();
+    await pool.query("INSERT INTO cortex_analysis_state (analysis_id, status, created_at, updated_at) VALUES ($1, 'active', $2, $2)", [analysisId, now]);
+    await pool.query("INSERT INTO cortex_analysis_threads (thread_id, analysis_id) VALUES ($1, $2)", [threadId, analysisId]);
+    unwrapOrThrow(await withTransaction(pool, "test.runAgent", (client) => insertRunAgent(client, { runId, analysisId, userId: "u-1" })));
+    return { analysisId, threadId, runThreadId: runAgentThreadIdOf(runId) };
+}
+
+describe("the migration of the run agent", () => {
+    it("makes the run column, the outcome column, and the decisions with their index, and a second run changes nothing", async () => {
+        const columns = async (): Promise<string[]> =>
+            (
+                await pool.query<{ column_name: string }>(
+                    "SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'cortex_analysis_threads' AND column_name IN ('run_id', 'run_outcome') ORDER BY column_name",
+                )
+            ).rows.map((row) => row.column_name);
+        const indexes = async (): Promise<string[]> =>
+            (
+                await pool.query<{ indexname: string }>(
+                    "SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'cortex_run_decisions' ORDER BY indexname",
+                )
+            ).rows.map((row) => row.indexname);
+        expect(await columns()).toEqual(["run_id", "run_outcome"]);
+        const before = await indexes();
+        expect(before).toContain("idx_cortex_run_decisions_run");
+
+        await forgetMigrations(pool);
+        await initCortexState(pool);
+
+        expect(await columns()).toEqual(["run_id", "run_outcome"]);
+        expect(await indexes()).toEqual(before);
+    });
+});
+
+describe("the run agent and its steps", () => {
+    it("gives the run agent the handle run- and the first 8 hex digits of the run id, with no parent thread", async () => {
+        const { runThreadId } = await runOf("3f9a1c2e-7d2f-4b00-8c2b-3a5d9e0f1b22");
+
+        const agent = unwrapOrThrow(await runAgentOfRun(pool, "3f9a1c2e-7d2f-4b00-8c2b-3a5d9e0f1b22"));
+
+        expect(agent).toMatchObject({
+            threadId: runThreadId,
+            handle: "run-3f9a1c2e",
+            parentThreadId: null,
+            kind: "run",
+            runId: "3f9a1c2e-7d2f-4b00-8c2b-3a5d9e0f1b22",
+        });
+    });
+
+    it("keeps one run agent when the launch inserts it again", async () => {
+        const runId = "4a0b2d3f-0000-4000-8000-000000000001";
+        const { analysisId, runThreadId } = await runOf(runId);
+
+        unwrapOrThrow(await withTransaction(pool, "test.runAgent", (client) => insertRunAgent(client, { runId, analysisId, userId: "u-1" })));
+
+        expect(unwrapOrThrow(await runAgentOfRun(pool, runId))?.threadId).toBe(runThreadId);
+        const { rows } = await pool.query("SELECT 1 FROM cortex_analysis_threads WHERE run_id = $1 AND thread_type = 'run'", [runId]);
+        expect(rows).toHaveLength(1);
+    });
+
+    it("resolves a run handle in the analysis, and refuses a step handle from a chat as not_a_child", async () => {
+        const { analysisId, threadId, runThreadId } = await runOf("5b1c3e4f-0000-4000-8000-000000000002");
+        const step = unwrapOrThrow(await startStepInstance(pool, { runThreadId, stepId: "T1S2" }));
+
+        expect(step).toMatchObject({ handle: "T1S2", key: "T1S2", kind: "step", parentThreadId: runThreadId, runId: "5b1c3e4f-0000-4000-8000-000000000002" });
+        expect(unwrapOrThrow(await stepInstanceOf(pool, runThreadId, "T1S2"))?.threadId).toBe(step.threadId);
+        expect(unwrapOrThrow(await resolveChatTarget(pool, { analysisId, parentThreadId: threadId, handle: "run-5b1c3e4f" }))).toMatchObject({
+            kind: "instance",
+            instance: { threadId: runThreadId },
+        });
+        expect(unwrapOrThrow(await resolveChatTarget(pool, { analysisId, parentThreadId: threadId, handle: "T1S2" }))).toEqual({ kind: "not_a_child" });
+        expect(unwrapOrThrow(await resolveChatTarget(pool, { analysisId, parentThreadId: threadId, handle: "run-00000000" }))).toEqual({ kind: "none" });
+    });
+
+    it("does not resolve the run handle of another analysis", async () => {
+        await runOf("6c2d4f50-0000-4000-8000-000000000003");
+        const other = await runOf("7d3e5061-0000-4000-8000-000000000004");
+
+        expect(unwrapOrThrow(await resolveChatTarget(pool, { analysisId: other.analysisId, parentThreadId: other.threadId, handle: "run-6c2d4f50" }))).toEqual({
+            kind: "none",
+        });
+    });
+});
+
+describe("the decisions of a run", () => {
+    it("writes one row for one call, also when the call runs again, and gives the rows in their order", async () => {
+        const runId = "8e4f6172-0000-4000-8000-000000000005";
+        const decision = { runId, kind: "step_ask", stepId: "T1S1", actor: "step", latitude: "fixed", detail: { question: "Which column?" } } as const;
+
+        expect(unwrapOrThrow(await recordRunDecision(pool, { ...decision, callKey: "step-thread:call-1" }))).toBe(true);
+        expect(unwrapOrThrow(await recordRunDecision(pool, { ...decision, callKey: "step-thread:call-1" }))).toBe(false);
+        unwrapOrThrow(await recordRunDecision(pool, { ...decision, kind: "step_ask_answered", actor: "run-agent", callKey: "run-thread:call-2:answered" }));
+
+        const rows = unwrapOrThrow(await decisionsOf(pool, runId));
+        expect(rows.map((row) => [row.kind, row.actor, row.stepId])).toEqual([
+            ["step_ask", "step", "T1S1"],
+            ["step_ask_answered", "run-agent", "T1S1"],
+        ]);
+        expect(rows[0]?.detail).toEqual({ question: "Which column?" });
+    });
+});

@@ -69,7 +69,7 @@ export const CONTEXT_KIND_KEY = "contextKind";
 /** The {@link HARNESS_PROVIDER_NAMESPACE} key that holds the SHA-256 hex hash of the text of a context record. */
 export const CONTEXT_HASH_KEY = "contextHash";
 
-const CONTEXT_KINDS = ["analysis-context", "run-activity", "agent-roster", "working-memory"] as const;
+const CONTEXT_KINDS = ["analysis-context", "agent-roster", "working-memory"] as const;
 
 const ContextKindSchema = z.enum(CONTEXT_KINDS);
 

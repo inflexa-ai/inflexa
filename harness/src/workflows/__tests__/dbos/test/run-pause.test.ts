@@ -32,7 +32,7 @@ import { createLocalRunAuthorizer } from "../../../../auth/local-run-authorizer.
 import { createWork } from "../../../../app/work.js";
 import { makeLocalAuth } from "../../../../auth/local-auth-context.js";
 import type { RunChargeOutcome } from "../../../../billing/run-charge.js";
-import { createInMemoryCatalog, setupOf } from "../../../../catalog/memory.js";
+import { createInMemoryCatalog } from "../../../../catalog/memory.js";
 import type { ArtifactRegistry } from "../../../../execution/artifact-registry.js";
 import { createRunCanceler } from "../../../../execution/run-canceler.js";
 import type { GateFailure } from "../../../../lib/hooks.js";
@@ -138,10 +138,8 @@ function parentDeps(current: RunCase): ExecuteAnalysisDeps {
         embedding: { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [0, 0, 0])) },
         sandboxStepCallable: sandboxStep,
         resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot),
-        workspaceFs: makeFakeWorkspaceFs(),
         workingMemory: createWorkingMemory(rig.pool),
         synthesisModel: "test-model",
-        synthesisSetup: () => Promise.resolve(setupOf("synthesizer")),
         runCharge: current.runCharge,
         runAuthorizer: {
             authorize() {

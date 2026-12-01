@@ -9,7 +9,7 @@ import { z } from "zod";
 
 import { callInstance, type AgentInstances, type SendReply } from "../agents/instances.js";
 import type { CallLock } from "../loop/call-lock.js";
-import type { AgentInstance, InstanceKind } from "../state/agent-instances.js";
+import type { AgentInstance, InstanceKind, StartableKind } from "../state/agent-instances.js";
 import type { Querier } from "../state/db.js";
 import { defineTool, type Tool, type ToolContext, type ToolError } from "./define-tool.js";
 
@@ -19,6 +19,8 @@ export type AgentStart = { readonly brief: string; readonly request?: string };
 /** How the agent of a kind starts and runs one turn. */
 export type AgentRole = {
     readonly kind: InstanceKind;
+    /** False for a role whose agent each launch starts, for example the run agent. `start_agent` cannot start it. Absent: true. */
+    readonly startable?: boolean;
     /** What the agent does, for the description of `start_agent`. */
     readonly purpose: string;
     /** The refusal of a start that lacks a field that the role needs, or `undefined`. */
@@ -56,10 +58,17 @@ function resultOfReply(reply: SendReply): Result<unknown, ToolError> {
 
 const describeRoles = (roles: readonly AgentRole[]): string => roles.map((role) => `\`${role.kind}\`: ${role.purpose}`).join(" ");
 
+// The check names each member of the closed union of the startable kinds, thus a kind that it passes is one.
+function isStartable(kind: InstanceKind): kind is StartableKind {
+    return kind === "planner" || kind === "analogy";
+}
+
 /** `start_agent` and, with instances, `send_to_agent`. */
 export function createAgentTools(deps: AgentToolsDeps): Tool[] {
     const byKind = new Map<InstanceKind, AgentRole>(deps.roles.map((role) => [role.kind, role]));
-    const [first, ...rest] = deps.roles.map((role) => role.kind);
+    const startable = deps.roles.flatMap((role) => (role.startable !== false && isStartable(role.kind) ? [{ role, kind: role.kind }] : []));
+    const startableByKind = new Map<StartableKind, AgentRole>(startable.map(({ role, kind }) => [kind, role]));
+    const [first, ...rest] = startable.map(({ kind }) => kind);
     if (first === undefined) return [];
     const target = deps.instances;
 
@@ -67,7 +76,7 @@ export function createAgentTools(deps: AgentToolsDeps): Tool[] {
         id: "start_agent",
         concurrent: true,
         description:
-            `Start a new agent for a task, and give it a brief. ${describeRoles(deps.roles)} ` +
+            `Start a new agent for a task, and give it a brief. ${describeRoles(startable.map(({ role }) => role))} ` +
             "The agent works in the background, and its report comes as a notification. The result names its handle, for example planner-2. " +
             "An agent keeps its context: send a change of its task, or the answer to its question, with send_to_agent to its handle.",
         inputSchema: z.object({
@@ -89,7 +98,7 @@ export function createAgentTools(deps: AgentToolsDeps): Tool[] {
         describeCall: ({ role, brief }) => `${role}: ${brief}`,
         startsWorkflow: true,
         execute: async (input, ctx): Promise<Result<unknown, ToolError>> => {
-            const role = byKind.get(input.role);
+            const role = startableByKind.get(input.role);
             if (role === undefined) return err({ error: `No agent has the role ${input.role}.`, retryable: false });
             const start: AgentStart = { brief: input.brief, request: input.request };
             const refused = role.refuseStart?.(start);
@@ -98,7 +107,7 @@ export function createAgentTools(deps: AgentToolsDeps): Tool[] {
                 order: deps.order,
                 target,
                 ctx,
-                address: { start: role.kind },
+                address: { start: input.role },
                 text: () => role.firstMessage(start),
                 direct: () => role.direct(start, ctx),
                 instance: (instance, instanceCtx) => role.turn(instance, start, instanceCtx),

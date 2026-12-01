@@ -165,10 +165,9 @@ describe("prepareChatTurn", () => {
         // The history holds the prior turn, and the context records follow the new user input.
         expect(result.history.map((m) => contentText(m.content))).toEqual(["earlier question about PCA", "earlier answer"]);
         const records = result.contextRecords.map((m) => contentText(m.content)).join("\n");
-        expect(records).toContain("[Run Activity]");
-        expect(records).toContain("No runs are currently running.");
-        expect(contentText(result.userMessage.content)).not.toContain("[Run Activity]");
-        expect(result.contextRecords.map((record) => contextRecordOf(record)?.kind)).toEqual(["run-activity", "working-memory"]);
+        expect(records).not.toContain("[Run Activity]");
+        expect(records).toContain("[Working Memory]");
+        expect(result.contextRecords.map((record) => contextRecordOf(record)?.kind)).toEqual(["working-memory"]);
     });
 
     it("leaves an existing non-empty title unchanged", async () => {
@@ -325,7 +324,7 @@ describe("prepareChatTurn", () => {
         const joined = result.contextRecords.map((message) => contentText(message.content)).join("\n");
         expect(joined).not.toContain("# Working Memory");
         expect(joined).not.toContain("Find the driver genes.");
-        expect(joined).toContain("[Run Activity]");
+        expect(joined).not.toContain("[Run Activity]");
         expect(contentText(result.userMessage.content)).toBe("draft the summary");
     });
 
@@ -618,8 +617,8 @@ describe("the run of a chat turn", () => {
         expect(result).toMatchObject({ kind: "ran", outcome: { status: "done" }, opened: true, turnUsage: { inputTokens: 220, outputTokens: 30 } });
         expect("storeError" in result).toBe(false);
         const rows = await storedRows();
-        expect(rows.map((row) => row.message.role)).toEqual(["user", "user", "user", "assistant", "tool", "assistant"]);
-        expect(rows.slice(1, 3).map((row) => contextRecordOf(row.message)?.kind)).toEqual(["run-activity", "working-memory"]);
+        expect(rows.map((row) => row.message.role)).toEqual(["user", "user", "assistant", "tool", "assistant"]);
+        expect(rows.slice(1, 2).map((row) => contextRecordOf(row.message)?.kind)).toEqual(["working-memory"]);
         const storedTurn = presentFirst(rows).turn;
         expect(storedTurn).toMatchObject({ status: "done", usage: { inputTokens: 220, outputTokens: 30 } });
         expect(storedTurn?.durationMs).toBeGreaterThanOrEqual(1_000);
@@ -1534,14 +1533,12 @@ describe("the compaction of a chat turn", () => {
         expect(result).toMatchObject({ kind: "ran", outcome: { status: "done" }, opened: true });
         expect((await storedRows()).map((row) => kindOf(row.message))).toEqual([
             "user",
-            "run-activity",
             "working-memory",
             "assistant",
             "tool",
             "exchange-user",
             "exchange-assistant",
             "summary-marker",
-            "run-activity",
             "working-memory",
             "assistant",
         ]);
@@ -1572,7 +1569,7 @@ describe("the compaction of a chat turn", () => {
         await runInProcessTurn(depsFor(next), params({ userInput: "and now?", promptCache: "off" }));
 
         const sent = sentMessages(presentFirst(next.calls));
-        expect(sent.map(kindOf)).toEqual(["summary-marker", "run-activity", "working-memory", "assistant", "user"]);
+        expect(sent.map(kindOf)).toEqual(["summary-marker", "working-memory", "assistant", "user"]);
         expect(contentText(presentFirst(sent).content)).toBe(`[Conversation Summary]\n${SUMMARY}`);
         expect(contentText(presentLast(sent).content)).toBe("and now?");
     });
@@ -1620,7 +1617,7 @@ describe("the compaction of a chat turn", () => {
         expect(refused).toMatchObject({ type: "error-text" });
         expect(JSON.stringify(refused)).toContain("No tool can run for this request");
         const after = sentMessages(presentLast(model.calls));
-        expect(after.map(kindOf)).toEqual(["user", "summary-marker", "run-activity"]);
+        expect(after.map(kindOf)).toEqual(["user", "summary-marker"]);
         expect(contentText(presentFirst(after).content)).toBe("[Report Brief]\nDraft the methods section.");
     });
 
@@ -1662,9 +1659,9 @@ describe("the compaction of a chat turn", () => {
         expect(contentText(presentLast(first.prompt).content)).toBe(MEMORY_COMPACTION_REQUEST);
         expect(storedAtRequest).toEqual([
             ["user", "assistant"],
-            ["user", "assistant", "exchange-user", "exchange-assistant", "summary-marker", "run-activity", "working-memory", "user"],
+            ["user", "assistant", "exchange-user", "exchange-assistant", "summary-marker", "working-memory", "user"],
         ]);
-        expect(sentMessages(task).map(kindOf)).toEqual(["summary-marker", "run-activity", "working-memory", "user"]);
+        expect(sentMessages(task).map(kindOf)).toEqual(["summary-marker", "working-memory", "user"]);
         expect(contentText(presentLast(task.prompt).content)).toBe("compare the two groups");
         const marker = (await storedRows()).map((row) => compactionMarkerOf(row.message)).find((found) => found !== undefined);
         expect(marker).toMatchObject({ kind: "summary", tokensBefore: OVER, trigger: "turn-start" });
@@ -1684,7 +1681,6 @@ describe("the compaction of a chat turn", () => {
             "exchange-user",
             "exchange-assistant",
             "summary-marker",
-            "run-activity",
             "working-memory",
             "user",
             "assistant",
@@ -1834,7 +1830,7 @@ describe("the compaction of a chat turn", () => {
         if (result.kind !== "ran") throw new Error("unreachable");
         expect(result.fallbackText ?? "").toBe("");
         const rows = await storedRows();
-        expect(rows.map((row) => kindOf(row.message))).toEqual(["user", "run-activity", "working-memory", "assistant", "tool", "exchange-user", "user"]);
+        expect(rows.map((row) => kindOf(row.message))).toEqual(["user", "working-memory", "assistant", "tool", "exchange-user", "user"]);
         expect(presentFirst(rows).turn?.status).toBe("aborted");
     });
 

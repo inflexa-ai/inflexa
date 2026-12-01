@@ -89,7 +89,7 @@ A step only answers itself, asks the run agent, or reports. The run agent answer
 
 `ask({ question, fallback? })` puts one `agent.ask` item into each subscribed thread. Only a `wake` subscription wakes. The first answer from any subscribed chat wins, and a later answer waits as a message.
 
-- **With a fallback:** the wait ends at the deadline `runAskFallbackSeconds`, a host setting with the default 3600. At the deadline, the call gives the fallback as the answer, with the note that nobody answered. The run records `fallback_applied` and the departure of the fallback.
+- **With a fallback:** the wait ends at the deadline `runAskFallbackSeconds`, a host setting with the default 86400 (24 hours). At the deadline, the call gives the fallback as the answer, with the note that nobody answered. The run records `fallback_applied` and the departure of the fallback.
 - **With no fallback:** the wait has no deadline. The thread shows the attention `approval`. The wait ends only with an answer, or with a stop of the run. The idle removal takes the sandbox machine of each step that waits.
 
 Code checks the fallback against the latitude. A fallback is `{ kind: "accept_blocker" }` or `{ kind: "answer", text, departure? }`. Under `fixed`, only `accept_blocker` and an answer with no departure pass.
@@ -168,7 +168,7 @@ Why: the run agent is the only owner of the run. A run that waits on an owner th
 
 ## Defaults
 
-- `runAskFallbackSeconds`: 3600.
+- `runAskFallbackSeconds`: 86400 (24 hours).
 - The latitude of a stored plan with no brief, and of an ad hoc run: `fixed`.
 - A step `ask` has no cap of its own.
 - The model of the run agent: the model that the host sets for the synthesis today.

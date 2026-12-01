@@ -207,6 +207,8 @@ export function inProcessChatTurns(deps: RunChatTurnDeps): ChatTurns {
         attentionOf: () => Promise.resolve(null),
         // A turn in the process of a test runs each sub-agent in its call, thus a thread has no instance.
         instancesOf: () => Promise.resolve([]),
+        // A turn in the process of a test starts no run, thus no run agent exists.
+        subscribeToRun: () => Promise.resolve({ kind: "not_found" }),
         threadCursor: () => Promise.reject(new Error("A turn in the process of a test has no thread stream.")),
         // The thread stream reads the durable stream of each turn, and a turn in the process of a test has none.
         readThread: async function* () {

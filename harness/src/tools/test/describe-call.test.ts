@@ -87,7 +87,7 @@ const notDriven = (name: string) => (): never => {
 /** Instances that a describe hook never reaches: each method throws. */
 const notDrivenInstances: AgentInstances = {
     start: notDriven("start"),
-    byHandle: notDriven("byHandle"),
+    resolve: notDriven("resolve"),
     send: notDriven("send"),
     instancesOf: notDriven("instancesOf"),
     beginTurn: notDriven("beginTurn"),

@@ -1,123 +1,93 @@
 /**
- * inspectRun — inspect workflow runs for the current analysis.
+ * inspectRun — a thin read of the runs of the current analysis: which runs ran, which run agent owns each run, and
+ * where the outputs are. A question of why goes to the run agent with `send_to_agent`, and the end of a run arrives as
+ * the report of its run agent.
  *
- * List mode puts the running runs first and is paged. Targeted mode makes readiness explicit, and it never waits: the
- * end of a run reaches the thread that launched it as an item of its inbox.
+ * List mode puts the running runs first and is paged. Targeted mode gives the run, its steps, and the output location of
+ * each step that started. It never waits.
  */
 
 import { ok, type Result } from "neverthrow";
 import type { QueryConfig } from "pg";
 import { z } from "zod";
 
+import { runAgentHandleOf } from "../../agents/run-agent.js";
 import { scopeResource } from "../../auth/types.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import { queryRun, queryRunsForInspection, queryStepsByRun, queryStepSummaryPaths } from "../../state/index.js";
-import type { PauseRecord } from "../../state/paused-work.js";
-import { queryPausesOfWork } from "../../state/paused-work.js";
-import type { PauseCause } from "../../contracts/chat-parts.js";
+import { countEndedStepsByRuns } from "../../state/step-executions.js";
 import type { CortexRunRow, StepExecutionRow } from "../../state/schema.js";
-import { SYNTHESIS_STEP_ID, stepSummaryPaths } from "../../workspace/paths.js";
+import { runStepDir, STEP_WORK_DIR, stepSummaryPaths, SYNTHESIS_STEP_ID } from "../../workspace/paths.js";
 import { defineTool, type Tool, type ToolError } from "../define-tool.js";
 
 const DEFAULT_PAGE_SIZE = 50;
 
+/** The statuses of a step that ended: the step runs no more. */
+const ENDED_STEP_STATUSES: ReadonlySet<string> = new Set(["completed", "failed", "blocked", "skipped", "canceled"]);
+
 type FormattedRun = {
     runId: string;
-    workflowName: string;
+    /** The handle of the run agent that owns the run. */
+    agent: string;
+    planId: string | null;
     status: CortexRunRow["status"];
     startedAt: string;
     completedAt: string | null;
-    planId: string | null;
-    synthesisPath: string | null;
-    synthesisStatus: CortexRunRow["synthesisStatus"];
-    error: string | null | undefined;
-    synthesisReason?: string;
+    steps: { ended: number; total: number };
+    synthesisPath?: string;
 };
 
 type FormattedStep = {
     stepId: string;
     agentId: string;
-    wave: number;
     status: string;
+    /** The working directory of a step that started. */
+    outputDir?: string;
+    /** The summary of a step that submitted one. */
     summaryPath?: string;
-    durationMs?: number | null;
-    error?: string | null;
-    attempts?: number | null;
-    lastErrorClass?: string | null;
-    finishReason?: string | null;
-    hitMaxSteps?: boolean | null;
 };
 
 type InspectRunOutput =
     | { runs: FormattedRun[]; total: number; page: number; pageSize: number; hasMore: boolean }
-    | { inspectionState: "not_found"; message: string }
-    | {
-          inspectionState: "paused";
-          message: string;
-          run: FormattedRun;
-          steps: FormattedStep[];
-          /** Each workflow of the run that waits: a step, or the synthesis. */
-          pauses: { state: "retrying" | "paused"; cause: PauseCause; attempt: number; retryAt?: string }[];
-      }
-    | {
-          inspectionState: "in_progress" | "terminal";
-          message: string;
-          run: FormattedRun;
-          steps: FormattedStep[];
-          elapsedMs?: number;
-      };
+    | { notFound: true; message: string }
+    | { run: FormattedRun; steps: FormattedStep[] };
 
-function isTerminal(status: CortexRunRow["status"]): boolean {
-    return status === "completed" || status === "partial" || status === "failed" || status === "canceled";
-}
-
-function formatRun(r: CortexRunRow, verbose: boolean, exposePaths = isTerminal(r.status)): FormattedRun {
-    const run = {
+function formatRun(r: CortexRunRow, counts: { ended: number; total: number }): FormattedRun {
+    const run: FormattedRun = {
         runId: r.runId,
-        workflowName: r.workflowName,
+        agent: runAgentHandleOf(r.runId),
+        planId: r.planId,
         status: r.status,
         startedAt: r.startedAt,
         completedAt: r.completedAt,
-        planId: r.planId,
-        synthesisPath: exposePaths && r.synthesisStatus === "produced" ? `runs/${r.runId}/synthesis.json` : null,
-        synthesisStatus: r.synthesisStatus,
-        error: verbose ? (r.error ?? null) : undefined,
+        steps: counts,
     };
-    if (r.synthesisReason !== null) return { ...run, synthesisReason: r.synthesisReason };
+    // The run row is the authority on whether `synthesis.json` exists.
+    if (r.synthesisStatus === "produced") run.synthesisPath = `runs/${r.runId}/synthesis.json`;
     return run;
 }
 
+/** The ended steps against the plan steps of a run. The reserved synthesis row is no step. */
+function countsOf(steps: readonly StepExecutionRow[]): { ended: number; total: number } {
+    const planSteps = steps.filter((step) => step.stepId !== SYNTHESIS_STEP_ID);
+    return { ended: planSteps.filter((step) => ENDED_STEP_STATUSES.has(step.status)).length, total: planSteps.length };
+}
+
 /**
- * The steps of a run. `summaryPaths` holds the registered summary of each step; a step with no registered summary
- * ran before the summary role existed, and it holds its summary at the path of that time.
+ * The steps of a run with their output locations. `summaryPaths` holds the registered summary of each step; a
+ * completed step with no registered summary ran before the summary role existed, and it holds its summary at the
+ * path of that time.
  */
-function formatSteps(
-    runId: string,
-    stepRows: StepExecutionRow[],
-    verbose: boolean,
-    exposePaths: boolean,
-    summaryPaths: ReadonlyMap<string, string>,
-): FormattedStep[] {
-    return stepRows.map((s) => {
-        const step: { -readonly [K in keyof FormattedStep]: FormattedStep[K] } = {
-            stepId: s.stepId,
-            agentId: s.agentId,
-            wave: s.wave,
-            status: s.status,
-        };
-        if (exposePaths && s.status !== "pending" && s.status !== "skipped" && s.stepId !== SYNTHESIS_STEP_ID) {
-            step.summaryPath = summaryPaths.get(s.stepId) ?? stepSummaryPaths(runId, s.stepId)[1];
-        }
-        if (verbose) {
-            step.durationMs = s.durationMs;
-            step.error = s.error;
-            step.attempts = s.attempts;
-            step.lastErrorClass = s.lastErrorClass;
-            step.finishReason = s.finishReason;
-            step.hitMaxSteps = s.hitMaxSteps;
-        }
-        return step;
-    });
+function formatSteps(runId: string, stepRows: readonly StepExecutionRow[], summaryPaths: ReadonlyMap<string, string>): FormattedStep[] {
+    return stepRows
+        .filter((s) => s.stepId !== SYNTHESIS_STEP_ID)
+        .map((s) => {
+            const step: FormattedStep = { stepId: s.stepId, agentId: s.agentId, status: s.status };
+            if (s.status !== "pending" && s.status !== "skipped") step.outputDir = `${runStepDir(runId, s.stepId)}/${STEP_WORK_DIR}`;
+            const summary = summaryPaths.get(s.stepId) ?? (s.status === "completed" ? stepSummaryPaths(runId, s.stepId)[1] : undefined);
+            if (summary !== undefined) step.summaryPath = summary;
+            return step;
+        });
 }
 
 const inputSchema = z
@@ -125,12 +95,6 @@ const inputSchema = z
         runId: z.string().optional().describe("Specific run to inspect. Omit to list runs."),
         page: z.number().int().min(1).optional().describe("List page, starting at 1. Valid only without runId."),
         pageSize: z.number().int().min(1).max(100).optional().describe("Rows per list page (1-100). Valid only without runId."),
-        includeDiagnostics: z
-            .boolean()
-            .optional()
-            .describe(
-                "Include failure/retry telemetry: run.error and step.{durationMs,error,attempts,lastErrorClass,finishReason,hitMaxSteps}. Default false.",
-            ),
     })
     .superRefine((input, refinement) => {
         if (input.runId && (input.page !== undefined || input.pageSize !== undefined)) {
@@ -151,19 +115,16 @@ export type InspectRunQuerier = {
     query(queryTextOrConfig: string | QueryConfig, values?: unknown[]): Promise<{ rows: Record<string, unknown>[]; rowCount: number | null }>;
 };
 
-/** Build the run-inspection tool. `now` gives the clock of the elapsed time. */
-export function createInspectRunTool(pool: InspectRunQuerier, now: () => number = Date.now): Tool<z.infer<typeof inputSchema>, InspectRunOutput> {
+/** Build the run-inspection tool. */
+export function createInspectRunTool(pool: InspectRunQuerier): Tool<z.infer<typeof inputSchema>, InspectRunOutput> {
     return defineTool({
         id: "inspect_run",
         concurrent: true,
         description:
-            "Inspect workflow runs for this analysis. The end of a run that this thread launched arrives as a message; this tool reads the details. " +
+            "Read where the runs of this analysis are: the runs, the run agent that owns each run, the status of each step, and the location of its outputs. " +
             "Without a runId, returns a paged list (running runs first, then each other run) with total and hasMore. " +
-            "With a runId, returns the run, its steps, and an inspectionState: not_found; in_progress; paused (a step waits until the user resumes or stops the run, and pauses gives each cause); " +
-            "or terminal (run.status completed, partial, failed, or canceled). " +
-            "Output paths appear only on a terminal run: run.synthesisPath when synthesisStatus is produced, and the summaryPath of each step that ran. " +
-            "The tool never waits. To wait for a run, call wait. " +
-            "Default response is lightweight — pass includeDiagnostics:true to add error/duration/retry telemetry.",
+            "With a runId, returns the run and its steps: the working directory of each step that started, the summary of each step that submitted one, " +
+            "and the synthesis when the run has one. The tool never waits, and it tells no reason: ask the run agent why with send_to_agent. To wait for a run, call wait.",
         inputSchema,
         view: {
             input: (input) => input,
@@ -176,62 +137,29 @@ export function createInspectRunTool(pool: InspectRunQuerier, now: () => number 
         describeCall: (input) => (input.runId === undefined ? `run list (page ${input.page ?? 1})` : input.runId),
         execute: async (input, ctx): Promise<Result<InspectRunOutput, ToolError>> => {
             const resourceId = scopeResource(ctx.session.scope).resourceId;
-            const verbose = input.includeDiagnostics === true;
 
             if (!input.runId) {
                 const page = input.page ?? 1;
                 const pageSize = input.pageSize ?? DEFAULT_PAGE_SIZE;
                 const offset = (page - 1) * pageSize;
                 const result = unwrapOrThrow(await queryRunsForInspection(pool, resourceId, { limit: pageSize, offset }));
-                return ok({
-                    runs: result.runs.map((run) => formatRun(run, verbose)),
-                    total: result.total,
-                    page,
-                    pageSize,
-                    hasMore: offset + result.runs.length < result.total,
-                });
+                const counts = unwrapOrThrow(
+                    await countEndedStepsByRuns(
+                        pool,
+                        result.runs.map((run) => run.runId),
+                    ),
+                );
+                const runs = result.runs.map((run) => formatRun(run, counts.get(run.runId) ?? { ended: 0, total: 0 }));
+                return ok({ runs, total: result.total, page, pageSize, hasMore: offset + result.runs.length < result.total });
             }
 
             const run = unwrapOrThrow(await queryRun(pool, input.runId));
             if (!run || run.analysisId !== resourceId) {
-                return ok({ inspectionState: "not_found", message: `Run ${input.runId} was not found in this analysis.` });
+                return ok({ notFound: true, message: `Run ${input.runId} was not found in this analysis.` });
             }
-
-            const pauses: PauseRecord[] = run.status === "running" ? unwrapOrThrow(await queryPausesOfWork(pool, resourceId, input.runId)) : [];
-
-            const terminal = isTerminal(run.status);
             const stepRows = unwrapOrThrow(await queryStepsByRun(pool, input.runId));
-            const summaryPaths = terminal ? unwrapOrThrow(await queryStepSummaryPaths(pool, resourceId, input.runId)) : new Map<string, string>();
-            const steps = formatSteps(input.runId, stepRows, verbose, terminal, summaryPaths);
-
-            if (run.status === "running" && pauses.length > 0) {
-                return ok({
-                    inspectionState: "paused",
-                    message:
-                        "This run waits in a pause, and results are not ready. Tell the user the cause of each pause. " +
-                        "The user can resume the run or stop it. A pause in the state retrying also sends its request again at retryAt.",
-                    run: formatRun(run, verbose, false),
-                    steps,
-                    pauses: pauses.map((pause) => ({ state: pause.state, cause: pause.cause, attempt: pause.attempt, retryAt: pause.retryAt })),
-                });
-            }
-
-            if (run.status === "running") {
-                return ok({
-                    inspectionState: "in_progress",
-                    message: "This run is in progress. Results are not ready.",
-                    run: formatRun(run, verbose, false),
-                    steps,
-                    elapsedMs: Math.max(0, now() - Date.parse(run.startedAt)),
-                });
-            }
-
-            return ok({
-                inspectionState: "terminal",
-                message: `This run is terminal with status ${run.status}.`,
-                run: formatRun(run, verbose, true),
-                steps,
-            });
+            const summaryPaths = unwrapOrThrow(await queryStepSummaryPaths(pool, resourceId, input.runId));
+            return ok({ run: formatRun(run, countsOf(stepRows)), steps: formatSteps(input.runId, stepRows, summaryPaths) });
         },
     });
 }

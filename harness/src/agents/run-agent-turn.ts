@@ -1,0 +1,480 @@
+/**
+ * The turns of the run agent.
+ *
+ * During the run, an item that wakes starts a turn of the run agent on its free thread, as for a chat thread: the
+ * workflow `run-agent-turn`. The turn runs under the `RunSession` of the run, which it reads from the input of the run
+ * workflow, thus it uses the mandate of the run. After the end of the steps, the turn that takes the end writes the
+ * synthesis, or it reports, and it sends the outcome to the run workflow.
+ *
+ * After the run, a message of a chat starts a turn as the background call of its `send_to_agent` call, the same as an
+ * idle planner. That turn runs under the credential of the chat, and the call policy masks the tools that change the
+ * run. Thus the turn reads and answers, and the synthesis stays final.
+ *
+ * A turn of the run agent that ends failed ends the run `failed`: it cancels the running steps, it ends each open ask
+ * of a step with an error, and it sends the outcome `failed`. Nothing waits on a run agent that failed.
+ */
+
+import { DBOS } from "@dbos-inc/dbos-sdk";
+import { closeDurableStream } from "@dbos-inc/vercel-ai";
+import { z } from "zod";
+
+import { forSubAgent, type AgentSession, type RunSession } from "../auth/types.js";
+import { runOutside } from "../background/promote.js";
+import type { UsageRecorder } from "../billing/usage-recorder.js";
+import type { CatalogServices } from "../catalog/equip.js";
+import { requiredRoleSetup } from "../catalog/equip.js";
+import { resolveCatalog } from "../catalog/resolve.js";
+import { loadStepSummariesFromDisk, persistSynthesis, formatSynthesisEmbeddingText } from "../execution/run-synthesis.js";
+import { readRunMethods, type RunStepMethods } from "../execution/run-methods.js";
+import { putItem } from "../inbox/items.js";
+import { createNoopLogger } from "../lib/console-logger.js";
+import type { Logger } from "../lib/logger.js";
+import { unwrapOrThrow } from "../lib/result.js";
+import { errorMessageOf } from "../lib/thrown.js";
+import { maskExcept } from "../loop/call-policy.js";
+import { CHAT_STREAM_KEY, createTurnStreamWriter } from "../loop/chat-stream.js";
+import { continueLoop, finalText, runLoop, withRunScript, type LoopOptions, type LoopStep } from "../loop/run-loop.js";
+import type { SubAgentRegistrar } from "../loop/sub-agent.js";
+import type { ToolOutputStore } from "../loop/tool-output.js";
+import type { LoopMessage } from "../loop/types.js";
+import { agentReportSummary } from "../inbox/agent-kinds.js";
+import type { ChatProvider, EmbeddingProvider } from "../providers/types.js";
+import { isWorkflowCancellation } from "../runtime/dbos.js";
+import { AnalysisStepSchema, RunnerBriefSchema } from "../schemas/workflow-state.js";
+import type { RunSynthesis } from "../schemas/run-synthesis.js";
+import { loadDataProfileStatus } from "../state/data-profile.js";
+import { readInstance, type AgentInstance } from "../state/agent-instances.js";
+import { createVectorStore } from "../state/vector-store.js";
+import type { ScriptRuntime } from "../tools/script/run-script.js";
+import type { AgentRole } from "../tools/agents.js";
+import { blockerOf, REPORT_TOOL_ID } from "../tools/sandbox/report-blocker.js";
+import type { WorkspaceFilesystem } from "../workspace/filesystem.js";
+import { ensureSearchIndex, searchIndexName } from "../workspace/search-config.js";
+import { runDir, type ResolveWorkspaceRoot } from "../workspace/paths.js";
+import { beginInstanceTurn, MAX_LATE_ROUNDS } from "./instances.js";
+import {
+    acceptedRunSynthesisOf,
+    composeRunAgentSeed,
+    defaultRunnerBrief,
+    RUN_AGENT_ID,
+    RUN_PHASE_TOOL_IDS,
+    RUN_SUBMIT_TOOL_ID,
+    runAgentHandleOf,
+    runAgentOf,
+    runOutcomeOf,
+    runStepsOf,
+    stepsEnded,
+    type RunAgentRun,
+    type RunAgentToolDeps,
+    type SynthesisInputs,
+} from "./run-agent.js";
+
+/** The topic of the outcome of the run agent, on which the run workflow waits after the end of its steps. */
+export const RUN_AGENT_OUTCOME_TOPIC = "run-agent.outcome";
+
+/** The name of the workflow of a wake turn of the run agent. */
+export const RUN_AGENT_TURN_WORKFLOW = "run-agent-turn";
+
+/** How the run agent ended the run: a synthesis, a report with no synthesis, or a failure. */
+export type RunAgentOutcome = {
+    readonly status: "produced" | "reported" | "failed";
+    /** The reason of a report or of a failure. */
+    readonly reason?: string;
+    /** The quick-display findings of a synthesis. */
+    readonly findings: readonly { readonly title: string; readonly confidence: "high" | "medium" | "low" }[];
+    /** The text of the report of the run agent to the subscribed threads. */
+    readonly text: string;
+    /** The path of `synthesis.json` in the analysis, for a synthesis. */
+    readonly synthesisPath?: string;
+};
+
+export const RunAgentOutcomeSchema = z.object({
+    status: z.enum(["produced", "reported", "failed"]),
+    reason: z.string().optional(),
+    findings: z.array(z.object({ title: z.string(), confidence: z.enum(["high", "medium", "low"]) })),
+    text: z.string(),
+    synthesisPath: z.string().optional(),
+});
+
+/** The salvage request of a synthesis turn that ended with no outcome. */
+const SALVAGE_NUDGE =
+    "The steps of the run ended, and you ended your turn with no outcome. Call submit with the synthesis now, or report when the run has no synthesis. Do not reply with prose.";
+
+/** The requests of the salvage: one submit, and a fix of a refused submission. */
+const SALVAGE_REQUESTS = 3;
+
+export type RunAgentDeps = RunAgentToolDeps & {
+    readonly provider: ChatProvider;
+    readonly embedding: EmbeddingProvider;
+    readonly model: string;
+    readonly services: CatalogServices;
+    readonly workspaceFs: WorkspaceFilesystem;
+    readonly resolveWorkspaceRoot: ResolveWorkspaceRoot;
+    readonly toolOutputStore?: ToolOutputStore;
+    readonly scriptRuntime?: ScriptRuntime;
+    readonly usageRecorder?: UsageRecorder;
+    readonly logger?: Logger;
+    /** The pause of a wake turn of the run agent, under the work of its run. Absent: a failed request fails the turn. */
+    readonly pauseOf?: (
+        run: { readonly runId: string; readonly analysisId: string; readonly session: RunSession },
+        emit: (part: unknown) => Promise<void>,
+    ) => LoopOptions["pause"];
+};
+
+const RunFrameHolderSchema = z.looseObject({ runFrame: z.looseObject({ runId: z.string() }) });
+
+/** The part of the input of the run workflow that the run agent reads. */
+const RunInputSchema = z.looseObject({
+    analysisId: z.string(),
+    planSummary: z.string(),
+    steps: z.array(z.looseObject({ id: z.string() })),
+    planStepById: z.record(z.string(), AnalysisStepSchema),
+    request: z.string().optional(),
+    runnerBrief: RunnerBriefSchema.optional(),
+    synthesisEnabled: z.boolean().optional(),
+    // The run authorizer minted the session and DBOS serialized it, thus its shape holds. Its auth stays opaque.
+    runSession: z.custom<RunSession>((value) => RunFrameHolderSchema.safeParse(value).success),
+});
+
+const StoredInputSchema = z.tuple([RunInputSchema]);
+
+/** The run of a run agent and its session, from the input of the run workflow. The read is not durable: a replay reads it again. */
+export async function readRunOf(runId: string): Promise<{ readonly run: RunAgentRun; readonly session: RunSession }> {
+    const status = await runOutside(() => DBOS.getWorkflowStatus(runId));
+    if (status === null) throw new Error(`The run ${runId} has no workflow.`);
+    const [input] = StoredInputSchema.parse(status.input);
+    return {
+        session: input.runSession,
+        run: {
+            runId,
+            analysisId: input.analysisId,
+            handle: runAgentHandleOf(runId),
+            brief: input.runnerBrief ?? defaultRunnerBrief(input.request ?? input.planSummary),
+            synthesisEnabled: input.synthesisEnabled ?? true,
+            steps: runStepsOf(input.planStepById, input.steps),
+            planSummary: input.planSummary,
+        },
+    };
+}
+
+/** The summaries of the completed steps and the method sources of the run, read at the call. */
+async function synthesisInputsOf(deps: RunAgentDeps, run: RunAgentRun): Promise<SynthesisInputs> {
+    const workspaceRoot = await deps.resolveWorkspaceRoot(run.analysisId);
+    const stepIds = run.steps.map((step) => step.id);
+    const summaries = await loadStepSummariesFromDisk({ workspaceRoot, runId: run.runId, completedSteps: stepIds });
+    const { rows } = await deps.pool.query<{ plan_id: string | null }>("SELECT plan_id FROM cortex_runs WHERE run_id = $1", [run.runId]);
+    const methods: RunStepMethods[] = unwrapOrThrow(
+        await readRunMethods({
+            pool: deps.pool,
+            analysisId: run.analysisId,
+            runId: run.runId,
+            planId: rows[0]?.plan_id ?? null,
+            stepIds: summaries.map((s) => s.stepId),
+        }),
+    );
+    return { summaries, methods };
+}
+
+/** Send the outcome to the run workflow one time. The mark on the thread keeps a later turn from a second outcome. */
+async function sendOutcome(deps: RunAgentDeps, runThreadId: string, runId: string, outcome: RunAgentOutcome): Promise<void> {
+    await deps.pool.query("UPDATE cortex_analysis_threads SET run_outcome = $2 WHERE thread_id = $1 AND run_outcome IS NULL", [runThreadId, outcome.status]);
+    await runOutside(() => DBOS.send(runId, outcome, RUN_AGENT_OUTCOME_TOPIC, `outcome:${runId}`));
+}
+
+/** Keep an accepted synthesis: `synthesis.json` in the run directory, and the vector of the synthesis. */
+async function keepSynthesis(deps: RunAgentDeps, run: RunAgentRun, synthesis: RunSynthesis, session: AgentSession): Promise<string> {
+    const workspaceRoot = await deps.resolveWorkspaceRoot(run.analysisId);
+    await persistSynthesis({ workspaceRoot, runId: run.runId, synthesis });
+    const path = `${runDir(run.runId)}/synthesis.json`;
+    try {
+        await ensureSearchIndex(deps.pool, run.analysisId, deps.embedding.dimensions);
+        const text = formatSynthesisEmbeddingText(synthesis);
+        const [vector] = unwrapOrThrow(await deps.embedding.embed([text], session));
+        if (vector === undefined) throw new Error("the embedding of the synthesis is empty");
+        unwrapOrThrow(
+            await createVectorStore(deps.pool).upsert({
+                indexName: searchIndexName(run.analysisId),
+                vectors: [vector],
+                metadata: [{ text, type: "synthesis", runId: run.runId, path }],
+                ids: [`/${run.analysisId}/${path}`],
+            }),
+        );
+    } catch (error) {
+        const logger = (deps.logger ?? createNoopLogger()).named("run-agent");
+        logger.warn("the vector index of the synthesis failed", { runId: run.runId, ...logger.errorFields(error) });
+    }
+    return path;
+}
+
+/** The outcome of the recorded calls of a synthesis turn: the last accepted synthesis, else the report. */
+function outcomeOfSteps(
+    steps: readonly LoopStep[],
+):
+    | { readonly kind: "synthesis"; readonly synthesis: ReturnType<typeof acceptedRunSynthesisOf> & object }
+    | { readonly kind: "report"; readonly reason: string }
+    | null {
+    const synthesis = acceptedRunSynthesisOf(steps);
+    if (synthesis !== undefined) return { kind: "synthesis", synthesis };
+    const blocker = blockerOf(steps);
+    return blocker === null ? null : { kind: "report", reason: blocker.reason };
+}
+
+/**
+ * End a run whose run agent failed: cancel the steps that run, end each open ask of a step with an error, and send the
+ * outcome `failed`. Each act is a step of the turn, thus a replay repeats none.
+ */
+async function failRun(deps: RunAgentDeps, instance: AgentInstance, runId: string, reason: string): Promise<void> {
+    await DBOS.runStep(
+        async () => {
+            const steps = await runOutside(() =>
+                DBOS.listWorkflows({ workflow_id_prefix: `${runId}-`, status: "PENDING", loadInput: false, loadOutput: false }),
+            );
+            await Promise.all(steps.map((step) => runOutside(() => DBOS.cancelWorkflow(step.workflowID, { cancelChildren: true })).catch(() => undefined)));
+            const { rows } = await deps.pool.query<{ thread_id: string; pending_ask_id: string }>(
+                "SELECT thread_id, pending_ask_id FROM cortex_analysis_threads WHERE parent_thread_id = $1 AND pending_ask_id IS NOT NULL",
+                [instance.threadId],
+            );
+            for (const row of rows) {
+                const answer = deps.kinds.itemOf("agent.answer", {
+                    threadId: row.thread_id,
+                    source: `instance:${instance.threadId}`,
+                    payload: { from: instance.handle, to: row.thread_id, askId: row.pending_ask_id, text: reason, error: reason },
+                });
+                unwrapOrThrow(await putItem(deps.pool, answer));
+            }
+            await sendOutcome(deps, instance.threadId, runId, { status: "failed", reason, findings: [], text: `The run agent failed: ${reason}` });
+        },
+        { name: "run-agent.fail-run" },
+    );
+}
+
+/** One turn of the run agent: the wake turn of the run (`run`), or a turn after the run (`after`). */
+type TurnMode = "run" | "after";
+
+type TurnRequest = {
+    readonly mode: TurnMode;
+    readonly instanceThreadId: string;
+    readonly turnId: string;
+    /** The session of an `after` turn: the session of the chat that sent. A `run` turn takes the session of its run. */
+    readonly session?: AgentSession;
+    readonly loop: Pick<LoopOptions, "signal" | "emit" | "toolWriter" | "invocationId" | "turnUsage" | "modelMiddleware" | "pause">;
+};
+
+/** The end of a turn of the run agent: its last text, with the handle and the generation of its report. */
+export type RunAgentTurnEnd = { readonly handle: string; readonly generation: number; readonly text: string };
+
+/** Run one turn of the run agent in the body of a workflow. */
+export async function runRunAgentTurn(deps: RunAgentDeps, request: TurnRequest): Promise<RunAgentTurnEnd> {
+    const durably = <T>(name: string, run: () => Promise<T>): Promise<T> => DBOS.runStep(run, { name });
+    const turn = await beginInstanceTurn({
+        instances: deps.instances,
+        instanceThreadId: request.instanceThreadId,
+        turnId: request.turnId,
+        durably,
+        readInstance: async (threadId) => unwrapOrThrow(await readInstance(deps.pool, threadId)),
+    });
+    const { instance } = turn;
+    if (instance.runId === undefined) throw new Error(`The thread ${request.instanceThreadId} is no run agent.`);
+    const runId = instance.runId;
+    const { run, session: runSession } = await readRunOf(runId);
+    const logger = (deps.logger ?? createNoopLogger()).named("run-agent").with({ runId });
+    // A run agent whose run has its outcome takes no turn of the run: the run ends, and a later message comes as a call.
+    if (request.mode === "run" && (await durably("run-agent.outcome-known", () => runOutcomeOf(deps.pool, instance.threadId))) !== null) {
+        await turn.end({ opening: [], messages: [], reported: false }, MAX_LATE_ROUNDS);
+        return { handle: instance.handle, generation: instance.generation, text: "" };
+    }
+    const session = forSubAgent(request.session ?? runSession, RUN_AGENT_ID);
+    const seed = await durably("run-agent.seed", async () => {
+        const profile = unwrapOrThrow(await loadDataProfileStatus(deps.pool, run.analysisId));
+        return composeRunAgentSeed(run, profile?.result ?? null);
+    });
+    const opening = turn.openingWith(seed, { keepItems: true });
+    const setup = requiredRoleSetup(deps.services, await resolveCatalog(deps.services.catalog), "run");
+    const lookedUp = new Set<string>();
+    const agent = runAgentOf(
+        {
+            model: deps.model,
+            setup: await setup,
+            workspace: { workspaceFs: deps.workspaceFs, pool: deps.pool, embedding: deps.embedding, resolveWorkspaceRoot: deps.resolveWorkspaceRoot },
+            toolOutputStore: deps.toolOutputStore,
+            scriptRuntime: deps.scriptRuntime,
+        },
+        { deps, turn: { instance, run, turnId: request.turnId }, inputs: () => synthesisInputsOf(deps, run) },
+        lookedUp,
+    );
+    const declared = withRunScript(agent).tools.map((tool) => tool.id);
+    const policy = request.mode === "after" ? { mask: maskExcept(declared, RUN_PHASE_TOOL_IDS) } : undefined;
+    const loopOptions: LoopOptions = {
+        ...request.loop,
+        provider: deps.provider,
+        policy,
+        logger,
+        usageRecorder: deps.usageRecorder,
+        toolOutputStore: deps.toolOutputStore,
+        stopWhen: (steps) => outcomeOfSteps(steps) !== null,
+    };
+
+    try {
+        let conversation: readonly LoopMessage[] = [...turn.history, ...opening];
+        let late: readonly LoopMessage[] = [];
+        for (let round = 0; ; round += 1) {
+            const result = await runLoop(agent, conversation, session, { ...loopOptions, inbox: turn.inboxFor(round) });
+            let messages = result.messages.slice(conversation.length);
+            let steps: readonly LoopStep[] = result.steps;
+            let reported = false;
+            if (request.mode === "run") {
+                const ended = await durably(
+                    `run-agent.steps-ended:${round}`,
+                    async () => (await stepsEnded(deps.pool, instance.threadId)) && (await runOutcomeOf(deps.pool, instance.threadId)) === null,
+                );
+                if (ended) {
+                    if (outcomeOfSteps(steps) === null) {
+                        const salvaged = await continueLoop(
+                            agent,
+                            [...conversation, ...messages],
+                            {
+                                text: SALVAGE_NUDGE,
+                                mask: { allow: [RUN_SUBMIT_TOOL_ID, REPORT_TOOL_ID] },
+                                maxRequests: SALVAGE_REQUESTS,
+                                stopWhen: (done) => outcomeOfSteps(done) !== null,
+                            },
+                            session,
+                            { ...loopOptions, provider: result.provider },
+                        );
+                        messages = [...messages, ...salvaged.messages];
+                        steps = [...steps, ...salvaged.steps];
+                    }
+                    await deliver(deps, { instance, run, session, steps, logger });
+                    reported = true;
+                }
+            }
+            const ended = await turn.end({ opening: round === 0 ? opening : [], messages: [...late, ...messages], reported }, round);
+            if ("generation" in ended) return { handle: instance.handle, generation: ended.generation, text: finalText(result.messages) };
+            late = ended.late;
+            conversation = [...conversation, ...messages, ...late];
+        }
+    } catch (error) {
+        if (isWorkflowCancellation(error) || request.mode === "after") throw error;
+        const reason = errorMessageOf(error) ?? "The turn of the run agent failed.";
+        logger.error("a turn of the run agent failed, thus the run fails", logger.errorFields(error));
+        await failRun(deps, instance, runId, reason);
+        throw error;
+    }
+}
+
+/** Deliver the outcome of a synthesis turn: keep the synthesis, and send the outcome to the run workflow. */
+async function deliver(
+    deps: RunAgentDeps,
+    args: {
+        readonly instance: AgentInstance;
+        readonly run: RunAgentRun;
+        readonly session: AgentSession;
+        readonly steps: readonly LoopStep[];
+        readonly logger: Logger;
+    },
+): Promise<void> {
+    const { instance, run, session, steps } = args;
+    const found = outcomeOfSteps(steps);
+    await DBOS.runStep(
+        async () => {
+            if (found === null) {
+                const reason = "The synthesis turn and its salvage ended with no submit and no report.";
+                await sendOutcome(deps, instance.threadId, run.runId, { status: "failed", reason, findings: [], text: `The run has no outcome: ${reason}` });
+                return;
+            }
+            if (found.kind === "report") {
+                args.logger.warn("the run agent ended the run with no synthesis", { reason: found.reason });
+                await sendOutcome(deps, instance.threadId, run.runId, { status: "reported", reason: found.reason, findings: [], text: found.reason });
+                return;
+            }
+            // The model never types the run id: the host stamps the id of its own run.
+            const synthesis: RunSynthesis = { runId: run.runId, ...found.synthesis };
+            const path = await keepSynthesis(deps, run, synthesis, session);
+            const findings = synthesis.findings.map((finding) => ({ title: finding.title, confidence: finding.confidence }));
+            await sendOutcome(deps, instance.threadId, run.runId, {
+                status: "produced",
+                findings,
+                synthesisPath: path,
+                text: `The synthesis is ready. ${synthesis.overview} The full synthesis is at ${path}.`,
+            });
+        },
+        { name: "run-agent.deliver" },
+    );
+}
+
+/** The input of a wake turn of the run agent. */
+export type RunAgentTurnInput = { readonly threadId: string; readonly turnId: string; readonly analysisId: string };
+
+export type RunAgentTurns = {
+    /** Start the wake turn of a claimed run agent thread. */
+    start(input: RunAgentTurnInput): Promise<void>;
+};
+
+/**
+ * Register the workflow of the wake turns of the run agent. Call it before DBOS launches, because DBOS finds the
+ * workflow of a recovery by its registered name.
+ */
+export function registerRunAgentTurns(deps: RunAgentDeps): RunAgentTurns {
+    const workflow = DBOS.registerWorkflow(
+        async (input: RunAgentTurnInput): Promise<void> => {
+            const source = { agentId: RUN_AGENT_ID, callPath: [RUN_AGENT_ID] };
+            const writer = createTurnStreamWriter(source, () => undefined);
+            const thread = unwrapOrThrow(await readInstance(deps.pool, input.threadId));
+            const runId = thread?.runId;
+            if (runId === undefined) throw new Error(`The thread ${input.threadId} is no run agent.`);
+            const { session } = await readRunOf(runId);
+            const pause = deps.pauseOf?.({ runId, analysisId: input.analysisId, session }, async (part) => {
+                await writer.emit({ type: "data-pause", source, data: part });
+            });
+            try {
+                await runRunAgentTurn(deps, {
+                    mode: "run",
+                    instanceThreadId: input.threadId,
+                    turnId: input.turnId,
+                    loop: { signal: new AbortController().signal, emit: writer.emit, toolWriter: writer.toolWriter, pause },
+                });
+            } finally {
+                await writer.settle().catch(() => undefined);
+                await closeDurableStream(CHAT_STREAM_KEY, "stop").catch(() => undefined);
+            }
+            // Items that arrived at the last round wait for the next turn.
+            await runOutside(() => deps.wake(input.threadId));
+        },
+        { name: RUN_AGENT_TURN_WORKFLOW },
+    );
+    return {
+        async start(input) {
+            await DBOS.startWorkflow(workflow, { workflowID: input.turnId })(input);
+        },
+    };
+}
+
+/**
+ * The role of the run agent for `send_to_agent` after its run: a message starts a turn as the background call of the
+ * call. `start_agent` cannot start a run agent: each launch starts one.
+ */
+export function createRunAgentRole(deps: RunAgentDeps, registerSubAgent: SubAgentRegistrar): AgentRole {
+    const turn = registerSubAgent<{ readonly instanceThreadId: string }, RunAgentTurnEnd>(
+        RUN_AGENT_ID,
+        async ({ payload, ctx, loop }) =>
+            await runRunAgentTurn(deps, {
+                mode: "after",
+                instanceThreadId: payload.instanceThreadId,
+                turnId: DBOS.isInWorkflow() ? (DBOS.workflowID ?? ctx.invocationId) : ctx.invocationId,
+                session: ctx.session,
+                loop,
+            }),
+        { summaryOf: (end) => agentReportSummary(end.handle, end.generation, end.text) },
+    );
+    return {
+        kind: "run",
+        startable: false,
+        purpose: "the run agent owns one run. Ask it why a step did what it did, or send it a change for the run.",
+        firstMessage: (start) => start.brief,
+        direct: () => Promise.reject(new Error("A run agent runs only as an agent instance.")),
+        turn: async (instance, _start, ctx) => {
+            const end = await turn({ instanceThreadId: instance.threadId }, ctx);
+            return { from: end.handle, generation: end.generation, answer: end.text };
+        },
+    };
+}

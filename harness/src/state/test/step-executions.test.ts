@@ -11,7 +11,7 @@ import {
     updateStepExecution,
 } from "../step-executions.js";
 import type { LoopStep, LoopToolCall } from "../../loop/run-loop.js";
-import { blockerOf, createReportBlockerTool } from "../../tools/sandbox/report-blocker.js";
+import { blockerOf, createStepReportTool } from "../../tools/sandbox/report-blocker.js";
 import { makeToolContext } from "../../tools/__fixtures__/tool-context.js";
 
 async function seedRunning(pool: Pool, runId: string, stepId: string): Promise<void> {
@@ -291,13 +291,13 @@ describe("report_blocker tool", () => {
     }
 
     it("gives the reason back in its result", async () => {
-        const result = (await createReportBlockerTool().execute({ reason: "no usable data" }, ctx))._unsafeUnwrap();
+        const result = (await createStepReportTool().execute({ reason: "no usable data" }, ctx))._unsafeUnwrap();
 
         expect(result).toMatchObject({ kind: "blocker", reason: "no usable data" });
     });
 
     it("refuses a placeholder reason with its input schema", () => {
-        const parsed = createReportBlockerTool().inputSchema.safeParse({ reason: "TODO: fill in the reason" });
+        const parsed = createStepReportTool().inputSchema.safeParse({ reason: "TODO: fill in the reason" });
 
         expect(parsed.success).toBe(false);
         expect(parsed.error?.issues.map((issue) => issue.message).join(" ")).toContain("placeholder");

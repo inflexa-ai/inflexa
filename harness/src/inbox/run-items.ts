@@ -1,7 +1,8 @@
 /**
- * The events of a run and of a data profile as items of the inbox. A run puts each event into the inbox of each
- * subscribed thread, and a profile puts its end into the inbox of the thread that started it. The id of each item
- * derives from the run, the step, and the kind, thus a step that runs again puts no second item.
+ * The ends of a run and of a data profile as items of the inbox. A run that fails puts `run.failed` into the inbox of
+ * each subscribed thread, and a profile puts its end into the inbox of the thread that started it. The run agent gives
+ * each other news of a run. The id of each item derives from the kind and the run, thus a step that runs again puts no
+ * second item.
  */
 
 import { okAsync, type ResultAsync } from "neverthrow";
@@ -16,48 +17,19 @@ import type { KindEntry, KindRegistry } from "./kinds.js";
 const textOf = (value: ItemPayload[string] | undefined): string => (typeof value === "string" ? value : JSON.stringify(value ?? null));
 const present = (value: ItemPayload[string] | undefined): boolean => value !== undefined && value !== null && value !== "";
 
-export type RunItemKind = "run.step.done" | "run.step.blocked" | "run.done" | "run.failed";
+export type RunItemKind = "run.failed";
 
 function entry(fields: Omit<KindEntry, "audience" | "priority">): KindEntry {
     return { audience: "notification", priority: CALL_ITEM_PRIORITY, ...fields };
 }
 
 export const RUN_KINDS: Readonly<Record<RunItemKind | "profile.ended", KindEntry>> = {
-    "run.step.done": entry({
-        idOf: (payload) => `run.step.done:${textOf(payload.runId)}:${textOf(payload.stepId)}`,
-        coalesceKeyOf: (payload) => `run:${textOf(payload.runId)}:steps`,
-        wakes: () => false,
-        render: (item) =>
-            `[run ${textOf(item.payload.runId)} progress] ${textOf(item.payload.completed)} of ${textOf(item.payload.total)} steps completed. ` +
-            `The latest is ${textOf(item.payload.stepId)}, with its summary at ${textOf(item.payload.summaryPath)}. The run continues.`,
-        display: (item) => ({
-            title: `${textOf(item.payload.completed)} of ${textOf(item.payload.total)} steps completed`,
-            detail: textOf(item.payload.stepId),
-        }),
-    }),
-    "run.step.blocked": entry({
-        idOf: (payload) => `run.step.blocked:${textOf(payload.runId)}:${textOf(payload.stepId)}`,
-        wakes: () => true,
-        render: (item) =>
-            `[run ${textOf(item.payload.runId)} step blocked] The step ${textOf(item.payload.stepId)} stopped on a blocker: ${textOf(item.payload.reason)} ` +
-            "The step has no result. The other steps of the run continue.",
-        display: (item) => ({ title: `${textOf(item.payload.stepId)} blocked`, detail: textOf(item.payload.reason) }),
-    }),
-    "run.done": entry({
-        idOf: (payload) => `run.done:${textOf(payload.runId)}`,
-        wakes: () => true,
-        render: (item) =>
-            present(item.payload.synthesisPath)
-                ? `[run ${textOf(item.payload.runId)} done] The run is ${textOf(item.payload.status)}. Synthesis: ${textOf(item.payload.summary)} ` +
-                  `The full synthesis is at ${textOf(item.payload.synthesisPath)}.`
-                : `[run ${textOf(item.payload.runId)} done] The run is ${textOf(item.payload.status)}. It has no synthesis. inspect_run gives the summary path of each step.`,
-        display: (item) => ({ title: `Run ${textOf(item.payload.status)}`, detail: textOf(item.payload.summary) }),
-    }),
     "run.failed": entry({
         idOf: (payload) => `run.failed:${textOf(payload.runId)}`,
         wakes: () => true,
         render: (item) =>
-            `[run ${textOf(item.payload.runId)} failed] The run failed: ${textOf(item.payload.error)} inspect_run with includeDiagnostics gives the details.`,
+            `[run ${textOf(item.payload.runId)} failed] The run failed: ${textOf(item.payload.error)}` +
+            (present(item.payload.agent) ? ` Ask ${textOf(item.payload.agent)} with send_to_agent for the details.` : ""),
         display: (item) => ({ title: "Run failed", detail: textOf(item.payload.error) }),
     }),
     "profile.ended": entry({

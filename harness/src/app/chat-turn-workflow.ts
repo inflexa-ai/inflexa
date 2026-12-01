@@ -58,7 +58,9 @@ import {
     type ThreadWatches,
 } from "./thread-stream.js";
 import { readAttention, type Attention } from "./attention.js";
-import { instancesOf, type AgentInstance } from "../state/agent-instances.js";
+import { instancesOf, runAgentOfRun, type AgentInstance } from "../state/agent-instances.js";
+import { subscribeThread, type SubscriptionMode } from "../state/run-subscriptions.js";
+import type { RunAgentTurns } from "../agents/run-agent-turn.js";
 import { createTurnInbox } from "./turn-inbox.js";
 import { chatFrameOfPart, readCallParts } from "../background/call-parts.js";
 import { backgroundOf, type BackgroundItem } from "../background/descriptor.js";
@@ -225,7 +227,16 @@ export type ChatTurns = {
     attentionOf(threadId: string): Promise<Attention | null>;
     /** The agent instances of a thread: the handle, the kind, the thread of each one, and its state. */
     instancesOf(threadId: string): Promise<InstanceView[]>;
+    /**
+     * Subscribe a thread of the analysis to a run. A `wake` subscription puts the open ask of the run agent into the
+     * thread and wakes it, thus a new chat can answer a run that started from the plans page. An `observe`
+     * subscription gets the items of the run agent with no wake.
+     */
+    subscribeToRun(threadId: string, runId: string, mode?: SubscriptionMode): Promise<RunSubscribe>;
 };
+
+/** How a subscription to a run ended: subscribed, or the thread or the run is not of the same analysis. */
+export type RunSubscribe = { readonly kind: "subscribed" } | { readonly kind: "not_found" };
 
 /** An agent instance of a thread, as a host lists it. */
 export type InstanceView = Pick<AgentInstance, "handle" | "kind" | "threadId" | "state" | "generation" | "lastActiveAt">;
@@ -267,6 +278,8 @@ export type ChatTurnWorkflowDeps = RunChatTurnDeps & {
     readonly wakeCapPerHour?: number;
     /** See {@link OnTurnStarted}. Absent: each turn starts. */
     readonly onTurnStarted?: OnTurnStarted;
+    /** The wake turns of the run agents. Absent: an item that wakes a run agent thread starts no turn. */
+    readonly runAgentTurns?: RunAgentTurns;
 };
 
 /** The wait of a wake turn before its first take, thus a burst of items gives one turn. */
@@ -398,10 +411,14 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
      * the hour first. It runs outside each DBOS context, thus the turn is no child of the work that woke it.
      */
     async function wakeThread(threadId: string): Promise<void> {
-        // The function of the host can be async, thus the claim reads its answer from before the transaction.
-        let credential = false;
+        const known = await createThreadStore(deps.pool).getThread(threadId);
+        const threadType = known.isOk() ? known.value?.threadType : undefined;
+        // A step has one turn, the workflow of its step, thus nothing wakes it.
+        if (threadType === "step") return;
+        // A run agent runs under the session of its run, thus its thread needs no credential of the host.
+        let credential = threadType === "run";
         try {
-            credential = (await turnCredentials.resolve({ threadId }, { hostFirst: true })) !== undefined;
+            if (!credential) credential = (await turnCredentials.resolve({ threadId }, { hostFirst: true })) !== undefined;
         } catch (error) {
             logger.warn("the credential of a thread could not be read", { threadId, ...logger.errorFields(error) });
         }
@@ -437,6 +454,16 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
         const thread = await createThreadStore(deps.pool).getThread(threadId);
         if (thread.isErr() || thread.value === null) {
             await releaseThread(deps.pool, threadId, turnId, "always").unwrapOr(undefined);
+            return;
+        }
+        if (thread.value.threadType === "run") {
+            try {
+                if (deps.runAgentTurns === undefined) throw new Error("The runtime runs no run agent.");
+                await deps.runAgentTurns.start({ threadId, turnId, analysisId: thread.value.analysisId });
+            } catch (cause) {
+                logger.warn("a turn of a run agent did not start", { threadId, turnId, ...logger.errorFields(cause) });
+                await releaseThread(deps.pool, threadId, turnId, "always").unwrapOr(undefined);
+            }
             return;
         }
         // The turn takes its items in the order of the take, thus the first of them names the origin of the turn.
@@ -695,6 +722,25 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
                     lastActiveAt,
                 }),
             );
+        },
+
+        async subscribeToRun(threadId, runId, mode = "wake") {
+            const thread = unwrapOrThrow(await createThreadStore(deps.pool).getThread(threadId));
+            const agent = unwrapOrThrow(await runAgentOfRun(deps.pool, runId));
+            if (thread === null || agent === null || agent.analysisId !== thread.analysisId) return { kind: "not_found" };
+            unwrapOrThrow(await subscribeThread(deps.pool, { runId, threadId, mode }));
+            const ask = agent.pendingAsk;
+            if (mode === "wake" && ask !== undefined) {
+                const made = kinds.itemOf("agent.ask", {
+                    threadId,
+                    source: `instance:${agent.threadId}`,
+                    payload: { from: agent.handle, instance: agent.threadId, generation: agent.generation, askId: ask.askId, question: ask.question, runId },
+                });
+                // The ids of the inbox are global, thus the id of the item of each thread names the thread.
+                unwrapOrThrow(await putItem(deps.pool, { ...made, id: `${made.id}:${threadId}` }));
+                await wakeThread(threadId);
+            }
+            return { kind: "subscribed" };
         },
 
         async attentionOf(threadId) {

@@ -198,6 +198,7 @@ function readyBoot(
         },
         backgroundOf: () => Promise.resolve([...(thread.background ?? [])]),
         instancesOf: () => Promise.resolve([...(thread.agents ?? [])]),
+        subscribeToRun: () => Promise.resolve({ kind: "not_found" }),
         interrupt: (turnId) =>
             Promise.resolve(turnId === "turn-live" ? { kind: "interrupted" } : turnId === "turn-remote" ? { kind: "sent" } : { kind: "no_request" }),
         threadCursor: () =>

@@ -192,6 +192,29 @@ export function takeItems(pool: Connectable, threadId: string, key: TakeKey): Re
     );
 }
 
+/**
+ * Take one item of the thread by its id for the turn at one step, when it is new. A take with the key of an earlier
+ * take gives the item again. The other items of the thread stay new.
+ */
+export function takeItem(pool: Connectable, threadId: string, itemId: string, key: TakeKey): ResultAsync<InboxItem | null, DbError> {
+    return withTransaction(pool, "inbox.takeOne", (client) =>
+        lockThreadEvents(client, [threadId])
+            .andThen(() =>
+                tryMutation("inbox.takeOne.item", async () => {
+                    const { rows } = await client.query(
+                        `UPDATE cortex_inbox_items SET state = 'taken', taken_by_turn = $3, taken_at_step = $4, taken_at = clock_timestamp(),
+                             updated_seq = CASE WHEN state = 'new' THEN ${NEXT_EVENT_SEQ} ELSE updated_seq END
+                          WHERE thread_id = $1 AND item_id = $2 AND (state = 'new' OR (state = 'taken' AND taken_by_turn = $3 AND taken_at_step = $4))
+                          RETURNING ${ITEM_COLUMNS}`,
+                        [threadId, itemId, key.turnId, key.step],
+                    );
+                    return rows[0] === undefined ? null : itemOf(rows[0]);
+                }),
+            )
+            .andThen((item) => (item === null ? okAsync(null) : signalThreads(client, [threadId], "item").map(() => item))),
+    );
+}
+
 /** Who withdrew an item: a stop of its turn, the host, a refusal of the start of its turn, or an open that failed. */
 export type WithdrawCause = "stop" | "host" | "refused" | "failed_open";
 

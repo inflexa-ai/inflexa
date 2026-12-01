@@ -26,6 +26,8 @@ import { createSignalListener, type SignalListener } from "../inbox/signals.js";
 import { defaultKindRegistry } from "../inbox/kinds.js";
 import { createThreadWatches } from "../app/thread-stream.js";
 import { createAgentInstances } from "../agents/instances.js";
+import { registerRunAgentTurns, type RunAgentDeps } from "../agents/run-agent-turn.js";
+import { decisionsOf, type RunDecision } from "../state/run-decisions.js";
 import { createWork, type WorkSurface } from "../app/work.js";
 import { createRunCanceler, type RunCanceler } from "../execution/run-canceler.js";
 import { createReportSessionRuntime, type ReportSessionRuntime } from "../app/report-session-runtime.js";
@@ -37,7 +39,7 @@ import { registerSubAgent, type SubAgentPauses, type SubAgentRegistrar } from ".
 import { workPause } from "../workflows/pause.js";
 import { hasBrowserUrl, type ChromeConfig } from "../lib/chrome.js";
 import { createStaticEyes, type AcquireEyes } from "../lib/eyes.js";
-import type { DomainError } from "../lib/result.js";
+import { unwrapOrThrow, type DomainError } from "../lib/result.js";
 import type { ThreadType } from "../memory/thread-store.js";
 import { registerExecuteAnalysis, type ExecuteAnalysisDeps, type ExecuteAnalysisInput, type ExecuteAnalysisResult } from "../workflows/execute-analysis.js";
 import type { SandboxClient } from "../sandbox/client.js";
@@ -60,8 +62,7 @@ import type { ProvenanceSeam } from "../provenance/seam.js";
 import type { SyncSessionFile } from "../workspace/session-files.js";
 import { createAskGateway, type AskGateway } from "../tools/approval/gateway.js";
 import type { MakeSessionPagePublisher, ResolvePageAsset, ResolvePageUrl } from "../tools/report-session/index.js";
-import { requiredRoleSetup, type CatalogServices, type McpServerFailure, type RoleSetup } from "../catalog/equip.js";
-import { resolveCatalog } from "../catalog/resolve.js";
+import type { CatalogServices, McpServerFailure } from "../catalog/equip.js";
 import type { AgentCatalog } from "../catalog/types.js";
 import type { TurnAgent } from "../agents/turn-agent.js";
 import { createMcpConnections } from "../mcp/connections.js";
@@ -87,12 +88,13 @@ export type SandboxStepCallable = (input: SandboxStepInput) => Promise<SandboxSt
  * the same memory that the conversation agent writes.
  */
 export type CoreWorkflowDeps = {
-    readonly sandboxStep: Omit<SandboxStepDeps, "usageRecorder" | "services" | "toolOutputStore" | "runAuthorizer" | "leases" | "askGateway" | "agentDeps"> & {
+    readonly sandboxStep: Omit<
+        SandboxStepDeps,
+        "usageRecorder" | "services" | "toolOutputStore" | "runAuthorizer" | "leases" | "askGateway" | "agentDeps" | "instances"
+    > & {
         readonly agentDeps: Omit<SandboxStepDeps["agentDeps"], "referenceDownloads">;
     };
-    readonly buildExecuteAnalysis: (
-        sandboxStep: SandboxStepCallable,
-    ) => Omit<ExecuteAnalysisDeps, "usageRecorder" | "synthesisSetup" | "toolOutputStore" | "workingMemory" | "workspaceFs" | "runItems">;
+    readonly buildExecuteAnalysis: (sandboxStep: SandboxStepCallable) => Omit<ExecuteAnalysisDeps, "workingMemory" | "runItems">;
     readonly dataProfile: Omit<DataProfileDeps, "usageRecorder" | "toolOutputStore" | "leases" | "services" | "referenceDownloads" | "profileItems">;
 };
 
@@ -142,6 +144,7 @@ export type ConversationAssemblyDeps = Omit<
     | "referenceDownloads"
     | "inbox"
     | "instances"
+    | "runAgent"
 > & {
     /** The web-search engine of the host. The `web-search` connector uses it when its settings name no endpoint. */
     readonly webSearch?: WebSearchEngine;
@@ -283,6 +286,8 @@ export type CoreRuntimeDeps = {
      * agent, thus a planner never tells a step that it can download when the step cannot. Absent, no agent can download.
      */
     readonly referenceDownloads?: ReferenceDownloadOptions;
+    /** The wait of an ask of a run agent with a fallback before the fallback applies, in seconds. Absent: 24 hours. */
+    readonly runAskFallbackSeconds?: number;
 };
 
 /**
@@ -388,6 +393,8 @@ export type CoreRuntime = {
     };
     /** The last start failure of each MCP server, by name, for a host that shows the state of each server. */
     readonly mcpServerFailures: () => ReadonlyMap<string, McpServerFailure>;
+    /** The runs of the runtime: the decisions of a run in their order. */
+    readonly runs: { readonly decisionsOf: (runId: string) => Promise<RunDecision[]> };
     /**
      * Approve a stored plan by its id and start its run with no model call. It runs over the deps that
      * reach the `execute_analysis` tool of the conversation agent, thus the approval and the tool launch
@@ -466,6 +473,15 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
     });
 
     const askGateway = createAskGateway({ pool: conversation.pool });
+    const inboxKinds = defaultKindRegistry();
+    // The chat turns register after the workflows, thus a run reaches the wake of a thread through this reference.
+    const threadWaker: { wake?: (threadId: string) => Promise<void> } = {};
+    const wake = async (threadId: string): Promise<void> => await threadWaker.wake?.(threadId);
+    // The listener holds one connection of the pool, thus it opens at the first use in the process and not at the assembly.
+    let signalListener: SignalListener | undefined;
+    const signals = (): SignalListener => (signalListener ??= createSignalListener(conversation.pool, { logger: conversation.logger }));
+    const threadWatches = createThreadWatches(signals);
+    const instances = createAgentInstances({ pool: conversation.pool, kinds: inboxKinds, watches: threadWatches, wake, logger: conversation.logger });
     const sandboxStep = registerSandboxStep({
         ...wf.sandboxStep,
         agentDeps: { ...wf.sandboxStep.agentDeps, referenceDownloads: deps.referenceDownloads },
@@ -476,23 +492,48 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         toolOutputStore,
         pauseRetryDelaysMs,
         runAuthorizer: conversation.runAuthorizer,
+        instances,
     });
     const executeAnalysisDeps = wf.buildExecuteAnalysis(sandboxStep);
-    const synthesisSetup = async (): Promise<RoleSetup> => requiredRoleSetup(services, await resolveCatalog(deps.catalog), "synthesizer");
-    const inboxKinds = defaultKindRegistry();
-    // The chat turns register after the workflows, thus a run reaches the wake of a thread through this reference.
-    const threadWaker: { wake?: (threadId: string) => Promise<void> } = {};
     const executeAnalysis = registerExecuteAnalysis({
-        runItems: { kinds: inboxKinds, wake: async (threadId) => await threadWaker.wake?.(threadId) },
+        runItems: { kinds: inboxKinds, wake },
         ...executeAnalysisDeps,
-        synthesisSetup,
-        scriptRuntime: conversation.scriptRuntime,
-        workspaceFs: conversation.workspaceFs,
-        usageRecorder,
-        toolOutputStore,
         workingMemory: createWorkingMemory(conversation.pool),
         pauseRetryDelaysMs,
     });
+    // The run agent of each run: its wake turns run under the session of the run, and its pause is a pause of the run.
+    const runAgentDeps: RunAgentDeps = {
+        pool: conversation.pool,
+        kinds: inboxKinds,
+        watches: threadWatches,
+        instances,
+        wake,
+        askFallbackSeconds: deps.runAskFallbackSeconds,
+        provider: executeAnalysisDeps.provider,
+        embedding: executeAnalysisDeps.embedding,
+        model: executeAnalysisDeps.synthesisModel,
+        services,
+        workspaceFs: conversation.workspaceFs,
+        resolveWorkspaceRoot: conversation.resolveWorkspaceRoot,
+        toolOutputStore,
+        scriptRuntime: conversation.scriptRuntime,
+        usageRecorder,
+        logger: conversation.logger,
+        pauseOf: (run, emit) =>
+            workPause({
+                pool: conversation.pool,
+                workId: run.runId,
+                workKind: "run",
+                waiter: { kind: "synthesis" },
+                analysisId: run.analysisId,
+                userId: run.session.identity.user,
+                emit,
+                retryDelaysMs: pauseRetryDelaysMs,
+                run: { session: run.session, authorizer: conversation.runAuthorizer },
+                logger: conversation.logger,
+            }).afterFailure,
+    };
+    const runAgentTurns = registerRunAgentTurns(runAgentDeps);
     const dataProfile = registerDataProfileWorkflow({
         ...wf.dataProfile,
         leases,
@@ -500,7 +541,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         usageRecorder,
         toolOutputStore,
         pauseRetryDelaysMs,
-        profileItems: { pool: conversation.pool, kinds: inboxKinds, wake: async (threadId) => await threadWaker.wake?.(threadId) },
+        profileItems: { pool: conversation.pool, kinds: inboxKinds, wake },
     });
 
     // The session runtime binds the per-session state to the thread behind the
@@ -519,10 +560,6 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
     // the tool that starts a session read one answer. No tool reads the precedence again.
     const eyes = resolveCompositionEyes(deps.eyes, conversation.chrome);
 
-    // The listener holds one connection of the pool, thus it opens at the first use in the process and not at the assembly.
-    let signalListener: SignalListener | undefined;
-    const signals = (): SignalListener => (signalListener ??= createSignalListener(conversation.pool, { logger: conversation.logger }));
-    const threadWatches = createThreadWatches(signals);
     const conversationAgent = createConversationAgent({
         ...conversation,
         executeAnalysisWorkflow: executeAnalysis,
@@ -538,13 +575,8 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         registerSubAgent: registerPausingSubAgent,
         referenceDownloads: deps.referenceDownloads,
         inbox: { kinds: inboxKinds, watches: threadWatches },
-        instances: createAgentInstances({
-            pool: conversation.pool,
-            kinds: inboxKinds,
-            watches: threadWatches,
-            wake: async (threadId) => await threadWaker.wake?.(threadId),
-            logger: conversation.logger,
-        }),
+        instances,
+        runAgent: runAgentDeps,
     });
 
     // The report agent is a singleton over the conversation deps, the same way the
@@ -627,6 +659,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         credentialFor: deps.credentialFor,
         onTurnStarted: deps.onTurnStarted,
         pauseRetryDelaysMs,
+        runAgentTurns,
     });
 
     threadWaker.wake = wakeThread;
@@ -639,6 +672,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         provenance: executeAnalysisDeps.provenance,
         logger: conversation.logger,
         releaseLeasesOf: (workflowIds) => leases.releaseOwnedBy(workflowIds),
+        runItems: { kinds: inboxKinds, wake },
     });
 
     return {
@@ -679,6 +713,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
             dataProfile,
         },
         citationResolver,
+        runs: { decisionsOf: async (runId) => unwrapOrThrow(await decisionsOf(conversation.pool, runId)) },
         approvePlan: (input) =>
             approvePlan(
                 {

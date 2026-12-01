@@ -49,15 +49,18 @@ the tables.
   approved a plan means that its run started already.
 - **A computation that only you suggest** → ask first.
 
-Runs are asynchronous. The end of a run arrives as a notification, and
-\`inspect_run\` gives the details.
+Runs are asynchronous. Each run has a run agent, for example \`run-3f9a1c2e\`,
+which owns the run. Its asks, its notes, and its report arrive as
+notifications. Send a question of why, or a change for the run, to the run
+agent with \`send_to_agent\`. \`inspect_run\` tells where the outputs of a run
+are.
 
 ## Interpreting Results
 
 A completed run has one summary for each step. When the run had summaries and
 no blocker, it also has a run synthesis: conclusions, key findings, themes,
-limitations, and references. \`inspect_run\` gives the \`synthesisStatus\` and
-the \`synthesisPath\`. Start from the synthesis, and read a step summary for the
+limitations, and references. The report of the run agent and \`inspect_run\`
+give the \`synthesisPath\`. Start from the synthesis, and read a step summary for the
 evidence behind a finding. Without a synthesis, integrate the step summaries
 yourself. Group findings by biological theme, and keep well-supported findings
 apart from speculation.

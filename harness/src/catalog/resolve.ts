@@ -195,9 +195,9 @@ export async function resolveCatalog(catalog: AgentCatalog): Promise<ResolvedCat
     return { agents, roles: activeRoles(agents, assignments, gaps), gaps, connectors, mcpServers };
 }
 
-export const SINGLE_AGENT_ROLES: readonly SingleAgentRole[] = ["chat", "planner", "profiler", "synthesizer", "analogy", "reporter"];
+export const SINGLE_AGENT_ROLES: readonly SingleAgentRole[] = ["chat", "planner", "profiler", "run", "analogy", "reporter"];
 
-export const AGENT_ROLES: readonly AgentRole[] = ["chat", "planner", "executor", "profiler", "synthesizer", "analogy", "reporter"];
+export const AGENT_ROLES: readonly AgentRole[] = ["chat", "planner", "executor", "profiler", "run", "analogy", "reporter"];
 
 /**
  * The active agent of each role that one agent fills: the agent that the host chose, when it is on and has that role,

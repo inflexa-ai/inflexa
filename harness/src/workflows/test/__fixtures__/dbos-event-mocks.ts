@@ -21,8 +21,15 @@ export async function dbosWriteStreamRecorder(emittedParts: unknown[]): Promise<
     );
 }
 
-/** `DBOS.recv` records the topic of the wait, calls the resume hook, and answers with the resume message. */
-export async function dbosRecvRecorder(state: { recvTopics: string[]; onRecv?: () => void }, resumeMessage: unknown): Promise<void> {
+/**
+ * `DBOS.recv` records the topic of the wait, calls the resume hook, and answers with the resume message, or with the
+ * message that `answerOf` gives for the topic.
+ */
+export async function dbosRecvRecorder(
+    state: { recvTopics: string[]; onRecv?: () => void },
+    resumeMessage: unknown,
+    answerOf?: (topic: string) => unknown,
+): Promise<void> {
     const dbos = await import("@dbos-inc/dbos-sdk");
     Reflect.set(
         dbos.DBOS,
@@ -30,7 +37,7 @@ export async function dbosRecvRecorder(state: { recvTopics: string[]; onRecv?: (
         mock((topic: string) => {
             state.recvTopics.push(topic);
             state.onRecv?.();
-            return Promise.resolve(resumeMessage);
+            return Promise.resolve(answerOf?.(topic) ?? resumeMessage);
         }),
     );
 }
