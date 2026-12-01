@@ -3794,7 +3794,7 @@ describe("the attention of a thread", () => {
 });
 
 describe("the subscription of a chat to a run", () => {
-    it("subscribes a new chat, gives it the open ask of the run agent with its fallback, and refuses a chat of another analysis", async () => {
+    it("subscribes a new chat, gives it the open ask of the run agent with its fallback and no wake, and refuses another analysis", async () => {
         credentialAfterRestart = makeLocalAuth();
         provider = scriptedModel([reply([text("Seen.")])]).provider;
         // The handle of a run agent takes the hex digits of its run id.
@@ -3807,20 +3807,12 @@ describe("the subscription of a chat to a run", () => {
         unwrapOrThrow(await withTransaction(rig.pool, "test.runAgent", (client) => insertRunAgent(client, { runId, analysisId: ANALYSIS, userId: "user-1" })));
         const runThreadId = runAgentThreadIdOf(runId);
         const askId = `${runThreadId}:call-1`;
-        await rig.pool.query("UPDATE cortex_analysis_threads SET pending_ask_id = $2, pending_ask_question = 'Keep C3?' WHERE thread_id = $1", [
-            runThreadId,
-            askId,
-        ]);
-        const asked = {
-            from: runAgentHandleOf(runId),
-            instance: runThreadId,
-            generation: 1,
-            runId,
-            askId,
-            question: "Keep C3?",
-            fallback: "accept the blocker",
-            fallbackAt: "2026-12-02T12:00:00.000Z",
-        };
+        const detail = { question: "Keep C3?", options: [], fallback: "accept the blocker", fallbackAt: "2026-12-02T12:00:00.000Z" };
+        await rig.pool.query(
+            "UPDATE cortex_analysis_threads SET pending_ask_id = $2, pending_ask_question = 'Keep C3?', pending_ask_detail = $3::jsonb WHERE thread_id = $1",
+            [runThreadId, askId, JSON.stringify(detail)],
+        );
+        const asked = { ...detail, from: runAgentHandleOf(runId), instance: runThreadId, generation: 0, askId, runId };
         const made = defaultKindRegistry().itemOf("agent.ask", { threadId: first, source: `instance:${runThreadId}`, payload: asked });
         unwrapOrThrow(await putItem(rig.pool, { ...made, id: `${made.id}:${first}`, wake: false }));
         const other = `thread-${rig.nextWorkflowId()}`;
@@ -3831,8 +3823,11 @@ describe("the subscription of a chat to a run", () => {
         expect(await turns.subscribeToRun(later, runId)).toEqual({ kind: "subscribed" });
         expect(await turns.subscribeToRun(other, runId)).toEqual({ kind: "not_found" });
 
-        const { rows } = await rig.pool.query<{ kind: string; payload: unknown }>("SELECT kind, payload FROM cortex_inbox_items WHERE thread_id = $1", [later]);
-        expect(rows).toEqual([{ kind: "agent.ask", payload: asked }]);
+        const { rows } = await rig.pool.query<{ kind: string; payload: unknown; wake: boolean }>(
+            "SELECT kind, payload, wake FROM cortex_inbox_items WHERE thread_id = $1",
+            [later],
+        );
+        expect(rows).toEqual([{ kind: "agent.ask", payload: asked, wake: false }]);
         expect(await turns.attentionOf(later)).toMatchObject({ reason: "approval", what: "Keep C3?", workId: runId });
 
         // A new chat of the run has no row yet: the subscription makes its thread in the analysis of the run.
@@ -3843,6 +3838,11 @@ describe("the subscription of a chat to a run", () => {
         const { rows: freshItems } = await rig.pool.query<{ kind: string }>("SELECT kind FROM cortex_inbox_items WHERE thread_id = $1", [fresh]);
         expect(freshItems).toEqual([{ kind: "agent.ask" }]);
         expect(await turns.subscribeToRun(`thread-${rig.nextWorkflowId()}`, randomUUID())).toEqual({ kind: "not_found" });
+
+        // A host scopes the subscribe to its analysis: a run of another analysis makes no thread.
+        const foreign = `thread-${rig.nextWorkflowId()}`;
+        expect(await turns.subscribeToRun(foreign, runId, "wake", "analysis-other")).toEqual({ kind: "not_found" });
+        expect(unwrapOrThrow(await createThreadStore(rig.pool).getThread(foreign))).toBeNull();
     });
 });
 
