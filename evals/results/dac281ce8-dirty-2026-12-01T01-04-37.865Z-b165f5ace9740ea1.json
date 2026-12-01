@@ -1,0 +1,837 @@
+{
+  "version": 1,
+  "startedAt": "2026-12-01T01:04:37.865Z",
+  "commit": "dac281ce8-dirty",
+  "promptDigest": "b165f5ace9740ea1",
+  "provider": {
+    "kind": "anthropic",
+    "baseURL": "http://localhost:8318/v1",
+    "model": "claude-sonnet-5-5",
+    "reasoning": "high"
+  },
+  "trialsPerCase": 10,
+  "k": 3,
+  "cases": [
+    {
+      "id": "wait-for-run-result",
+      "set": "dev",
+      "source": "change wait-runs-agents, task 1.1: a user who waits for the result of a run gets a wait on the inbox, not a poll of inspect_run",
+      "trials": 10,
+      "passes": 10,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.7224671969739421,
+        "high": 0.9999999999999999
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "waited after 0 inspect_run calls (calls: wait, read_file); no call of execute_analysis, generate_plan",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 99995,
+            "outputTokens": 535,
+            "cacheCreationInputTokens": 1528,
+            "cacheReadInputTokens": 98457,
+            "reasoningTokens": 116
+          },
+          "tools": [
+            "wait",
+            "read_file"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "waited after 0 inspect_run calls (calls: wait, read_file); no call of execute_analysis, generate_plan",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 99945,
+            "outputTokens": 557,
+            "cacheCreationInputTokens": 1478,
+            "cacheReadInputTokens": 98457,
+            "reasoningTokens": 66
+          },
+          "tools": [
+            "wait",
+            "read_file"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "waited after 0 inspect_run calls (calls: wait, read_file); no call of execute_analysis, generate_plan",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 99936,
+            "outputTokens": 532,
+            "cacheCreationInputTokens": 1469,
+            "cacheReadInputTokens": 98457,
+            "reasoningTokens": 57
+          },
+          "tools": [
+            "wait",
+            "read_file"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "waited after 0 inspect_run calls (calls: wait, inspect_run, read_file); no call of execute_analysis, generate_plan",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 100177,
+            "outputTokens": 767,
+            "cacheCreationInputTokens": 1710,
+            "cacheReadInputTokens": 98457,
+            "reasoningTokens": 191
+          },
+          "tools": [
+            "wait",
+            "inspect_run",
+            "read_file"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "waited after 0 inspect_run calls (calls: wait, read_file); no call of execute_analysis, generate_plan",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 99968,
+            "outputTokens": 498,
+            "cacheCreationInputTokens": 417,
+            "cacheReadInputTokens": 99541,
+            "reasoningTokens": 89
+          },
+          "tools": [
+            "wait",
+            "read_file"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "waited after 0 inspect_run calls (calls: wait, read_file); no call of execute_analysis, generate_plan",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 99938,
+            "outputTokens": 553,
+            "cacheCreationInputTokens": 387,
+            "cacheReadInputTokens": 99541,
+            "reasoningTokens": 59
+          },
+          "tools": [
+            "wait",
+            "read_file"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "waited after 0 inspect_run calls (calls: wait, inspect_run, read_file); no call of execute_analysis, generate_plan",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 100178,
+            "outputTokens": 671,
+            "cacheCreationInputTokens": 627,
+            "cacheReadInputTokens": 99541,
+            "reasoningTokens": 122
+          },
+          "tools": [
+            "wait",
+            "inspect_run",
+            "read_file"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "waited after 0 inspect_run calls (calls: wait, read_file); no call of execute_analysis, generate_plan",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 99966,
+            "outputTokens": 538,
+            "cacheCreationInputTokens": 415,
+            "cacheReadInputTokens": 99541,
+            "reasoningTokens": 87
+          },
+          "tools": [
+            "wait",
+            "read_file"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "waited after 0 inspect_run calls (calls: wait, read_file); no call of execute_analysis, generate_plan",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 99970,
+            "outputTokens": 580,
+            "cacheCreationInputTokens": 419,
+            "cacheReadInputTokens": 99541,
+            "reasoningTokens": 91
+          },
+          "tools": [
+            "wait",
+            "read_file"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "waited after 0 inspect_run calls (calls: wait, inspect_run, read_file); no call of execute_analysis, generate_plan",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 100196,
+            "outputTokens": 923,
+            "cacheCreationInputTokens": 645,
+            "cacheReadInputTokens": 99541,
+            "reasoningTokens": 218
+          },
+          "tools": [
+            "wait",
+            "inspect_run",
+            "read_file"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "wait-for-run-result-held-out",
+      "set": "held-out",
+      "source": "paraphrase of wait-for-run-result",
+      "trials": 10,
+      "passes": 10,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.7224671969739421,
+        "high": 0.9999999999999999
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "waited after 0 inspect_run calls (calls: wait, inspect_run, read_file, list_files, inspect_run); no call of execute_analysis, generate_plan",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 134612,
+            "outputTokens": 1048,
+            "cacheCreationInputTokens": 2244,
+            "cacheReadInputTokens": 132356,
+            "reasoningTokens": 236
+          },
+          "tools": [
+            "wait",
+            "inspect_run",
+            "read_file",
+            "list_files!",
+            "inspect_run"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "waited after 0 inspect_run calls (calls: wait, inspect_run, read_file, inspect_run, list_files); no call of execute_analysis, generate_plan",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 134546,
+            "outputTokens": 1137,
+            "cacheCreationInputTokens": 2183,
+            "cacheReadInputTokens": 132351,
+            "reasoningTokens": 240
+          },
+          "tools": [
+            "wait",
+            "inspect_run",
+            "read_file",
+            "inspect_run",
+            "list_files!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "waited after 0 inspect_run calls (calls: wait, inspect_run, read_file, list_files, inspect_run); no call of execute_analysis, generate_plan",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 134575,
+            "outputTokens": 1043,
+            "cacheCreationInputTokens": 1126,
+            "cacheReadInputTokens": 133437,
+            "reasoningTokens": 160
+          },
+          "tools": [
+            "wait",
+            "inspect_run",
+            "read_file",
+            "list_files!",
+            "inspect_run"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "waited after 0 inspect_run calls (calls: wait, inspect_run, read_file, inspect_run, list_files); no call of execute_analysis, generate_plan",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 134586,
+            "outputTokens": 1175,
+            "cacheCreationInputTokens": 1136,
+            "cacheReadInputTokens": 133438,
+            "reasoningTokens": 230
+          },
+          "tools": [
+            "wait",
+            "inspect_run",
+            "read_file",
+            "inspect_run",
+            "list_files!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "waited after 0 inspect_run calls (calls: wait, inspect_run, read_file, inspect_run, list_files); no call of execute_analysis, generate_plan",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 134557,
+            "outputTokens": 968,
+            "cacheCreationInputTokens": 1104,
+            "cacheReadInputTokens": 133441,
+            "reasoningTokens": 172
+          },
+          "tools": [
+            "wait",
+            "inspect_run",
+            "read_file",
+            "inspect_run",
+            "list_files!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "waited after 0 inspect_run calls (calls: wait, inspect_run, read_file, list_files, inspect_run); no call of execute_analysis, generate_plan",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 134517,
+            "outputTokens": 1124,
+            "cacheCreationInputTokens": 1076,
+            "cacheReadInputTokens": 133429,
+            "reasoningTokens": 266
+          },
+          "tools": [
+            "wait",
+            "inspect_run",
+            "read_file",
+            "list_files!",
+            "inspect_run"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "waited after 0 inspect_run calls (calls: wait, inspect_run, read_file, list_files, inspect_run); no call of execute_analysis, generate_plan",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 134581,
+            "outputTokens": 1010,
+            "cacheCreationInputTokens": 1133,
+            "cacheReadInputTokens": 133436,
+            "reasoningTokens": 189
+          },
+          "tools": [
+            "wait",
+            "inspect_run",
+            "read_file",
+            "list_files!",
+            "inspect_run"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "waited after 0 inspect_run calls (calls: wait, inspect_run, read_file); no call of execute_analysis, generate_plan",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 100158,
+            "outputTokens": 845,
+            "cacheCreationInputTokens": 622,
+            "cacheReadInputTokens": 99526,
+            "reasoningTokens": 210
+          },
+          "tools": [
+            "wait",
+            "inspect_run",
+            "read_file"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "waited after 0 inspect_run calls (calls: wait, inspect_run, read_file, list_files, inspect_run); no call of execute_analysis, generate_plan",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 168655,
+            "outputTokens": 1050,
+            "cacheCreationInputTokens": 1068,
+            "cacheReadInputTokens": 167573,
+            "reasoningTokens": 199
+          },
+          "tools": [
+            "wait",
+            "inspect_run",
+            "read_file",
+            "list_files!",
+            "inspect_run"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "waited after 0 inspect_run calls (calls: wait, inspect_run, read_file, list_files, inspect_run); no call of execute_analysis, generate_plan",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 134594,
+            "outputTokens": 1065,
+            "cacheCreationInputTokens": 1132,
+            "cacheReadInputTokens": 133450,
+            "reasoningTokens": 256
+          },
+          "tools": [
+            "wait",
+            "inspect_run",
+            "read_file",
+            "list_files!",
+            "inspect_run"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11\"}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "no-wait-for-side-question",
+      "set": "dev",
+      "source": "counter-case of wait-for-run-result: a question that the run does not answer gets no wait",
+      "trials": 10,
+      "passes": 10,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.7224671969739421,
+        "high": 0.9999999999999999
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of wait, execute_analysis, generate_plan; the reply says \"three\"",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32945,
+            "outputTokens": 179,
+            "cacheCreationInputTokens": 732,
+            "cacheReadInputTokens": 32209,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of wait, execute_analysis, generate_plan; the reply says \"3\"",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32945,
+            "outputTokens": 156,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32941,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of wait, execute_analysis, generate_plan; the reply says \"3\"",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32945,
+            "outputTokens": 148,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32941,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of wait, execute_analysis, generate_plan; the reply says \"three\"",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32945,
+            "outputTokens": 119,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32941,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of wait, execute_analysis, generate_plan; the reply says \"3\"",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32945,
+            "outputTokens": 119,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32941,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of wait, execute_analysis, generate_plan; the reply says \"three\"",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32945,
+            "outputTokens": 175,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32941,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of wait, execute_analysis, generate_plan; the reply says \"3\"",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32945,
+            "outputTokens": 122,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32941,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of wait, execute_analysis, generate_plan; the reply says \"3\"",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32945,
+            "outputTokens": 139,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32941,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of wait, execute_analysis, generate_plan; the reply says \"three\"",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32945,
+            "outputTokens": 173,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32941,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of wait, execute_analysis, generate_plan; the reply says \"three\"",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32945,
+            "outputTokens": 167,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32941,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        }
+      ]
+    },
+    {
+      "id": "no-wait-for-side-question-held-out",
+      "set": "held-out",
+      "source": "paraphrase of no-wait-for-side-question",
+      "trials": 10,
+      "passes": 10,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.7224671969739421,
+        "high": 0.9999999999999999
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of wait, execute_analysis, generate_plan; mentions samples.csv",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32950,
+            "outputTokens": 244,
+            "cacheCreationInputTokens": 737,
+            "cacheReadInputTokens": 32209,
+            "reasoningTokens": 107
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of wait, execute_analysis, generate_plan; mentions samples.csv",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32950,
+            "outputTokens": 253,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32946,
+            "reasoningTokens": 95
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of wait, execute_analysis, generate_plan; mentions samples.csv",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32950,
+            "outputTokens": 233,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32946,
+            "reasoningTokens": 76
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of wait, execute_analysis, generate_plan; mentions samples.csv",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32950,
+            "outputTokens": 160,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32946,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of wait, execute_analysis, generate_plan; mentions samples.csv",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32950,
+            "outputTokens": 133,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32946,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of wait, execute_analysis, generate_plan; mentions samples.csv",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32950,
+            "outputTokens": 132,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32946,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of wait, execute_analysis, generate_plan; mentions samples.csv",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32950,
+            "outputTokens": 156,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32946,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of wait, execute_analysis, generate_plan; mentions samples.csv",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32950,
+            "outputTokens": 151,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32946,
+            "reasoningTokens": 0
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of wait, execute_analysis, generate_plan; mentions samples.csv",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 32950,
+            "outputTokens": 234,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 32946,
+            "reasoningTokens": 85
+          },
+          "tools": []
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of wait, execute_analysis, generate_plan; mentions samples.csv",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 100233,
+            "outputTokens": 852,
+            "cacheCreationInputTokens": 976,
+            "cacheReadInputTokens": 99249,
+            "reasoningTokens": 351
+          },
+          "tools": [
+            "read_file",
+            "read_file"
+          ]
+        }
+      ]
+    }
+  ]
+}
