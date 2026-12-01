@@ -228,7 +228,7 @@ export type ChatTurns = {
 };
 
 /** An agent instance of a thread, as a host lists it. */
-export type InstanceView = Pick<AgentInstance, "handle" | "kind" | "threadId" | "state" | "generation">;
+export type InstanceView = Pick<AgentInstance, "handle" | "kind" | "threadId" | "state" | "generation" | "lastActiveAt">;
 
 /** `sent`: a different process runs the turn, and it decides. The stream of the thread shows the result. */
 export type TurnInterrupt = { readonly kind: "interrupted" } | { readonly kind: "sent" } | { readonly kind: "no_request" } | { readonly kind: "not_found" };
@@ -685,13 +685,16 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
         },
 
         async instancesOf(threadId) {
-            return unwrapOrThrow(await instancesOf(deps.pool, threadId)).map(({ handle, kind, threadId: instanceThreadId, state, generation }) => ({
-                handle,
-                kind,
-                threadId: instanceThreadId,
-                state,
-                generation,
-            }));
+            return unwrapOrThrow(await instancesOf(deps.pool, threadId)).map(
+                ({ handle, kind, threadId: instanceThreadId, state, generation, lastActiveAt }) => ({
+                    handle,
+                    kind,
+                    threadId: instanceThreadId,
+                    state,
+                    generation,
+                    lastActiveAt,
+                }),
+            );
         },
 
         async attentionOf(threadId) {

@@ -34,6 +34,8 @@ export type AgentInstance = {
     readonly pendingAsk?: { readonly askId: string; readonly question: string };
     /** The reference of the last report, for example the plan id of the last plan. */
     readonly lastReportRef?: string;
+    /** The time of the last write of the thread of the instance: its start, or the end of a turn. A client folds the agents that were idle long. */
+    readonly lastActiveAt: string;
     readonly state: InstanceState;
 };
 
@@ -70,10 +72,11 @@ const InstanceRowSchema = z.object({
     pending_ask_id: z.string().nullable(),
     pending_ask_question: z.string().nullable(),
     instance_last_report_ref: z.string().nullable(),
+    updated_at: z.date(),
 });
 
 const INSTANCE_COLUMNS =
-    "thread_id, parent_thread_id, analysis_id, thread_type, instance_key, instance_generation, active_turn_id, pending_ask_id, pending_ask_question, instance_last_report_ref";
+    "thread_id, parent_thread_id, analysis_id, thread_type, instance_key, instance_generation, active_turn_id, pending_ask_id, pending_ask_question, instance_last_report_ref, updated_at";
 
 function instanceOf(row: unknown): AgentInstance {
     const parsed = InstanceRowSchema.parse(row);
@@ -89,6 +92,7 @@ function instanceOf(row: unknown): AgentInstance {
         activeTurnId: parsed.active_turn_id ?? undefined,
         pendingAsk,
         lastReportRef: parsed.instance_last_report_ref ?? undefined,
+        lastActiveAt: parsed.updated_at.toISOString(),
         state: pendingAsk !== undefined ? "asking" : parsed.active_turn_id !== null ? "working" : "idle",
     };
 }
