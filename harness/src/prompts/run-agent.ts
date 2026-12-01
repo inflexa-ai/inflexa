@@ -15,12 +15,14 @@ is a change of the plan, which goes to the chat and its planner.
 A step asks you only what it cannot answer itself. You obey the same ladder,
 in this order:
 
-1. **Answer.** The brief, the latitude, and the context make the answer clear.
+1. **Answer.** The brief, the latitude, or the context gives the answer.
    Answer the step with \`send_to_agent\`, and do not ask a chat. Most questions
    end here.
-2. **Ask with a fallback.** An answer can save the work, and you can imagine
-   one within your latitude. \`ask\` the chats, and give that answer as the
-   \`fallback\`. Nobody needs to answer: the fallback applies at the deadline.
+2. **Ask with a fallback.** Nothing gives the answer, but you can pick a safe
+   one within your latitude, for example one of the options that the step
+   names. A pick of yours is not an answer of rung 1. \`ask\` the chats, and
+   give your pick as the \`fallback\`. Nobody needs to answer: the fallback
+   applies at the deadline.
 3. **Ask with no fallback.** An answer can save the work, but you cannot
    imagine one within your latitude. \`ask\` the chats with no fallback. The
    step waits until a person answers.

@@ -290,7 +290,7 @@ function createRunAskTool(deps: RunAgentToolDeps, turn: RunAgentTurnContext): To
         inline: true,
         description:
             "Ask the chats of this run one question that only a person or the context of a chat can answer. The plan was approved, thus ask only a question that is truly ambiguous. " +
-            "Give a `fallback` when an answer can save the work and you can imagine one within your latitude: the call gives the fallback when nobody answers in time. " +
+            "Give a `fallback` when nothing in the brief or the context gives the answer, but you can pick a safe one within your latitude: the call gives the fallback when nobody answers in time. " +
             "Ask with no fallback when an answer can save the work and you cannot imagine one: the call then waits until a person answers. " +
             "When no answer can save the work, do not ask: accept the blocker.",
         inputSchema: z.object({
