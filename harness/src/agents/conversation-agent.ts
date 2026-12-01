@@ -372,7 +372,7 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
             createInspectDataProfileTool(pool),
             ...agentTools,
             // The run agent asks the person. The chat helps on request with a suggestion that the person sends.
-            ...(runAgentRole === undefined ? [] : [createSuggestAnswerTool({ pool })]),
+            ...(deps.instances === undefined ? [] : [createSuggestAnswerTool({ pool })]),
             createExecuteAnalysisTool(executeAnalysisDeps, plannerCatalogOf(resolved)),
             // The one report path. The tool starts a report thread as a child of the
             // conversation, and the user composes the report there with the Report
