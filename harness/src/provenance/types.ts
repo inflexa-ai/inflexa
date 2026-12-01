@@ -19,18 +19,18 @@ const TemplateSettingValueSchema = z.union([z.string(), z.number(), z.boolean(),
  * rendered script carries them, thus the script version that the render wrote names its template.
  */
 export const TemplateRenderSchema = z.object({
-    /** The template id with its version, for example `tpl-deseq2-two-group@1.0.0`. */
+    /** The template id with its version, for example `tpl-deseq2-two-group@1.0.0` or `custom/my-de@1`. */
     template: z.string(),
     label: z.string(),
-    method: z.object({ id: z.string(), label: z.string() }),
+    method: z.object({ id: z.string(), label: z.string() }).optional(),
     /** The snapshot digest of the release that served the render. Absent for a template source with no releases. */
     snapshot: z.string().optional(),
     /** Each setting that the script reads, with its value, where the value came from (the plan, a default, the agent), and the 1-based lines of the script that carry it. */
     settings: z.array(z.object({ name: z.string(), value: TemplateSettingValueSchema.optional(), source: z.string(), lines: z.array(z.number()).optional() })),
     /** Each plan value that the agent changed, with the reason. */
     overrides: z.array(z.object({ slot: z.string(), reason: z.string() })),
-    /** How the installed packages matched the pins of the template. */
-    environmentMatch: z.string(),
+    /** How the installed packages matched the pins of the template. Absent when the template pins no environment. */
+    environmentMatch: z.string().optional(),
 });
 export type TemplateRender = z.infer<typeof TemplateRenderSchema>;
 

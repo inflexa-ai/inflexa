@@ -447,7 +447,11 @@ export function methodSourcesBlock(methods: readonly RunStepMethods[]): string {
             return key === undefined ? [] : [`- \`${key}\`: ${source.title}${source.year === undefined ? "" : ` (${source.year})`}`];
         });
         if (sources.length === 0) continue;
-        const templates = stepMethods.templates.map((t) => `- Template \`${t.id}@${t.version}\`: method ${t.method.id}, ${t.method.label}`);
+        const templates = stepMethods.templates.map((t) =>
+            t.method === undefined
+                ? `- Template \`${t.id}@${t.version}\`: ${t.label}`
+                : `- Template \`${t.id}@${t.version}\`: method ${t.method.id}, ${t.method.label}`,
+        );
         const tail = stepMethods.sourcesOmitted === undefined ? [] : [`- (+${stepMethods.sourcesOmitted} more sources in the claims of the step)`];
         blocks.push([`### ${stepId}`, ...templates, ...sources, ...tail].join("\n"));
     }

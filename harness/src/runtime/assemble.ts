@@ -59,6 +59,7 @@ import { configureHostWorkers } from "../lib/host-workers.js";
 import type { ReferenceResolver } from "../report-model/reference-resolver.js";
 import { createReportVersionStore } from "../state/report-versions.js";
 import { createToolOutputStore } from "../state/tool-outputs.js";
+import { createTemplateRouter } from "../tools/knowledge/template-router.js";
 import type { ProvenanceSeam } from "../provenance/seam.js";
 import type { SyncSessionFile } from "../workspace/session-files.js";
 import { createAskGateway, type AskGateway } from "../tools/approval/gateway.js";
@@ -492,9 +493,13 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
     const signals = (): SignalListener => (signalListener ??= createSignalListener(conversation.pool, { logger: conversation.logger }));
     const threadWatches = createThreadWatches(signals);
     const instances = createAgentInstances({ pool: conversation.pool, kinds: inboxKinds, watches: threadWatches, wake, logger: conversation.logger });
+    const sandboxTemplateSource =
+        deps.catalog.templates === undefined
+            ? wf.sandboxStep.agentDeps.templateSource
+            : createTemplateRouter({ knowledge: wf.sandboxStep.agentDeps.templateSource, custom: deps.catalog.templates });
     const sandboxStep = registerSandboxStep({
         ...wf.sandboxStep,
-        agentDeps: { ...wf.sandboxStep.agentDeps, referenceDownloads: deps.referenceDownloads },
+        agentDeps: { ...wf.sandboxStep.agentDeps, templateSource: sandboxTemplateSource, referenceDownloads: deps.referenceDownloads },
         askGateway,
         leases,
         services,
@@ -505,9 +510,14 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         instances,
     });
     const executeAnalysisDeps = wf.buildExecuteAnalysis(sandboxStep);
+    const analysisTemplateSource =
+        deps.catalog.templates === undefined
+            ? executeAnalysisDeps.templateSource
+            : createTemplateRouter({ knowledge: executeAnalysisDeps.templateSource, custom: deps.catalog.templates });
     const executeAnalysis = registerExecuteAnalysis({
         runItems: { kinds: inboxKinds, wake },
         ...executeAnalysisDeps,
+        templateSource: analysisTemplateSource,
         workingMemory: createWorkingMemory(conversation.pool),
         pauseRetryDelaysMs,
     });

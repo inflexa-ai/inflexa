@@ -6,6 +6,7 @@ import type { Tool } from "../tools/define-tool.js";
 import { skillIndex } from "../tools/sandbox/skills.js";
 import type { AgentEquipment, RoleSetup } from "./equip.js";
 import { builtinOfRole } from "./resolve.js";
+import type { CustomTemplateSummary, CustomTemplateVersion, TemplateCatalog } from "./templates.js";
 import type { AgentCatalog, AgentEntry, ConnectorSettings, McpServerConfig, RoleAssignments, SingleAgentRole, SkillInfo, SkillStore } from "./types.js";
 
 export type InMemorySkill = SkillInfo & {
@@ -31,9 +32,50 @@ export function createInMemorySkillStore(skills: readonly InMemorySkill[] = []):
     };
 }
 
+export type InMemoryTemplateCatalog = TemplateCatalog & {
+    readonly pinned: ReadonlySet<string>;
+};
+
+export function createInMemoryTemplateCatalog(templates: readonly CustomTemplateVersion[] = []): InMemoryTemplateCatalog {
+    const versions = new Map<string, CustomTemplateVersion>();
+    const latest = new Map<string, CustomTemplateVersion>();
+    for (const template of templates) {
+        versions.set(`${template.id}@${template.version}`, template);
+        const existing = latest.get(template.id);
+        if (existing === undefined || template.version > existing.version) {
+            latest.set(template.id, template);
+        }
+    }
+    const pinned = new Set<string>();
+    return {
+        pinned,
+        list: () =>
+            Promise.resolve(
+                [...latest.values()]
+                    .sort((a, b) => a.id.localeCompare(b.id))
+                    .map(({ id, version, label, description, language, realizes, packages, notes }): CustomTemplateSummary => ({
+                        id,
+                        version,
+                        label,
+                        description,
+                        language,
+                        realizes,
+                        packages,
+                        notes,
+                    })),
+            ),
+        get: (id, version) => Promise.resolve(versions.get(`${id}@${version}`)),
+        pin: (id, version) => {
+            pinned.add(`${id}@${version}`);
+            return Promise.resolve();
+        },
+    };
+}
+
 export type InMemoryCatalogContent = {
     readonly agents?: readonly AgentEntry[];
     readonly skills?: SkillStore;
+    readonly templates?: TemplateCatalog;
     readonly mcpServers?: readonly McpServerConfig[];
     readonly connectors?: readonly ConnectorSettings[];
     readonly credentials?: Readonly<Record<string, string>>;
@@ -44,6 +86,7 @@ export function createInMemoryCatalog(content: InMemoryCatalogContent = {}): Age
     return {
         agents: () => Promise.resolve(content.agents ?? []),
         skills: content.skills ?? createInMemorySkillStore(),
+        templates: content.templates,
         mcpServers: () => Promise.resolve(content.mcpServers ?? []),
         connectors: () => Promise.resolve(content.connectors ?? []),
         roles: () => Promise.resolve(content.roles ?? {}),

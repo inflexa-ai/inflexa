@@ -27,13 +27,13 @@ export type ArtifactRole = z.infer<typeof ArtifactRole>;
 
 /** The template that rendered an artifact: a script that `run_template` wrote. */
 export const ArtifactTemplateSchema = z.object({
-    /** The template id with its version, for example `tpl-deseq2-two-group@1.0.0`. */
+    /** The template id with its version, for example `tpl-deseq2-two-group@1.0.0` or `custom/my-de@1`. */
     template: z.string(),
     label: z.string(),
-    method: z.object({ id: z.string(), label: z.string() }),
+    method: z.object({ id: z.string(), label: z.string() }).optional(),
     /** The snapshot digest of the release that served the render. Absent for a template source with no releases. */
     snapshot: z.string().optional(),
-    environmentMatch: z.string(),
+    environmentMatch: z.string().optional(),
 });
 export type ArtifactTemplate = z.infer<typeof ArtifactTemplateSchema>;
 
