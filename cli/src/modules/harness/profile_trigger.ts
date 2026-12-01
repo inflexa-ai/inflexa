@@ -472,18 +472,24 @@ async function profileLadder(
     return await dispatchProfileWorkflow(runtime, analysis, dataDir, seams, status?.status === "failed", parityReportsTriggerFailure, warnings, threadId);
 }
 
+/** What a drive of a person names beside its analysis. */
+export type ProfileDriveOpts = {
+    /** The thread of the chat that asked. A profile that the drive starts ends with an item in the inbox of the thread. */
+    readonly threadId?: string;
+};
+
 /**
  * The chat-open / analysis-swap drive: bring the workspace tree up to date and profile an analysis that
  * has never been profiled, but never RE-profile one that has. Fire-and-forget; `seams` is injected only
- * by tests. A profile that the drive starts for the thread `threadId` ends with an item in the inbox of that thread.
+ * by tests.
  */
 export async function ensureProfileAtParity(
     runtime: ProfileRuntime,
     analysis: Analysis,
-    threadId?: string,
     seams: ProfileParitySeams = realParitySeams,
+    drive: ProfileDriveOpts = {},
 ): Promise<ProfileOutcome> {
-    return await runProfileLadder(runtime, analysis, "open", seams, threadId);
+    return await runProfileLadder(runtime, analysis, "open", seams, drive.threadId);
 }
 
 /**
@@ -514,17 +520,16 @@ export async function reprofileForInputChange(
  * action, the headless module stays silent) → ledger read (a live run is `already_running`; a read fault
  * is `failed`) → materialize → seed → trigger. A trigger that returns `failed` — the row was `failed`,
  * which the trigger's pending/completed CAS never claims — takes {@link retryFailedRow}, the same
- * recovery the input-mutation drive reaches for a `failed` row. A profile that the drive starts for the thread
- * `threadId` ends with an item in the inbox of that thread.
+ * recovery the input-mutation drive reaches for a `failed` row.
  */
 export async function forceReprofile(
     runtime: ProfileRuntime,
     analysis: Analysis,
-    threadId?: string,
     seams: ProfileParitySeams = realParitySeams,
+    drive: ProfileDriveOpts = {},
 ): Promise<ProfileOutcome> {
     const warnings = new Set<string>();
-    return withWarnings(await forceSteps(runtime, analysis, seams, warnings, threadId), warnings);
+    return withWarnings(await forceSteps(runtime, analysis, seams, warnings, drive.threadId), warnings);
 }
 
 async function forceSteps(

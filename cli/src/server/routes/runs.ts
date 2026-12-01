@@ -103,7 +103,6 @@ import {
     listEnvelope,
     parsePage,
     readBody,
-    readOptionalBody,
     requireRuntime,
     sseResponse,
     type PoolRuntime,
@@ -217,8 +216,8 @@ export const DEFAULT_RUN_ROUTES_OPTS = {
     loadProfile: loadDataProfileStatus,
     subscribeRun: (pool, options) => createRunEventStream({ pool }).subscribe(options),
     cancelRun: (runtime: Pick<HarnessRuntime, "runCanceler">, runId, session) => runtime.runCanceler.cancel(runId, session),
-    ensureParity: (runtime, analysis, threadId) => ensureProfileAtParity(runtime, analysis, threadId),
-    forceReprofile: (runtime, analysis, threadId) => forceReprofile(runtime, analysis, threadId),
+    ensureParity: (runtime, analysis, threadId) => ensureProfileAtParity(runtime, analysis, undefined, { threadId }),
+    forceReprofile: (runtime, analysis, threadId) => forceReprofile(runtime, analysis, undefined, { threadId }),
     threadAnalysisId,
     readiness: readSandboxReadiness,
     sandboxRefusal,
@@ -469,7 +468,7 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
         if (analysis.isErr()) return internalError(c, analysis.error, "read the analysis");
         if (analysis.value === null) return analysisNotFound(c, analysisId);
         const target = analysis.value;
-        const request = await readOptionalBody(c, rerunBody);
+        const request = await readBody(c, rerunBody, { optional: true });
         if (request.isErr()) return request.error;
         const thread = await profileThread(c, runtime.pool, analysisId, request.value.threadId, opts);
         if (thread.isErr()) return thread.error;

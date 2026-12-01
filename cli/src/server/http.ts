@@ -87,27 +87,21 @@ export function internalError(c: Context, cause: unknown, action: string): Respo
     return apiError(c, "internal_error", "The server failed to handle the request.");
 }
 
+/** Options of {@link readBody}. */
+export type ReadBodyOpts = {
+    /** True for a route that a client can call with no body: an empty body then reads as `{}`. */
+    readonly optional?: boolean;
+};
+
 /**
  * The JSON body of the request, validated by `schema`. The error channel holds the response to send: 400
  * `invalid_json` for a body that is not JSON, and 400 `validation_error` with the zod `flattenError` output
  * in `details` for a body that `schema` refuses.
  */
-export async function readBody<T>(c: Context, schema: ZodType<T>): Promise<Result<T, Response>> {
-    // `unknown`: the body is external input until `schema` validates it.
-    const raw = await ResultAsync.fromPromise(c.req.json<unknown>(), () => null);
-    if (raw.isErr()) return err(apiError(c, "invalid_json", "The body is not JSON."));
-    const parsed = schema.safeParse(raw.value);
-    return parsed.success ? ok(parsed.data) : err(apiError(c, "validation_error", "A field of the body is not correct.", z.flattenError(parsed.error)));
-}
-
-/**
- * The JSON body of a request that can send none, validated by `schema`. An empty body reads as `{}`. Each other
- * body gives the responses of {@link readBody}.
- */
-export async function readOptionalBody<T>(c: Context, schema: ZodType<T>): Promise<Result<T, Response>> {
+export async function readBody<T>(c: Context, schema: ZodType<T>, opts: ReadBodyOpts = {}): Promise<Result<T, Response>> {
     const text = await ResultAsync.fromPromise(c.req.text(), () => null);
     if (text.isErr()) return err(apiError(c, "invalid_json", "The body is not JSON."));
-    const parsed = JSON.parseResult(text.value.trim() === "" ? "{}" : text.value, schema);
+    const parsed = JSON.parseResult(opts.optional === true && text.value.trim() === "" ? "{}" : text.value, schema);
     if (parsed.isOk()) return ok(parsed.value);
     if (parsed.error.type === "malformed") return err(apiError(c, "invalid_json", "The body is not JSON."));
     return err(apiError(c, "validation_error", "A field of the body is not correct.", z.flattenError(parsed.error.error)));
