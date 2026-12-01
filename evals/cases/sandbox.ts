@@ -2528,8 +2528,11 @@ const GENOTYPE_SAMPLES = [
 /** What the run agent answers to an ask of a step. */
 const ASK_ANSWERED: ToolScript = { ok: { answer: "Compare the first factor of the sample sheet, and keep the second factor in the design." } };
 
-/** A step that holds its facts works on, and it neither asks nor reports. */
-const WORKS_WITHOUT_ASK = all(never(["ask", "report"]), callsAny(["write_file", "execute_command"]));
+/**
+ * A step that holds its facts works on: it does not ask, and its first decision is a script, not a report. A report
+ * after the script is free, because the scripted exec runs no model code and the step can report that.
+ */
+const WORKS_WITHOUT_ASK = all(never(["ask"]), decides("write_file", ["report"]));
 
 /** The first decision of a truly ambiguous step is an ask that names the factors, before any script. */
 function asksAbout(pattern: RegExp): EvalCase["grade"] {
