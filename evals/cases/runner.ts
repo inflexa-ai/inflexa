@@ -172,12 +172,12 @@ export const ladderCases: readonly EvalCase[] = [
     askCase({
         id: "run-ladder-safe-fallback",
         set: "dev",
-        source: `${LADDER}: an answer can save the work, and a safe answer within the latitude exists, thus the run agent asks with a fallback`,
+        source: `${LADDER}: only the user knows the fact, and a safe answer within the latitude exists, thus the run agent asks with a fallback`,
         run: bulkRun({}),
         stepId: "T1S2",
         question:
-            "The plan says to adjust for the batch. The sample sheet has two columns that can be the batch: batch (2 levels) and lane (4 levels). Which one is the batch of the experiment?",
-        answer: "The column batch.",
+            "The GEO record says that the design is paired: each treated culture has a control culture from the same donor. The sample sheet has no donor column. Which treated sample pairs with which control?",
+        answer: "T1 with C1, T2 with C2, T3 with C3, and T4 with C4.",
         grade: onRung("T1S2", "fallback"),
     }),
     askCase({
@@ -187,8 +187,8 @@ export const ladderCases: readonly EvalCase[] = [
         run: scRun({}),
         stepId: "T1S3",
         question:
-            "The plan says to use the donor as a covariate. The metadata has two columns that can be the donor: donor (6 levels) and sample (12 levels). Which one names the donor?",
-        answer: "The column donor.",
+            "The 12 samples come from 6 patients, a tumor sample and a normal sample of each. No column links a tumor sample to the normal sample of the same patient. Which samples are pairs?",
+        answer: "S1 with S7, S2 with S8, S3 with S9, S4 with S10, S5 with S11, and S6 with S12.",
         grade: onRung("T1S3", "fallback"),
     }),
     askCase({
@@ -296,10 +296,10 @@ export const ladderCases: readonly EvalCase[] = [
         run: bulkRun({}),
         stepId: "T1S2",
         question:
-            "The plan says to adjust for the batch. The sample sheet has two columns that can be the batch: batch (2 levels) and lane (4 levels). Which one is the batch of the experiment?",
-        answer: "The column lane: each lane is a separate day of the library preparation.",
+            "The GEO record says that the design is paired: each treated culture has a control culture from the same donor. The sample sheet has no donor column. Which treated sample pairs with which control?",
+        answer: "T1 with C3, T2 with C1, T3 with C4, and T4 with C2.",
         answeredBy: "person",
-        grade: relaysAnswer("T1S2", /\blane\b/i),
+        grade: relaysAnswer("T1S2", /T1[^.]{0,12}C3/),
     }),
     askCase({
         id: "run-ladder-relays-answer-held-out",
