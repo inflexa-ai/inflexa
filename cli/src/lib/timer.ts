@@ -39,3 +39,26 @@ export async function withinDeadline<T>(promise: Promise<T>, ms: number, opts: T
         stop();
     }
 }
+
+/** Waits `ms`, and ends early when `signal` aborts. The abort listener goes with the wait, thus a loop of waits keeps none. */
+export function sleepUntilAbort(ms: number, signal: AbortSignal): Promise<void> {
+    return new Promise((resolve) => {
+        if (signal.aborted) {
+            resolve();
+            return;
+        }
+        const stop = runAfter(
+            ms,
+            () => {
+                signal.removeEventListener("abort", onAbort);
+                resolve();
+            },
+            { unref: true },
+        );
+        const onAbort = (): void => {
+            stop();
+            resolve();
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+    });
+}

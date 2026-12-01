@@ -34,7 +34,7 @@ import {
     type TurnSummary,
     type WithdrawResponse,
 } from "../../api/conversation.ts";
-import { describeClientError, type ClientError } from "../../client/api.ts";
+import { describeClientError, streamRetryDelayMs, type ClientError } from "../../client/api.ts";
 import {
     abortTurn,
     fetchBackground,
@@ -48,7 +48,7 @@ import {
 } from "../../client/conversation.ts";
 import { readChatTail } from "../../lib/chat_tail.ts";
 import { getLogger } from "../../lib/log.ts";
-import { runAfter } from "../../lib/timer.ts";
+import { runAfter, sleepUntilAbort } from "../../lib/timer.ts";
 import { isKnownPart, isSubAgentEvent, readFileReference, readPlanCard, readPresentation, subAgentActivityLabel } from "../../modules/harness/chat_printer.ts";
 import { leaderSeq, sequenceLabel } from "../keymap.ts";
 import { closeAgentView } from "./agent_view.ts";
@@ -1129,33 +1129,6 @@ export const DEFAULT_THREAD_STREAM_OPTS: ThreadStreamOpts = {
     sleep: (ms, signal) => sleepUntilAbort(ms, signal),
 };
 
-/** Wait `ms`, and end early when `signal` aborts. */
-function sleepUntilAbort(ms: number, signal: AbortSignal): Promise<void> {
-    return new Promise((resolve) => {
-        if (signal.aborted) {
-            resolve();
-            return;
-        }
-        const stop = runAfter(
-            ms,
-            () => {
-                signal.removeEventListener("abort", onAbort);
-                resolve();
-            },
-            { unref: true },
-        );
-        const onAbort = (): void => {
-            stop();
-            resolve();
-        };
-        signal.addEventListener("abort", onAbort, { once: true });
-    });
-}
-
-/** The first wait before the stream of a thread opens again after a break, and the longest one. The wait doubles between the two. */
-const STREAM_RETRY_FIRST_MS = 1_000;
-const STREAM_RETRY_MAX_MS = 10_000;
-
 /**
  * Open a conversation: load its transcript, then read the stream of the thread from the cursor of the newest page. The
  * stream gives what came after the page, thus a turn that ends during the load still shows. A failed load reads the
@@ -1217,7 +1190,7 @@ export async function openThreadStream(
         }
         if (!current()) return;
         breaks += 1;
-        await opts.sleep(Math.min(STREAM_RETRY_MAX_MS, STREAM_RETRY_FIRST_MS * 2 ** (breaks - 1)), signal);
+        await opts.sleep(streamRetryDelayMs(breaks), signal);
     }
 }
 
