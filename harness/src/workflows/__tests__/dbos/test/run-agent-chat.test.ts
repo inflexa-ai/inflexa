@@ -1,0 +1,241 @@
+/**
+ * `send_to_agent` of a chat to a run agent, against the real engine. During the run, the message goes into the inbox
+ * of the run agent and wakes its thread, and the call returns at once. After the run, the message starts a turn of the
+ * run agent as the background call of the call, and the call policy of that turn masks the tools that change the run.
+ * A stub workflow holds the input of each run, because the run agent reads its run from that input.
+ */
+
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { randomUUID } from "node:crypto";
+import { DBOS } from "@dbos-inc/dbos-sdk";
+import { okAsync } from "neverthrow";
+
+import { setupDbosForTests, type DbosTestRig } from "../../../../__tests__/setup/dbos.js";
+import { makeLocalAuth } from "../../../../auth/local-auth-context.js";
+import { createAgentInstances, type AgentInstances } from "../../../../agents/instances.js";
+import { runAgentHandleOf } from "../../../../agents/run-agent.js";
+import { createRunAgentRole } from "../../../../agents/run-agent-turn.js";
+import { makeFakeWorkspaceFs } from "../../../../agents/sandbox/__fixtures__/deps.js";
+import { createThreadWatches } from "../../../../app/thread-stream.js";
+import { createInMemoryCatalog } from "../../../../catalog/memory.js";
+import { defaultKindRegistry } from "../../../../inbox/kinds.js";
+import { createSignalListener, type SignalListener } from "../../../../inbox/signals.js";
+import { withTransaction } from "../../../../lib/db-result.js";
+import { unwrapOrThrow } from "../../../../lib/result.js";
+import { createCallLock } from "../../../../loop/call-lock.js";
+import { inProcessSubAgent } from "../../../../loop/sub-agent.js";
+import { makeSession } from "../../../../providers/__fixtures__/session.js";
+import { insertRunAgent, runAgentThreadIdOf } from "../../../../state/agent-instances.js";
+import { insertRun, upsertAnalysis } from "../../../../state/index.js";
+import { callTools, reply, scriptedModel, text, toolCall, type ScriptStep } from "../../../../testing.js";
+import { createAgentTools, type AgentRole } from "../../../../tools/agents.js";
+import type { Tool, ToolContext } from "../../../../tools/define-tool.js";
+
+if (DBOS.isInitialized()) {
+    await DBOS.shutdown();
+}
+
+/** The run workflow of a test: it only keeps its input, as the run agent reads it. */
+const runWorkflow = DBOS.registerWorkflow(async (_input: unknown): Promise<void> => {}, { name: "run-agent-chat-run" });
+
+let rig: DbosTestRig;
+let listener: SignalListener;
+const kinds = defaultKindRegistry();
+
+beforeAll(async () => {
+    rig = await setupDbosForTests("run_agent_chat");
+    listener = createSignalListener(rig.pool, { fallbackMs: 500 });
+    if (!DBOS.isInitialized()) await DBOS.launch();
+});
+
+afterAll(async () => {
+    await listener.close();
+    await rig.drop();
+});
+
+/** A run of an analysis with its run agent and a chat thread, in the status that the case names. */
+async function runOf(ended: boolean): Promise<{ runId: string; analysisId: string; chat: string; runThreadId: string }> {
+    // The handle of a run agent takes the hex digits of its run id.
+    const runId = randomUUID();
+    const analysisId = `a-${runId}`;
+    const chat = `chat-${runId}`;
+    unwrapOrThrow(await upsertAnalysis(rig.pool, analysisId, null));
+    await rig.pool.query("INSERT INTO cortex_analysis_threads (thread_id, analysis_id) VALUES ($1, $2)", [chat, analysisId]);
+    unwrapOrThrow(await insertRun(rig.pool, { runId, analysisId, planId: null, workflowName: "executeAnalysis" }));
+    unwrapOrThrow(await withTransaction(rig.pool, "test.runAgent", (client) => insertRunAgent(client, { runId, analysisId, userId: "u-1" })));
+    const runThreadId = runAgentThreadIdOf(runId);
+    if (ended) {
+        await rig.pool.query("UPDATE cortex_runs SET status = 'completed', completed_at = now() WHERE run_id = $1", [runId]);
+        await rig.pool.query("UPDATE cortex_analysis_threads SET run_outcome = 'produced' WHERE thread_id = $1", [runThreadId]);
+    }
+    const input = {
+        analysisId,
+        planSummary: "A DE analysis of treated against control.",
+        steps: [{ id: "T2S1", depends_on: [] }],
+        planStepById: {
+            T2S1: {
+                id: "T2S1",
+                name: "Differential expression",
+                track: "T2",
+                step_type: "analysis",
+                question: "Which genes change between treated and control?",
+                acceptance_criteria: ["A ranked DE table is produced."],
+                depends_on: [],
+                agent: "analyst",
+                packages: [],
+                status: "pending",
+                maxSteps: 10,
+            },
+        },
+        runSession: {
+            identity: { user: "u-1" },
+            scope: { kind: "analysis", analysisId, threadId: chat },
+            provenance: { agentId: "executeAnalysis", callPath: ["executeAnalysis"] },
+            runFrame: { runId },
+            auth: makeLocalAuth(),
+        },
+    };
+    await (await DBOS.startWorkflow(runWorkflow, { workflowID: runId })(input)).getResult();
+    return { runId, analysisId, chat, runThreadId };
+}
+
+function instancesOver(woken: string[]): AgentInstances {
+    return createAgentInstances({
+        pool: rig.pool,
+        kinds,
+        watches: createThreadWatches(() => listener),
+        wake: (threadId) => {
+            woken.push(threadId);
+            return Promise.resolve();
+        },
+        stillRuns: () => Promise.resolve(false),
+    });
+}
+
+/** A planner role that the test never starts: `start_agent` needs a startable role, and `send_to_agent` comes with it. */
+const plannerStub: AgentRole = {
+    kind: "planner",
+    purpose: "plans.",
+    firstMessage: (start) => start.brief,
+    direct: () => Promise.reject(new Error("the planner of this test does not run")),
+    turn: () => Promise.reject(new Error("the planner of this test does not run")),
+};
+
+/** `send_to_agent` of a chat, with the role of the run agent over a scripted model. */
+function sendTool(script: readonly ScriptStep[], instances: AgentInstances, woken: string[]): { send: Tool; calls: () => readonly { prompt: unknown }[] } {
+    const model = scriptedModel(script);
+    const role = createRunAgentRole(
+        {
+            pool: rig.pool,
+            kinds,
+            watches: createThreadWatches(() => listener),
+            instances,
+            wake: (threadId) => {
+                woken.push(threadId);
+                return Promise.resolve();
+            },
+            provider: model.provider,
+            embedding: { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [0, 0, 0])) },
+            model: "claude-test",
+            services: { catalog: createInMemoryCatalog(), connectorBase: {} },
+            workspaceFs: makeFakeWorkspaceFs(),
+            resolveWorkspaceRoot: () => Promise.resolve("/workspace"),
+        },
+        inProcessSubAgent,
+    );
+    const [, send] = createAgentTools({ roles: [plannerStub, role], instances: { instances, pool: rig.pool }, order: createCallLock() });
+    if (send === undefined) throw new Error("send_to_agent was not made");
+    return { send, calls: () => model.calls };
+}
+
+function contextOf(scope: { analysisId: string; threadId: string }, invocationId: string): ToolContext {
+    return {
+        invocationId,
+        session: makeSession({ scope: { kind: "analysis", ...scope }, agentId: "conversation-agent", callPath: ["conversation-agent"] }),
+        signal: new AbortController().signal,
+        callLock: createCallLock(),
+        emit: () => undefined,
+    };
+}
+
+type ItemRow = { kind: string; wake: boolean; payload: Record<string, unknown> };
+
+async function itemsOf(threadId: string): Promise<ItemRow[]> {
+    const { rows } = await rig.pool.query<ItemRow>("SELECT kind, wake, payload FROM cortex_inbox_items WHERE thread_id = $1 ORDER BY seq", [threadId]);
+    return rows;
+}
+
+describe("send_to_agent of a chat to a run agent", () => {
+    it("puts a message during the run into the inbox of the run agent, wakes it, and returns at once", async () => {
+        const run = await runOf(false);
+        const woken: string[] = [];
+        const instances = instancesOver(woken);
+        const { send, calls } = sendTool([], instances, woken);
+
+        const result = unwrapOrThrow(
+            await send.execute(
+                { to: runAgentHandleOf(run.runId), message: "Use FDR 0.1 for the enrichment." },
+                contextOf({ analysisId: run.analysisId, threadId: run.chat }, "c1"),
+            ),
+        );
+
+        expect(result).toMatchObject({ event: "queued" });
+        expect((await itemsOf(run.runThreadId)).map((item) => [item.kind, item.wake, item.payload.text])).toEqual([
+            ["agent.message", true, "Use FDR 0.1 for the enrichment."],
+        ]);
+        expect(woken).toEqual([run.runThreadId]);
+        expect(calls()).toHaveLength(0);
+    });
+
+    it("gives the first message to a run agent that asks as the answer, and a second message waits as a message", async () => {
+        const run = await runOf(false);
+        const second = `chat-2-${run.runId}`;
+        await rig.pool.query("INSERT INTO cortex_analysis_threads (thread_id, analysis_id) VALUES ($1, $2)", [second, run.analysisId]);
+        await rig.pool.query("UPDATE cortex_analysis_threads SET pending_ask_id = 'ask-1', pending_ask_question = 'Which organism?' WHERE thread_id = $1", [
+            run.runThreadId,
+        ]);
+        const woken: string[] = [];
+        const instances = instancesOver(woken);
+        const { send } = sendTool([], instances, woken);
+        const to = runAgentHandleOf(run.runId);
+
+        const first = unwrapOrThrow(await send.execute({ to, message: "Mouse." }, contextOf({ analysisId: run.analysisId, threadId: run.chat }, "c1")));
+        const later = unwrapOrThrow(await send.execute({ to, message: "Human." }, contextOf({ analysisId: run.analysisId, threadId: second }, "c2")));
+
+        expect(first).toMatchObject({ event: "answer_sent" });
+        expect(later).toMatchObject({ event: "queued" });
+        expect((await itemsOf(run.runThreadId)).map((item) => [item.kind, item.payload.text, item.payload.askId])).toEqual([
+            ["agent.answer", "Mouse.", "ask-1"],
+            ["agent.message", "Human.", undefined],
+        ]);
+    });
+
+    it("starts a turn after the run that answers from its context, masks submit, and keeps the synthesis", async () => {
+        const run = await runOf(true);
+        const woken: string[] = [];
+        const instances = instancesOver(woken);
+        const answer = "T2S1 used the lower threshold because the brief permits it for a small sample.";
+        const { send, calls } = sendTool(
+            [callTools(toolCall("s1", "submit", { synthesis: { overview: "A new synthesis.", themes: [], findings: [] } })), reply([text(answer)])],
+            instances,
+            woken,
+        );
+
+        const result = unwrapOrThrow(
+            await send.execute(
+                { to: runAgentHandleOf(run.runId), message: "Why did T2S1 use a lower threshold?" },
+                contextOf({ analysisId: run.analysisId, threadId: run.chat }, "c1"),
+            ),
+        );
+
+        expect(result).toMatchObject({ from: runAgentHandleOf(run.runId), answer });
+        const [, second] = calls();
+        expect(JSON.stringify(second?.prompt)).toContain("The tool submit is not available for this request");
+        const { rows } = await rig.pool.query<{ status: string; run_outcome: string }>(
+            "SELECT runs.status, threads.run_outcome FROM cortex_runs runs JOIN cortex_analysis_threads threads ON threads.run_id = runs.run_id WHERE runs.run_id = $1",
+            [run.runId],
+        );
+        expect(rows).toEqual([{ status: "completed", run_outcome: "produced" }]);
+        expect(woken).toEqual([]);
+    });
+});
