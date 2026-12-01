@@ -1,0 +1,453 @@
+/**
+ * The wake turn of a run agent, against the real engine and a scripted model. A stub workflow holds the input of each
+ * run and waits for the outcome of its run agent, as the run body does. The tests read the tool results in the model
+ * requests, the decisions of the run, the items of the subscribed chats, and the outcome that the run got.
+ */
+
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+
+import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
+import { APICallError } from "@ai-sdk/provider";
+import { DBOS } from "@dbos-inc/dbos-sdk";
+import { okAsync } from "neverthrow";
+
+import { setupDbosForTests, type DbosTestRig } from "../../../../__tests__/setup/dbos.js";
+import { makeLocalAuth } from "../../../../auth/local-auth-context.js";
+import { createAgentInstances, type AgentInstances } from "../../../../agents/instances.js";
+import { runAgentHandleOf } from "../../../../agents/run-agent.js";
+import { RUN_AGENT_OUTCOME_TOPIC, RunAgentOutcomeSchema, registerRunAgentTurns, type RunAgentOutcome } from "../../../../agents/run-agent-turn.js";
+import { makeFakeWorkspaceFs } from "../../../../agents/sandbox/__fixtures__/deps.js";
+import { createThreadWatches, type ThreadWatches } from "../../../../app/thread-stream.js";
+import { createInMemoryCatalog } from "../../../../catalog/memory.js";
+import { putItem } from "../../../../inbox/items.js";
+import { defaultKindRegistry } from "../../../../inbox/kinds.js";
+import { createSignalListener, type SignalListener } from "../../../../inbox/signals.js";
+import { withTransaction } from "../../../../lib/db-result.js";
+import { unwrapOrThrow } from "../../../../lib/result.js";
+import type { ChatProvider } from "../../../../providers/types.js";
+import type { RunnerBrief } from "../../../../schemas/workflow-state.js";
+import { insertRunAgent, runAgentThreadIdOf, startStepInstance } from "../../../../state/agent-instances.js";
+import { insertRun, upsertAnalysis } from "../../../../state/index.js";
+import { decisionsOf } from "../../../../state/run-decisions.js";
+import { subscribeThread } from "../../../../state/run-subscriptions.js";
+import { callTools, reply, scriptedModel, text, toolCall, type ScriptStep } from "../../../../testing.js";
+import { stepSummaryPaths } from "../../../../workspace/paths.js";
+
+if (DBOS.isInitialized()) {
+    await DBOS.shutdown();
+}
+
+/** The run workflow of a test: it keeps its input, which the run agent reads, and waits for the outcome of its run agent. */
+const runWorkflow = DBOS.registerWorkflow(async (_input: unknown): Promise<unknown> => await DBOS.recv(RUN_AGENT_OUTCOME_TOPIC, 60), {
+    name: "run-agent-turn-run",
+});
+
+/** The wait of an ask with a fallback in this file, short, thus a test sees the fallback apply. */
+const FALLBACK_SECONDS = 1;
+
+let rig: DbosTestRig;
+let listener: SignalListener;
+let workspaceRoot: string;
+let current = scriptedModel([]);
+const woken: string[] = [];
+const kinds = defaultKindRegistry();
+
+/** The provider of the run agent: it gives each request to the scripted model of the current test. */
+const provider: ChatProvider = {
+    get capabilities() {
+        return current.provider.capabilities;
+    },
+    bind: (binding) => current.provider.bind(binding),
+};
+
+const wake = (threadId: string): Promise<void> => {
+    woken.push(threadId);
+    return Promise.resolve();
+};
+let watches: ThreadWatches;
+let instances: AgentInstances;
+
+// DBOS takes a registration only before the launch, thus the deps read the rig of the file when a turn runs.
+const turns = registerRunAgentTurns({
+    get pool() {
+        return rig.pool;
+    },
+    kinds,
+    get watches() {
+        return watches;
+    },
+    get instances() {
+        return instances;
+    },
+    wake,
+    askFallbackSeconds: FALLBACK_SECONDS,
+    provider,
+    embedding: { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [0, 0, 0])) },
+    model: "claude-test",
+    services: { catalog: createInMemoryCatalog(), connectorBase: {} },
+    workspaceFs: makeFakeWorkspaceFs(),
+    resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot),
+});
+
+beforeAll(async () => {
+    rig = await setupDbosForTests("run_agent_turn");
+    listener = createSignalListener(rig.pool, { fallbackMs: 200 });
+    workspaceRoot = await mkdtemp(join(tmpdir(), "cortex-run-agent-turn-"));
+    watches = createThreadWatches(() => listener);
+    instances = createAgentInstances({ pool: rig.pool, kinds, watches, wake, stillRuns: () => Promise.resolve(false) });
+    if (!DBOS.isInitialized()) await DBOS.launch();
+});
+
+afterAll(async () => {
+    await listener.close();
+    await rig.drop();
+    await rm(workspaceRoot, { recursive: true, force: true });
+});
+
+const FIXED: RunnerBrief = { goal: "Rank the DE genes of treated against control.", matters: ["The FDR cut."], limits: [], latitude: "fixed" };
+const ADAPT: RunnerBrief = { ...FIXED, latitude: "adapt", limits: ["Keep the design formula."] };
+
+type RunCase = { readonly runId: string; readonly analysisId: string; readonly chat: string; readonly runThreadId: string };
+
+/** A run with its run agent, a chat that subscribes with `wake`, and the run workflow that waits for the outcome. */
+async function runOf(brief: RunnerBrief, options: { readonly synthesisEnabled?: boolean } = {}): Promise<RunCase> {
+    // The handle of a run agent takes the hex digits of its run id.
+    const runId = randomUUID();
+    const analysisId = `a-${runId}`;
+    const chat = `chat-${runId}`;
+    unwrapOrThrow(await upsertAnalysis(rig.pool, analysisId, null));
+    await rig.pool.query("INSERT INTO cortex_analysis_threads (thread_id, analysis_id) VALUES ($1, $2)", [chat, analysisId]);
+    unwrapOrThrow(await insertRun(rig.pool, { runId, analysisId, planId: null, workflowName: "executeAnalysis" }));
+    unwrapOrThrow(await withTransaction(rig.pool, "test.runAgent", (client) => insertRunAgent(client, { runId, analysisId, userId: "u-1" })));
+    unwrapOrThrow(await subscribeThread(rig.pool, { runId, threadId: chat, mode: "wake" }));
+    const step = {
+        id: "T2S1",
+        name: "Differential expression",
+        track: "T2",
+        step_type: "analysis",
+        question: "Which genes change between treated and control?",
+        acceptance_criteria: ["A ranked DE table is produced."],
+        depends_on: [],
+        agent: "analyst",
+        packages: [],
+        status: "pending",
+        maxSteps: 10,
+    };
+    await DBOS.startWorkflow(runWorkflow, { workflowID: runId })({
+        analysisId,
+        planSummary: "A DE analysis of treated against control.",
+        steps: [{ id: "T2S1", depends_on: [] }],
+        planStepById: { T2S1: step },
+        runnerBrief: brief,
+        synthesisEnabled: options.synthesisEnabled ?? true,
+        runSession: {
+            identity: { user: "u-1" },
+            scope: { kind: "analysis", analysisId, threadId: chat },
+            provenance: { agentId: "executeAnalysis", callPath: ["executeAnalysis"] },
+            runFrame: { runId },
+            auth: makeLocalAuth(),
+        },
+    });
+    return { runId, analysisId, chat, runThreadId: runAgentThreadIdOf(runId) };
+}
+
+/** Put one item of the run workflow into the inbox of the run agent. */
+async function putRunItem(run: RunCase, kind: string, payload: Record<string, unknown>): Promise<void> {
+    unwrapOrThrow(
+        await putItem(rig.pool, kinds.itemOf(kind, { threadId: run.runThreadId, source: `run:${run.runId}`, payload: { runId: run.runId, ...payload } })),
+    );
+}
+
+async function stepsEnded(run: RunCase, completed: readonly string[]): Promise<void> {
+    await putRunItem(run, "run.steps.ended", {
+        completed: [...completed],
+        failed: [],
+        synthesis: true,
+        summaries: completed.length > 0,
+        methods: "",
+    });
+}
+
+/** Start one wake turn of the run agent over a script, and give its workflow id. */
+async function wakeTurn(run: RunCase, script: readonly ScriptStep[]): Promise<string> {
+    current = scriptedModel(script);
+    const turnId = `turn-${randomUUID()}`;
+    await turns.start({ threadId: run.runThreadId, turnId, analysisId: run.analysisId });
+    return turnId;
+}
+
+async function outcomeOf(run: RunCase): Promise<RunAgentOutcome> {
+    return RunAgentOutcomeSchema.parse(await DBOS.retrieveWorkflow(run.runId).getResult());
+}
+
+/** The text of each tool result of a request, by the id of its call. */
+function toolResultsOf(call: LanguageModelV4CallOptions | undefined): Record<string, string> {
+    const parts = (call?.prompt ?? []).flatMap((message) => (message.role === "tool" ? message.content : []));
+    return Object.fromEntries(parts.flatMap((part) => (part.type === "tool-result" ? [[part.toolCallId, JSON.stringify(part.output)]] : [])));
+}
+
+function promptTextOf(call: LanguageModelV4CallOptions | undefined): string {
+    return JSON.stringify(call?.prompt ?? []);
+}
+
+async function decisionKinds(runId: string): Promise<string[]> {
+    return unwrapOrThrow(await decisionsOf(rig.pool, runId)).map((row) => row.kind);
+}
+
+async function itemsOf(threadId: string): Promise<{ kind: string; wake: boolean; payload: Record<string, unknown> }[]> {
+    const { rows } = await rig.pool.query<{ kind: string; wake: boolean; payload: Record<string, unknown> }>(
+        "SELECT kind, wake, payload FROM cortex_inbox_items WHERE thread_id = $1 ORDER BY seq",
+        [threadId],
+    );
+    return rows;
+}
+
+async function runOutcomeColumn(runThreadId: string): Promise<string | null> {
+    const { rows } = await rig.pool.query<{ run_outcome: string | null }>("SELECT run_outcome FROM cortex_analysis_threads WHERE thread_id = $1", [
+        runThreadId,
+    ]);
+    return rows[0]?.run_outcome ?? null;
+}
+
+/** A step instance of the run whose turn runs now, optionally with an open ask. */
+async function runningStep(run: RunCase, stepId: string, askId?: string): Promise<string> {
+    const step = unwrapOrThrow(await startStepInstance(rig.pool, { runThreadId: run.runThreadId, stepId }));
+    await rig.pool.query(
+        "UPDATE cortex_analysis_threads SET active_turn_id = $2, active_turn_claimed_at = clock_timestamp(), pending_ask_id = $3, pending_ask_question = $4 WHERE thread_id = $1",
+        [step.threadId, `${run.runId}-${stepId}`, askId ?? null, askId === undefined ? null : "Which column holds the batch?"],
+    );
+    return step.threadId;
+}
+
+describe("the wake turn of a run agent", () => {
+    it("takes a step report during the run with no outcome, and ends the run with report after the steps ended", async () => {
+        const run = await runOf(FIXED);
+        await putRunItem(run, "step.reported", { stepId: "T2S1", reason: "The input has no batch column." });
+
+        await DBOS.retrieveWorkflow(await wakeTurn(run, [reply([text("Noted. T2S1 stops.")])])).getResult();
+
+        expect(promptTextOf(current.calls[0])).toContain("The step T2S1 reported a blocker: The input has no batch column.");
+        expect(await runOutcomeColumn(run.runThreadId)).toBeNull();
+
+        await stepsEnded(run, []);
+        await DBOS.retrieveWorkflow(
+            await wakeTurn(run, [callTools(toolCall("r1", "report", { reason: "No step completed: T2S1 had no batch column." }))]),
+        ).getResult();
+
+        expect(await outcomeOf(run)).toMatchObject({ status: "reported", reason: "No step completed: T2S1 had no batch column." });
+        expect(await runOutcomeColumn(run.runThreadId)).toBe("reported");
+        expect(await decisionKinds(run.runId)).toEqual(["run_report"]);
+    });
+
+    it("gives two runs byte-identical system prompts, and puts the brief of each run into its seed", async () => {
+        const fixed = await runOf(FIXED);
+        const adapt = await runOf(ADAPT);
+        await putRunItem(fixed, "step.failed", { stepId: "T2S1", error: "boom" });
+        await putRunItem(adapt, "step.failed", { stepId: "T2S1", error: "boom" });
+
+        await DBOS.retrieveWorkflow(await wakeTurn(fixed, [reply([text("Seen.")])])).getResult();
+        const first = current.calls[0];
+        await DBOS.retrieveWorkflow(await wakeTurn(adapt, [reply([text("Seen.")])])).getResult();
+        const second = current.calls[0];
+
+        expect(JSON.stringify(first?.prompt[0])).toBe(JSON.stringify(second?.prompt[0]));
+        expect(promptTextOf(first)).toContain("Latitude: fixed");
+        expect(promptTextOf(second)).toContain("Latitude: adapt");
+        expect(promptTextOf(second)).toContain(runAgentHandleOf(adapt.runId));
+    });
+
+    it("refuses a departure under fixed, a message to a step that did not start, and an outcome before the steps ended, and records no decision", async () => {
+        const run = await runOf(FIXED);
+        await putRunItem(run, "step.failed", { stepId: "T2S1", error: "boom" });
+        const departure = { setting: "FDR", value: "0.1", reason: "More genes pass.", clause: "The FDR cut." };
+
+        await DBOS.retrieveWorkflow(
+            await wakeTurn(run, [
+                callTools(
+                    toolCall("d1", "send_to_agent", { to: "T2S1", message: "Use FDR 0.1.", departure }),
+                    toolCall("n1", "send_to_agent", { to: "T9S9", message: "Hello." }),
+                    toolCall("r1", "report", { reason: "Nothing to synthesize." }),
+                ),
+                reply([text("Done.")]),
+            ]),
+        ).getResult();
+
+        const results = toolResultsOf(current.calls[1]);
+        expect(results.d1).toContain("The latitude of this run is fixed");
+        expect(results.n1).toContain("No step of this run has the id T9S9");
+        expect(results.r1).toContain("Steps of the run still run");
+        expect(await decisionKinds(run.runId)).toEqual([]);
+    });
+
+    it("sends an answer and a departure to a running step under adapt, and records both decisions", async () => {
+        const run = await runOf(ADAPT);
+        const stepThread = await runningStep(run, "T2S1", "ask-1");
+        await putRunItem(run, "step.failed", { stepId: "T9S9", error: "boom" });
+        const departure = { setting: "FDR", value: "0.1", reason: "Few genes pass at 0.05.", clause: "The FDR cut." };
+
+        await DBOS.retrieveWorkflow(
+            await wakeTurn(run, [
+                callTools(toolCall("d1", "send_to_agent", { to: "T2S1", message: "Use the column batch_id, and FDR 0.1.", departure })),
+                reply([text("Done.")]),
+            ]),
+        ).getResult();
+
+        expect(toolResultsOf(current.calls[1]).d1).toContain("answer_sent");
+        expect(await decisionKinds(run.runId)).toEqual(["step_ask_answered", "departure"]);
+        const answer = (await itemsOf(stepThread)).find((item) => item.kind === "agent.answer");
+        expect(answer?.payload).toMatchObject({ askId: "ask-1", from: runAgentHandleOf(run.runId) });
+        expect(answer?.payload.text).toContain("Departure: FDR = 0.1");
+    });
+});
+
+describe("the ask of a run agent", () => {
+    it("puts the ask with its fallback into the chat, and applies the fallback when nobody answers", async () => {
+        const run = await runOf(FIXED);
+        await putRunItem(run, "step.reported", { stepId: "T2S1", reason: "Which organism?" });
+
+        await DBOS.retrieveWorkflow(
+            await wakeTurn(run, [
+                callTools(toolCall("a1", "ask", { question: "Which organism is the data from?", fallback: { kind: "accept_blocker" } })),
+                reply([text("The step stops.")]),
+            ]),
+        ).getResult();
+
+        const [asked] = (await itemsOf(run.chat)).filter((item) => item.kind === "agent.ask");
+        expect(asked).toMatchObject({
+            wake: true,
+            payload: { question: "Which organism is the data from?", fallback: "accept the blocker", runId: run.runId },
+        });
+        expect(typeof asked?.payload.fallbackAt).toBe("string");
+        expect(woken).toContain(run.chat);
+        expect(toolResultsOf(current.calls[1]).a1).toContain("the fallback applies");
+        expect(await decisionKinds(run.runId)).toEqual(["run_ask_fallback", "fallback_applied", "blocker_accepted"]);
+        const { rows } = await rig.pool.query("SELECT pending_ask_id FROM cortex_analysis_threads WHERE thread_id = $1", [run.runThreadId]);
+        expect(rows).toEqual([{ pending_ask_id: null }]);
+    });
+
+    it("waits past the deadline for an ask with no fallback, and takes the answer of a person", async () => {
+        const run = await runOf(FIXED);
+        await putRunItem(run, "step.reported", { stepId: "T2S1", reason: "Which organism?" });
+        const turnId = await wakeTurn(run, [
+            callTools(toolCall("a1", "ask", { question: "Which organism is the data from?" })),
+            reply([text("Mouse, thus the step runs again.")]),
+        ]);
+
+        let askId: string | undefined;
+        for (let tries = 0; askId === undefined && tries < 100; tries += 1) {
+            const { rows } = await rig.pool.query<{ pending_ask_id: string | null }>(
+                "SELECT pending_ask_id FROM cortex_analysis_threads WHERE thread_id = $1",
+                [run.runThreadId],
+            );
+            askId = rows[0]?.pending_ask_id ?? undefined;
+            if (askId === undefined) await sleep(50);
+        }
+        if (askId === undefined) throw new Error("the run agent did not ask");
+        await sleep((FALLBACK_SECONDS + 1) * 1000);
+
+        expect((await DBOS.getWorkflowStatus(turnId))?.status).toBe("PENDING");
+        expect(await decisionKinds(run.runId)).toEqual(["run_ask_hard"]);
+
+        const answer = kinds.itemOf("agent.answer", {
+            threadId: run.runThreadId,
+            source: `thread:${run.chat}`,
+            payload: { from: "parent", to: runAgentHandleOf(run.runId), instance: run.runThreadId, generation: 0, askId, text: "Mouse." },
+        });
+        unwrapOrThrow(await putItem(rig.pool, answer));
+        await DBOS.retrieveWorkflow(turnId).getResult();
+
+        expect(toolResultsOf(current.calls[1]).a1).toContain("Mouse.");
+        expect(await decisionKinds(run.runId)).toEqual(["run_ask_hard", "answered_by_person"]);
+    }, 20_000);
+
+    it("refuses a fallback with a departure under fixed, and asks nobody", async () => {
+        const run = await runOf(FIXED);
+        await putRunItem(run, "step.failed", { stepId: "T2S1", error: "boom" });
+        const departure = { setting: "organism", value: "mouse", reason: "The gene names look murine.", clause: "none" };
+
+        await DBOS.retrieveWorkflow(
+            await wakeTurn(run, [
+                callTools(toolCall("a1", "ask", { question: "Which organism?", fallback: { kind: "answer", text: "Mouse.", departure } })),
+                reply([text("Done.")]),
+            ]),
+        ).getResult();
+
+        expect(toolResultsOf(current.calls[1]).a1).toContain("The latitude of this run is fixed");
+        expect((await itemsOf(run.chat)).filter((item) => item.kind === "agent.ask")).toEqual([]);
+        expect(await decisionKinds(run.runId)).toEqual([]);
+    });
+});
+
+describe("the outcome of a run agent", () => {
+    it("persists an accepted synthesis and sends produced", async () => {
+        const run = await runOf(FIXED);
+        const [relative] = stepSummaryPaths(run.runId, "T2S1");
+        const summaryPath = join(workspaceRoot, relative);
+        await mkdir(dirname(summaryPath), { recursive: true });
+        await writeFile(summaryPath, "# T2S1\n\n- 42 DE genes at FDR 0.05.");
+        await stepsEnded(run, ["T2S1"]);
+        const synthesis = {
+            overview: "Treatment changes 42 genes.",
+            conclusions: "The response is modest.",
+            findings: [],
+            themes: [],
+            limitations: ["One batch."],
+            keyReferences: [],
+        };
+
+        await DBOS.retrieveWorkflow(await wakeTurn(run, [callTools(toolCall("s1", "submit", { synthesis }))])).getResult();
+
+        const outcome = await outcomeOf(run);
+        expect(outcome).toMatchObject({ status: "produced", synthesisPath: `runs/${run.runId}/synthesis.json`, findings: [] });
+        expect(await runOutcomeColumn(run.runThreadId)).toBe("produced");
+    });
+
+    it("gives a turn with no outcome after the steps ended its salvage, then sends failed", async () => {
+        const run = await runOf(FIXED);
+        await stepsEnded(run, []);
+
+        await DBOS.retrieveWorkflow(await wakeTurn(run, [reply([text("All done.")]), reply([text("Still done.")])])).getResult();
+
+        expect(promptTextOf(current.calls[1])).toContain("you ended your turn with no outcome");
+        expect(await outcomeOf(run)).toMatchObject({ status: "failed", reason: "The synthesis turn and its salvage ended with no submit and no report." });
+    });
+
+    it("fails the run when its turn fails: it ends the open ask of a step with an error and sends failed", async () => {
+        const run = await runOf(FIXED);
+        const stepThread = await runningStep(run, "T2S1", "ask-2");
+        await putRunItem(run, "step.failed", { stepId: "T9S9", error: "boom" });
+        const failure = new APICallError({
+            message: "bad request",
+            url: "https://model.test/v1/messages",
+            requestBodyValues: {},
+            statusCode: 400,
+            isRetryable: false,
+        });
+
+        const turnId = await wakeTurn(run, [{ fail: failure }]);
+        await expect(DBOS.retrieveWorkflow(turnId).getResult()).rejects.toThrow();
+
+        expect(await outcomeOf(run)).toMatchObject({ status: "failed" });
+        expect(await runOutcomeColumn(run.runThreadId)).toBe("failed");
+        const answer = (await itemsOf(stepThread)).find((item) => item.kind === "agent.answer");
+        expect(answer?.payload).toMatchObject({ askId: "ask-2" });
+        expect(typeof answer?.payload.error).toBe("string");
+    });
+
+    it("ends an ad hoc run with report, and the report gives the result of the step", async () => {
+        const run = await runOf(FIXED, { synthesisEnabled: false });
+        await putRunItem(run, "run.steps.ended", { completed: ["T2S1"], failed: [], synthesis: false, summaries: true, methods: "" });
+        const reason = "T2S1 completed: 42 DE genes. The summary is at runs/x/T2S1/summary.md.";
+
+        await DBOS.retrieveWorkflow(await wakeTurn(run, [callTools(toolCall("r1", "report", { reason }))])).getResult();
+
+        expect(promptTextOf(current.calls[0])).toContain("This run has no synthesis. End the run with report");
+        expect(promptTextOf(current.calls[0])).toContain("an ad hoc run with no synthesis");
+        expect(await outcomeOf(run)).toMatchObject({ status: "reported", reason });
+    });
+});
