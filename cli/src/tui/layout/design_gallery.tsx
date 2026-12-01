@@ -84,6 +84,7 @@ import {
     mockPausedWaits,
     mockCortexRuns,
     mockRunningRun,
+    mockRunDecisions,
     mockRunDetail,
     mockDataProfile,
     mockUsageSnapshot,
@@ -678,7 +679,7 @@ export function DesignGallery(props: { onClose: () => void }): JSX.Element {
                         queued), each step carrying its own compact figure:
                     </text>
                     <DialogShowcase>
-                        <RunDetailDialog run={mockRunningRun} loadDetail={() => okAsync(mockRunDetail)} onClose={noop} />
+                        <RunDetailDialog run={mockRunningRun} loadDetail={() => okAsync(mockRunDetail)} loadDecisions={() => okAsync(mockRunDecisions)} onClose={noop} />
                     </DialogShowcase>
                     {/* The USAGE section's dialog, narrowed to the two cuts with no entity of their own —
                         the model that answered and the agent that spent it. Every other grain now reports

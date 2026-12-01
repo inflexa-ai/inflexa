@@ -26,7 +26,7 @@ import type { NestedCallView, ToolBlockProps } from "../components/tool_block.ts
 import type { ActiveProfileProgress, ActiveRunProgress } from "../hooks/sidebar_live.ts";
 import type { SessionUsageSnapshot } from "../components/dialog/usage_dialog.tsx";
 import type { UsageTotals } from "../../api/usage.ts";
-import type { DataProfileState, RunDetail, RunStepSummary, RunSummary } from "../../api/runs.ts";
+import type { DataProfileState, RunDecisionList, RunDetail, RunStepSummary, RunSummary } from "../../api/runs.ts";
 
 /** A run step's lifecycle state (mirrors `RunStepView.state`). */
 export type StepState = "done" | "running" | "failed" | "queued";
@@ -1025,3 +1025,39 @@ export const mockAgentViewEntries: readonly AgentViewEntry[] = [
     { kind: "message", id: "m2", title: "Answer to planner-1", detail: "Mouse." },
     { kind: "call", id: "t3", name: "submit", status: "running" },
 ];
+
+/** The decisions of a run of the gallery: an ask, the fallback that applied when nobody answered, and a departure. */
+export const mockRunDecisions: RunDecisionList = {
+    decisions: [
+        {
+            seq: 1,
+            runId: "3f9a1c2e",
+            kind: "run_ask_fallback",
+            stepId: "deseq2",
+            actor: "run-agent",
+            latitude: "adapt",
+            detail: { question: "Which column is the batch?" },
+            at: "2026-12-01T10:00:00.000Z",
+        },
+        {
+            seq: 2,
+            runId: "3f9a1c2e",
+            kind: "fallback_applied",
+            stepId: "deseq2",
+            actor: "run-agent",
+            latitude: "adapt",
+            detail: { kind: "answer", text: "Use the column run_date." },
+            at: "2026-12-02T10:00:00.000Z",
+        },
+        {
+            seq: 3,
+            runId: "3f9a1c2e",
+            kind: "departure",
+            stepId: "pathway",
+            actor: "run-agent",
+            latitude: "adapt",
+            detail: { setting: "minimum gene set size", value: "10", reason: "The brief permits a smaller set for a small cohort." },
+            at: "2026-12-02T11:00:00.000Z",
+        },
+    ],
+};

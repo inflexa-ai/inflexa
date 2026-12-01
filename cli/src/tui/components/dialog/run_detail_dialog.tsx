@@ -1,10 +1,10 @@
-import { createSignal, For, Match, onMount, Switch } from "solid-js";
+import { createSignal, For, Match, onMount, Show, Switch } from "solid-js";
 import type { JSX } from "solid-js";
 import type { ScrollBoxRenderable } from "@opentui/core";
 import type { ResultAsync } from "neverthrow";
 
 import type { PausedWork } from "../../../api/paused_work.ts";
-import type { RunDetail, RunSummary } from "../../../api/runs.ts";
+import type { RunDecisionList, RunDetail, RunSummary } from "../../../api/runs.ts";
 import type { UsageTotals } from "../../../api/usage.ts";
 import type { ClientError } from "../../../client/api.ts";
 import { GLYPHS } from "../../../lib/design_system.ts";
@@ -37,6 +37,11 @@ export type RunDetailDialogProps = {
      * Injected so the dialog stays offline-testable and gallery-showcaseable.
      */
     loadDetail: (runId: string) => ResultAsync<RunDetail, ClientError>;
+    /**
+     * Fetch the decisions of the run — called once on open. Production: `GET {A}/run/:runId/decisions`. Absent, or a
+     * failed fetch: the dialog shows no decision.
+     */
+    loadDecisions?: (runId: string) => ResultAsync<RunDecisionList, ClientError>;
     /** The paused-work item of the run when a workflow of the run waits in a pause, captured at open. */
     paused?: PausedWork;
     /** Wired to every non-commit close (esc, click-outside, ctrl+c) and the q/enter close keys. */
@@ -100,6 +105,37 @@ export function runDetailLines(run: RunSummary, usage?: UsageTotals, unattribute
     return lines;
 }
 
+type RunDecision = RunDecisionList["decisions"][number];
+
+const textOf = (value: RunDecision["detail"][string] | undefined): string | undefined => (typeof value === "string" ? value : undefined);
+
+/** The departure of a decision row: the setting, its value, and the reason. */
+function departureText(detail: RunDecision["detail"]): string {
+    return `${textOf(detail.setting) ?? "a setting"} = ${textOf(detail.value) ?? "?"} (${textOf(detail.reason) ?? "no reason"})`;
+}
+
+/**
+ * The lines of the decisions that changed what the plan says: each departure of the run agent from the plan, and each
+ * fallback that applied because nobody answered an ask. The other decisions (an ask, an answer, a report) leave the plan
+ * as it is, and the chat shows them. No such decision: no line.
+ */
+export function runDecisionLines(decisions: readonly RunDecision[]): string[] {
+    const lines = decisions.flatMap((decision): string[] => {
+        const step = decision.stepId === null ? "" : ` ${decision.stepId}`;
+        switch (decision.kind) {
+            case "departure":
+                return [`departure${step}: ${departureText(decision.detail)}`];
+            case "fallback_applied":
+                return [
+                    `fallback${step}, nobody answered: ${textOf(decision.detail.kind) === "answer" ? (textOf(decision.detail.text) ?? "?") : "accept the blocker"}`,
+                ];
+            default:
+                return [];
+        }
+    });
+    return lines.length === 0 ? [] : ["decisions of the run agent", ...lines.map((line) => `  ${line}`)];
+}
+
 /**
  * The run-detail view for ONE run picked from the runs picker: the run's metadata lines (see
  * {@link runDetailLines}) above its FULL step list through {@link RunBlock} — no `maxSteps`
@@ -123,7 +159,12 @@ export function RunDetailDialog(props: RunDetailDialogProps): JSX.Element {
     }));
 
     const [detail, setDetail] = createSignal<DetailState>({ kind: "loading" });
+    const [decisionLines, setDecisionLines] = createSignal<string[]>([]);
     onMount(() => {
+        void props.loadDecisions?.(props.run.runId).match(
+            (list) => setDecisionLines(runDecisionLines(list.decisions)),
+            () => setDecisionLines([]),
+        );
         void props.loadDetail(props.run.runId).match(
             (loaded) =>
                 setDetail({
@@ -187,6 +228,11 @@ export function RunDetailDialog(props: RunDetailDialogProps): JSX.Element {
                         </Match>
                     </Switch>
                 </box>
+                <Show when={decisionLines().length > 0}>
+                    <box paddingTop={1} flexDirection="column">
+                        <For each={decisionLines()}>{(line) => <text fg={theme().fgMuted}>{line}</text>}</For>
+                    </box>
+                </Show>
             </ScrollPane>
         </DialogPanel>
     );

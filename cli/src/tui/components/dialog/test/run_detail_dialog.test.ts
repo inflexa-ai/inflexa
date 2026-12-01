@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import type { RunSummary } from "../../../../api/runs.ts";
 
-import { runDetailLines } from "../run_detail_dialog.tsx";
+import { runDecisionLines, runDetailLines } from "../run_detail_dialog.tsx";
+import { mockRunDecisions } from "../../../layout/design_gallery_fixtures.ts";
 import { GLYPHS } from "../../../../lib/design_system.ts";
 import { absTime } from "../../../hooks/sidebar_live.ts";
 
@@ -117,5 +118,20 @@ describe("runDetailLines", () => {
         // is a gap worth a line — an "outside any step" row on a run that has none reads as a defect.
         for (const lines of [attributed, zeroCalls]) expect(lines.some((l) => l.includes("outside any step"))).toBe(false);
         expect(zeroCalls).toEqual(attributed);
+    });
+});
+
+describe("runDecisionLines", () => {
+    test("gives the departures and the fallbacks that applied, under one heading, and no ask", () => {
+        expect(runDecisionLines(mockRunDecisions.decisions)).toEqual([
+            "decisions of the run agent",
+            "  fallback deseq2, nobody answered: Use the column run_date.",
+            "  departure pathway: minimum gene set size = 10 (The brief permits a smaller set for a small cohort.)",
+        ]);
+    });
+
+    test("a run with no departure and no applied fallback gives no line", () => {
+        expect(runDecisionLines([])).toEqual([]);
+        expect(runDecisionLines(mockRunDecisions.decisions.slice(0, 1))).toEqual([]);
     });
 });
