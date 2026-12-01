@@ -45,6 +45,25 @@ export function reporterOf(text: string): string | undefined {
     return end === -1 ? undefined : text.slice(start + REPORT_HEADER_START.length, end);
 }
 
+/** How long an idle agent stays in the rail after the newest activity of the agents of the thread. */
+const RECENT_AGENT_MS = 24 * 3600 * 1000;
+
+/**
+ * The agents that the rail shows, and the count of the agents that it folds: an idle agent whose last activity is
+ * more than a day older than the newest activity of the agents of the thread. The picker lists each agent.
+ */
+export function railAgents(list: readonly AgentInstance[]): {
+    readonly shown: readonly AgentInstance[];
+    readonly earlier: number;
+} {
+    const newest = Math.max(...list.map((agent) => Date.parse(agent.lastActiveAt)));
+    const shown = list.filter(
+        (agent) =>
+            agent.state !== "idle" || newest - Date.parse(agent.lastActiveAt) <= RECENT_AGENT_MS,
+    );
+    return { shown, earlier: list.length - shown.length };
+}
+
 /** The word of each state of an instance. An instance that asks waits for the answer of the chat agent. */
 export const AGENT_STATE_WORD: Readonly<Record<AgentInstance["state"], string>> = {
     working: "works",

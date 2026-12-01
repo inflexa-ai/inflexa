@@ -3133,6 +3133,7 @@ describe("the stream of the thread is the one writer of the live state", () => {
                 threadId: "analogy-1",
                 state: "working" as const,
                 generation: 0,
+                lastActiveAt: "2026-12-01T09:00:00.000Z",
             },
             {
                 handle: "planner-1",
@@ -3140,6 +3141,7 @@ describe("the stream of the thread is the one writer of the live state", () => {
                 threadId: "planner-1",
                 state: "working" as const,
                 generation: 0,
+                lastActiveAt: "2026-12-01T09:00:00.000Z",
             },
         ];
         const base = fakeServer(done(), async (emit) => {
@@ -3206,6 +3208,7 @@ describe("the stream of the thread is the one writer of the live state", () => {
                 threadId: "planner-1",
                 state: "working" as const,
                 generation: 0,
+                lastActiveAt: "2026-12-01T09:00:00.000Z",
             },
         ];
         const base = fakeServer(done(), async (emit) => {
@@ -3388,6 +3391,7 @@ describe("the stream of the thread is the one writer of the live state", () => {
             threadId: "planner-1",
             state: "working" as const,
             generation: 0,
+            lastActiveAt: "2026-12-01T09:00:00.000Z",
         };
         const reads: string[] = [];
         const base = fakeServer(done(), async (emit) => {
@@ -3433,6 +3437,7 @@ describe("the stream of the thread is the one writer of the live state", () => {
             threadId: "planner-1",
             state: "asking" as const,
             generation: 0,
+            lastActiveAt: "2026-12-01T09:00:00.000Z",
         };
         let releaseOld: () => void = () => undefined;
         const old = refreshAgentInstances(AID, SID, {
@@ -3463,6 +3468,7 @@ describe("the stream of the thread is the one writer of the live state", () => {
             threadId: "planner-1",
             state: "asking" as const,
             generation: 0,
+            lastActiveAt: "2026-12-01T09:00:00.000Z",
         };
         const reads: string[] = [];
         const server: FakeServer = {

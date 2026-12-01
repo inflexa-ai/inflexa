@@ -949,6 +949,7 @@ export const mockAgentInstances: Readonly<Record<AgentInstance["state"], AgentIn
         threadId: "planner-thread-1",
         state: "working",
         generation: 1,
+        lastActiveAt: "2026-12-01T09:00:00.000Z",
     },
     asking: {
         handle: "planner-2",
@@ -956,6 +957,7 @@ export const mockAgentInstances: Readonly<Record<AgentInstance["state"], AgentIn
         threadId: "planner-thread-2",
         state: "asking",
         generation: 1,
+        lastActiveAt: "2026-12-01T09:00:00.000Z",
     },
     idle: {
         handle: "analogy-1",
@@ -963,6 +965,7 @@ export const mockAgentInstances: Readonly<Record<AgentInstance["state"], AgentIn
         threadId: "analogy-thread-1",
         state: "idle",
         generation: 2,
+        lastActiveAt: "2026-12-01T09:00:00.000Z",
     },
 };
 

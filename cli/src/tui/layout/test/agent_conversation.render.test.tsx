@@ -17,16 +17,35 @@ describe("AgentConversation", () => {
     test("shows the header of the instance, the messages that it got, its turns, and its calls", async () => {
         setTheme(LIGHT);
         const entries: AgentViewEntry[] = [
-            { kind: "message", id: "m1", title: "Message to planner", detail: "Plan a DE analysis." },
+            {
+                kind: "message",
+                id: "m1",
+                title: "Message to planner",
+                detail: "Plan a DE analysis.",
+            },
             { kind: "turn", id: "turn-1", state: "running" },
-            { kind: "call", id: "t1", name: "read_file", detail: "profile.md", status: "ok", durationMs: 12 },
+            {
+                kind: "call",
+                id: "t1",
+                name: "read_file",
+                detail: "profile.md",
+                status: "ok",
+                durationMs: 12,
+            },
             { kind: "message", id: "m2", title: "Answer to planner", detail: "Mouse." },
         ];
         const setup = await testRender(
             () => (
                 <WithTerminalSize>
                     <AgentConversation
-                        agent={{ handle: "planner", kind: "planner", threadId: "planner-1", state: "asking", generation: 1 }}
+                        agent={{
+                            handle: "planner",
+                            kind: "planner",
+                            threadId: "planner-1",
+                            state: "asking",
+                            generation: 1,
+                            lastActiveAt: "2026-12-01T09:00:00.000Z",
+                        }}
                         entries={entries}
                         closeKeyLabel="esc"
                     />
