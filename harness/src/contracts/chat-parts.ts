@@ -5,7 +5,7 @@
  * Categories:
  *   Presentation:    data-presentation (agent-synthesized content),
  *                    data-plan (plan by id), data-file-reference (files by path),
- *                    data-analogy-report (the result of generate_analogy_report)
+ *                    data-analogy-report (the report of the analogy agent)
  *   Approval:        data-ask (a tool's pending user-approval prompt),
  *                    data-plan-approval (the record of an approved plan)
  *   Compaction:      data-compaction (a compaction of the conversation thread)
@@ -105,7 +105,7 @@ export type PresentationPart = {
 
 // ── Analogy report ──────────────────────────────────────────────────
 
-/** The result of one `generate_analogy_report` call, as the tool gave it to the model: a report or an `extraction-failed` envelope. */
+/** The report of the analogy agent, as the model read it: a report or an `extraction-failed` envelope. */
 export type AnalogyReportPart = {
     type: "data-analogy-report";
     /** The id of the tool call. */

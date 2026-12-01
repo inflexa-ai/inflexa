@@ -2,12 +2,13 @@
 
 ## Purpose
 
-Analysis plans are produced by the planner agent instance of a thread. `generate_plan`
-(`src/tools/research/generate-plan.ts`) sends a message to the instance and runs its turn
-as a background call. The planner drives its loop through `runWithSalvage`, and it
+Analysis plans are produced by the planner agent instances of a thread. `start_agent` with
+the role planner starts a planner (`src/tools/research/generate-plan.ts`), and
+`send_to_agent` sends it a later message. Each call runs a turn of the planner as a
+background call. The planner drives its loop through `runWithSalvage`, and it
 communicates its result only through tool calls. Its text reply is discarded, and the
 tool selects the outcome from the recorded results of the terminal tool calls. The
-terminal set is `submit_plan` and `report_blocker`. `ask` and `progress` send to the
+terminal set is `submit` and `report`. `ask` and `progress` send to the
 parent thread and record no outcome. The whole turn is bounded by one wall-clock guard,
 merged with the abort signal of the caller.
 
@@ -51,7 +52,7 @@ without any other context.
 
 #### Scenario: Blocker or failure
 
-- **WHEN** the planner calls `report_blocker`, or persistence fails, or the invocation times out or is cancelled
+- **WHEN** the planner calls `report`, or persistence fails, or the invocation times out or is cancelled
 - **THEN** the output is an `{ event: "error", error }` data result and no exception is thrown
 
 #### Scenario: A successful invocation is recorded once
@@ -67,12 +68,12 @@ without any other context.
 
 #### Scenario: A blocker is recorded as degraded, not failed
 
-- **WHEN** the planner calls `report_blocker`
+- **WHEN** the planner calls `report`
 - **THEN** the outcome record is written at `warn`
 
 ### Requirement: The planner submits through terminal tools, and an accepted plan ends its run
 
-The planner MUST declare its search tools first and the terminal tools `submit_plan` and `report_blocker` last. The instance tools `ask` and `progress` come before the terminal tools. `submit_plan` checks a candidate. It gives back `{ accepted: true, steps }` with the count of the steps, or the structured issues. The call record of an accepted submission MUST hold the plan, and the model does not read it. A candidate that arrives as a JSON-encoded string MUST be decoded before the check. A request that ends with an accepted plan MUST end the run, and the salvage request too. No other terminal tool ends the run, and no terminal tool writes to the database.
+The planner MUST declare its search tools first and the terminal tools `submit` and `report` last. The instance tools `ask` and `progress` come before the terminal tools. `submit` checks a candidate. It gives back `{ accepted: true, steps }` with the count of the steps, or the structured issues. The call record of an accepted submission MUST hold the plan, and the model does not read it. A candidate that arrives as a JSON-encoded string MUST be decoded before the check. A request that ends with an accepted plan MUST end the run, and the salvage request too. No other terminal tool ends the run, and no terminal tool writes to the database.
 
 #### Scenario: A refused candidate gets its issues
 
@@ -97,7 +98,7 @@ The planner MUST declare its search tools first and the terminal tools `submit_p
 
 ### Requirement: The tool persists the selected plan after the run
 
-After the run, `generate_plan` MUST select the outcome: the last accepted plan, else the first blocker. It MUST persist an accepted plan once, under an id that a rerun gives again. The host MUST stamp the snapshot of each grounded step from the knowledge answer of the run. It MUST also fill an absent template and absent settings of a skeleton step (see the knowledge-plane-tools spec). The model does not copy them.
+After the run, the planner turn MUST select the outcome: the last accepted plan, else the first blocker. It MUST persist an accepted plan once, under an id that a rerun gives again. The host MUST stamp the snapshot of each grounded step from the knowledge answer of the run. It MUST also fill an absent template and absent settings of a skeleton step (see the knowledge-plane-tools spec). The model does not copy them.
 
 #### Scenario: A rerun persists no second plan
 
@@ -117,4 +118,4 @@ The planner run MUST have a step cap that `PLANNER_MAX_ITERATIONS` owns. When th
 #### Scenario: A salvage after the cap
 
 - **WHEN** the planner reaches its cap with no outcome
-- **THEN** one salvage request follows, and only `submit_plan` and `report_blocker` can run in it
+- **THEN** one salvage request follows, and only `submit` and `report` can run in it

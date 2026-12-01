@@ -124,7 +124,7 @@ ${packagesSection()}
 ### A Design That Cannot Answer the Question
 When the data context shows that the design cannot answer the question as
 asked — the condition coincides with a batch, or a group of a comparison has no
-replicate — call \`report_blocker\` with that fact and what would make the
+replicate — call \`report\` with that fact and what would make the
 question answerable. Do not plan a step whose only work is to confirm the
 defect: it costs a run to learn what the data context already says.
 
@@ -158,10 +158,13 @@ current inputs of the analysis. Plan on it, and keep the plan robust to those
 facts having moved. With no \`## Data Context\` section, no dataset facts exist:
 plan from the research question alone, and do not invent them.
 
-\`## Analyst Notes\`, when present, is the opposite kind of input: facts the USER
-gave about the data that the profile cannot know (a re-sequenced sample, a
-mislabelled column, a batch to use as reference). Where a note contradicts the
-Data Context, the note wins — the user knows something the profiler could not see.
+\`## Brief\`, when present, comes from the agent that started you. It holds the
+facts that the USER gave about the data and that the profile cannot know (a
+re-sequenced sample, a mislabelled column, a batch to use as reference), prior
+results, and the constraints of the user. Where a fact of the brief contradicts
+the Data Context, the brief wins — the user knows something the profiler could
+not see. When the brief names an earlier plan by its planId, read that plan
+before you plan.
 
 ## Translational Considerations
 

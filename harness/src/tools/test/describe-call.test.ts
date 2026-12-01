@@ -15,7 +15,10 @@ import { createPubMedTool } from "../bio/pubmed.js";
 import { searchGeneTool } from "../bio/search-gene.js";
 import { showUserTool } from "../display/show-user.js";
 import { createUpdateWorkingMemoryTool } from "../memory/update-working-memory.js";
-import { createGeneratePlanTool } from "../research/generate-plan.js";
+import { createPlannerRole } from "../research/generate-plan.js";
+import { createAgentTools } from "../agents.js";
+import type { AgentInstances } from "../../agents/instances.js";
+import { createCallLock } from "../../loop/call-lock.js";
 import { createInspectDataProfileTool } from "../research/inspect-data-profile.js";
 import { createInspectRunTool } from "../research/inspect-run.js";
 import { createResolveCitationTool } from "../research/resolve-citation.js";
@@ -76,6 +79,25 @@ const notDrivenEmbedding: EmbeddingProvider = {
 };
 
 const notDrivenServices: CatalogServices = { catalog: createInMemoryCatalog(), connectorBase: {} };
+
+const notDriven = (name: string) => (): never => {
+    throw new Error(`describeCall reached AgentInstances.${name}`);
+};
+
+/** Instances that a describe hook never reaches: each method throws. */
+const notDrivenInstances: AgentInstances = {
+    start: notDriven("start"),
+    byHandle: notDriven("byHandle"),
+    send: notDriven("send"),
+    instancesOf: notDriven("instancesOf"),
+    beginTurn: notDriven("beginTurn"),
+    historyOf: notDriven("historyOf"),
+    endTurn: notDriven("endTurn"),
+    releaseTurn: notDriven("releaseTurn"),
+    toolsFor: notDriven("toolsFor"),
+    refuseUnknown: notDriven("refuseUnknown"),
+    inboxOf: notDriven("inboxOf"),
+};
 
 const notDrivenLauncher: RunLauncher = {
     launch: () => refuse("runLauncher.launch"),
@@ -213,8 +235,8 @@ describe("describeCall — conversation roster", () => {
         expect(describeCall(tool, { page: 3 })).toBe("overview");
     });
 
-    it("generate_plan names the research question", () => {
-        const tool = createGeneratePlanTool(
+    it("start_agent names the role and the brief, and send_to_agent names the handle and the message", () => {
+        const planner = createPlannerRole(
             {
                 conversation: { provider: makeFakeChatProvider(), model: "test-model" },
                 pool: new Pool(),
@@ -223,8 +245,14 @@ describe("describeCall — conversation roster", () => {
             },
             inProcessSubAgent,
         );
+        const instances = { instances: notDrivenInstances, pool: new Pool() };
+        const [start, send] = createAgentTools({ roles: [planner], instances, order: createCallLock() });
+        if (start === undefined || send === undefined) throw new Error("the agent tools were not made");
 
-        expect(describeCall(tool, { researchQuestion: "which genes drive resistance in cluster 3" })).toBe("which genes drive resistance in cluster 3");
+        expect(describeCall(start, { role: "planner", brief: "which genes drive resistance in cluster 3" })).toBe(
+            "planner: which genes drive resistance in cluster 3",
+        );
+        expect(describeCall(send, { to: "planner-2", message: "Add a QC step." })).toBe("planner-2: Add a QC step.");
     });
 
     it("list_available_refs names the subtree it inspects, and marks a filter over it", () => {

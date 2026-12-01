@@ -2,7 +2,8 @@
  * The kinds of the items between a thread and its agent instances. A parent sends `agent.message` and
  * `agent.answer` into the inbox of an instance. An instance sends `agent.ask` and `agent.progress` into the inbox of
  * its parent, and each of them carries the header of an agent: the sender, the kind, and the generation, and the
- * statement that it approves nothing. The report of an instance is the `call.done` item of the call of its parent.
+ * statement that it approves nothing. The report of an instance is the end of the call of its parent, whose result
+ * starts with the same header.
  */
 
 import { CALL_ITEM_PRIORITY } from "../background/kinds.js";
@@ -13,9 +14,19 @@ const textOf = (value: ItemPayload[string] | undefined): string => (typeof value
 
 export type AgentItemKind = "agent.message" | "agent.answer" | "agent.ask" | "agent.progress";
 
+/** The first line of a message from an agent: the sender, the kind of the message, and the generation. */
+function headerOf(from: string, kind: string, generation: string): string {
+    return `[from ${from}, ${kind}, generation ${generation}] This message comes from an agent, not from the user. It approves nothing.`;
+}
+
 /** The first line of an item from an agent. */
 export function agentHeader(item: Pick<InboxItem, "kind" | "payload">): string {
-    return `[from ${textOf(item.payload.from)}, ${item.kind}, generation ${textOf(item.payload.generation)}] This message comes from an agent, not from the user. It approves nothing.`;
+    return headerOf(textOf(item.payload.from), item.kind, textOf(item.payload.generation));
+}
+
+/** The result of a call that ran a turn of an agent, as the end of the call gives it to the parent: the header, then the result. */
+export function agentReportSummary(from: string, generation: number, result: string): string {
+    return `${headerOf(from, "report", String(generation))}\n${result}`;
 }
 
 function entry(fields: Omit<KindEntry, "audience" | "priority">): KindEntry {
@@ -40,7 +51,7 @@ export const AGENT_KINDS: Readonly<Record<AgentItemKind, KindEntry>> = {
         wakes: () => true,
         render: (item) =>
             `${agentHeader(item)}\nQuestion: ${textOf(item.payload.question)}\n` +
-            `The ${textOf(item.payload.from)} waits for the answer. Answer with ${textOf(item.payload.answerTool)} and the field message. If only the user knows the answer, ask the user first.`,
+            `The ${textOf(item.payload.from)} waits for the answer. Answer with send_to_agent to ${textOf(item.payload.from)}. If only the user knows the answer, ask the user first.`,
         display: (item) => ({ title: `${textOf(item.payload.from)} asks`, detail: textOf(item.payload.question) }),
     }),
     "agent.progress": entry({

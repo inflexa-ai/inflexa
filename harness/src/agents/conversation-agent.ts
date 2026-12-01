@@ -51,7 +51,9 @@ import { createSkillTools } from "../tools/sandbox/skills.js";
 import type { TurnAgent } from "./turn-agent.js";
 
 // Dependency-bearing tool factories.
-import { createGeneratePlanTool, createInspectRunTool, createInspectDataProfileTool, createGenerateAnalogyReportTool } from "../tools/research/index.js";
+import { createAnalogyRole, createInspectDataProfileTool, createInspectRunTool, createPlannerRole } from "../tools/research/index.js";
+import { createAgentTools } from "../tools/agents.js";
+import { createCallLock } from "../loop/call-lock.js";
 import {
     createEditFileTool,
     createFileStatTool,
@@ -163,7 +165,7 @@ export type ConversationAgentDeps = EnvironmentStorePaths & {
      */
     readonly runLauncher: RunLauncher;
     /**
-     * The knowledge service client, for the planner that `generate_plan` drives.
+     * The knowledge service client, for the planner that `start_agent` starts.
      * Absent, the planner attaches no knowledge tool. The conversation agent
      * itself gets `knowledge_recommend` through `hostTools`, from the embedder.
      */
@@ -268,7 +270,7 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
     const writeFileTool = createWriteFileTool({ mutator });
 
     // Each sub-agent registers its workflow here, one time, before DBOS launches.
-    const generatePlanTool = createGeneratePlanTool(
+    const plannerRole = createPlannerRole(
         {
             conversation: { provider, model },
             pool,
@@ -288,7 +290,7 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
         },
         deps.registerSubAgent,
     );
-    const generateAnalogyReportTool = createGenerateAnalogyReportTool(
+    const analogyRole = createAnalogyRole(
         {
             provider,
             model,
@@ -302,6 +304,8 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
         },
         deps.registerSubAgent,
     );
+    // The calls of one reply that start an agent take their place in one order. Refer to `callInstance`.
+    const agentCallOrder = createCallLock();
     const waitTool = deps.inbox === undefined ? undefined : createWaitTool({ pool, ...deps.inbox, capSeconds: deps.waitCapSeconds });
     const executeAnalysisDeps = {
         pool,
@@ -320,6 +324,12 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
         const resolved = await resolveCatalog(services.catalog);
         const { agent: chat, equipment } = await requiredRoleSetup(services, resolved, "chat");
         const analogyOn = agentOfRole(resolved, "analogy") !== undefined;
+        // The agents of this conversation: a new one with `start_agent`, and a message to one with `send_to_agent`.
+        const agentTools = createAgentTools({
+            roles: analogyOn ? [plannerRole, analogyRole] : [plannerRole],
+            instances: deps.instances === undefined ? undefined : { instances: deps.instances, pool },
+            order: agentCallOrder,
+        });
 
         // The lookups and the light work on tables run in a script (`run_script`). Each tool asks no approval.
         const scriptTools: Tool[] = [
@@ -355,7 +365,7 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
             ...(waitTool === undefined ? [] : [waitTool]),
             // The dataset's own record. No file backs it — the DB row is the only copy.
             createInspectDataProfileTool(pool),
-            generatePlanTool,
+            ...agentTools,
             createExecuteAnalysisTool(executeAnalysisDeps, plannerCatalogOf(resolved)),
             // The one report path. The tool starts a report thread as a child of the
             // conversation, and the user composes the report there with the Report
@@ -373,8 +383,6 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
             createShowPlanTool(pool),
             createReadPlanTool(pool),
             showFileTool,
-            // Cross-domain analogy generation (sub-agent as a loop-driving tool), when the user keeps it on.
-            ...(analogyOn ? [generateAnalogyReportTool] : []),
             // Workspace semantic search + raw read/grep over the read seam.
             createWorkspaceSearchTool(pool, embedding),
             createReadFileTool(workspaceFs),

@@ -26,6 +26,11 @@ import { defineTool, type Tool } from "../define-tool.js";
 
 export const REPORT_BLOCKER_TOOL_ID = "report_blocker";
 
+/** The id of the blocker of an agent instance: its report to the agent that started it, with no result. */
+export const REPORT_TOOL_ID = "report";
+
+const BLOCKER_TOOL_IDS: ReadonlySet<string> = new Set([REPORT_BLOCKER_TOOL_ID, REPORT_TOOL_ID]);
+
 export type BlockerOutcome = {
     readonly kind: "blocker";
     readonly reason: string;
@@ -50,6 +55,8 @@ export type ReportBlockerDeps = {
      * so a description can never promise a loop this instance does not end.
      */
     readonly blockedWhen: string;
+    /** The id of the tool. Absent: `report_blocker`. An agent instance takes `report`. */
+    readonly id?: typeof REPORT_BLOCKER_TOOL_ID | typeof REPORT_TOOL_ID;
 };
 
 /**
@@ -59,7 +66,7 @@ export type ReportBlockerDeps = {
  */
 export function createReportBlockerToolFor(deps: ReportBlockerDeps): Tool<z.infer<typeof ReportBlockerInputSchema>, BlockerResult> {
     return defineTool({
-        id: REPORT_BLOCKER_TOOL_ID,
+        id: deps.id ?? REPORT_BLOCKER_TOOL_ID,
         inline: true,
         description: `Terminal. ${deps.blockedWhen} Pass a clear reason. Stop immediately after calling — take no further actions.`,
         inputSchema: ReportBlockerInputSchema,
@@ -72,11 +79,11 @@ export function createReportBlockerToolFor(deps: ReportBlockerDeps): Tool<z.infe
     });
 }
 
-/** The blocker that a run recorded: the reason of the first `report_blocker` call, in call order, whose result is ok. */
+/** The blocker that a run recorded: the reason of the first `report_blocker` or `report` call, in call order, whose result is ok. */
 export function blockerOf(steps: readonly LoopStep[]): BlockerOutcome | null {
     for (const step of steps) {
         for (const call of step.calls) {
-            if (call.toolName !== REPORT_BLOCKER_TOOL_ID || call.output?.outcome !== "ok") continue;
+            if (!BLOCKER_TOOL_IDS.has(call.toolName) || call.output?.outcome !== "ok") continue;
             const result = BlockerResultSchema.safeParse(call.output.value);
             if (result.success) return { kind: "blocker", reason: result.data.reason };
         }

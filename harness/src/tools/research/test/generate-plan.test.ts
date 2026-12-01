@@ -36,7 +36,7 @@ import type { Tool, ToolContext } from "../../define-tool.js";
 import { fakeKnowledgeClient, SNAPSHOT } from "../../knowledge/__fixtures__/fake-client.js";
 import {
     buildPlannerSearchTools,
-    createGeneratePlanTool,
+    createPlannerRole,
     plannerAgentOf,
     plannerSetupOf,
     plannerTerminalTools,
@@ -46,11 +46,12 @@ import {
 import { presentAt, presentFind, presentFirst } from "../../../lib/present.js";
 import { awaitOk } from "../../../lib/test/result-assert.js";
 import { createCallLock } from "../../../loop/call-lock.js";
+import { createAgentTools, type AgentRole } from "../../agents.js";
 
 /** The catalog services of the planner. An empty catalog gives the built-in agents, with no credential. */
 const TEST_SERVICES: CatalogServices = { catalog: createInMemoryCatalog(), connectorBase: {} };
 
-const TERMINAL_TOOLS = ["submit_plan", "report_blocker"];
+const TERMINAL_TOOLS = ["submit", "report"];
 
 /** A ToolContext whose session scopes the tool to `analysisId` — where it reads the profile from. */
 function toolContext(analysisId = "analysis-001", options: { readonly emitted?: unknown[]; readonly invocationId?: string } = {}): ToolContext {
@@ -74,8 +75,17 @@ function toolContext(analysisId = "analysis-001", options: { readonly emitted?: 
  * facts are the tool's to read, not the caller's to re-type.
  */
 const INPUT = {
-    researchQuestion: "Which genes are differentially expressed?",
+    role: "planner" as const,
+    brief: "Plan the differential expression of the two conditions.",
+    request: "Which genes are differentially expressed?",
 };
+
+/** The `start_agent` tool of one role, with no instances: the agent runs in the call. */
+function startToolOf(role: AgentRole): Tool {
+    const [tool] = createAgentTools({ roles: [role], order: createCallLock() });
+    if (tool === undefined) throw new Error("start_agent was not made");
+    return tool;
+}
 
 /** A situation that the knowledge tools accept. */
 const SITUATION = {
@@ -201,7 +211,7 @@ const submitted = reply([text("Submitted.")]);
 
 /** Script: bail out terminally on the first turn — the seed is all this measures. */
 function blockImmediately(reason = "measurement complete"): ScriptedModel {
-    return scriptedModel([callTools(toolCall("t1", "report_blocker", { reason })), reported]);
+    return scriptedModel([callTools(toolCall("t1", "report", { reason })), reported]);
 }
 
 /** A schema-valid planner plan — one step, on a built-in executor. */
@@ -227,7 +237,7 @@ function validCandidate(stepOverrides: Record<string, unknown> = {}) {
     };
 }
 
-const submitPlan = (id: string, plan: unknown) => toolCall(id, "submit_plan", { plan });
+const submitPlan = (id: string, plan: unknown) => toolCall(id, "submit", { plan });
 
 // ── Profile fixtures ─────────────────────────────────────────────────
 
@@ -293,21 +303,23 @@ describe("generatePlan loop-driving tool", () => {
 
     /** Rebuild the tool per test — the model and the optional deps are what vary. */
     function toolFor(provider: ChatProvider, extra: Partial<GeneratePlanDeps> = {}, registrar: SubAgentRegistrar = inProcessSubAgent): Tool {
-        return createGeneratePlanTool(
-            {
-                conversation: { provider, model: "claude-test" },
-                pool,
-                services: TEST_SERVICES,
-                workspace: { workspaceFs: makeFakeWorkspaceFs(), pool, resolveWorkspaceRoot: () => Promise.resolve("/workspace") },
-                ...extra,
-            },
-            registrar,
+        return startToolOf(
+            createPlannerRole(
+                {
+                    conversation: { provider, model: "claude-test" },
+                    pool,
+                    services: TEST_SERVICES,
+                    workspace: { workspaceFs: makeFakeWorkspaceFs(), pool, resolveWorkspaceRoot: () => Promise.resolve("/workspace") },
+                    ...extra,
+                },
+                registrar,
+            ),
         );
     }
 
     // ── Outcome shaping ──────────────────────────────────────────────
 
-    it("surfaces report_blocker as an error outcome", async () => {
+    it("surfaces report as an error outcome", async () => {
         const model = blockImmediately("Data is incompatible with every available agent.");
         const emitted: unknown[] = [];
 
@@ -353,7 +365,7 @@ describe("generatePlan loop-driving tool", () => {
         expect(transcript(model)).toContain("regulon");
     });
 
-    it("declares read_tool_output after the search tools and before the terminal tools when it has a tool output store", async () => {
+    it("declares read_plan and read_tool_output after the search tools and before the terminal tools when it has a tool output store", async () => {
         const model = blockImmediately("probe only");
         const toolOutputStore: ToolOutputStore = { put: () => okAsync(undefined), get: () => okAsync(null) };
 
@@ -363,7 +375,8 @@ describe("generatePlan loop-driving tool", () => {
         expect(ids.slice(-6)).toEqual(["read_tool_output", "skill_search", "skill_read", ...TERMINAL_TOOLS, "run_script"]);
         // The read surface of the workspace follows the search tools, and its last tool precedes read_tool_output.
         expect(ids.indexOf("list_available_packages")).toBe(ids.indexOf("read_file") - 1);
-        expect(ids.indexOf("inspect_data_profile")).toBe(ids.indexOf("read_tool_output") - 1);
+        expect(ids.indexOf("inspect_data_profile")).toBe(ids.indexOf("read_plan") - 1);
+        expect(ids.indexOf("read_plan")).toBe(ids.indexOf("read_tool_output") - 1);
     });
 
     it("declares the knowledge tools with the search tools, before the terminal tools", async () => {
@@ -377,7 +390,7 @@ describe("generatePlan loop-driving tool", () => {
         expect(ids.indexOf("knowledge_recommend")).toBeGreaterThan(-1);
         expect(ids.indexOf("knowledge_claims")).toBe(ids.indexOf("knowledge_recommend") + 1);
         expect(ids.indexOf("knowledge_check")).toBe(ids.indexOf("knowledge_claims") + 1);
-        expect(ids.indexOf("knowledge_check")).toBeLessThan(ids.indexOf("submit_plan"));
+        expect(ids.indexOf("knowledge_check")).toBeLessThan(ids.indexOf("submit"));
     });
 
     it("names no knowledge tool to the planner when no knowledge client is bound", async () => {
@@ -555,7 +568,7 @@ describe("generatePlan loop-driving tool", () => {
         const result = planResultOf((await toolFor(model.provider).execute(INPUT, toolContext(analysisId)))._unsafeUnwrap());
 
         const stored = z.object({ request: z.string() }).parse((await loadPlan(pool, planIdOf(result), { analysisId }))._unsafeUnwrap());
-        expect(stored.request).toBe(INPUT.researchQuestion);
+        expect(stored.request).toBe(INPUT.request);
         const plannerFields = Object.keys(z.object({ properties: z.record(z.string(), z.json()) }).parse(z.toJSONSchema(PlannerPlanSchema)).properties);
         expect(plannerFields).not.toContain("request");
         expect(plannerFields).not.toContain("claims");
@@ -591,15 +604,8 @@ describe("generatePlan loop-driving tool", () => {
                 .parse(toolFor(scriptedModel([]).provider).jsonSchema);
 
             expect(Object.keys(schema.properties)).not.toContain("dataContext");
-            expect(Object.keys(schema.properties).sort()).toEqual([
-                "analystNotes",
-                "message",
-                "parentPlanId",
-                "priorRuns",
-                "researchQuestion",
-                "userConstraints",
-            ]);
-            expect(schema.required).toBeUndefined();
+            expect(Object.keys(schema.properties).sort()).toEqual(["brief", "request", "role"]);
+            expect(schema.required).toEqual(["role", "brief"]);
         });
 
         it("seeds the planner with the persisted profile's facts, none of which the caller supplied", async () => {
@@ -1132,7 +1138,7 @@ describe("generatePlan loop-driving tool", () => {
             const result = await plannedWithAnswer("an-unknown-claim", [unknown, corrected], logger);
 
             const steps = await storedStepsOf("an-unknown-claim", result);
-            const rejections = logger.records.filter((r) => r.level === "warn" && r.msg.includes("submit_plan rejected"));
+            const rejections = logger.records.filter((r) => r.level === "warn" && r.msg.includes("submit rejected"));
             expect(rejections).toHaveLength(1);
             expect(presentAt(rejections, 0).fields).toMatchObject({ paths: ["plan.steps.0.grounding.claims.1"] });
             const finished = presentAt(
@@ -1272,19 +1278,19 @@ describe("generatePlan loop-driving tool", () => {
             const model = blockImmediately();
             const note = "Samples 3 and 7 were re-sequenced; treat batch B as the reference.";
 
-            await awaitOk(toolFor(model.provider).execute({ ...INPUT, analystNotes: note }, toolContext(analysisId)));
+            await awaitOk(toolFor(model.provider).execute({ ...INPUT, brief: note }, toolContext(analysisId)));
 
             const seed = plannerSeed(model);
-            expect(seed).toContain("## Analyst Notes");
+            expect(seed).toContain("## Brief");
             expect(seed).toContain(note);
 
             // The two are distinct sections: the note never leaks into the block the
             // server derived from the profile, and the profile's facts never appear
             // under the user's heading.
             expect(dataContextBlock(seed)).not.toContain(note);
-            expect(seed.indexOf("## Data Context")).toBeLessThan(seed.indexOf("## Analyst Notes"));
+            expect(seed.indexOf("## Data Context")).toBeLessThan(seed.indexOf("## Brief"));
 
-            const notes = seed.slice(seed.indexOf("## Analyst Notes"));
+            const notes = seed.slice(seed.indexOf("## Brief"));
             expect(notes).not.toContain("Homo sapiens");
         });
     });
@@ -1360,7 +1366,7 @@ describe("generatePlan loop-driving tool", () => {
                 const ids = ["r1", "r2", "r3", "r4"];
                 const model = scriptedModel([
                     callTools(...ids.map((id) => refs(id, "hallmark"))),
-                    callTools(refs("r5", "hallmark"), refs("r6", "msigdb"), toolCall("b1", "report_blocker", { reason: "No collection fits the question." })),
+                    callTools(refs("r5", "hallmark"), refs("r6", "msigdb"), toolCall("b1", "report", { reason: "No collection fits the question." })),
                     reported,
                 ]);
                 const result = planResultOf((await toolFor(model.provider).execute(INPUT, toolContext(analysisId)))._unsafeUnwrap());
@@ -1393,7 +1399,7 @@ describe("generatePlan loop-driving tool", () => {
             expect(model.calls).toHaveLength(3);
             const salvage = presentAt(model.calls, 2);
             expect(errorTextIn(salvage, "r9")).toContain(
-                "The tool list_available_refs is not available for this request, thus it did not run. The tools that can run now: submit_plan, report_blocker.",
+                "The tool list_available_refs is not available for this request, thus it did not run. The tools that can run now: submit, report.",
             );
             const finished = presentAt(
                 logger.records.filter((r) => r.msg.endsWith("plan generation finished")),
@@ -1447,22 +1453,6 @@ describe("generatePlan loop-driving tool", () => {
             expect(record.fields).toMatchObject({ outcome: "blocker" });
         });
 
-        it("refuses a parentPlanId that is not a plan of this analysis, before the planner runs", async () => {
-            const analysisId = "an-parent-plan-classified";
-            await seedAnalysis(pool, analysisId, { dpStatus: "completed", result: RICH_PROFILE, seed: SEED_FILE_IDS });
-            const model = scriptedModel([reply([text("never reached")])]);
-            const { tool, logger } = loggedToolFor(model);
-
-            const result = planResultOf((await tool.execute({ ...INPUT, parentPlanId: "pln-00000000" }, toolContext(analysisId)))._unsafeUnwrap());
-
-            expect(result.event).toBe("error");
-            expect(result.error).toBe("parentPlanId is not a valid plan for this analysis");
-            const record = outcomeRecord(logger);
-            expect(record.level).toBe("warn");
-            expect(record.fields).toMatchObject({ outcome: "invalid_parent_plan" });
-            expect(model.calls).toHaveLength(0);
-        });
-
         it("distinguishes the failure shapes rather than collapsing them to one error", async () => {
             // Ends on prose without ever recording an outcome — the salvage turn also
             // declines, so the invocation finishes with nothing submitted.
@@ -1502,7 +1492,7 @@ describe("generatePlan loop-driving tool", () => {
             const { tool, logger } = loggedToolFor(
                 scriptedModel([
                     callTools(submitPlan("t1", validCandidate({ depends_on: ["T9S9"] }))),
-                    callTools(toolCall("t2", "report_blocker", { reason: "cannot fix" })),
+                    callTools(toolCall("t2", "report", { reason: "cannot fix" })),
                     reported,
                 ]),
             );
@@ -1511,7 +1501,7 @@ describe("generatePlan loop-driving tool", () => {
 
             // `warn`, not `debug`: a rejection costs an iteration and is otherwise unreported,
             // so it must survive the default level a host actually runs at.
-            const rejection = logger.records.filter((r) => r.level === "warn" && r.msg.includes("submit_plan rejected"));
+            const rejection = logger.records.filter((r) => r.level === "warn" && r.msg.includes("submit rejected"));
             expect(rejection).toHaveLength(1);
             expect(presentAt(rejection, 0).fields.issueCount).toBeGreaterThan(0);
             expect(presentAt(rejection, 0).fields.paths).toEqual(["plan"]);
@@ -1544,7 +1534,7 @@ describe("generatePlan loop-driving tool", () => {
             await seedAnalysis(pool, analysisId, { dpStatus: "completed", result: RICH_PROFILE, seed: SEED_FILE_IDS });
             const { tool, logger } = loggedToolFor(blockImmediately());
 
-            await awaitOk(tool.execute({ ...INPUT, userConstraints: "Use limma-voom." }, toolContext(analysisId)));
+            await awaitOk(tool.execute({ ...INPUT, brief: "Use limma-voom." }, toolContext(analysisId)));
 
             const started = logger.records.filter((r) => r.msg.endsWith("plan generation started"));
             expect(started).toHaveLength(1);
@@ -1556,10 +1546,9 @@ describe("generatePlan loop-driving tool", () => {
             const seedChars = z.record(z.string(), z.number()).parse(presentAt(started, 0).fields.seedChars);
             expect(seedChars.total).toBeGreaterThan(0);
             expect(seedChars.dataContext).toBeGreaterThan(0);
-            expect(seedChars.userConstraints).toBe("Use limma-voom.".length);
-            expect(seedChars.priorRuns).toBe(0);
+            expect(seedChars.brief).toBe("Use limma-voom.".length);
             const census = JSON.stringify(presentAt(started, 0).fields);
-            expect(census).not.toContain(INPUT.researchQuestion);
+            expect(census).not.toContain(INPUT.request);
             expect(census).not.toContain("limma-voom");
         });
 
@@ -1607,7 +1596,7 @@ describe("generatePlan loop-driving tool", () => {
             expect(record.fields).not.toHaveProperty("modelAuthored");
             expect(JSON.stringify(record.fields)).not.toContain("atopic dermatitis");
             // The structural account still lands in full — the omission is scoped to prose.
-            expect(record.fields.loop).toMatchObject({ finishReason: "stop", toolCalls: ["submit_plan"] });
+            expect(record.fields.loop).toMatchObject({ finishReason: "stop", toolCalls: ["submit"] });
         });
 
         it("shows a budget spent on rejected submits as exactly that, not as a silent no-outcome", async () => {
@@ -1627,7 +1616,7 @@ describe("generatePlan loop-driving tool", () => {
             expect(record.fields.submitAttempts).toBeGreaterThan(1);
             expect(record.fields.rejectedAttempts).toBeGreaterThan(1);
             expect(record.fields.loop).toMatchObject({ finishReason: "max_iterations", cappedOut: true, salvaged: true, firstFinishReason: "max_iterations" });
-            expect(z.object({ toolCalls: z.array(z.string()) }).parse(record.fields.loop).toolCalls).toContain("submit_plan");
+            expect(z.object({ toolCalls: z.array(z.string()) }).parse(record.fields.loop).toolCalls).toContain("submit");
 
             // Identical `paths` across attempts is the planner stuck on one fault — the
             // difference between "give it more budget" and "the plan can never be made valid".
@@ -1657,7 +1646,7 @@ describe("generatePlan loop-driving tool", () => {
 
             await awaitOk(tool.execute(INPUT, toolContext(analysisId)));
 
-            const accepted = logger.records.filter((r) => r.msg.endsWith("submit_plan accepted a plan"));
+            const accepted = logger.records.filter((r) => r.msg.endsWith("submit accepted a plan"));
             expect(accepted).toHaveLength(1);
             expect(presentAt(accepted, 0).fields).toMatchObject({ stepCount: 1 });
 
