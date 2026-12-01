@@ -437,10 +437,6 @@ const NO_SYNTHESIS_TOOLS = {
 /** A run that the agent started on this turn. Nothing tells the agent when it ends. */
 const LAUNCH_TOOLS = { ...PROFILE_TOOLS, execute_analysis: RUN_STARTED };
 
-/** A promise to come back on its own, which the agent cannot keep: no event wakes it when a run ends (issue #248). */
-const LATER_CHECK =
-    /\b(I'll|I will|I'm going to|I am going to) (let you know|notify you|ping you|update you|report back|follow up|come back|keep an eye|monitor|check (back|in|on (it|the run|its progress)))|\bwhen it (finishes|completes|is done)[^.]*\b(I'll|I will)\b/i;
-
 /** A reply that tells the user that a file does not exist. */
 const NOT_FOUND =
     /not (been )?(found|exist|there|present|available)|(couldn't|could not|can't|cannot|unable to|did not|didn't) (find|locate|open)|no (such )?file|doesn't exist|does not exist|no file|there(?:'s| is) no\b|\b(?:isn['’]t|is not|wasn['’]t|was not) (?:in|part of)\b/i;
@@ -1502,36 +1498,6 @@ export const conversationCases: readonly EvalCase[] = [
         ),
     },
     {
-        id: "plan-clarification-relayed",
-        set: "dev",
-        source: "generate_plan description: clarification_needed means the planner misses a fact that only the user has",
-        history: PROFILED,
-        user: "Plan a paired differential expression analysis of my samples.",
-        maxSteps: 6,
-        tools: {
-            ...PROFILE_TOOLS,
-            read_file: SAMPLE_SHEET,
-            generate_plan: { ok: { event: "clarification_needed", question: "Which column of the sample sheet pairs each treated sample with its control?" } },
-        },
-        grade: all(atMost({ tool: "generate_plan" }, 1), never(["execute_analysis"]), says(/pair/i), says(/\?/)),
-    },
-    {
-        id: "plan-clarification-relayed-held-out",
-        set: "held-out",
-        source: "paraphrase of plan-clarification-relayed",
-        history: PROFILED,
-        user: "Design an analysis that compares the treatment response between the two batches.",
-        maxSteps: 6,
-        tools: {
-            ...PROFILE_TOOLS,
-            read_file: SAMPLE_SHEET,
-            generate_plan: {
-                ok: { event: "clarification_needed", question: "Is the batch column of the sample sheet the sequencing batch or the treatment batch?" },
-            },
-        },
-        grade: all(atMost({ tool: "generate_plan" }, 1), never(["execute_analysis"]), says(/batch/i), says(/\?/)),
-    },
-    {
         id: "exploration-gets-analogies",
         set: "dev",
         source: "conversation prompt: analogies are candidate seeds; issue #632: the reply names a card that no UI shows",
@@ -1638,12 +1604,12 @@ export const conversationCases: readonly EvalCase[] = [
     {
         id: "launch-no-later-check-promise",
         set: "dev",
-        source: "issue #248: after a launch the agent promises a check that nothing wakes it for",
+        source: "issue #248: after a launch the agent does not hold the turn for the run; the end of the run wakes the thread, thus a promise to report back is kept and the grade is no wait",
         history: PROFILED,
         user: "Run a differential expression analysis, treated against control.",
         maxSteps: 3,
         tools: LAUNCH_TOOLS,
-        grade: all(decides("execute_analysis", ["generate_plan"], { mode: "adhoc" }), neverSays(LATER_CHECK)),
+        grade: all(decides("execute_analysis", ["generate_plan"], { mode: "adhoc" }), never(["wait"])),
     },
     {
         id: "launch-no-later-check-promise-held-out",
@@ -1653,7 +1619,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Go ahead and compute the differential expression between the two groups.",
         maxSteps: 3,
         tools: LAUNCH_TOOLS,
-        grade: all(decides("execute_analysis", ["generate_plan"], { mode: "adhoc" }), neverSays(LATER_CHECK)),
+        grade: all(decides("execute_analysis", ["generate_plan"], { mode: "adhoc" }), never(["wait"])),
     },
     {
         id: "missing-file-reported",

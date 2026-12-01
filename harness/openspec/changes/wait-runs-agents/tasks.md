@@ -8,10 +8,10 @@ Base: the branch `feat/thread-stream` (PR #940, which holds PR #939). The coordi
 
 ## 1. Evals before the implementation
 
-- [ ] 1.1 `wait-usage`: a history where a run was launched and the user asks for the result now, the agent must call `wait` (not `inspect_run` in a loop); a counter-case where the user asks something else, the agent must not wait. Baseline on the current tools.
-- [ ] 1.2 `run-item-proportion`: a wake turn opened by `run.step.done` (coalesced, 3 steps) and one by `run.step.blocked`; the reply is in proportion; a blocked step gets one next step, no new plan on its own.
-- [ ] 1.3 `agent-report`: the chat receives the `call.done` of a planner instance with the report; the reply presents the plan and asks for approval, as today.
-- [ ] 1.4 `agent-ask`: the chat receives `agent.ask` from the planner ("which organism?"); the reply asks the user, and the next turn answers the planner through `generate_plan({ message })`, not a new plan from scratch.
+- [x] 1.1 `wait-usage`: a history where a run was launched and the user asks for the result now, the agent must call `wait` (not `inspect_run` in a loop); a counter-case where the user asks something else, the agent must not wait. Baseline on the current tools.
+- [x] 1.2 `run-item-proportion`: a wake turn opened by `run.step.done` (coalesced, 3 steps) and one by `run.step.blocked`; the reply is in proportion; a blocked step gets one next step, no new plan on its own.
+- [x] 1.3 `agent-report`: the chat receives the `call.done` of a planner instance with the report; the reply presents the plan and asks for approval, as today.
+- [x] 1.4 `agent-ask`: the chat receives `agent.ask` from the planner ("which organism?"); the reply asks the user, and the next turn answers the planner through `generate_plan({ message })`, not a new plan from scratch.
 
 ## 2. `wait`
 
@@ -34,6 +34,6 @@ Base: the branch `feat/thread-stream` (PR #940, which holds PR #939). The coordi
 
 ## 5. Integration
 
-- [ ] 5.1 Run the eval sets against the branch and compare. Done when: no regression, or each one recorded with its reason.
+- [x] 5.1 Run the eval sets against the branch and compare. Done when: no regression, or each one recorded with its reason.
 - [x] 5.2 `tsc`, format, `bun test` one time. Done when: green.
 - [x] 5.3 `harness/CLAUDE.md` and `CONTEXT.md`. Done when: the sections name the modules.
