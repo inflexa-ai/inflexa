@@ -712,10 +712,16 @@ spec is the contract.
   gives the events of the thread across its turns: `turn-started`, `frame`,
   `turn-ended`, `item`, `background-item`, `call-part`, and `attention`. A
   `call-part` event gives one live part of a background call. An `attention` event
-  gives why the thread waits for a person. Each event carries its cursor as the SSE
-  `id`, and `Last-Event-ID` continues after it. `GET {T}/background` lists the
-  background calls, `DELETE {T}/inbox/:messageId` withdraws a message that waits,
-  and `POST {A}/work/:workId/stop` stops a background call and not its turn.
+  gives why the thread waits for a person. An `item` event gives the source and the
+  display of the item. Each event carries its cursor as the SSE `id`, and
+  `Last-Event-ID` continues after it. `?from=start` reads the thread from its first
+  event. `GET {T}/background` lists the background calls, `DELETE {T}/inbox/:messageId`
+  withdraws a message that waits, and `POST {A}/work/:workId/stop` stops a background
+  call and not its turn.
+- **The agent instances.** `GET {T}/agents` lists the agent instances of a thread
+  (the planner and the analogy agent) with the state and the generation of each.
+  An instance is a child thread, and the stream route reads it. Its stored display
+  holds no message, thus the TUI reads its conversation with `?from=start`.
 - **The other clients.** The stream of the open thread gives each turn of the
   thread, also the turn of a different client and a wake turn. For each other
   change, the TUI uses its poll (`watchSidebarData`, `src/tui/hooks/sidebar_live.ts`):

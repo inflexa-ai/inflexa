@@ -493,6 +493,18 @@ No second timer MUST exist. The section reads the count of the poll ticks, not t
 - **WHEN** the next tick of the poll finds the server
 - **THEN** the section shows the calls of that turn
 
+### Requirement: The sidebar shows the agent instances of the open thread
+
+The rail MUST show an AGENTS section when the open thread has an agent instance. Each row MUST give the state glyph, the handle, the state word (`works`, `waits for answer`, or `idle`), and the generation. A thread with no instance MUST show no AGENTS section.
+
+Each tick of the poll MUST read the agent list of the open thread (`GET {T}/agents`) beside the row of the thread. An `item` event from an instance, and a change of a background call to an instance, MUST read the list again at once. Thus an ask shows before the next tick. A failed read MUST keep the list that the rail shows. A swap of the open thread MUST clear the list, and a read of the old thread MUST NOT write it.
+
+#### Scenario: A planner that asks
+
+- **GIVEN** an open conversation whose planner works
+- **WHEN** the planner asks its question
+- **THEN** the planner row shows `waits for answer` without the wait for the next tick
+
 ### Requirement: Sidebar data refreshes on lifecycle edges and one poll of the local server
 
 The live data of the sidebar MUST refresh at these edges:
