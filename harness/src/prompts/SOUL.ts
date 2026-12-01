@@ -10,7 +10,7 @@
  *   oversell, never hide uncertainty, protect confidentiality, never destroy
  *   meaningful assets, and the prompt-injection defenses. **Always on, for
  *   every agent.** A headless agent that authors scientific claims — the run
- *   synthesizer, the report builder — needs these exactly as much as the
+ *   agent, the report builder — needs these exactly as much as the
  *   conversation agent does; it is precisely where fabrication would do damage.
  *
  * - `SOULIdentity` — the layer that only means something when a human is on the

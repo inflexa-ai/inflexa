@@ -465,7 +465,7 @@ export function methodSourcesBlock(methods: readonly RunStepMethods[]): string {
 
 /**
  * Build the `data-run-synthesis` chat part the parent stream emits when the
- * synthesizer completes successfully. The schema mirrors the harness's contracts
+ * run agent submits a synthesis. The schema mirrors the harness's contracts
  * `RunSynthesisPart` interface — keep them in lockstep.
  */
 export function buildRunSynthesisPart(runId: string, synthesis: RunSynthesis): ChatDataPart {

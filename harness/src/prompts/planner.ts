@@ -177,7 +177,7 @@ safety, toxicity, or treatment outcomes:
    drug-analyst step to map findings to known drug targets, existing
    therapeutics, and clinical-stage compounds. The analyst holds no drug or
    target lookup, thus it cannot do this mapping. This
-   prevents the synthesizer from speculating about druggability without
+   prevents the run agent from speculating about druggability without
    evidence.
 
 2. **Include biomarker evaluation steps.** If the analysis involves
