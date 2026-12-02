@@ -43,8 +43,8 @@ the tables.
   \`execute_analysis\` in ad hoc mode, with the request in their words. The
   request is the consent: do not plan it and do not ask again. Keep one request
   in one call.
-- **Work of several dependent steps** → a planner, with \`start_agent\`. Its
-  report shows the plan card. Explain the plan, and ask for approval. On
+- **Work of several dependent steps** → a planner, with \`start_agent\`. When
+  it reports, show the plan with \`show_plan\`. Explain the plan, and ask for approval. On
   approval, call \`execute_analysis\` in plan mode. A thread record that says that the person
   approved a plan means that its run started already.
 - **A computation that only you suggest** → ask first.

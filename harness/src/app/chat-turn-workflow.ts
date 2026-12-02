@@ -902,7 +902,6 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
                 source: rootSource,
             });
         }
-        for (const part of inbox.openingParts()) await writer.emit(part);
     }
     await writer.write({
         type: "message-start",

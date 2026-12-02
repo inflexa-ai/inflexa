@@ -5,7 +5,6 @@
  * test, over a scripted model.
  */
 
-import type { ChatDataPart } from "../../loop/types.js";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Error as DBOSErrors } from "@dbos-inc/dbos-sdk";
@@ -537,12 +536,11 @@ describe("the fixes of the review of the agent instances", () => {
         expect(message.rows[0]?.text).toContain("Sample 3 was sequenced again.");
     });
 
-    it("gives the card of the plan to the end of the call, not to the call, and the summary of the call carries the sender and the generation", async () => {
+    it("shows no card of the plan in the call, and the summary of the call carries the sender and the generation", async () => {
         const scope = await conversation();
         const instances = instancesOver();
         // The summary of the call.done item, as the end of the child workflow gives it for the result of the body.
         let summary: string | undefined;
-        let endParts: readonly ChatDataPart[] = [];
         const withCall: SubAgentRegistrar = (_name, body, options) => async (payload, ctx) => {
             const result = await body({
                 payload,
@@ -553,7 +551,6 @@ describe("the fixes of the review of the agent instances", () => {
                 call: { callId: "turn-1:call-1", threadId: scope.threadId },
             });
             summary = options?.summaryOf?.(result);
-            endParts = options?.partsOf?.(result) ?? [];
             return result;
         };
         const { start } = plannerTools([submit("s1", "Plan")], instances, withCall);
@@ -564,13 +561,12 @@ describe("the fixes of the review of the agent instances", () => {
             "SELECT seq, frame->>'type' AS type FROM cortex_call_parts WHERE call_id = 'turn-1:call-1'",
         );
         expect(parts.rows).toEqual([]);
-        expect(endParts.map((part) => part.type)).toEqual(["data-plan"]);
         const [header, result, close] = (summary ?? "").split("\n");
         expect([header, close]).toEqual(['<from agent="planner-1" kind="report" generation="1">', "</from>"]);
         expect(parseJsonAs(result ?? "null", GeneratePlanOutputSchema)).toMatchObject({ event: "plan_complete", from: "planner-1", generation: 1 });
     });
 
-    it("runs a fresh planner in the call for a call with no thread, and shows its card in the call", async () => {
+    it("runs a fresh planner in the call for a call with no thread, and shows no card", async () => {
         const instances = instancesOver();
         const { start } = plannerTools([submit("s1", "Plan")], instances);
         const scope = await conversation();
@@ -591,7 +587,7 @@ describe("the fixes of the review of the agent instances", () => {
 
         expect(output).toMatchObject({ event: "plan_complete" });
         expect(output).not.toHaveProperty("from");
-        expect(emitted.some((event) => z.object({ type: z.string() }).safeParse(event).data?.type === "data-plan")).toBe(true);
+        expect(emitted.some((event) => z.object({ type: z.string() }).safeParse(event).data?.type === "data-plan")).toBe(false);
         const { rows } = await pool.query("SELECT 1 FROM cortex_analysis_threads WHERE parent_thread_id = $1", [scope.threadId]);
         expect(rows).toEqual([]);
     });

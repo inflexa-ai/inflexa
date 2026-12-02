@@ -138,7 +138,9 @@ describe("createConversationAgent", () => {
     test("an agent with the inbox lists wait and watch, and an agent with no inbox does not", async () => {
         const watches = { watch: () => Promise.reject(new Error("not used at composition time")) };
         const withInbox = await createConversationAgent({ ...makeAgentDeps(), inbox: { kinds: defaultKindRegistry(), watches } }).forTurn();
-        expect(withInbox.tools.map((tool) => tool.id)).toEqual(expect.arrayContaining(["wait", "watch"]));
+        const withInboxIds = withInbox.tools.map((tool) => tool.id);
+        expect(withInboxIds).toContain("wait");
+        expect(withInboxIds).toContain("watch");
         const withNoInbox = (await buildAgent()).tools.map((tool) => tool.id);
         expect(withNoInbox).not.toContain("wait");
         expect(withNoInbox).not.toContain("watch");

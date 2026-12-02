@@ -26,7 +26,7 @@ import { z } from "zod";
 import type { AgentSession } from "../auth/types.js";
 import type { CallLock } from "../loop/call-lock.js";
 import type { AgentRunUsage } from "../loop/metrics.js";
-import type { ChatDataPart, EmitFn } from "../loop/types.js";
+import type { EmitFn } from "../loop/types.js";
 import type { ChildPromotion } from "../background/promote.js";
 import type { AskRequest } from "./approval/contract.js";
 import type { ToolCallView } from "./tool-view.js";
@@ -240,12 +240,7 @@ export type Tool<Input = unknown, Output = unknown> = {
 };
 
 /** The text of the notification of a background call that ended, and the reference to its full output. */
-export type BackgroundSummary = {
-    readonly text: string;
-    readonly ref?: string;
-    /** The display parts that the turn which takes the end of the call shows in its own message, for example the card of a plan. */
-    readonly parts?: readonly ChatDataPart[];
-};
+export type BackgroundSummary = { readonly text: string; readonly ref?: string };
 
 export type ToolDefinition<Schema extends z.ZodType<z.output<Schema>>, Output, OutputSchema extends z.ZodType = z.ZodType> = {
     readonly id: string;
