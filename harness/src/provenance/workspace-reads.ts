@@ -13,10 +13,10 @@ import { resolveWorkspacePath } from "../workspace/paths.js";
 import type { ProvenanceCollector } from "./collector.js";
 
 /**
- * One file whose content a read tool gave to the agent. `path` is analysis-relative. `hash` is the SHA-256 of the
- * whole file, or `null` when the tool held only a part of it.
+ * One file whose content a read tool gave to the agent. `path` is analysis-relative. `hash` and `size` are the SHA-256
+ * and the byte count of the whole file, or `hash` is `null` when the tool held only a part of it.
  */
-export type WorkspaceRead = { readonly path: string; readonly hash: string | null };
+export type WorkspaceRead = { readonly path: string; readonly hash: string; readonly size: number } | { readonly path: string; readonly hash: null };
 
 /** The call record of a read tool. */
 export type WorkspaceReadRecord = { readonly reads: readonly WorkspaceRead[] };
@@ -47,11 +47,13 @@ export function createWorkspaceReadLineage(deps: WorkspaceReadLineageDeps): Work
             const resolved = resolveWorkspacePath({ workspaceRoot, analysisId, path, workingDir });
             if (resolved.kind !== "ok") return undefined;
             // A hash of a part names no version of the file. Reconcile hashes the file from disk instead.
-            return { path: resolved.relative.split("\\").join("/"), hash: wholeFile === null ? null : computeSha256(wholeFile) };
+            const relative = resolved.relative.split("\\").join("/");
+            return wholeFile === null ? { path: relative, hash: null } : { path: relative, hash: computeSha256(wholeFile), size: wholeFile.byteLength };
         },
         track(reads) {
             for (const read of reads) {
-                if (collector.trackInputAccess(mountRoot, read.path, read.hash) !== null) continue;
+                const content = read.hash === null ? null : { hash: read.hash, size: read.size };
+                if (collector.trackInputAccess(mountRoot, read.path, content) !== null) continue;
                 if (collector.claimRefusalNarration(read.path)) logger.warn("refusing lineage edge to an undeclared same-run path", { path: read.path });
             }
         },

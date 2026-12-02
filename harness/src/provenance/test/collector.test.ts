@@ -168,6 +168,14 @@ describe("ProvenanceCollector.trackInputAccess without an explicit context", () 
         expect(ref.source).toBe("upstream");
     });
 
+    test("a read with content gives the ref its hash and its size", () => {
+        const collector = new ProvenanceCollector({ stepId: "de", runId: "run-002", dependsOn: ["qc"] });
+
+        const ref = collector.trackInputAccess("/a1", "data/inputs/f1/seqs.fasta", { hash: `sha256:${"a".repeat(64)}`, size: 9 });
+
+        expect(ref).toMatchObject({ hash: `sha256:${"a".repeat(64)}`, size: 9, source: "data" });
+    });
+
     test("tracks nothing when the path classifies as inadmissible", () => {
         const collector = new ProvenanceCollector({ stepId: "de", runId: "run-002", dependsOn: ["qc"] });
 

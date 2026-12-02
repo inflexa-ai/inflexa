@@ -79,7 +79,7 @@ describe("read_pdf", () => {
                 { page: 3, text: "Page 3 body text" },
             ],
         });
-        expect(readToolCallRecord(result)).toEqual({ reads: [{ path: "data/inputs/f1/paper.pdf", hash: computeSha256(bytes) }] });
+        expect(readToolCallRecord(result)).toEqual({ reads: [{ path: "data/inputs/f1/paper.pdf", hash: computeSha256(bytes), size: bytes.length }] });
     });
 
     test("refuses a file that is not a PDF, and a file that does not open as one", async () => {
@@ -108,8 +108,8 @@ describe("read_pdf", () => {
         script.foldCallRecord?.(readToolCallRecord(result));
 
         expect(result).toMatchObject({ ok: true, value: 1 });
-        expect(collector.getTrackedInputs().map(({ path, hash, source }) => ({ path, hash, source }))).toEqual([
-            { path: `/${ANALYSIS}/data/inputs/f1/paper.pdf`, hash: computeSha256(bytes), source: "data" },
+        expect(collector.getTrackedInputs().map(({ path, hash, size, source }) => ({ path, hash, size, source }))).toEqual([
+            { path: `/${ANALYSIS}/data/inputs/f1/paper.pdf`, hash: computeSha256(bytes), size: bytes.length, source: "data" },
         ]);
     });
 });
@@ -128,7 +128,7 @@ describe("read_table", () => {
             ],
         });
         const bytes = readFileSync(join(root, "runs/r1/s1/output/de.csv"));
-        expect(readToolCallRecord(result)).toEqual({ reads: [{ path: "runs/r1/s1/output/de.csv", hash: computeSha256(bytes) }] });
+        expect(readToolCallRecord(result)).toEqual({ reads: [{ path: "runs/r1/s1/output/de.csv", hash: computeSha256(bytes), size: bytes.length }] });
     });
 
     test("keeps only the named columns, and names the columns when one is missing", async () => {
@@ -227,7 +227,7 @@ describe("a compressed file", () => {
             ],
         });
         const zip = readFileSync(join(root, "runs/r1/s1/output/GSE1.zip"));
-        expect(readToolCallRecord(table)).toEqual({ reads: [{ path: "runs/r1/s1/output/GSE1.zip", hash: computeSha256(zip) }] });
+        expect(readToolCallRecord(table)).toEqual({ reads: [{ path: "runs/r1/s1/output/GSE1.zip", hash: computeSha256(zip), size: zip.length }] });
     });
 
     test("read_pdf reads a PDF inside it", async () => {
@@ -386,7 +386,7 @@ describe("the scratch directory", () => {
     test("records a script that read or wrote a file, and nothing for a script that only looked up", () => {
         const base = { analysisId: ANALYSIS, threadId: THREAD, invocationId: "c", tools: ["pubmed"], ok: true };
         scratch.recordRun({ ...base, reads: [], writes: [] });
-        scratch.recordRun({ ...base, reads: [{ path: "runs/r1/s1/output/de.csv", hash: "h1" }], writes: [] });
+        scratch.recordRun({ ...base, reads: [{ path: "runs/r1/s1/output/de.csv", hash: "h1", size: 3 }], writes: [] });
 
         expect(events).toEqual([
             {

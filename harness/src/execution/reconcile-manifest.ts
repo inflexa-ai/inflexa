@@ -186,7 +186,7 @@ async function fillInputHashesFromDisk(
 
     for (const ref of collector.getTrackedInputs()) {
         if (ref.source === "artifacts") continue;
-        if (hasValidContentHash(ref.hash)) continue;
+        if (hasValidContentHash(ref.hash) && ref.size !== undefined) continue;
 
         // Every drop is logged as it happens, and the one remaining throw is
         // logged before it is raised. The thrown message reaches `failStep` as one
@@ -257,6 +257,12 @@ async function fillInputHashesFromDisk(
             continue;
         }
 
+        // A registration refuses an input with a hash and no size. A ref that a read tool hashed from the bytes it
+        // read keeps that hash, and takes its size from this stat.
+        if (hasValidContentHash(ref.hash)) {
+            ref.size = info.size;
+            continue;
+        }
         toHash.push({ ref, hostPath, info, attestation });
     }
 

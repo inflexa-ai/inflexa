@@ -465,6 +465,27 @@ describe("reconcileManifestWithDisk — input hashes at scale", () => {
         }
     });
 
+    test("an input with a hash and no size gets the size of its stat and keeps its hash", async () => {
+        const { sessionPath, root, collector, manifest } = await setup({ writeUpstream: true });
+        const dataRel = "data/inputs/f1/seqs.fasta";
+        try {
+            await mkdir(join(root, "data/inputs/f1"), { recursive: true });
+            await writeFile(join(root, dataRel), ">s1\nACGT\n");
+            const hash = await computeSha256File(join(root, dataRel));
+            // The ref of a call record that a read tool wrote before its read carried a size.
+            const ref = collector.trackInputAccess(`/${RID}`, dataRel, null);
+            if (ref === null) throw new Error("expected a data input to be tracked");
+            ref.hash = hash;
+
+            await reconcileDeRun(root, manifest, collector);
+
+            expect(ref.hash).toBe(hash);
+            expect(ref.size).toBe((await stat(join(root, dataRel))).size);
+        } finally {
+            await rm(sessionPath, { recursive: true, force: true });
+        }
+    });
+
     test("many inputs get the hash of their own bytes, in ref order", async () => {
         const sessionPath = await mkdtemp(join(tmpdir(), "cortex-reconcile-"));
         const root = join(sessionPath, RID);
