@@ -684,14 +684,30 @@ The directory states the same fact in the tree, where a reader meets it first.
 
 ## The local server
 
-One local server for each OS user and each build channel holds the harness
-runtime, the SQLite database, and the package store work. The TUI and each
+One local server for each data home and each build channel holds
+the harness runtime, the SQLite database, and the package store work. The TUI and each
 `instance` command are clients of its HTTP API under `/api/v1`. The `local-server`
 spec is the contract.
 
 - **Run the dev server.** `bun run dev server start` starts the server of the dev
   channel in the background, on `127.0.0.1:8436`, and returns when it answers. If
   no server answers, an `instance` command starts it the same way.
+- **Run a second dev stack.** A second clone sets these variables in its
+  `cli/.env`: `INFLEXA_SERVER_PORT` (8436), `INFLEXA_CLIPROXY_PORT` (8318),
+  `INFLEXA_POSTGRES_PORT` (8434), `INFLEXA_SEARXNG_PORT` (28438), and
+  `INFLEXA_STACK_NAME` (`inflexa-dev`). The default of each variable is in
+  parentheses. The name is the compose project, the container prefix, the network,
+  and the Postgres volume. A dev build reads them, and a production build ignores
+  them. A bad value stops each command, and a production value (the name
+  `inflexa`, or a production port) is a bad value. `INFLEXA_POSTGRES_PORT` wins over
+  `postgres.port` of `config.json`, and setup never writes it there. The clone
+  also needs its own absolute `XDG_DATA_HOME` and `XDG_CONFIG_HOME` (a relative
+  value is ignored), because two stacks that share them share the compose file, the
+  Postgres data directory, and the proxy credential directory. Two proxies on one
+  credential directory corrupt its refresh token. The compose write and `down` refuse a
+  compose file that names another stack. A server refuses to start when the
+  discovery file names a live server on a different port.
+  `.env.example` has the same list.
 - **Restart the server after a change.** A server runs the code that it loaded at
   its start. After you change code on the server side, run
   `bun run dev server stop`. The next `instance` command starts a server with the

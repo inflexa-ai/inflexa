@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
 import { ok, err } from "neverthrow";
+import { z } from "zod";
 
 import * as compose from "../compose.ts";
 import {
@@ -34,6 +36,8 @@ import { assertTestSandbox } from "../../../test_support/sandbox.ts";
 import { isLowerHex } from "../../../test_support/text_shapes.ts";
 import type { BootPullProgress } from "../../../api/server.ts";
 import { awaitOk } from "../../../test_support/result.ts";
+import { parsedJson } from "../../../test_support/json.ts";
+import { runStackChild, srcPath } from "../../../test_support/stack_child.ts";
 import { describeCause } from "../../../lib/cause.ts";
 
 /** Undoes the two escapes of `escapeYaml` (`\\"` and `\\\\`) in one left-to-right pass, as a YAML parser does. */
@@ -372,6 +376,52 @@ describe("compose regeneration on mode drift", () => {
         expect(regenerated).toContain(`${PROXY_CONTAINER_NAME}:`);
         expect(regenerated).toContain(`${POSTGRES_CONTAINER_NAME}:`);
     });
+
+    // The umask of the runner decides the mode of a file that the write makes without a mode. A umask of 077 alone gives
+    // 0600, thus the test sets 022, which gives 0644 to such a file.
+    test.skipIf(process.platform === "win32")("a compose file that did not exist is made with mode 0600, because it holds the Postgres password", () => {
+        expect(existsSync(composeFilePath)).toBe(false);
+        const umask = process.umask(0o022);
+        try {
+            writeComposeFile(resolvePostgresConfig(), "direct")._unsafeUnwrap();
+        } finally {
+            process.umask(umask);
+        }
+        expect(statSync(composeFilePath).mode & 0o777).toBe(0o600);
+    });
+
+    test.skipIf(process.platform === "win32")(
+        "a rewrite of a compose file with a wider mode gives it mode 0600 again, because it holds the Postgres password",
+        () => {
+            const conn = resolvePostgresConfig();
+            for (const wider of [0o644, 0o640]) {
+                writeComposeFile(conn, "direct")._unsafeUnwrap();
+                chmodSync(composeFilePath, wider);
+                expect(statSync(composeFilePath).mode & 0o777).toBe(wider);
+
+                writeComposeFile(conn, "cliproxy")._unsafeUnwrap();
+                expect(statSync(composeFilePath).mode & 0o777, wider.toString(8)).toBe(0o600);
+                expect(readFileSync(composeFilePath, "utf8")).toContain(`${PROXY_CONTAINER_NAME}:`);
+            }
+        },
+    );
+
+    test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+        "a compose file that cannot be written is compose_file_write_failed with the cause, and stays as it was",
+        () => {
+            const conn = resolvePostgresConfig();
+            writeComposeFile(conn, "direct")._unsafeUnwrap();
+            const before = readFileSync(composeFilePath, "utf8");
+            chmodSync(composeFilePath, 0o400);
+
+            const failure = writeComposeFile(conn, "cliproxy")._unsafeUnwrapErr();
+            expect(failure.type).toBe("compose_file_write_failed");
+            expect(failure.message).toStartWith("Failed to write compose file: ");
+            expect(failure.message).toContain("EACCES");
+            expect(readFileSync(composeFilePath, "utf8")).toBe(before);
+            expect(statSync(composeFilePath).mode & 0o777).toBe(0o400);
+        },
+    );
 });
 
 // The block above proves writeComposeFile's regenerate semantics in isolation; these prove the two
@@ -804,5 +854,748 @@ describe("composeUp and the Postgres of a different data root", () => {
         const absent = stubEngine({ code: 1, stdout: "" });
         await awaitOk(compose.composeUp(runtimes.docker, "direct"));
         expect(absent.some((args) => args.includes("up"))).toBe(true);
+    });
+});
+
+// The test preload sets the variables of the stack to an empty value, which reads as not set. The names and the ports
+// of a test process are thus the dev defaults, and the file that this build generates is the file of a build before
+// the variables.
+describe("the stack of a dev build with no variable", () => {
+    test("the names are the dev names (scenario: No variable leaves the dev defaults)", () => {
+        expect(PROXY_CONTAINER_NAME).toBe("inflexa-dev-cliproxy");
+        expect(POSTGRES_CONTAINER_NAME).toBe("inflexa-dev-postgres");
+        expect(SEARXNG_CONTAINER_NAME).toBe("inflexa-dev-searxng");
+        expect(POSTGRES_VOLUME_NAME).toBe("inflexa-dev-postgres-data");
+        expect(env.stackName).toBe("inflexa-dev");
+    });
+
+    test("the compose file has the dev project, the dev network, and the proxy port over the same container port", () => {
+        const yaml = generateComposeFile(resolvePostgresConfig(), "cliproxy");
+        expect(yaml).toContain('\nname: "inflexa-dev"\nservices:\n');
+        expect(yaml).toContain("    container_name: inflexa-dev-cliproxy\n");
+        expect(yaml).toContain("    container_name: inflexa-dev-postgres\n");
+        expect(yaml).toContain("    container_name: inflexa-dev-searxng\n");
+        expect(yaml).toContain('\nnetworks:\n  "inflexa-dev":\n    driver: bridge\n');
+        expect(yaml).toContain('      - "127.0.0.1:8318:8318"\n');
+        expect(yaml).toContain('      - "127.0.0.1:8434:5432"\n');
+        expect(yaml).toContain('      - "127.0.0.1:28438:8080"\n');
+    });
+
+    test("the container port of the proxy is the dev default, and it equals the host port", () => {
+        expect(env.cliproxyContainerPort).toBe(8318);
+        expect(env.cliproxyPort).toBe(env.cliproxyContainerPort);
+    });
+});
+
+// The names are constants of the module and `env` freezes the ports at import, thus a child process imports the
+// compose module with the variables set and prints the generated files.
+describe("the stack of a build with variables", () => {
+    const composeSchema = z.object({
+        linux: z.string(),
+        windows: z.string(),
+        names: z.object({ proxy: z.string(), postgres: z.string(), searxng: z.string(), volume: z.string() }),
+        ports: z.object({ cliproxy: z.number(), cliproxyContainer: z.number(), postgres: z.number(), searxng: z.number() }),
+    });
+
+    async function composeInChild(vars: Record<string, string>): Promise<z.infer<typeof composeSchema>> {
+        const script = `
+            await import(${JSON.stringify(srcPath("extensions/index.ts"))});
+            const compose = await import(${JSON.stringify(srcPath("modules/infra/compose.ts"))});
+            const { resolvePostgresConfig } = await import(${JSON.stringify(srcPath("lib/config.ts"))});
+            const { env } = await import(${JSON.stringify(srcPath("lib/env.ts"))});
+            const windowsHost = {
+                platform: "win32",
+                cliproxyConfigPath: "C:\\\\inflexa\\\\cliproxy\\\\config.yaml",
+                cliproxyAuthDir: "C:\\\\inflexa\\\\cliproxy\\\\auth",
+                postgresDataDir: "C:\\\\inflexa\\\\postgres",
+                searxngSettingsPath: "C:\\\\inflexa\\\\searxng\\\\settings.yml",
+            };
+            const conn = resolvePostgresConfig();
+            console.log(JSON.stringify({
+                linux: compose.generateComposeFile(conn, "cliproxy", { ...windowsHost, platform: "linux" }),
+                windows: compose.generateComposeFile(conn, "cliproxy", windowsHost),
+                names: { proxy: compose.PROXY_CONTAINER_NAME, postgres: compose.POSTGRES_CONTAINER_NAME, searxng: compose.SEARXNG_CONTAINER_NAME, volume: compose.POSTGRES_VOLUME_NAME },
+                ports: { cliproxy: env.cliproxyPort, cliproxyContainer: env.cliproxyContainerPort, postgres: conn.port, searxng: env.searxngPort },
+            }));
+        `;
+        const run = await runStackChild(script, { vars });
+        expect(run.stderr).toBe("");
+        expect(run.exitCode).toBe(0);
+        return parsedJson(run.stdout, composeSchema);
+    }
+
+    const STACK_B = {
+        INFLEXA_STACK_NAME: "inflexa-b",
+        INFLEXA_CLIPROXY_PORT: "9418",
+        INFLEXA_POSTGRES_PORT: "9534",
+        INFLEXA_SEARXNG_PORT: "29538",
+    };
+
+    test("the variables set the project, the containers, the network, and the published ports (scenario: The variables set the ports and the name)", async () => {
+        const out = await composeInChild(STACK_B);
+        expect(out.names).toEqual({
+            proxy: "inflexa-b-cliproxy",
+            postgres: "inflexa-b-postgres",
+            searxng: "inflexa-b-searxng",
+            volume: "inflexa-b-postgres-data",
+        });
+        expect(out.linux).toContain('\nname: "inflexa-b"\nservices:\n');
+        expect(out.linux).toContain("    container_name: inflexa-b-cliproxy\n");
+        expect(out.linux).toContain("    container_name: inflexa-b-postgres\n");
+        expect(out.linux).toContain("    container_name: inflexa-b-searxng\n");
+        expect(out.linux).toContain('\nnetworks:\n  "inflexa-b":\n    driver: bridge\n');
+        expect(out.linux).toContain('      - "127.0.0.1:9418:8318"\n');
+        expect(out.linux).toContain('      - "127.0.0.1:9534:5432"\n');
+        expect(out.linux).toContain('      - "127.0.0.1:29538:8080"\n');
+        // Each service sits on the network of the stack, and no service keeps the name of the base stack.
+        expect(out.linux.split('    networks:\n      - "inflexa-b"\n').length - 1).toBe(3);
+        expect(out.linux).not.toContain("inflexa-dev");
+    });
+
+    test("a custom proxy port moves the host port only: the container port, the config port, and the probe port stay (scenario: A custom host port keeps the container port)", async () => {
+        const out = await composeInChild({ INFLEXA_CLIPROXY_PORT: "9418" });
+        expect(out.ports).toEqual({ cliproxy: 9418, cliproxyContainer: 8318, postgres: 8434, searxng: 28438 });
+        expect(out.linux).toContain('      - "127.0.0.1:9418:8318"\n');
+        expect(out.linux).not.toContain("9418:9418");
+        // The other names and ports keep the dev defaults.
+        expect(out.names.proxy).toBe("inflexa-dev-cliproxy");
+        expect(out.linux).toContain('      - "127.0.0.1:8434:5432"\n');
+        expect(out.linux).toContain('      - "127.0.0.1:28438:8080"\n');
+    });
+
+    // A name that YAML reads as a boolean, a null, or a number is a valid stack name. Unquoted, it would make
+    // `name:` and the network a non-string, and compose refuses the file with an error that names no variable.
+    test("a stack name that YAML reads as another type is quoted, and the file parses to string names", async () => {
+        const parsedSchema = z.object({
+            yaml: z.string(),
+            parsed: z.object({
+                name: z.json(),
+                networkKeys: z.array(z.string()),
+                serviceNetworks: z.array(z.array(z.json())),
+            }),
+        });
+        for (const stackName of ["true", "0", "null", "1e3"]) {
+            const script = `
+                await import(${JSON.stringify(srcPath("extensions/index.ts"))});
+                const compose = await import(${JSON.stringify(srcPath("modules/infra/compose.ts"))});
+                const { resolvePostgresConfig } = await import(${JSON.stringify(srcPath("lib/config.ts"))});
+                const yaml = compose.generateComposeFile(resolvePostgresConfig(), "cliproxy");
+                const file = Bun.YAML.parse(yaml);
+                console.log(JSON.stringify({ yaml, parsed: { name: file.name, networkKeys: Object.keys(file.networks), serviceNetworks: Object.values(file.services).map((service) => service.networks) } }));
+            `;
+            const run = await runStackChild(script, { vars: { INFLEXA_STACK_NAME: stackName } });
+            expect(run.stderr).toBe("");
+            expect(run.exitCode).toBe(0);
+            const { yaml, parsed } = parsedJson(run.stdout, parsedSchema);
+            expect(yaml).toContain(`\nname: "${stackName}"\nservices:\n`);
+            expect(yaml).toContain(`\nnetworks:\n  "${stackName}":\n    driver: bridge\n`);
+            expect(yaml.split(`    networks:\n      - "${stackName}"\n`).length - 1).toBe(3);
+            expect(parsed.name).toBe(stackName);
+            expect(parsed.networkKeys).toEqual([stackName]);
+            expect(parsed.serviceNetworks).toEqual([[stackName], [stackName], [stackName]]);
+        }
+    });
+
+    test("a Windows host takes the volume name from the stack name, and declares it", async () => {
+        const out = await composeInChild(STACK_B);
+        expect(out.windows).toContain('      - "inflexa-b-postgres-data:/var/lib/postgresql"\n');
+        expect(out.windows).toContain("\nvolumes:\n  inflexa-b-postgres-data:\n    name: inflexa-b-postgres-data\n");
+        expect(out.windows).toContain('\nname: "inflexa-b"\nservices:\n');
+        expect(out.windows).not.toContain("inflexa-dev");
+    });
+
+    test("a production build ignores the variables, and does not check a bad one (scenario: A production build ignores the variables)", async () => {
+        const production = { INFLEXA_BUILD_CHANNEL: "production" };
+        const valid = await composeInChild({ ...production, ...STACK_B });
+        const bad = await composeInChild({ ...production, ...STACK_B, INFLEXA_STACK_NAME: "Bad Name", INFLEXA_POSTGRES_PORT: "70000" });
+        for (const out of [valid, bad]) {
+            expect(out.names).toEqual({ proxy: "inflexa-cliproxy", postgres: "inflexa-postgres", searxng: "inflexa-searxng", volume: "inflexa-postgres-data" });
+            expect(out.ports).toEqual({ cliproxy: 8317, cliproxyContainer: 8317, postgres: 8432, searxng: 28437 });
+            expect(out.linux).toContain('\nname: "inflexa"\nservices:\n');
+            expect(out.linux).toContain('\nnetworks:\n  "inflexa":\n    driver: bridge\n');
+            expect(out.linux).toContain('      - "127.0.0.1:8317:8317"\n');
+            expect(out.linux).toContain('      - "127.0.0.1:8432:5432"\n');
+            expect(out.linux).toContain('      - "127.0.0.1:28437:8080"\n');
+        }
+    });
+});
+
+// The compose file lives in the data root, with the Postgres data and the proxy credentials. A file of another stack
+// there shows that two stacks share the root. `env` freezes the stack name at import, so a child process runs the write
+// and the `down` with its own name, over a compose file that the child puts in its own data root. The engine is a fake
+// binary that records each call, and a refused `down` must record none.
+/** What a child finds at the compose path before it acts: the text of a file, a directory, a FIFO, or nothing. */
+type ComposeInitial = string | { directory: true } | { fifo: true } | null;
+
+// A directory is not a regular file to each user. A mode of 000 does not stop a read by root, thus a CI runner as root would pass.
+const COMPOSE_DIRECTORY = { directory: true } as const;
+// A read of a FIFO with no writer blocks the process, thus the check must refuse it before a read.
+const COMPOSE_FIFO = { fifo: true } as const;
+
+describe("the compose file of a data root that another stack owns", () => {
+    const resultSchema = z.object({
+        ok: z.boolean(),
+        error: z.object({ type: z.string(), message: z.string() }).nullable(),
+        composePath: z.string(),
+        after: z.string().nullable(),
+        afterIsDirectory: z.boolean(),
+        afterIsFifo: z.boolean(),
+    });
+
+    let engineDir = "";
+    beforeEach(() => {
+        engineDir = mkdtempSync(join(tmpdir(), "inflexa-compose-engine-"));
+        writeFileSync(join(engineDir, "docker"), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${join(engineDir, "calls.txt")}'\nexit 0\n`);
+        chmodSync(join(engineDir, "docker"), 0o755);
+    });
+    afterEach(() => {
+        rmSync(engineDir, { recursive: true, force: true });
+    });
+
+    /** The engine calls that the fake binary recorded, one text for each call. */
+    function engineCalls(): string[] {
+        const path = join(engineDir, "calls.txt");
+        return existsSync(path)
+            ? readFileSync(path, "utf8")
+                  .split("\n")
+                  .filter((line) => line !== "")
+            : [];
+    }
+
+    async function run(
+        action: "write" | "down",
+        stackName: string | null,
+        initial: ComposeInitial,
+        dataDir: string | null = null,
+    ): Promise<z.infer<typeof resultSchema>> {
+        const script = `
+            await import(${JSON.stringify(srcPath("extensions/index.ts"))});
+            const { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } = await import("node:fs");
+            const { dirname } = await import("node:path");
+            const { env } = await import(${JSON.stringify(srcPath("lib/env.ts"))});
+            const { runtimes } = await import(${JSON.stringify(srcPath("lib/container.ts"))});
+            const compose = await import(${JSON.stringify(srcPath("modules/infra/compose.ts"))});
+            runtimes.docker.bin = ${JSON.stringify(join(engineDir, "docker"))};
+            const initial = ${JSON.stringify(initial)};
+            if (initial !== null) {
+                mkdirSync(dirname(env.composeFilePath), { recursive: true });
+                if (typeof initial === "string") writeFileSync(env.composeFilePath, initial);
+                else if ("directory" in initial) mkdirSync(env.composeFilePath);
+                else {
+                    const made = Bun.spawnSync(["mkfifo", env.composeFilePath]);
+                    if (made.exitCode !== 0) throw new Error("mkfifo failed: " + made.stderr.toString());
+                }
+            }
+            const conn = { host: "localhost", port: 8434, database: "inflexa", user: "inflexa", password: "inflexa" };
+            const result = ${JSON.stringify(action)} === "write" ? compose.writeComposeFile(conn, "cliproxy") : await compose.composeDown(runtimes.docker);
+            console.log(JSON.stringify({
+                ok: result.isOk(),
+                error: result.isErr() ? { type: result.error.type, message: result.error.message } : null,
+                composePath: env.composeFilePath,
+                after: existsSync(env.composeFilePath) && statSync(env.composeFilePath).isFile() ? readFileSync(env.composeFilePath, "utf8") : null,
+                afterIsDirectory: existsSync(env.composeFilePath) && statSync(env.composeFilePath).isDirectory(),
+                afterIsFifo: existsSync(env.composeFilePath) && statSync(env.composeFilePath).isFIFO(),
+            }));
+        `;
+        const vars: Record<string, string> = stackName === null ? {} : { INFLEXA_STACK_NAME: stackName };
+        if (dataDir !== null) vars.INFLEXA_DATA_DIR = dataDir;
+        const child = await runStackChild(script, { vars, killAfterMs: CHILD_KILL_MS });
+        expect(child.stderr).toBe("");
+        expect(child.exitCode).toBe(0);
+        return parsedJson(child.stdout, resultSchema);
+    }
+
+    const QUOTED_A = 'name: "inflexa-a"\nservices:\n';
+    const UNQUOTED_A = "name: inflexa-a\nservices:\n";
+    /** The refusal of a path that is not a regular file: a directory or a FIFO. */
+    function notRegularMessage(composePath: string): string {
+        return `The compose file ${JSON.stringify(composePath)} is not a file of the CLI (it is not a regular file), thus its stack is not known. Delete it.`;
+    }
+    /** Below the timeout of a test that runs one child, so a child that blocks fails its assertions and does not stay. */
+    const CHILD_KILL_MS = 8_000;
+
+    for (const [form, file] of [
+        ["a quoted", QUOTED_A],
+        ["an unquoted", UNQUOTED_A],
+    ] as const) {
+        test(`writing refuses ${form} name of another stack, names the file, both names and the two ways out, and leaves the file as it was (scenario: A second stack on the data root of the first stack is refused)`, async () => {
+            const out = await run("write", "inflexa-b", file);
+            expect(out.ok).toBe(false);
+            expect(out.error?.type).toBe("data_root_conflict");
+            const message = out.error?.message ?? "";
+            expect(message).toContain(`The compose file ${JSON.stringify(out.composePath)} belongs to the stack "inflexa-a"`);
+            expect(message).toContain('this process runs the stack "inflexa-b"');
+            expect(message).toContain("XDG_DATA_HOME");
+            expect(message).toContain("Give this stack its own data home and config home (an absolute XDG_DATA_HOME and XDG_CONFIG_HOME). ");
+            expect(message).not.toContain("INFLEXA_DATA_DIR");
+            expect(message).toContain("run `INFLEXA_STACK_NAME=inflexa-a inflexa down`, then delete the compose file.");
+            expect(out.after).toBe(file);
+        });
+
+        test(`down refuses ${form} name of another stack before any engine call, and leaves the file as it was`, async () => {
+            const out = await run("down", "inflexa-b", file);
+            expect(out.ok).toBe(false);
+            expect(out.error?.type).toBe("data_root_conflict");
+            expect(out.error?.message).toContain(`The compose file ${JSON.stringify(out.composePath)} belongs to the stack "inflexa-a"`);
+            expect(out.error?.message).toContain("run `INFLEXA_STACK_NAME=inflexa-a inflexa down`, then delete the compose file.");
+            expect(engineCalls()).toEqual([]);
+            expect(out.after).toBe(file);
+        });
+    }
+
+    test("a refusal also holds against the default dev name: a file of inflexa-a, no variable", async () => {
+        const out = await run("write", null, QUOTED_A);
+        expect(out.error?.type).toBe("data_root_conflict");
+        expect(out.error?.message).toContain('this process runs the stack "inflexa-dev"');
+        expect(out.after).toBe(QUOTED_A);
+    });
+
+    for (const [form, file] of [
+        ["quoted", 'name: "inflexa-b"\nservices:\n'],
+        ["unquoted", "name: inflexa-b\nservices:\n"],
+    ] as const) {
+        test(`the same ${form} name passes: the write replaces the file, and down calls the engine (scenario: The same name and a missing file pass)`, async () => {
+            const written = await run("write", "inflexa-b", file);
+            expect(written.error).toBeNull();
+            expect(written.ok).toBe(true);
+            expect(written.after).not.toBe(file);
+            expect(written.after).toContain('\nname: "inflexa-b"\nservices:\n');
+
+            const down = await run("down", "inflexa-b", file);
+            expect(down.error).toBeNull();
+            expect(down.ok).toBe(true);
+            const calls = engineCalls();
+            expect(calls).toHaveLength(1);
+            expect(calls[0]).toContain(`compose -f ${down.composePath} down`);
+        });
+    }
+
+    test("the unquoted form of the default dev name passes, and the write quotes it", async () => {
+        const out = await run("write", null, "name: inflexa-dev\nservices:\n");
+        expect(out.error).toBeNull();
+        expect(out.after).toContain('\nname: "inflexa-dev"\nservices:\n');
+    });
+
+    test("a missing file passes: the write makes the file, and down calls the engine", async () => {
+        const written = await run("write", "inflexa-b", null);
+        expect(written.error).toBeNull();
+        expect(written.after).toContain('\nname: "inflexa-b"\nservices:\n');
+
+        const down = await run("down", "inflexa-b", null);
+        expect(down.error).toBeNull();
+        expect(down.ok).toBe(true);
+        expect(engineCalls()).toHaveLength(1);
+    });
+
+    test("a file saved with CRLF line ends and the same name is not refused, quoted or unquoted", async () => {
+        for (const file of ['name: "inflexa-b"\r\nservices:\r\n', "name: inflexa-b\r\nservices:\r\n"]) {
+            const out = await run("write", "inflexa-b", file);
+            expect(out.error).toBeNull();
+            expect(out.after).toContain('\nname: "inflexa-b"\nservices:\n');
+        }
+    });
+
+    // `inflexa down --delete-data` asks the person to type a phrase. A refusal must come before the prompt, and before any
+    // engine call that changes a container. The fake engine answers each call with success and records it.
+    async function downInChild(
+        stackName: string,
+        initial: string | typeof COMPOSE_DIRECTORY,
+        deleteData: boolean,
+    ): Promise<{ exitCode: number; stdout: string; stderr: string; path: string }> {
+        const script = `
+            await import(${JSON.stringify(srcPath("extensions/index.ts"))});
+            const { mkdirSync, writeFileSync } = await import("node:fs");
+            const { dirname } = await import("node:path");
+            const { env } = await import(${JSON.stringify(srcPath("lib/env.ts"))});
+            const { runtimes } = await import(${JSON.stringify(srcPath("lib/container.ts"))});
+            const { down } = await import(${JSON.stringify(srcPath("modules/infra/lifecycle.ts"))});
+            runtimes.docker.bin = ${JSON.stringify(join(engineDir, "docker"))};
+            const initial = ${JSON.stringify(initial)};
+            mkdirSync(dirname(env.composeFilePath), { recursive: true });
+            if (typeof initial === "string") writeFileSync(env.composeFilePath, initial);
+            else mkdirSync(env.composeFilePath);
+            console.log("COMPOSE_PATH=" + env.composeFilePath);
+            await down({ deleteData: ${JSON.stringify(deleteData)} });
+        `;
+        const child = await runStackChild(script, {
+            vars: { INFLEXA_STACK_NAME: stackName },
+            configText: JSON.stringify({ telemetry: false, runtime: "docker" }),
+        });
+        const path =
+            child.stdout
+                .split("\n")
+                .find((line) => line.startsWith("COMPOSE_PATH="))
+                ?.slice("COMPOSE_PATH=".length) ?? "";
+        return { ...child, path };
+    }
+
+    test("inflexa down --delete-data with the file of another stack prints the refusal, exits 1, and neither asks nor calls compose", async () => {
+        const out = await downInChild("inflexa-b", QUOTED_A, true);
+        expect(out.stderr).toContain(
+            `The compose file ${JSON.stringify(out.path)} belongs to the stack "inflexa-a", but this process runs the stack "inflexa-b".`,
+        );
+        expect(out.stderr).toContain("run `INFLEXA_STACK_NAME=inflexa-a inflexa down`, then delete the compose file.");
+        expect(out.exitCode).toBe(1);
+        expect(out.stdout).not.toContain("permanently delete");
+        expect(out.stdout).not.toContain("Aborted");
+        expect(out.stdout).not.toContain("Stopping inflexa containers");
+        expect(engineCalls().filter((call) => call.includes("compose"))).toEqual([]);
+    });
+
+    test("inflexa down --delete-data with the file of the same name reaches the prompt (control)", async () => {
+        const out = await downInChild("inflexa-b", 'name: "inflexa-b"\nservices:\n', true);
+        expect(out.stdout).toContain("This will permanently delete:");
+        expect(out.stderr).not.toContain("belongs to the stack");
+    });
+
+    // With no `runtime` in config.json, `ensureRuntime` probes the engine with `info` and pins the runtime that answers
+    // in config.json. A refusal must come before that probe and that write.
+    async function lifecycleWithNoRuntimePin(
+        action: "up" | "down",
+        stackName: string,
+        initial: string,
+    ): Promise<{ exitCode: number; stdout: string; stderr: string; path: string; configWritten: boolean }> {
+        const script = `
+            await import(${JSON.stringify(srcPath("extensions/index.ts"))});
+            const { existsSync, mkdirSync, writeFileSync } = await import("node:fs");
+            const { dirname } = await import("node:path");
+            const { env } = await import(${JSON.stringify(srcPath("lib/env.ts"))});
+            const { runtimes } = await import(${JSON.stringify(srcPath("lib/container.ts"))});
+            const { down, up } = await import(${JSON.stringify(srcPath("modules/infra/lifecycle.ts"))});
+            runtimes.docker.bin = ${JSON.stringify(join(engineDir, "docker"))};
+            mkdirSync(dirname(env.composeFilePath), { recursive: true });
+            writeFileSync(env.composeFilePath, ${JSON.stringify(initial)});
+            console.log("COMPOSE_PATH=" + env.composeFilePath);
+            if (${JSON.stringify(action)} === "up") process.exitCode = (await up()) ? 0 : 1;
+            else await down({ deleteData: false });
+            console.log("CONFIG_WRITTEN=" + existsSync(env.configPath));
+        `;
+        const child = await runStackChild(script, { vars: { INFLEXA_STACK_NAME: stackName }, killAfterMs: CHILD_KILL_MS });
+        const line = (prefix: string): string =>
+            child.stdout
+                .split("\n")
+                .find((text) => text.startsWith(prefix))
+                ?.slice(prefix.length) ?? "";
+        return { ...child, path: line("COMPOSE_PATH="), configWritten: line("CONFIG_WRITTEN=") === "true" };
+    }
+
+    for (const action of ["up", "down"] as const) {
+        test(`inflexa ${action} with the file of another stack refuses before the runtime gate: exit 1, no config.json, no engine call (scenario: A second stack on the data root of the first stack is refused)`, async () => {
+            const out = await lifecycleWithNoRuntimePin(action, "inflexa-b", QUOTED_A);
+            expect(out.stderr).toContain(
+                `The compose file ${JSON.stringify(out.path)} belongs to the stack "inflexa-a", but this process runs the stack "inflexa-b".`,
+            );
+            expect(out.exitCode).toBe(1);
+            expect(out.configWritten).toBe(false);
+            expect(out.stdout).not.toContain("saving it as the container runtime");
+            expect(engineCalls()).toEqual([]);
+        });
+    }
+
+    test("inflexa down with the file of the same name and no runtime pin passes the runtime gate: it pins the runtime in config.json and calls compose down (control)", async () => {
+        const out = await lifecycleWithNoRuntimePin("down", "inflexa-b", 'name: "inflexa-b"\nservices:\n');
+        expect(out.stderr).toBe("");
+        expect(out.exitCode).toBe(0);
+        expect(out.configWritten).toBe(true);
+        expect(out.stdout).toContain("saving it as the container runtime");
+        expect(engineCalls()).toEqual(["info", `compose -f ${out.path} down`]);
+    });
+
+    test("inflexa down --delete-data with a compose file of no recognized name line prints the refusal, exits 1, and neither asks nor calls compose (scenario: A compose file with no recognized name line is refused)", async () => {
+        const out = await downInChild("inflexa-b", "name:\tinflexa-b\nservices:\n", true);
+        expect(out.stderr).toContain(
+            `The compose file ${JSON.stringify(out.path)} has no top-level \`name: <stack>\` line, thus its stack is not known. Stop its containers, then delete the file.`,
+        );
+        expect(out.exitCode).toBe(1);
+        expect(out.stdout).not.toContain("permanently delete");
+        expect(out.stdout).not.toContain("Stopping inflexa containers");
+        expect(engineCalls().filter((call) => call.includes("compose"))).toEqual([]);
+    });
+
+    for (const action of ["write", "down"] as const) {
+        test(`${action} refuses a directory at the compose path as not a file of the CLI, names the file, calls no engine, and leaves the path as it was (scenario: An unreadable compose file is refused)`, async () => {
+            const out = await run(action, "inflexa-b", COMPOSE_DIRECTORY);
+            expect(out.ok).toBe(false);
+            expect(out.error?.type).toBe("data_root_conflict");
+            expect(out.error?.message).toBe(notRegularMessage(out.composePath));
+            expect(engineCalls()).toEqual([]);
+            expect(out.afterIsDirectory).toBe(true);
+        });
+
+        test.skipIf(process.platform === "win32")(
+            `${action} refuses a FIFO at the compose path without a read that blocks, calls no engine, and leaves the FIFO (scenario: An unreadable compose file is refused)`,
+            async () => {
+                const out = await run(action, "inflexa-b", COMPOSE_FIFO);
+                expect(out.ok).toBe(false);
+                expect(out.error).toEqual({
+                    type: "data_root_conflict",
+                    message: notRegularMessage(out.composePath),
+                });
+                expect(engineCalls()).toEqual([]);
+                expect(out.afterIsFifo).toBe(true);
+            },
+            CHILD_KILL_MS + 4_000,
+        );
+    }
+
+    test("inflexa down with a directory at the compose path prints the refusal, exits 1, and neither asks nor calls compose (scenario: An unreadable compose file is refused)", async () => {
+        const out = await downInChild("inflexa-b", COMPOSE_DIRECTORY, true);
+        expect(out.stderr).toContain(notRegularMessage(out.path));
+        expect(out.exitCode).toBe(1);
+        expect(out.stdout).not.toContain("permanently delete");
+        expect(out.stdout).not.toContain("Stopping inflexa containers");
+        expect(engineCalls().filter((call) => call.includes("compose"))).toEqual([]);
+    });
+
+    // ESC, DEL, and a bidi override in the data root. The path comes from the environment, and a terminal acts on each.
+    test("the refusal gives the path of the compose file with each control character escaped, for another stack and for a directory at the compose path", async () => {
+        const dataDir = join(engineDir, "root\u001b[31m\u007fx‮y");
+        const shownDir = `${engineDir}/${String.raw`root\u001b[31m\u{7f}x\u{202e}y`}`;
+        for (const initial of [QUOTED_A, COMPOSE_DIRECTORY]) {
+            rmSync(dataDir, { recursive: true, force: true });
+            const out = await run("write", "inflexa-b", initial, dataDir);
+            expect(dirname(out.composePath)).toBe(dataDir);
+            const message = out.error?.message ?? "";
+            expect(message).toContain(`compose file "${shownDir}/${basename(out.composePath)}"`);
+            expect(message.split("").every((char) => char >= " " && char <= "~")).toBe(true);
+        }
+    });
+});
+
+// The guard runs in the process of the test too: the stack name there is the dev default, and the compose file is in the
+// sandbox. `postgresRootConflict` runs it first, so each early gate refuses before an engine call.
+describe("composeFileConflict and postgresRootConflict", () => {
+    const spies: Array<{ mockRestore: () => void }> = [];
+    const OWN_NAME = "inflexa-dev";
+
+    function writeCompose(text: string): void {
+        assertTestSandbox(env.composeFilePath);
+        mkdirSync(dirname(env.composeFilePath), { recursive: true });
+        writeFileSync(env.composeFilePath, text);
+    }
+    function removeCompose(): void {
+        assertTestSandbox(env.composeFilePath);
+        rmSync(env.composeFilePath, { recursive: true, force: true });
+    }
+    beforeEach(removeCompose);
+    afterEach(() => {
+        for (const spy of spies.splice(0)) spy.mockRestore();
+        removeCompose();
+    });
+
+    function recordEngine(): string[][] {
+        const calls: string[][] = [];
+        spies.push(
+            spyOn(container, "capture").mockImplementation((_rt, args) => {
+                calls.push(args);
+                return Promise.resolve({ code: 1, stdout: "", stderr: "" });
+            }),
+        );
+        return calls;
+    }
+
+    function expectedMessage(owner: string): string {
+        return (
+            `The compose file ${JSON.stringify(env.composeFilePath)} belongs to the stack "${owner}", but this process runs the stack "${OWN_NAME}". ` +
+            "Two stacks must not share a data root. Give this stack its own data home and config home (an absolute XDG_DATA_HOME and XDG_CONFIG_HOME). " +
+            `To rename the stack of this data root, run \`INFLEXA_STACK_NAME=${owner} inflexa down\`, then delete the compose file.`
+        );
+    }
+
+    test("the file of another stack gives the exact message, with the rename command of the old name", () => {
+        writeCompose('name: "inflexa-a"\nservices:\n');
+        expect(compose.composeFileConflict()).toBe(expectedMessage("inflexa-a"));
+        writeCompose("name: inflexa-a\nservices:\n");
+        expect(compose.composeFileConflict()).toBe(expectedMessage("inflexa-a"));
+    });
+
+    test("a missing file and the same name, quoted or unquoted, give no conflict", () => {
+        expect(compose.composeFileConflict()).toBeNull();
+        for (const text of [`name: "${OWN_NAME}"\nservices:\n`, `name: ${OWN_NAME}\nservices:\n`]) {
+            writeCompose(text);
+            expect(compose.composeFileConflict()).toBeNull();
+        }
+    });
+
+    // Each spelling names the own stack where it names one, thus only the shape of the line can cause the refusal.
+    const UNRECOGNIZED_NAME_LINES: ReadonlyArray<readonly [string, string]> = [
+        ["an empty file", ""],
+        ["no name key", "services:\n"],
+        ["a tab after the colon", `name:\t${OWN_NAME}\nservices:\n`],
+        ["a space before the colon", `name : ${OWN_NAME}\nservices:\n`],
+        ["the value on the next line", `name:\n  ${OWN_NAME}\nservices:\n`],
+        ["an empty value", "name: \nservices:\n"],
+        ["an empty value with a CRLF line end", "name: \r\nservices:\r\n"],
+        ["two name lines", `name: ${OWN_NAME}\nname: ${OWN_NAME}\nservices:\n`],
+    ];
+
+    test("a compose file with no recognized top-level name line is refused by the check, the write, down, and postgresRootConflict with zero engine calls, and stays as it was (scenario: A compose file with no recognized name line is refused)", async () => {
+        const message =
+            `The compose file ${JSON.stringify(env.composeFilePath)} has no top-level \`name: <stack>\` line, thus its stack is not known. ` +
+            "Stop its containers, then delete the file.";
+        const conn = { host: "localhost", port: 8434, database: "inflexa", user: "inflexa", password: "inflexa" };
+        for (const [form, text] of UNRECOGNIZED_NAME_LINES) {
+            writeCompose(text);
+            const calls = recordEngine();
+            expect(compose.composeFileConflict(), form).toBe(message);
+            expect(writeComposeFile(conn, "cliproxy")._unsafeUnwrapErr(), form).toEqual({ type: "data_root_conflict", message });
+            expect((await compose.composeDown(runtimes.docker))._unsafeUnwrapErr(), form).toEqual({ type: "data_root_conflict", message });
+            expect(await compose.postgresRootConflict(runtimes.docker), form).toBe(message);
+            expect(calls, form).toEqual([]);
+            expect(readFileSync(env.composeFilePath, "utf8"), form).toBe(text);
+            for (const spy of spies.splice(0)) spy.mockRestore();
+        }
+    });
+
+    test("a nested `name:` key of a service or a volume is not a top-level name line: the generated files of each host pass", () => {
+        writeCompose(`name: ${OWN_NAME}\nservices:\n  db:\n    name: other\n  name: other\n`);
+        expect(compose.composeFileConflict()).toBeNull();
+        // The Windows file declares its named volume with an indented `name:` line under the top-level one.
+        for (const host of [windowsHost, quotedPosixHost]) {
+            const yaml = generateComposeFile(resolvePostgresConfig(), "cliproxy", host);
+            writeCompose(yaml);
+            expect(compose.composeFileConflict(), host.platform).toBeNull();
+        }
+        expect(generateComposeFile(resolvePostgresConfig(), "cliproxy", windowsHost)).toContain(`\n    name: ${POSTGRES_VOLUME_NAME}\n`);
+    });
+
+    test("a file saved with CRLF line ends gives no false conflict, and a CRLF owner is named without the carriage return", () => {
+        for (const text of [`name: "${OWN_NAME}"\r\nservices:\r\n`, `name: ${OWN_NAME}\r\nservices:\r\n`]) {
+            writeCompose(text);
+            expect(compose.composeFileConflict()).toBeNull();
+        }
+        writeCompose('name: "inflexa-a"\r\nservices:\r\n');
+        expect(compose.composeFileConflict()).toBe(expectedMessage("inflexa-a"));
+    });
+
+    test("an owner that is not a stack name is printed escaped, and the message has no rename command with the variable", () => {
+        const owners: ReadonlyArray<readonly [string, string]> = [
+            ["a\u001b[31mb", String.raw`a\u001b[31mb`],
+            ["a\u007fb", String.raw`a\u{7f}b`],
+            ["a\u009bb", String.raw`a\u{9b}b`],
+            ["a‮b", String.raw`a\u{202e}b`],
+            ["näme", String.raw`n\u{e4}me`],
+            ["Bad Name", "Bad Name"],
+            ["a".repeat(65), "a".repeat(65)],
+        ];
+        for (const [owner, shown] of owners) {
+            writeCompose(`name: "${owner}"\nservices:\n`);
+            const message = compose.composeFileConflict() ?? "";
+            expect(message, shown).toContain(`belongs to the stack "${shown}", but`);
+            expect(message, shown).toContain("To rename the stack of this data root, stop its containers, then delete the compose file.");
+            expect(message, shown).not.toContain("INFLEXA_STACK_NAME=");
+            expect(
+                message.split("").every((char) => char >= " " && char <= "~"),
+                shown,
+            ).toBe(true);
+        }
+    });
+
+    test("postgresRootConflict returns the message of the file of another stack with zero engine calls", async () => {
+        writeCompose('name: "inflexa-a"\nservices:\n');
+        const calls = recordEngine();
+        expect(await compose.postgresRootConflict(runtimes.docker)).toBe(expectedMessage("inflexa-a"));
+        expect(calls).toEqual([]);
+    });
+
+    test("a directory at the compose path is refused by the check, the write, down, and postgresRootConflict with zero engine calls, and stays as it was (scenario: An unreadable compose file is refused)", async () => {
+        assertTestSandbox(env.composeFilePath);
+        mkdirSync(env.composeFilePath, { recursive: true });
+        const calls = recordEngine();
+        const message = compose.composeFileConflict() ?? "";
+        expect(message).toBe(
+            `The compose file ${JSON.stringify(env.composeFilePath)} is not a file of the CLI (it is not a regular file), thus its stack is not known. Delete it.`,
+        );
+        const conn = { host: "localhost", port: 8434, database: "inflexa", user: "inflexa", password: "inflexa" };
+        expect(writeComposeFile(conn, "cliproxy")._unsafeUnwrapErr()).toEqual({ type: "data_root_conflict", message });
+        expect((await compose.composeDown(runtimes.docker))._unsafeUnwrapErr()).toEqual({ type: "data_root_conflict", message });
+        expect(await compose.postgresRootConflict(runtimes.docker)).toBe(message);
+        expect(calls).toEqual([]);
+        expect(statSync(env.composeFilePath).isDirectory()).toBe(true);
+        expect(readdirSync(env.composeFilePath)).toEqual([]);
+    });
+
+    /** A file of the own stack, padded with a YAML comment to `bytes` bytes, thus only its size can cause a refusal. */
+    function ownFileOfSize(bytes: number): string {
+        const head = `name: "${OWN_NAME}"\nservices:\n#`;
+        return `${head}${"x".repeat(bytes - head.length - 1)}\n`;
+    }
+
+    test("a compose file of more than 64 KiB is refused by the check, the write, down, and postgresRootConflict with the size and zero engine calls, and stays as it was (scenario: An unreadable compose file is refused)", async () => {
+        const text = ownFileOfSize(64 * 1024 + 1);
+        writeCompose(text);
+        expect(statSync(env.composeFilePath).size).toBe(65537);
+        const calls = recordEngine();
+        const message = `The compose file ${JSON.stringify(env.composeFilePath)} is not a file of the CLI (it holds 65537 bytes, more than 65536), thus its stack is not known. Delete it.`;
+        expect(compose.composeFileConflict()).toBe(message);
+        const conn = { host: "localhost", port: 8434, database: "inflexa", user: "inflexa", password: "inflexa" };
+        expect(writeComposeFile(conn, "cliproxy")._unsafeUnwrapErr()).toEqual({ type: "data_root_conflict", message });
+        expect((await compose.composeDown(runtimes.docker))._unsafeUnwrapErr()).toEqual({ type: "data_root_conflict", message });
+        expect(await compose.postgresRootConflict(runtimes.docker)).toBe(message);
+        expect(calls).toEqual([]);
+        expect(readFileSync(env.composeFilePath, "utf8")).toBe(text);
+    });
+
+    // A symbolic link to itself fails the stat with ELOOP, and a file of mode 000 passes the stat and fails the read. Each is an
+    // error that a person can repair, thus the message names the cause and does not call the file foreign.
+    test.skipIf(process.platform === "win32")(
+        "a stat error other than ENOENT refuses with the cause and the advice to make the file readable, with zero engine calls (scenario: An unreadable compose file is refused)",
+        async () => {
+            assertTestSandbox(env.composeFilePath);
+            mkdirSync(dirname(env.composeFilePath), { recursive: true });
+            symlinkSync(env.composeFilePath, env.composeFilePath);
+            const calls = recordEngine();
+            const message = compose.composeFileConflict() ?? "";
+            expect(message).toStartWith(`Cannot read the compose file ${JSON.stringify(env.composeFilePath)}, thus its stack is not known: "`);
+            expect(message).toContain("ELOOP");
+            expect(message).toEndWith('". Make the file readable, or delete it.');
+            const conn = { host: "localhost", port: 8434, database: "inflexa", user: "inflexa", password: "inflexa" };
+            expect(writeComposeFile(conn, "cliproxy")._unsafeUnwrapErr()).toEqual({ type: "data_root_conflict", message });
+            expect((await compose.composeDown(runtimes.docker))._unsafeUnwrapErr()).toEqual({ type: "data_root_conflict", message });
+            expect(calls).toEqual([]);
+            expect(lstatSync(env.composeFilePath).isSymbolicLink()).toBe(true);
+        },
+    );
+
+    // Root reads a file of mode 000, thus the read would pass and the test would prove nothing.
+    test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+        "a read error after the stat refuses with the cause and the advice to make the file readable, and the file stays as it was (scenario: An unreadable compose file is refused)",
+        async () => {
+            const text = `name: "${OWN_NAME}"\nservices:\n`;
+            writeCompose(text);
+            chmodSync(env.composeFilePath, 0o000);
+            try {
+                const calls = recordEngine();
+                const message = compose.composeFileConflict() ?? "";
+                expect(message).toStartWith(`Cannot read the compose file ${JSON.stringify(env.composeFilePath)}, thus its stack is not known: "`);
+                expect(message).toContain("EACCES");
+                expect(message).toEndWith('". Make the file readable, or delete it.');
+                const conn = { host: "localhost", port: 8434, database: "inflexa", user: "inflexa", password: "inflexa" };
+                expect(writeComposeFile(conn, "cliproxy")._unsafeUnwrapErr()).toEqual({ type: "data_root_conflict", message });
+                expect((await compose.composeDown(runtimes.docker))._unsafeUnwrapErr()).toEqual({ type: "data_root_conflict", message });
+                expect(calls).toEqual([]);
+                expect(statSync(env.composeFilePath).mode & 0o777).toBe(0o000);
+            } finally {
+                chmodSync(env.composeFilePath, 0o600);
+            }
+            expect(readFileSync(env.composeFilePath, "utf8")).toBe(text);
+        },
+    );
+
+    test("a compose file of exactly 64 KiB with the own name line passes the check and the write", () => {
+        writeCompose(ownFileOfSize(64 * 1024));
+        expect(statSync(env.composeFilePath).size).toBe(65536);
+        expect(compose.composeFileConflict()).toBeNull();
+        const conn = { host: "localhost", port: 8434, database: "inflexa", user: "inflexa", password: "inflexa" };
+        writeComposeFile(conn, "cliproxy")._unsafeUnwrap();
+        expect(readFileSync(env.composeFilePath, "utf8")).toContain(`\nname: "${OWN_NAME}"\nservices:\n`);
+    });
+
+    test("postgresRootConflict with the file of the same name goes on to the engine inspect, as before", async () => {
+        writeCompose(`name: "${OWN_NAME}"\nservices:\n`);
+        const calls = recordEngine();
+        expect(await compose.postgresRootConflict(runtimes.docker)).toBeNull();
+        expect(calls).toHaveLength(1);
+        expect(calls[0]?.slice(0, 2)).toEqual(["container", "inspect"]);
     });
 });

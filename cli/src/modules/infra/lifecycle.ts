@@ -3,7 +3,7 @@ import { rmSync } from "node:fs";
 import { ensureRuntime, resolveConnectionMode, resolvePostgresConfig } from "../../lib/config.ts";
 import { env } from "../../lib/env.ts";
 import { promptText } from "../../lib/cli.ts";
-import { composeDown, composeAvailable, composeMissingMessage, postgresDataLocation, removePostgresVolume } from "./compose.ts";
+import { composeDown, composeFileConflict, composeAvailable, composeMissingMessage, postgresDataLocation, removePostgresVolume } from "./compose.ts";
 import { ensureProxyReady } from "./setup.ts";
 
 // `inflexa up` / `inflexa down` — explicit lifecycle commands for the infra
@@ -16,6 +16,13 @@ import { ensureProxyReady } from "./setup.ts";
  * the caller sets the exit code.
  */
 export async function up(): Promise<boolean> {
+    // Before `ensureRuntime`, which can write the runtime pin to config.json.
+    const conflict = composeFileConflict();
+    if (conflict !== null) {
+        console.error(`\n  ${conflict}\n`);
+        return false;
+    }
+
     const rtResult = await ensureRuntime();
     if (rtResult.isErr()) {
         console.error(`\n  ${rtResult.error.message}\n`);
@@ -45,6 +52,14 @@ export async function up(): Promise<boolean> {
 
 /** `inflexa down` — stop the infra containers, optionally delete data. */
 export async function down(options: { deleteData: boolean }): Promise<void> {
+    // Before `ensureRuntime`, which can write the runtime pin to config.json.
+    const conflict = composeFileConflict();
+    if (conflict !== null) {
+        console.error(`\n  ${conflict}\n`);
+        process.exitCode = 1;
+        return;
+    }
+
     const rtResult = await ensureRuntime();
     if (rtResult.isErr()) {
         console.error(`\n  ${rtResult.error.message}\n`);

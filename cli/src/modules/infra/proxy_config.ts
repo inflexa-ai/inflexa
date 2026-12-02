@@ -182,7 +182,7 @@ function managementBlock(key: string): string {
  */
 export function proxyConfig(apiKey: string, managementKey: string): string {
     return `host: ""
-port: ${env.cliproxyPort}
+port: ${env.cliproxyContainerPort}
 auth-dir: "${CONTAINER_AUTH_DIR}"
 api-keys:
   - "${apiKey}"

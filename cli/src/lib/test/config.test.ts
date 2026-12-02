@@ -10,6 +10,7 @@ import {
     browserModeOf,
     describeConfigReadError,
     ensureRuntime,
+    postgresPortOf,
     readConfig,
     readConfigForWrite,
     readConfigResult,
@@ -295,6 +296,39 @@ describe("readConfig — embedding block", () => {
     test("an absent embedding block still defaults to off", () => {
         writeRawConfig(JSON.stringify({ telemetry: false }));
         expect(readConfig().embedding.mode).toBe("off");
+    });
+});
+
+// A pure rule over three inputs, so each row of its truth table is a call. The ports differ per role: the channel port
+// 8434 (the dev default), the port of the variable 9534, a custom persisted port 5433, and the reserved production port 8432.
+describe("postgresPortOf", () => {
+    const CHANNEL_PORT = 8434;
+    const VARIABLE_PORT = 9534;
+
+    test("the variable wins over a persisted custom port (scenario: The variable wins over the file)", () => {
+        expect(postgresPortOf(5433, VARIABLE_PORT, true)).toBe(VARIABLE_PORT);
+    });
+
+    test("the variable wins over a persisted reserved port", () => {
+        expect(postgresPortOf(8432, VARIABLE_PORT, true)).toBe(VARIABLE_PORT);
+        expect(postgresPortOf(8434, VARIABLE_PORT, true)).toBe(VARIABLE_PORT);
+    });
+
+    test("the variable is the port when the file persists none", () => {
+        expect(postgresPortOf(undefined, VARIABLE_PORT, true)).toBe(VARIABLE_PORT);
+    });
+
+    test("without the variable, a persisted custom port wins over the channel port (scenario: Partial override keeps unset defaults)", () => {
+        expect(postgresPortOf(5433, CHANNEL_PORT, false)).toBe(5433);
+    });
+
+    test("without the variable, a persisted reserved port gives the channel port (scenario: A frozen default self-heals at resolve time from either channel)", () => {
+        expect(postgresPortOf(8432, CHANNEL_PORT, false)).toBe(CHANNEL_PORT);
+        expect(postgresPortOf(8434, CHANNEL_PORT, false)).toBe(CHANNEL_PORT);
+    });
+
+    test("without the variable and without a persisted port, the channel port is the port", () => {
+        expect(postgresPortOf(undefined, CHANNEL_PORT, false)).toBe(CHANNEL_PORT);
     });
 });
 

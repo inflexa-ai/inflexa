@@ -5,7 +5,7 @@ import { isAbsolute, join } from "node:path";
 import { Result } from "neverthrow";
 import { z } from "zod";
 
-import { isAsciiDigits } from "./text.ts";
+import { ASCII_DIGITS, ASCII_LOWERCASE, consistsOf, isAsciiDigits, isPrintableAscii } from "./text.ts";
 
 /**
  * True when this process is a `bun test` run whose sandbox preload never executed — the one condition
@@ -408,6 +408,106 @@ export function stackPorts(channel: string | undefined): StackPorts {
         : { cliproxy: 8317, postgres: 8432, searxng: 28437, server: 8431 };
 }
 
+/** The variables that move a dev stack. A production build never reads them. */
+const stackPortVars: readonly (readonly [keyof StackPorts, string])[] = [
+    ["cliproxy", "INFLEXA_CLIPROXY_PORT"],
+    ["postgres", "INFLEXA_POSTGRES_PORT"],
+    ["searxng", "INFLEXA_SEARXNG_PORT"],
+    ["server", "INFLEXA_SERVER_PORT"],
+];
+
+/** The variable that names a dev stack: the compose project, the prefix of the containers, the network, and the Postgres volume. */
+const stackNameVar = "INFLEXA_STACK_NAME";
+
+/** The name of the stack of a production build. A dev variable cannot take it, nor a port of {@link stackPorts} for production. */
+const PRODUCTION_STACK_NAME = "inflexa";
+
+/** The name of the stack of a build that sets no {@link stackNameVar}. */
+const DEFAULT_DEV_STACK_NAME = "inflexa-dev";
+
+/** A bound on a value of the environment. Each container, network, and volume name carries the name, thus 64 is ample. */
+const STACK_NAME_MAX_LENGTH = 64;
+
+/** The compose project name rule, which also holds for a container, a network, and a volume name. */
+export function isStackName(text: string): boolean {
+    return text.length <= STACK_NAME_MAX_LENGTH && consistsOf(text, ASCII_LOWERCASE + ASCII_DIGITS + "-_", ASCII_LOWERCASE + ASCII_DIGITS);
+}
+
+/**
+ * `value` as a JSON string with each character outside printable ASCII written as `\u{hex}`. The value comes from the
+ * environment or a `cli/.env`, and a terminal acts on DEL, a C1 control such as CSI, and a bidi mark in an error line.
+ */
+export function printable(value: string): string {
+    let out = "";
+    for (const char of JSON.stringify(value)) {
+        out += isPrintableAscii(char) ? char : `\\u{${(char.codePointAt(0) ?? 0).toString(16)}}`;
+    }
+    return out;
+}
+
+/** The resolved stack of this process. See {@link stackSettings}. */
+export type StackSettings = {
+    /** The host ports of the stack: the channel defaults, with each valid variable of a dev build over them. */
+    readonly ports: StackPorts;
+    /** The compose project name, and the prefix of the container, the network, and the volume names. */
+    readonly name: string;
+    /** True when {@link stackPortVars} named the Postgres port, which then wins over `postgres.port` of the config file. */
+    readonly postgresPortFromEnv: boolean;
+    /** The first bad variable, or `null`. The entry point refuses each command when it is set. A field with a bad value holds its default. */
+    readonly error: string | null;
+};
+
+/**
+ * The stack of a process from the channel and the variables `vars`. A production build ignores `vars`, thus a stray
+ * variable never stops or moves a release. A dev build takes each variable that is set and not empty.
+ *
+ * A bad value is an error and never a fall back to the default: the default name is the name of the base stack, and
+ * `docker compose up` with that name replaces its containers. The entry point reports {@link StackSettings.error}
+ * before it runs a command, the same as for a bad data root.
+ */
+export function stackSettings(channel: string | undefined, vars: Record<string, string | undefined>): StackSettings {
+    const defaults = stackPorts(channel);
+    if (!isDevelopmentBuild(channel)) return { ports: defaults, name: PRODUCTION_STACK_NAME, postgresPortFromEnv: false, error: null };
+
+    const errors: string[] = [];
+    const bad = (name: string, value: string, rule: string): void => {
+        const shown =
+            value.length > STACK_NAME_MAX_LENGTH ? `${printable(value.slice(0, STACK_NAME_MAX_LENGTH))} (${value.length} characters)` : printable(value);
+        errors.push(`${name} is ${shown}, which is ${rule}. Set it to a valid value, or unset it.`);
+    };
+    const ports: Record<keyof StackPorts, number> = { ...defaults };
+    let postgresPortFromEnv = false;
+    const productionPorts = Object.values(stackPorts("production"));
+    for (const [key, name] of stackPortVars) {
+        const value = vars[name];
+        if (value === undefined || value === "") continue;
+        const port = isAsciiDigits(value) ? Number(value) : NaN;
+        if (!(port >= 1 && port <= 65535)) {
+            bad(name, value, "not a port number from 1 to 65535");
+            continue;
+        }
+        if (productionPorts.includes(port)) {
+            bad(name, value, "a port of the production stack");
+            continue;
+        }
+        ports[key] = port;
+        if (key === "postgres") postgresPortFromEnv = true;
+    }
+    let name = DEFAULT_DEV_STACK_NAME;
+    const nameValue = vars[stackNameVar];
+    if (nameValue !== undefined && nameValue !== "") {
+        if (nameValue === PRODUCTION_STACK_NAME) bad(stackNameVar, nameValue, "the name of the production stack");
+        else if (isStackName(nameValue)) name = nameValue;
+        else
+            bad(
+                stackNameVar,
+                nameValue,
+                `not a compose project name (at most ${STACK_NAME_MAX_LENGTH} lowercase letters, digits, \`-\`, and \`_\`, starting with a letter or a digit)`,
+            );
+    }
+    return { ports, name, postgresPortFromEnv, error: errors[0] ?? null };
+}
+
 /**
  * The Postgres host ports RESERVED as channel defaults — production 8432 and dev 8434, the two values
  * {@link stackPorts} hands out. NEITHER may ever live in `config.json` as an explicit choice: the file is
@@ -504,9 +604,13 @@ export const dataRoot: DataRoot = Object.freeze(
     }),
 );
 
-// The stack's ports and paths, each derived ONCE from the baked channel for the frozen env below.
-const stack = stackPorts(bakedEnv.buildChannel);
+// The stack's ports, name, and paths, each derived ONCE from the baked channel for the frozen env below.
+const stackConfig = stackSettings(bakedEnv.buildChannel, process.env);
+const stack = stackConfig.ports;
 const stackDirs = stackPaths(dataRoot.path, dataRoot.defaultPath, bakedEnv.buildChannel);
+
+/** Why a variable of the stack is refused, or `null`. The entry point refuses each command when it is set. See {@link stackSettings}. */
+export const stackError: string | null = stackConfig.error;
 
 export const env = Object.freeze({
     /** The data root of Inflexa (see {@link dataRoot}): the database, the logs, the package store, and the server files are in it. */
@@ -638,9 +742,18 @@ export const env = Object.freeze({
      * user-overridable; the URLs interpolate the derived port so a channel switch moves all three together.
      */
     cliproxyPort: stack.cliproxy,
+    /**
+     * The port that the proxy listens on inside its container: the channel default, whatever the host port is. The
+     * config file of the proxy is written one time, thus it must not hold a port that a variable moves.
+     */
+    cliproxyContainerPort: stackPorts(bakedEnv.buildChannel).cliproxy,
     cliproxyBaseUrl: `http://localhost:${stack.cliproxy}`, // human-facing, no /v1
     cliproxyApiUrl: `http://localhost:${stack.cliproxy}/v1`, // chat backend endpoint
     postgresPort: stack.postgres,
+    /** True when `INFLEXA_POSTGRES_PORT` names {@link env.postgresPort}. See {@link StackSettings.postgresPortFromEnv}. */
+    postgresPortFromEnv: stackConfig.postgresPortFromEnv,
+    /** The compose project name and the prefix of the container, the network, and the volume names. See {@link StackSettings.name}. */
+    stackName: stackConfig.name,
     /**
      * SearXNG networking — the channel-aware port of {@link StackPorts.searxng} and the base URL the
      * harness conversation deps receive (`web_search` reads it). Excluded from envDoc/--help like the
@@ -802,7 +915,10 @@ export const envDoc: Readonly<
             | "cliproxyPort"
             | "cliproxyBaseUrl"
             | "cliproxyApiUrl"
+            | "cliproxyContainerPort"
             | "postgresPort"
+            | "postgresPortFromEnv"
+            | "stackName"
             | "searxngPort"
             | "searxngBaseUrl"
             | "serverPort"

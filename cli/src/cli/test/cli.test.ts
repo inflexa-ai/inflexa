@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { env } from "../../lib/env.ts";
@@ -11,6 +12,8 @@ import { freshDb } from "../../test_support/db.ts";
 import { assertTestSandbox } from "../../test_support/sandbox.ts";
 import { startTestServer } from "../../test_support/server.ts";
 import { isAsciiDigits } from "../../lib/text.ts";
+import { parsedJson } from "../../test_support/json.ts";
+import { z } from "zod";
 
 // e2e of the commander registry surface — help text and the error/exit-code contract. No DB needed:
 // --help exits before any action, and unknown option/command errors during parse.
@@ -289,6 +292,86 @@ describe("inflexa help & usage (e2e)", () => {
             expect(result.stderr).toContain('--depth must be a positive integer, got "0".');
         } finally {
             await server.stop();
+        }
+    });
+});
+
+// The five variables of a dev stack. `src/index.ts` refuses a bad value before it runs any command, so `help env`
+// (no server, no container, no network) shows the check. A valid value runs the command as usual.
+describe("the variables of a dev stack at the entry point (e2e)", () => {
+    const STACK_VARS = ["INFLEXA_SERVER_PORT", "INFLEXA_CLIPROXY_PORT", "INFLEXA_POSTGRES_PORT", "INFLEXA_SEARXNG_PORT", "INFLEXA_STACK_NAME"] as const;
+    const VALID_VALUES = {
+        INFLEXA_SERVER_PORT: "9536",
+        INFLEXA_CLIPROXY_PORT: "9418",
+        INFLEXA_POSTGRES_PORT: "9534",
+        INFLEXA_SEARXNG_PORT: "29538",
+        INFLEXA_STACK_NAME: "inflexa-b",
+    };
+    // One port variable and the name are enough here: `stackSettings` has its own tests for each variable, and this
+    // proves that the entry point refuses the error of either kind. Each CLI start costs about a second.
+    const BAD_VALUES: ReadonlyArray<readonly [string, string, string]> = [
+        ["INFLEXA_SERVER_PORT", "abc", " (scenario: A bad port stops the command)"],
+        ["INFLEXA_STACK_NAME", "Bad Name", ""],
+    ];
+
+    for (const [variable, bad, serverScenario] of BAD_VALUES) {
+        test(`${variable}="${bad}" stops each command, and the error names the variable (scenario: A bad value stops the command)${serverScenario}`, async () => {
+            const result = await runCliAsync(["help", "env"], { env: { [variable]: bad } });
+            expect(result.exitCode).toBe(1);
+            expect(result.stderr).toContain(`${variable} is ${JSON.stringify(bad)}, which is not a `);
+            expect(result.stderr).toContain("Set it to a valid value, or unset it.");
+            expect(result.stdout).not.toContain("Paths:");
+        });
+    }
+
+    test("a production value stops each command of a dev build, and the error names the variable and the production stack (scenario: A production value is refused)", async () => {
+        for (const [variable, value, rule] of [
+            ["INFLEXA_STACK_NAME", "inflexa", "the name of the production stack"],
+            ["INFLEXA_POSTGRES_PORT", "8432", "a port of the production stack"],
+        ] as const) {
+            const result = await runCliAsync(["help", "env"], { env: { [variable]: value } });
+            expect(result.exitCode, variable).toBe(1);
+            expect(result.stderr, variable).toContain(`${variable} is "${value}", which is ${rule}. Set it to a valid value, or unset it.`);
+            expect(result.stdout, variable).not.toContain("Paths:");
+        }
+    });
+
+    test("a valid value of each variable runs the command as usual", async () => {
+        const result = await runCliAsync(["help", "env"], { env: VALID_VALUES });
+        expect(result.exitCode).toBe(0);
+        expect(result.stderr).toBe("");
+        expect(result.stdout).toContain("Paths:");
+    });
+
+    test("a production build does not check the variables (scenario: A production build does not check the variables)", async () => {
+        const result = await runCliAsync(["--version"], {
+            env: { INFLEXA_BUILD_CHANNEL: "production", INFLEXA_STACK_NAME: "Bad Name", INFLEXA_SERVER_PORT: "abc" },
+        });
+        expect(result.exitCode).toBe(0);
+        expect(result.stderr).toBe("");
+        expect(versionPrefix(result.stdout.trim())).not.toBe("");
+    });
+
+    // A clone keeps real values in `cli/.env`, and Bun loads that file for each child. A variable that is set, even to
+    // an empty value, stays as set. The preload empties the five variables for this reason (src/test_support/preload.ts).
+    // The directory of the child holds its own `.env`, thus the test does not depend on the `.env` of the clone.
+    test("a child of the test run sees the five variables empty, though a `.env` file of its directory sets them", async () => {
+        const dir = mkdtempSync(join(tmpdir(), "inflexa-dotenv-"));
+        try {
+            writeFileSync(join(dir, ".env"), STACK_VARS.map((name) => `${name}=from-dotenv`).join("\n") + "\n");
+            const script = `console.log(JSON.stringify(${JSON.stringify(STACK_VARS)}.map((name) => Bun.env[name] ?? null)))`;
+            const valuesSchema = z.array(z.string().nullable());
+            const proc = Bun.spawn([process.execPath, "-e", script], { cwd: dir, env: { ...Bun.env }, stdout: Bun.file(join(dir, "out")), stderr: "ignore" });
+            expect(await proc.exited).toBe(0);
+            expect(parsedJson(await Bun.file(join(dir, "out")).text(), valuesSchema)).toEqual(STACK_VARS.map(() => ""));
+
+            // The control: with the variables absent, the same child reads the `.env` file, so the check above is not vacuous.
+            const bare = Object.fromEntries(Object.entries(Bun.env).filter(([name]) => !STACK_VARS.some((stackVar) => stackVar === name)));
+            const control = Bun.spawn([process.execPath, "-e", script], { cwd: dir, env: bare, stdout: Bun.file(join(dir, "out2")), stderr: "ignore" });
+            expect(await control.exited).toBe(0);
+            expect(parsedJson(await Bun.file(join(dir, "out2")).text(), valuesSchema)).toEqual(STACK_VARS.map(() => "from-dotenv"));
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
         }
     });
 });
