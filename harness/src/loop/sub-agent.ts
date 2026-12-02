@@ -26,7 +26,8 @@ import type { ChatFrame, ChatPartFrame } from "../contracts/chat-events.js";
 import type { PauseWaiter, WorkKind, PausePart } from "../contracts/chat-parts.js";
 import { DATA_PROFILE_RUN_LITERAL } from "../contracts/data-profile.js";
 import { createSubAgentActivityTracker } from "../contracts/subagent-activity.js";
-import type { ToolContext } from "../tools/define-tool.js";
+import type { BackgroundSummary, ToolContext } from "../tools/define-tool.js";
+import type { ChatDataPart } from "./types.js";
 import { createCallLock } from "./call-lock.js";
 import { CHAT_STREAM_KEY, createTurnStreamWriter, SUB_AGENT_DETACHED_PART, SUB_AGENT_STREAM_PART } from "./chat-stream.js";
 import {
@@ -71,6 +72,8 @@ export type SubAgentCall<P> = {
 export type SubAgentOptions<R> = {
     /** The text of the `call.done` item of a promoted call. Absent: the JSON of the result. */
     readonly summaryOf?: (result: R) => string;
+    /** The display parts of the end of a promoted call, which the turn that reports the end shows. Absent: none. */
+    readonly partsOf?: (result: R) => readonly ChatDataPart[];
 };
 
 export type SubAgentBody<P, R> = (call: SubAgentCall<P>) => Promise<R>;
@@ -269,7 +272,8 @@ export function registerSubAgent<P, R>(name: string, body: SubAgentBody<P, R>, p
                 await writer.settle();
                 await closeDurableStream(CHAT_STREAM_KEY, "stop");
                 const end: ChildEnd<R> = { result, turnUsage, activity };
-                await report({ outcome: "ok", summary: { text: options?.summaryOf?.(result) ?? JSON.stringify(result ?? null) } }, { kind: "done", end });
+                const summary: BackgroundSummary = { text: options?.summaryOf?.(result) ?? JSON.stringify(result ?? null), parts: options?.partsOf?.(result) };
+                await report({ outcome: "ok", summary }, { kind: "done", end });
                 return end;
             } catch (err) {
                 // A child that ends on an error with no message sent, also when its end step throws, still ends the wait of its parent.

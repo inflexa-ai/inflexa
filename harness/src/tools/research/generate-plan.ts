@@ -44,8 +44,6 @@ import { ok, type Result } from "neverthrow";
 import { beginInstanceTurn, MAX_LATE_ROUNDS, type AgentInstances } from "../../agents/instances.js";
 import { agentReportSummary } from "../../inbox/agent-kinds.js";
 import type { AgentRole } from "../agents.js";
-import { putCallPart } from "../../background/call-parts.js";
-import { toChatFrame } from "../../contracts/chat-frame.js";
 import { readInstance } from "../../state/agent-instances.js";
 import type { Pool } from "pg";
 import { z } from "zod";
@@ -58,7 +56,7 @@ import { composeSystemPrompt } from "../../agents/system-prompt.js";
 import { DEFAULT_SALVAGE_REQUESTS, runWithSalvage, type LoopStep, type SalvagedResult } from "../../loop/run-loop.js";
 import type { SubAgentRegistrar } from "../../loop/sub-agent.js";
 import type { ToolOutputStore } from "../../loop/tool-output.js";
-import type { AgentDefinition, LoopMessage } from "../../loop/types.js";
+import type { AgentDefinition, ChatDataPart, LoopMessage } from "../../loop/types.js";
 import { forSubAgent, scopeResource } from "../../auth/types.js";
 import { effectiveDeadlineMs, type ChatProvider } from "../../providers/types.js";
 import type { UsageRecorder } from "../../billing/usage-recorder.js";
@@ -1239,6 +1237,8 @@ type ShapedOutcome = {
  */
 type PlannerResult = PlanningAgentOutput & {
     readonly claimViews?: readonly ClaimView[];
+    /** The plan that the plan of the result revises. */
+    readonly parentPlanId?: string;
 };
 
 /**
@@ -1453,7 +1453,7 @@ export function createPlannerRole(deps: GeneratePlanDeps, registerSubAgent: SubA
     const baseLogger = (deps.logger ?? createNoopLogger()).named("generate-plan");
     const plan = registerSubAgent<PlannerPayload, PlannerResult>(
         PLANNER_AGENT_ID,
-        async ({ payload: input, ctx, loop, durably, patched, call }) => {
+        async ({ payload: input, ctx, loop, durably, patched }) => {
             const analysisId = scopeResource(ctx.session.scope).resourceId;
             // Bound per invocation: `analysisId` comes from the call-time session, not from
             // the construction-time deps the factory closes over.
@@ -1515,18 +1515,7 @@ export function createPlannerRole(deps: GeneratePlanDeps, registerSubAgent: SubA
                 if (turn === undefined) return { done: result };
                 const ended = await turn.end({ ...end, reportRef: result.event === "plan_complete" ? result.planId : undefined }, round);
                 if ("late" in ended) return { late: ended.late };
-                const reported: PlannerResult = { ...result, from: turn.instance.handle, generation: ended.generation };
-                // The call moved to the background at once, thus the card of the plan goes to the channel of the call.
-                if (call !== undefined && reported.event === "plan_complete" && reported.planId !== undefined && reported.plan !== undefined) {
-                    const card = planCardOf({
-                        planId: reported.planId,
-                        plan: { ...hydratePlanSteps(reported.plan), claims: reported.claimViews },
-                        parentPlanId: parentPlanId ?? null,
-                    });
-                    const frame = card === null ? null : toChatFrame({ type: "data-plan", source: ctx.session.provenance, data: card }, ctx.session.provenance);
-                    if (frame !== null)
-                        await durably("planner.card", async () => unwrapOrThrow(await putCallPart(deps.pool, call.threadId, call.callId, 0, frame)));
-                }
+                const reported: PlannerResult = { ...result, from: turn.instance.handle, generation: ended.generation, parentPlanId };
                 return { done: reported };
             };
 
@@ -1813,7 +1802,7 @@ export function createPlannerRole(deps: GeneratePlanDeps, registerSubAgent: SubA
                 conversation = [...conversation, ...newMessages, ...late];
             }
         },
-        { summaryOf: (result) => reportOfResult(result) },
+        { summaryOf: (result) => reportOfResult(result), partsOf: planPartsOf },
     );
     /** A planner with no instance runs in the call, and the call shows the card of its plan. */
     const directPlan = async (input: PlannerStart, ctx: ToolContext): Promise<GeneratePlanOutput> => {
@@ -1846,8 +1835,22 @@ function reportOfResult(result: PlannerResult): string {
     return result.from === undefined || result.generation === undefined ? view : agentReportSummary(result.from, result.generation, view);
 }
 
+/**
+ * The card of the plan of a planner instance. The turn of the chat that reports the end of the planner shows it, not the
+ * call that started the planner.
+ */
+function planPartsOf(result: PlannerResult): ChatDataPart[] {
+    if (result.event !== "plan_complete" || result.planId === undefined || result.plan === undefined) return [];
+    const card = planCardOf({
+        planId: result.planId,
+        plan: { ...hydratePlanSteps(result.plan), claims: result.claimViews },
+        parentPlanId: result.parentPlanId ?? null,
+    });
+    return card === null ? [] : [{ type: "data-plan", data: card }];
+}
+
 /** What the model reads of a planner result: no claim views, and the outline of the plan. */
 function modelViewOf(result: PlannerResult): GeneratePlanOutput {
-    const { claimViews: _views, ...output } = result;
+    const { claimViews: _views, parentPlanId: _parent, ...output } = result;
     return { ...output, plan: output.plan === undefined ? undefined : planOutline(output.plan) };
 }
