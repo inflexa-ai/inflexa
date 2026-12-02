@@ -5,7 +5,7 @@
  */
 
 import { CALL_ITEM_PRIORITY } from "../background/kinds.js";
-import { agentHeader } from "./agent-kinds.js";
+import { fromAgentItem } from "./agent-kinds.js";
 import type { ItemPayload } from "./items.js";
 import type { KindEntry } from "./kinds.js";
 
@@ -94,7 +94,7 @@ export const RUN_AGENT_KINDS: Readonly<Record<RunAgentItemKind, KindEntry>> = {
     "agent.report": entry({
         idOf: (payload) => `agent.report:${textOf(payload.instance)}:${textOf(payload.generation)}`,
         wakes: () => true,
-        render: (item) => `${agentHeader(item)}\n${textOf(item.payload.text)}`,
+        render: (item) => fromAgentItem(item, "report", textOf(item.payload.text)),
         display: (item) => ({ title: `${textOf(item.payload.from)} reports`, detail: textOf(item.payload.text) }),
     }),
 };
