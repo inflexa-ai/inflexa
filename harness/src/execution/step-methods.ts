@@ -21,8 +21,8 @@ export type StepMethodsTemplate = {
     id: string;
     version: string;
     label: string;
-    /** The catalog method that the script runs. */
-    method: { id: string; label: string };
+    /** The catalog method that the script runs. Absent for a custom template with no catalog method. */
+    method?: { id: string; label: string };
     /** How the installed packages matched the pins of the template (`exact`, `compatible`, and the others). */
     environmentMatch?: string;
     /** The script path inside the step directory, for example `tpl-edger-ql.R`. */

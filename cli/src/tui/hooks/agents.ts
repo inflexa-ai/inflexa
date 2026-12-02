@@ -26,10 +26,7 @@ export function isAgentTool(toolName: string): boolean {
  * The agent that a call of the chat agent names, from the detail of the call: `<role>: <brief>` for a start, and
  * `<handle>: <message>` for a send. A start names the role, because the handle of a new agent comes with its report.
  */
-export function agentTargetOf(part: {
-    readonly toolName: string;
-    readonly detail?: string;
-}): { readonly start: boolean; readonly name: string } | undefined {
+export function agentTargetOf(part: { readonly toolName: string; readonly detail?: string }): { readonly start: boolean; readonly name: string } | undefined {
     if (!isAgentTool(part.toolName)) return undefined;
     const name = (part.detail ?? "").split(":", 1)[0]?.trim() ?? "";
     return { start: part.toolName === START_AGENT_TOOL, name: name === "" ? "agent" : name };
@@ -42,15 +39,24 @@ export function isRunAgentHandle(handle: string): boolean {
     return handle.startsWith(RUN_AGENT_HANDLE_PREFIX);
 }
 
-const REPORT_HEADER_START = "[from ";
-const REPORT_HEADER_KIND = ", report";
+/** The opening of the tag of a report, and of the header of a report that a transcript stored before the tag. */
+const REPORT_HEADS = [
+    { start: '<from agent="', end: '" kind="report"' },
+    { start: "[from ", end: ", report" },
+] as const;
 
-/** The handle of the agent whose report a text carries, from the header of the report, for example `[from planner-2, report, generation 1]`. */
+/**
+ * The handle of the agent whose report a text carries, from the tag of the report, for example
+ * `<from agent="planner-2" kind="report" generation="1">`, or from the header `[from planner-2, report, generation 1]` of a stored report.
+ */
 export function reporterOf(text: string): string | undefined {
-    const start = text.indexOf(REPORT_HEADER_START);
-    if (start === -1) return undefined;
-    const end = text.indexOf(REPORT_HEADER_KIND, start);
-    return end === -1 ? undefined : text.slice(start + REPORT_HEADER_START.length, end);
+    for (const head of REPORT_HEADS) {
+        const start = text.indexOf(head.start);
+        if (start === -1) continue;
+        const end = text.indexOf(head.end, start);
+        if (end !== -1) return text.slice(start + head.start.length, end);
+    }
+    return undefined;
 }
 
 /** How long an idle agent stays in the rail after the newest activity of the agents of the thread. */
@@ -65,10 +71,7 @@ export function railAgents(list: readonly AgentInstance[]): {
     readonly earlier: number;
 } {
     const newest = Math.max(...list.map((agent) => Date.parse(agent.lastActiveAt)));
-    const shown = list.filter(
-        (agent) =>
-            agent.state !== "idle" || newest - Date.parse(agent.lastActiveAt) <= RECENT_AGENT_MS,
-    );
+    const shown = list.filter((agent) => agent.state !== "idle" || newest - Date.parse(agent.lastActiveAt) <= RECENT_AGENT_MS);
     return { shown, earlier: list.length - shown.length };
 }
 
@@ -102,10 +105,7 @@ export function clearAgentInstances(): void {
 /** The read of the agent list. Tests replace it. */
 export type AgentsOpts = {
     /** `GET {T}/agents`. Real: {@link fetchAgents}. */
-    readonly fetchAgents: (
-        analysisId: string,
-        threadId: string,
-    ) => ResultAsync<AgentList, ClientError>;
+    readonly fetchAgents: (analysisId: string, threadId: string) => ResultAsync<AgentList, ClientError>;
 };
 
 export const DEFAULT_AGENTS_OPTS: AgentsOpts = {
@@ -116,20 +116,12 @@ export const DEFAULT_AGENTS_OPTS: AgentsOpts = {
  * Read the agent instances of the open thread again. A failed read keeps the list that the rail shows. A read that a
  * newer read or a swap outlived writes nothing.
  */
-export async function refreshAgentInstances(
-    analysisId: string,
-    threadId: string,
-    opts: AgentsOpts = DEFAULT_AGENTS_OPTS,
-): Promise<void> {
+export async function refreshAgentInstances(analysisId: string, threadId: string, opts: AgentsOpts = DEFAULT_AGENTS_OPTS): Promise<void> {
     const mine = ++latestRead;
     (await opts.fetchAgents(analysisId, threadId)).match(
         (list) => {
             if (mine === latestRead) setInstances(list.agents);
         },
-        (e) =>
-            getLogger("chat").debug(
-                { threadId, err: describeClientError(e) },
-                "the agent instances of the thread could not be read",
-            ),
+        (e) => getLogger("chat").debug({ threadId, err: describeClientError(e) }, "the agent instances of the thread could not be read"),
     );
 }

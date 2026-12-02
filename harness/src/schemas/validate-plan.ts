@@ -18,7 +18,7 @@ import { parseQuery, type ParseQueryError } from "../sandbox/package-identity.js
 import { isLabelValue } from "../sandbox/labels.js";
 import { isSafeId, SYNTHESIS_STEP_ID } from "../workspace/paths.js";
 import { slugify } from "../lib/slug.js";
-import { isTemplateStep, type AnalysisPlan, type AnalysisStep } from "./workflow-state.js";
+import { isTemplateStep, stepTemplateOf, type AnalysisPlan, type AnalysisStep } from "./workflow-state.js";
 
 /**
  * Reserved step-id names. {@link SYNTHESIS_STEP_ID} is the run-phase ledger row `executeAnalysis`
@@ -179,8 +179,8 @@ export function validatePlan(plan: AnalysisPlan): ValidationResult {
     // 9. A template step names the template that its agent runs. A template on an open step does nothing: its
     //    agent writes its own scripts, and a stored plan from before the kinds reads this way.
     for (const step of plan.steps) {
-        if (isTemplateStep(step) && step.grounding?.template === undefined) {
-            errors.push(`Step "${step.id}" is a template step and names no template — set grounding.template, or make the step open`);
+        if (isTemplateStep(step) && stepTemplateOf(step) === undefined) {
+            errors.push(`Step "${step.id}" is a template step and names no template — set template, or make the step open`);
         }
     }
 

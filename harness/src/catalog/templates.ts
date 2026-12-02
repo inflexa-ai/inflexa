@@ -1,0 +1,70 @@
+import type { TemplateContract } from "../tools/knowledge/client.js";
+
+export const CUSTOM_TEMPLATE_PREFIX = "custom/";
+
+// oxlint-disable-next-line eslint-js/no-restricted-syntax -- a template id is a lowercase slug of letters, digits, and hyphens, usable as a folder name and script basename.
+export const TEMPLATE_ID_RE = /^[a-z0-9][a-z0-9-]*$/;
+
+// oxlint-disable-next-line eslint-js/no-restricted-syntax -- a knowledge method catalog id has the form M-dddd.
+export const METHOD_ID_RE = /^M-\d{4}$/;
+
+// oxlint-disable-next-line eslint-js/no-restricted-syntax -- a custom template ref carries custom/<slug>@<positive-integer>.
+const CUSTOM_REF_RE = /^custom\/([a-z0-9][a-z0-9-]*)@([1-9]\d*)$/;
+
+export type TemplateSourceKind = "custom" | "knowledge";
+
+export type ParsedCustomTemplateRef = {
+    readonly id: string;
+    readonly version: number;
+};
+
+export function isCustomTemplateRef(ref: string): boolean {
+    return ref.startsWith(CUSTOM_TEMPLATE_PREFIX);
+}
+
+export function templateSourceOf(ref: string): TemplateSourceKind {
+    return isCustomTemplateRef(ref) ? "custom" : "knowledge";
+}
+
+export function parseCustomTemplateRef(ref: string): ParsedCustomTemplateRef | undefined {
+    const match = CUSTOM_REF_RE.exec(ref);
+    if (!match) return undefined;
+    const id = match[1];
+    const version = Number(match[2]);
+    if (id === undefined || !Number.isSafeInteger(version) || version < 1) return undefined;
+    return { id, version };
+}
+
+export function formatCustomTemplateRef(id: string, version: number): string {
+    return `${CUSTOM_TEMPLATE_PREFIX}${id}@${version}`;
+}
+
+export type CustomTemplateSummary = {
+    readonly id: string;
+    readonly version: number;
+    readonly label: string;
+    readonly description: string;
+    readonly language: "R" | "python";
+    readonly realizes: readonly string[];
+    readonly packages: readonly string[];
+    readonly notes?: string;
+};
+
+export type CustomTemplateVersion = CustomTemplateSummary & {
+    readonly contract: TemplateContract;
+    readonly entrypoint: string;
+    readonly script: string;
+    readonly files: Readonly<Record<string, string>>;
+};
+
+export type TemplateCatalog = {
+    readonly list: () => Promise<readonly CustomTemplateSummary[]>;
+    readonly get: (id: string, version: number) => Promise<CustomTemplateVersion | undefined>;
+    readonly pin: (id: string, version: number) => Promise<void>;
+};
+
+export const EMPTY_TEMPLATE_CATALOG: TemplateCatalog = {
+    list: () => Promise.resolve([]),
+    get: () => Promise.resolve(undefined),
+    pin: () => Promise.resolve(),
+};

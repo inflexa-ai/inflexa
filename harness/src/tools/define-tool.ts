@@ -232,6 +232,8 @@ export type Tool<Input = unknown, Output = unknown> = {
     readonly resultCap?: number;
     /** See {@link ToolDefinition.inline}. */
     readonly inline?: boolean;
+    /** See {@link ToolDefinition.backgroundable}. */
+    readonly backgroundable?: boolean;
     /** See {@link ToolDefinition.summarize}. Absent when the tool takes the cut model view of its output. */
     summarize?(output: Output): BackgroundSummary;
     execute(input: Input, ctx: ToolContext): Promise<Result<Output, ToolError>>;
@@ -379,6 +381,13 @@ export type ToolDefinition<Schema extends z.ZodType<z.output<Schema>>, Output, O
      */
     readonly inline?: boolean;
     /**
+     * The model can start a call of the tool in the background, with the input field `background`, in a turn that has
+     * background calls. The call then gets its placeholder at once, and its end comes as a notification. The field is
+     * not part of the input schema: the loop adds it to the schema that the model reads, and it removes it from the input
+     * before `execute`. An inline tool and a tool that starts a workflow cannot declare it.
+     */
+    readonly backgroundable?: boolean;
+    /**
      * The text of the notification of a background call of the tool that ended, and the reference to its full output.
      * Absent: the notification holds the model view of the output, cut to the cap of a tool result.
      */
@@ -418,6 +427,10 @@ export function defineTool<Schema extends z.ZodType<z.output<Schema>>, Output ex
         );
     }
 
+    if (def.backgroundable === true && (def.inline === true || def.startsWorkflow === true)) {
+        throw new Error(`defineTool("${def.id}"): a tool that the model can start in the background cannot be inline or start a workflow.`);
+    }
+
     if (def.startsWorkflow === true && def.concurrent !== true) {
         throw new Error(`defineTool("${def.id}"): a tool that starts a workflow must declare concurrent: true, because it cannot wait for its turn.`);
     }
@@ -446,6 +459,7 @@ export function defineTool<Schema extends z.ZodType<z.output<Schema>>, Output ex
     if (def.concurrent === true) packaged = { ...packaged, concurrent: true };
     if (def.resultCap !== undefined) packaged = { ...packaged, resultCap: def.resultCap };
     if (def.inline === true) packaged = { ...packaged, inline: true };
+    if (def.backgroundable === true) packaged = { ...packaged, backgroundable: true };
     if (typeof def.summarize === "function") packaged.summarize = def.summarize.bind(def);
     if (def.startsWorkflow === true) return { ...packaged, startsWorkflow: true };
     return packaged;

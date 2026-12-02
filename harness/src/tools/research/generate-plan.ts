@@ -44,14 +44,13 @@ import { ok, type Result } from "neverthrow";
 import { beginInstanceTurn, MAX_LATE_ROUNDS, type AgentInstances } from "../../agents/instances.js";
 import { agentReportSummary } from "../../inbox/agent-kinds.js";
 import type { AgentRole } from "../agents.js";
-import { putCallPart } from "../../background/call-parts.js";
-import { toChatFrame } from "../../contracts/chat-frame.js";
 import { readInstance } from "../../state/agent-instances.js";
 import type { Pool } from "pg";
 import { z } from "zod";
 
 import { formatAgentCatalog, plannerCatalogOf, type PlannerAgentMeta } from "../../agents/sandbox-catalog.js";
 import { attachesKnowledge, requiredRoleSetup, type AgentEquipment, type CatalogServices } from "../../catalog/equip.js";
+import type { TemplateCatalog } from "../../catalog/templates.js";
 import { resolveCatalog } from "../../catalog/resolve.js";
 import { createSkillTools } from "../sandbox/skills.js";
 import { composeSystemPrompt } from "../../agents/system-prompt.js";
@@ -64,7 +63,7 @@ import { effectiveDeadlineMs, type ChatProvider } from "../../providers/types.js
 import type { UsageRecorder } from "../../billing/usage-recorder.js";
 import { isUnknownArray } from "../../lib/unknown-array.js";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
-import { defineTool, withToolCallRecord, type Tool, type ToolContext, type ToolError, type WithToolCallRecord } from "../define-tool.js";
+import { defineTool, withToolCallRecord, type Tool, type ToolError, type WithToolCallRecord } from "../define-tool.js";
 import { createReadPlanTool } from "../workspace/read-plan.js";
 import { createReadToolOutputTool } from "../read-tool-output.js";
 import type { EnvironmentStorePaths } from "../../config/environment-stores.js";
@@ -73,11 +72,11 @@ import { formatQuery, parseQuery, type PackageQuery, type QueryResolution } from
 import { createListAvailableRefsTool } from "../sandbox/list-available-refs.js";
 import { blockerOf, createReportBlockerToolFor, REPORT_TOOL_ID } from "../sandbox/report-blocker.js";
 import { createKnowledgeTools, type KnowledgeClient, type KnowledgeRecommendAnswer, type SkeletonStep } from "../knowledge/index.js";
+import { buildTemplateDiscovery, pinCustomTemplates, validateCustomTemplates } from "./custom-templates.js";
 
 import { DATA_PROFILE_ORIENTATION_MAX_CHARS, buildDataProfileOrientation } from "../../app/data-profile-orientation.js";
 import { DEFAULT_SANDBOX_MAX_STEPS } from "../../config/resource-limits.js";
 import { plannerSystemPrompt } from "../../prompts/planner.js";
-import { planCardOf } from "../../memory/card-builders.js";
 import { hydratePlanSteps, PlannerPlanSchema, type GeneratePlanOutput, type PlannerPlan, type PlanningAgentOutput } from "../../schemas/plan-schemas.js";
 import { claimTitlesOf, planOutline } from "../../schemas/plan-view.js";
 import { ClaimViewSchema, RunnerBriefSchema, type ClaimView } from "../../schemas/workflow-state.js";
@@ -258,13 +257,24 @@ export type PlannerSetup = {
     readonly prompt: string;
     readonly catalog: readonly PlannerAgentMeta[];
     readonly equipment: AgentEquipment;
+    readonly templateSection?: string;
+    readonly findTemplateTool?: Tool;
 };
 
-/** The planner setup from the catalog now. A new executor, connector, skill, or planner reaches the next plan. */
+/** The planner setup from the catalog now. A new executor, connector, skill, template, or planner reaches the next plan. */
 export async function plannerSetupOf(services: CatalogServices): Promise<PlannerSetup> {
     const resolved = await resolveCatalog(services.catalog);
-    const { agent, equipment } = await requiredRoleSetup(services, resolved, "planner");
-    return { prompt: agent.prompt, catalog: plannerCatalogOf(resolved), equipment };
+    const [{ agent, equipment }, discovery] = await Promise.all([
+        requiredRoleSetup(services, resolved, "planner"),
+        buildTemplateDiscovery(services.catalog.templates),
+    ]);
+    return {
+        prompt: agent.prompt,
+        catalog: plannerCatalogOf(resolved),
+        equipment,
+        templateSection: discovery.promptSection,
+        findTemplateTool: discovery.tool,
+    };
 }
 
 // ── Shared types ────────────────────────────────────────────────────
@@ -725,7 +735,7 @@ function restoreSkeletonGrounding(
     const decoded = decodeObjectString(candidate);
     const decodedRecord = parseUnknownRecord(decoded);
     const decodedSteps = decodedRecord?.steps;
-    if (memory.steps.size === 0 || !isUnknownArray(decodedSteps)) {
+    if (!isUnknownArray(decodedSteps)) {
         return { candidate: decoded, stamped: [], restored: [], filled: [], repaired: [], unknown: [] };
     }
     const byRule = claimsByRule(memory.claims);
@@ -737,67 +747,80 @@ function restoreSkeletonGrounding(
     const steps = decodedSteps.map((step, index) => {
         const fields = parseUnknownRecord(step);
         if (fields === undefined) return step;
-        const { id, grounding, kind } = fields;
+        const { id, grounding, kind, template } = fields;
         const current = parseUnknownRecord(grounding);
-        if (current === undefined) return step;
         const label = typeof id === "string" ? id : String(index);
+        const existingTemplate = typeof template === "string" ? template : typeof current?.template === "string" ? current.template : undefined;
+        let nextTemplate = existingTemplate;
         let next = current;
-        const source = typeof id === "string" ? memory.steps.get(id) : undefined;
-        if (source !== undefined && current.snapshot !== "none") {
-            if (next.snapshot !== source.grounding.snapshot) {
-                stamped.push(label);
-                next = { ...next, snapshot: source.grounding.snapshot };
-            }
-            // A step that the model made open writes its own scripts, thus its template is not restored.
-            if (kind !== "open" && next.template === undefined && source.grounding.template !== undefined && current.status !== "ungrounded") {
-                restored.push(label);
-                next = { ...next, template: source.grounding.template };
-            }
-            // The settings of a skeleton step are a copy of the answer, thus the model leaves them out and the host writes them.
-            if (givesNoSettings(next.settings) && source.grounding.settings.length > 0 && current.status !== "ungrounded") {
-                filled.push(label);
-                next = { ...next, settings: source.grounding.settings };
-            }
-        }
-        if (isUnknownArray(current.claims)) {
-            let changed: boolean | undefined;
-            const claims = current.claims.map((claim, position) => {
-                if (typeof claim !== "string" || memory.claims.has(claim)) return claim;
-                const match = byRule.get(ruleOf(claim));
-                if (match !== undefined) {
-                    repaired.push({ step: label, from: claim, to: match });
-                    changed = true;
-                    return match;
+        const source = memory.steps.size > 0 && typeof id === "string" ? memory.steps.get(id) : undefined;
+        if (current !== undefined && next !== undefined) {
+            if (source !== undefined && current.snapshot !== "none") {
+                if (next.snapshot !== source.grounding.snapshot) {
+                    stamped.push(label);
+                    next = { ...next, snapshot: source.grounding.snapshot };
                 }
-                unknown.push({
-                    path: `plan.steps.${index}.grounding.claims.${position}`,
-                    code: "semantic",
-                    message: `Claim ${claim} is not a claim of the knowledge_recommend answer of this run. Cite a claim id the answer returned, or remove it.`,
+                const skeletonTemplate = source.template ?? source.grounding.template;
+                // A step that the model made open writes its own scripts, thus its template is not restored.
+                if (kind !== "open" && nextTemplate === undefined && skeletonTemplate !== undefined && current.status !== "ungrounded") {
+                    restored.push(label);
+                    nextTemplate = skeletonTemplate;
+                    next = { ...next, template: skeletonTemplate };
+                }
+                // The settings of a skeleton step are a copy of the answer, thus the model leaves them out and the host writes them.
+                if (givesNoSettings(next.settings) && source.grounding.settings.length > 0 && current.status !== "ungrounded") {
+                    filled.push(label);
+                    next = { ...next, settings: source.grounding.settings };
+                }
+            }
+            if (memory.steps.size > 0 && isUnknownArray(current.claims)) {
+                let changed: boolean | undefined;
+                const claims = current.claims.map((claim, position) => {
+                    if (typeof claim !== "string" || memory.claims.has(claim)) return claim;
+                    const match = byRule.get(ruleOf(claim));
+                    if (match !== undefined) {
+                        repaired.push({ step: label, from: claim, to: match });
+                        changed = true;
+                        return match;
+                    }
+                    unknown.push({
+                        path: `plan.steps.${index}.grounding.claims.${position}`,
+                        code: "semantic",
+                        message: `Claim ${claim} is not a claim of the knowledge_recommend answer of this run. Cite a claim id the answer returned, or remove it.`,
+                    });
+                    return claim;
                 });
-                return claim;
-            });
-            if (changed) next = { ...next, claims };
-        }
-        // A step under another id gets no settings from the host. With the template of a skeleton step and no
-        // settings, the plan would lose the settings of the answer in silence.
-        const twin = source === undefined && typeof next.template === "string" ? skeletonStepOfTemplate(memory, next.template) : undefined;
-        if (twin !== undefined && current.status !== "ungrounded" && givesNoSettings(next.settings)) {
-            unknown.push({
-                path: `plan.steps.${index}.grounding.settings`,
-                code: "semantic",
-                message: `Step ${label} renders the template of the skeleton step ${twin.id} and gives no settings. Give the step the id ${twin.id}, or write its grounding.settings.`,
-            });
-        }
-        next = repairDepartureRules(next, label, repaired);
-        // The repaired claims are the ones compared, thus a step whose only claim was miscopied still gets the digest.
-        const vouched = Array.isArray(next.claims) && next.claims.some((claim) => typeof claim === "string" && memory.claims.has(claim));
-        if (source === undefined && vouched && memory.digest !== undefined && current.snapshot !== "none" && next.snapshot !== memory.digest) {
-            stamped.push(label);
-            next = { ...next, snapshot: memory.digest };
+                if (changed) next = { ...next, claims };
+            }
+            // A step under another id gets no settings from the host. With the template of a skeleton step and no
+            // settings, the plan would lose the settings of the answer in silence.
+            const twin = source === undefined && typeof nextTemplate === "string" ? skeletonStepOfTemplate(memory, nextTemplate) : undefined;
+            if (twin !== undefined && current.status !== "ungrounded" && givesNoSettings(next.settings)) {
+                unknown.push({
+                    path: `plan.steps.${index}.grounding.settings`,
+                    code: "semantic",
+                    message: `Step ${label} renders the template of the skeleton step ${twin.id} and gives no settings. Give the step the id ${twin.id}, or write its grounding.settings.`,
+                });
+            }
+            if (memory.steps.size > 0) {
+                next = repairDepartureRules(next, label, repaired);
+                // The repaired claims are the ones compared, thus a step whose only claim was miscopied still gets the digest.
+                const vouched = Array.isArray(next.claims) && next.claims.some((claim) => typeof claim === "string" && memory.claims.has(claim));
+                if (source === undefined && vouched && memory.digest !== undefined && current.snapshot !== "none" && next.snapshot !== memory.digest) {
+                    stamped.push(label);
+                    next = { ...next, snapshot: memory.digest };
+                }
+            }
         }
         // A skeleton step with a template is a template step unless the model made it open.
-        const kindOf = source !== undefined && kind === undefined && typeof next.template === "string" ? "template" : kind;
-        return next === current && kindOf === kind ? step : { ...fields, kind: kindOf, grounding: next };
+        const kindOf = source !== undefined && kind === undefined && typeof nextTemplate === "string" ? "template" : kind;
+        const templateChanged = nextTemplate !== template && nextTemplate !== undefined;
+        if (next === current && kindOf === kind && !templateChanged) return step;
+        const updated: Record<string, unknown> = { ...fields };
+        if (kindOf !== undefined) updated.kind = kindOf;
+        if (nextTemplate !== undefined) updated.template = nextTemplate;
+        if (next !== undefined) updated.grounding = next;
+        return updated;
     });
     return { candidate: { ...decodedRecord, steps }, stamped, restored, filled, repaired, unknown };
 }
@@ -910,15 +933,20 @@ export function plannerAgentOf(
     // The plans of the analysis: a brief can name an earlier plan by its planId.
     const readTools = [createReadPlanTool(deps.pool), ...(deps.toolOutputStore ? [createReadToolOutputTool(deps.toolOutputStore)] : [])];
     const { equipment } = setup;
-    const instructions = [plannerInstructions(setup), ...(equipment.skillIndex === undefined ? [] : [equipment.skillIndex])].join("\n\n");
+    const instructions = [
+        plannerInstructions(setup),
+        ...(equipment.skillIndex === undefined ? [] : [equipment.skillIndex]),
+        ...(setup.templateSection === undefined ? [] : [setup.templateSection]),
+    ].join("\n\n");
     const skillTools = Object.values(createSkillTools({ store: equipment.skillStore, skills: equipment.skills }));
+    const templateTools = setup.findTemplateTool === undefined ? [] : [setup.findTemplateTool];
     return {
         id: PLANNER_AGENT_ID,
         systemPrompt: composeSystemPrompt(instructions),
         model: deps.conversation.model,
         // The search tools come first, and the terminal tools come last. The order is the order of the prompt, and it
         // is stable across every invocation, thus the cached request prefix holds.
-        tools: [...searchTools, ...createReadSurfaceTools(deps.workspace), ...readTools, ...skillTools, ...instanceTools, ...terminal],
+        tools: [...searchTools, ...templateTools, ...createReadSurfaceTools(deps.workspace), ...readTools, ...skillTools, ...instanceTools, ...terminal],
         scriptTools: [...createReadScriptTools(deps.workspace), ...equipment.mcp.script],
         scriptRuntime: deps.scriptRuntime,
         maxIterations: PLANNER_MAX_ITERATIONS,
@@ -948,7 +976,7 @@ export function plannerOfInvocation(
         census ??= readInventorySections(deps, analysisId).then((read) => (read.kind === "sections" ? censusResolver(read.sections) : undefined));
         return census;
     };
-    const { terminal } = buildInnerTools(logger, memory, executorIdsOf(setup), readPackages);
+    const { terminal } = buildInnerTools(logger, memory, executorIdsOf(setup), readPackages, deps.services.catalog.templates);
     const searchTools = buildPlannerSearchTools(deps, setup.equipment, {
         onRecommend: (answer) => rememberAnswer(memory, answer),
         onCheck: () => {
@@ -1016,6 +1044,7 @@ function buildInnerTools(
     memory: RecommendMemory,
     executorIds: ReadonlySet<string>,
     readPackages?: (analysisId: string) => Promise<PackageResolver | undefined>,
+    templates?: TemplateCatalog,
 ): InnerTools {
     const submitPlanTool = defineTool({
         id: SUBMIT_PLAN_TOOL_ID,
@@ -1068,12 +1097,15 @@ function buildInnerTools(
             // An unreadable census refuses nothing: the launch links the packages again, and it refuses there.
             const resolve = await readPackages?.(scopeResource(ctx.session.scope).resourceId);
             const unresolved = resolve === undefined ? [] : packageIssues(result.plan, resolve);
-            if (unresolved.length > 0) {
-                logger.warn("submit rejected packages that the pool does not resolve", {
-                    paths: unresolved.slice(0, MAX_LOGGED_ISSUES).map((i) => i.path),
+            const templateIssues = await validateCustomTemplates(result.plan, templates);
+            if (unresolved.length > 0 || templateIssues.length > 0) {
+                const issues = [...unresolved, ...templateIssues];
+                logger.warn("submit rejected a plan on packages or custom templates", {
+                    paths: issues.slice(0, MAX_LOGGED_ISSUES).map((i) => i.path),
                 });
-                return ok({ accepted: false as const, issues: unresolved });
+                return ok({ accepted: false as const, issues });
             }
+            await pinCustomTemplates(result.plan, templates);
             logger.info("submit accepted a plan", {
                 stepCount: result.plan.steps.length,
                 agents: [...new Set(result.plan.steps.map((s) => s.agent))],
@@ -1228,17 +1260,6 @@ type OutcomeKind =
 type ShapedOutcome = {
     readonly output: PlanningAgentOutput;
     readonly kind: OutcomeKind;
-    /** The full views of the claims of an accepted plan, for its card. Absent on each other outcome. */
-    readonly claimViews?: readonly ClaimView[];
-};
-
-/**
- * The result of the planner sub-agent: the output that the model gets, and the full claim views of an
- * accepted plan for the card. The tool removes `claimViews` before the model gets the output, because
- * the model gets the titles in `claims`. A result that an older version checkpointed has no views.
- */
-type PlannerResult = PlanningAgentOutput & {
-    readonly claimViews?: readonly ClaimView[];
 };
 
 /**
@@ -1258,7 +1279,6 @@ function shapeOutcome(args: ShapeOutcomeArgs): ShapedOutcome {
         return {
             output: { event: "plan_complete", planId: outcome.planId, plan: outcome.plan, claims },
             kind: "plan_submitted",
-            claimViews: outcome.claims.length > 0 ? outcome.claims : undefined,
         };
     }
     if (outcome?.kind === "blocker") {
@@ -1451,9 +1471,9 @@ type PlannerSeed =
 /** The planner role of `start_agent`, bound to its provider and pool. */
 export function createPlannerRole(deps: GeneratePlanDeps, registerSubAgent: SubAgentRegistrar): AgentRole {
     const baseLogger = (deps.logger ?? createNoopLogger()).named("generate-plan");
-    const plan = registerSubAgent<PlannerPayload, PlannerResult>(
+    const plan = registerSubAgent<PlannerPayload, PlanningAgentOutput>(
         PLANNER_AGENT_ID,
-        async ({ payload: input, ctx, loop, durably, patched, call }) => {
+        async ({ payload: input, ctx, loop, durably, patched }) => {
             const analysisId = scopeResource(ctx.session.scope).resourceId;
             // Bound per invocation: `analysisId` comes from the call-time session, not from
             // the construction-time deps the factory closes over.
@@ -1469,7 +1489,7 @@ export function createPlannerRole(deps: GeneratePlanDeps, registerSubAgent: SubA
             // `extra` carries the loop account on the paths that reached the loop. The two
             // parent-plan early returns never do, and a record claiming `loop.finishReason`
             // for a run that never started would be worse than one that omits the field.
-            const finish = (shaped: ShapedOutcome, extra: LogFields = {}): PlannerResult => {
+            const finish = (shaped: ShapedOutcome, extra: LogFields = {}): PlanningAgentOutput => {
                 logger[OUTCOME_LEVEL[shaped.kind]]("plan generation finished", {
                     outcome: shaped.kind,
                     elapsedMs: Date.now() - startedAt,
@@ -1479,7 +1499,7 @@ export function createPlannerRole(deps: GeneratePlanDeps, registerSubAgent: SubA
                     rejectionsTruncated: trace.rejectedAttempts > trace.rejections.length ? true : undefined,
                     ...extra,
                 });
-                return shaped.claimViews === undefined ? shaped.output : { ...shaped.output, claimViews: shaped.claimViews };
+                return shaped.output;
             };
 
             // A planner instance claims its thread, takes its new messages, and reads its history. The turn id is the id of
@@ -1508,25 +1528,14 @@ export function createPlannerRole(deps: GeneratePlanDeps, registerSubAgent: SubA
              * the generation. A round whose end found new messages gives them, and the turn continues with them.
              */
             const endRound = async (
-                result: PlannerResult,
+                result: PlanningAgentOutput,
                 end: { readonly opening: readonly LoopMessage[]; readonly messages: readonly LoopMessage[]; readonly reported: boolean },
                 round: number,
-            ): Promise<{ readonly done: PlannerResult } | { readonly late: readonly LoopMessage[] }> => {
+            ): Promise<{ readonly done: PlanningAgentOutput } | { readonly late: readonly LoopMessage[] }> => {
                 if (turn === undefined) return { done: result };
                 const ended = await turn.end({ ...end, reportRef: result.event === "plan_complete" ? result.planId : undefined }, round);
                 if ("late" in ended) return { late: ended.late };
-                const reported: PlannerResult = { ...result, from: turn.instance.handle, generation: ended.generation };
-                // The call moved to the background at once, thus the card of the plan goes to the channel of the call.
-                if (call !== undefined && reported.event === "plan_complete" && reported.planId !== undefined && reported.plan !== undefined) {
-                    const card = planCardOf({
-                        planId: reported.planId,
-                        plan: { ...hydratePlanSteps(reported.plan), claims: reported.claimViews },
-                        parentPlanId: parentPlanId ?? null,
-                    });
-                    const frame = card === null ? null : toChatFrame({ type: "data-plan", source: ctx.session.provenance, data: card }, ctx.session.provenance);
-                    if (frame !== null)
-                        await durably("planner.card", async () => unwrapOrThrow(await putCallPart(deps.pool, call.threadId, call.callId, 0, frame)));
-                }
+                const reported: PlanningAgentOutput = { ...result, from: turn.instance.handle, generation: ended.generation };
                 return { done: reported };
             };
 
@@ -1815,39 +1824,26 @@ export function createPlannerRole(deps: GeneratePlanDeps, registerSubAgent: SubA
         },
         { summaryOf: (result) => reportOfResult(result) },
     );
-    /** A planner with no instance runs in the call, and the call shows the card of its plan. */
-    const directPlan = async (input: PlannerStart, ctx: ToolContext): Promise<GeneratePlanOutput> => {
-        const { claimViews, ...output } = await plan(input, ctx);
-        // The card comes from the result of the planner, with no read of the store, thus a replay of the body
-        // gives the same card under the same id, and a reader keeps one card. The claim views go on the card
-        // only: the model gets their titles in `claims`.
-        if (output.event === "plan_complete" && output.planId !== undefined && output.plan !== undefined) {
-            const card = planCardOf({ planId: output.planId, plan: { ...hydratePlanSteps(output.plan), claims: claimViews }, parentPlanId: null });
-            if (card !== null) await ctx.emit({ type: "data-plan", source: ctx.session.provenance, data: card });
-        }
-        return { ...output, plan: output.plan === undefined ? undefined : planOutline(output.plan) };
-    };
     return {
         kind: "planner",
         purpose:
             "the planner makes an analysis plan, a graph of steps, and saves it. It reads the data profile, the reference data, and the packages itself. " +
-            "Give it `request` and a brief. Its report gives the planId and the outline of the plan, and the plan card shows the plan to the user. " +
+            "Give it `request` and a brief. Its report gives the planId and the outline of the plan. Show the plan to the user with show_plan. " +
             "A plan runs only through execute_analysis, after the approval of the user. Send a change of a plan to the planner that made it.",
         refuseStart: (start) => (start.request === undefined ? "A planner needs request: the request of the user in the words of the user." : undefined),
         firstMessage: (start) => composePlannerRequest(start),
-        direct: (start, ctx) => directPlan(start, ctx),
+        direct: async (start, ctx) => modelViewOf(await plan(start, ctx)),
         turn: async (instance, start, ctx) => modelViewOf(await plan({ ...start, instanceThreadId: instance.threadId }, ctx)),
     };
 }
 
 /** The result of a planner as the end of its call gives it: the report of the planner, or the result of a planner with no instance. */
-function reportOfResult(result: PlannerResult): string {
+function reportOfResult(result: PlanningAgentOutput): string {
     const view = JSON.stringify(modelViewOf(result));
     return result.from === undefined || result.generation === undefined ? view : agentReportSummary(result.from, result.generation, view);
 }
 
 /** What the model reads of a planner result: no claim views, and the outline of the plan. */
-function modelViewOf(result: PlannerResult): GeneratePlanOutput {
-    const { claimViews: _views, ...output } = result;
-    return { ...output, plan: output.plan === undefined ? undefined : planOutline(output.plan) };
+function modelViewOf(result: PlanningAgentOutput): GeneratePlanOutput {
+    return { ...result, plan: result.plan === undefined ? undefined : planOutline(result.plan) };
 }

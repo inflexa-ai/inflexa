@@ -1443,6 +1443,7 @@ async function bootHarnessRuntimeOnce(
                     builtinSkillsDir,
                     userSkillsDir: env.userSkillsDir,
                     agentsDir: env.agentsDir,
+                    templatesDir: env.templatesDir,
                     credentials: createCredentialReader(),
                     mcpAuth: (server, url) => createMcpOAuthProvider({ server, url, store: createMcpTokenStore() }),
                 }),

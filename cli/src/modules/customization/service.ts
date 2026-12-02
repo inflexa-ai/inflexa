@@ -6,15 +6,21 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import {
     AGENT_ROLES,
+    buildCustomTemplateVersion,
     canAnswerApproval,
     CONNECTOR_IDS,
     describeConnectors,
+    formatCustomTemplateRef,
+    parseCustomTemplateRef,
     parseSkillFrontmatter,
+    parseTemplateMarkdown,
+    renderCustomTemplate,
     resolveCatalog,
     scanSkillRoots,
     revokeMcpSignIn,
     signInToMcpServer,
     SINGLE_AGENT_ROLES,
+    TEMPLATE_ID_RE,
     type AgentRole,
     type BuiltinAgent,
     type CatalogGap,
@@ -42,6 +48,7 @@ import type {
     ImportAgentResponse,
     ImportMcpServerRequest,
     ImportSkillResponse,
+    ImportTemplateResponse,
     InstallMcpServerRequest,
     McpAuthorization,
     McpCandidateView,
@@ -51,12 +58,19 @@ import type {
     PatchConnectorRequest,
     PutCredentialRequest,
     RegistryServerList,
+    RenderTemplateRequest,
+    RenderTemplateResponse,
     RoleView,
     SkillDetail,
     SkillFileView,
     SkillList,
     SkillProblemView,
     SkillView,
+    TemplateDetail,
+    TemplateFileView,
+    TemplateList,
+    TemplateVersionSummaryView,
+    TemplateView,
 } from "../../api/customization.ts";
 import { messageOf } from "../../lib/cause.ts";
 import {
@@ -96,6 +110,15 @@ import {
 } from "./mcp_sources.ts";
 import type { SecretStore } from "./secret_store.ts";
 import { createMcpOAuthProvider, createMcpTokenStore, type McpTokenStore } from "./mcp_tokens.ts";
+import {
+    collectTemplateDirFiles,
+    insideTemplateDir,
+    MAX_TEMPLATE_FILE_BYTES,
+    readTemplateGroups,
+    writeTemplateFiles,
+    type StoredTemplateGroup,
+    type StoredTemplateVersion,
+} from "./template_files.ts";
 
 /** Why a customization operation failed. */
 export type CustomizationError =
@@ -126,6 +149,16 @@ export type CustomizationError =
     | { readonly type: "not_text_file"; readonly name: string; readonly path: string }
     | { readonly type: "skill_file_too_large"; readonly name: string; readonly path: string; readonly limit: number }
     | { readonly type: "skill_md_required"; readonly name: string }
+    | { readonly type: "unknown_template"; readonly id: string }
+    | { readonly type: "unknown_template_version"; readonly id: string; readonly version: number }
+    | { readonly type: "invalid_template_id"; readonly id: string }
+    | { readonly type: "invalid_template"; readonly path: string; readonly detail: string }
+    | { readonly type: "template_exists"; readonly id: string }
+    | { readonly type: "template_pinned"; readonly id: string; readonly version: number }
+    | { readonly type: "invalid_template_path"; readonly id: string; readonly path: string }
+    | { readonly type: "unknown_template_file"; readonly id: string; readonly path: string }
+    | { readonly type: "template_md_required"; readonly id: string }
+    | { readonly type: "template_file_too_large"; readonly id: string; readonly path: string; readonly limit: number }
     | { readonly type: "linked_entry"; readonly path: string; readonly entry: string }
     | { readonly type: "too_many_files"; readonly path: string; readonly limit: number }
     | { readonly type: "path_outside_workspace"; readonly path: string }
@@ -205,6 +238,26 @@ export function customizationErrorMessage(e: CustomizationError): string {
             return `The file "${e.path}" of the skill "${e.name}" is larger than ${String(e.limit)} bytes.`;
         case "skill_md_required":
             return `A skill keeps its SKILL.md. \`inflexa skill rm ${e.name}\` deletes the skill "${e.name}".`;
+        case "unknown_template":
+            return `No custom template "${e.id}". \`inflexa template ls\` lists the custom templates.`;
+        case "unknown_template_version":
+            return `Template "${e.id}" has no version ${String(e.version)}.`;
+        case "invalid_template_id":
+            return `The template id "${e.id}" is not permitted. Use lowercase letters, digits, and hyphens.`;
+        case "invalid_template":
+            return `${e.path} is not a template: ${e.detail}`;
+        case "template_exists":
+            return `A custom template "${e.id}" exists already. Import with \`--replace\` to update it (or create the next version if pinned).`;
+        case "template_pinned":
+            return `Template "${e.id}" version ${String(e.version)} is pinned by a plan. Pass \`--force\` to delete it.`;
+        case "invalid_template_path":
+            return `"${e.path}" is not a valid file path inside template "${e.id}".`;
+        case "unknown_template_file":
+            return `Template "${e.id}" has no file "${e.path}".`;
+        case "template_md_required":
+            return `A template keeps its TEMPLATE.md. \`inflexa template rm ${e.id}\` deletes the template "${e.id}".`;
+        case "template_file_too_large":
+            return `The file "${e.path}" of template "${e.id}" exceeds ${String(e.limit)} bytes.`;
         case "linked_entry":
             return `"${e.entry}" in ${e.path} is a link or a special file. An import takes only folders and regular files, because a link can point to a file outside the folder.`;
         case "too_many_files":
@@ -269,6 +322,7 @@ function referenceNoun(kind: AttachmentKind): string {
 export type CustomizationOpts = {
     readonly agentsDir: string;
     readonly userSkillsDir: string;
+    readonly templatesDir?: string;
     /** The last copy of each custom agent and skill that a replace overwrote. */
     readonly replacedDir: string;
     /** The built-in skills of this build, read at each call. `null` when the build has none, which a boot refuses. */
@@ -306,6 +360,7 @@ export function defaultCustomizationOpts(mcpFailures: CustomizationOpts["mcpFail
     return {
         agentsDir: env.agentsDir,
         userSkillsDir: env.userSkillsDir,
+        templatesDir: env.templatesDir,
         replacedDir: env.replacedDir,
         builtinSkillsDir: () => resolveHarnessConfig().skillsDir,
         readConfig,
@@ -361,6 +416,22 @@ export type CustomizationService = {
     readonly writeSkillFile: (name: string, path: string, content: string) => ResultAsync<SkillFileView, CustomizationError>;
     readonly removeSkillFile: (name: string, path: string) => ResultAsync<void, CustomizationError>;
     readonly removeSkill: (name: string) => ResultAsync<void, CustomizationError>;
+    readonly listTemplates: () => ResultAsync<TemplateList, CustomizationError>;
+    readonly showTemplate: (id: string, version?: number) => ResultAsync<TemplateDetail, CustomizationError>;
+    readonly importTemplate: (dir: string, options?: ImportOptions) => ResultAsync<ImportTemplateResponse, CustomizationError>;
+    readonly exportTemplate: (
+        id: string,
+        dir: string,
+        options?: ExportOptions & { readonly version?: number },
+    ) => ResultAsync<{ readonly path: string; readonly version: number }, CustomizationError>;
+    readonly readTemplateFile: (id: string, path: string, version?: number) => ResultAsync<TemplateFileView, CustomizationError>;
+    readonly writeTemplateFile: (id: string, path: string, content: string) => ResultAsync<TemplateFileView, CustomizationError>;
+    readonly removeTemplateFile: (id: string, path: string) => ResultAsync<{ readonly deleted: true; readonly version: number }, CustomizationError>;
+    readonly removeTemplate: (
+        id: string,
+        options?: { readonly version?: number; readonly force?: boolean },
+    ) => ResultAsync<{ readonly deleted: true; readonly version?: number }, CustomizationError>;
+    readonly renderTemplate: (request: RenderTemplateRequest) => ResultAsync<RenderTemplateResponse, CustomizationError>;
     readonly listConnectors: () => ResultAsync<ConnectorView[], CustomizationError>;
     readonly setConnector: (id: string, patch: PatchConnectorRequest) => ResultAsync<ConnectorView, CustomizationError>;
     readonly listCredentials: () => ResultAsync<CredentialView[], CustomizationError>;
@@ -811,6 +882,7 @@ export function createCustomizationService(opts: CustomizationOpts): Customizati
             builtinSkillsDir: opts.builtinSkillsDir() ?? join(opts.agentsDir, "no-builtin-skills"),
             userSkillsDir: opts.userSkillsDir,
             agentsDir: opts.agentsDir,
+            templatesDir: opts.templatesDir ?? join(dirname(opts.userSkillsDir), "templates"),
             credentials: opts.credentials,
             readConfig: () => config,
         });
@@ -1075,7 +1147,7 @@ export function createCustomizationService(opts: CustomizationOpts): Customizati
     };
 
     /** Keep the file or the folder at `path` as the replaced copy `<kind>/<name>`, in place of an older copy. */
-    const keepReplaced = (path: string, kind: "agents" | "skills", name: string): Result<string, CustomizationError> => {
+    const keepReplaced = (path: string, kind: "agents" | "skills" | "templates", name: string): Result<string, CustomizationError> => {
         const target = join(opts.replacedDir, kind, name);
         return rmResult(target, "remove the older replaced copy")
             .andThen(() => mkdirResult(dirname(target), "make the folder of the replaced copies"))
@@ -1845,6 +1917,395 @@ export function createCustomizationService(opts: CustomizationOpts): Customizati
             if (url.isErr()) return errAsync(url.error);
             return signOut(name, url.value);
         },
+
+        listTemplates: () => {
+            const templatesDir = opts.templatesDir ?? join(dirname(opts.userSkillsDir), "templates");
+            const groups = readTemplateGroups(templatesDir);
+            return okAsync({ templates: groups.map((group) => templateViewOf(group, group.latest)) });
+        },
+
+        showTemplate: (id, version) => {
+            const templatesDir = opts.templatesDir ?? join(dirname(opts.userSkillsDir), "templates");
+            const found = findTemplateGroup(templatesDir, id, version);
+            if (found.isErr()) return errAsync(found.error);
+            return okAsync(templateDetailOf(found.value.group, found.value.entry));
+        },
+
+        importTemplate: (dir, options = {}) => {
+            const templatesDir = opts.templatesDir ?? join(dirname(opts.userSkillsDir), "templates");
+            return importPathOf(dir, options.analysis).andThen((path): Result<ImportTemplateResponse, CustomizationError> => {
+                const root = realPathOf(path);
+                const collected = collectTemplateDirFiles(root);
+                if (collected.isErr()) return err(mapTemplateReadError(collected.error, path));
+                const filesMap = collected.value;
+                const templateMd = filesMap["TEMPLATE.md"];
+                if (templateMd === undefined) {
+                    return err({ type: "invalid_template", path, detail: "the directory holds no TEMPLATE.md" });
+                }
+                const parsedMd = parseTemplateMarkdown(templateMd);
+                const rawId = parsedMd.frontmatter?.name ?? parsedMd.frontmatter?.id;
+                const id = rawId?.trim();
+                if (!id || !TEMPLATE_ID_RE.test(id)) {
+                    return err({
+                        type: "invalid_template",
+                        path,
+                        detail: id ? `the name "${id}" must be lowercase letters, digits, and hyphens` : "TEMPLATE.md frontmatter must declare `name`",
+                    });
+                }
+
+                const existingGroup = readTemplateGroups(templatesDir).find((g) => g.id === id);
+                let targetVersion = 1;
+                let overwriteDir: string | undefined;
+                if (existingGroup !== undefined) {
+                    if (options.replace !== true) return err({ type: "template_exists", id });
+                    if (existingGroup.latest.pinned) {
+                        targetVersion = existingGroup.latest.version + 1;
+                    } else {
+                        targetVersion = existingGroup.latest.version;
+                        overwriteDir = existingGroup.latest.directory;
+                    }
+                }
+
+                const targetDir = join(templatesDir, id, String(targetVersion));
+                const staging = join(dirname(templatesDir), `.template-import-${randomUUID()}`);
+                const wroteStaging = writeTemplateFiles(staging, filesMap);
+                if (wroteStaging.isErr()) {
+                    rmResult(staging, "remove the staged template copy").unwrapOr(undefined);
+                    return err(wroteStaging.error);
+                }
+
+                let previous: string | undefined;
+                if (overwriteDir !== undefined && existsSync(overwriteDir)) {
+                    const kept = keepReplaced(overwriteDir, "templates", `${id}-${String(targetVersion)}`);
+                    if (kept.isErr()) {
+                        rmResult(staging, "remove the staged template copy").unwrapOr(undefined);
+                        return err(kept.error);
+                    }
+                    previous = kept.value;
+                    const removedOld = rmResult(overwriteDir, "remove the replaced template version");
+                    if (removedOld.isErr()) {
+                        rmResult(staging, "remove the staged template copy").unwrapOr(undefined);
+                        return err(removedOld.error);
+                    }
+                }
+
+                const madeParent = mkdirResult(join(templatesDir, id), "make the template directory");
+                if (madeParent.isErr()) {
+                    rmResult(staging, "remove the staged template copy").unwrapOr(undefined);
+                    return err(madeParent.error);
+                }
+                const moved = renameResult(staging, targetDir, "move the template copy into place");
+                if (moved.isErr()) {
+                    rmResult(staging, "remove the staged template copy").unwrapOr(undefined);
+                    return err(moved.error);
+                }
+
+                const reloaded = findTemplateGroup(templatesDir, id, targetVersion);
+                if (reloaded.isErr()) return err(reloaded.error);
+                const detail = templateDetailOf(reloaded.value.group, reloaded.value.entry);
+                return ok(previous === undefined ? detail : { ...detail, previous });
+            });
+        },
+
+        exportTemplate: (id, dir, options = {}) => {
+            const templatesDir = opts.templatesDir ?? join(dirname(opts.userSkillsDir), "templates");
+            const found = findTemplateGroup(templatesDir, id, options.version);
+            if (found.isErr()) return errAsync(found.error);
+            const entry = found.value.entry;
+            return importPathOf(dir, options.analysis).andThen((target): Result<{ readonly path: string; readonly version: number }, CustomizationError> => {
+                if (existsSync(target) && options.replace !== true) return err({ type: "path_exists", path: dir });
+                const collected = collectTemplateDirFiles(entry.directory);
+                if (collected.isErr()) return err(mapTemplateReadError(collected.error, entry.directory));
+                return rmResult(target, "remove the replaced export")
+                    .andThen(() => writeTemplateFiles(target, collected.value))
+                    .map(() => ({ path: target, version: entry.version }));
+            });
+        },
+
+        readTemplateFile: (id, path, version) => {
+            const templatesDir = opts.templatesDir ?? join(dirname(opts.userSkillsDir), "templates");
+            const found = findTemplateGroup(templatesDir, id, version);
+            if (found.isErr()) return errAsync(found.error);
+            const entry = found.value.entry;
+            const full = insideTemplateDir(entry.directory, path);
+            if (full === undefined) return errAsync({ type: "invalid_template_path", id, path });
+            if (!existsSync(full)) return errAsync({ type: "unknown_template_file", id, path });
+            const read = readFileResult(full, `read ${path}`);
+            if (read.isErr()) return errAsync(read.error);
+            return okAsync({ id, version: entry.version, path, content: read.value });
+        },
+
+        writeTemplateFile: (id, path, content) => {
+            if (!TEMPLATE_ID_RE.test(id)) return errAsync({ type: "invalid_template_id", id });
+            if (Buffer.byteLength(content, "utf8") > MAX_TEMPLATE_FILE_BYTES) {
+                return errAsync({ type: "template_file_too_large", id, path, limit: MAX_TEMPLATE_FILE_BYTES });
+            }
+            const templatesDir = opts.templatesDir ?? join(dirname(opts.userSkillsDir), "templates");
+            const existingGroup = readTemplateGroups(templatesDir).find((g) => g.id === id);
+            let targetVersion = 1;
+            let targetDir = join(templatesDir, id, "1");
+
+            if (existingGroup === undefined) {
+                if (path !== "TEMPLATE.md") return errAsync({ type: "unknown_template", id });
+            } else if (existingGroup.latest.pinned) {
+                targetVersion = existingGroup.latest.version + 1;
+                targetDir = join(templatesDir, id, String(targetVersion));
+                const collected = collectTemplateDirFiles(existingGroup.latest.directory);
+                if (collected.isErr()) return errAsync(mapTemplateReadError(collected.error, existingGroup.latest.directory));
+                const cloned = writeTemplateFiles(targetDir, collected.value);
+                if (cloned.isErr()) return errAsync(cloned.error);
+            } else {
+                targetVersion = existingGroup.latest.version;
+                targetDir = existingGroup.latest.directory;
+            }
+
+            const dest = insideTemplateDir(targetDir, path);
+            if (dest === undefined) return errAsync({ type: "invalid_template_path", id, path });
+            const wrote = mkdirResult(dirname(dest), "make template file directory").andThen(() => writeFileResult(dest, content, `write ${path}`));
+            if (wrote.isErr()) return errAsync(wrote.error);
+            return okAsync({ id, version: targetVersion, path, content });
+        },
+
+        removeTemplateFile: (id, path) => {
+            if (path === "TEMPLATE.md") return errAsync({ type: "template_md_required", id });
+            const templatesDir = opts.templatesDir ?? join(dirname(opts.userSkillsDir), "templates");
+            const found = findTemplateGroup(templatesDir, id);
+            if (found.isErr()) return errAsync(found.error);
+            const latest = found.value.entry;
+            let targetVersion = latest.version;
+            let targetDir = latest.directory;
+
+            if (insideTemplateDir(latest.directory, path) === undefined) {
+                return errAsync({ type: "invalid_template_path", id, path });
+            }
+            if (!existsSync(join(latest.directory, path))) {
+                return errAsync({ type: "unknown_template_file", id, path });
+            }
+
+            if (latest.pinned) {
+                targetVersion = latest.version + 1;
+                targetDir = join(templatesDir, id, String(targetVersion));
+                const collected = collectTemplateDirFiles(latest.directory);
+                if (collected.isErr()) return errAsync(mapTemplateReadError(collected.error, latest.directory));
+                const cloned = writeTemplateFiles(targetDir, collected.value);
+                if (cloned.isErr()) return errAsync(cloned.error);
+            }
+
+            const dest = insideTemplateDir(targetDir, path);
+            if (dest === undefined) return errAsync({ type: "invalid_template_path", id, path });
+            const removed = rmResult(dest, `remove ${path}`);
+            if (removed.isErr()) return errAsync(removed.error);
+            return okAsync({ deleted: true as const, version: targetVersion });
+        },
+
+        removeTemplate: (id, options = {}) => {
+            const templatesDir = opts.templatesDir ?? join(dirname(opts.userSkillsDir), "templates");
+            const group = readTemplateGroups(templatesDir).find((g) => g.id === id);
+            if (group === undefined) return errAsync({ type: "unknown_template", id });
+            if (options.version !== undefined) {
+                const entry = group.versions.find((v) => v.version === options.version);
+                if (entry === undefined) return errAsync({ type: "unknown_template_version", id, version: options.version });
+                if (entry.pinned && options.force !== true) {
+                    return errAsync({ type: "template_pinned", id, version: entry.version });
+                }
+                const removed = rmResult(entry.directory, "remove template version");
+                if (removed.isErr()) return errAsync(removed.error);
+                if (group.versions.length === 1) {
+                    rmResult(join(templatesDir, id), "remove empty template directory").unwrapOr(undefined);
+                }
+                return okAsync({ deleted: true as const, version: entry.version });
+            }
+            const pinnedEntry = group.versions.find((v) => v.pinned);
+            if (pinnedEntry !== undefined && options.force !== true) {
+                return errAsync({ type: "template_pinned", id, version: pinnedEntry.version });
+            }
+            const removed = rmResult(join(templatesDir, id), "remove template");
+            if (removed.isErr()) return errAsync(removed.error);
+            return okAsync({ deleted: true as const });
+        },
+
+        renderTemplate: (request) => {
+            const templatesDir = opts.templatesDir ?? join(dirname(opts.userSkillsDir), "templates");
+            const parsedRef = parseCustomTemplateRef(request.target);
+            if (parsedRef !== undefined) {
+                const found = findTemplateGroup(templatesDir, parsedRef.id, parsedRef.version);
+                if (found.isErr()) return errAsync(found.error);
+                return okAsync(renderStoredEntry(found.value.entry, request.slots));
+            }
+            if (TEMPLATE_ID_RE.test(request.target)) {
+                const existing = readTemplateGroups(templatesDir).find((g) => g.id === request.target);
+                if (existing !== undefined) {
+                    const entry = request.version === undefined ? existing.latest : existing.versions.find((v) => v.version === request.version);
+                    if (entry === undefined) {
+                        return errAsync({ type: "unknown_template_version", id: request.target, version: request.version ?? 0 });
+                    }
+                    return okAsync(renderStoredEntry(entry, request.slots));
+                }
+            }
+            return importPathOf(request.target, request.analysis).andThen((dirPath): Result<RenderTemplateResponse, CustomizationError> => {
+                const root = realPathOf(dirPath);
+                const collected = collectTemplateDirFiles(root);
+                if (collected.isErr()) return err(mapTemplateReadError(collected.error, dirPath));
+                const filesMap = collected.value;
+                const templateMd = filesMap["TEMPLATE.md"];
+                if (templateMd === undefined) {
+                    return ok({
+                        ok: false,
+                        message: "TEMPLATE.md is missing.",
+                        issues: [{ field: "TEMPLATE.md", message: "Template folder must contain a TEMPLATE.md file." }],
+                    });
+                }
+                const built = buildCustomTemplateVersion({ version: request.version ?? 1, templateMarkdown: templateMd, files: filesMap });
+                if (!built.ok) {
+                    return ok({
+                        ok: false,
+                        message: "Template has validation gaps.",
+                        issues: built.gaps.map((gap) => ({ field: gap.reference, reason: gap.reason, message: gap.message })),
+                    });
+                }
+                return ok(renderVersionResult(built.template, request.slots));
+            });
+        },
     };
     return service;
+}
+
+function mapTemplateReadError(error: import("./template_files.ts").TemplateReadError, shownPath: string): CustomizationError {
+    switch (error.type) {
+        case "dir_missing":
+            return { type: "skill_dir_missing", path: shownPath };
+        case "linked_entry":
+            return { type: "linked_entry", path: shownPath, entry: error.entry };
+        case "too_many_files":
+            return { type: "too_many_files", path: shownPath, limit: error.limit };
+        case "file_too_large":
+            return { type: "template_file_too_large", id: shownPath, path: error.entry, limit: error.limit };
+        case "not_text_file":
+            return { type: "not_text_file", name: shownPath, path: error.entry };
+        case "io_failed":
+            return error;
+        default: {
+            const _exhaustive: never = error;
+            return _exhaustive;
+        }
+    }
+}
+
+function findTemplateGroup(
+    templatesDir: string,
+    id: string,
+    version?: number,
+): Result<{ readonly group: StoredTemplateGroup; readonly entry: StoredTemplateVersion }, CustomizationError> {
+    const group = readTemplateGroups(templatesDir).find((g) => g.id === id);
+    if (group === undefined) return err({ type: "unknown_template", id });
+    if (version === undefined) return ok({ group, entry: group.latest });
+    const entry = group.versions.find((v) => v.version === version);
+    if (entry === undefined) return err({ type: "unknown_template_version", id, version });
+    return ok({ group, entry });
+}
+
+function templateVersionSummaryOf(entry: StoredTemplateVersion): TemplateVersionSummaryView {
+    return {
+        version: entry.version,
+        ref: formatCustomTemplateRef(entry.id, entry.version),
+        draft: entry.status === "draft",
+        pinned: entry.pinned,
+        directory: entry.directory,
+        modifiedAt: entry.modifiedAt,
+        gaps: entry.gaps.map((gap) => ({ reason: gap.reason, reference: gap.reference, message: gap.message })),
+    };
+}
+
+function templateViewOf(group: StoredTemplateGroup, entry: StoredTemplateVersion): TemplateView {
+    const ref = formatCustomTemplateRef(entry.id, entry.version);
+    const versions = group.versions.map(templateVersionSummaryOf);
+    if (entry.status === "ok") {
+        const { template } = entry;
+        return {
+            id: entry.id,
+            version: entry.version,
+            ref,
+            label: template.label,
+            description: template.description,
+            language: template.language,
+            realizes: [...template.realizes],
+            packages: [...template.packages],
+            entrypoint: template.entrypoint,
+            draft: false,
+            pinned: entry.pinned,
+            versions,
+            directory: entry.directory,
+            modifiedAt: entry.modifiedAt,
+            gaps: [],
+        };
+    }
+    return {
+        id: entry.id,
+        version: entry.version,
+        ref,
+        label: entry.label ?? entry.id,
+        description: entry.description ?? "",
+        language: entry.language,
+        realizes: [...entry.realizes],
+        packages: [...entry.packages],
+        entrypoint: entry.entrypoint,
+        draft: true,
+        pinned: entry.pinned,
+        versions,
+        directory: entry.directory,
+        modifiedAt: entry.modifiedAt,
+        gaps: entry.gaps.map((gap) => ({ reason: gap.reason, reference: gap.reference, message: gap.message })),
+    };
+}
+
+function templateDetailOf(group: StoredTemplateGroup, entry: StoredTemplateVersion): TemplateDetail {
+    return {
+        ...templateViewOf(group, entry),
+        body: entry.templateMarkdown,
+        files: [...entry.files],
+        notes: entry.status === "ok" ? entry.template.notes : entry.notes,
+    };
+}
+
+function renderVersionResult(template: import("@inflexa-ai/harness").CustomTemplateVersion, slots: Readonly<Record<string, unknown>>): RenderTemplateResponse {
+    const rendered = renderCustomTemplate(template, slots);
+    if (!("ok" in rendered)) {
+        return {
+            ok: false,
+            message: rendered.message,
+            issues: rendered.issues.map((issue) => ({
+                slot: issue.slot,
+                field: issue.field,
+                reason: issue.reason,
+                message: issue.message,
+                permitted: issue.permitted ? [...issue.permitted] : undefined,
+            })),
+        };
+    }
+    return {
+        ok: true,
+        ref: formatCustomTemplateRef(template.id, template.version),
+        language: template.language,
+        entrypoint: template.entrypoint,
+        script: rendered.script,
+        files: rendered.files ?? [],
+        slots: rendered.slots.map((slot) => ({
+            name: slot.name,
+            value: slot.value,
+            source: slot.source,
+            adaptable: slot.adaptable,
+            lines: [...slot.lines],
+        })),
+    };
+}
+
+function renderStoredEntry(entry: StoredTemplateVersion, slots: Readonly<Record<string, unknown>>): RenderTemplateResponse {
+    if (entry.status === "draft") {
+        return {
+            ok: false,
+            message: `Template "${entry.id}" version ${String(entry.version)} is a draft with validation gaps.`,
+            issues: entry.gaps.map((gap) => ({ field: gap.reference, reason: gap.reason, message: gap.message })),
+        };
+    }
+    return renderVersionResult(entry.template, slots);
 }

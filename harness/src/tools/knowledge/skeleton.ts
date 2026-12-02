@@ -49,8 +49,12 @@ export type SkeletonAlternative = {
 
 export type SkeletonStep = {
     readonly id: string;
-    /** `template` when the step renders and runs the template of its grounding, else absent. */
+    /** `template` when the step renders and runs the template, else absent. */
     readonly kind?: "template";
+    /** The template ref of the central procedure step, when one exists. */
+    readonly template?: string;
+    /** The catalog method of the central procedure step, when one exists. */
+    readonly method?: { readonly id: string; readonly label: string };
     readonly name: string;
     readonly track: string;
     readonly step_type: string;
@@ -358,6 +362,8 @@ export function buildPlanSkeleton(answer: RecommendWithEnvironment): SkeletonSte
         return {
             id: group.id,
             kind: central?.template === undefined ? undefined : "template",
+            template: central?.template,
+            method: method === undefined ? undefined : { id: method.id, label: method.label },
             name,
             track: group.track,
             step_type: group.step_type,

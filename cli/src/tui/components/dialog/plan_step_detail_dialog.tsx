@@ -66,10 +66,12 @@ export function planStepDetailLines(step: PlanCardStepView): string[] {
         `track: ${step.track || GLYPHS.emDash}`,
         `type: ${step.step_type || GLYPHS.emDash}`,
         `depends on: ${dependsOn}`,
-        "",
-        "question:",
-        `  ${step.question || GLYPHS.emDash}`,
     ];
+    if (step.template !== undefined && step.grounding === undefined) {
+        const suffix = step.templateUrl === undefined ? "" : ` (${step.templateUrl})`;
+        lines.push(`template: ${step.template}${suffix}`);
+    }
+    lines.push("", "question:", `  ${step.question || GLYPHS.emDash}`);
     section(lines, "acceptance criteria", step.acceptance_criteria);
     section(lines, "constraints", step.constraints);
     section(lines, "caveats", step.caveats);

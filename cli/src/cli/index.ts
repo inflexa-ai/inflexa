@@ -141,7 +141,7 @@ function joinOwnVersionValues(root: Command, argv: readonly string[]): string[] 
 /** The groups of the root help, in the order of the help, with the top-level commands of each. A test fails for a command in no group. */
 const HELP_GROUPS: readonly (readonly [heading: string, commands: readonly string[]])[] = [
     ["Analyses:", ["new", "ls", "resume", "open", "status", "usage", "inputs", "profile", "run", "chat", "analysis", "project"]],
-    ["Agents:", ["agent", "skill", "connector", "credential", "mcp"]],
+    ["Agents:", ["agent", "skill", "template", "connector", "credential", "mcp"]],
     ["Data:", ["geo", "refs"]],
     ["Provenance:", ["prov", "repair", "relocate", "prune"]],
     ["Server:", ["gui", "server", "up", "down"]],
@@ -896,6 +896,97 @@ export function buildProgram(): Command {
         async (names: string[]) => {
             const { skillRm } = await import("../client/commands/customization.ts");
             await skillRm(names);
+        },
+    );
+
+    const template = cli.command("template").description("Manage custom script templates");
+
+    registerAction(
+        template.command("ls").description("List custom templates with their latest version, pin state, and gaps").option("--json", "Print the list as JSON"),
+        "instance",
+        { kind: "auto", safeFlags: ["json"] },
+        async (options: { json?: boolean }) => {
+            const { templateLs } = await import("../client/commands/customization.ts");
+            await templateLs(options);
+        },
+    );
+
+    registerAction(
+        template
+            .command("show")
+            .description("Show one custom template: its metadata, files, gaps, and TEMPLATE.md")
+            .argument("<id>", "The template id")
+            .option("--version <n>", "Show a specific integer version")
+            .option("--json", "Print the template as JSON"),
+        "instance",
+        { kind: "auto", safeFlags: ["version", "json"] },
+        async (id: string, options: { version?: string; json?: boolean }) => {
+            const { templateShow } = await import("../client/commands/customization.ts");
+            await templateShow(id, options);
+        },
+    );
+
+    registerAction(
+        template
+            .command("render")
+            .description("Dry-run render a custom template id, ref, or local folder with slot values")
+            .argument("<target>", "Template id, custom/<id>@<n>, or local template folder")
+            .option("--slots <json>", "JSON object of slot values")
+            .option("--version <n>", "Render a specific integer version")
+            .option("--analysis <id|name>", "Resolve a relative folder path inside the workspace of this analysis")
+            .option("--json", "Print the full render output as JSON"),
+        "instance",
+        { kind: "auto", safeFlags: ["slots", "version", "json"], exactGrant: true, workspacePaths: true },
+        async (target: string, options: { slots?: string; version?: string; analysis?: string; json?: boolean }) => {
+            const { templateRender } = await import("../client/commands/customization.ts");
+            await templateRender(target, options);
+        },
+    );
+
+    registerAction(
+        template
+            .command("export")
+            .description("Copy a custom template version to a folder to edit and re-import")
+            .argument("<id>", "The template id")
+            .argument("<dir>", "The folder to write: absolute, or relative to the working directory")
+            .option("--version <n>", "Export a specific integer version")
+            .option("--analysis <id|name>", "Write a relative path inside the workspace of this analysis")
+            .option("--replace", "Overwrite the folder if it exists"),
+        "instance",
+        { kind: "auto", safeFlags: ["version"], exactGrant: true, workspacePaths: true },
+        async (id: string, dir: string, options: { version?: string; analysis?: string; replace?: boolean }) => {
+            const { templateExport } = await import("../client/commands/customization.ts");
+            await templateExport(id, dir, options);
+        },
+    );
+
+    registerAction(
+        template
+            .command("import")
+            .description("Import template directories into custom templates")
+            .argument("<dir...>", "Template directories, each with TEMPLATE.md and an entrypoint script")
+            .option("--analysis <id|name>", "Read a relative path inside the workspace of this analysis")
+            .option("--replace", "Update an unpinned template in place, or create the next version when pinned"),
+        "instance",
+        { kind: "auto", safeFlags: ["replace"], exactGrant: true, workspacePaths: true },
+        async (dirs: string[], options: { analysis?: string; replace?: boolean }) => {
+            const { templateImport } = await import("../client/commands/customization.ts");
+            await templateImport(dirs, options);
+        },
+    );
+
+    registerAction(
+        template
+            .command("rm")
+            .description("Delete custom templates or a specific template version")
+            .argument("<id...>", "The custom templates to delete")
+            .option("--version <n>", "Delete only this integer version")
+            .option("--force", "Delete even if a plan pinned the version"),
+        "instance",
+        { kind: "approval" },
+        async (ids: string[], options: { version?: string; force?: boolean }) => {
+            const { templateRm } = await import("../client/commands/customization.ts");
+            await templateRm(ids, options);
         },
     );
 

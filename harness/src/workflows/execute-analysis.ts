@@ -71,7 +71,7 @@
 import { runOutside } from "../background/promote.js";
 import { putItem, type ItemPayload } from "../inbox/items.js";
 import type { KindRegistry } from "../inbox/kinds.js";
-import { putRunItem, type RunItemKind } from "../inbox/run-items.js";
+import { putRunItem, putStepEnded, type RunItemKind, type StepEndStatus } from "../inbox/run-items.js";
 import { putToSubscribers, RUN_AGENT_ID, runAgentHandleOf } from "../agents/run-agent.js";
 import { RUN_AGENT_OUTCOME_TOPIC, RunAgentOutcomeSchema, type RunAgentOutcome } from "../agents/run-agent-turn.js";
 import type { RunAgentReportPayload } from "../inbox/run-agent-kinds.js";
@@ -120,7 +120,7 @@ import { readRunMethods } from "../execution/run-methods.js";
 import { claimViewsOfGrounding } from "../execution/step-methods.js";
 import { MAX_UPSTREAM_ARTIFACTS, composeStepBriefing, emptyStepMemory, type StepBriefing, type UpstreamHandoff } from "../prompts/briefing.js";
 import type { WorkingMemoryStore } from "../memory/working-memory.js";
-import { isTemplateStep, type AnalysisStep, type ClaimView, type RunnerBrief } from "../schemas/workflow-state.js";
+import { isTemplateStep, stepTemplateOf, type AnalysisStep, type ClaimView, type RunnerBrief } from "../schemas/workflow-state.js";
 import type { ChatProvider, EmbeddingProvider } from "../providers/types.js";
 import type { TemplateSource } from "../tools/knowledge/client.js";
 import type { StepTemplate } from "../tools/knowledge/run-template.js";
@@ -419,6 +419,9 @@ const DAG_DETAIL_PATCH = "dag-step-start-and-synthesis";
  */
 const RUN_AGENT_PATCH = "run-agent";
 
+/** The patch of the watches of the steps: the end of a step puts an item into each thread that watches the step. */
+const STEP_WATCH_PATCH = "step-watch";
+
 export type RunItemsDeps = { readonly kinds: KindRegistry; readonly wake: (threadId: string) => Promise<void> };
 
 /**
@@ -448,6 +451,32 @@ async function putRunEvent(
     for (const threadId of woken) {
         await runOutside(() => items.wake(threadId)).catch((error: unknown) =>
             logger.warn("the wake of a subscribed thread failed", { threadId, ...logger.errorFields(error) }),
+        );
+    }
+}
+
+/** Put the end of one step into the inbox of each thread that watches it, as a step, and then wake those threads. */
+async function putStepEndEvent(
+    deps: ExecuteAnalysisDeps,
+    event: { readonly runId: string; readonly stepId: string; readonly payload: ItemPayload },
+): Promise<void> {
+    const items = deps.runItems;
+    if (items === undefined) return;
+    const logger = (deps.logger ?? createNoopLogger()).named("executeAnalysis").with({ runId: event.runId });
+    const woken = await DBOS.runStep(
+        async () =>
+            await putStepEnded(deps.pool, items.kinds, event).match(
+                (threads) => threads,
+                (error) => {
+                    logger.warn("the end of a step did not reach its watchers", { stepId: event.stepId, op: error.op });
+                    return [];
+                },
+            ),
+        { name: `step-watch.${event.stepId}` },
+    );
+    for (const threadId of woken) {
+        await runOutside(() => items.wake(threadId)).catch((error: unknown) =>
+            logger.warn("the wake of a watching thread failed", { threadId, ...logger.errorFields(error) }),
         );
     }
 }
@@ -724,7 +753,7 @@ export async function gatherStepPackage(args: { input: ExecuteAnalysisInput; ste
     });
 
     // Only a template step runs a template, thus only its seed carries the contract.
-    const ref = step.grounding?.template;
+    const ref = stepTemplateOf(step);
     const contract = isTemplateStep(step) ? await resolveTemplateContract(step, deps.templateSource) : { briefing: {} };
 
     return {
@@ -1113,6 +1142,7 @@ export async function runExecuteAnalysisBody(input: ExecuteAnalysisInput, deps: 
     observeRunGuarded(deps, buildRunObservation({ input, runId, status: "running", stepStates: new Map() }));
 
     const detailed = await DBOS.patch(DAG_DETAIL_PATCH);
+    const watchesSteps = await DBOS.patch(STEP_WATCH_PATCH);
     const runThreadId = await DBOS.runStep(
         async () => {
             const agent = unwrapOrThrow(await runAgentOfRun(deps.pool, runId));
@@ -1131,6 +1161,7 @@ export async function runExecuteAnalysisBody(input: ExecuteAnalysisInput, deps: 
         levels,
         deps,
         detailed,
+        watchesSteps,
         synthesisEnabled,
         runAgent: { threadId: runThreadId, latitude },
     });
@@ -1317,6 +1348,8 @@ type SchedulerLoopArgs = {
     readonly deps: ExecuteAnalysisDeps;
     /** True when the run took {@link DAG_DETAIL_PATCH}: the snapshots carry the step starts and the synthesis entry. */
     readonly detailed: boolean;
+    /** True when the run took {@link STEP_WATCH_PATCH}. */
+    readonly watchesSteps: boolean;
     readonly synthesisEnabled: boolean;
 };
 
@@ -1340,7 +1373,7 @@ type SchedulerLoopOutcome = {
 };
 
 async function runSchedulerLoop(args: SchedulerLoopArgs): Promise<SchedulerLoopOutcome> {
-    const { input, runId, workflowId, levels, deps, detailed, synthesisEnabled, runAgent } = args;
+    const { input, runId, workflowId, levels, deps, detailed, watchesSteps, synthesisEnabled, runAgent } = args;
 
     const completed = new Set<string>();
     const failed = new Set<string>();
@@ -1499,6 +1532,7 @@ async function runSchedulerLoop(args: SchedulerLoopArgs): Promise<SchedulerLoopO
         // settled child with the mapped status.
         let stepStatus: "completed" | "failed" | "canceled";
         let stepDurationMs: number | undefined;
+        let stepEnd: { readonly status: StepEndStatus; readonly summaryPath?: string; readonly error?: string };
 
         if (settled.kind === "result") {
             const r = settled.result;
@@ -1511,6 +1545,7 @@ async function runSchedulerLoop(args: SchedulerLoopArgs): Promise<SchedulerLoopO
                 });
                 stepStatus = "completed";
                 stepDurationMs = r.durationMs;
+                stepEnd = r.summarized === false ? { status: "completed" } : { status: "completed", summaryPath: stepSummaryPaths(runId, settled.stepId)[0] };
                 await emitDagSnapshot();
                 // A completed step that wrote no summary submitted nothing.
                 if (r.summarized !== false)
@@ -1530,6 +1565,7 @@ async function runSchedulerLoop(args: SchedulerLoopArgs): Promise<SchedulerLoopO
                 });
                 stepStatus = "canceled";
                 stepDurationMs = r.durationMs;
+                stepEnd = { status: "canceled", error: r.error ?? "canceled" };
                 await emitDagSnapshot();
             } else {
                 // failed or blocked — a blocker (see the harness-sandbox-agents spec)
@@ -1546,6 +1582,10 @@ async function runSchedulerLoop(args: SchedulerLoopArgs): Promise<SchedulerLoopO
                 markDependentsSkipped(settled.stepId);
                 stepStatus = "failed";
                 stepDurationMs = r.durationMs;
+                stepEnd = {
+                    status: r.status === "blocked" ? "blocked" : "failed",
+                    error: r.error ?? (r.status === "blocked" ? "step_blocked" : "step_failed"),
+                };
                 await emitDagSnapshot();
                 await putRunAgentItem(
                     deps,
@@ -1579,6 +1619,7 @@ async function runSchedulerLoop(args: SchedulerLoopArgs): Promise<SchedulerLoopO
             stepStatus = "failed";
             // A child that settled by throwing carries no durable duration.
             stepDurationMs = undefined;
+            stepEnd = { status: "failed", error: errorMessageOf(settled.err) ?? textOf(settled.err) };
             await emitDagSnapshot();
             await putRunAgentItem(deps, runAgent.threadId, {
                 runId,
@@ -1588,6 +1629,8 @@ async function runSchedulerLoop(args: SchedulerLoopArgs): Promise<SchedulerLoopO
             });
             await dispatchReady();
         }
+
+        if (watchesSteps) await putStepEndEvent(deps, { runId, stepId: settled.stepId, payload: { runId, stepId: settled.stepId, ...stepEnd } });
 
         // One `step_completed` provenance emission per settled child — this
         // settlement loop is the only site that observes every executed step.

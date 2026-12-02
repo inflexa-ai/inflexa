@@ -647,10 +647,13 @@ async function downloadOne(
     await mkdir(dir, { recursive: true });
     const part = join(dir, `${urlName}.part`);
     const label = urlName === "" ? target.host : urlName;
+    // A request can take seconds before its first byte, and a missing file gives no byte, thus the request has its own line.
+    progress(`Requesting ${label}`, true);
     const done = await transfer(target.url, part, opts, signal, (written, total) => {
         progress(total === undefined ? `${label}: ${formatBytes(written)}` : `${label}: ${formatBytes(written)} of ${formatBytes(total)}`, written === 0);
     });
     if (done.kind === "failed") {
+        if (done.missing !== undefined) progress(`${label} is missing: reading its folder`, true);
         const error = done.missing === undefined ? done.reason : await withParentListing(done.reason, done.missing, opts, signal);
         return { url: target.key, status: "failed", error };
     }
@@ -705,6 +708,7 @@ export function createDownloadRefTool(
             "A URL that the server does not have gives the files of its folder, thus the next call can name the right file. " +
             "A failed file is a normal result: report it, and continue with the data that you have.",
         inputSchema: DownloadRefInputSchema,
+        backgroundable: true,
         view: "none",
         describeCall: ({ urls }) =>
             urls.length === 1

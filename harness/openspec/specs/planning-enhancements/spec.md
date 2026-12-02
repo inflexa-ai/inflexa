@@ -448,38 +448,21 @@ The planner run MUST have a step cap that `PLANNER_MAX_ITERATIONS` owns. When th
 - **WHEN** the planner reaches its cap with no outcome
 - **THEN** one salvage request follows, and only `submit` and `report` can run in it
 
-### Requirement: The report of a planner shows the card of its plan
+### Requirement: The chat shows the plan of a planner
 
-When a planner ends with an accepted plan, the call that ran it MUST give one `data-plan` part for that plan, with the provenance of the caller: from the conversation agent when the planner runs in the call, and as the part 0 of the background call when a planner instance runs. It MUST build the card from the result of the planner, with no read of the plan store, thus a replay gives the same card under the same id. Any other outcome MUST emit no plan card.
+A planner MUST NOT emit a `data-plan` part, in the call and in the background. The report of a planner gives the planId and the outline of the plan. The conversation prompt MUST tell the agent to show the plan with `show_plan` when the planner reports. The claim views of an accepted plan MUST be on the stored plan, thus the card of `show_plan` carries them. The result that the model gets MUST give only the titles of the claims.
 
-The result of the planner MUST also give the full views of the claims of an accepted plan. The card MUST carry these views, thus the live card equals the card of the stored plan. The call MUST remove the views from the result before the model gets it, because `claims` of `plan_complete` gives their titles. A result that an older version checkpointed has no views, and its card then has no `claims`.
-
-#### Scenario: A completed plan shows its card
+#### Scenario: A completed plan shows no card by itself
 
 - **WHEN** a planner ends with `plan_complete` for the plan `pln-1a2b3c4d`
-- **THEN** the call emits one `data-plan` part whose `planId` is `pln-1a2b3c4d`
-- **AND** the part carries the provenance of the conversation agent
+- **THEN** the call emits no `data-plan` part, and the report gives `pln-1a2b3c4d`
 
-#### Scenario: A blocker shows no card
-
-- **WHEN** the planner reports a blocker
-- **THEN** the call gives no `data-plan` part
-
-#### Scenario: The live card carries the claim views
+#### Scenario: The stored card carries the claim views
 
 - **GIVEN** a planner that submits a plan whose step cites `R-0001@e7d0`
-- **WHEN** a planner ends with `plan_complete`
-- **THEN** the `data-plan` part holds the view of `R-0001@e7d0`, equal to the view of the card of the stored plan
+- **WHEN** the planner ends with `plan_complete`
+- **THEN** the `data-plan` part of the stored plan holds the view of `R-0001@e7d0`
 - **AND** the result that the model gets has no `claimViews` key
-
-### Requirement: show_plan shows an earlier plan again
-
-The conversation prompt and the description of `show_plan` MUST NOT tell the agent to show a new plan with `show_plan`, because the report of the planner shows it. `show_plan` shows a stored plan again.
-
-#### Scenario: The prompt has no show step after a new plan
-
-- **WHEN** the conversation prompt and the `show_plan` description are read
-- **THEN** neither tells the agent to call `show_plan` for the plan that a planner just made
 
 ### Requirement: The planner reads the workspace and writes nothing
 

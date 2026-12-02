@@ -39,3 +39,60 @@ export function subscribersOf(pool: Querier, runId: string): ResultAsync<RunSubs
         });
     });
 }
+
+const RunOfNameRowSchema = z.object({ run_id: z.string(), status: z.string() });
+
+/**
+ * The runs of an analysis that a name gives: the run id, or the handle of its run agent (`run-` and the first 8 hex
+ * digits of the run id). Two runs can share a handle, thus the read gives at most two runs.
+ */
+export function runsOfName(
+    pool: Querier,
+    request: { readonly analysisId: string; readonly name: string },
+): ResultAsync<{ readonly runId: string; readonly status: string }[], DbError> {
+    return tryQuery("runSubscriptions.runsOfName", async () => {
+        const { rows } = await pool.query(
+            `SELECT run_id, status FROM cortex_runs
+              WHERE analysis_id = $1 AND (run_id = $2 OR 'run-' || left(replace(run_id, '-', ''), 8) = $2)
+              ORDER BY started_at DESC LIMIT 2`,
+            [request.analysisId, request.name],
+        );
+        return rows.map((row) => {
+            const parsed = RunOfNameRowSchema.parse(row);
+            return { runId: parsed.run_id, status: parsed.status };
+        });
+    });
+}
+
+/** Watch one step of a run from a thread. A second watch of the same thread keeps the first row. */
+export function watchStep(pool: Querier, watch: { readonly runId: string; readonly stepId: string; readonly threadId: string }): ResultAsync<void, DbError> {
+    return tryMutation("runSubscriptions.watchStep", () =>
+        pool.query("INSERT INTO cortex_step_watches (run_id, step_id, thread_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING", [
+            watch.runId,
+            watch.stepId,
+            watch.threadId,
+        ]),
+    ).map(() => undefined);
+}
+
+/** The threads that watch one step of a run, in order. The primary key serves the read. */
+export function stepWatchersOf(pool: Querier, step: { readonly runId: string; readonly stepId: string }): ResultAsync<string[], DbError> {
+    return tryQuery("runSubscriptions.stepWatchersOf", async () => {
+        const { rows } = await pool.query<{ thread_id: string }>(
+            "SELECT thread_id FROM cortex_step_watches WHERE run_id = $1 AND step_id = $2 ORDER BY thread_id",
+            [step.runId, step.stepId],
+        );
+        return rows.map((row) => row.thread_id);
+    });
+}
+
+/** The status of one step of a run, or `undefined` when the run has no such step. The start of a run seeds a row for each step. */
+export function stepStatusOf(pool: Querier, step: { readonly runId: string; readonly stepId: string }): ResultAsync<string | undefined, DbError> {
+    return tryQuery("runSubscriptions.stepStatusOf", async () => {
+        const { rows } = await pool.query<{ status: string }>("SELECT status FROM cortex_step_executions WHERE run_id = $1 AND step_id = $2", [
+            step.runId,
+            step.stepId,
+        ]);
+        return rows[0]?.status;
+    });
+}

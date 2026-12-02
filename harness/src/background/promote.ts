@@ -3,8 +3,8 @@
  *
  * A call runs in its durable step as before. Its work runs from the start in a context with no DBOS state, a snapshot
  * of the async context that this module takes at load. The emits of the work go through the context of the step until
- * the promote, and to the channel of the call after it. When a message of the user promotes the call, the call writes
- * its row, and the step returns the placeholder, which DBOS records as the result of the step. The work continues in
+ * the promote, and to the channel of the call after it. When a message of the user promotes the call, or the call
+ * starts in the background, the call writes its row, and the step returns the placeholder, which DBOS records as the result of the step. The work continues in
  * this process, and its end writes its terminal state and its inbox item in one transaction.
  *
  * Without the snapshot, the work keeps the context of its ended step. A write of the work then lands in the stream of
@@ -127,13 +127,15 @@ export type BackgroundCalls = {
     readonly promotes: PromoteHub;
     /**
      * Settle one call of a turn, inside its step. The work runs outside the step, and a promote of the turn moves it to
-     * the background. `endOf` reads the settled work for the notification of a promoted call.
+     * the background. `endOf` reads the settled work for the notification of a promoted call. A call that starts in the
+     * background moves at once, with no promote.
      */
     settle<S>(args: {
         readonly turn: TurnOfCall;
         readonly tool: string;
         readonly toolCallId: string;
         readonly ctx: ToolContext;
+        readonly startsInBackground?: boolean;
         readonly work: (ctx: ToolContext) => Promise<S>;
         readonly endOf: (settled: S) => Promise<WorkEnd>;
     }): Promise<S | Backgrounded>;
@@ -316,7 +318,7 @@ export function createBackgroundCalls(deps: BackgroundCallsDeps): BackgroundCall
     return {
         promotes,
 
-        async settle({ turn, tool, toolCallId, ctx, work, endOf }) {
+        async settle({ turn, tool, toolCallId, ctx, startsInBackground, work, endOf }) {
             const callId = `${turn.turnId}:${toolCallId}`;
             const controller = new AbortController();
             let promoted = false;
@@ -350,7 +352,7 @@ export function createBackgroundCalls(deps: BackgroundCallsDeps): BackgroundCall
             const workCtx: ToolContext = { ...ctx, signal: controller.signal, emit, turnUsage: usage };
             const running = outside(() => work(workCtx));
             const stopWaiting = new AbortController();
-            const promote = promotes.wait(turn.turnId, stopWaiting.signal).then(() => "promote" as const);
+            const promote = (startsInBackground === true ? Promise.resolve() : promotes.wait(turn.turnId, stopWaiting.signal)).then(() => "promote" as const);
             const first = await Promise.race([running.then((settled) => ({ settled })), promote])
                 .finally(() => stopWaiting.abort())
                 .catch((error: unknown) => {

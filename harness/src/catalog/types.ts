@@ -5,6 +5,8 @@
 
 import type { OAuthClientProvider } from "@modelcontextprotocol/client";
 
+import type { TemplateCatalog } from "./templates.js";
+
 export type AgentRole = "chat" | "planner" | "executor" | "profiler" | "run" | "analogy" | "reporter";
 
 /** A role that one agent fills at a time. The executors are many, and a plan chooses one for each step. */
@@ -94,6 +96,7 @@ export type SkillStore = {
 export type AgentCatalog = {
     readonly agents: () => Promise<readonly AgentEntry[]>;
     readonly skills: SkillStore;
+    readonly templates?: TemplateCatalog;
     readonly mcpServers: () => Promise<readonly McpServerConfig[]>;
     readonly connectors: () => Promise<readonly ConnectorSettings[]>;
     readonly roles: () => Promise<RoleAssignments>;

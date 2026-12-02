@@ -18,6 +18,7 @@ export type CustomizationFixture = {
     readonly root: string;
     readonly agentsDir: string;
     readonly userSkillsDir: string;
+    readonly templatesDir: string;
     readonly builtinSkillsDir: string;
     readonly tokenStore: McpTokenStore;
     /** The stored credential values, by name. */
@@ -57,6 +58,7 @@ export function customizationFixture(): CustomizationFixture {
     writeSkill(builtinSkillsDir, "omics-general");
     const agentsDir = join(root, "agents");
     const userSkillsDir = join(root, "skills");
+    const templatesDir = join(root, "templates");
     const tokenStore = createMcpTokenStore({ platform: "linux", filePath: join(root, "mcp-tokens.json") });
     const secrets = new Map<string, string>();
     const credentialStore: SecretStore = {
@@ -89,6 +91,7 @@ export function customizationFixture(): CustomizationFixture {
         root,
         agentsDir,
         userSkillsDir,
+        templatesDir,
         builtinSkillsDir,
         tokenStore,
         secrets,
@@ -102,6 +105,7 @@ export function customizationFixture(): CustomizationFixture {
         opts: {
             agentsDir,
             userSkillsDir,
+            templatesDir,
             replacedDir: join(root, "replaced"),
             builtinSkillsDir: () => builtinSkillsDir,
             readConfig: () => fixture.config,

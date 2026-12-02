@@ -23,6 +23,7 @@ import { posix as posixPath } from "node:path";
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
+import { isCustomTemplateRef } from "../../catalog/templates.js";
 import type { EnvironmentStorePaths } from "../../config/environment-stores.js";
 import { createNoopLogger } from "../../lib/console-logger.js";
 import type { Logger } from "../../lib/logger.js";
@@ -118,14 +119,15 @@ export type RunTemplateDeps = {
 export type RunTemplateRan = {
     readonly status: "ran";
     readonly script_path: string;
+    readonly companion_files?: readonly string[];
     readonly template: {
         readonly id: string;
         readonly version: string;
         readonly label: string;
-        readonly method: { readonly id: string; readonly label: string };
+        readonly method?: { readonly id: string; readonly label: string };
         readonly substitute_for?: { readonly id: string; readonly label: string };
     };
-    readonly environment_match: string;
+    readonly environment_match?: string;
     readonly expected_outputs: readonly { readonly name: string; readonly path: string; readonly description?: string }[];
     readonly note?: string;
 } & BoundedExecResult;
@@ -137,9 +139,10 @@ export type RunTemplateOutput =
     | KnowledgeRejected
     | KnowledgeSnapshotMismatch;
 
-/** What one call leaves for the fold: the write of the script, and the run. */
+/** What one call leaves for the fold: the write of the script (and any companion files), and the run. */
 type RunTemplateCallRecord = {
     readonly write: WriteRecord;
+    readonly companionWrites?: readonly WriteRecord[];
     readonly command: readonly string[];
     readonly scriptPath: string;
     readonly exitCode: number | null;
@@ -317,7 +320,7 @@ export function createRunTemplateTool(deps: RunTemplateDeps): Tool<z.infer<typeo
                     issues: unknown.map((slot) => ({ slot, reason: "the template has no such adaptable slot", permitted: [...adaptable] })),
                 });
             }
-            const localNames = new Set(locals.map((parameter) => parameter.name));
+            const localNames = isCustomTemplateRef(deps.template) ? new Set<string>() : new Set(locals.map((parameter) => parameter.name));
             const split = splitSlots(slots, localNames);
             const boundSplit = splitSlots(binding?.slots ?? {}, localNames);
             const remote: Record<string, unknown> = { ...boundSplit.remote, ...split.remote };
@@ -343,7 +346,10 @@ export function createRunTemplateTool(deps: RunTemplateDeps): Tool<z.infer<typeo
             // A rendered answer carries `ok: true`; the refusals carry `match` and no `ok`.
             if (!("ok" in answer)) return ok(answer);
 
-            const bound = bindLocalSlots({ language: answer.template.language, parameters: locals }, answer.script, localValues, answer.slots);
+            const bound =
+                locals.length > 0 && !isCustomTemplateRef(deps.template)
+                    ? bindLocalSlots({ language: answer.template.language, parameters: locals }, answer.script, localValues, answer.slots)
+                    : { ok: true as const, script: answer.script, slots: [] };
             if (!bound.ok) {
                 return ok({
                     match: "rejected",
@@ -359,18 +365,21 @@ export function createRunTemplateTool(deps: RunTemplateDeps): Tool<z.infer<typeo
                 const entry = slot.source === "local" ? boundByName.get(slot.name) : slot;
                 if (entry === undefined || entry.read === false) return [];
                 // The source names each value of the request `caller`, thus a value that the plan binds is a plan setting here.
-                const bound = binding?.slots[entry.name];
-                const fromPlan = bound !== undefined && !reasons.has(entry.name) && sameValue(bound, entry.value);
+                const boundValue = binding?.slots[entry.name];
+                const fromPlan = boundValue !== undefined && !reasons.has(entry.name) && sameValue(boundValue, entry.value);
                 return [{ name: entry.name, value: settingValue(entry.value), source: fromPlan ? "plan" : entry.source, lines: [...entry.lines] }];
             });
+            const templateRef = isCustomTemplateRef(deps.template)
+                ? `custom/${answer.template.id}@${answer.template.version}`
+                : `${answer.template.id}@${answer.template.version}`;
             const render: TemplateRender = {
-                template: `${answer.template.id}@${answer.template.version}`,
+                template: templateRef,
                 label: answer.template.label,
-                method: { id: answer.template.method.id, label: answer.template.method.label },
-                snapshot: answer.snapshot.digest,
+                method: answer.template.method === undefined ? undefined : { id: answer.template.method.id, label: answer.template.method.label },
+                snapshot: answer.snapshot?.digest,
                 settings,
                 overrides: [...reasons].map(([slot, reason]) => ({ slot, reason })),
-                environmentMatch: answer.environment.match,
+                environmentMatch: answer.environment?.match,
             };
 
             const language = answer.template.language === "R" ? "R" : "py";
@@ -386,6 +395,27 @@ export function createRunTemplateTool(deps: RunTemplateDeps): Tool<z.infer<typeo
                 return ok({ status: "write_refused", path: written.path, reason: written.status === "read_only" ? written.reason : written.status });
             }
 
+            const companionWrites: WriteRecord[] = [];
+            const companionPaths: string[] = [];
+            for (const file of answer.files ?? []) {
+                const companion = await deps.mutator.writeFile({
+                    path: file.path,
+                    content: file.content,
+                    toolName: RUN_TEMPLATE_TOOL_ID,
+                    invocationId: ctx.invocationId,
+                    session: ctx.session,
+                });
+                if (companion.status !== "ok") {
+                    return ok({
+                        status: "write_refused",
+                        path: companion.path,
+                        reason: companion.status === "read_only" ? companion.reason : companion.status,
+                    });
+                }
+                companionWrites.push(companion.record);
+                companionPaths.push(companion.path);
+            }
+
             const runDir = cwd === undefined ? deps.workingDir : cwd.startsWith("/") ? cwd : posixPath.join(deps.workingDir, cwd);
             const command = [language === "R" ? "Rscript" : "python3", written.path];
             const ran = await runSandboxExec({ lease: deps.lease, command, cwd: runDir, timeoutSeconds, emit: ctx.emit, invocationId: ctx.invocationId });
@@ -398,23 +428,25 @@ export function createRunTemplateTool(deps: RunTemplateDeps): Tool<z.infer<typeo
             const output: RunTemplateRan = {
                 status: "ran",
                 script_path: written.path,
+                companion_files: companionPaths.length > 0 ? companionPaths : undefined,
                 template: {
                     id: answer.template.id,
                     version: answer.template.version,
                     label: answer.template.label,
-                    method: { id: answer.template.method.id, label: answer.template.method.label },
+                    method: answer.template.method === undefined ? undefined : { id: answer.template.method.id, label: answer.template.method.label },
                     substitute_for:
                         answer.template.substitute_for === undefined
                             ? undefined
                             : { id: answer.template.substitute_for.id, label: answer.template.substitute_for.label },
                 },
-                environment_match: answer.environment.match,
+                environment_match: answer.environment?.match,
                 expected_outputs: answer.outputs,
                 ...execResult,
                 note,
             };
             const record: RunTemplateCallRecord = {
                 write: written.record,
+                companionWrites: companionWrites.length > 0 ? companionWrites : undefined,
                 command,
                 scriptPath: written.record.path,
                 exitCode: result.exitCode,
@@ -425,6 +457,7 @@ export function createRunTemplateTool(deps: RunTemplateDeps): Tool<z.infer<typeo
         },
         foldCallRecord: (record) => {
             deps.mutator.recordWrite(record.write);
+            for (const companion of record.companionWrites ?? []) deps.mutator.recordWrite(companion);
             if (!deps.lineageCollector || !deps.mountRoot) return;
             try {
                 feedExecFrame({

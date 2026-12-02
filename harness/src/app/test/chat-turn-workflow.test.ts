@@ -209,6 +209,7 @@ const signalProbe = defineTool({
 const lookupGates = new Map<string, () => void>();
 const lookupStarted = new Set<string>();
 const lookupAborted = new Set<string>();
+const lookupInputs = new Map<string, unknown>();
 let lookupRuns = 0;
 
 /** A promotable tool: it shows one file card before its gate opens and one after, and it obeys its signal. */
@@ -216,10 +217,12 @@ const slowLookup = defineTool({
     id: "slow_lookup",
     description: "A slow lookup.",
     inputSchema: z.object({ gene: z.string() }),
+    backgroundable: true,
     view: "none",
     describeCall: "none",
     execute: async (input, ctx) => {
         lookupRuns += 1;
+        lookupInputs.set(ctx.invocationId, input);
         lookupStarted.add(ctx.invocationId);
         await ctx.emit({
             type: "data-file-reference",
@@ -1770,6 +1773,27 @@ describe("the background calls of a chat turn workflow", () => {
         await waitUntilAsync(async () => (await itemsOf(threadId, "call.done")).every((item) => item.state === "taken"));
         expect(wakeScript.calls.length).toBeGreaterThan(0);
         expect(JSON.stringify(wakeScript.calls.map((call) => call.prompt))).toContain("1284");
+    });
+
+    it("starts a call in the background at the request of the model, with no message of the user", async () => {
+        const scripted = scriptedModel([callTools(toolCall("b1", "slow_lookup", { gene: "EGFR", background: true })), reply([text("It runs.")])]);
+        provider = scripted.provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        const turnId = await startTurn(threadId, "look up EGFR in the background");
+        await readAll(turnId);
+        expect(await DBOS.retrieveWorkflow(turnId).getResult()).toMatchObject({ status: "done" });
+
+        const schema = scripted.calls[0]?.tools?.find((tool) => tool.name === "slow_lookup");
+        expect(JSON.stringify(schema)).toContain('"background"');
+        expect(lookupInputs.get("b1")).toEqual({ gene: "EGFR" });
+        const rows = await callRows(threadId);
+        expect(rows.map((row) => [row.call_id, row.state])).toEqual([[`${turnId}:b1`, "running"]]);
+        expect(JSON.stringify(scripted.calls[1]?.prompt)).toContain(`continues in the background as the call ${rows[0]?.short_id ?? "none"}`);
+
+        provider = scriptedModel([reply([text("EGFR has 1284 variants.")])]).provider;
+        lookupGates.get("b1")?.();
+        await waitUntilAsync(async () => (await itemsOf(threadId, "call.done")).length === 1);
+        expect((await callRows(threadId)).map((row) => row.state)).toEqual(["done"]);
     });
 
     it("reads the channel of a call live, and stops a call through the work surface while a turn stop keeps it", async () => {

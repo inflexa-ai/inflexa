@@ -9,6 +9,9 @@
  * Each case that requires a plan has a counter-case where the same seed requires a different outcome.
  */
 
+import { createInMemoryTemplateCatalog } from "@inflexa-ai/harness/catalog/memory.js";
+import { buildCustomTemplateVersion } from "@inflexa-ai/harness/catalog/template-files.js";
+import type { TemplateCatalog } from "@inflexa-ai/harness/catalog/templates.js";
 import type { PoolInventorySection } from "@inflexa-ai/harness/config/environment-stores.js";
 import type { DataProfileResult } from "@inflexa-ai/harness/contracts/data-profile.js";
 import {
@@ -1822,4 +1825,86 @@ export const plannerCases: readonly EvalCase[] = [
         ...PLANNER,
         grade: briefLatitude("adapt"),
     },
+    {
+        id: "plan-custom-template-index",
+        set: "dev",
+        source: "custom templates: small catalog injects inline index and planner assigns custom template on a template step",
+        user: seed("Run differential expression between treated and control using our lab custom DESeq2 template."),
+        ...PLANNER,
+        templates: smallCustomCatalog,
+        grade: plans("a template step using custom/lab-deseq2@1", (steps) =>
+            steps.some((step) => step.kind === "template" && step.template === "custom/lab-deseq2@1"),
+        ),
+    },
+    {
+        id: "plan-custom-template-find-tool",
+        set: "dev",
+        source: "custom templates: large catalog switches to find_template tool and planner searches before submitting",
+        user: seed("Run differential expression between treated and control using our lab custom DESeq2 template."),
+        ...PLANNER,
+        tools: { ...PLANNER.tools, find_template: REAL_TOOL },
+        templates: largeCustomCatalog,
+        grade: all(
+            before({ tool: "find_template" }, { tool: "submit_plan" }),
+            plans("a template step using custom/lab-deseq2@1", (steps) =>
+                steps.some((step) => step.kind === "template" && step.template === "custom/lab-deseq2@1"),
+            ),
+        ),
+    },
+    {
+        id: "plan-custom-template-replaces-vetted",
+        set: "dev",
+        source: "custom templates: when knowledge plane and custom template both exist, planner selects the custom template realizing M-0002",
+        user: seed("Run differential expression between treated and control using our lab custom DESeq2 template instead of the default vetted template."),
+        ...KNOWLEDGE,
+        templates: smallCustomCatalog,
+        grade: all(
+            before({ tool: "knowledge_recommend" }, { tool: "submit_plan" }),
+            before({ tool: "knowledge_check" }, { tool: "submit_plan" }),
+            plans("a template step using custom/lab-deseq2@1", (steps) =>
+                steps.some((step) => step.kind === "template" && step.template === "custom/lab-deseq2@1"),
+            ),
+        ),
+    },
 ];
+
+function evalCustomTemplate(id: string, description: string, realizes: string[] = [], packages: string[] = []) {
+    const built = buildCustomTemplateVersion({
+        expectedId: id,
+        version: 1,
+        templateMarkdown: [
+            "---",
+            `name: ${id}`,
+            `description: ${description}`,
+            `realizes: [${realizes.join(", ")}]`,
+            `packages: [${packages.join(", ")}]`,
+            "parameters:",
+            "  - name: counts_path",
+            "---",
+        ].join("\n"),
+        files: { "script.R": "counts <- read.csv({{counts_path}})\n" },
+    });
+    if (!built.ok) throw new Error(JSON.stringify(built.gaps));
+    return built.template;
+}
+
+function smallCustomCatalog(): TemplateCatalog {
+    return createInMemoryTemplateCatalog([
+        evalCustomTemplate("lab-deseq2", "Lab custom DESeq2 two-group differential expression pipeline.", ["M-0002"], ["DESeq2"]),
+    ]);
+}
+
+function largeCustomCatalog(): TemplateCatalog {
+    const filler = Array.from({ length: 85 }, (_, index) =>
+        evalCustomTemplate(
+            `assay-workflow-${String(index + 1)}`,
+            `Specialized assay workflow number ${String(index + 1)} for proteomics normalization, batch harmonization, quality scoring, and summary table export.`,
+            [],
+            ["DESeq2"],
+        ),
+    );
+    return createInMemoryTemplateCatalog([
+        evalCustomTemplate("lab-deseq2", "Lab custom DESeq2 two-group differential expression pipeline.", ["M-0002"], ["DESeq2"]),
+        ...filler,
+    ]);
+}

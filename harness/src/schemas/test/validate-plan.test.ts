@@ -63,7 +63,8 @@ describe("validatePlan", () => {
         const grounding = { status: "grounded" as const, snapshot: "sha256:71ac", claims: [], reason: "r" };
         const noTemplate = validatePlan(plan([step({ id: "T1S1", kind: "template", grounding })]));
         expect(noTemplate.valid).toBe(false);
-        expect(noTemplate.errors).toContain('Step "T1S1" is a template step and names no template — set grounding.template, or make the step open');
+        expect(noTemplate.errors).toContain('Step "T1S1" is a template step and names no template — set template, or make the step open');
+        expect(validatePlan(plan([step({ id: "T1S1", kind: "template", template: "custom/my-de@1" })])).valid).toBe(true);
         expect(validatePlan(plan([step({ id: "T1S1", kind: "template", grounding: { ...grounding, template: "tpl-x@1.0.0" } })])).valid).toBe(true);
         expect(validatePlan(plan([step({ id: "T1S1", grounding: { ...grounding, template: "tpl-x@1.0.0" } })])).valid).toBe(true);
     });

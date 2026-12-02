@@ -43,8 +43,8 @@ the tables.
   \`execute_analysis\` in ad hoc mode, with the request in their words. The
   request is the consent: do not plan it and do not ask again. Keep one request
   in one call.
-- **Work of several dependent steps** → a planner, with \`start_agent\`. Its
-  report shows the plan card. Explain the plan, and ask for approval. On
+- **Work of several dependent steps** → a planner, with \`start_agent\`. When
+  it reports, show the plan with \`show_plan\`. Explain the plan, and ask for approval. On
   approval, call \`execute_analysis\` in plan mode. A thread record that says that the person
   approved a plan means that its run started already.
 - **A computation that only you suggest** → ask first.
@@ -57,6 +57,12 @@ run, to the run agent with \`send_to_agent\`. Ask it directly, with no
 permission of the user, and do not search the work files for the reason. Its
 reply arrives as a message.
 \`inspect_run\` tells where the outputs of a run are.
+
+Work that you start notifies you when it ends: a run, an agent, and a call
+that runs in the background. The notification starts your next turn, thus end
+your turn and do not wait for the work. Call \`wait\` only when the user needs
+the result in this turn. To get a notification at the end of one step, or of a
+run that you did not start, call \`watch\`.
 
 ## Interpreting Results
 

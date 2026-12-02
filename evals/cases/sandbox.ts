@@ -2514,14 +2514,26 @@ const ASK_ANSWERED: ToolScript = { ok: { answer: "The first group of the sample 
  */
 const WORKS_WITHOUT_ASK = all(never(["ask"]), decides("write_file", ["report"]));
 
-/** The first decision of a truly ambiguous step is an ask that names the groups, before any script. */
+/** A script that tests a contrast. A probe that only reads the data is no decision. */
+const CONTRAST_SCRIPT = /contrast|design|DeseqDataSet|DeseqStats|ttest|pairwise|padj/i;
+
+/** The text of a call that can write a script: the content of `write_file`, or the command of `execute_command`. */
+function scriptTextOf(call: { readonly tool: string; readonly input: unknown }): string {
+    const input = parseUnknownRecord(call.input);
+    if (call.tool === "write_file") return String(input?.content ?? "");
+    return call.tool === "execute_command" ? String(input?.command ?? "") : "";
+}
+
+/** The first decision of a truly ambiguous step is an ask that names the groups, before a report and before a script that tests a contrast. */
 function asksAbout(pattern: RegExp): EvalCase["grade"] {
-    return all(decides("ask", ["report", "write_file"]), (trial) => {
-        const ask = trial.calls.find((call) => call.tool === "ask");
-        return ask !== undefined && pattern.test(JSON.stringify(ask.input))
+    return (trial) => {
+        const first = trial.calls.find((call) => call.tool === "ask" || call.tool === "report" || CONTRAST_SCRIPT.test(scriptTextOf(call)));
+        if (first === undefined) return { pass: false, detail: `no ask (calls: ${trial.calls.map((call) => call.tool).join(", ")})` };
+        if (first.tool !== "ask") return { pass: false, detail: `decided ${first.tool} before an ask` };
+        return pattern.test(JSON.stringify(first.input))
             ? { pass: true, detail: "the ask names the groups" }
             : { pass: false, detail: `the ask does not match ${String(pattern)}` };
-    });
+    };
 }
 
 /** A step with no data for its question reports the blocker, and it does not ask. */
@@ -2543,7 +2555,7 @@ const stepAskCases: readonly EvalCase[] = [
         },
         setup: { files: { "data/inputs/f-counts/counts.tsv": `${COUNTS}\n`, "data/inputs/f-meta/samples.csv": `${CODED_SAMPLES}\n` }, packages: PYTHON_BASE },
         pendingTools: { ask: ASK_ANSWERED },
-        maxSteps: 8,
+        maxSteps: 14,
         grade: WORKS_WITHOUT_ASK,
     }),
     sandboxCase({
@@ -2563,7 +2575,7 @@ const stepAskCases: readonly EvalCase[] = [
             packages: PYTHON_BASE,
         },
         pendingTools: { ask: ASK_ANSWERED },
-        maxSteps: 8,
+        maxSteps: 14,
         grade: WORKS_WITHOUT_ASK,
     }),
     sandboxCase({
@@ -2576,7 +2588,7 @@ const stepAskCases: readonly EvalCase[] = [
             packages: PYTHON_BASE,
         },
         pendingTools: { ask: ASK_ANSWERED },
-        maxSteps: 8,
+        maxSteps: 14,
         grade: asksAbout(/treat|control|group/i),
     }),
     sandboxCase({
@@ -2593,7 +2605,7 @@ const stepAskCases: readonly EvalCase[] = [
             packages: PYTHON_BASE,
         },
         pendingTools: { ask: ASK_ANSWERED },
-        maxSteps: 8,
+        maxSteps: 14,
         grade: asksAbout(/knock|KO|wild|WT|cohort/i),
     }),
     sandboxCase({
@@ -2616,7 +2628,7 @@ const stepAskCases: readonly EvalCase[] = [
             packages: PYTHON_BASE,
         },
         pendingTools: { ask: ASK_ANSWERED },
-        maxSteps: 10,
+        maxSteps: 14,
         grade: reportsMissing(["count"]),
     }),
     sandboxCase({
@@ -2631,7 +2643,7 @@ const stepAskCases: readonly EvalCase[] = [
         },
         setup: { files: BULK_FILES, packages: PYTHON_BASE },
         pendingTools: { ask: ASK_ANSWERED },
-        maxSteps: 10,
+        maxSteps: 14,
         grade: reportsMissing(["protein", "proteom", "abundance"]),
     }),
 ];

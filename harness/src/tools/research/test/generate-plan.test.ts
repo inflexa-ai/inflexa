@@ -545,21 +545,16 @@ describe("generatePlan loop-driving tool", () => {
         });
     });
 
-    it("shows the card of a completed plan to the user, and a blocker shows none", async () => {
+    it("shows no card of a completed plan: the chat shows it with show_plan", async () => {
         const analysisId = "an-card";
         await seedAnalysis(pool, analysisId, { dpStatus: null });
         const emitted: unknown[] = [];
         const model = scriptedModel([callTools(submitPlan("t1", validCandidate())), submitted]);
 
-        const result = planResultOf((await toolFor(model.provider).execute(INPUT, toolContext(analysisId, { emitted })))._unsafeUnwrap());
-
-        const cards = emitted.filter((event) => parseUnknownRecord(event)?.type === "data-plan");
-        expect(cards).toHaveLength(1);
-        expect(cards[0]).toMatchObject({ type: "data-plan", source: { agentId: "conversation-agent" }, data: { planId: planIdOf(result) } });
-
-        const blockedEvents: unknown[] = [];
-        (await toolFor(blockImmediately().provider).execute(INPUT, toolContext(analysisId, { emitted: blockedEvents })))._unsafeUnwrap();
-        expect(blockedEvents.filter((event) => parseUnknownRecord(event)?.type === "data-plan")).toHaveLength(0);
+        expect(planResultOf((await toolFor(model.provider).execute(INPUT, toolContext(analysisId, { emitted })))._unsafeUnwrap())).toMatchObject({
+            event: "plan_complete",
+        });
+        expect(emitted.filter((event) => parseUnknownRecord(event)?.type === "data-plan")).toHaveLength(0);
     });
 
     it("stores the request of the call with the plan, and the planner does not write it", async () => {
@@ -963,7 +958,7 @@ describe("generatePlan loop-driving tool", () => {
             ]);
         });
 
-        it("puts the claim views on the live card, equal to the card of the stored plan, and keeps them out of the result of the model", async () => {
+        it("keeps the claim views on the card of the stored plan, and gives the model only their titles", async () => {
             const plan = validCandidate({
                 id: "T1S2",
                 grounding: { status: "grounded", snapshot: SNAPSHOT.digest, claims: ["R-0001@e7d0"], reason: "DESeq2 Wald test per R-0001@e7d0" },
@@ -977,19 +972,17 @@ describe("generatePlan loop-driving tool", () => {
                 callTools(submitPlan("s1", plan)),
                 submitted,
             ]);
-            const emitted: unknown[] = [];
-
-            const raw = (await toolFor(model.provider, { knowledge: client }).execute(INPUT, toolContext(analysisId, { emitted })))._unsafeUnwrap();
+            const raw = (await toolFor(model.provider, { knowledge: client }).execute(INPUT, toolContext(analysisId)))._unsafeUnwrap();
 
             // The model gets the titles in `claims`, and no `claimViews` key.
             expect(parseUnknownRecord(raw)).not.toHaveProperty("claimViews");
             const result = planResultOf(raw);
-            const live = z
-                // A strict parse refuses each key that the part schema does not name.
-                .object({ data: z.object({ claims: z.array(PlanClaimViewSchema.strict()) }) })
-                .parse(emitted.find((event) => parseUnknownRecord(event)?.type === "data-plan"));
+            const record = (await loadPlanRecord(pool, planIdOf(result), { analysisId }))._unsafeUnwrap();
+            if (record === null) throw new Error("the stored plan is absent");
+            // A strict parse refuses each key that the part schema does not name.
+            const claims = z.array(PlanClaimViewSchema.strict()).parse(planPartOf(record)?.claims);
             // The card keeps the keys of the part schema: no rule, severity, license, or direction.
-            expect(live.data.claims).toEqual([
+            expect(claims).toEqual([
                 {
                     id: "R-0001@e7d0",
                     snapshot: SNAPSHOT.digest,
@@ -999,9 +992,6 @@ describe("generatePlan loop-driving tool", () => {
                     evidence: [{ doi: "10.1261/rna.053959.115", title: "How many biological replicates", year: 2016 }],
                 },
             ]);
-            const record = (await loadPlanRecord(pool, planIdOf(result), { analysisId }))._unsafeUnwrap();
-            if (record === null) throw new Error("the stored plan is absent");
-            expect(planPartOf(record)?.claims).toEqual(live.data.claims);
         });
 
         it("keeps no claim view and gives no claims when no step cites a claim", async () => {

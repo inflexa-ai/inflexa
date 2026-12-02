@@ -27,6 +27,16 @@ A `user.message` item can arrive while tool calls of a turn run. Then the turn M
 - **WHEN** a person sends a message
 - **THEN** the call runs to its end, and the message enters the request after the result
 
+### Requirement: The model starts a call in the background
+
+A call of a backgroundable tool with `background: true` MUST move to the background at its start, with no user message. It MUST get the same placeholder, row, and end item as a promoted call. An approval of the call MUST come before the start. A call that cannot move, because it runs outside a step, MUST run to its end in its turn.
+
+#### Scenario: A long script in the background
+
+- **GIVEN** a chat turn
+- **WHEN** the model calls `run_script` with `background: true`
+- **THEN** the call gets its placeholder at once, the turn continues, and the end of the script comes as a `call.done` item that wakes the thread
+
 ### Requirement: A promoted call gets a permanent placeholder result
 
 The result of a promoted call MUST be a placeholder that the turn never changes. The placeholder MUST give the id of the background call. It MUST state that a notification comes when the call ends. It MUST tell the model not to poll and not to guess the result. The outcome of the call MUST be `backgrounded`, with the id of the background call.

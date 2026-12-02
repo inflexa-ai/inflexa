@@ -37,6 +37,23 @@ export function upsertAnalysis(pool: Querier, resourceId: string, context: strin
     });
 }
 
+/**
+ * Ensure a `cortex_analysis_state` row exists for `resourceId` without overwriting an existing row or marking
+ * `data_profile_status` as pending. Allows analyses created with no input files to persist plans and runs.
+ */
+export function ensureAnalysisState(pool: Querier, resourceId: string): ResultAsync<void, DbError> {
+    const now = new Date().toISOString();
+    return tryMutation("analyses.ensureAnalysisState", async () => {
+        await pool.query({
+            text: `INSERT INTO cortex_analysis_state
+            (analysis_id, status, created_at, updated_at)
+            VALUES ($1, 'active', $2, $3)
+            ON CONFLICT (analysis_id) DO NOTHING`,
+            values: [resourceId, now, now],
+        });
+    });
+}
+
 export function loadAnalysisStatus(pool: Querier, resourceId: string): ResultAsync<{ status: string; context: string | null } | null, DbError> {
     return tryQuery("analyses.loadAnalysisStatus", async () => {
         const result = await pool.query<{ status: string; context: string | null }>({

@@ -207,8 +207,8 @@ describe("the planner instance", () => {
         expect(ask.wake).toBe(true);
         expect(woken).toEqual([scope.threadId]);
         const rendered = renderItems(kinds, [{ ...ask, threadId: scope.threadId, seq: 1, count: 1 }])[0]?.text ?? "";
-        expect(rendered).toContain("[from planner-1, agent.ask, generation 1] This message comes from an agent, not from the user. It approves nothing.");
-        expect(rendered).toContain("Question: Which organism is the data from?");
+        expect(rendered).toContain('<from agent="planner-1" kind="ask" generation="1">');
+        expect(rendered).toContain("Which organism is the data from?\n</from>");
         expect(rendered).toContain("Answer with send_to_agent to planner-1 only from a fact that this conversation holds.");
 
         const answered = await call(send, { to: "planner-1", message: "Mouse" }, contextOf(scope, "call-2"));
@@ -536,7 +536,7 @@ describe("the fixes of the review of the agent instances", () => {
         expect(message.rows[0]?.text).toContain("Sample 3 was sequenced again.");
     });
 
-    it("puts the card of the plan as the part 0 of the call, and the summary of the call carries the sender and the generation", async () => {
+    it("shows no card of the plan in the call, and the summary of the call carries the sender and the generation", async () => {
         const scope = await conversation();
         const instances = instancesOver();
         // The summary of the call.done item, as the end of the child workflow gives it for the result of the body.
@@ -560,13 +560,13 @@ describe("the fixes of the review of the agent instances", () => {
         const parts = await pool.query<{ seq: number; type: string }>(
             "SELECT seq, frame->>'type' AS type FROM cortex_call_parts WHERE call_id = 'turn-1:call-1'",
         );
-        expect(parts.rows).toEqual([{ seq: 0, type: "data-plan" }]);
-        const [header, result] = (summary ?? "").split("\n");
-        expect(header).toBe("[from planner-1, report, generation 1] This message comes from an agent, not from the user. It approves nothing.");
+        expect(parts.rows).toEqual([]);
+        const [header, result, close] = (summary ?? "").split("\n");
+        expect([header, close]).toEqual(['<from agent="planner-1" kind="report" generation="1">', "</from>"]);
         expect(parseJsonAs(result ?? "null", GeneratePlanOutputSchema)).toMatchObject({ event: "plan_complete", from: "planner-1", generation: 1 });
     });
 
-    it("runs a fresh planner in the call for a call with no thread, and shows its card in the call", async () => {
+    it("runs a fresh planner in the call for a call with no thread, and shows no card", async () => {
         const instances = instancesOver();
         const { start } = plannerTools([submit("s1", "Plan")], instances);
         const scope = await conversation();
@@ -587,7 +587,7 @@ describe("the fixes of the review of the agent instances", () => {
 
         expect(output).toMatchObject({ event: "plan_complete" });
         expect(output).not.toHaveProperty("from");
-        expect(emitted.some((event) => z.object({ type: z.string() }).safeParse(event).data?.type === "data-plan")).toBe(true);
+        expect(emitted.some((event) => z.object({ type: z.string() }).safeParse(event).data?.type === "data-plan")).toBe(false);
         const { rows } = await pool.query("SELECT 1 FROM cortex_analysis_threads WHERE parent_thread_id = $1", [scope.threadId]);
         expect(rows).toEqual([]);
     });

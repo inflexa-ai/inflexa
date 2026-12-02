@@ -50,6 +50,7 @@ function fullyPopulatedStep(): AnalysisStep {
         acceptance_criteria: ["SENTINEL_ACCEPTANCE"],
         caveats: ["SENTINEL_CAVEAT"],
         kind: "template",
+        template: "tpl-sentinel@1.0.0",
         grounding: {
             status: "grounded",
             snapshot: "sha256:SENTINEL_SNAPSHOT",
@@ -603,7 +604,7 @@ describe("composeStepBriefing", () => {
         const step = fullyPopulatedStep();
         const grounding = step.grounding;
         if (grounding === undefined) throw new Error("the populated step holds no grounding");
-        const ungrounded = { ...step, grounding: { ...grounding, template: undefined } };
+        const ungrounded = { ...step, template: undefined, grounding: { ...grounding, template: undefined } };
         const seed = composeStepBriefing({ step: ungrounded, workspace: WORKSPACE, profile: null, upstream: [], memory: emptyStepMemory() });
         expect(seed).not.toContain("Template contract");
     });

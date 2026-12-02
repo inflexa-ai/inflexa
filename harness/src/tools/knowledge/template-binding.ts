@@ -5,7 +5,7 @@
  */
 
 import type { TemplateBoundSetting, TemplateBrief } from "../../prompts/briefing.js";
-import type { AnalysisStep, GroundingDeparture, GroundingSetting } from "../../schemas/workflow-state.js";
+import { stepTemplateOf, type AnalysisStep, type GroundingDeparture, type GroundingSetting } from "../../schemas/workflow-state.js";
 import type { KnowledgeRejected, KnowledgeUnavailable, TemplateContract, TemplateParameter, TemplateSource } from "./client.js";
 import type { TemplateBinding, TemplateBindingValue } from "./run-template.js";
 
@@ -28,16 +28,14 @@ function isTemplateContract(answer: TemplateContract | KnowledgeUnavailable | Kn
  * hiding it, and no binding.
  */
 export async function resolveTemplateContract(step: AnalysisStep, source: TemplateSource | undefined): Promise<TemplateSeedPart> {
-    const ref = step.grounding?.template;
+    const ref = stepTemplateOf(step);
     if (!ref) return { briefing: {} };
     if (!source) return { briefing: { templateNotRetrieved: "no template source is bound" } };
 
     const answer = await source.contract(ref);
     if (!isTemplateContract(answer)) {
         const reason =
-            answer.match === "unavailable"
-                ? `the knowledge service did not answer: ${answer.reason}`
-                : `the knowledge service refused the lookup: ${answer.message}`;
+            answer.match === "unavailable" ? `the template source did not answer: ${answer.reason}` : `the template lookup was refused: ${answer.message}`;
         return { briefing: { templateNotRetrieved: reason } };
     }
     return bindTemplateContract(ref, answer, step.grounding?.settings ?? [], {

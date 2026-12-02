@@ -18,6 +18,7 @@ import { mcpServerEntrySchema, readConfig, type Config, type McpServerEntry } fr
 import { readAgentFiles, type AgentFile, type KnownReferences } from "./agent_files.ts";
 import { resolveCredentialReferences, type CredentialReader } from "./credentials.ts";
 import { entryAdditions, LOCALLY_EXTENDED_IDS } from "./local_builtins.ts";
+import { createDirectoryTemplateCatalog } from "./template_files.ts";
 
 /** Where the file catalog reads its content. */
 export type FileCatalogOpts = {
@@ -27,6 +28,8 @@ export type FileCatalogOpts = {
     readonly userSkillsDir: string;
     /** The custom agent files of the user. */
     readonly agentsDir: string;
+    /** The custom templates of the user: `<id>/<version>/` directories. */
+    readonly templatesDir?: string;
     readonly credentials: CredentialReader;
     /** The OAuth provider of an HTTP server that signs in. Absent: no server signs in. */
     readonly mcpAuth?: (server: string, url: string) => McpOAuthProvider;
@@ -126,6 +129,7 @@ export function createFileCatalog(opts: FileCatalogOpts): FileCatalog {
 
     return {
         skills,
+        templates: opts.templatesDir === undefined ? undefined : createDirectoryTemplateCatalog(opts.templatesDir),
         agentFiles,
         mcpRecords: () => mcpRecordsOf(currentConfig()),
         agents: async () => {

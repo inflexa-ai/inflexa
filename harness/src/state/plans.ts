@@ -12,6 +12,7 @@ import type { QueryConfig } from "pg";
 import { z } from "zod";
 
 import { tryMutation, tryQuery, type DbError } from "../lib/db-result.js";
+import { ensureAnalysisState } from "./analyses.js";
 import type { Querier } from "./db.js";
 
 /**
@@ -89,8 +90,10 @@ export function insertPlan(pool: Querier, input: InsertPlanInput): ResultAsync<s
         });
     };
 
-    if (!input.parentPlanId) return insert();
-    return checkParentScope(pool, input.parentPlanId, input.analysisId, "plans.insertPlan.parentScope").andThen(insert);
+    const run = (): ResultAsync<string, DbError> => ensureAnalysisState(pool, input.analysisId).andThen(insert);
+
+    if (!input.parentPlanId) return run();
+    return checkParentScope(pool, input.parentPlanId, input.analysisId, "plans.insertPlan.parentScope").andThen(run);
 }
 
 export type UpsertPlanInput = {
@@ -135,8 +138,10 @@ export function upsertPlan(pool: Querier, input: UpsertPlanInput): ResultAsync<v
         });
     };
 
-    if (!input.parentPlanId) return upsert();
-    return checkParentScope(pool, input.parentPlanId, input.analysisId, "plans.upsertPlan.parentScope").andThen(upsert);
+    const run = (): ResultAsync<void, DbError> => ensureAnalysisState(pool, input.analysisId).andThen(upsert);
+
+    if (!input.parentPlanId) return run();
+    return checkParentScope(pool, input.parentPlanId, input.analysisId, "plans.upsertPlan.parentScope").andThen(run);
 }
 
 /**

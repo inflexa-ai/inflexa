@@ -310,7 +310,7 @@ async function trialAgentOf(
             kind === "planner-knowledge"
                 ? { ...evalKnowledgeClient, ...evalCase.knowledge?.() }
                 : undefined;
-        return { agent: scripted(await plannerTrialAgent(evalCase.pool ?? [], knowledge)) };
+        return { agent: scripted(await plannerTrialAgent(evalCase.pool ?? [], knowledge, evalCase.templates?.())) };
     }
     if (kind !== "sandbox") return { agent: scripted(agents[kind]) };
     if (evalCase.sandbox === undefined)

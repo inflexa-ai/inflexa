@@ -1,8 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
-import { runnerAgent } from "../lib/agent.js";
+import { evalAgents, evalKnowledgeClient, plannerTrialAgent, runnerAgent, UNSCRIPTED_ERROR } from "../lib/agent.js";
 import { callTools, reply, scriptedModel, text, toolCall } from "@inflexa-ai/harness/testing.js";
-import { evalAgents, UNSCRIPTED_ERROR } from "../lib/agent.js";
 import { asked, decides, never, plans, type EvalCase } from "../lib/case.js";
 import { allCases } from "../cases/index.js";
 import { withRunScript } from "@inflexa-ai/harness/loop/run-loop.js";
@@ -183,6 +182,10 @@ async function toolsOf(c: EvalCase): Promise<readonly Tool[]> {
     if (kind === "runner") {
         if (c.run === undefined) throw new Error(`the run agent case ${c.id} has no run`);
         const agent = await runnerAgent(c.run.run, c.run.summaries);
+        return [...agent.tools, ...(agent.scriptTools ?? [])];
+    }
+    if ((kind === "planner" || kind === "planner-knowledge") && c.templates !== undefined) {
+        const agent = await plannerTrialAgent(c.pool ?? [], kind === "planner-knowledge" ? evalKnowledgeClient : undefined, c.templates());
         return [...agent.tools, ...(agent.scriptTools ?? [])];
     }
     if (kind !== "sandbox") return [...agents[kind].tools, ...(agents[kind].scriptTools ?? [])];
