@@ -9,7 +9,7 @@ import { okAsync, type ResultAsync } from "neverthrow";
 
 import type { DbError, Connectable } from "../lib/db-result.js";
 import { withTransaction } from "../lib/db-result.js";
-import { subscribersOf } from "../state/run-subscriptions.js";
+import { stepWatchersOf, subscribersOf } from "../state/run-subscriptions.js";
 import { CALL_ITEM_PRIORITY } from "../background/kinds.js";
 import { putItemWith, type ItemPayload } from "./items.js";
 import type { KindEntry, KindRegistry } from "./kinds.js";
@@ -23,7 +23,20 @@ function entry(fields: Omit<KindEntry, "audience" | "priority">): KindEntry {
     return { audience: "notification", priority: CALL_ITEM_PRIORITY, ...fields };
 }
 
-export const RUN_KINDS: Readonly<Record<RunItemKind | "profile.ended", KindEntry>> = {
+/** The status of a step at its end, as `step.ended` gives it. */
+export type StepEndStatus = "completed" | "failed" | "blocked" | "canceled";
+
+/** The text of the end of a watched step: the summary of a completed step, or the reason of each other end. */
+function renderStepEnded(payload: ItemPayload): string {
+    const head = `[run ${textOf(payload.runId)} step ${textOf(payload.stepId)} ${textOf(payload.status)}]`;
+    if (payload.status === "completed")
+        return present(payload.summaryPath)
+            ? `${head} The step completed. Its summary is at ${textOf(payload.summaryPath)}.`
+            : `${head} The step completed with no summary.`;
+    return `${head} The step ended with no result: ${textOf(payload.error)}`;
+}
+
+export const RUN_KINDS: Readonly<Record<RunItemKind | "step.ended" | "profile.ended", KindEntry>> = {
     "run.failed": entry({
         idOf: (payload) => `run.failed:${textOf(payload.runId)}`,
         wakes: () => true,
@@ -31,6 +44,15 @@ export const RUN_KINDS: Readonly<Record<RunItemKind | "profile.ended", KindEntry
             `[run ${textOf(item.payload.runId)} failed] The run failed: ${textOf(item.payload.error)}` +
             (present(item.payload.agent) ? ` Ask ${textOf(item.payload.agent)} with send_to_agent for the details.` : ""),
         display: (item) => ({ title: "Run failed", detail: textOf(item.payload.error) }),
+    }),
+    "step.ended": entry({
+        idOf: (payload) => `step.ended:${textOf(payload.runId)}:${textOf(payload.stepId)}`,
+        wakes: () => true,
+        render: (item) => renderStepEnded(item.payload),
+        display: (item) => ({
+            title: `${textOf(item.payload.stepId)} ${textOf(item.payload.status)}`,
+            detail: textOf(item.payload.summaryPath ?? item.payload.error),
+        }),
     }),
     "profile.ended": entry({
         idOf: (payload) => `profile.ended:${textOf(payload.analysisId)}:${textOf(payload.profileId)}`,
@@ -64,6 +86,31 @@ export function putRunItem(
                         // The ids of the inbox are global, thus the id of the item of each thread names the thread.
                         const item = { ...made, id: `${made.id}:${subscriber.threadId}`, wake: subscriber.mode === "wake" && made.wake };
                         return putItemWith(client, item).map((outcome) => (outcome !== "duplicate" && item.wake ? [...woken, subscriber.threadId] : woken));
+                    }),
+                okAsync<string[], DbError>([]),
+            ),
+        ),
+    );
+}
+
+/**
+ * Put the end of one step into the inbox of each thread that watches the step, in one transaction. Each item wakes.
+ * Gives the threads to wake after the commit.
+ */
+export function putStepEnded(
+    pool: Connectable,
+    registry: KindRegistry,
+    event: { readonly runId: string; readonly stepId: string; readonly payload: ItemPayload },
+): ResultAsync<string[], DbError> {
+    return withTransaction(pool, "runItems.putStepEnded", (client) =>
+        stepWatchersOf(client, event).andThen((watchers) =>
+            watchers.reduce<ResultAsync<string[], DbError>>(
+                (chain, threadId) =>
+                    chain.andThen((woken) => {
+                        const made = registry.itemOf("step.ended", { threadId, source: `run:${event.runId}`, payload: event.payload });
+                        // The ids of the inbox are global, thus the id of the item of each thread names the thread.
+                        const item = { ...made, id: `${made.id}:${threadId}` };
+                        return putItemWith(client, item).map((outcome) => (outcome !== "duplicate" && item.wake ? [...woken, threadId] : woken));
                     }),
                 okAsync<string[], DbError>([]),
             ),

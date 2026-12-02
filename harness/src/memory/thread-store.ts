@@ -747,6 +747,15 @@ export function createThreadStore(pool: ThreadStorePool): ThreadStore {
                     ),
                 )
                 .andThen(() =>
+                    tryMutation("thread-store.purgeThread.stepWatches", () =>
+                        client.query(
+                            `${SUBTREE_CTE}
+         DELETE FROM cortex_step_watches WHERE thread_id IN (SELECT thread_id FROM subtree)`,
+                            [threadId],
+                        ),
+                    ),
+                )
+                .andThen(() =>
                     tryMutation("thread-store.purgeThread.agentDeadLetters", () =>
                         client.query(
                             `${SUBTREE_CTE}

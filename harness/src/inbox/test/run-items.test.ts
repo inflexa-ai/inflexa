@@ -30,4 +30,12 @@ describe("the run kinds", () => {
         expect(textOf(failed)).toContain("[data profile failed] The profile of the data failed: No files.");
         expect(kinds.entryOf("profile.ended")?.display(failed)).toEqual({ title: "Data profile failed", detail: "No files." });
     });
+
+    it("give the end of a watched step: the summary of a completed step, and the reason of a blocked step", () => {
+        const done = itemOf("step.ended", { runId: "r1", stepId: "T1S2", status: "completed", summaryPath: "runs/r1/T1S2/summary.md" });
+        const blocked = itemOf("step.ended", { runId: "r1", stepId: "T1S3", status: "blocked", error: "No contrast." });
+        expect(done).toMatchObject({ id: "step.ended:r1:T1S2", wake: true });
+        expect(textOf(done)).toContain("[run r1 step T1S2 completed] The step completed. Its summary is at runs/r1/T1S2/summary.md.");
+        expect(textOf(blocked)).toContain("[run r1 step T1S3 blocked] The step ended with no result: No contrast.");
+    });
 });

@@ -365,13 +365,20 @@ The launch MUST subscribe the launching thread with `wake`. Only the launch and 
 
 ### Requirement: A chat follows a run that it did not start
 
-The chat agent MUST have the tool `watch({ run })`. `run` is a run id or a run agent handle of the analysis of the chat. For a running run, the call MUST subscribe the thread of the chat with `wake`, thus the chat gets the items of the run as the launching thread does. For a run that ended, the call MUST give the status and subscribe nothing. A name that no run of the analysis has, and a handle that names two runs, MUST give an error.
+The chat agent MUST have the tool `watch({ run, step? })`. `run` is a run id or a run agent handle of the analysis of the chat. With no step, for a running run, the call MUST subscribe the thread of the chat with `wake`, thus the chat gets the items of the run as the launching thread does. For a run that ended, the call MUST give the status and subscribe nothing. With a step that has not ended, the call MUST record a watch of the step. The end of a watched step MUST put `step.ended` with the wake flag into each watching thread: the status, and the summary path of a completed step or the reason of each other end. A step that ended MUST give its status with no watch. A name that no run of the analysis has, a handle that names two runs, and a step that the run does not have MUST give an error.
 
 #### Scenario: A chat follows a run of the plans page
 
 - **GIVEN** a running run `run-3f9a1c2e` that started from the plans page
 - **WHEN** a chat calls `watch` with `run-3f9a1c2e`
 - **THEN** the chat is subscribed with `wake`, and the report of the run agent wakes the chat
+
+#### Scenario: A chat watches one step
+
+- **GIVEN** a running run whose step `s2` has not ended, and a chat that watches `s2`
+- **WHEN** `s2` reports a blocker
+- **THEN** the chat gets `step.ended` with the status `blocked` and the reason, and a wake turn of the chat starts
+- **AND** a thread that only subscribes to the run gets no item for the step
 
 #### Scenario: A run that ended
 
