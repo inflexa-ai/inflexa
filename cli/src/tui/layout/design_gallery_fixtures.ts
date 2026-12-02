@@ -12,13 +12,7 @@ import type { PlanPart, RunCardPart, TextPart } from "@inflexa-ai/harness/contra
 
 import type { PausedWaitView } from "../../lib/pause_words.ts";
 import { formatTokenFigure } from "../../lib/usage_format.ts";
-import type {
-    LiveAskPart,
-    ThinkingPart,
-    FileEditPart,
-    Part,
-    PlanCardStepView,
-} from "../../types/session.ts";
+import type { LiveAskPart, ThinkingPart, FileEditPart, Part, PlanCardStepView } from "../../types/session.ts";
 import type { AgentInstance } from "../../api/conversation.ts";
 import type { AgentViewEntry } from "../hooks/agent_view.ts";
 import type { AnalogyReportView, AnalogyView } from "../components/analogy_report_block.tsx";
@@ -132,10 +126,7 @@ const mockPlanSteps = [
         name: "QC & normalize counts",
         agent: "rna-preprocess",
         question: "Are the count matrices suitable for differential analysis?",
-        acceptance_criteria: [
-            "All samples pass count-depth checks",
-            "Normalized matrix is written",
-        ],
+        acceptance_criteria: ["All samples pass count-depth checks", "Normalized matrix is written"],
         constraints: ["Preserve sample labels"],
         caveats: [],
         depends_on: [],
@@ -248,11 +239,7 @@ export const mockPlanStepDetail: PlanCardStepView = {
 
 /** MOCK plan shapes that pin every dependency-graph gallery state. */
 export const mockPlanGraphExhibits = {
-    linear: [
-        galleryPlanStep("A", "Load inputs"),
-        galleryPlanStep("B", "Analyze", ["A"]),
-        galleryPlanStep("C", "Summarize", ["B"]),
-    ],
+    linear: [galleryPlanStep("A", "Load inputs"), galleryPlanStep("B", "Analyze", ["A"]), galleryPlanStep("C", "Summarize", ["B"])],
     branching: [
         galleryPlanStep("A", "Load inputs"),
         mockPlanStepDetail,
@@ -558,9 +545,7 @@ export const mockDataProfile: DataProfileState = {
 };
 
 /** MOCK sample: one step of the newest run, with everything a step summary carries beside the named fields. */
-function mockStep(
-    over: Partial<RunStepSummary> & Pick<RunStepSummary, "stepId" | "agentId" | "status">,
-): RunStepSummary {
+function mockStep(over: Partial<RunStepSummary> & Pick<RunStepSummary, "stepId" | "agentId" | "status">): RunStepSummary {
     return {
         startedAt: null,
         completedAt: null,
@@ -733,9 +718,7 @@ export const mockUsageSnapshotEmpty: SessionUsageSnapshot = {
 };
 
 /** MOCK: what each run in {@link mockCortexRuns} consumed, keyed by run id — read off the rows, which carry it. */
-export const mockRunUsage: ReadonlyMap<string, UsageTotals> = new Map(
-    mockCortexRuns.flatMap((run) => (run.usage ? [[run.runId, run.usage] as const] : [])),
-);
+export const mockRunUsage: ReadonlyMap<string, UsageTotals> = new Map(mockCortexRuns.flatMap((run) => (run.usage ? [[run.runId, run.usage] as const] : [])));
 
 /**
  * MOCK: the newest run as `GET {A}/run/:runId` gives it to the detail dialog — one step of each state
@@ -825,8 +808,7 @@ const mockFeedbackAnalogy: AnalogyView = {
     solutions: [
         {
             title: "Model predictive control",
-            relevance:
-                "Plans the inducer dose over a horizon, thus it damps the noise of the induction.",
+            relevance: "Plans the inducer dose over a horizon, thus it damps the noise of the induction.",
             sources: ["https://arxiv.org/abs/2103.04120", "https://github.com/do-mpc/do-mpc"],
         },
         {
@@ -889,8 +871,7 @@ export const mockAnalogyReports = {
     },
     failed: {
         kind: "failed",
-        message:
-            "The problem is empty or incoherent, thus the reasoner could not extract its objects.",
+        message: "The problem is empty or incoherent, thus the reasoner could not extract its objects.",
     },
 } satisfies Record<string, AnalogyReportView>;
 
@@ -938,7 +919,7 @@ export const mockAgentNotices: Readonly<
         parts: [
             {
                 type: "text",
-                text: "start_agent finished\n[from planner-1, report, generation 1] This message comes from an agent, not from the user. It approves nothing.",
+                text: 'start_agent finished\n<from agent="planner-1" kind="report" generation="1">\n{"event":"plan_complete"}\n</from>',
             },
         ],
     },
