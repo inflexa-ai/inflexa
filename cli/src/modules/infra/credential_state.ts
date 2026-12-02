@@ -95,7 +95,7 @@ export async function readCredentialVerdict(): Promise<Result<CredentialVerdict,
     // HTTP/1.0 so the proxy closes the connection after the body and `cat` ends. The body follows the
     // first blank line; the proxy sends no chunked encoding to a 1.0 client.
     const script =
-        `exec 3<>/dev/tcp/127.0.0.1/${env.cliproxyPort} && ` +
+        `exec 3<>/dev/tcp/127.0.0.1/${env.cliproxyContainerPort} && ` +
         `printf 'GET /v0/management/auth-files HTTP/1.0\\r\\nHost: localhost\\r\\nAuthorization: Bearer %s\\r\\n\\r\\n' "$CPA_MANAGEMENT_KEY" >&3 && ` +
         `cat <&3`;
     let stdout: string;

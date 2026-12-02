@@ -24,8 +24,11 @@ import {
     sandboxIdlePeriodMs,
     serverChildEnv,
     serverFsPoolSize,
+    reservedPostgresPorts,
     stackPaths,
     stackPorts,
+    stackSettings,
+    type StackSettings,
     walkChildEnv,
 } from "../env.ts";
 import { clearEnvVars, unsetEnvVar } from "../../test_support/env_vars.ts";
@@ -138,6 +141,264 @@ describe("stackPorts", () => {
             expect(port).toBeGreaterThan(8436);
             expect(port).toBeLessThan(32768);
         }
+    });
+});
+
+// The variables of a dev stack. `stackSettings` takes its input as a parameter because `env` freezes at import. Each
+// fixture value is distinct, so an assertion cannot pass when one field takes the value of another.
+describe("stackSettings", () => {
+    const DEV_DEFAULTS: StackSettings = {
+        ports: { cliproxy: 8318, postgres: 8434, searxng: 28438, server: 8436 },
+        name: "inflexa-dev",
+        postgresPortFromEnv: false,
+        error: null,
+    };
+    const PRODUCTION_SETTINGS: StackSettings = {
+        ports: { cliproxy: 8317, postgres: 8432, searxng: 28437, server: 8431 },
+        name: "inflexa",
+        postgresPortFromEnv: false,
+        error: null,
+    };
+    const PORT_VARS = [
+        { variable: "INFLEXA_CLIPROXY_PORT", field: "cliproxy", value: "9418" },
+        { variable: "INFLEXA_POSTGRES_PORT", field: "postgres", value: "9534" },
+        { variable: "INFLEXA_SEARXNG_PORT", field: "searxng", value: "29538" },
+        { variable: "INFLEXA_SERVER_PORT", field: "server", value: "9536" },
+    ] as const;
+    const ALL_VARS = ["INFLEXA_CLIPROXY_PORT", "INFLEXA_POSTGRES_PORT", "INFLEXA_SEARXNG_PORT", "INFLEXA_SERVER_PORT", "INFLEXA_STACK_NAME"];
+
+    test("a dev build with no variable gives the dev defaults and no error (scenario: No variable leaves the dev defaults)", () => {
+        expect(stackSettings("development", {})).toEqual(DEV_DEFAULTS);
+        expect(stackSettings(undefined, {})).toEqual(DEV_DEFAULTS);
+        expect(stackSettings("beta", {})).toEqual(DEV_DEFAULTS);
+    });
+
+    test("an empty variable counts as not set", () => {
+        const vars = Object.fromEntries(ALL_VARS.map((name) => [name, ""]));
+        expect(stackSettings("development", vars)).toEqual(DEV_DEFAULTS);
+    });
+
+    test("an undefined variable and a variable of another name have no effect", () => {
+        expect(stackSettings("development", { INFLEXA_CLIPROXY_PORT: undefined, INFLEXA_UNRELATED: "9999" })).toEqual(DEV_DEFAULTS);
+    });
+
+    for (const { variable, field, value } of PORT_VARS) {
+        test(`${variable} moves the ${field} port and no other field`, () => {
+            const settings = stackSettings("development", { [variable]: value });
+            expect(settings.ports).toEqual({ ...DEV_DEFAULTS.ports, [field]: Number(value) });
+            expect(settings.name).toBe("inflexa-dev");
+            expect(settings.error).toBeNull();
+            expect(settings.postgresPortFromEnv).toBe(field === "postgres");
+        });
+    }
+
+    test("INFLEXA_STACK_NAME moves the name and no port", () => {
+        const settings = stackSettings("development", { INFLEXA_STACK_NAME: "inflexa-b" });
+        expect(settings).toEqual({ ...DEV_DEFAULTS, name: "inflexa-b" });
+    });
+
+    test("the variables set the ports and the name together (scenario: The variables set the ports and the name)", () => {
+        const settings = stackSettings("development", {
+            INFLEXA_CLIPROXY_PORT: "9418",
+            INFLEXA_POSTGRES_PORT: "9534",
+            INFLEXA_SEARXNG_PORT: "29538",
+            INFLEXA_SERVER_PORT: "9536",
+            INFLEXA_STACK_NAME: "inflexa-b",
+        });
+        expect(settings).toEqual({
+            ports: { cliproxy: 9418, postgres: 9534, searxng: 29538, server: 9536 },
+            name: "inflexa-b",
+            postgresPortFromEnv: true,
+            error: null,
+        });
+    });
+
+    test("a Postgres port equal to the default of the channel still counts as named by the variable", () => {
+        expect(stackSettings("development", { INFLEXA_POSTGRES_PORT: "8434" })).toEqual({ ...DEV_DEFAULTS, postgresPortFromEnv: true });
+    });
+
+    test("the ends of the port range are valid, and the names of the permitted shape are valid", () => {
+        expect(stackSettings("development", { INFLEXA_SERVER_PORT: "1" }).ports.server).toBe(1);
+        expect(stackSettings("development", { INFLEXA_SERVER_PORT: "65535" }).ports.server).toBe(65535);
+        expect(stackSettings("development", { INFLEXA_SERVER_PORT: "00080" }).ports.server).toBe(80);
+        for (const name of ["a", "0", "9lives", "inflexa-b", "inflexa_b", "a-b_c-9"]) {
+            expect(stackSettings("development", { INFLEXA_STACK_NAME: name })).toEqual({ ...DEV_DEFAULTS, name });
+        }
+    });
+
+    test("a production build ignores a valid value of each variable (scenario: A production build ignores the variables) (scenario: A production build ignores the variable)", () => {
+        const vars = {
+            INFLEXA_CLIPROXY_PORT: "9418",
+            INFLEXA_POSTGRES_PORT: "9534",
+            INFLEXA_SEARXNG_PORT: "29538",
+            INFLEXA_SERVER_PORT: "9536",
+            INFLEXA_STACK_NAME: "inflexa-b",
+        };
+        expect(stackSettings("production", vars)).toEqual(PRODUCTION_SETTINGS);
+    });
+
+    test("a production build does not check the variables (scenario: A production build does not check the variables)", () => {
+        const vars = {
+            INFLEXA_CLIPROXY_PORT: "abc",
+            INFLEXA_POSTGRES_PORT: "70000",
+            INFLEXA_SEARXNG_PORT: "0",
+            INFLEXA_SERVER_PORT: "-1",
+            INFLEXA_STACK_NAME: "Bad Name",
+        };
+        expect(stackSettings("production", vars)).toEqual(PRODUCTION_SETTINGS);
+    });
+
+    const BAD_PORTS = ["abc", "0", "00", "65536", "70000", "-1", "+80", "1e3", "1.5", "0x50", " 80", "80 ", "8 0", "80\n", "99999999999999999999"];
+
+    for (const { variable, field } of PORT_VARS) {
+        test(`a bad ${variable} gives an error that names it, and the ${field} port keeps its default (scenario: A bad value stops the command)`, () => {
+            for (const bad of BAD_PORTS) {
+                const settings = stackSettings("development", { [variable]: bad });
+                expect(settings.error).not.toBeNull();
+                expect(settings.error).toContain(`${variable} is ${JSON.stringify(bad)}`);
+                for (const other of ALL_VARS) {
+                    if (other !== variable) expect(settings.error).not.toContain(other);
+                }
+                expect(settings.ports).toEqual(DEV_DEFAULTS.ports);
+                expect(settings.name).toBe("inflexa-dev");
+                expect(settings.postgresPortFromEnv).toBe(false);
+            }
+        });
+    }
+
+    test("a bad INFLEXA_STACK_NAME gives an error that names it, and the name keeps the default", () => {
+        for (const bad of ["Bad Name", "UPPER", "-lead", "_lead", "has space", "a.b", "a/b", "inflexa-b\n", " inflexa-b"]) {
+            const settings = stackSettings("development", { INFLEXA_STACK_NAME: bad });
+            expect(settings.error).toContain(`INFLEXA_STACK_NAME is ${JSON.stringify(bad)}`);
+            for (const other of ALL_VARS) {
+                if (other !== "INFLEXA_STACK_NAME") expect(settings.error).not.toContain(other);
+            }
+            expect(settings.name).toBe("inflexa-dev");
+            expect(settings.ports).toEqual(DEV_DEFAULTS.ports);
+        }
+    });
+
+    test("the message of a bad value is exact, and tells the person what to do", () => {
+        expect(stackSettings("development", { INFLEXA_SERVER_PORT: "abc" }).error).toBe(
+            'INFLEXA_SERVER_PORT is "abc", which is not a port number from 1 to 65535. Set it to a valid value, or unset it.',
+        );
+        expect(stackSettings("development", { INFLEXA_STACK_NAME: "Bad Name" }).error).toBe(
+            'INFLEXA_STACK_NAME is "Bad Name", which is not a compose project name (at most 64 lowercase letters, digits, `-`, and `_`, starting with a letter or a digit). Set it to a valid value, or unset it.',
+        );
+    });
+
+    test("a name of 64 characters is valid, and a name of 65 characters is an error that shows the first 64 characters and the length", () => {
+        const name64 = `inflexa-${"b".repeat(56)}`;
+        expect(name64).toHaveLength(64);
+        expect(stackSettings("development", { INFLEXA_STACK_NAME: name64 })).toEqual({ ...DEV_DEFAULTS, name: name64 });
+
+        const settings = stackSettings("development", { INFLEXA_STACK_NAME: `${name64}c` });
+        expect(settings.error).toBe(
+            `INFLEXA_STACK_NAME is "${name64}" (65 characters), which is not a compose project name (at most 64 lowercase letters, digits, \`-\`, and \`_\`, starting with a letter or a digit). Set it to a valid value, or unset it.`,
+        );
+        expect(settings.name).toBe("inflexa-dev");
+    });
+
+    test("a bad value of 64 characters is shown whole, and a value of some megabytes is shown as its first 64 characters and its length", () => {
+        const value64 = "x".repeat(64);
+        expect(stackSettings("development", { INFLEXA_SERVER_PORT: value64 }).error).toBe(
+            `INFLEXA_SERVER_PORT is "${value64}", which is not a port number from 1 to 65535. Set it to a valid value, or unset it.`,
+        );
+
+        const huge = "9".repeat(4 * 1024 * 1024);
+        const error = stackSettings("development", { INFLEXA_SERVER_PORT: huge }).error ?? "";
+        expect(error.length).toBeLessThan(300);
+        expect(error).toBe(
+            `INFLEXA_SERVER_PORT is "${"9".repeat(64)}" (4194304 characters), which is not a port number from 1 to 65535. Set it to a valid value, or unset it.`,
+        );
+    });
+
+    test("a value with a control character is escaped in the message, never printed raw", () => {
+        const value = "a\u001b[31m\nb";
+        for (const variable of ["INFLEXA_SERVER_PORT", "INFLEXA_STACK_NAME"]) {
+            const error = stackSettings("development", { [variable]: value }).error ?? "";
+            expect(error).toContain(`${variable} is "a\\u001b[31m\\nb"`);
+            expect(error.split("").some((char) => char < " " || char === "\u007f")).toBe(false);
+        }
+    });
+
+    test("each character outside printable ASCII is written as a braced hex escape, and no raw character is left in the message", () => {
+        const cases: ReadonlyArray<readonly [string, string, string]> = [
+            ["DEL", "a\u007fb", String.raw`\u{7f}`],
+            ["a C1 control (CSI)", "a\u009bb", String.raw`\u{9b}`],
+            ["a bidi mark (right-to-left override)", "a\u202eb", String.raw`\u{202e}`],
+            ["a non-ASCII digit", "a\u0663b", String.raw`\u{663}`],
+            ["a non-ASCII letter", "a\u00e4b", String.raw`\u{e4}`],
+            ["a character outside the BMP (one escape, not two surrogates)", "a\u{1f600}b", String.raw`\u{1f600}`],
+        ];
+        for (const [label, value, escape] of cases) {
+            for (const variable of ["INFLEXA_SERVER_PORT", "INFLEXA_STACK_NAME"]) {
+                const error = stackSettings("development", { [variable]: value }).error ?? "";
+                expect(error, `${label} in ${variable}`).toContain(`${variable} is "a${escape}b", which is `);
+                expect(
+                    error.split("").every((char) => char >= " " && char <= "~"),
+                    `${label} in ${variable}`,
+                ).toBe(true);
+            }
+        }
+    });
+
+    test("INFLEXA_STACK_NAME=inflexa is refused as the name of the production stack, and the name keeps the default (scenario: A production value is refused)", () => {
+        const settings = stackSettings("development", { INFLEXA_STACK_NAME: "inflexa" });
+        expect(settings).toEqual({
+            ...DEV_DEFAULTS,
+            error: 'INFLEXA_STACK_NAME is "inflexa", which is the name of the production stack. Set it to a valid value, or unset it.',
+        });
+    });
+
+    test("a name that only starts or ends with the production name is a dev name, not the production name", () => {
+        for (const name of ["inflexa-dev", "inflexa0", "xinflexa", "inflexa_"]) {
+            expect(stackSettings("development", { INFLEXA_STACK_NAME: name })).toEqual({ ...DEV_DEFAULTS, name });
+        }
+    });
+
+    for (const { variable, field } of PORT_VARS) {
+        test(`${variable} with each port of the production stack gives an error that names it, and the ${field} port keeps its default (scenario: A production value is refused)`, () => {
+            for (const port of Object.values(PRODUCTION_SETTINGS.ports)) {
+                const settings = stackSettings("development", { [variable]: String(port) });
+                expect(settings, `${variable}=${port}`).toEqual({
+                    ...DEV_DEFAULTS,
+                    error: `${variable} is "${port}", which is a port of the production stack. Set it to a valid value, or unset it.`,
+                });
+            }
+        });
+    }
+
+    test("a port next to a production port is a dev port, and a production port with leading zeros is still refused", () => {
+        for (const port of [8316, 8318, 8430, 8433, 28436, 28438]) {
+            expect(stackSettings("development", { INFLEXA_CLIPROXY_PORT: String(port) }).ports.cliproxy, String(port)).toBe(port);
+        }
+        expect(stackSettings("development", { INFLEXA_POSTGRES_PORT: "08432" }).error).toBe(
+            'INFLEXA_POSTGRES_PORT is "08432", which is a port of the production stack. Set it to a valid value, or unset it.',
+        );
+    });
+
+    test("a production build accepts nothing from the variables, and gives no error for a production value", () => {
+        expect(stackSettings("production", { INFLEXA_STACK_NAME: "inflexa", INFLEXA_POSTGRES_PORT: "8432" })).toEqual(PRODUCTION_SETTINGS);
+    });
+
+    test("with more than one bad variable, the error names the first of them in the order of the ports, then the name", () => {
+        const settings = stackSettings("development", { INFLEXA_STACK_NAME: "Bad Name", INFLEXA_SERVER_PORT: "abc", INFLEXA_POSTGRES_PORT: "70000" });
+        expect(settings.error).toContain("INFLEXA_POSTGRES_PORT");
+        expect(settings.postgresPortFromEnv).toBe(false);
+    });
+
+    test("a bad value beside a valid one does not move the field of the bad value", () => {
+        const settings = stackSettings("development", { INFLEXA_POSTGRES_PORT: "70000", INFLEXA_CLIPROXY_PORT: "9418" });
+        expect(settings.error).toContain("INFLEXA_POSTGRES_PORT");
+        expect(settings.ports.postgres).toBe(8434);
+        expect(settings.postgresPortFromEnv).toBe(false);
+    });
+
+    test("stackPorts stays the pure defaults of the channel, and the reserved Postgres ports stay 8432 and 8434", () => {
+        expect(stackPorts("development")).toEqual(DEV_DEFAULTS.ports);
+        expect(stackPorts("production")).toEqual(PRODUCTION_SETTINGS.ports);
+        expect([...reservedPostgresPorts].sort((a, b) => a - b)).toEqual([8432, 8434]);
     });
 });
 

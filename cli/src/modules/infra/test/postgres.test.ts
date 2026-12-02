@@ -22,6 +22,9 @@ import * as compose from "../compose.ts";
 import { generateComposeFile, POSTGRES_CONTAINER_NAME, PROXY_CONTAINER_NAME } from "../compose.ts";
 import { ensurePostgresReady, provisionPostgres, waitForReady } from "../postgres.ts";
 import { awaitOk } from "../../../test_support/result.ts";
+import { runStackChild, srcPath } from "../../../test_support/stack_child.ts";
+import { parsedJson } from "../../../test_support/json.ts";
+import { z } from "zod";
 import { isAsciiDigits } from "../../../lib/text.ts";
 import { countOccurrences } from "../../../test_support/text_shapes.ts";
 
@@ -123,6 +126,52 @@ describe("resolvePostgresConfig — reserved-port healing", () => {
     test("a genuinely custom persisted port is honored", () => {
         writePersistedPort(6000);
         expect(resolvePostgresConfig().port).toBe(6000);
+    });
+});
+
+// `env` freezes the variable at import, so each case runs `resolvePostgresConfig` in a child process with its own
+// variable and its own config file. The child also reads the log records, to see the warning of a discarded reserved
+// port: the control case with no variable proves that the child can observe the warning.
+describe("resolvePostgresConfig — INFLEXA_POSTGRES_PORT", () => {
+    const resolvedSchema = z.object({ port: z.number(), warned: z.boolean() });
+
+    async function resolveInChild(vars: Record<string, string>, persistedPort: number | undefined): Promise<z.infer<typeof resolvedSchema>> {
+        const script = `
+            await import(${JSON.stringify(srcPath("extensions/index.ts"))});
+            const { addLogStream, flushLogs } = await import(${JSON.stringify(srcPath("lib/log.ts"))});
+            const records = [];
+            addLogStream({ write(chunk) { records.push(String(chunk)); } });
+            const { resolvePostgresConfig } = await import(${JSON.stringify(srcPath("lib/config.ts"))});
+            const port = resolvePostgresConfig().port;
+            await flushLogs();
+            console.log(JSON.stringify({ port, warned: records.some((record) => record.includes("Ignoring postgres.port")) }));
+        `;
+        const configText = persistedPort === undefined ? undefined : JSON.stringify({ telemetry: false, postgres: { port: persistedPort } });
+        const run = await runStackChild(script, { vars, configText });
+        expect(run.stderr).toBe("");
+        expect(run.exitCode).toBe(0);
+        return parsedJson(run.stdout, resolvedSchema);
+    }
+
+    test("the variable wins over a persisted custom port (scenario: The variable wins over the file)", async () => {
+        expect(await resolveInChild({ INFLEXA_POSTGRES_PORT: "9534" }, 5433)).toEqual({ port: 9534, warned: false });
+    });
+
+    test("the variable wins over a persisted reserved port, and the child logs no warning about a discarded port", async () => {
+        expect(await resolveInChild({ INFLEXA_POSTGRES_PORT: "9534" }, 8432)).toEqual({ port: 9534, warned: false });
+        expect(await resolveInChild({ INFLEXA_POSTGRES_PORT: "9534" }, 8434)).toEqual({ port: 9534, warned: false });
+    });
+
+    test("the variable is the port when the file persists none", async () => {
+        expect(await resolveInChild({ INFLEXA_POSTGRES_PORT: "9534" }, undefined)).toEqual({ port: 9534, warned: false });
+    });
+
+    test("without the variable, a persisted reserved port still gives the channel port and the warning (control)", async () => {
+        expect(await resolveInChild({}, 8432)).toEqual({ port: 8434, warned: true });
+    });
+
+    test("without the variable, a persisted custom port still wins, and an empty variable counts as not set (control)", async () => {
+        expect(await resolveInChild({ INFLEXA_POSTGRES_PORT: "" }, 5433)).toEqual({ port: 5433, warned: false });
     });
 });
 

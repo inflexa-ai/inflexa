@@ -77,6 +77,7 @@ import { unsetEnvVar } from "../../../test_support/env_vars.ts";
 import { assertTestSandbox } from "../../../test_support/sandbox.ts";
 import { present } from "../../../lib/present.ts";
 import { parsedJson } from "../../../test_support/json.ts";
+import { runStackChild, srcPath } from "../../../test_support/stack_child.ts";
 import { describeCause } from "../../../lib/cause.ts";
 
 /** Build a provider-env snapshot for the adoption helpers; every field defaults to "absent". */
@@ -785,6 +786,54 @@ describe("explicitPostgresFields — persist-only-explicit", () => {
         // this filter prevents. So each is dropped regardless of which channel's process runs the filter.
         expect(explicitPostgresFields({ ...defaults(env.postgresPort), port: 8432 }).port).toBeUndefined();
         expect(explicitPostgresFields({ ...defaults(env.postgresPort), port: 8434 }).port).toBeUndefined();
+    });
+});
+
+// A port that `INFLEXA_POSTGRES_PORT` names is an explicit choice of the shell, not of the config file, so setup must not
+// copy it into `config.json`. `env` freezes the variable at import, thus a child process runs the helper with it set.
+describe("explicitPostgresFields — the port of INFLEXA_POSTGRES_PORT", () => {
+    const portsSchema = z.record(z.string(), z.number().nullable());
+
+    /** The `port` that `explicitPostgresFields` keeps for each tried port, as `null` when it drops it, with `vars` set in the child. */
+    async function keptPorts(vars: Record<string, string>, tried: readonly number[]): Promise<Record<string, number | null>> {
+        const script = `
+            const { explicitPostgresFields } = await import(${JSON.stringify(srcPath("modules/infra/setup.ts"))});
+            const kept = {};
+            for (const port of ${JSON.stringify(tried)}) {
+                const explicit = explicitPostgresFields({ host: "localhost", port, database: "inflexa", user: "inflexa", password: "inflexa" });
+                kept[port] = explicit.port ?? null;
+            }
+            console.log(JSON.stringify(kept));
+        `;
+        const run = await runStackChild(script, { vars });
+        expect(run.stderr).toBe("");
+        expect(run.exitCode).toBe(0);
+        return parsedJson(run.stdout, portsSchema);
+    }
+
+    test("a port equal to the variable is dropped, and a different non-reserved port is persisted (scenario: Setup does not persist the port of the variable)", async () => {
+        const kept = await keptPorts({ INFLEXA_POSTGRES_PORT: "9534" }, [9534, 9600, 5433]);
+        expect(kept).toEqual({ "9534": null, "9600": 9600, "5433": 5433 });
+    });
+
+    test("the reserved ports are dropped with the variable set too", async () => {
+        const kept = await keptPorts({ INFLEXA_POSTGRES_PORT: "9534" }, [8432, 8434]);
+        expect(kept).toEqual({ "8432": null, "8434": null });
+    });
+
+    test("without the variable, the same port is a real choice and persists", async () => {
+        const kept = await keptPorts({}, [9534, 9600]);
+        expect(kept).toEqual({ "9534": 9534, "9600": 9600 });
+    });
+
+    test("an empty variable counts as not set, so its port persists", async () => {
+        const kept = await keptPorts({ INFLEXA_POSTGRES_PORT: "" }, [9534]);
+        expect(kept).toEqual({ "9534": 9534 });
+    });
+
+    test("another port variable does not drop a port: only the Postgres variable names the Postgres port", async () => {
+        const kept = await keptPorts({ INFLEXA_CLIPROXY_PORT: "9418", INFLEXA_SEARXNG_PORT: "29538", INFLEXA_SERVER_PORT: "9536" }, [9418, 29538, 9536]);
+        expect(kept).toEqual({ "9418": 9418, "29538": 29538, "9536": 9536 });
     });
 });
 
@@ -1727,6 +1776,88 @@ describe("setup() — batch orchestration", () => {
         // Pre-staging: no credential in the auth dir is a NOTICE plus a successful run —
         // the remaining steps still ran (embeddings above) and the exit code stays 0.
         expect(output).toContain("first `inflexa` launch");
+    });
+
+    /**
+     * Run a batch setup that would write `config.json` (the runtime pin), run the answered embedding gate, and start the
+     * three transfers, with `initial` at the compose path. Returns stderr, the text at the compose path after the run (`null`
+     * for a directory), and the transfer starts that it recorded.
+     */
+    async function setupOverComposePath(
+        initial: string | { directory: true },
+    ): Promise<{ errors: string; after: string | null; imageKinds: string[]; catalogStarts: number }> {
+        const imageStart = spyOn(transfersModule, "startImageTransfer").mockImplementation(() => ok({ type: "started" as const, pid: 4242 }));
+        const catalogStart = spyOn(storeDownloadModule, "startCatalogTransfer").mockImplementation(() =>
+            Promise.resolve(ok({ type: "started" as const, pid: 4243 })),
+        );
+        spies.push(imageStart, catalogStart);
+        assertTestSandbox(env.composeFilePath);
+        mkdirSync(dirname(env.composeFilePath), { recursive: true });
+        if (typeof initial === "string") writeFileSync(env.composeFilePath, initial);
+        else mkdirSync(env.composeFilePath);
+        try {
+            const errors = await runCapturingStderr(batch({ sandbox: true, embeddings: "local" }));
+            const after = typeof initial === "string" ? readFileSync(env.composeFilePath, "utf8") : null;
+            return { errors, after, imageKinds: imageStart.mock.calls.map((call) => call[0]), catalogStarts: catalogStart.mock.calls.length };
+        } finally {
+            rmSync(env.composeFilePath, { recursive: true, force: true });
+        }
+    }
+
+    // The compose file of a data root names the stack that owns it. A second stack on the root would share its Postgres data
+    // and its proxy credentials. The batch run below would pin the runtime in config.json and start the transfers before
+    // the connection step, thus each of these observables fails if the guard sits below them.
+    test("a compose file of another stack stops setup before its first write: exit 1, the message on stderr, no config.json, no embedding step, no transfer (scenario: Setup refuses before its first write)", async () => {
+        const out = await setupOverComposePath('name: "inflexa-a"\nservices:\n');
+        expect(process.exitCode).toBe(1);
+        expect(out.errors).toContain(
+            `The compose file ${JSON.stringify(env.composeFilePath)} belongs to the stack "inflexa-a", but this process runs the stack "${env.stackName}".`,
+        );
+        expect(out.errors).toContain("INFLEXA_STACK_NAME=inflexa-a inflexa down");
+        expect(existsSync(env.configPath)).toBe(false);
+        expect(embedStep).not.toHaveBeenCalled();
+        expect(firstReady).not.toHaveBeenCalled();
+        expect(out.imageKinds).toEqual([]);
+        expect(out.catalogStarts).toBe(0);
+        expect(existsSync(env.setupStatePath)).toBe(false);
+    });
+
+    test("a directory at the compose path stops setup before its first write, and the path stays as it was (scenario: An unreadable compose file is refused)", async () => {
+        const out = await setupOverComposePath({ directory: true });
+        expect(process.exitCode).toBe(1);
+        expect(out.errors).toContain(
+            `The compose file ${JSON.stringify(env.composeFilePath)} is not a file of the CLI (it is not a regular file), thus its stack is not known. Delete it.`,
+        );
+        expect(existsSync(env.configPath)).toBe(false);
+        expect(embedStep).not.toHaveBeenCalled();
+        expect(out.imageKinds).toEqual([]);
+        expect(out.catalogStarts).toBe(0);
+    });
+
+    test("a compose file with no recognized name line stops setup before its first write, and the file stays as it was (scenario: A compose file with no recognized name line is refused)", async () => {
+        const initial = `name:\t${env.stackName}\nservices:\n`;
+        const out = await setupOverComposePath(initial);
+        expect(process.exitCode).toBe(1);
+        expect(out.errors).toContain(
+            `The compose file ${JSON.stringify(env.composeFilePath)} has no top-level \`name: <stack>\` line, thus its stack is not known. Stop its containers, then delete the file.`,
+        );
+        expect(out.after).toBe(initial);
+        expect(existsSync(env.configPath)).toBe(false);
+        expect(embedStep).not.toHaveBeenCalled();
+        expect(firstReady).not.toHaveBeenCalled();
+        expect(out.imageKinds).toEqual([]);
+        expect(out.catalogStarts).toBe(0);
+        expect(existsSync(env.setupStatePath)).toBe(false);
+    });
+
+    test("the same batch run over a compose file of the same name pins the runtime and starts the transfers (control)", async () => {
+        const out = await setupOverComposePath(`name: "${env.stackName}"\nservices:\n`);
+        expect(process.exitCode).toBe(0);
+        expect(out.errors).not.toContain("compose file");
+        expect(readConfig().runtime).toBe("docker");
+        expect(embedStep).toHaveBeenCalledTimes(1);
+        expect(out.imageKinds).toEqual(["runtime_image", "provisioner_image"]);
+        expect(out.catalogStarts).toBe(1);
     });
 
     describe("a step switched OFF consumes no answers", () => {

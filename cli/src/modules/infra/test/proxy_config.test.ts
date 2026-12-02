@@ -6,6 +6,7 @@ import { generateApiKey, managementKeyPath, proxyConfig, writeProxyConfig } from
 import { formatInfraStateError } from "../mount_source.ts";
 import { env } from "../../../lib/env.ts";
 import { assertTestSandbox } from "../../../test_support/sandbox.ts";
+import { runStackChild, srcPath } from "../../../test_support/stack_child.ts";
 import { present } from "../../../lib/present.ts";
 import { ASCII_DIGITS, ASCII_LOWERCASE, ASCII_UPPERCASE, consistsOf } from "../../../lib/text.ts";
 
@@ -26,9 +27,23 @@ describe("proxyConfig", () => {
     test("embeds the api key, the proxy port, and the container auth dir as YAML", () => {
         const yaml = proxyConfig("sk-test-key", "sk-test-management-key");
         expect(yaml).toContain('api-keys:\n  - "sk-test-key"');
-        expect(yaml).toContain(`port: ${env.cliproxyPort}`);
+        // The proxy listens on the port of the channel default inside its container, and `proxyConfig` writes it one time.
+        expect(yaml).toContain(`port: ${env.cliproxyContainerPort}\n`);
+        expect(yaml).toContain("port: 8318\n");
         expect(yaml).toContain('auth-dir: "/root/.cli-proxy-api"');
         expect(yaml).toContain('host: ""');
+    });
+
+    test("a custom host port does not change the port of the config (scenario: A custom host port keeps the container port)", async () => {
+        const script = `
+            const { proxyConfig } = await import(${JSON.stringify(srcPath("modules/infra/proxy_config.ts"))});
+            console.log(proxyConfig("sk-test-key", "sk-test-management-key"));
+        `;
+        const run = await runStackChild(script, { vars: { INFLEXA_CLIPROXY_PORT: "9418" } });
+        expect(run.stderr).toBe("");
+        expect(run.exitCode).toBe(0);
+        expect(run.stdout).toContain("\nport: 8318\n");
+        expect(run.stdout).not.toContain("9418");
     });
 });
 

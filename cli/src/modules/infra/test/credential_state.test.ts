@@ -1,12 +1,16 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+
+import { z } from "zod";
 
 import { readConfig, writeConfig } from "../../../lib/config.ts";
 import { runtimes } from "../../../lib/container.ts";
 import { env } from "../../../lib/env.ts";
+import { parsedJson } from "../../../test_support/json.ts";
 import { assertTestSandbox } from "../../../test_support/sandbox.ts";
+import { runStackChild, srcPath } from "../../../test_support/stack_child.ts";
 import { readCredentialVerdict } from "../credential_state.ts";
 import { managementKeyPath } from "../proxy_config.ts";
 
@@ -27,7 +31,7 @@ beforeEach(() => {
         `#!/bin/sh
 case "$1" in
   info) exit 0 ;;
-  exec) cat '${join(dir, "answer.txt")}'; exit 0 ;;
+  exec) printf '%s\\n' "$@" > '${join(dir, "exec-args.txt")}'; cat '${join(dir, "answer.txt")}'; exit 0 ;;
 esac
 exit 1
 `,
@@ -87,5 +91,44 @@ describe("readCredentialVerdict — the status line of the management API", () =
     test("a good status with a body that is not the auth-files list is a bad response", async () => {
         const result = await readAnswer("HTTP/1.1 200 OK\r\n\r\nnot json");
         expect(result._unsafeUnwrapErr()).toEqual({ type: "bad_response", detail: "unexpected auth-files body" });
+    });
+});
+
+// The probe runs inside the container of the proxy, which listens on the port of the channel default whatever host port
+// a variable names. A fake docker records the arguments of `exec`, which hold the script and the container name.
+describe("readCredentialVerdict — the probe of the container", () => {
+    test("in a dev build with no variable, the probe dials port 8318 of the dev container", async () => {
+        expect((await readAnswer(`HTTP/1.1 200 OK\r\n\r\n${BODY}`)).isOk()).toBe(true);
+        const args = readFileSync(join(dir, "exec-args.txt"), "utf8").split("\n");
+        expect(args.some((arg) => arg.startsWith("exec 3<>/dev/tcp/127.0.0.1/8318 && "))).toBe(true);
+        expect(args).toContain("inflexa-dev-cliproxy");
+    });
+
+    test("a custom host port and a custom name move the container name and not the port of the probe (scenario: A custom host port keeps the container port)", async () => {
+        // The child uses the fake docker of this test, and a key file under its own data root.
+        writeFileSync(join(dir, "answer.txt"), `HTTP/1.1 200 OK\r\n\r\n${BODY}`);
+        const script = `
+            await import(${JSON.stringify(srcPath("extensions/index.ts"))});
+            const { mkdirSync, writeFileSync } = await import("node:fs");
+            const { dirname } = await import("node:path");
+            const { runtimes } = await import(${JSON.stringify(srcPath("lib/container.ts"))});
+            const { managementKeyPath } = await import(${JSON.stringify(srcPath("modules/infra/proxy_config.ts"))});
+            const { readCredentialVerdict } = await import(${JSON.stringify(srcPath("modules/infra/credential_state.ts"))});
+            runtimes.docker.bin = ${JSON.stringify(join(dir, "docker"))};
+            mkdirSync(dirname(managementKeyPath()), { recursive: true });
+            writeFileSync(managementKeyPath(), "management-key\\n");
+            console.log(JSON.stringify({ ok: (await readCredentialVerdict()).isOk() }));
+        `;
+        const run = await runStackChild(script, {
+            vars: { INFLEXA_CLIPROXY_PORT: "9418", INFLEXA_STACK_NAME: "inflexa-b" },
+            configText: JSON.stringify({ telemetry: false, runtime: "docker" }),
+        });
+        expect(run.stderr).toBe("");
+        expect(run.exitCode).toBe(0);
+        expect(parsedJson(run.stdout, z.object({ ok: z.boolean() }))).toEqual({ ok: true });
+        const args = readFileSync(join(dir, "exec-args.txt"), "utf8").split("\n");
+        expect(args.some((arg) => arg.startsWith("exec 3<>/dev/tcp/127.0.0.1/8318 && "))).toBe(true);
+        expect(args.some((arg) => arg.includes("9418"))).toBe(false);
+        expect(args).toContain("inflexa-b-cliproxy");
     });
 });

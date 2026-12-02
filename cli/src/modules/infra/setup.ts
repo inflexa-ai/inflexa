@@ -93,6 +93,7 @@ import {
     composeMissingMessage,
     composeProxyRunning,
     composeRestartProxy,
+    composeFileConflict,
     postgresRootConflict,
     PROXY_IMAGE,
     type ConnectionMode,
@@ -643,6 +644,14 @@ export async function setup(options: SetupOptions): Promise<void> {
             `\n  --no-postgres skips the step that would consume ${strandedByNoPostgres.map(([field]) => `\`postgres.${field}\``).join(", ")}.\n` +
                 `  Drop the answer, or drop --no-postgres.\n`,
         );
+        process.exitCode = 1;
+        return;
+    }
+
+    // Before each write of setup: the embedding gate, the data-root offer, the config writes, and the transfers.
+    const stackConflict = composeFileConflict();
+    if (stackConflict !== null) {
+        console.error(`\n  ${stackConflict}\n`);
         process.exitCode = 1;
         return;
     }
@@ -1576,7 +1585,10 @@ async function pinCliproxyModel(model: string, apiKey: string | null, validate: 
  * 8434 (dev) are reserved, so a value equal to EITHER is dropped regardless of which channel runs setup.
  * Dropping only the running channel's default would let setup on one channel re-persist the other channel's
  * default as if it were a real choice — the exact freeze this filter exists to prevent. Reserved-ness is a
- * pure function of the two channel defaults (no `env` read), so no default-port parameter is threaded here.
+ * pure function of the two channel defaults, so no default-port parameter is threaded here.
+ *
+ * A port that equals `INFLEXA_POSTGRES_PORT` is dropped too: the variable already wins at each resolve, and a copy in
+ * the file would move the stack of this config home when the variable is unset later. This is the one `env` read here.
  *
  * Trade-off accepted: a user who explicitly TYPES a value equal to a channel default loses the pin — a
  * no-op on their own channel (it resolves to that default anyway), and never a value we'd let the other
@@ -1585,7 +1597,7 @@ async function pinCliproxyModel(model: string, apiKey: string | null, validate: 
 export function explicitPostgresFields(conn: PostgresConnection): Partial<PostgresConnection> {
     const explicit: Partial<PostgresConnection> = {};
     if (conn.host !== DEFAULT_HOST) explicit.host = conn.host;
-    if (!isReservedPostgresPort(conn.port)) explicit.port = conn.port;
+    if (!isReservedPostgresPort(conn.port) && !(env.postgresPortFromEnv && conn.port === env.postgresPort)) explicit.port = conn.port;
     if (conn.database !== DEFAULT_DATABASE) explicit.database = conn.database;
     if (conn.user !== DEFAULT_USER) explicit.user = conn.user;
     if (conn.password !== DEFAULT_PASSWORD) explicit.password = conn.password;

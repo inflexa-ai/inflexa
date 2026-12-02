@@ -14,7 +14,7 @@ import { describeCause } from "../lib/cause.ts";
 import { fail } from "../lib/cli.ts";
 import { selfInvocation } from "../lib/self_invocation.ts";
 import { SERVE_DETACHED_CHILD_FLAG } from "../lib/child_flags.ts";
-import { env, fsPoolSize, serverChildEnv } from "../lib/env.ts";
+import { env, fsPoolSize, printable, serverChildEnv } from "../lib/env.ts";
 import { errnoCode, mkdirResult, renameResult, rmResult, writeFileResult, type FsError } from "../lib/fs.ts";
 import { foreignHost, isProcessAlive, ownProcessIdentity } from "../lib/lock.ts";
 import { getLogger } from "../lib/log.ts";
@@ -114,9 +114,23 @@ export async function runServe(): Promise<void> {
         host: ownProcessIdentity().host,
         processStart: ownProcessIdentity().start,
     };
+    const holder = readServerDiscovery().match(
+        (record) => discoveryConflict(record, env.serverPort),
+        (e) =>
+            fail(
+                `Cannot read the server discovery file ${printable(env.serverFilePath)}, thus its server is not known (${printable(describeCause(e.cause))}). ` +
+                    `Make the file readable, or delete it.`,
+            ),
+    );
+    if (holder !== null) {
+        fail(
+            `The discovery file ${printable(env.serverFilePath)} names a live Inflexa server on 127.0.0.1:${holder.port} (pid ${holder.pid}). ` +
+                `Two servers must not share one discovery file. Stop that server with \`inflexa server stop\`, or give this server its own data home (an absolute XDG_DATA_HOME).`,
+        );
+    }
     writeServerDiscovery(env.serverFilePath, discovery).match(
         () => undefined,
-        (e) => fail(`Could not write the server discovery file ${env.serverFilePath} (${describeCause(e.cause)}).`),
+        (e) => fail(`Could not write the server discovery file ${printable(env.serverFilePath)} (${printable(describeCause(e.cause))}).`),
     );
     // At exit, after the shutdown hooks released the runtime lock: a client that finds no file starts a new
     // server, and that server must find the lock free.
@@ -254,17 +268,29 @@ function removeOwnDiscovery(path: string): void {
     );
 }
 
+/** `holder` when it names a live server of this host other than this process, else `null`. */
+function liveOtherServer(holder: ServerDiscovery | null): ServerDiscovery | null {
+    if (holder === null || holder.pid === process.pid) return null;
+    const owner = discoveryProcess(holder);
+    return foreignHost(owner) === null && isProcessAlive(owner) ? holder : null;
+}
+
+/**
+ * The live server whose discovery file a write by this process on `port` would replace, else `null`. Two servers of one
+ * data root bind different ports when INFLEXA_SERVER_PORT differs, thus the bind does not stop the second one. The bind
+ * on `port` succeeded before this check, thus a record on that port is stale, also when its pid now names a different
+ * process. The check is a refusal of a wrong setup, not a lock: two starts at the same instant can both pass.
+ */
+export function discoveryConflict(holder: ServerDiscovery | null, port: number): ServerDiscovery | null {
+    const live = liveOtherServer(holder);
+    return live !== null && live.port !== port ? live : null;
+}
+
 /** The message of a failed bind: the server of the discovery file when it holds the port, else a different process. */
 function describeBindFailure(cause: unknown): string {
     const port = env.serverPort;
-    const holder = readServerDiscovery().unwrapOr(null);
-    if (
-        holder !== null &&
-        holder.port === port &&
-        holder.pid !== process.pid &&
-        foreignHost(discoveryProcess(holder)) === null &&
-        isProcessAlive(discoveryProcess(holder))
-    ) {
+    const holder = liveOtherServer(readServerDiscovery().unwrapOr(null));
+    if (holder !== null && holder.port === port) {
         return `An Inflexa server already runs on 127.0.0.1:${port} (pid ${holder.pid}). \`inflexa server status\` shows it, and \`inflexa server stop\` stops it.`;
     }
     return (

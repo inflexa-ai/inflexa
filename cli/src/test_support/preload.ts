@@ -19,6 +19,11 @@ process.env.XDG_CONFIG_HOME = join(sandbox, "config");
 // The data root variable wins over XDG_DATA_HOME (lib/env.ts), thus a value from the shell of the developer would
 // point each data path back at a real root.
 delete process.env.INFLEXA_DATA_DIR;
+// The variables of a dev stack come from the `cli/.env` of a clone. An empty value reads as not set, and unlike a deleted
+// variable it stays empty in a CLI child of a test, because Bun loads `cli/.env` again for a child and keeps a set value.
+for (const name of ["INFLEXA_SERVER_PORT", "INFLEXA_CLIPROXY_PORT", "INFLEXA_POSTGRES_PORT", "INFLEXA_SEARXNG_PORT", "INFLEXA_STACK_NAME"]) {
+    process.env[name] = "";
+}
 
 // The destructive-reset authorization for src/test_support/db.ts's resetDb(). It stamps the sandbox
 // root so resetDb can prove env.dbPath lives INSIDE it before rmSync'ing the DB + WAL sidecars. XDG

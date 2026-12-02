@@ -731,6 +731,17 @@ function warnDiscardedReservedPort(persisted: number, resolved: number): void {
 }
 
 /**
+ * The Postgres host port from the port of the config file and the port of the stack. `fromEnv` is true when
+ * `INFLEXA_POSTGRES_PORT` set `stackPort`, and false when `stackPort` is the channel default. The variable wins over the file, as `INFLEXA_DATA_DIR` does: it is an explicit choice of the shell
+ * that runs the command, and the file can hold an older choice. Without the variable, a persisted port wins, except a
+ * RESERVED channel default (see {@link isReservedPostgresPort}), which gives way to the port of the stack.
+ */
+export function postgresPortOf(persisted: number | undefined, stackPort: number, fromEnv: boolean): number {
+    if (fromEnv) return stackPort;
+    return persisted !== undefined && !isReservedPostgresPort(persisted) ? persisted : stackPort;
+}
+
+/**
  * Resolve the postgres config from {@link readConfig}, filling every unset field
  * per-field with the defaults from modules/infra/postgres_types.ts. The result is a
  * fully-populated {@link PostgresConnection} — no `undefined` fields — the
@@ -750,13 +761,13 @@ function warnDiscardedReservedPort(persisted: number, resolved: number): void {
  */
 export function resolvePostgresConfig(): PostgresConnection {
     const pg = readConfig().postgres;
-    const port = pg?.port !== undefined && !isReservedPostgresPort(pg.port) ? pg.port : env.postgresPort;
+    const port = postgresPortOf(pg?.port, env.postgresPort, env.postgresPortFromEnv);
     // The discard above is deliberate freeze-bug healing but otherwise silent — a user who set a reserved
     // port on purpose (e.g. a prod-only user picking the dev default 8434 to dodge a local conflict) would
     // see it stop working with no explanation. Surface it, but ONLY when the discard actually changes the
     // resolved port: a reserved pin equal to THIS channel's own default resolves to itself, so warning then
     // would be pure noise.
-    if (pg?.port !== undefined && isReservedPostgresPort(pg.port) && pg.port !== port) warnDiscardedReservedPort(pg.port, port);
+    if (!env.postgresPortFromEnv && pg?.port !== undefined && isReservedPostgresPort(pg.port) && pg.port !== port) warnDiscardedReservedPort(pg.port, port);
     return {
         host: pg?.host ?? DEFAULT_HOST,
         port,
