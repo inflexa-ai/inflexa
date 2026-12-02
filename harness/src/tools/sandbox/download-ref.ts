@@ -705,6 +705,7 @@ export function createDownloadRefTool(
             "A URL that the server does not have gives the files of its folder, thus the next call can name the right file. " +
             "A failed file is a normal result: report it, and continue with the data that you have.",
         inputSchema: DownloadRefInputSchema,
+        backgroundable: true,
         view: "none",
         describeCall: ({ urls }) =>
             urls.length === 1

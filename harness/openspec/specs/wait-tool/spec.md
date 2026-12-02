@@ -1,19 +1,31 @@
 # wait-tool Specification
 
 ## Purpose
-The `wait` tool lets the chat agent wait for the next item of the inbox of its thread inside a turn, with a cap, and with no poll.
+The `wait` tool lets the chat agent wait inside a turn for named work that runs: a run, an agent, or a background call. It has a cap, and it does not poll. The default is no wait: each work that the chat starts notifies the chat when it ends.
 
 ## Requirements
 
-### Requirement: wait blocks the turn until a new item arrives
+### Requirement: wait blocks the turn until the named work arrives
 
-The chat agent MUST have the tool `wait({ timeoutSeconds })`. The tool MUST be `inline`, thus no message moves it to the background. The call MUST return when a new item lands in the inbox of the thread of the turn, or when the timeout ends. The tool MUST wake on the signal of the thread, thus a put from a different process ends the wait within one second.
+The chat agent MUST have the tool `wait({ for, timeoutSeconds })`. `for` MUST name at least one work: a run id, a run agent handle, an agent handle, or the short id of a background call. A run id MUST also name the run agent of the run. The tool MUST be `inline`, thus no message moves it to the background. The call MUST return when an item of the named work that wakes the thread lands in the inbox of the thread, when a person sends a message, or when the timeout ends. An item names the work by its `from`, `runId`, `agent`, `shortId`, or `callId`. An item that wakes nobody, for example `agent.progress`, and an item of other work MUST NOT end the wait. The tool MUST wake on the signal of the thread, thus a put from a different process ends the wait within one second.
 
 #### Scenario: A put from a different process ends the wait
 
-- **GIVEN** a turn whose `wait` call waits
-- **WHEN** a different process puts an item into the inbox of the thread
+- **GIVEN** a turn whose `wait` call waits for the call `c-1`
+- **WHEN** a different process puts the `call.done` item of `c-1` into the inbox of the thread
 - **THEN** the call returns within one second with the item in `arrived`
+
+#### Scenario: Other work and a progress note do not end the wait
+
+- **GIVEN** a turn whose `wait` call waits for `planner-1`
+- **WHEN** `planner-1` sends `progress`, and `analogy-1` reports
+- **THEN** the call still waits, and the report of `planner-1` ends it with only that item in `arrived`
+
+#### Scenario: A run id names its run agent
+
+- **GIVEN** a turn whose `wait` call waits for the run `3f9a1c2e-…`
+- **WHEN** `run-3f9a1c2e` reports
+- **THEN** the call returns with the report in `arrived`
 
 #### Scenario: The timeout ends the wait
 

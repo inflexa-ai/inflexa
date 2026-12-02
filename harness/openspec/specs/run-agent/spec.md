@@ -348,7 +348,7 @@ The run agent MUST send `progress` with no wake and coalesced per run, and its r
 
 ### Requirement: The launching thread follows the run
 
-The launch MUST subscribe the launching thread with `wake`, and no other call subscribes a thread. The open ask of a run agent MUST show in the attention of the analysis, on the thread of the run agent, and in the attention of no chat.
+The launch MUST subscribe the launching thread with `wake`. Only the launch and `watch` subscribe a thread. The open ask of a run agent MUST show in the attention of the analysis, on the thread of the run agent, and in the attention of no chat.
 
 #### Scenario: The attention of a run ask names the run
 
@@ -362,6 +362,22 @@ The launch MUST subscribe the launching thread with `wake`, and no other call su
 - **GIVEN** a run that started from the plans page, and a run agent that asks with no fallback
 - **WHEN** a host reads `openAsksOf` of the analysis
 - **THEN** it gives the ask, and the person answers it with no chat
+
+### Requirement: A chat follows a run that it did not start
+
+The chat agent MUST have the tool `watch({ run })`. `run` is a run id or a run agent handle of the analysis of the chat. For a running run, the call MUST subscribe the thread of the chat with `wake`, thus the chat gets the items of the run as the launching thread does. For a run that ended, the call MUST give the status and subscribe nothing. A name that no run of the analysis has, and a handle that names two runs, MUST give an error.
+
+#### Scenario: A chat follows a run of the plans page
+
+- **GIVEN** a running run `run-3f9a1c2e` that started from the plans page
+- **WHEN** a chat calls `watch` with `run-3f9a1c2e`
+- **THEN** the chat is subscribed with `wake`, and the report of the run agent wakes the chat
+
+#### Scenario: A run that ended
+
+- **GIVEN** a run that completed
+- **WHEN** a chat calls `watch` with its id
+- **THEN** the call gives `watching: false` and the status `completed`, and the run has no new subscription
 
 ### Requirement: A chat steers a run through the run agent
 

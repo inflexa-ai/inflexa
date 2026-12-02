@@ -90,6 +90,7 @@ import { conversationSessionDir } from "../workspace/paths.js";
 import type { ThreadWatches } from "../app/thread-stream.js";
 import type { KindRegistry } from "../inbox/kinds.js";
 import { createWaitTool } from "../tools/wait.js";
+import { createWatchTool } from "../tools/watch.js";
 import type { AgentInstances } from "./instances.js";
 import { createRunAgentRole, type RunAgentDeps } from "./run-agent-turn.js";
 
@@ -367,7 +368,7 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
             }),
             // Execution.
             createInspectRunTool(pool),
-            ...(waitTool === undefined ? [] : [waitTool]),
+            ...(waitTool === undefined ? [] : [waitTool, createWatchTool(pool)]),
             // The dataset's own record. No file backs it — the DB row is the only copy.
             createInspectDataProfileTool(pool),
             ...agentTools,
