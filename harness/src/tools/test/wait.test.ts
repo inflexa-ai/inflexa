@@ -50,7 +50,7 @@ const userMessage = (messageId: string, text: string) => kinds.itemOf("user.mess
 describe("wait", () => {
     it("ends within one second on a put from another pool, and leaves the item new", async () => {
         const started = Date.now();
-        const waiting = waitTool().execute({ timeoutSeconds: 30 }, ctx);
+        const waiting = waitTool().execute({ for: ["c-1"], timeoutSeconds: 30 }, ctx);
         await sleep(200);
         unwrapOrThrow(
             await putItem(
@@ -71,20 +71,20 @@ describe("wait", () => {
 
     it("ends at the timeout with no item", async () => {
         const started = Date.now();
-        const result = (await waitTool().execute({ timeoutSeconds: 1 }, ctx))._unsafeUnwrap();
+        const result = (await waitTool().execute({ for: ["planner-1"], timeoutSeconds: 1 }, ctx))._unsafeUnwrap();
         expect(result).toEqual({ arrived: [], timedOut: true });
         expect(Date.now() - started).toBeGreaterThanOrEqual(1_000);
     });
 
     it("cuts the timeout to the cap of the host", async () => {
         const started = Date.now();
-        const result = (await waitTool(1).execute({ timeoutSeconds: 60 }, ctx))._unsafeUnwrap();
+        const result = (await waitTool(1).execute({ for: ["planner-1"], timeoutSeconds: 60 }, ctx))._unsafeUnwrap();
         expect(result.timedOut).toBe(true);
         expect(Date.now() - started).toBeLessThan(2_000);
     });
 
     it("ends on a message of the user", async () => {
-        const waiting = waitTool().execute({ timeoutSeconds: 30 }, ctx);
+        const waiting = waitTool().execute({ for: ["planner-1"], timeoutSeconds: 30 }, ctx);
         await sleep(200);
         unwrapOrThrow(await putItem(writer, userMessage("m1", "Stop waiting")));
         expect((await waiting)._unsafeUnwrap()).toEqual({ arrived: [{ kind: "user.message", title: "a message of the user" }], timedOut: false });
@@ -93,7 +93,7 @@ describe("wait", () => {
     it("returns at once for an item that is new before the call", async () => {
         unwrapOrThrow(await putItem(writer, userMessage("m2", "Already here")));
         const started = Date.now();
-        expect((await waitTool().execute({ timeoutSeconds: 30 }, ctx))._unsafeUnwrap().arrived).toHaveLength(1);
+        expect((await waitTool().execute({ for: ["planner-1"], timeoutSeconds: 30 }, ctx))._unsafeUnwrap().arrived).toHaveLength(1);
         expect(Date.now() - started).toBeLessThan(1_000);
     });
 
@@ -113,12 +113,46 @@ describe("wait", () => {
                 };
             },
         };
-        const waiting = createWaitTool({ pool, kinds, watches: counting }).execute({ timeoutSeconds: 30 }, { ...ctx, signal: controller.signal });
+        const waiting = createWaitTool({ pool, kinds, watches: counting }).execute(
+            { for: ["planner-1"], timeoutSeconds: 30 },
+            { ...ctx, signal: controller.signal },
+        );
         await sleep(200);
         const reason = new DOMException("The user stopped the turn.", "AbortError");
         controller.abort(reason);
         await expect(waiting).rejects.toBe(reason);
         expect(closed).toBe(1);
+    });
+
+    it("ignores an item of other work and an item that wakes nobody, and ends on the report of the named agent", async () => {
+        const agentItem = (kind: string, from: string, payload: Record<string, string | number>) =>
+            kinds.itemOf(kind, { threadId: "t1", source: `instance:${from}`, payload: { from, instance: `thread-${from}`, generation: 1, ...payload } });
+        const waiting = waitTool().execute({ for: ["planner-1"], timeoutSeconds: 3 }, ctx);
+        await sleep(200);
+        unwrapOrThrow(await putItem(writer, agentItem("agent.progress", "planner-1", { seq: "p1", text: "Half done." })));
+        unwrapOrThrow(await putItem(writer, agentItem("agent.report", "analogy-1", { text: "Done." })));
+        await sleep(1_200);
+        unwrapOrThrow(await putItem(writer, agentItem("agent.report", "planner-1", { text: "The plan is ready." })));
+        const result = (await waiting)._unsafeUnwrap();
+        expect(result.timedOut).toBe(false);
+        expect(result.arrived.map((item) => item.kind)).toEqual(["agent.report"]);
+    });
+
+    it("ends on the report of the run agent of a named run id", async () => {
+        const runId = "3f9a1c2e-0000-4000-8000-000000000001";
+        const waiting = waitTool().execute({ for: [runId], timeoutSeconds: 30 }, ctx);
+        await sleep(200);
+        unwrapOrThrow(
+            await putItem(
+                writer,
+                kinds.itemOf("agent.report", {
+                    threadId: "t1",
+                    source: "instance:run-thread",
+                    payload: { from: "run-3f9a1c2e", instance: "run-thread", generation: 1, text: "The run ended." },
+                }),
+            ),
+        );
+        expect((await waiting)._unsafeUnwrap().arrived.map((item) => item.kind)).toEqual(["agent.report"]);
     });
 
     it("is inline", () => {

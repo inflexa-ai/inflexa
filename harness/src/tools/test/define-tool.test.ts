@@ -424,6 +424,12 @@ describe("the background class of a tool", () => {
         ).toThrow('defineTool("planner"): a tool that starts a workflow cannot be inline');
     });
 
+    it("refuses an inline tool that the model can start in the background, and names the tool", () => {
+        expect(() => defineTool({ ...base, id: "wait", inline: true, backgroundable: true, execute: () => Promise.resolve(ok({ done: true })) })).toThrow(
+            'defineTool("wait"): a tool that the model can start in the background cannot be inline or start a workflow',
+        );
+    });
+
     it("refuses a tool that must be its own step and is not inline", () => {
         expect(() => defineTool({ ...base, id: "exec", ownStep: true, execute: () => Promise.resolve(ok({ done: true })) })).toThrow(
             'defineTool("exec"): a tool that must be its own step must declare inline: true',

@@ -314,11 +314,11 @@ export function firstItemKind(pool: Querier, threadId: string): ResultAsync<stri
     });
 }
 
-/** The new items of a thread in the order of a take, at most `limit`. The partial index on the new items serves it. */
-export function readNewItems(pool: Querier, threadId: string, limit: number): ResultAsync<InboxItem[], DbError> {
-    return tryQuery("inbox.readNewItems", async () => {
+/** The new items of a thread that wake it, in the order of a take, at most `limit`. The partial index on the new items serves it. */
+export function readNewWakingItems(pool: Querier, threadId: string, limit: number): ResultAsync<InboxItem[], DbError> {
+    return tryQuery("inbox.readNewWakingItems", async () => {
         const { rows } = await pool.query(
-            `SELECT ${ITEM_COLUMNS} FROM cortex_inbox_items WHERE thread_id = $1 AND state = 'new' ORDER BY priority, seq LIMIT $2`,
+            `SELECT ${ITEM_COLUMNS} FROM cortex_inbox_items WHERE thread_id = $1 AND state = 'new' AND wake ORDER BY priority, seq LIMIT $2`,
             [threadId, limit],
         );
         return rows.map(itemOf);

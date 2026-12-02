@@ -39,3 +39,27 @@ export function subscribersOf(pool: Querier, runId: string): ResultAsync<RunSubs
         });
     });
 }
+
+const RunOfNameRowSchema = z.object({ run_id: z.string(), status: z.string() });
+
+/**
+ * The runs of an analysis that a name gives: the run id, or the handle of its run agent (`run-` and the first 8 hex
+ * digits of the run id). Two runs can share a handle, thus the read gives at most two runs.
+ */
+export function runsOfName(
+    pool: Querier,
+    request: { readonly analysisId: string; readonly name: string },
+): ResultAsync<{ readonly runId: string; readonly status: string }[], DbError> {
+    return tryQuery("runSubscriptions.runsOfName", async () => {
+        const { rows } = await pool.query(
+            `SELECT run_id, status FROM cortex_runs
+              WHERE analysis_id = $1 AND (run_id = $2 OR 'run-' || left(replace(run_id, '-', ''), 8) = $2)
+              ORDER BY started_at DESC LIMIT 2`,
+            [request.analysisId, request.name],
+        );
+        return rows.map((row) => {
+            const parsed = RunOfNameRowSchema.parse(row);
+            return { runId: parsed.run_id, status: parsed.status };
+        });
+    });
+}

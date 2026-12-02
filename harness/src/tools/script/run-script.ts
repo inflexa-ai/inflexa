@@ -503,6 +503,7 @@ export function createRunScriptTool(
         id: RUN_SCRIPT_TOOL_ID,
         description: descriptionOf(scriptTools),
         inputSchema,
+        backgroundable: true,
         concurrent: true,
         view: {
             input: ({ code }) => viewCode("javascript", code),

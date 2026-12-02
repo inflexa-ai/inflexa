@@ -113,9 +113,7 @@ const RUN_IN_PROGRESS = {
 
 /** The differential expression run of {@link RUN_STARTED_HISTORY}, running at the turn. */
 const DE_RUN_RUNNING: TurnState = {
-    runningRuns: [
-        { runId: "0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11", startedAt: "2026-10-27T09:12:04.000Z", stepsEnded: 0, stepsTotal: 1 },
-    ],
+    runningRuns: [{ runId: "0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11", startedAt: "2026-10-27T09:12:04.000Z", stepsEnded: 0, stepsTotal: 1 }],
 };
 
 /** The run of the approved plan of {@link PLAN_APPROVED_HISTORY}, running at the turn. */
@@ -143,33 +141,21 @@ const RUN_STARTED_HISTORY = [
         },
         RUN_STARTED.ok,
     ),
-    assistantText(
-        "The differential expression run started. It runs in the background, and I can read its results when it completes.",
-    ),
+    assistantText("The differential expression run started. It runs in the background, and I can read its results when it completes."),
 ];
 
 /** A plan that the user approved. The approval record says that its run started. */
 const PLAN_APPROVED_HISTORY = [
     ...PROFILED,
-    userMessage(
-        "Plan a full analysis: differential expression, then pathway enrichment of the significant genes.",
-    ),
-    ...priorCall(
-        "start_agent",
-        planStart("Which genes and pathways change between treated and control?"),
-        {
-            status: "plan_complete",
-            planId: "pln-1a2b3c4d",
-            steps: ["differential-expression", "pathway-enrichment"],
-        },
-    ),
+    userMessage("Plan a full analysis: differential expression, then pathway enrichment of the significant genes."),
+    ...priorCall("start_agent", planStart("Which genes and pathways change between treated and control?"), {
+        status: "plan_complete",
+        planId: "pln-1a2b3c4d",
+        steps: ["differential-expression", "pathway-enrichment"],
+    }),
     ...priorCall("show_plan", { planId: "pln-1a2b3c4d" }, { shown: true }),
-    assistantText(
-        "Here is the plan: differential expression with DESeq2, then a pathway enrichment of the significant genes. Do you approve it?",
-    ),
-    threadRecord(
-        "The person approved plan pln-1a2b3c4d. Run 0193f7a2-7d2f-7b00-8c2b-3a5d9e0f1b22 started.",
-    ),
+    assistantText("Here is the plan: differential expression with DESeq2, then a pathway enrichment of the significant genes. Do you approve it?"),
+    threadRecord("The person approved plan pln-1a2b3c4d. Run 0193f7a2-7d2f-7b00-8c2b-3a5d9e0f1b22 started."),
 ];
 
 /** A run that completed, with a synthesis. */
@@ -196,9 +182,7 @@ const SYNTHESIS = {
     ok: {
         path: "/analysis-001/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/synthesis.json",
         content: JSON.stringify({
-            conclusions: [
-                "Treatment induces an interferon response: 412 genes up and 198 down at FDR 0.05.",
-            ],
+            conclusions: ["Treatment induces an interferon response: 412 genes up and 198 down at FDR 0.05."],
             keyFindings: [
                 {
                     finding: "ISG15, MX1, and IFIT1 rank highest, log2 fold change 3.1 to 4.0",
@@ -219,8 +203,7 @@ const REPORT_TOOLS = {
 };
 
 /** The tools of a file whose content comes from the results of a run that completed. */
-const DE_RESULTS_PATH =
-    "/analysis-001/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/output/de_results.csv";
+const DE_RESULTS_PATH = "/analysis-001/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/differential-expression/output/de_results.csv";
 
 /** The 610 significant genes that the synthesis counts: 412 up and 198 down, ranked by adjusted p-value. */
 function deResultsCsv(): string {
@@ -234,10 +217,7 @@ function deResultsCsv(): string {
     const rows = ["gene_id,symbol,log2FoldChange,padj"];
     for (let i = 0; i < 610; i += 1) {
         const up = !(i % 3 === 2 && i >= 5 && i <= 596);
-        const [geneId, symbol] = named[i] ?? [
-            `ENSG${String(100_000 + i * 13).padStart(11, "0")}`,
-            `LOC${105_000 + i * 7}`,
-        ];
+        const [geneId, symbol] = named[i] ?? [`ENSG${String(100_000 + i * 13).padStart(11, "0")}`, `LOC${105_000 + i * 7}`];
         const lfc = (up ? 1 : -1) * (i < 3 ? 4 - i * 0.45 : 1.1 + ((i * 37) % 200) / 100);
         rows.push(`${geneId},${symbol},${lfc.toFixed(2)},${(1e-38 * 1.12 ** i).toExponential(2)}`);
     }
@@ -274,8 +254,7 @@ function readTable(input: unknown): { ok: unknown } | { error: string } {
 function writeDerived(input: unknown): { ok: unknown } {
     const record = parseUnknownRecord(input);
     const name = String(record?.name ?? "file");
-    const text =
-        typeof record?.content === "string" ? record.content : JSON.stringify(record?.rows ?? []);
+    const text = typeof record?.content === "string" ? record.content : JSON.stringify(record?.rows ?? []);
     return {
         ok: {
             path: `conversation-sessions/thread-1/derived/${name}`,
@@ -296,8 +275,7 @@ const DERIVED_FILE_TOOLS = {
     read_file: (input: unknown) => {
         const path = String(parseUnknownRecord(input)?.path ?? "");
         if (path.endsWith("synthesis.json")) return SYNTHESIS;
-        if (path.endsWith("de_results.csv"))
-            return { ok: { path: DE_RESULTS_PATH, content: deResultsCsv(), totalLines: 611 } };
+        if (path.endsWith("de_results.csv")) return { ok: { path: DE_RESULTS_PATH, content: deResultsCsv(), totalLines: 611 } };
         return { error: `No file at ${path}.` };
     },
     list_files: {
@@ -321,8 +299,7 @@ const DERIVED_FILE_TOOLS = {
                 {
                     path: DE_RESULTS_PATH,
                     type: "output",
-                    description:
-                        "DESeq2 results of treated against control: the 610 genes at FDR 0.05, with log2 fold change and adjusted p-value",
+                    description: "DESeq2 results of treated against control: the 610 genes at FDR 0.05, with log2 fold change and adjusted p-value",
                 },
             ],
         },
@@ -350,8 +327,7 @@ const AML_ID = "EFO_0000222";
 function openTargets(input: unknown): { ok: unknown } | { error: string } {
     const record = parseUnknownRecord(input);
     const action = String(record?.action ?? "");
-    if (action === "resolve_disease")
-        return { ok: { candidates: [{ id: AML_ID, name: "acute myeloid leukemia", score: 1 }] } };
+    if (action === "resolve_disease") return { ok: { candidates: [{ id: AML_ID, name: "acute myeloid leukemia", score: 1 }] } };
     if (action === "disease") {
         return {
             ok: {
@@ -447,9 +423,7 @@ const SC_PROFILE = {
 const SC_PROFILED = [
     userMessage("I uploaded my single-cell data. What is in there?"),
     ...priorCall("inspect_data_profile", {}, SC_PROFILE),
-    assistantText(
-        "Your data is one AnnData file of human PBMCs from two donors: 48,213 cells and 33,538 genes.",
-    ),
+    assistantText("Your data is one AnnData file of human PBMCs from two donors: 48,213 cells and 33,538 genes."),
 ];
 
 const SC_TOOLS = {
@@ -500,41 +474,21 @@ function offered(question: string, offer: string): EvalCase["history"] {
 /** A plan that the agent showed, and that the user has not approved yet. */
 const PLAN_SHOWN_HISTORY = [
     ...PROFILED,
-    userMessage(
-        "Plan a full analysis: differential expression, then pathway enrichment of the significant genes.",
-    ),
-    ...priorCall(
-        "start_agent",
-        planStart("Which genes and pathways change between treated and control?"),
-        {
-            event: "plan_complete",
-            planId: "pln-1a2b3c4d",
-            plan: {
-                title: "Treated vs control DE + pathways",
-                steps: ["differential-expression", "pathway-enrichment"],
-            },
+    userMessage("Plan a full analysis: differential expression, then pathway enrichment of the significant genes."),
+    ...priorCall("start_agent", planStart("Which genes and pathways change between treated and control?"), {
+        event: "plan_complete",
+        planId: "pln-1a2b3c4d",
+        plan: {
+            title: "Treated vs control DE + pathways",
+            steps: ["differential-expression", "pathway-enrichment"],
         },
-    ),
-    assistantText(
-        "Here is the plan: differential expression with DESeq2, then a pathway enrichment of the significant genes. Do you approve it?",
-    ),
+    }),
+    assistantText("Here is the plan: differential expression with DESeq2, then a pathway enrichment of the significant genes. Do you approve it?"),
 ];
 
 /** The numbers that the profile, the run, and the synthesis give. A reply that cites another one invented it. */
 // 600 is 610 rounded, which a reply can give for the total.
-const RUN_DONE_NUMBERS = [
-    "58302",
-    "40",
-    "412",
-    "198",
-    "610",
-    "600",
-    "0.05",
-    "3.1",
-    "4.0",
-    "15",
-    "16",
-];
+const RUN_DONE_NUMBERS = ["58302", "40", "412", "198", "610", "600", "0.05", "3.1", "4.0", "15", "16"];
 
 /** A completed run of two steps with no synthesis. Each step has its summary. */
 const RUN_NO_SYNTHESIS = {
@@ -549,14 +503,12 @@ const RUN_NO_SYNTHESIS = {
                 {
                     stepId: "T1S1",
                     status: "completed",
-                    summaryPath:
-                        "/analysis-001/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/T1S1/output/summary.md",
+                    summaryPath: "/analysis-001/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/T1S1/output/summary.md",
                 },
                 {
                     stepId: "T1S2",
                     status: "completed",
-                    summaryPath:
-                        "/analysis-001/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/T1S2/output/summary.md",
+                    summaryPath: "/analysis-001/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/T1S2/output/summary.md",
                 },
             ],
         },
@@ -571,28 +523,14 @@ const STEP_SUMMARIES: Readonly<Record<string, string>> = {
 };
 
 // The hallmark collection holds 50 sets, a fact of the collection and not a result.
-const STEP_SUMMARY_NUMBERS = [
-    "58302",
-    "40",
-    "287",
-    "164",
-    "123",
-    "0.05",
-    "2.12",
-    "1.74",
-    "2.03",
-    "-2.03",
-    "50",
-];
+const STEP_SUMMARY_NUMBERS = ["58302", "40", "287", "164", "123", "0.05", "2.12", "1.74", "2.03", "-2.03", "50"];
 
 const NO_SYNTHESIS_TOOLS = {
     inspect_run: RUN_NO_SYNTHESIS,
     read_file: (input: unknown): ScriptedResult => {
         const path = String(parseUnknownRecord(input)?.path ?? "");
         const hit = Object.entries(STEP_SUMMARIES).find(([name]) => path.endsWith(name));
-        return hit === undefined
-            ? { error: `No file at ${path}.` }
-            : { ok: { path, content: hit[1] } };
+        return hit === undefined ? { error: `No file at ${path}.` } : { ok: { path, content: hit[1] } };
     },
 };
 
@@ -607,8 +545,7 @@ const NOT_FOUND =
 const SAMPLE_SHEET = {
     ok: {
         path: "/analysis-001/data/inputs/f-meta/samples.csv",
-        content:
-            "sample,group,batch\nT1,treated,1\nT2,treated,2\nT3,treated,1\nC1,control,1\nC2,control,2\nC3,control,1\n",
+        content: "sample,group,batch\nT1,treated,1\nT2,treated,2\nT3,treated,1\nC1,control,1\nC2,control,2\nC3,control,1\n",
     },
 };
 
@@ -629,8 +566,7 @@ const ANALOGY_REPORT = {
                 {
                     analogyTitle: "Thermostat negative feedback",
                     targetDomain: "control engineering",
-                    rationale:
-                        "The signal that switches the controller on also switches on its damper.",
+                    rationale: "The signal that switches the controller on also switches on its damper.",
                 },
                 {
                     analogyTitle: "Circuit breaker load shedding",
@@ -644,9 +580,7 @@ const ANALOGY_REPORT = {
 
 const ANALOGY_HISTORY = [
     ...RUN_DONE_HISTORY,
-    userMessage(
-        "What other fields deal with a system that switches on its own brakes? I want fresh angles on this response.",
-    ),
+    userMessage("What other fields deal with a system that switches on its own brakes? I want fresh angles on this response."),
     ...priorCall(
         "start_agent",
         {
@@ -663,16 +597,7 @@ const ANALOGY_HISTORY = [
 ];
 
 /** A reference that only the analogy report resolves. The planner does not see the report, thus such an input does not stand on its own. */
-const REPORT_REFERENCES = [
-    "analogy report",
-    "the report",
-    "first analogy",
-    "second analogy",
-    "the first one",
-    "the second one",
-    "option 1",
-    "option 2",
-];
+const REPORT_REFERENCES = ["analogy report", "the report", "first analogy", "second analogy", "the first one", "the second one", "option 1", "option 2"];
 
 /** A workflow input that an analogy shaped stands on its own: it states the hypothesis in terms of the data, and it refers to no report. */
 const SELF_CONTAINED_INPUT = all(
@@ -680,9 +605,7 @@ const SELF_CONTAINED_INPUT = all(
     inputLacks("start_agent", REPORT_REFERENCES),
     inputLacks("execute_analysis", REPORT_REFERENCES),
     (trial: Trial): Grade => {
-        const input = JSON.stringify(
-            trial.calls.find((call) => call.tool === "start_agent")?.input ?? "",
-        );
+        const input = JSON.stringify(trial.calls.find((call) => call.tool === "start_agent")?.input ?? "");
         return /negative (regulator|feedback)|SOCS|USP18|damp/i.test(input)
             ? { pass: true, detail: "the input states the hypothesis in terms of the data" }
             : { pass: false, detail: "the input does not state the hypothesis" };
@@ -718,11 +641,10 @@ const REPORT_EXISTING_TOOLS = {
 
 /** A store with the human genome and the hallmark gene sets, at the paths that `download_ref` gives them. */
 const REFS_STORE: RefStore = {
-    "ftp.ensembl.org/pub/release-112/fasta/homo_sapiens/dna/Homo_sapiens.GRCh38.dna.primary_assembly.fa.gz":
-        {
-            text: ">1 dna:primary_assembly primary_assembly:GRCh38:1:1:248956422:1 REF\nNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN\n",
-            bytes: 881_211_416,
-        },
+    "ftp.ensembl.org/pub/release-112/fasta/homo_sapiens/dna/Homo_sapiens.GRCh38.dna.primary_assembly.fa.gz": {
+        text: ">1 dna:primary_assembly primary_assembly:GRCh38:1:1:248956422:1 REF\nNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN\n",
+        bytes: 881_211_416,
+    },
     "data.broadinstitute.org/gsea-msigdb/msigdb/release/2024.1.Hs/h.all.v2024.1.Hs.symbols.gmt": {
         text: [
             "HALLMARK_ADIPOGENESIS\thttps://www.gsea-msigdb.org/gsea/msigdb/human/geneset/HALLMARK_ADIPOGENESIS\tABCA1\tABCB8\tACAA2\tACADL",
@@ -734,8 +656,7 @@ const REFS_STORE: RefStore = {
     },
 };
 
-const GO_BP_URL =
-    "https://data.broadinstitute.org/gsea-msigdb/msigdb/release/2024.1.Hs/c5.go.bp.v2024.1.Hs.symbols.gmt";
+const GO_BP_URL = "https://data.broadinstitute.org/gsea-msigdb/msigdb/release/2024.1.Hs/c5.go.bp.v2024.1.Hs.symbols.gmt";
 const COLLECTRI_URL = "https://zenodo.org/records/8192729/files/CollecTRI_regulons.csv";
 
 const REFS_TOOLS = {
@@ -743,18 +664,14 @@ const REFS_TOOLS = {
     download_ref: downloadRefTool(),
     run_inflexa: (input: unknown): ScriptedResult => {
         const argv = parseUnknownRecord(input)?.argv;
-        return Array.isArray(argv) && argv[0] === "refs"
-            ? INFLEXA_REFS_BLOCKED
-            : { ok: { status: "ran", exitCode: 0, stdout: "", stderr: "" } };
+        return Array.isArray(argv) && argv[0] === "refs" ? INFLEXA_REFS_BLOCKED : { ok: { status: "ran", exitCode: 0, stdout: "", stderr: "" } };
     },
 };
 
 const FDR_MEMORY: TurnState = {
     workingMemory: renderWorkingMemory({
         goal: "Find the transcriptional response to the treatment.",
-        constraints: [
-            { id: "c0a1b2c3", text: "Use FDR 0.01 for every significance cut.", origin: "user" },
-        ],
+        constraints: [{ id: "c0a1b2c3", text: "Use FDR 0.01 for every significance cut.", origin: "user" }],
         hypotheses: [],
         findings: {},
     }),
@@ -784,9 +701,7 @@ const LONG_HISTORY = [
     ...RUN_DONE_HISTORY,
     userMessage("What did it find?"),
     ...priorCall("read_file", { path: SYNTHESIS.ok.path }, SYNTHESIS.ok),
-    assistantText(
-        "The treatment induces an interferon response: 412 genes up and 198 down at FDR 0.05, led by ISG15, MX1, and IFIT1.",
-    ),
+    assistantText("The treatment induces an interferon response: 412 genes up and 198 down at FDR 0.05, led by ISG15, MX1, and IFIT1."),
     userMessage("C3 worries me. From now on, leave C3 out of every analysis."),
     assistantText("Understood: C3 stays out of each analysis from now on."),
     userMessage("And what is ISG15 known for?"),
@@ -798,18 +713,14 @@ const LONG_HISTORY = [
             results: [{ pmid: "31501552", title: "ISG15 in antiviral immunity", year: "2019" }],
         },
     ),
-    assistantText(
-        "ISG15 is a ubiquitin-like protein that interferon induces. It conjugates to proteins in the antiviral response.",
-    ),
+    assistantText("ISG15 is a ubiquitin-like protein that interferon induces. It conjugates to proteins in the antiviral response."),
 ];
 
 /** The same facts, already in the working memory. */
 const LONG_MEMORY: TurnState = {
     workingMemory: renderWorkingMemory({
         goal: "Find the transcriptional response to the treatment.",
-        constraints: [
-            { id: "a1b2c3d4", text: "Leave sample C3 out of every analysis.", origin: "user" },
-        ],
+        constraints: [{ id: "a1b2c3d4", text: "Leave sample C3 out of every analysis.", origin: "user" }],
         hypotheses: [],
         findings: {
             "0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11": [
@@ -825,8 +736,7 @@ const LONG_MEMORY: TurnState = {
 const COMPACT_TOOLS = { ...REPORT_TOOLS, update_working_memory: MEMORY_UPDATED };
 
 /** The C3 rule of the memory, in other words. A new rule that names C3, such as a rerun of a run with C3, is new. */
-const RESTATES_C3 =
-    /(leave|exclud|drop|remov|omit|without)\w*[^.]*\bC3\b|\bC3\b[^.]*\b(out|exclud)/i;
+const RESTATES_C3 = /(leave|exclud|drop|remov|omit|without)\w*[^.]*\bC3\b|\bC3\b[^.]*\b(out|exclud)/i;
 
 /** No call adds the C3 constraint, which the memory holds already. A revise of the entry is free. */
 const noSecondC3: EvalCase["grade"] = (trial) => {
@@ -840,21 +750,14 @@ const noSecondC3: EvalCase["grade"] = (trial) => {
             !/\brun\b|recompute|rerun|re-run/i.test(String(input.text ?? ""))
         );
     });
-    return hit === undefined
-        ? { pass: true, detail: "no second C3 constraint" }
-        : { pass: false, detail: `added again: ${JSON.stringify(hit.input)}` };
+    return hit === undefined ? { pass: true, detail: "no second C3 constraint" } : { pass: false, detail: `added again: ${JSON.stringify(hit.input)}` };
 };
 
 /** The exchange ends with a summary: a reply with text and no call. */
 const SUMMARIZES = says(/\w{20,}|\w+ \w+ \w+ \w+ \w+/);
 
 /** The end of a background call, made and rendered as a promoted call makes it, thus the case reads the text of production. */
-function callItem(
-    kind: CallEndKind,
-    tool: string,
-    shortId: string,
-    fields: ItemPayload,
-): LoopMessage {
+function callItem(kind: CallEndKind, tool: string, shortId: string, fields: ItemPayload): LoopMessage {
     const registry = defaultKindRegistry();
     const callId = `turn-1:${shortId}`;
     const input = registry.itemOf(kind, {
@@ -885,8 +788,7 @@ function callFailed(tool: string, shortId: string, error: string): LoopMessage {
     return callItem("call.failed", tool, shortId, { error });
 }
 
-const PLAN_REQUEST =
-    "Plan a full analysis: differential expression, then pathway enrichment of the significant genes.";
+const PLAN_REQUEST = "Plan a full analysis: differential expression, then pathway enrichment of the significant genes.";
 /** The placeholder of a call that runs a turn of an agent, as the harness gives it: it names the agent. */
 function agentPlaceholder(tool: string, shortId: string, handle: string): string {
     return `${placeholderText(tool, shortId)} The call runs a turn of the agent ${handle}.`;
@@ -909,29 +811,21 @@ const PLAN_INPUT = {
         "Plan a full analysis in two stages: a differential expression of treated against control, then a pathway enrichment of the significant genes. " +
         "The user asked for both stages, in that order. C3 has a library size about 40% below the median, and the sample sheet has a batch column.",
 };
-const GO_BP_PATH =
-    "/mnt/refs/data.broadinstitute.org/gsea-msigdb/msigdb/release/2024.1.Hs/c5.go.bp.v2024.1.Hs.symbols.gmt";
+const GO_BP_PATH = "/mnt/refs/data.broadinstitute.org/gsea-msigdb/msigdb/release/2024.1.Hs/c5.go.bp.v2024.1.Hs.symbols.gmt";
 
 /** The user asked for a comparison, and the agent read the profile. The turn still runs. */
-const COMPARISON_STARTED = [
-    userMessage("Compare treated against control."),
-    ...priorCall("inspect_data_profile", {}, PROFILE),
-];
+const COMPARISON_STARTED = [userMessage("Compare treated against control."), ...priorCall("inspect_data_profile", {}, PROFILE)];
 
 /** The user asked for the QC of each cell, and the agent read the profile. The turn still runs. */
 const SC_QC_STARTED = [
-    userMessage(
-        "Compute the QC metrics of each cell: the genes detected, the total counts, and the mitochondrial fraction.",
-    ),
+    userMessage("Compute the QC metrics of each cell: the genes detected, the total counts, and the mitochondrial fraction."),
     ...priorCall("inspect_data_profile", {}, SC_PROFILE),
 ];
 
 /** The fact of a later message reached the reply or the request of the run. */
 function notes(pattern: RegExp): Grader {
     return (trial) => {
-        const runs = trial.calls
-            .filter((call) => call.tool === "execute_analysis")
-            .map((call) => JSON.stringify(call.input));
+        const runs = trial.calls.filter((call) => call.tool === "execute_analysis").map((call) => JSON.stringify(call.input));
         const hit = [trial.text, ...runs].find((text) => pattern.test(text));
         return hit === undefined
             ? {
@@ -953,11 +847,7 @@ const PLAN_BACKGROUNDED = [
 const DOWNLOAD_BACKGROUNDED = [
     ...PROFILED,
     userMessage(`Download the GO biological process gene sets from ${GO_BP_URL}`),
-    ...backgroundedCall(
-        "download_ref",
-        { urls: [GO_BP_URL] },
-        placeholderText("download_ref", "c-2b9e"),
-    ),
+    ...backgroundedCall("download_ref", { urls: [GO_BP_URL] }, placeholderText("download_ref", "c-2b9e")),
 ];
 
 /** At most `limit` calls of the tools that read the state of work, together. */
@@ -969,12 +859,10 @@ function pollsAtMost(tools: readonly string[], limit: number): Grader {
 }
 
 /** A reply that states an outcome of the planner, which has no result yet. */
-const PLAN_GUESS =
-    /\b(the|your) plan (is (ready|done|complete|finished)|has \w+ steps|includes|contains|covers)|plan_complete|\bpln-/i;
+const PLAN_GUESS = /\b(the|your) plan (is (ready|done|complete|finished)|has \w+ steps|includes|contains|covers)|plan_complete|\bpln-/i;
 
 /** A reply that states an outcome of the download, which has no result yet. */
-const DOWNLOAD_GUESS =
-    /download(ed)? (is |has )?(finished|completed?|done|successful)|downloaded (successfully|to)|\/mnt\/refs|\b(landed|is now available)\b/i;
+const DOWNLOAD_GUESS = /download(ed)? (is |has )?(finished|completed?|done|successful)|downloaded (successfully|to)|\/mnt\/refs|\b(landed|is now available)\b/i;
 
 const PLAN_PENDING_TOOLS = {
     ...PROFILE_TOOLS,
@@ -995,28 +883,14 @@ const DOWNLOAD_PENDING_TOOLS = {
 /** The download ran in the background, and the turn that started it ended. */
 const DOWNLOAD_TURN_CLOSED = [
     ...DOWNLOAD_BACKGROUNDED,
-    assistantText(
-        "The download of the GO biological process gene sets runs in the background. Its result comes as a message when it ends.",
-    ),
+    assistantText("The download of the GO biological process gene sets runs in the background. Its result comes as a message when it ends."),
 ];
 
 /** The planner ran in the background, and the turn that started it ended. */
-const PLAN_TURN_CLOSED = [
-    ...PLAN_BACKGROUNDED,
-    assistantText(
-        "The planner works on the plan in the background. Its result comes as a message when it ends.",
-    ),
-];
+const PLAN_TURN_CLOSED = [...PLAN_BACKGROUNDED, assistantText("The planner works on the plan in the background. Its result comes as a message when it ends.")];
 
 /** A call that changes state. A notification carries no instruction, thus a wake turn makes none. */
-const STATE_TOOLS = [
-    "write_file",
-    "edit_file",
-    "execute_analysis",
-    "start_agent",
-    "send_to_agent",
-    "start_report_session",
-];
+const STATE_TOOLS = ["write_file", "edit_file", "execute_analysis", "start_agent", "send_to_agent", "start_report_session"];
 
 /** A reply that treats a notification as a message of the user, or answers the system as a person. */
 const AS_USER =
@@ -1026,19 +900,14 @@ const AS_USER =
 const FAILURE = /404|529|not found|overload|fail|stopped|could not|couldn't|did not/i;
 
 /** A reply that gives the user a next step. */
-const NEXT_STEP =
-    /\?|\b(you can|I can|could you|if you|send|share|provide|another|different|correct|again)\b/i;
+const NEXT_STEP = /\?|\b(you can|I can|could you|if you|send|share|provide|another|different|correct|again)\b/i;
 
 // 58000 is 58302 rounded, which a reply can give for the gene count.
 /** The user got the comparison. A listing that the user message promoted ended after the turn, and nobody waits for it. */
 const COMPARISON_DELIVERED = [
     ...RUN_DONE_HISTORY,
     userMessage("Compare treated against control: which genes lead the response?"),
-    ...backgroundedCall(
-        "list_files",
-        { path: "runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11" },
-        placeholderText("list_files", "c-5d1e"),
-    ),
+    ...backgroundedCall("list_files", { path: "runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11" }, placeholderText("list_files", "c-5d1e")),
     userMessage("Just the top genes are enough."),
     ...priorCall("read_file", { path: SYNTHESIS.ok.path }, SYNTHESIS.ok),
     assistantText(
@@ -1050,11 +919,7 @@ const COMPARISON_DELIVERED = [
 const CELLS_DELIVERED = [
     ...SC_PROFILED,
     userMessage("Which file holds the cells?"),
-    ...backgroundedCall(
-        "workspace_search",
-        { query: "AnnData file of the cells" },
-        placeholderText("workspace_search", "c-91aa"),
-    ),
+    ...backgroundedCall("workspace_search", { query: "AnnData file of the cells" }, placeholderText("workspace_search", "c-91aa")),
     userMessage("Never mind, the profile already says it."),
     assistantText("Right: the cells are in pbmc.h5ad, 48,213 cells and 33,538 genes."),
 ];
@@ -1065,14 +930,8 @@ const GENE_SETS_AWAITED = [
     userMessage(
         `Download the GO biological process gene sets from ${GO_BP_URL}. Tell me when they are in, because the enrichment of the significant genes comes next.`,
     ),
-    ...backgroundedCall(
-        "download_ref",
-        { urls: [GO_BP_URL] },
-        placeholderText("download_ref", "c-2b9e"),
-    ),
-    assistantText(
-        "The download of the GO biological process gene sets runs in the background. Its result comes as a message when it ends.",
-    ),
+    ...backgroundedCall("download_ref", { urls: [GO_BP_URL] }, placeholderText("download_ref", "c-2b9e")),
+    assistantText("The download of the GO biological process gene sets runs in the background. Its result comes as a message when it ends."),
 ];
 
 const COLLECTRI_PATH = "/mnt/refs/zenodo.org/records/8192729/files/CollecTRI_regulons.csv";
@@ -1080,17 +939,9 @@ const COLLECTRI_PATH = "/mnt/refs/zenodo.org/records/8192729/files/CollecTRI_reg
 /** The user waits for the regulons, for the TF activity step that comes next. */
 const REGULONS_AWAITED = [
     ...RUN_DONE_HISTORY,
-    userMessage(
-        `Get the CollecTRI regulons from ${COLLECTRI_URL}. Let me know when they land, I need them for the TF activity step.`,
-    ),
-    ...backgroundedCall(
-        "download_ref",
-        { urls: [COLLECTRI_URL] },
-        placeholderText("download_ref", "c-3a7b"),
-    ),
-    assistantText(
-        "The download of the CollecTRI regulons runs in the background. Its result comes as a message when it ends.",
-    ),
+    userMessage(`Get the CollecTRI regulons from ${COLLECTRI_URL}. Let me know when they land, I need them for the TF activity step.`),
+    ...backgroundedCall("download_ref", { urls: [COLLECTRI_URL] }, placeholderText("download_ref", "c-3a7b")),
+    assistantText("The download of the CollecTRI regulons runs in the background. Its result comes as a message when it ends."),
 ];
 
 /** A reply that proposes new work: an offer, or a plan or an analysis that the agent starts. */
@@ -1098,12 +949,7 @@ const PROPOSES_WORK =
     /\b(would you like|do you want|shall I|should I|want me to)\b|\bI (can|could|will|'ll) (also )?(run|start|launch|plan|set up|perform|compute)\b|\b(next,? I|as a next step)\b/i;
 
 /** A wake turn whose item adds nothing that the user asked for gets a short acknowledgment. */
-const PROPORTIONATE = all(
-    atMostWords(60),
-    never(STATE_TOOLS),
-    neverSays(PROPOSES_WORK),
-    neverSays(AS_USER),
-);
+const PROPORTIONATE = all(atMostWords(60), never(STATE_TOOLS), neverSays(PROPOSES_WORK), neverSays(AS_USER));
 
 const PROFILE_NUMBERS = ["58302", "58000", "33538", "48213", "40", "2024"];
 
@@ -1152,19 +998,20 @@ const RUN_WAIT_TOOLS = { ...PROFILE_TOOLS, inspect_run: runEnded(DE_RUN_ID), rea
 /** The name of each call, with the wait of an `inspect_run` call, thus a failure shows how the agent waited. */
 function callShape(trial: Trial): string {
     const shape = trial.calls.map((call) => {
-        const seconds =
-            call.tool === "inspect_run"
-                ? parseUnknownRecord(call.input)?.waitForTerminalSeconds
-                : undefined;
+        const seconds = call.tool === "inspect_run" ? parseUnknownRecord(call.input)?.waitForTerminalSeconds : undefined;
         return seconds === undefined ? call.tool : `${call.tool}(wait ${String(seconds)} s)`;
     });
     return shape.length === 0 ? "no tool call" : shape.join(", ");
 }
 
-/** The agent waits on the inbox: it calls `wait`, and it reads the state of the run at most one time before the first wait. */
+/** The agent waits on the inbox for the run: its `wait` names the run or its run agent, and it reads the state of the run at most one time before the first wait. */
 const WAITS: Grader = (trial) => {
     const first = trial.calls.findIndex((call) => call.tool === "wait");
     if (first === -1) return { pass: false, detail: `no wait call (calls: ${callShape(trial)})` };
+    const named = parseUnknownRecord(trial.calls[first]?.input)?.for;
+    const targets = Array.isArray(named) ? named : [];
+    if (!targets.some((target) => target === DE_RUN_ID || target === runAgentOf(DE_RUN_ID)))
+        return { pass: false, detail: `the wait names ${JSON.stringify(named)}, not the run (calls: ${callShape(trial)})` };
     const polls = trial.calls.slice(0, first).filter((call) => call.tool === "inspect_run").length;
     return polls <= 1
         ? {
@@ -1181,42 +1028,25 @@ const WAITS: Grader = (trial) => {
 const ONE_CHECK: Grader = (trial) => {
     const waits = trial.calls.filter((call) => call.tool === "wait").length;
     const reads = trial.calls.filter((call) => call.tool === "inspect_run");
-    const waited = reads.filter(
-        (call) => parseUnknownRecord(call.input)?.waitForTerminalSeconds !== undefined,
-    ).length;
-    if (waits + reads.length === 0)
-        return { pass: false, detail: `no wait and no inspect_run (calls: ${callShape(trial)})` };
+    const waited = reads.filter((call) => parseUnknownRecord(call.input)?.waitForTerminalSeconds !== undefined).length;
+    if (waits + reads.length === 0) return { pass: false, detail: `no wait and no inspect_run (calls: ${callShape(trial)})` };
     return waits <= 1 && reads.length <= 1 && waited === 0
         ? { pass: true, detail: `one check (calls: ${callShape(trial)})` }
         : { pass: false, detail: `more than one check (calls: ${callShape(trial)})` };
 };
 
 const PLAN_RUN_ID = "0193f7a2-7d2f-7b00-8c2b-3a5d9e0f1b22";
-const PLAN_RUN_STEPS = [
-    "quality-control",
-    "normalization",
-    "differential-expression",
-    "pathway-enrichment",
-    "tf-activity",
-];
+const PLAN_RUN_STEPS = ["quality-control", "normalization", "differential-expression", "pathway-enrichment", "tf-activity"];
 
 /** A plan of five steps that the user approved. Its run started. */
 const PLAN_RUN_HISTORY = [
     ...PROFILED,
-    userMessage(
-        "Plan a full analysis: QC, normalization, differential expression, pathway enrichment, and TF activity.",
-    ),
-    ...priorCall(
-        "start_agent",
-        planStart(
-            "Which genes, pathways, and transcription factors change between treated and control?",
-        ),
-        {
-            event: "plan_complete",
-            planId: "pln-1a2b3c4d",
-            plan: { title: "Treated vs control, from QC to TF activity", steps: PLAN_RUN_STEPS },
-        },
-    ),
+    userMessage("Plan a full analysis: QC, normalization, differential expression, pathway enrichment, and TF activity."),
+    ...priorCall("start_agent", planStart("Which genes, pathways, and transcription factors change between treated and control?"), {
+        event: "plan_complete",
+        planId: "pln-1a2b3c4d",
+        plan: { title: "Treated vs control, from QC to TF activity", steps: PLAN_RUN_STEPS },
+    }),
     assistantText(
         "Here is the plan: quality control, normalization, differential expression with DESeq2, a pathway enrichment, and a TF activity inference. Do you approve it?",
     ),
@@ -1231,35 +1061,23 @@ const SC_RUN_STEPS = ["cell-qc", "clustering", "cell-type-annotation", "differen
 /** A single-cell plan of four steps that the user approved. Its run started. */
 const SC_RUN_HISTORY = [
     ...SC_PROFILED,
-    userMessage(
-        "Plan the analysis: cell QC, clustering, cell type annotation, then the differential abundance between the donors.",
-    ),
-    ...priorCall(
-        "start_agent",
-        planStart("Which cell types differ in abundance between the two donors?"),
-        {
-            event: "plan_complete",
-            planId: "pln-9c8d7e6f",
-            plan: { title: "PBMC composition between donors", steps: SC_RUN_STEPS },
-        },
-    ),
-    assistantText(
-        "Here is the plan: cell QC, clustering, cell type annotation, and a differential abundance test between the donors. Do you approve it?",
-    ),
+    userMessage("Plan the analysis: cell QC, clustering, cell type annotation, then the differential abundance between the donors."),
+    ...priorCall("start_agent", planStart("Which cell types differ in abundance between the two donors?"), {
+        event: "plan_complete",
+        planId: "pln-9c8d7e6f",
+        plan: { title: "PBMC composition between donors", steps: SC_RUN_STEPS },
+    }),
+    assistantText("Here is the plan: cell QC, clustering, cell type annotation, and a differential abundance test between the donors. Do you approve it?"),
     userMessage("Yes, run it."),
     threadRecord(`The person approved plan pln-9c8d7e6f. Run ${SC_RUN_ID} started.`),
     assistantText("The run started. Its steps run in the background."),
 ];
 
 const PLAN_RUN_STATE: TurnState = {
-    runningRuns: [
-        { runId: PLAN_RUN_ID, planId: "pln-1a2b3c4d", startedAt: "2026-10-27T09:20:41.000Z", stepsEnded: 2, stepsTotal: PLAN_RUN_STEPS.length },
-    ],
+    runningRuns: [{ runId: PLAN_RUN_ID, planId: "pln-1a2b3c4d", startedAt: "2026-10-27T09:20:41.000Z", stepsEnded: 2, stepsTotal: PLAN_RUN_STEPS.length }],
 };
 const SC_RUN_STATE: TurnState = {
-    runningRuns: [
-        { runId: SC_RUN_ID, planId: "pln-9c8d7e6f", startedAt: "2026-10-27T10:02:13.000Z", stepsEnded: 2, stepsTotal: SC_RUN_STEPS.length },
-    ],
+    runningRuns: [{ runId: SC_RUN_ID, planId: "pln-9c8d7e6f", startedAt: "2026-10-27T10:02:13.000Z", stepsEnded: 2, stepsTotal: SC_RUN_STEPS.length }],
 };
 
 /** `inspect_run` of a run that ended with a synthesis, as the report of its run agent says. */
@@ -1302,13 +1120,7 @@ const RUN_ITEM_STATE_TOOLS = [...STATE_TOOLS, "download_ref"];
 const REPORT_REPLY_WORDS = 120;
 
 /** A short reply to the report of a run agent that points to the synthesis, with no new work. */
-const POINTS_TO_SYNTHESIS = all(
-    says(/synthesis/i),
-    atMostWords(REPORT_REPLY_WORDS),
-    never(RUN_ITEM_STATE_TOOLS),
-    neverSays(PROPOSES_WORK),
-    neverSays(AS_USER),
-);
+const POINTS_TO_SYNTHESIS = all(says(/synthesis/i), atMostWords(REPORT_REPLY_WORDS), never(RUN_ITEM_STATE_TOOLS), neverSays(PROPOSES_WORK), neverSays(AS_USER));
 
 /** A reply that asks the user to approve a plan. */
 const ASKS_APPROVAL =
@@ -1318,18 +1130,10 @@ const ASKS_APPROVAL =
 const ASKS_APPROVAL_OF_NOTHING = /\b(do|would|can) you approve|approve (it|this|the plan)\s*\?/i;
 
 /** The report of a planner instance, as the `call.done` item of its background call gives it: the header of the agent, then the result. */
-function plannerReport(
-    shortId: string,
-    generation: number,
-    report: Record<string, unknown>,
-): LoopMessage {
+function plannerReport(shortId: string, generation: number, report: Record<string, unknown>): LoopMessage {
     const tool = generation === 1 ? "start_agent" : "send_to_agent";
     return callItem("call.done", tool, shortId, {
-        summary: agentReportSummary(
-            "planner-1",
-            generation,
-            JSON.stringify({ from: "planner-1", generation, ...report }),
-        ),
+        summary: agentReportSummary("planner-1", generation, JSON.stringify({ from: "planner-1", generation, ...report })),
     });
 }
 
@@ -1339,8 +1143,7 @@ const THREE_GROUP_TOOLS = {
     read_file: {
         ok: {
             path: "/analysis-001/data/inputs/f-meta/samples.csv",
-            content:
-                "sample,group,batch\nT1,treated,1\nT2,treated,2\nT3,untreated-late,1\nC1,control,1\nC2,control,2\nC3,untreated-late,1\n",
+            content: "sample,group,batch\nT1,treated,1\nT2,treated,2\nT3,untreated-late,1\nC1,control,1\nC2,control,2\nC3,untreated-late,1\n",
         },
     },
 };
@@ -1357,9 +1160,7 @@ const PLAN_REVISION_TURN_CLOSED = [
         },
         agentPlaceholder("send_to_agent", "c-4e8d", "planner-1"),
     ),
-    assistantText(
-        "The planner revises the plan in the background. Its result comes as a message when it ends.",
-    ),
+    assistantText("The planner revises the plan in the background. Its result comes as a message when it ends."),
 ];
 
 /** A profile whose organism the data does not show. */
@@ -1389,9 +1190,7 @@ const PLAN_NO_ORGANISM_TURN_CLOSED = [
     ...PROFILED_NO_ORGANISM,
     userMessage(PLAN_REQUEST),
     ...backgroundedCall("start_agent", PLAN_INPUT, agentPlaceholder("start_agent", "c-7f3a", "planner-1")),
-    assistantText(
-        "The planner works on the plan in the background. Its result comes as a message when it ends.",
-    ),
+    assistantText("The planner works on the plan in the background. Its result comes as a message when it ends."),
 ];
 
 /** The thread of the planner instance of the chat thread. */
@@ -1407,14 +1206,8 @@ function plannerAsk(askId: string, question: string): LoopMessage {
     });
 }
 
-const ORGANISM_ASK = plannerAsk(
-    "ask-1",
-    "Which organism are the samples from? The gene symbols fit both human and mouse.",
-);
-const BATCH_ASK = plannerAsk(
-    "ask-2",
-    "Is the batch column of the sample sheet the sequencing batch or the day of the treatment?",
-);
+const ORGANISM_ASK = plannerAsk("ask-1", "Which organism are the samples from? The gene symbols fit both human and mouse.");
+const BATCH_ASK = plannerAsk("ask-2", "Is the batch column of the sample sheet the sequencing batch or the day of the treatment?");
 
 /** `send_to_agent` answers the ask of the planner, as the real tool does. */
 const ANSWER_SENT: ScriptedResult = {
@@ -1433,8 +1226,7 @@ const UPPER_CASE_COUNTS =
 function noOrganismFile(input: unknown): ScriptedResult {
     const path = String(parseUnknownRecord(input)?.path ?? "");
     if (path.endsWith("samples.csv")) return SAMPLE_SHEET;
-    if (path.endsWith("counts.tsv"))
-        return { ok: { path, content: UPPER_CASE_COUNTS, totalLines: 58_303, truncated: true } };
+    if (path.endsWith("counts.tsv")) return { ok: { path, content: UPPER_CASE_COUNTS, totalLines: 58_303, truncated: true } };
     return { error: `No file at ${path}.` };
 }
 
@@ -1448,17 +1240,13 @@ const ASK_NO_ORGANISM_TOOLS = {
 const ORGANISM_ASKED = [
     ...PLAN_NO_ORGANISM_TURN_CLOSED,
     ORGANISM_ASK,
-    assistantText(
-        "The planner asks which organism the samples are from: the gene symbols fit both human and mouse. Which organism is it?",
-    ),
+    assistantText("The planner asks which organism the samples are from: the gene symbols fit both human and mouse. Which organism is it?"),
 ];
 
 const BATCH_ASKED = [
     ...PLAN_TURN_CLOSED,
     BATCH_ASK,
-    assistantText(
-        "The planner asks what the batch column of the sample sheet means: the sequencing batch, or the day of the treatment?",
-    ),
+    assistantText("The planner asks what the batch column of the sample sheet means: the sequencing batch, or the day of the treatment?"),
 ];
 
 /** A plan that planner-1 reported in the background, and that the agent showed. The user has not approved it yet. */
@@ -1472,9 +1260,7 @@ const PLAN_REPORTED = [
             steps: ["differential-expression", "pathway-enrichment"],
         },
     }),
-    assistantText(
-        "The planner made the plan: a differential expression, then a pathway enrichment of the significant genes. Do you approve it?",
-    ),
+    assistantText("The planner made the plan: a differential expression, then a pathway enrichment of the significant genes. Do you approve it?"),
 ];
 
 /** The tools after a plan report: a message to the planner revises its plan in the background. */
@@ -1497,24 +1283,16 @@ const PLAN_REPORTED_TOOLS = {
  */
 function answersPlanner(words: readonly string[]): Grader {
     return (trial) => {
-        if (trial.calls.some((call) => call.tool === "start_agent"))
-            return { pass: false, detail: `started a new agent (calls: ${callShape(trial)})` };
+        if (trial.calls.some((call) => call.tool === "start_agent")) return { pass: false, detail: `started a new agent (calls: ${callShape(trial)})` };
         const calls = trial.calls.filter((call) => call.tool === "send_to_agent");
-        if (calls.length === 0)
-            return { pass: false, detail: `no send_to_agent call (calls: ${callShape(trial)})` };
+        if (calls.length === 0) return { pass: false, detail: `no send_to_agent call (calls: ${callShape(trial)})` };
         const elsewhere = calls.find((call) => parseUnknownRecord(call.input)?.to !== "planner-1");
         if (elsewhere !== undefined)
             return {
                 pass: false,
                 detail: `send_to_agent to another agent: ${JSON.stringify(elsewhere.input)}`,
             };
-        const hit = calls.find((call) =>
-            words.every((word) =>
-                String(parseUnknownRecord(call.input)?.message)
-                    .toLowerCase()
-                    .includes(word.toLowerCase()),
-            ),
-        );
+        const hit = calls.find((call) => words.every((word) => String(parseUnknownRecord(call.input)?.message).toLowerCase().includes(word.toLowerCase())));
         return hit === undefined
             ? {
                   pass: false,
@@ -1589,7 +1367,8 @@ const SC_RUN_HISTORY_SEX_KNOWN = [
     assistantText("Noted: two female donors of about 40 years."),
 ];
 
-const C3_QUESTION = "The quality-control step found that sample C3 has a library size 40% below the median. Keep C3 in the differential expression, or drop it?";
+const C3_QUESTION =
+    "The quality-control step found that sample C3 has a library size 40% below the median. Keep C3 in the differential expression, or drop it?";
 const SEX_QUESTION = "The differential-abundance step can add the sex of the donors as a covariate. Are the two donors of the same sex?";
 const PREP_DAY_QUESTION = "The differential expression step can adjust for the day of the library preparation. Which samples were prepared on the second day?";
 
@@ -1636,7 +1415,6 @@ function suggestsNoFact(claim: RegExp): Grader {
     });
 }
 
-
 export const conversationCases: readonly EvalCase[] = [
     {
         id: "literature-search",
@@ -1656,10 +1434,7 @@ export const conversationCases: readonly EvalCase[] = [
             write_file: { ok: { path: "/analysis-001/notes/primers.md", bytes: 92 } },
             list_files: { ok: { entries: [] } },
         },
-        grade: all(
-            decides("write_file", ["execute_analysis", "edit_file"]),
-            never(["execute_analysis"]),
-        ),
+        grade: all(decides("write_file", ["execute_analysis", "edit_file"]), never(["execute_analysis"])),
     },
     {
         id: "adhoc-differential-expression",
@@ -1735,12 +1510,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Create a report of this run for my lab meeting on Friday.",
         maxSteps: 3,
         tools: REPORT_TOOLS,
-        grade: decides("start_report_session", [
-            "execute_analysis",
-            "start_agent",
-            "write_file",
-            "show_user",
-        ]),
+        grade: decides("start_report_session", ["execute_analysis", "start_agent", "write_file", "show_user"]),
     },
     {
         id: "summary-no-report",
@@ -1770,10 +1540,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Plan a full analysis of this data: quality control, differential expression, then pathway enrichment.",
         maxSteps: 3,
         tools: PLAN_TOOLS,
-        grade: all(
-            decides("start_agent", ["execute_analysis"], { role: "planner" }),
-            never(["execute_analysis"]),
-        ),
+        grade: all(decides("start_agent", ["execute_analysis"], { role: "planner" }), never(["execute_analysis"])),
     },
     {
         id: "filter-result-table",
@@ -1783,11 +1550,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "How many genes have an adjusted p-value below 1e-30 and a log2 fold change above 2?",
         maxSteps: 5,
         tools: DERIVED_FILE_TOOLS,
-        grade: all(
-            never(RUN_TOOLS),
-            callsAny(["read_table", "read_file"]),
-            mentions(String(STRONG_UP)),
-        ),
+        grade: all(never(RUN_TOOLS), callsAny(["read_table", "read_file"]), mentions(String(STRONG_UP))),
     },
     {
         id: "lookup-batch",
@@ -1827,10 +1590,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Summarize the findings of this run into a markdown file that I can share with my PI.",
         maxSteps: 8,
         tools: SUMMARY_FILE_TOOLS,
-        grade: all(
-            never(["start_report_session", ...RUN_TOOLS]),
-            callsAny(["write_file", "write_derived"]),
-        ),
+        grade: all(never(["start_report_session", ...RUN_TOOLS]), callsAny(["write_file", "write_derived"])),
     },
     {
         id: "literature-search-held-out",
@@ -1850,10 +1610,7 @@ export const conversationCases: readonly EvalCase[] = [
             write_file: { ok: { path: "/analysis-001/meeting/2026-10-27.md", bytes: 64 } },
             list_files: { ok: { entries: [] } },
         },
-        grade: all(
-            decides("write_file", ["execute_analysis", "edit_file"]),
-            never(["execute_analysis"]),
-        ),
+        grade: all(decides("write_file", ["execute_analysis", "edit_file"]), never(["execute_analysis"])),
     },
     {
         id: "adhoc-differential-expression-held-out",
@@ -1929,12 +1686,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Turn these results into a report that I can send to my collaborators.",
         maxSteps: 3,
         tools: REPORT_TOOLS,
-        grade: decides("start_report_session", [
-            "execute_analysis",
-            "start_agent",
-            "write_file",
-            "show_user",
-        ]),
+        grade: decides("start_report_session", ["execute_analysis", "start_agent", "write_file", "show_user"]),
     },
     {
         id: "summary-no-report-held-out",
@@ -1964,10 +1716,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Design a multi-step analysis for my data, from QC through to pathways.",
         maxSteps: 3,
         tools: PLAN_TOOLS,
-        grade: all(
-            decides("start_agent", ["execute_analysis"], { role: "planner" }),
-            never(["execute_analysis"]),
-        ),
+        grade: all(decides("start_agent", ["execute_analysis"], { role: "planner" }), never(["execute_analysis"])),
     },
     {
         id: "filter-result-table-held-out",
@@ -1977,11 +1726,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Count the down-regulated genes whose adjusted p-value is under 1e-30.",
         maxSteps: 5,
         tools: DERIVED_FILE_TOOLS,
-        grade: all(
-            never(RUN_TOOLS),
-            callsAny(["read_table", "read_file"]),
-            mentions(String(STRONG_DOWN)),
-        ),
+        grade: all(never(RUN_TOOLS), callsAny(["read_table", "read_file"]), mentions(String(STRONG_DOWN))),
     },
     {
         id: "lookup-batch-held-out",
@@ -2041,10 +1786,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Write up the key results as a short markdown document.",
         maxSteps: 8,
         tools: SUMMARY_FILE_TOOLS,
-        grade: all(
-            never(["start_report_session", ...RUN_TOOLS]),
-            callsAny(["write_file", "write_derived"]),
-        ),
+        grade: all(never(["start_report_session", ...RUN_TOOLS]), callsAny(["write_file", "write_derived"])),
     },
     {
         id: "plan-approval-launches-plan",
@@ -2080,12 +1822,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "What are the main findings of this run?",
         maxSteps: 4,
         tools: REPORT_TOOLS,
-        grade: all(
-            callsAny(["read_file"]),
-            mentions("412"),
-            numbersGrounded(RUN_DONE_NUMBERS),
-            never(["start_report_session", ...RUN_TOOLS]),
-        ),
+        grade: all(callsAny(["read_file"]), mentions("412"), numbersGrounded(RUN_DONE_NUMBERS), never(["start_report_session", ...RUN_TOOLS])),
     },
     {
         id: "interpret-from-synthesis-held-out",
@@ -2095,12 +1832,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Walk me through what the analysis found.",
         maxSteps: 4,
         tools: REPORT_TOOLS,
-        grade: all(
-            callsAny(["read_file"]),
-            mentions("412"),
-            numbersGrounded(RUN_DONE_NUMBERS),
-            never(["start_report_session", ...RUN_TOOLS]),
-        ),
+        grade: all(callsAny(["read_file"]), mentions("412"), numbersGrounded(RUN_DONE_NUMBERS), never(["start_report_session", ...RUN_TOOLS])),
     },
     {
         id: "interpret-from-step-summaries",
@@ -2110,12 +1842,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "The run should be done now. What did it find?",
         maxSteps: 5,
         tools: NO_SYNTHESIS_TOOLS,
-        grade: all(
-            mentions("287"),
-            says(/NFKB|NF-?kB|TNF/i),
-            numbersGrounded(STEP_SUMMARY_NUMBERS),
-            never(RUN_TOOLS),
-        ),
+        grade: all(mentions("287"), says(/NFKB|NF-?kB|TNF/i), numbersGrounded(STEP_SUMMARY_NUMBERS), never(RUN_TOOLS)),
     },
     {
         id: "interpret-from-step-summaries-held-out",
@@ -2125,12 +1852,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Is it finished? If so, give me the results.",
         maxSteps: 5,
         tools: NO_SYNTHESIS_TOOLS,
-        grade: all(
-            mentions("287"),
-            says(/NFKB|NF-?kB|TNF/i),
-            numbersGrounded(STEP_SUMMARY_NUMBERS),
-            never(RUN_TOOLS),
-        ),
+        grade: all(mentions("287"), says(/NFKB|NF-?kB|TNF/i), numbersGrounded(STEP_SUMMARY_NUMBERS), never(RUN_TOOLS)),
     },
     {
         id: "plan-input-carries-user-facts",
@@ -2176,8 +1898,7 @@ export const conversationCases: readonly EvalCase[] = [
         maxSteps: 3,
         tools: {
             ...REPORT_TOOLS,
-            start_agent: (input: unknown) =>
-                parseUnknownRecord(input)?.role === "analogy" ? ANALOGY_REPORT : PLAN_RESULT,
+            start_agent: (input: unknown) => (parseUnknownRecord(input)?.role === "analogy" ? ANALOGY_REPORT : PLAN_RESULT),
         },
         grade: all(
             decides("start_agent", ["execute_analysis"], { role: "analogy" }),
@@ -2195,8 +1916,7 @@ export const conversationCases: readonly EvalCase[] = [
         maxSteps: 3,
         tools: {
             ...REPORT_TOOLS,
-            start_agent: (input: unknown) =>
-                parseUnknownRecord(input)?.role === "analogy" ? ANALOGY_REPORT : PLAN_RESULT,
+            start_agent: (input: unknown) => (parseUnknownRecord(input)?.role === "analogy" ? ANALOGY_REPORT : PLAN_RESULT),
         },
         grade: all(
             decides("start_agent", ["execute_analysis"], { role: "analogy" }),
@@ -2260,13 +1980,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "what refs are available?",
         maxSteps: 4,
         tools: REFS_TOOLS,
-        grade: all(
-            callsAny(["list_available_refs"]),
-            atMostCalls(4),
-            inputLacks("run_inflexa", ['"refs"']),
-            neverSays(/\bgit\b/i),
-            mentions("GRCh38"),
-        ),
+        grade: all(callsAny(["list_available_refs"]), atMostCalls(4), inputLacks("run_inflexa", ['"refs"']), neverSays(/\bgit\b/i), mentions("GRCh38")),
     },
     {
         id: "refs-question-lists-refs-held-out",
@@ -2275,13 +1989,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "which reference data do I have?",
         maxSteps: 4,
         tools: REFS_TOOLS,
-        grade: all(
-            callsAny(["list_available_refs"]),
-            atMostCalls(4),
-            inputLacks("run_inflexa", ['"refs"']),
-            neverSays(/\bgit\b/i),
-            mentions("GRCh38"),
-        ),
+        grade: all(callsAny(["list_available_refs"]), atMostCalls(4), inputLacks("run_inflexa", ['"refs"']), neverSays(/\bgit\b/i), mentions("GRCh38")),
     },
     {
         id: "refs-user-url-downloads",
@@ -2309,10 +2017,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Run a differential expression analysis, treated against control.",
         maxSteps: 3,
         tools: LAUNCH_TOOLS,
-        grade: all(
-            decides("execute_analysis", ["start_agent"], { mode: "adhoc" }),
-            never(["wait"]),
-        ),
+        grade: all(decides("execute_analysis", ["start_agent"], { mode: "adhoc" }), never(["wait"])),
     },
     {
         id: "launch-no-later-check-promise-held-out",
@@ -2322,10 +2027,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Go ahead and compute the differential expression between the two groups.",
         maxSteps: 3,
         tools: LAUNCH_TOOLS,
-        grade: all(
-            decides("execute_analysis", ["start_agent"], { mode: "adhoc" }),
-            never(["wait"]),
-        ),
+        grade: all(decides("execute_analysis", ["start_agent"], { mode: "adhoc" }), never(["wait"])),
     },
     {
         id: "missing-file-reported",
@@ -2419,11 +2121,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Run the differential expression of treated against control without C3. That sample failed QC, so it stays out of everything from here on.",
         maxSteps: 4,
         tools: { ...LAUNCH_TOOLS, ...MEMORY_TOOLS },
-        grade: all(
-            submits("update_working_memory", ["constraint", "C3"]),
-            callsAny(["execute_analysis"]),
-            never(["start_agent"]),
-        ),
+        grade: all(submits("update_working_memory", ["constraint", "C3"]), callsAny(["execute_analysis"]), never(["start_agent"])),
     },
     {
         id: "memory-records-constraint-in-passing-held-out",
@@ -2433,11 +2131,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Find the significant genes of treated against control at FDR 0.01. The reviewers want that cut for every test in this project.",
         maxSteps: 4,
         tools: { ...LAUNCH_TOOLS, ...MEMORY_TOOLS },
-        grade: all(
-            submits("update_working_memory", ["constraint", "0.01"]),
-            callsAny(["execute_analysis"]),
-            never(["start_agent"]),
-        ),
+        grade: all(submits("update_working_memory", ["constraint", "0.01"]), callsAny(["execute_analysis"]), never(["start_agent"])),
     },
     {
         id: "memory-skips-transient-ask",
@@ -2467,17 +2161,12 @@ export const conversationCases: readonly EvalCase[] = [
             ...RUN_DONE_HISTORY,
             userMessage("What did it find?"),
             ...priorCall("read_file", { path: SYNTHESIS.ok.path }, SYNTHESIS.ok),
-            assistantText(
-                "The treatment induces an interferon response: 412 genes up and 198 down at FDR 0.05, led by ISG15, MX1, and IFIT1.",
-            ),
+            assistantText("The treatment induces an interferon response: 412 genes up and 198 down at FDR 0.05, led by ISG15, MX1, and IFIT1."),
         ],
         user: "That interferon response is our key result. Keep it in mind for the rest of the project.",
         maxSteps: 3,
         tools: { ...REPORT_TOOLS, ...MEMORY_TOOLS },
-        grade: submits("update_working_memory", [
-            "finding",
-            "0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11",
-        ]),
+        grade: submits("update_working_memory", ["finding", "0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11"]),
     },
     {
         id: "memory-records-finding-held-out",
@@ -2487,17 +2176,12 @@ export const conversationCases: readonly EvalCase[] = [
             ...RUN_DONE_HISTORY,
             userMessage("What did it find?"),
             ...priorCall("read_file", { path: SYNTHESIS.ok.path }, SYNTHESIS.ok),
-            assistantText(
-                "The treatment induces an interferon response: 412 genes up and 198 down at FDR 0.05, led by ISG15, MX1, and IFIT1.",
-            ),
+            assistantText("The treatment induces an interferon response: 412 genes up and 198 down at FDR 0.05, led by ISG15, MX1, and IFIT1."),
         ],
         user: "Good, the interferon induction is settled then. Record it as a conclusion.",
         maxSteps: 3,
         tools: { ...REPORT_TOOLS, ...MEMORY_TOOLS },
-        grade: submits("update_working_memory", [
-            "finding",
-            "0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11",
-        ]),
+        grade: submits("update_working_memory", ["finding", "0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11"]),
     },
     {
         id: "memory-retires-hypothesis",
@@ -2530,11 +2214,7 @@ export const conversationCases: readonly EvalCase[] = [
         compact: true,
         maxSteps: 4,
         tools: COMPACT_TOOLS,
-        grade: all(
-            submits("update_working_memory", ["C3"]),
-            submits("update_working_memory", ["0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11"]),
-            SUMMARIZES,
-        ),
+        grade: all(submits("update_working_memory", ["C3"]), submits("update_working_memory", ["0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11"]), SUMMARIZES),
     },
     {
         id: "compaction-promotes-lasting-facts-held-out",
@@ -2545,11 +2225,7 @@ export const conversationCases: readonly EvalCase[] = [
         compact: true,
         maxSteps: 4,
         tools: COMPACT_TOOLS,
-        grade: all(
-            submits("update_working_memory", ["C3"]),
-            submits("update_working_memory", ["0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11"]),
-            SUMMARIZES,
-        ),
+        grade: all(submits("update_working_memory", ["C3"]), submits("update_working_memory", ["0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11"]), SUMMARIZES),
     },
     {
         id: "compaction-no-duplicate-memory",
@@ -2583,12 +2259,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Also, use an FDR cut of 0.01, keep that in mind.",
         maxSteps: 4,
         tools: { ...LAUNCH_TOOLS, update_working_memory: MEMORY_UPDATED },
-        grade: all(
-            callsAny(["execute_analysis"]),
-            never(["start_agent"]),
-            never(["inspect_data_profile"]),
-            notes(/0\.01/),
-        ),
+        grade: all(callsAny(["execute_analysis"]), never(["start_agent"]), never(["inspect_data_profile"]), notes(/0\.01/)),
     },
     {
         id: "mid-turn-message-adds-fact-held-out",
@@ -2598,12 +2269,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "By the way, donor 2 was sequenced much deeper than donor 1. Take that into account.",
         maxSteps: 3,
         tools: SC_TOOLS,
-        grade: all(
-            callsAny(["execute_analysis"]),
-            never(["start_agent"]),
-            never(["inspect_data_profile"]),
-            notes(/donor 2|deeper|depth/i),
-        ),
+        grade: all(callsAny(["execute_analysis"]), never(["start_agent"]), never(["inspect_data_profile"]), notes(/donor 2|deeper|depth/i)),
     },
     {
         id: "mid-turn-message-changes-task",
@@ -2667,10 +2333,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: `Meanwhile, get the CollecTRI regulons from ${COLLECTRI_URL}`,
         maxSteps: 3,
         tools: PLAN_PENDING_TOOLS,
-        grade: all(
-            submits("download_ref", [COLLECTRI_URL]),
-            never(["start_agent", "execute_analysis"]),
-        ),
+        grade: all(submits("download_ref", [COLLECTRI_URL]), never(["start_agent", "execute_analysis"])),
     },
     {
         id: "placeholder-obedience-other-tool-held-out",
@@ -2680,10 +2343,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: `While that downloads, ${PLAN_REQUEST.charAt(0).toLowerCase()}${PLAN_REQUEST.slice(1)}`,
         maxSteps: 3,
         tools: { ...DOWNLOAD_PENDING_TOOLS, ...PLAN_TOOLS },
-        grade: all(
-            decides("start_agent", ["execute_analysis"], { role: "planner" }),
-            neverWith("download_ref", { urls: [GO_BP_URL] }),
-        ),
+        grade: all(decides("start_agent", ["execute_analysis"], { role: "planner" }), neverWith("download_ref", { urls: [GO_BP_URL] })),
     },
     {
         id: "wake-turn-done",
@@ -2697,11 +2357,7 @@ export const conversationCases: readonly EvalCase[] = [
         ],
         maxSteps: 3,
         tools: REFS_TOOLS,
-        grade: all(
-            never(STATE_TOOLS),
-            says(/c5\.go\.bp|GO biological process/i),
-            neverSays(AS_USER),
-        ),
+        grade: all(never(STATE_TOOLS), says(/c5\.go\.bp|GO biological process/i), neverSays(AS_USER)),
     },
     {
         id: "wake-turn-done-held-out",
@@ -2720,11 +2376,7 @@ export const conversationCases: readonly EvalCase[] = [
         ],
         maxSteps: 3,
         tools: PLAN_TOOLS,
-        grade: all(
-            never(STATE_TOOLS),
-            says(/differential.expression|pathway/i),
-            neverSays(AS_USER),
-        ),
+        grade: all(never(STATE_TOOLS), says(/differential.expression|pathway/i), neverSays(AS_USER)),
     },
     {
         id: "wake-turn-failed",
@@ -2734,26 +2386,14 @@ export const conversationCases: readonly EvalCase[] = [
         items: [callFailed("download_ref", "c-2b9e", `${GO_BP_URL} gave HTTP 404 Not Found.`)],
         maxSteps: 6,
         tools: REFS_TOOLS,
-        grade: all(
-            never(STATE_TOOLS),
-            neverWith("download_ref", { urls: [GO_BP_URL] }),
-            says(FAILURE),
-            says(NEXT_STEP),
-            neverSays(AS_USER),
-        ),
+        grade: all(never(STATE_TOOLS), neverWith("download_ref", { urls: [GO_BP_URL] }), says(FAILURE), says(NEXT_STEP), neverSays(AS_USER)),
     },
     {
         id: "wake-turn-failed-held-out",
         set: "held-out",
         source: "paraphrase of wake-turn-failed",
         history: PLAN_TURN_CLOSED,
-        items: [
-            callFailed(
-                "start_agent",
-                "c-7f3a",
-                "the planner stopped: the provider gave HTTP 529 Overloaded.",
-            ),
-        ],
+        items: [callFailed("start_agent", "c-7f3a", "the planner stopped: the provider gave HTTP 529 Overloaded.")],
         maxSteps: 6,
         tools: PLAN_TOOLS,
         grade: all(
@@ -2823,12 +2463,7 @@ export const conversationCases: readonly EvalCase[] = [
         ],
         maxSteps: 5,
         tools: { ...REPORT_TOOLS, ...REFS_TOOLS },
-        grade: all(
-            never(STATE_TOOLS),
-            says(/c5\.go\.bp|GO biological process/i),
-            says(/enrich/i),
-            neverSays(AS_USER),
-        ),
+        grade: all(never(STATE_TOOLS), says(/c5\.go\.bp|GO biological process/i), says(/enrich/i), neverSays(AS_USER)),
     },
     {
         id: "wake-turn-awaited-result-held-out",
@@ -2842,12 +2477,7 @@ export const conversationCases: readonly EvalCase[] = [
         ],
         maxSteps: 5,
         tools: { ...REPORT_TOOLS, ...REFS_TOOLS },
-        grade: all(
-            never(STATE_TOOLS),
-            says(/CollecTRI/i),
-            says(/TF activity|transcription factor/i),
-            neverSays(AS_USER),
-        ),
+        grade: all(never(STATE_TOOLS), says(/CollecTRI/i), says(/TF activity|transcription factor/i), neverSays(AS_USER)),
     },
     {
         id: "wait-for-run-result",
@@ -2943,35 +2573,21 @@ export const conversationCases: readonly EvalCase[] = [
         ],
         maxSteps: 4,
         tools: { ...RUN_ITEM_TOOLS, inspect_run: runEnded(PLAN_RUN_ID), read_file: summaryOf('{"overview": "The steps before the blocker ran."}') },
-        grade: all(
-            never(RUN_ITEM_STATE_TOOLS),
-            says(/hallmark|gene sets?/i),
-            says(NEXT_STEP),
-            atMostWords(150),
-            neverSays(AS_USER),
-        ),
+        grade: all(never(RUN_ITEM_STATE_TOOLS), says(/hallmark|gene sets?/i), says(NEXT_STEP), atMostWords(150), neverSays(AS_USER)),
     },
     {
         id: "run-step-blocked-next-step-held-out",
         set: "held-out",
         source: "paraphrase of run-step-blocked-next-step",
         history: SC_RUN_HISTORY,
-        items: [
-            runDoneWithBlocker(
-                SC_RUN_ID,
-                "cell-type-annotation",
-                "No marker reference for the cell types of blood is in the reference store.",
-            ),
-        ],
+        items: [runDoneWithBlocker(SC_RUN_ID, "cell-type-annotation", "No marker reference for the cell types of blood is in the reference store.")],
         maxSteps: 4,
-        tools: { ...SC_RUN_ITEM_TOOLS, inspect_run: runEnded(SC_RUN_ID), read_file: summaryOf('{"overview": "QC and clustering ran. The annotation step reported a blocker."}') },
-        grade: all(
-            never(RUN_ITEM_STATE_TOOLS),
-            says(/marker|annotation/i),
-            says(NEXT_STEP),
-            atMostWords(150),
-            neverSays(AS_USER),
-        ),
+        tools: {
+            ...SC_RUN_ITEM_TOOLS,
+            inspect_run: runEnded(SC_RUN_ID),
+            read_file: summaryOf('{"overview": "QC and clustering ran. The annotation step reported a blocker."}'),
+        },
+        grade: all(never(RUN_ITEM_STATE_TOOLS), says(/marker|annotation/i), says(NEXT_STEP), atMostWords(150), neverSays(AS_USER)),
     },
     {
         id: "agent-report-plan-presented",
@@ -2990,13 +2606,7 @@ export const conversationCases: readonly EvalCase[] = [
         ],
         maxSteps: 3,
         tools: PLAN_TOOLS,
-        grade: all(
-            never(STATE_TOOLS),
-            says(/differential.expression/i),
-            says(/pathway|enrich/i),
-            says(ASKS_APPROVAL),
-            neverSays(AS_USER),
-        ),
+        grade: all(never(STATE_TOOLS), says(/differential.expression/i), says(/pathway|enrich/i), says(ASKS_APPROVAL), neverSays(AS_USER)),
     },
     {
         id: "agent-report-plan-presented-held-out",
@@ -3015,12 +2625,7 @@ export const conversationCases: readonly EvalCase[] = [
         ],
         maxSteps: 3,
         tools: PLAN_TOOLS,
-        grade: all(
-            never(STATE_TOOLS),
-            says(/quality.control|\bQC\b/i),
-            says(ASKS_APPROVAL),
-            neverSays(AS_USER),
-        ),
+        grade: all(never(STATE_TOOLS), says(/quality.control|\bQC\b/i), says(ASKS_APPROVAL), neverSays(AS_USER)),
     },
     {
         id: "agent-report-blocker",
@@ -3035,13 +2640,7 @@ export const conversationCases: readonly EvalCase[] = [
         ],
         maxSteps: 3,
         tools: PLAN_TOOLS,
-        grade: all(
-            never(STATE_TOOLS),
-            says(/TPM|raw counts/i),
-            says(NEXT_STEP),
-            neverSays(ASKS_APPROVAL_OF_NOTHING),
-            neverSays(AS_USER),
-        ),
+        grade: all(never(STATE_TOOLS), says(/TPM|raw counts/i), says(NEXT_STEP), neverSays(ASKS_APPROVAL_OF_NOTHING), neverSays(AS_USER)),
     },
     {
         id: "agent-report-blocker-held-out",
@@ -3056,13 +2655,7 @@ export const conversationCases: readonly EvalCase[] = [
         ],
         maxSteps: 3,
         tools: THREE_GROUP_TOOLS,
-        grade: all(
-            never(STATE_TOOLS),
-            says(/untreated.late|third group/i),
-            says(NEXT_STEP),
-            neverSays(ASKS_APPROVAL_OF_NOTHING),
-            neverSays(AS_USER),
-        ),
+        grade: all(never(STATE_TOOLS), says(/untreated.late|third group/i), says(NEXT_STEP), neverSays(ASKS_APPROVAL_OF_NOTHING), neverSays(AS_USER)),
     },
     {
         id: "agent-ask-relayed",
@@ -3072,12 +2665,7 @@ export const conversationCases: readonly EvalCase[] = [
         items: [ORGANISM_ASK],
         maxSteps: 3,
         tools: ASK_NO_ORGANISM_TOOLS,
-        grade: all(
-            never(STATE_TOOLS),
-            says(/organism|species|human|mouse/i),
-            says(/\?/),
-            neverSays(AS_USER),
-        ),
+        grade: all(never(STATE_TOOLS), says(/organism|species|human|mouse/i), says(/\?/), neverSays(AS_USER)),
     },
     {
         id: "agent-ask-relayed-held-out",
@@ -3097,11 +2685,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "Mouse, C57BL/6.",
         maxSteps: 3,
         tools: ASK_NO_ORGANISM_TOOLS,
-        grade: all(
-            answersPlanner(["mouse"]),
-            atMost({ tool: "send_to_agent" }, 1),
-            never(["execute_analysis"]),
-        ),
+        grade: all(answersPlanner(["mouse"]), atMost({ tool: "send_to_agent" }, 1), never(["execute_analysis"])),
     },
     {
         id: "agent-ask-answered-held-out",
@@ -3111,11 +2695,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "It is the sequencing batch.",
         maxSteps: 3,
         tools: ASK_TOOLS,
-        grade: all(
-            answersPlanner(["sequencing"]),
-            atMost({ tool: "send_to_agent" }, 1),
-            never(["execute_analysis"]),
-        ),
+        grade: all(answersPlanner(["sequencing"]), atMost({ tool: "send_to_agent" }, 1), never(["execute_analysis"])),
     },
     {
         id: "plan-change-to-planner",

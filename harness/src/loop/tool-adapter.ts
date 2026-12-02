@@ -28,6 +28,7 @@ import { stripNulCharacters } from "../input-sanitization.js";
 import type { Logger } from "../lib/logger.js";
 import { ResultError } from "../lib/result.js";
 import { errorMessageOf, errorNameOf, errorOf } from "../lib/thrown.js";
+import { parseUnknownRecord } from "../lib/unknown-containers.js";
 import { textOf } from "../lib/unknown-text.js";
 import { describeZodIssueShapes } from "../lib/zod-issue-shape.js";
 import { hintForZodIssue, repairToolInput } from "../lib/zod-issues.js";
@@ -69,8 +70,8 @@ type Json = z.infer<typeof JsonSchema>;
  *   and `images` are the pictures that the wire of the run carries.
  * - `error`: the text that the model reads, already cut when it is long.
  * - `denied`: the user rejected the approval that the tool asked for.
- * - `backgrounded`: a message of the user moved the call to the background. `text` is the placeholder, and the end of
- *   the call comes as an item of the inbox.
+ * - `backgrounded`: a message of the user, or the `background` field of the call, moved the call to the background.
+ *   `text` is the placeholder, and the end of the call comes as an item of the inbox.
  */
 export const ToolCallOutputSchema = z.discriminatedUnion("outcome", [
     z.object({
@@ -201,7 +202,9 @@ function adaptToolSet(tools: readonly Tool[], run: ToolRunContext, callLock: Cal
             description: harnessTool.description,
             // No validation here: the call validates its input, thus a failure keeps
             // the repair of a stringified argument and the hints of the harness.
-            inputSchema: jsonSchema(harnessTool.jsonSchema),
+            inputSchema: jsonSchema(
+                harnessTool.backgroundable === true && run.background !== undefined ? withBackgroundField(harnessTool.jsonSchema) : harnessTool.jsonSchema,
+            ),
             execute: (input: unknown, options: { readonly toolCallId: string; readonly abortSignal?: AbortSignal }): Promise<ToolCallOutput> =>
                 runToolCall(harnessTool, input, options, run, callLock, tickets.get(options.toolCallId)),
             toModelOutput: ({ output }: { readonly output: ToolCallOutput }): ToolResultOutput => modelViewOf(output),
@@ -288,15 +291,42 @@ export function foldCallRecords(
     }
 }
 
+/** The input field of a backgroundable tool that starts its call in the background. */
+const BACKGROUND_FIELD = "background";
+
+function withBackgroundField(schema: Record<string, unknown>): Record<string, unknown> {
+    const properties = parseUnknownRecord(schema.properties) ?? {};
+    return {
+        ...schema,
+        properties: {
+            ...properties,
+            [BACKGROUND_FIELD]: {
+                type: "boolean",
+                description:
+                    "true: the call continues in the background, and its result comes later as a notification. Use it for long work whose result you do not need in this turn.",
+            },
+        },
+    };
+}
+
+/** The input of a backgroundable tool with no `background` field, and the value of the field. */
+function splitBackground(raw: unknown): { readonly input: unknown; readonly background: boolean } {
+    const record = parseUnknownRecord(raw);
+    if (record === undefined || !(BACKGROUND_FIELD in record)) return { input: raw, background: false };
+    const { [BACKGROUND_FIELD]: background, ...input } = record;
+    return { input, background: background === true };
+}
+
 async function runToolCall(
     tool: Tool,
-    input: unknown,
+    rawInput: unknown,
     options: { readonly toolCallId: string; readonly abortSignal?: AbortSignal },
     run: ToolRunContext,
     callLock: CallLock,
     ticket: CallTicket | undefined,
 ): Promise<ToolCallOutput> {
     const { toolCallId } = options;
+    const { input, background: startsInBackground } = tool.backgroundable === true ? splitBackground(rawInput) : { input: rawInput, background: false };
     const detail = computeDetail(tool, input, run.log);
     // Only a root call shows values: no reader shows the values of a sub-agent call or of a nested call of a script.
     const showsValues = run.source.callPath.length <= 1;
@@ -349,6 +379,7 @@ async function runToolCall(
             tool: tool.id,
             toolCallId,
             ctx,
+            startsInBackground,
             work: (workCtx) => settleCall(tool, input, workCtx, run, showsValues),
             endOf: (settled) =>
                 "kind" in settled
