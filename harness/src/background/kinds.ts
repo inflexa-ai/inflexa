@@ -4,12 +4,8 @@
  * holds the turn id and the call id.
  */
 
-import { z } from "zod";
-
 import type { ItemPayload } from "../inbox/items.js";
 import type { KindEntry } from "../inbox/kinds.js";
-import type { ChatDataPart } from "../loop/types.js";
-import { parseJsonAs } from "../lib/parse-json.js";
 
 /** The priority of the end of a background call: after the messages of a person in the same take. */
 export const CALL_ITEM_PRIORITY = 1;
@@ -24,20 +20,6 @@ export function placeholderText(tool: string, shortId: string): string {
 }
 
 const textOf = (value: ItemPayload[string] | undefined): string => (typeof value === "string" ? value : JSON.stringify(value ?? null));
-
-const CallPartsSchema = z.array(z.object({ type: z.templateLiteral(["data-", z.string()]), data: z.json() }));
-
-/** The display parts of the end of a call as the `parts` of its item, or `undefined` for none. */
-export function callPartsPayloadOf(parts: readonly ChatDataPart[] | undefined): ItemPayload[string] | undefined {
-    if (parts === undefined || parts.length === 0) return undefined;
-    return parseJsonAs(JSON.stringify(parts.map(({ type, data }) => ({ type, data }))), z.json());
-}
-
-/** The display parts that the end item of a call carries for the turn that takes it. */
-export function callPartsOf(item: { readonly payload: ItemPayload }): ChatDataPart[] {
-    const parts = CallPartsSchema.safeParse(item.payload.parts);
-    return parts.success ? parts.data : [];
-}
 
 /** The kinds of the end of a background call. The id of each item derives from the id of the call. */
 export type CallEndKind = "call.done" | "call.failed" | "call.canceled" | "call.interrupted";

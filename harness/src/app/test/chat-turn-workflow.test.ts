@@ -34,8 +34,6 @@ import type { Querier } from "../../state/db.js";
 import { storedMessagesToChat } from "../../memory/conversation-display-replay.js";
 import { createThreadHistory } from "../../memory/thread-history.js";
 import { subscribeThread } from "../../state/run-subscriptions.js";
-import { planCardOf } from "../../memory/card-builders.js";
-import { callPartsPayloadOf } from "../../background/kinds.js";
 import { createThreadStore } from "../../memory/thread-store.js";
 import { createAiSdkProvider } from "../../providers/ai-sdk.js";
 import type { ResolveRequestHeaders } from "../../providers/request-headers.js";
@@ -315,46 +313,16 @@ let researcherEndedAt = 0;
 /** When the call of the research tool got the result of its child. */
 let researchResultAt = 0;
 
-/** The card of a plan of one step, which the researcher gives at the end of a brief that plans. */
-const PLAN_CARD = planCardOf({
-    planId: "pln-1a2b3c4d",
-    parentPlanId: null,
-    plan: {
-        title: "DE plan",
-        analytical_narrative: "why",
-        created_at: "2026-10-01T00:00:00.000Z",
-        steps: [
-            {
-                id: "T1S1",
-                name: "Differential expression",
-                track: "1",
-                step_type: "analysis",
-                question: "Which genes change?",
-                acceptance_criteria: ["A ranked table exists"],
-                depends_on: [],
-                status: "pending",
-                maxSteps: 10,
-                agent: "analyst",
-            },
-        ],
-    },
+const researcher = registerSubAgent<{ readonly brief: string }, string>(RESEARCHER, async ({ payload, ctx, loop, patched }) => {
+    researcherPatched.push(await patched("test-researcher-change"));
+    const { messages } = await runLoop(researcherAgent, [{ role: "user", content: payload.brief }], forSubAgent(ctx.session, RESEARCHER), {
+        ...loop,
+        provider: childProvider,
+        usageRecorder: recordingUsage,
+    });
+    researcherEndedAt = Date.now();
+    return finalText(messages);
 });
-
-const researcher = registerSubAgent<{ readonly brief: string }, string>(
-    RESEARCHER,
-    async ({ payload, ctx, loop, patched }) => {
-        researcherPatched.push(await patched("test-researcher-change"));
-        const { messages } = await runLoop(researcherAgent, [{ role: "user", content: payload.brief }], forSubAgent(ctx.session, RESEARCHER), {
-            ...loop,
-            provider: childProvider,
-            usageRecorder: recordingUsage,
-        });
-        researcherEndedAt = Date.now();
-        return finalText(messages);
-    },
-    undefined,
-    { partsOf: (result) => (result === "the plan is ready" && PLAN_CARD !== null ? [{ type: "data-plan", data: PLAN_CARD }] : []) },
-);
 
 const research = defineTool({
     id: "research",
@@ -2062,11 +2030,7 @@ describe("the promoted sub-agents of a chat turn workflow", () => {
         await DBOS.retrieveWorkflow(childId).getResult();
         const done = await itemsOf(threadId, "call.done");
         expect(done.map((item) => [item.item_id, item.wake])).toEqual([[`call.done:${turnId}:p1`, true]]);
-        expect(done[0]?.payload).toMatchObject({
-            tool: "research",
-            usage: { inputTokens: 50, outputTokens: 5 },
-            parts: [{ type: "data-plan", data: { planId: "pln-1a2b3c4d" } }],
-        });
+        expect(done[0]?.payload).toMatchObject({ tool: "research", usage: { inputTokens: 50, outputTokens: 5 } });
         expect((await callRows(threadId)).map((row) => row.state)).toEqual(["done"]);
         // The ledger holds each model call one time: the calls of the turn and the call of the child.
         const ledger = usageRows.filter((row) => row.scope.threadId === threadId);
@@ -2368,28 +2332,6 @@ describe("the wake turns of a chat turn workflow", () => {
             { item_id: `call.done:${threadId}-y`, taken_by_turn: next, wake: true },
         ]);
         expect(JSON.stringify(scripted.calls[0]?.prompt)).toContain(`result ${threadId}-x`);
-    });
-
-    it("shows the display parts of an ended call in the message of the wake turn that takes the end", async () => {
-        credentialAfterRestart = makeLocalAuth();
-        provider = scriptedModel([reply([text("The planner made a plan of one step.")])]).provider;
-        const threadId = `thread-${rig.nextWorkflowId()}`;
-        await newThreadOf(threadId);
-        const card = PLAN_CARD;
-        const done = doneItemOf(threadId, `${threadId}-plan`);
-        (
-            await putItem(rig.pool, { ...done, payload: { ...done.payload, parts: callPartsPayloadOf([{ type: "data-plan", data: card }]) ?? [] } })
-        )._unsafeUnwrap();
-
-        await turns.background.wake(threadId);
-        const turnId = `notify-call.done:${threadId}-plan`;
-        await DBOS.retrieveWorkflow(turnId).getResult();
-
-        expect((await readAll(turnId)).filter((frame) => frame.type === "data-plan")).toMatchObject([
-            { type: "data-plan", planId: "pln-1a2b3c4d", title: "DE plan" },
-        ]);
-        const answer = (await transcriptOf(threadId)).find((message) => message.role === "assistant");
-        expect(answer?.parts.filter((part) => part.type === "data-plan")).toMatchObject([{ type: "data-plan", planId: "pln-1a2b3c4d" }]);
     });
 
     it("holds the only item of an ended wake turn, and the thread waits for a person", async () => {

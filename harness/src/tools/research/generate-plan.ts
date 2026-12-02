@@ -56,13 +56,13 @@ import { composeSystemPrompt } from "../../agents/system-prompt.js";
 import { DEFAULT_SALVAGE_REQUESTS, runWithSalvage, type LoopStep, type SalvagedResult } from "../../loop/run-loop.js";
 import type { SubAgentRegistrar } from "../../loop/sub-agent.js";
 import type { ToolOutputStore } from "../../loop/tool-output.js";
-import type { AgentDefinition, ChatDataPart, LoopMessage } from "../../loop/types.js";
+import type { AgentDefinition, LoopMessage } from "../../loop/types.js";
 import { forSubAgent, scopeResource } from "../../auth/types.js";
 import { effectiveDeadlineMs, type ChatProvider } from "../../providers/types.js";
 import type { UsageRecorder } from "../../billing/usage-recorder.js";
 import { isUnknownArray } from "../../lib/unknown-array.js";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
-import { defineTool, withToolCallRecord, type Tool, type ToolContext, type ToolError, type WithToolCallRecord } from "../define-tool.js";
+import { defineTool, withToolCallRecord, type Tool, type ToolError, type WithToolCallRecord } from "../define-tool.js";
 import { createReadPlanTool } from "../workspace/read-plan.js";
 import { createReadToolOutputTool } from "../read-tool-output.js";
 import type { EnvironmentStorePaths } from "../../config/environment-stores.js";
@@ -75,7 +75,6 @@ import { createKnowledgeTools, type KnowledgeClient, type KnowledgeRecommendAnsw
 import { DATA_PROFILE_ORIENTATION_MAX_CHARS, buildDataProfileOrientation } from "../../app/data-profile-orientation.js";
 import { DEFAULT_SANDBOX_MAX_STEPS } from "../../config/resource-limits.js";
 import { plannerSystemPrompt } from "../../prompts/planner.js";
-import { planCardOf } from "../../memory/card-builders.js";
 import { hydratePlanSteps, PlannerPlanSchema, type GeneratePlanOutput, type PlannerPlan, type PlanningAgentOutput } from "../../schemas/plan-schemas.js";
 import { claimTitlesOf, planOutline } from "../../schemas/plan-view.js";
 import { ClaimViewSchema, RunnerBriefSchema, type ClaimView } from "../../schemas/workflow-state.js";
@@ -1226,19 +1225,6 @@ type OutcomeKind =
 type ShapedOutcome = {
     readonly output: PlanningAgentOutput;
     readonly kind: OutcomeKind;
-    /** The full views of the claims of an accepted plan, for its card. Absent on each other outcome. */
-    readonly claimViews?: readonly ClaimView[];
-};
-
-/**
- * The result of the planner sub-agent: the output that the model gets, and the full claim views of an
- * accepted plan for the card. The tool removes `claimViews` before the model gets the output, because
- * the model gets the titles in `claims`. A result that an older version checkpointed has no views.
- */
-type PlannerResult = PlanningAgentOutput & {
-    readonly claimViews?: readonly ClaimView[];
-    /** The plan that the plan of the result revises. */
-    readonly parentPlanId?: string;
 };
 
 /**
@@ -1258,7 +1244,6 @@ function shapeOutcome(args: ShapeOutcomeArgs): ShapedOutcome {
         return {
             output: { event: "plan_complete", planId: outcome.planId, plan: outcome.plan, claims },
             kind: "plan_submitted",
-            claimViews: outcome.claims.length > 0 ? outcome.claims : undefined,
         };
     }
     if (outcome?.kind === "blocker") {
@@ -1451,7 +1436,7 @@ type PlannerSeed =
 /** The planner role of `start_agent`, bound to its provider and pool. */
 export function createPlannerRole(deps: GeneratePlanDeps, registerSubAgent: SubAgentRegistrar): AgentRole {
     const baseLogger = (deps.logger ?? createNoopLogger()).named("generate-plan");
-    const plan = registerSubAgent<PlannerPayload, PlannerResult>(
+    const plan = registerSubAgent<PlannerPayload, PlanningAgentOutput>(
         PLANNER_AGENT_ID,
         async ({ payload: input, ctx, loop, durably, patched }) => {
             const analysisId = scopeResource(ctx.session.scope).resourceId;
@@ -1469,7 +1454,7 @@ export function createPlannerRole(deps: GeneratePlanDeps, registerSubAgent: SubA
             // `extra` carries the loop account on the paths that reached the loop. The two
             // parent-plan early returns never do, and a record claiming `loop.finishReason`
             // for a run that never started would be worse than one that omits the field.
-            const finish = (shaped: ShapedOutcome, extra: LogFields = {}): PlannerResult => {
+            const finish = (shaped: ShapedOutcome, extra: LogFields = {}): PlanningAgentOutput => {
                 logger[OUTCOME_LEVEL[shaped.kind]]("plan generation finished", {
                     outcome: shaped.kind,
                     elapsedMs: Date.now() - startedAt,
@@ -1479,7 +1464,7 @@ export function createPlannerRole(deps: GeneratePlanDeps, registerSubAgent: SubA
                     rejectionsTruncated: trace.rejectedAttempts > trace.rejections.length ? true : undefined,
                     ...extra,
                 });
-                return shaped.claimViews === undefined ? shaped.output : { ...shaped.output, claimViews: shaped.claimViews };
+                return shaped.output;
             };
 
             // A planner instance claims its thread, takes its new messages, and reads its history. The turn id is the id of
@@ -1508,14 +1493,14 @@ export function createPlannerRole(deps: GeneratePlanDeps, registerSubAgent: SubA
              * the generation. A round whose end found new messages gives them, and the turn continues with them.
              */
             const endRound = async (
-                result: PlannerResult,
+                result: PlanningAgentOutput,
                 end: { readonly opening: readonly LoopMessage[]; readonly messages: readonly LoopMessage[]; readonly reported: boolean },
                 round: number,
-            ): Promise<{ readonly done: PlannerResult } | { readonly late: readonly LoopMessage[] }> => {
+            ): Promise<{ readonly done: PlanningAgentOutput } | { readonly late: readonly LoopMessage[] }> => {
                 if (turn === undefined) return { done: result };
                 const ended = await turn.end({ ...end, reportRef: result.event === "plan_complete" ? result.planId : undefined }, round);
                 if ("late" in ended) return { late: ended.late };
-                const reported: PlannerResult = { ...result, from: turn.instance.handle, generation: ended.generation, parentPlanId };
+                const reported: PlanningAgentOutput = { ...result, from: turn.instance.handle, generation: ended.generation };
                 return { done: reported };
             };
 
@@ -1802,55 +1787,28 @@ export function createPlannerRole(deps: GeneratePlanDeps, registerSubAgent: SubA
                 conversation = [...conversation, ...newMessages, ...late];
             }
         },
-        { summaryOf: (result) => reportOfResult(result), partsOf: planPartsOf },
+        { summaryOf: (result) => reportOfResult(result) },
     );
-    /** A planner with no instance runs in the call, and the call shows the card of its plan. */
-    const directPlan = async (input: PlannerStart, ctx: ToolContext): Promise<GeneratePlanOutput> => {
-        const { claimViews, ...output } = await plan(input, ctx);
-        // The card comes from the result of the planner, with no read of the store, thus a replay of the body
-        // gives the same card under the same id, and a reader keeps one card. The claim views go on the card
-        // only: the model gets their titles in `claims`.
-        if (output.event === "plan_complete" && output.planId !== undefined && output.plan !== undefined) {
-            const card = planCardOf({ planId: output.planId, plan: { ...hydratePlanSteps(output.plan), claims: claimViews }, parentPlanId: null });
-            if (card !== null) await ctx.emit({ type: "data-plan", source: ctx.session.provenance, data: card });
-        }
-        return { ...output, plan: output.plan === undefined ? undefined : planOutline(output.plan) };
-    };
     return {
         kind: "planner",
         purpose:
             "the planner makes an analysis plan, a graph of steps, and saves it. It reads the data profile, the reference data, and the packages itself. " +
-            "Give it `request` and a brief. Its report gives the planId and the outline of the plan, and the plan card shows the plan to the user. " +
+            "Give it `request` and a brief. Its report gives the planId and the outline of the plan. Show the plan to the user with show_plan. " +
             "A plan runs only through execute_analysis, after the approval of the user. Send a change of a plan to the planner that made it.",
         refuseStart: (start) => (start.request === undefined ? "A planner needs request: the request of the user in the words of the user." : undefined),
         firstMessage: (start) => composePlannerRequest(start),
-        direct: (start, ctx) => directPlan(start, ctx),
+        direct: async (start, ctx) => modelViewOf(await plan(start, ctx)),
         turn: async (instance, start, ctx) => modelViewOf(await plan({ ...start, instanceThreadId: instance.threadId }, ctx)),
     };
 }
 
 /** The result of a planner as the end of its call gives it: the report of the planner, or the result of a planner with no instance. */
-function reportOfResult(result: PlannerResult): string {
+function reportOfResult(result: PlanningAgentOutput): string {
     const view = JSON.stringify(modelViewOf(result));
     return result.from === undefined || result.generation === undefined ? view : agentReportSummary(result.from, result.generation, view);
 }
 
-/**
- * The card of the plan of a planner instance. The turn of the chat that reports the end of the planner shows it, not the
- * call that started the planner.
- */
-function planPartsOf(result: PlannerResult): ChatDataPart[] {
-    if (result.event !== "plan_complete" || result.planId === undefined || result.plan === undefined) return [];
-    const card = planCardOf({
-        planId: result.planId,
-        plan: { ...hydratePlanSteps(result.plan), claims: result.claimViews },
-        parentPlanId: result.parentPlanId ?? null,
-    });
-    return card === null ? [] : [{ type: "data-plan", data: card }];
-}
-
 /** What the model reads of a planner result: no claim views, and the outline of the plan. */
-function modelViewOf(result: PlannerResult): GeneratePlanOutput {
-    const { claimViews: _views, parentPlanId: _parent, ...output } = result;
-    return { ...output, plan: output.plan === undefined ? undefined : planOutline(output.plan) };
+function modelViewOf(result: PlanningAgentOutput): GeneratePlanOutput {
+    return { ...result, plan: result.plan === undefined ? undefined : planOutline(result.plan) };
 }
