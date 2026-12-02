@@ -27,7 +27,7 @@ import { createWorkingMemory } from "../../../../memory/working-memory.js";
 import { unusedChatProvider } from "../../../../providers/__fixtures__/chat-provider.js";
 import type { AnalysisStep } from "../../../../schemas/workflow-state.js";
 import { insertRun, upsertAnalysis } from "../../../../state/index.js";
-import { subscribeThread } from "../../../../state/run-subscriptions.js";
+import { subscribeThread, watchStep } from "../../../../state/run-subscriptions.js";
 import { stepSummaryPaths } from "../../../../workspace/paths.js";
 import { runExecuteAnalysisBody, type ExecuteAnalysisDeps, type ExecuteAnalysisResult } from "../../../execute-analysis.js";
 import type { SandboxStepInput, SandboxStepResult } from "../../../sandbox-step.js";
@@ -172,6 +172,7 @@ async function run(
     outcomes: RunCase["outcomes"],
     subscribers: Readonly<Record<string, "wake" | "observe">>,
     agent: { readonly outcome: RunAgentOutcome; readonly synthesisEnabled?: boolean } = { outcome: REPORTED },
+    stepWatches: Readonly<Record<string, string>> = {},
 ): Promise<RunCase & { runId: string }> {
     const runId = rig.nextWorkflowId(`${prefix}-`);
     const analysisId = `a-${runId}`;
@@ -187,6 +188,7 @@ async function run(
     unwrapOrThrow(await withTransaction(rig.pool, "test.runAgent", (client) => insertRunAgent(client, { runId, analysisId, userId: "u-1" })));
     for (const [threadId, mode] of Object.entries(subscribers))
         unwrapOrThrow(await subscribeThread(rig.pool, { runId, threadId: `${threadId}-${runId}`, mode }));
+    for (const [threadId, stepId] of Object.entries(stepWatches)) unwrapOrThrow(await watchStep(rig.pool, { runId, stepId, threadId: `${threadId}-${runId}` }));
     const current: RunCase = {
         analysisId,
         outcomes,
@@ -262,6 +264,18 @@ describe("the items of the run agent", () => {
         });
         expect((await itemsOf(watcher)).map((item) => [item.kind, item.wake])).toEqual([["agent.report", false]]);
         expect(partial.woken).not.toContain(watcher);
+    });
+
+    it("puts the end of a watched step into the watching thread, and wakes it", async () => {
+        const watched = await run("step-watch", { s1: "complete", s2: "blocked" }, { chat: "wake" }, { outcome: REPORTED }, { watcher: "s2" });
+        const watcher = `watcher-${watched.runId}`;
+
+        const items = await itemsOf(watcher);
+        expect(items.map((item) => [item.kind, item.wake])).toEqual([["step.ended", true]]);
+        expect(items[0]?.payload).toMatchObject({ runId: watched.runId, stepId: "s2", status: "blocked", error: "The count matrix has no gene ids." });
+        expect(watched.woken).toContain(watcher);
+        // A subscription of the run gives no step event.
+        expect((await itemsOf(`chat-${watched.runId}`)).map((item) => item.kind)).toEqual(["agent.report"]);
     });
 
     it("fails the run when the run agent failed, and puts run.failed that names the run agent", async () => {

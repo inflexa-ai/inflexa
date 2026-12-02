@@ -58,6 +58,12 @@ permission of the user, and do not search the work files for the reason. Its
 reply arrives as a message.
 \`inspect_run\` tells where the outputs of a run are.
 
+Work that you start notifies you when it ends: a run, an agent, and a call
+that runs in the background. The notification starts your next turn, thus end
+your turn and do not wait for the work. Call \`wait\` only when the user needs
+the result in this turn. To get a notification at the end of one step, or of a
+run that you did not start, call \`watch\`.
+
 ## Interpreting Results
 
 A completed run has one summary for each step. When the run had summaries and
