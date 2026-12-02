@@ -663,7 +663,7 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
         }
     };
 
-    const initial: LoopMessage[] = [{ role: "user", content: input.prompt }];
+    const initial: LoopMessage[] = [{ role: "user", content: input.prompt }, ...(stepInstance?.waiting ?? [])];
 
     await emitActivity("executing", `Running ${input.agentId}`);
 
@@ -1044,13 +1044,22 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
     };
 }
 
-/** Claim the thread of the step instance for the workflow of the step, in a step. `undefined` for a step with no instance. */
-async function beginStepInstance(deps: SandboxStepDeps, input: SandboxStepInput, turnId: string): Promise<{ readonly threadId: string } | undefined> {
+/**
+ * Claim the thread of the step instance for the workflow of the step, in a step. The claim takes the messages that the
+ * run agent sent before the start, and the step gets them after its seed. `undefined` for a step with no instance.
+ */
+async function beginStepInstance(
+    deps: SandboxStepDeps,
+    input: SandboxStepInput,
+    turnId: string,
+): Promise<{ readonly threadId: string; readonly waiting: readonly LoopMessage[] } | undefined> {
     const instances = deps.instances;
     const instance = input.instance;
     if (instances === undefined || instance === undefined) return undefined;
-    await DBOS.runStep(async () => void (await instances.beginTurn(instance.threadId, turnId)), { name: "step-instance.begin" });
-    return { threadId: instance.threadId };
+    const waiting = await DBOS.runStep(async (): Promise<LoopMessage[]> => [...(await instances.beginTurn(instance.threadId, turnId)).items], {
+        name: "step-instance.begin",
+    });
+    return { threadId: instance.threadId, waiting };
 }
 
 /** The inbox of the step instance: the messages of the run agent, taken at each step boundary. */

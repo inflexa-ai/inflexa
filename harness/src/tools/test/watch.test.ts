@@ -9,7 +9,7 @@ import { withSchema } from "../../__tests__/setup/postgres.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
 import { createCallLock } from "../../loop/call-lock.js";
 import { upsertAnalysis } from "../../state/analyses.js";
-import { putStepEnded } from "../../inbox/run-items.js";
+import { putStepWatched } from "../../inbox/run-items.js";
 import { defaultKindRegistry } from "../../inbox/kinds.js";
 import { stepWatchersOf, subscribersOf } from "../../state/run-subscriptions.js";
 import { seedStepExecutions, updateStepExecution } from "../../state/step-executions.js";
@@ -73,16 +73,48 @@ describe("watch", () => {
 
     it("watches one step, and the end of the step puts an item that wakes the watching thread", async () => {
         const result = (await createWatchTool(pool).execute({ run: "run-3f9a1c2e", step: "T1S2" }, ctx))._unsafeUnwrap();
-        expect(result).toEqual({ runId: RUN_ID, agent: "run-3f9a1c2e", step: "T1S2", status: "pending", watching: true });
-        expect((await stepWatchersOf(pool, { runId: RUN_ID, stepId: "T1S2" }))._unsafeUnwrap()).toEqual(["t2"]);
+        expect(result).toEqual({ runId: RUN_ID, agent: "run-3f9a1c2e", step: "T1S2", event: "ended", status: "pending", watching: true });
+        expect((await stepWatchersOf(pool, { runId: RUN_ID, stepId: "T1S2", event: "ended" }))._unsafeUnwrap()).toEqual(["t2"]);
         expect((await subscribersOf(pool, RUN_ID))._unsafeUnwrap()).toEqual([]);
 
         const woken = (
-            await putStepEnded(pool, defaultKindRegistry(), { runId: RUN_ID, stepId: "T1S2", payload: { runId: RUN_ID, stepId: "T1S2", status: "completed" } })
+            await putStepWatched(pool, defaultKindRegistry(), {
+                runId: RUN_ID,
+                stepId: "T1S2",
+                event: "ended",
+                payload: { runId: RUN_ID, stepId: "T1S2", status: "completed" },
+                runThreadId: "run-thread",
+            })
         )._unsafeUnwrap();
         expect(woken).toEqual(["t2"]);
         const { rows } = await pool.query<{ item_id: string; wake: boolean }>("SELECT item_id, wake FROM cortex_inbox_items WHERE thread_id = 't2'");
         expect(rows).toEqual([{ item_id: `step.ended:${RUN_ID}:T1S2:t2`, wake: true }]);
+    });
+
+    it("watches the start of a pending step, and the start puts an item that wakes the watching thread", async () => {
+        const result = (await createWatchTool(pool).execute({ run: RUN_ID, step: "T1S2", event: "started" }, ctx))._unsafeUnwrap();
+        expect(result).toMatchObject({ step: "T1S2", event: "started", status: "pending", watching: true });
+        expect((await stepWatchersOf(pool, { runId: RUN_ID, stepId: "T1S2", event: "ended" }))._unsafeUnwrap()).toEqual([]);
+
+        const woken = (
+            await putStepWatched(pool, defaultKindRegistry(), {
+                runId: RUN_ID,
+                stepId: "T1S2",
+                event: "started",
+                payload: { runId: RUN_ID, stepId: "T1S2" },
+                runThreadId: "run-thread",
+            })
+        )._unsafeUnwrap();
+        expect(woken).toEqual(["t2"]);
+        const { rows } = await pool.query<{ item_id: string; wake: boolean }>("SELECT item_id, wake FROM cortex_inbox_items WHERE thread_id = 't2'");
+        expect(rows).toEqual([{ item_id: `step.started:${RUN_ID}:T1S2:t2`, wake: true }]);
+    });
+
+    it("does not watch the start of a step that runs", async () => {
+        (await updateStepExecution(pool, RUN_ID, "T1S2", { status: "running" }))._unsafeUnwrap();
+        const result = (await createWatchTool(pool).execute({ run: RUN_ID, step: "T1S2", event: "started" }, ctx))._unsafeUnwrap();
+        expect(result).toMatchObject({ step: "T1S2", event: "started", status: "running", watching: false, note: "The step started already." });
+        expect((await stepWatchersOf(pool, { runId: RUN_ID, stepId: "T1S2", event: "started" }))._unsafeUnwrap()).toEqual([]);
     });
 
     it("does not watch a step that ended, and refuses a step that the run does not have", async () => {

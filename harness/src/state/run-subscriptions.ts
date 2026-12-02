@@ -64,25 +64,51 @@ export function runsOfName(
     });
 }
 
-/** Watch one step of a run from a thread. A second watch of the same thread keeps the first row. */
-export function watchStep(pool: Querier, watch: { readonly runId: string; readonly stepId: string; readonly threadId: string }): ResultAsync<void, DbError> {
+/** The event of a step that a watch waits for: its start or its end. */
+export type StepWatchEvent = "started" | "ended";
+
+/** Watch one event of one step of a run from a thread. A second watch of the same event keeps the first row. */
+export function watchStep(
+    pool: Querier,
+    watch: { readonly runId: string; readonly stepId: string; readonly threadId: string; readonly event: StepWatchEvent },
+): ResultAsync<void, DbError> {
     return tryMutation("runSubscriptions.watchStep", () =>
-        pool.query("INSERT INTO cortex_step_watches (run_id, step_id, thread_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING", [
+        pool.query("INSERT INTO cortex_step_watches (run_id, step_id, event, thread_id) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING", [
             watch.runId,
             watch.stepId,
+            watch.event,
             watch.threadId,
         ]),
     ).map(() => undefined);
 }
 
-/** The threads that watch one step of a run, in order. The primary key serves the read. */
-export function stepWatchersOf(pool: Querier, step: { readonly runId: string; readonly stepId: string }): ResultAsync<string[], DbError> {
+/** The threads that watch one event of one step of a run, in order. The primary key serves the read. */
+export function stepWatchersOf(
+    pool: Querier,
+    step: { readonly runId: string; readonly stepId: string; readonly event: StepWatchEvent },
+): ResultAsync<string[], DbError> {
     return tryQuery("runSubscriptions.stepWatchersOf", async () => {
         const { rows } = await pool.query<{ thread_id: string }>(
-            "SELECT thread_id FROM cortex_step_watches WHERE run_id = $1 AND step_id = $2 ORDER BY thread_id",
-            [step.runId, step.stepId],
+            "SELECT thread_id FROM cortex_step_watches WHERE run_id = $1 AND step_id = $2 AND event = $3 ORDER BY thread_id",
+            [step.runId, step.stepId, step.event],
         );
         return rows.map((row) => row.thread_id);
+    });
+}
+
+/** True when a thread watches one event of one step of a run. */
+export function watchesStep(
+    pool: Querier,
+    watch: { readonly runId: string; readonly stepId: string; readonly threadId: string; readonly event: StepWatchEvent },
+): ResultAsync<boolean, DbError> {
+    return tryQuery("runSubscriptions.watchesStep", async () => {
+        const { rows } = await pool.query("SELECT 1 FROM cortex_step_watches WHERE run_id = $1 AND step_id = $2 AND event = $3 AND thread_id = $4", [
+            watch.runId,
+            watch.stepId,
+            watch.event,
+            watch.threadId,
+        ]);
+        return rows.length > 0;
     });
 }
 
@@ -95,4 +121,11 @@ export function stepStatusOf(pool: Querier, step: { readonly runId: string; read
         ]);
         return rows[0]?.status;
     });
+}
+
+/** The note of a step whose event occurred already: the step started, or it ended. `undefined`: the event can still occur. */
+export function stepEventPassed(event: StepWatchEvent, status: string): string | undefined {
+    if (status !== "pending" && status !== "running") return "The step ended already.";
+    if (event === "started" && status === "running") return "The step started already.";
+    return undefined;
 }

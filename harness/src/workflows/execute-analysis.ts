@@ -71,11 +71,12 @@
 import { runOutside } from "../background/promote.js";
 import { putItem, type ItemPayload } from "../inbox/items.js";
 import type { KindRegistry } from "../inbox/kinds.js";
-import { putRunItem, putStepEnded, type RunItemKind, type StepEndStatus } from "../inbox/run-items.js";
+import { putRunItem, putStepWatched, type RunItemKind, type StepEndStatus } from "../inbox/run-items.js";
 import { putToSubscribers, RUN_AGENT_ID, runAgentHandleOf } from "../agents/run-agent.js";
 import { RUN_AGENT_OUTCOME_TOPIC, RunAgentOutcomeSchema, type RunAgentOutcome } from "../agents/run-agent-turn.js";
 import type { RunAgentReportPayload } from "../inbox/run-agent-kinds.js";
-import { runAgentOfRun, startStepInstance } from "../state/agent-instances.js";
+import { dropUnstartedStepMessages, runAgentOfRun, startStepInstance, waitingStepMessages } from "../state/agent-instances.js";
+import { watchesStep, type StepWatchEvent } from "../state/run-subscriptions.js";
 import { errorMessageOf } from "../lib/thrown.js";
 import { textOf } from "../lib/unknown-text.js";
 import { DBOS, type WorkflowHandle } from "@dbos-inc/dbos-sdk";
@@ -455,24 +456,24 @@ async function putRunEvent(
     }
 }
 
-/** Put the end of one step into the inbox of each thread that watches it, as a step, and then wake those threads. */
-async function putStepEndEvent(
+/** Put one event of one step into the inbox of each thread that watches it, as a step, and then wake those threads. */
+async function putStepWatchedEvent(
     deps: ExecuteAnalysisDeps,
-    event: { readonly runId: string; readonly stepId: string; readonly payload: ItemPayload },
+    event: { readonly runId: string; readonly stepId: string; readonly event: StepWatchEvent; readonly payload: ItemPayload; readonly runThreadId: string },
 ): Promise<void> {
     const items = deps.runItems;
     if (items === undefined) return;
     const logger = (deps.logger ?? createNoopLogger()).named("executeAnalysis").with({ runId: event.runId });
     const woken = await DBOS.runStep(
         async () =>
-            await putStepEnded(deps.pool, items.kinds, event).match(
+            await putStepWatched(deps.pool, items.kinds, event).match(
                 (threads) => threads,
                 (error) => {
-                    logger.warn("the end of a step did not reach its watchers", { stepId: event.stepId, op: error.op });
+                    logger.warn("an event of a step did not reach its watchers", { stepId: event.stepId, event: event.event, op: error.op });
                     return [];
                 },
             ),
-        { name: `step-watch.${event.stepId}` },
+        { name: event.event === "started" ? `step-watch.started.${event.stepId}` : `step-watch.${event.stepId}` },
     );
     for (const threadId of woken) {
         await runOutside(() => items.wake(threadId)).catch((error: unknown) =>
@@ -889,15 +890,27 @@ async function putRunAgentItem(
     event: {
         readonly runId: string;
         readonly stepId: string;
-        readonly kind: "step.submitted" | "step.reported" | "step.failed";
+        readonly kind: "step.started" | "step.submitted" | "step.reported" | "step.failed";
         readonly payload: ItemPayload;
     },
 ): Promise<void> {
     const items = deps.runItems;
     if (items === undefined) return;
-    const item = items.kinds.itemOf(event.kind, { threadId: runThreadId, source: `run:${event.runId}`, payload: event.payload });
-    await DBOS.runStep(async () => void unwrapOrThrow(await putItem(deps.pool, item)), { name: `run-agent.${event.kind}:${event.stepId}` });
-    if (item.wake) await wakeRunAgent(deps, runThreadId);
+    const made = items.kinds.itemOf(event.kind, { threadId: runThreadId, source: `run:${event.runId}`, payload: event.payload });
+    const watched: StepWatchEvent = event.kind === "step.started" ? "started" : "ended";
+    // The start of a step and a summary wake the run agent only when it watches that event of the step.
+    const wakes = event.kind === "step.started" || event.kind === "step.submitted";
+    const wake = await DBOS.runStep(
+        async () => {
+            const watches =
+                wakes && unwrapOrThrow(await watchesStep(deps.pool, { runId: event.runId, stepId: event.stepId, threadId: runThreadId, event: watched }));
+            const item = wakes ? { ...made, wake: watches } : made;
+            unwrapOrThrow(await putItem(deps.pool, item));
+            return item.wake;
+        },
+        { name: `run-agent.${event.kind}:${event.stepId}` },
+    );
+    if (wake) await wakeRunAgent(deps, runThreadId);
 }
 
 /** Wake the run agent thread outside the workflow, thus its turn is no child of the run. A failed wake is the work of the sweep. */
@@ -939,6 +952,13 @@ async function putStepsEnded(
     const completed = new Set(args.completed);
     const items = deps.runItems;
     if (items !== undefined) {
+        const undelivered = unwrapOrThrow(
+            await dropUnstartedStepMessages(
+                deps.pool,
+                args.runThreadId,
+                input.steps.map((step) => step.id),
+            ),
+        );
         const item = items.kinds.itemOf("run.steps.ended", {
             threadId: args.runThreadId,
             source: `run:${runId}`,
@@ -949,6 +969,7 @@ async function putStepsEnded(
                 synthesis: args.synthesisEnabled,
                 summaries: summaries.length > 0,
                 methods: methodSourcesBlock(methods),
+                undelivered,
             },
         });
         unwrapOrThrow(await putItem(deps.pool, item));
@@ -1495,12 +1516,21 @@ async function runSchedulerLoop(args: SchedulerLoopArgs): Promise<SchedulerLoopO
                 runSession: forStep(input.runSession, stepId),
                 instance: { threadId: stepThread, runThreadId: runAgent.threadId, latitude: runAgent.latitude },
             };
+            // Counted before the child starts: the child takes the messages that wait at its start.
+            const delivered =
+                deps.runItems === undefined
+                    ? 0
+                    : await DBOS.runStep(async () => unwrapOrThrow(await waitingStepMessages(deps.pool, runAgent.threadId, stepId)), {
+                          name: `run-agent.step-waiting:${stepId}`,
+                      });
             const startedAt = detailed ? new Date(await DBOS.now()).toISOString() : undefined;
             const handle = await DBOS.startWorkflow(deps.sandboxStepCallable, {
                 workflowID: childWorkflowId,
             })(childInput);
             inFlight.set(childWorkflowId, { stepId, handle });
             stepRuntime.set(stepId, startedAt === undefined ? { status: "running" } : { status: "running", startedAt });
+            await putRunAgentItem(deps, runAgent.threadId, { runId, stepId, kind: "step.started", payload: { runId, stepId, delivered } });
+            await putStepWatchedEvent(deps, { runId, stepId, event: "started", payload: { runId, stepId }, runThreadId: runAgent.threadId });
         }
         await emitDagSnapshot();
     };
@@ -1630,7 +1660,14 @@ async function runSchedulerLoop(args: SchedulerLoopArgs): Promise<SchedulerLoopO
             await dispatchReady();
         }
 
-        if (watchesSteps) await putStepEndEvent(deps, { runId, stepId: settled.stepId, payload: { runId, stepId: settled.stepId, ...stepEnd } });
+        if (watchesSteps)
+            await putStepWatchedEvent(deps, {
+                runId,
+                stepId: settled.stepId,
+                event: "ended",
+                payload: { runId, stepId: settled.stepId, ...stepEnd },
+                runThreadId: runAgent.threadId,
+            });
 
         // One `step_completed` provenance emission per settled child — this
         // settlement loop is the only site that observes every executed step.

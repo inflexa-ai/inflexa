@@ -1,7 +1,7 @@
 /**
  * The kinds of the items of a run agent. The run workflow puts the events of the steps into the inbox of the run agent:
- * a submitted summary, a reported blocker, a failed step, and the end of the steps. Only a decision wakes the run agent,
- * thus a submitted summary waits for its next turn. The run agent reports to the thread that launched the run with `agent.report`.
+ * the start of a step, a submitted summary, a reported blocker, a failed step, and the end of the steps. Only a decision
+ * wakes the run agent, thus a start or a submitted summary waits for its next turn, unless the run agent watches it. The run agent reports to the thread that launched the run with `agent.report`.
  */
 
 import { CALL_ITEM_PRIORITY } from "../background/kinds.js";
@@ -48,6 +48,8 @@ function renderStepsEnded(payload: ItemPayload): string {
         `Completed: ${completed.length === 0 ? "none" : completed.join(", ")}.`,
         `Failed, blocked, or not run: ${failed.length === 0 ? "none" : failed.join(", ")}.`,
     ];
+    const undelivered = listOf(payload.undelivered);
+    if (undelivered.length > 0) lines.push(`Your messages to steps that did not start reached no step: ${undelivered.join(", ")}.`);
     if (payload.synthesis !== true) {
         lines.push("This run has no synthesis. End the run with report: give the result of the step and the path of its summary.");
     } else if (payload.summaries !== true) {

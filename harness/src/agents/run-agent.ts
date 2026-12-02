@@ -29,9 +29,9 @@ import type { StepSummary } from "../schemas/step-summary.js";
 import { SynthesisDraftSchema, type SynthesisDraft } from "../schemas/run-synthesis.js";
 import { checkSynthesis, methodSourcesOf, recordingPmids } from "../execution/run-synthesis.js";
 import type { RunStepMethods } from "../execution/run-methods.js";
-import { subscribersOf } from "../state/run-subscriptions.js";
+import { stepEventPassed, stepStatusOf, subscribersOf, watchStep } from "../state/run-subscriptions.js";
 import type { Querier } from "../state/db.js";
-import { stepInstanceOf, type AgentInstance } from "../state/agent-instances.js";
+import { stepInstanceOf, stepThreadIdOf, type AgentInstance } from "../state/agent-instances.js";
 import { recordRunDecisionCounted, type Latitude, type RunDecisionInput } from "../state/run-decisions.js";
 import type { AnalysisStep, RunnerBrief } from "../schemas/workflow-state.js";
 import type { DataProfileResult } from "../contracts/data-profile.js";
@@ -246,9 +246,10 @@ function createSendToStepTool(deps: RunAgentToolDeps, turn: RunAgentTurnContext)
         id: RUN_SEND_TOOL_ID,
         inline: true,
         description:
-            "Send one message to a running step of this run by its step id: the answer to its ask, or a correction. A step that asks gets the message as the answer and continues. " +
+            "Send one message to a step of this run by its step id: the answer to its ask, or a correction. A step that asks gets the message as the answer and continues. " +
             "Or reply to a chat that wrote to you, by its handle, for example chat-1a2b3c4d: the reply wakes the chat. " +
-            "A step that works takes the message at its next request. A step that ended or did not start cannot get a message. " +
+            "A step that works takes the message at its next request. A step that did not start gets the message after its seed, at its start: " +
+            "send a change for a later step now, and do not wait for its start. A step that ended cannot get a message. " +
             "A change of a setting or a method of the step needs `departure`, and only the latitude adapt permits one. No message changes the steps of the plan.",
         inputSchema: z.object({
             to: z.string().min(1).describe("The step id, for example T1S2, or the handle of a chat that wrote to you."),
@@ -270,20 +271,19 @@ function createSendToStepTool(deps: RunAgentToolDeps, turn: RunAgentTurnContext)
                 if (refused !== undefined) return err(refused);
             }
             const step = unwrapOrThrow(await stepInstanceOf(deps.pool, instance.threadId, input.to));
-            if (step === null) return err({ error: `No step of this run has the id ${input.to}, or the step did not start.`, retryable: false });
-            if (step.activeTurnId === undefined) return err({ error: `The step ${input.to} ended. A step that ended gets no message.`, retryable: false });
+            if (step === null && !run.steps.some((planned) => planned.id === input.to))
+                return err({ error: `No step of this run has the id ${input.to}.`, retryable: false });
+            const turnId = step?.activeTurnId;
+            if (step !== null && turnId === undefined)
+                return err({ error: `The step ${input.to} ended. A step that ended gets no message.`, retryable: false });
             const text =
                 input.departure === undefined
                     ? input.message
                     : `${input.message}\n(Departure: ${input.departure.setting} = ${input.departure.value}. ${input.departure.reason})`;
-            const sent = await deps.instances.send({
-                instance: step,
-                text,
-                callId: ctx.invocationId,
-                turnId: step.activeTurnId,
-                from: run.handle,
-                onlyRunning: true,
-            });
+            const sent =
+                step === null || turnId === undefined
+                    ? await queueForStart(deps, turn, { stepId: input.to, text, callId: ctx.invocationId })
+                    : await deps.instances.send({ instance: step, text, callId: ctx.invocationId, turnId, from: run.handle, onlyRunning: true });
             const callKey = `${instance.threadId}:${ctx.invocationId}`;
             if (sent.kind === "answered")
                 await decide(deps.pool, {
@@ -306,9 +306,28 @@ function createSendToStepTool(deps: RunAgentToolDeps, turn: RunAgentTurnContext)
                     detail: { ...input.departure },
                 });
             if (sent.kind === "refused") return err({ error: `The step ${input.to} ended. A step that ended gets no message.`, retryable: false });
-            return ok({ event: sent.kind === "answered" ? "answer_sent" : "queued", to: input.to });
+            return ok({ event: sent.kind === "answered" ? "answer_sent" : sent.kind === "waiting" ? "queued_for_start" : "queued", to: input.to });
         },
     });
+}
+
+/**
+ * Put a message for a step that did not start into the inbox of its thread. The thread id of a step derives from the
+ * run agent and the step id, thus the inbox exists before the thread row. The step takes the message at its start.
+ */
+async function queueForStart(
+    deps: RunAgentToolDeps,
+    turn: RunAgentTurnContext,
+    message: { readonly stepId: string; readonly text: string; readonly callId: string },
+): Promise<{ readonly kind: "waiting" }> {
+    const threadId = stepThreadIdOf(turn.instance.threadId, message.stepId);
+    const item = deps.kinds.itemOf("agent.message", {
+        threadId,
+        source: `thread:${turn.instance.threadId}`,
+        payload: { from: turn.run.handle, to: message.stepId, instance: threadId, generation: 0, text: message.text, callId: message.callId },
+    });
+    unwrapOrThrow(await putItem(deps.pool, item));
+    return { kind: "waiting" };
 }
 
 const OptionSchema = z.object({
@@ -505,6 +524,37 @@ function createRunProgressTool(deps: RunAgentToolDeps, turn: RunAgentTurnContext
     });
 }
 
+const RunWatchInputSchema = z.object({
+    step: z.string().min(1).describe("The id of one step of this run, for example T1S2."),
+    event: z.enum(["started", "ended"]).describe("The event of the step that wakes you: its start or its end."),
+});
+
+/** `watch` of the run agent: a wake at the start or at the end of one step of its run. */
+function createRunWatchTool(deps: RunAgentToolDeps, turn: RunAgentTurnContext): Tool {
+    const { instance, run } = turn;
+    return defineTool({
+        id: "watch",
+        inline: true,
+        description:
+            "Wake at the start or at the end of one step of this run. With no watch, the start of a step and a submitted summary wait for your next turn. " +
+            "An ask, a blocker, a failed step, and the end of the steps wake you with no watch. A message to a step that did not start needs no watch.",
+        inputSchema: RunWatchInputSchema,
+        view: { input: (input) => input, result: (_input, result) => result },
+        describeCall: ({ step, event }) => `${step} ${event}`,
+        execute: async (input): Promise<Result<unknown, ToolError>> => {
+            const stepId = input.step.trim();
+            if (!run.steps.some((planned) => planned.id === stepId)) return err({ error: `No step of this run has the id ${stepId}.`, retryable: false });
+            const started = unwrapOrThrow(await stepInstanceOf(deps.pool, instance.threadId, stepId)) !== null;
+            const status = unwrapOrThrow(await stepStatusOf(deps.pool, { runId: run.runId, stepId })) ?? "pending";
+            // The instance of a step exists from its dispatch, before the step marks its row running.
+            const passed = stepEventPassed(input.event, started && status === "pending" ? "running" : status);
+            if (passed !== undefined) return ok({ step: stepId, event: input.event, status, watching: false, note: passed });
+            unwrapOrThrow(await watchStep(deps.pool, { runId: run.runId, stepId, threadId: instance.threadId, event: input.event }));
+            return ok({ step: stepId, event: input.event, status, watching: true });
+        },
+    });
+}
+
 /** The refusal of an outcome tool before the end of the steps, or after an outcome. `undefined`: the tool can run. */
 async function outcomeRefusal(pool: Querier, turn: RunAgentTurnContext): Promise<ToolError | undefined> {
     if ((await runOutcomeOf(pool, turn.instance.threadId)) !== null) return { error: "The run has its outcome already. It cannot change.", retryable: false };
@@ -634,6 +684,7 @@ export function runAgentOf(
             createSendToStepTool(deps, turn),
             createRunAskTool(deps, turn),
             createRunProgressTool(deps, turn),
+            createRunWatchTool(deps, turn),
             createRunReportTool(deps, turn),
             createRunSubmitTool(deps, turn, tools.inputs, lookedUpPmids),
         ],

@@ -35,10 +35,10 @@ import type { LoopOptions } from "../../../../loop/run-loop.js";
 import { makeSession } from "../../../../providers/__fixtures__/session.js";
 import type { ChatProvider } from "../../../../providers/types.js";
 import type { RunnerBrief } from "../../../../schemas/workflow-state.js";
-import { insertRunAgent, readInstance, runAgentThreadIdOf, startStepInstance } from "../../../../state/agent-instances.js";
+import { insertRunAgent, readInstance, runAgentThreadIdOf, startStepInstance, stepThreadIdOf } from "../../../../state/agent-instances.js";
 import { insertRun, upsertAnalysis } from "../../../../state/index.js";
 import { decisionsOf } from "../../../../state/run-decisions.js";
-import { subscribeThread } from "../../../../state/run-subscriptions.js";
+import { stepWatchersOf, subscribeThread } from "../../../../state/run-subscriptions.js";
 import { chatHandleOf } from "../../../../inbox/agent-kinds.js";
 import { callTools, reply, scriptedModel, text, toolCall, type ScriptStep } from "../../../../testing.js";
 import { stepSummaryPaths } from "../../../../workspace/paths.js";
@@ -269,7 +269,7 @@ describe("the wake turn of a run agent", () => {
         expect(promptTextOf(second)).toContain(runAgentHandleOf(adapt.runId));
     });
 
-    it("refuses a departure under fixed, a message to a step that did not start, and an outcome before the steps ended, and records no decision", async () => {
+    it("refuses a departure under fixed, a message to a step that the plan does not have, and an outcome before the steps ended, and records no decision", async () => {
         const run = await runOf(FIXED);
         await putRunItem(run, "step.failed", { stepId: "T2S1", error: "boom" });
         const departure = { setting: "FDR", value: "0.1", reason: "More genes pass.", clause: "The FDR cut." };
@@ -310,6 +310,57 @@ describe("the wake turn of a run agent", () => {
         const answer = (await itemsOf(stepThread)).find((item) => item.kind === "agent.answer");
         expect(answer?.payload).toMatchObject({ askId: "ask-1", from: runAgentHandleOf(run.runId) });
         expect(answer?.payload.text).toContain("Departure: FDR = 0.1");
+    });
+});
+
+describe("a message to a step that did not start", () => {
+    it("waits in the inbox of the step, and the claim of the step at its start takes it", async () => {
+        const run = await runOf(FIXED);
+        await putRunItem(run, "step.failed", { stepId: "T9S9", error: "boom" });
+
+        await DBOS.retrieveWorkflow(
+            await wakeTurn(run, [
+                callTools(toolCall("q1", "send_to_agent", { to: "T2S1", message: "Also write run_canary.txt with the text STEER-R1." })),
+                reply([text("Queued.")]),
+            ]),
+        ).getResult();
+
+        expect(toolResultsOf(current.calls[1]).q1).toContain("queued_for_start");
+        const stepThread = stepThreadIdOf(run.runThreadId, "T2S1");
+        expect((await itemsOf(stepThread)).map((item) => [item.kind, item.payload.from, item.payload.text])).toEqual([
+            ["agent.message", runAgentHandleOf(run.runId), "Also write run_canary.txt with the text STEER-R1."],
+        ]);
+
+        unwrapOrThrow(await startStepInstance(rig.pool, { runThreadId: run.runThreadId, stepId: "T2S1" }));
+        const begun = await instances.beginTurn(stepThread, `${run.runId}-T2S1`);
+        expect(JSON.stringify(begun.items)).toContain("STEER-R1");
+    });
+
+    it("watches the start of a step that did not start, and does not watch the start of a step that started", async () => {
+        const run = await runOf(FIXED);
+        await putRunItem(run, "step.failed", { stepId: "T9S9", error: "boom" });
+
+        await DBOS.retrieveWorkflow(
+            await wakeTurn(run, [
+                callTools(toolCall("w1", "watch", { step: "T2S1", event: "started" }), toolCall("w2", "watch", { step: "T9S9", event: "started" })),
+                reply([text("Watching.")]),
+            ]),
+        ).getResult();
+
+        const results = toolResultsOf(current.calls[1]);
+        expect(results.w1).toContain('"watching":true');
+        expect(results.w2).toContain("No step of this run has the id T9S9");
+        expect(unwrapOrThrow(await stepWatchersOf(rig.pool, { runId: run.runId, stepId: "T2S1", event: "started" }))).toEqual([run.runThreadId]);
+
+        const started = await runOf(FIXED);
+        await runningStep(started, "T2S1");
+        await putRunItem(started, "step.failed", { stepId: "T9S9", error: "boom" });
+        await DBOS.retrieveWorkflow(
+            await wakeTurn(started, [callTools(toolCall("w3", "watch", { step: "T2S1", event: "started" })), reply([text("Seen.")])]),
+        ).getResult();
+
+        expect(toolResultsOf(current.calls[1]).w3).toContain("The step started already.");
+        expect(unwrapOrThrow(await stepWatchersOf(rig.pool, { runId: started.runId, stepId: "T2S1", event: "started" }))).toEqual([]);
     });
 });
 
