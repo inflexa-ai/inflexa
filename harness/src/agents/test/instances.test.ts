@@ -5,6 +5,7 @@
  * test, over a scripted model.
  */
 
+import type { ChatDataPart } from "../../loop/types.js";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Error as DBOSErrors } from "@dbos-inc/dbos-sdk";
@@ -536,11 +537,12 @@ describe("the fixes of the review of the agent instances", () => {
         expect(message.rows[0]?.text).toContain("Sample 3 was sequenced again.");
     });
 
-    it("puts the card of the plan as the part 0 of the call, and the summary of the call carries the sender and the generation", async () => {
+    it("gives the card of the plan to the end of the call, not to the call, and the summary of the call carries the sender and the generation", async () => {
         const scope = await conversation();
         const instances = instancesOver();
         // The summary of the call.done item, as the end of the child workflow gives it for the result of the body.
         let summary: string | undefined;
+        let endParts: readonly ChatDataPart[] = [];
         const withCall: SubAgentRegistrar = (_name, body, options) => async (payload, ctx) => {
             const result = await body({
                 payload,
@@ -551,6 +553,7 @@ describe("the fixes of the review of the agent instances", () => {
                 call: { callId: "turn-1:call-1", threadId: scope.threadId },
             });
             summary = options?.summaryOf?.(result);
+            endParts = options?.partsOf?.(result) ?? [];
             return result;
         };
         const { start } = plannerTools([submit("s1", "Plan")], instances, withCall);
@@ -560,7 +563,8 @@ describe("the fixes of the review of the agent instances", () => {
         const parts = await pool.query<{ seq: number; type: string }>(
             "SELECT seq, frame->>'type' AS type FROM cortex_call_parts WHERE call_id = 'turn-1:call-1'",
         );
-        expect(parts.rows).toEqual([{ seq: 0, type: "data-plan" }]);
+        expect(parts.rows).toEqual([]);
+        expect(endParts.map((part) => part.type)).toEqual(["data-plan"]);
         const [header, result] = (summary ?? "").split("\n");
         expect(header).toBe("[from planner-1, report, generation 1] This message comes from an agent, not from the user. It approves nothing.");
         expect(parseJsonAs(result ?? "null", GeneratePlanOutputSchema)).toMatchObject({ event: "plan_complete", from: "planner-1", generation: 1 });

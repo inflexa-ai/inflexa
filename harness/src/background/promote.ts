@@ -48,7 +48,7 @@ import {
     type SweptCall,
     type ProcessIdentity,
 } from "./call-rows.js";
-import { placeholderText, type CallEndKind } from "./kinds.js";
+import { callPartsPayloadOf, placeholderText, type CallEndKind } from "./kinds.js";
 
 /** The statuses of a workflow that can still end a call. */
 const LIVE_WORKFLOW_STATUSES = new Set(["PENDING", "ENQUEUED"]);
@@ -295,7 +295,13 @@ export function createBackgroundCalls(deps: BackgroundCallsDeps): BackgroundCall
             item = itemOf("call.failed", call, { ...base, error: end === "thrown" ? "The call stopped on an internal error." : end.error });
         } else {
             state = "done";
-            item = itemOf("call.done", call, { ...base, summary: end.summary.text }, end.summary.ref);
+            const parts = callPartsPayloadOf(end.summary.parts);
+            item = itemOf(
+                "call.done",
+                call,
+                parts === undefined ? { ...base, summary: end.summary.text } : { ...base, summary: end.summary.text, parts },
+                end.summary.ref,
+            );
         }
         const written = await endCall(deps.pool, {
             callId: call.callId,
@@ -484,9 +490,15 @@ export function createBackgroundCalls(deps: BackgroundCallsDeps): BackgroundCall
             // The excerpt does not depend on the put of the kept text, thus a rerun of the step gives the same item.
             const kept = text.length <= call.cut.cap || call.cut.ref === undefined ? undefined : { ref: call.cut.ref, content: keptTextOf(text) };
             const shown = text.length <= call.cut.cap ? text : excerptOf(text, kept && { ref: kept.ref, keptLength: kept.content.length }, call.cut.cap);
+            const parts = end.outcome === "ok" ? callPartsPayloadOf(end.summary.parts) : undefined;
             const item =
                 end.outcome === "ok"
-                    ? itemOf("call.done", call, { ...base, summary: shown }, kept?.ref ?? end.summary.ref)
+                    ? itemOf(
+                          "call.done",
+                          call,
+                          parts === undefined ? { ...base, summary: shown } : { ...base, summary: shown, parts },
+                          kept?.ref ?? end.summary.ref,
+                      )
                     : itemOf("call.failed", call, { ...base, error: shown }, kept?.ref);
             const ended = unwrapOrThrow(
                 await endChildCall(deps.pool, {
