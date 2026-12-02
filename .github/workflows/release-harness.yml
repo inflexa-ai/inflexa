@@ -105,8 +105,10 @@ jobs:
             passed=0
             failed=""
             for name in "${required[@]}"; do
+              # GitHub can leave a finished check at status in_progress with its conclusion
+              # set, so the conclusion decides. It stays null until the check finishes.
               state=$(jq -r --arg n "$name" \
-                '[.[] | select(.name == $n)] | first | if . == null then "absent" elif .status != "completed" then "pending" else .conclusion end' \
+                '[.[] | select(.name == $n)] | first | if . == null then "absent" else (.conclusion // "pending") end' \
                 <<<"$runs")
               case "$state" in
                 success) passed=$((passed + 1)) ;;
