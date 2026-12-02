@@ -10,7 +10,7 @@
  */
 
 import type { ArtifactRecord } from "../execution/artifact-record.js";
-import type { ProvenanceRecord, InputRef, InputSource, Producer } from "./types.js";
+import type { ProvenanceRecord, InputContent, InputRef, InputSource, Producer } from "./types.js";
 
 /** A single observed write from the provenance frame.
  *
@@ -212,16 +212,16 @@ export class ProvenanceCollector {
      * @param relativePath - Path relative to the mount root; or, for a frame
      *   report naming somewhere outside the mount, the verbatim absolute path
      *   (see `stripMountPrefix`)
-     * @param hash - SHA-256 hash of the file content, or null if file no longer exists
+     * @param content - The hash and the size of the bytes that the caller read, or null when the reconcile attests them
      * @param context - Explicit classification context from the caller. When provided,
      *   the collector uses it directly instead of classifying from the path.
      * @returns the tracked ref, or `null` when the caller supplied no context and the
      *   path classifies as inadmissible — an undeclared same-run sibling, which must
      *   not become an attestation target.
      */
-    trackInputAccess(mountPath: string, relativePath: string, hash: string | null, context: InputClassificationContext): InputRef;
-    trackInputAccess(mountPath: string, relativePath: string, hash: string | null): InputRef | null;
-    trackInputAccess(mountPath: string, relativePath: string, hash: string | null, context?: InputClassificationContext): InputRef | null {
+    trackInputAccess(mountPath: string, relativePath: string, content: InputContent | null, context: InputClassificationContext): InputRef;
+    trackInputAccess(mountPath: string, relativePath: string, content: InputContent | null): InputRef | null;
+    trackInputAccess(mountPath: string, relativePath: string, content: InputContent | null, context?: InputClassificationContext): InputRef | null {
         const key = `${mountPath}:${relativePath}`;
         const existing = this.inputAccesses.get(key);
         if (existing) return existing;
@@ -250,12 +250,13 @@ export class ProvenanceCollector {
 
         const ref: InputRef = {
             path: fullPath,
-            hash: hash ?? "",
+            hash: content?.hash ?? "",
             source: classification.source,
             stepId: classification.stepId,
             runId: classification.runId,
             fileId,
         };
+        if (content !== null) ref.size = content.size;
         this.inputAccesses.set(key, ref);
         return ref;
     }

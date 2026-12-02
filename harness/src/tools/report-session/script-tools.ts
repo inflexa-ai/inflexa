@@ -95,9 +95,9 @@ function createReadTableTool(deps: ReportScriptToolsDeps): Tool<z.infer<typeof r
                 signal: ctx.signal,
             });
             if (table.isErr()) return refused(table.error);
-            const { hash, rows, totalRows } = table.value;
+            const { hash, size, rows, totalRows } = table.value;
             if (hash !== entry.hash) return refused(`${path} changed after the session pinned it, thus its bytes are not the evidence of this session`);
-            return ok(withToolCallRecord({ path, columns: table.value.columns, rowCount: rows.length, totalRows, rows }, { reads: [{ path, hash }] }));
+            return ok(withToolCallRecord({ path, columns: table.value.columns, rowCount: rows.length, totalRows, rows }, { reads: [{ path, hash, size }] }));
         },
     });
 }

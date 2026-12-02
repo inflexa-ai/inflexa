@@ -86,6 +86,9 @@ export const InputRefSchema = z.object({
 });
 export type InputRef = z.infer<typeof InputRefSchema>;
 
+/** The SHA-256 hash and the size of the whole bytes of an input, from one read of them. */
+export type InputContent = { readonly hash: string; readonly size: number };
+
 // ── ProvenanceRecord ────────────────────────────────────────────────
 
 /** Provenance record for a single output artifact. */

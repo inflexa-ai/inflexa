@@ -47,7 +47,7 @@ export type ScriptFileEffect = {
 };
 
 export const ScriptFileEffectSchema = z.object({
-    reads: z.array(z.object({ path: z.string(), hash: z.string() })).optional(),
+    reads: z.array(z.object({ path: z.string(), hash: z.string(), size: z.number() })).optional(),
     writes: z.array(z.object({ path: z.string(), hash: z.string(), size: z.number() })).optional(),
 });
 
@@ -174,7 +174,7 @@ export const TABLE_CELL_BUDGET = 500_000;
  * The rows of one table, the columns that they keep, the rows of the whole table, and the hash of the file on disk
  * that held them. A read of an entry names the compressed file, thus its hash is the hash of that file.
  */
-export type TableRows = { readonly hash: string; readonly columns: string[]; readonly rows: Row[]; readonly totalRows: number };
+export type TableRows = { readonly hash: string; readonly size: number; readonly columns: string[]; readonly rows: Row[]; readonly totalRows: number };
 
 /** The line that a script reads for a table over the cell budget, with the ways to read less. */
 function overBudget(path: string, cells: number, budget: number, columns: readonly string[], totalRows: number): string {
@@ -239,7 +239,7 @@ export async function readTableRows(args: {
             return err(overBudget(path, table.cells, table.budget, table.columns, table.totalRows));
         case "rows":
             recordReadBytes(file.size);
-            return ok({ hash, columns: table.columns, rows: table.rows, totalRows: table.totalRows });
+            return ok({ hash, size: file.size, columns: table.columns, rows: table.rows, totalRows: table.totalRows });
         default: {
             const unhandled: never = table;
             throw new Error(`unhandled table decode: ${JSON.stringify(unhandled)}`);
@@ -306,11 +306,11 @@ function createReadTableTool(deps: ReadScriptToolsDeps): Tool<z.infer<typeof rea
                 signal: ctx.signal,
             });
             if (table.isErr()) return refused(table.error);
-            const { hash, rows, totalRows } = table.value;
+            const { hash, size, rows, totalRows } = table.value;
             const { analysisId } = ctx.session.scope;
             const resolved = resolveWorkspacePath({ workspaceRoot: await deps.resolveWorkspaceRoot(analysisId), analysisId, path });
             const relative = resolved.kind === "ok" ? resolved.relative.split("\\").join("/") : path;
-            const effect: ScriptFileEffect = { reads: [{ path: relative, hash }] };
+            const effect: ScriptFileEffect = { reads: [{ path: relative, hash, size }] };
             return ok(withToolCallRecord({ path: relative, columns: table.value.columns, rowCount: rows.length, totalRows, rows }, effect));
         },
     });
@@ -360,7 +360,7 @@ function createListArchiveTool(deps: ReadScriptToolsDeps): Tool<z.infer<typeof l
                 (bytes) => ({ kind: "archive-list", bytes, path, archive: kind }),
             );
             if (listed.isErr()) return refused(listed.error);
-            const { hash } = listed.value.file;
+            const { hash, size } = listed.value.file;
             const { answer } = listed.value;
             if (answer.kind === "entry") {
                 const { refusal } = answer;
@@ -374,7 +374,7 @@ function createListArchiveTool(deps: ReadScriptToolsDeps): Tool<z.infer<typeof l
             const { analysisId } = ctx.session.scope;
             const resolved = resolveWorkspacePath({ workspaceRoot: await deps.resolveWorkspaceRoot(analysisId), analysisId, path });
             const relative = resolved.kind === "ok" ? resolved.relative.split("\\").join("/") : path;
-            const effect: ScriptFileEffect = { reads: [{ path: relative, hash }] };
+            const effect: ScriptFileEffect = { reads: [{ path: relative, hash, size }] };
             return ok(withToolCallRecord({ path: relative, entries: answer.entries }, effect));
         },
     });
@@ -441,7 +441,7 @@ export function createReadPdfTool(deps: ReadScriptToolsDeps): Tool<z.infer<typeo
             );
             if (decoded.isErr()) return refused(decoded.error);
             const { file, answer } = decoded.value;
-            const { hash, archive } = file;
+            const { hash, size, archive } = file;
             if (answer.kind === "entry")
                 return refused(entryRefusal(path, archive?.entry ?? path, PDF_READ_CAP_BYTES, answer.refusal, "an analysis run reads it"));
             if (answer.kind === "unreadable") {
@@ -453,7 +453,7 @@ export function createReadPdfTool(deps: ReadScriptToolsDeps): Tool<z.infer<typeo
             const { analysisId } = ctx.session.scope;
             const resolved = resolveWorkspacePath({ workspaceRoot: await deps.resolveWorkspaceRoot(analysisId), analysisId, path });
             const relative = resolved.kind === "ok" ? resolved.relative.split("\\").join("/") : path;
-            const effect: ScriptFileEffect = { reads: [{ path: relative, hash }] };
+            const effect: ScriptFileEffect = { reads: [{ path: relative, hash, size }] };
             return ok(withToolCallRecord({ path: relative, totalPages: text.totalPages, pages: text.pages }, effect));
         },
     });
@@ -636,7 +636,11 @@ function createExportPdfTool(deps: DocumentToolsDeps): Tool<z.infer<typeof expor
                 }
                 images.set(source, kind === "svg" ? { kind, svg: file.content.toString("utf8") } : { kind, bytes: file.content });
                 const resolved = resolveWorkspacePath({ workspaceRoot, analysisId, path: source });
-                reads.push({ path: resolved.kind === "ok" ? resolved.relative.split("\\").join("/") : source, hash: computeSha256(file.content) });
+                reads.push({
+                    path: resolved.kind === "ok" ? resolved.relative.split("\\").join("/") : source,
+                    hash: computeSha256(file.content),
+                    size: file.content.byteLength,
+                });
             }
             const pdf = await markdownToPdf({ markdown, title, images });
             const write = await deps.scratch.writeDerived({ session: ctx.session, invocationId: ctx.invocationId, name: fileName, content: pdf });
