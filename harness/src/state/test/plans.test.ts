@@ -99,6 +99,14 @@ describe("upsertPlan", () => {
         )._unsafeUnwrap();
         expect(await countPlans(pool, "pln-000000c1")).toBe(1);
     });
+
+    it("persists a plan for an analysis that has no cortex_analysis_state row yet", async () => {
+        const plan = { title: "no-inputs", steps: [{ id: "s1" }] };
+        (await upsertPlan(pool, { planId: "pln-000000d0", analysisId: "analysis-unseeded", plan }))._unsafeUnwrap();
+
+        const loaded = (await loadPlan(pool, "pln-000000d0", { analysisId: "analysis-unseeded" }))._unsafeUnwrap();
+        expect(loaded).toEqual(plan);
+    });
 });
 
 async function seedPlan(pool: Pool, row: { planId: string; analysisId: string; parentPlanId?: string; createdAt: string; plan?: unknown }): Promise<void> {
