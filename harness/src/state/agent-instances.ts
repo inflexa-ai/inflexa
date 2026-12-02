@@ -218,6 +218,45 @@ export function startStepInstance(
     );
 }
 
+/** The count of the messages that wait in the inbox of a step: the messages of the run agent before the start of the step. */
+export function waitingStepMessages(pool: Querier, runThreadId: string, stepId: string): ResultAsync<number, DbError> {
+    return tryQuery("agentInstances.waitingStepMessages", async () => {
+        const { rows } = await pool.query<{ n: string }>(
+            "SELECT count(*) AS n FROM cortex_inbox_items WHERE thread_id = $1 AND kind = 'agent.message' AND state = 'new'",
+            [stepThreadIdOf(runThreadId, stepId)],
+        );
+        return Number(rows[0]?.n ?? 0);
+    });
+}
+
+/**
+ * Remove the messages that wait for a step that never started, and give the ids of those steps. A step that never
+ * started has no thread row, thus the purge of a thread or of an analysis cannot find its inbox.
+ */
+export function dropUnstartedStepMessages(pool: Querier & Connectable, runThreadId: string, stepIds: readonly string[]): ResultAsync<string[], DbError> {
+    const stepOf = new Map(stepIds.map((stepId) => [stepThreadIdOf(runThreadId, stepId), stepId] as const));
+    const threadIds = [...stepOf.keys()];
+    return withTransaction(pool, "agentInstances.dropUnstartedStepMessages", (client) =>
+        tryMutation("agentInstances.dropUnstartedStepMessages.items", async () => {
+            const { rows } = await client.query<{ thread_id: string }>(
+                `DELETE FROM cortex_inbox_items items WHERE items.thread_id = ANY($1::text[])
+                    AND NOT EXISTS (SELECT 1 FROM cortex_analysis_threads threads WHERE threads.thread_id = items.thread_id)
+                  RETURNING items.thread_id`,
+                [threadIds],
+            );
+            return rows;
+        }).andThen((rows) =>
+            tryMutation("agentInstances.dropUnstartedStepMessages.ids", () =>
+                client.query(
+                    `DELETE FROM cortex_inbox_item_ids ids WHERE ids.thread_id = ANY($1::text[])
+                        AND NOT EXISTS (SELECT 1 FROM cortex_analysis_threads threads WHERE threads.thread_id = ids.thread_id)`,
+                    [threadIds],
+                ),
+            ).map(() => [...new Set(rows.map((row) => stepOf.get(row.thread_id) ?? row.thread_id))].sort()),
+        ),
+    );
+}
+
 /** The step instance of a run agent with a step id, or `null` when the step did not start. */
 export function stepInstanceOf(pool: Querier, runThreadId: string, stepId: string): ResultAsync<AgentInstance | null, DbError> {
     return tryQuery("agentInstances.stepOf", async () => {

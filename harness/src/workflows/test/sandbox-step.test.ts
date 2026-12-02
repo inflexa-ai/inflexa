@@ -942,7 +942,7 @@ describe("sandbox-step blocker", () => {
 
 describe("sandbox-step step instance", () => {
     /** The instances of a step whose run agent sent one message that waits at the first boundary after the start. */
-    function instancesWithMessage(message: string): { instances: AgentInstances; claims: string[] } {
+    function instancesWithMessage(message: string, waiting: readonly string[] = []): { instances: AgentInstances; claims: string[] } {
         const claims: string[] = [];
         let sent = false;
         const unused = (): never => {
@@ -958,7 +958,8 @@ describe("sandbox-step step instance", () => {
             endTurn: unused,
             beginTurn: (threadId) => {
                 claims.push(`begin:${threadId}`);
-                return Promise.resolve({ opening: [], items: [], throughSeq: 0 });
+                const items = waiting.map((text) => syntheticUserMessage(text));
+                return Promise.resolve({ opening: items, items, throughSeq: 0 });
             },
             releaseTurn: (threadId) => {
                 claims.push(`release:${threadId}`);
@@ -996,6 +997,22 @@ describe("sandbox-step step instance", () => {
         expect(JSON.stringify(presentAt(calls, 0).prompt)).not.toContain(MESSAGE);
         expect(JSON.stringify(presentAt(calls, 1).prompt)).toContain(MESSAGE);
         expect(claims).toEqual(["begin:step-thread", "release:step-thread"]);
+    });
+
+    it("gives the messages that waited for the start of the step to its first request, after the seed", async () => {
+        const WAITING = "From the run agent: also write run_canary.txt with the text STEER-R1.";
+        const { provider, calls } = scriptedModel([reply([text("done")]), reply([text("## Summary")])]);
+        const { instances } = instancesWithMessage("unused", [WAITING]);
+        const input: SandboxStepInput = { ...usageStepInput(), instance: { threadId: "step-thread", runThreadId: "run-thread", latitude: "fixed" } };
+
+        const result = await runSandboxStepBody(input, { ...usageStepDeps(undefined), provider, services: stepServices([]), instances });
+
+        expect(result.status).toBe("complete");
+        const first = JSON.stringify(presentAt(calls, 0).prompt);
+        expect(first).toContain(WAITING);
+        const seedAt = first.indexOf(JSON.stringify(input.prompt).slice(1, -1));
+        expect(seedAt).toBeGreaterThanOrEqual(0);
+        expect(seedAt).toBeLessThan(first.indexOf(WAITING));
     });
 });
 

@@ -18,16 +18,16 @@ import { makeLocalAuth } from "../../../../auth/local-auth-context.js";
 import { RUN_AGENT_OUTCOME_TOPIC, type RunAgentOutcome } from "../../../../agents/run-agent-turn.js";
 import { runAgentHandleOf } from "../../../../agents/run-agent.js";
 import { withTransaction } from "../../../../lib/db-result.js";
-import { insertRunAgent, runAgentThreadIdOf } from "../../../../state/agent-instances.js";
+import { insertRunAgent, runAgentThreadIdOf, stepThreadIdOf } from "../../../../state/agent-instances.js";
 import { decisionsOf } from "../../../../state/run-decisions.js";
 import { defaultKindRegistry, renderItems } from "../../../../inbox/kinds.js";
-import { takeItems } from "../../../../inbox/items.js";
+import { putItem, takeItems } from "../../../../inbox/items.js";
 import { unwrapOrThrow } from "../../../../lib/result.js";
 import { createWorkingMemory } from "../../../../memory/working-memory.js";
 import { unusedChatProvider } from "../../../../providers/__fixtures__/chat-provider.js";
 import type { AnalysisStep } from "../../../../schemas/workflow-state.js";
 import { insertRun, upsertAnalysis } from "../../../../state/index.js";
-import { subscribeThread, watchStep } from "../../../../state/run-subscriptions.js";
+import { subscribeThread, watchStep, type StepWatchEvent } from "../../../../state/run-subscriptions.js";
 import { stepSummaryPaths } from "../../../../workspace/paths.js";
 import { runExecuteAnalysisBody, type ExecuteAnalysisDeps, type ExecuteAnalysisResult } from "../../../execute-analysis.js";
 import type { SandboxStepInput, SandboxStepResult } from "../../../sandbox-step.js";
@@ -45,7 +45,12 @@ type RunCase = {
     /** What the run agent sends when the steps end. */
     readonly outcome: RunAgentOutcome;
     readonly synthesisEnabled: boolean;
+    /** The dependencies of each step. Absent: none. */
+    readonly dependsOn: Readonly<Record<string, readonly string[]>>;
 };
+
+/** A watch of a test: the thread name, the step, and the event. The thread `run-agent` is the run agent of the run. */
+type TestWatch = { readonly thread: string; readonly step: string; readonly event?: StepWatchEvent };
 
 const cases = new Map<string, RunCase>();
 let rig: DbosTestRig;
@@ -137,8 +142,8 @@ const parent = DBOS.registerWorkflow(
                 planId: input.planId,
                 planSummary: "test plan",
                 threadId: "chat-1",
-                steps: stepIds.map((id) => ({ id, depends_on: [] })),
-                planStepById: Object.fromEntries(stepIds.map((id) => [id, planStep(id)])),
+                steps: stepIds.map((id) => ({ id, depends_on: [...(current.dependsOn[id] ?? [])] })),
+                planStepById: Object.fromEntries(stepIds.map((id) => [id, { ...planStep(id), depends_on: [...(current.dependsOn[id] ?? [])] }])),
                 agentByStepId: Object.fromEntries(stepIds.map((id) => [id, "analyst"])),
                 synthesisEnabled: current.synthesisEnabled,
                 runSession: {
@@ -172,7 +177,12 @@ async function run(
     outcomes: RunCase["outcomes"],
     subscribers: Readonly<Record<string, "wake" | "observe">>,
     agent: { readonly outcome: RunAgentOutcome; readonly synthesisEnabled?: boolean } = { outcome: REPORTED },
-    stepWatches: Readonly<Record<string, string>> = {},
+    stepWatches: readonly TestWatch[] = [],
+    before: {
+        readonly dependsOn?: Readonly<Record<string, readonly string[]>>;
+        /** The messages that the run agent sent to each step before the run started. */
+        readonly messages?: Readonly<Record<string, string>>;
+    } = {},
 ): Promise<RunCase & { runId: string }> {
     const runId = rig.nextWorkflowId(`${prefix}-`);
     const analysisId = `a-${runId}`;
@@ -188,14 +198,29 @@ async function run(
     unwrapOrThrow(await withTransaction(rig.pool, "test.runAgent", (client) => insertRunAgent(client, { runId, analysisId, userId: "u-1" })));
     for (const [threadId, mode] of Object.entries(subscribers))
         unwrapOrThrow(await subscribeThread(rig.pool, { runId, threadId: `${threadId}-${runId}`, mode }));
-    for (const [threadId, stepId] of Object.entries(stepWatches)) unwrapOrThrow(await watchStep(rig.pool, { runId, stepId, threadId: `${threadId}-${runId}` }));
+    const runThreadId = runAgentThreadIdOf(runId);
+    for (const watch of stepWatches)
+        unwrapOrThrow(
+            await watchStep(rig.pool, {
+                runId,
+                stepId: watch.step,
+                threadId: watch.thread === "run-agent" ? runThreadId : `${watch.thread}-${runId}`,
+                event: watch.event ?? "ended",
+            }),
+        );
+    for (const [stepId, message] of Object.entries(before.messages ?? {})) {
+        const threadId = stepThreadIdOf(runThreadId, stepId);
+        const payload = { from: runAgentHandleOf(runId), to: stepId, instance: threadId, generation: 0, text: message, callId: `m-${stepId}` };
+        unwrapOrThrow(await putItem(rig.pool, kinds.itemOf("agent.message", { threadId, source: `thread:${runThreadId}`, payload })));
+    }
     const current: RunCase = {
         analysisId,
         outcomes,
         woken: [],
-        runThreadId: runAgentThreadIdOf(runId),
+        runThreadId,
         outcome: agent.outcome,
         synthesisEnabled: agent.synthesisEnabled ?? false,
+        dependsOn: before.dependsOn ?? {},
     };
     cases.set(runId, current);
     // A run with a synthesis needs the summary of a step on disk.
@@ -234,23 +259,28 @@ describe("the items of the run agent", () => {
 
         const agentItems = await itemsOf(done.runThreadId);
         expect(agentItems.map((item) => [item.kind, item.wake, item.count])).toEqual([
+            ["step.started", false, 1],
+            ["step.started", false, 1],
+            ["step.started", false, 1],
             ["step.submitted", false, 3],
             ["run.steps.ended", true, 1],
         ]);
-        expect(agentItems[1]?.payload).toMatchObject({ runId: done.runId, synthesis: false, summaries: false, failed: [] });
+        expect(agentItems[0]?.payload).toEqual({ runId: done.runId, stepId: "s1", delivered: 0 });
+        expect(agentItems[4]?.payload).toMatchObject({ runId: done.runId, synthesis: false, summaries: false, failed: [], undelivered: [] });
         // No step event reaches the chat: the report of the run agent is its one item.
         const chatItems = await itemsOf(chat);
         expect(chatItems.map((item) => [item.kind, item.wake])).toEqual([["agent.report", true]]);
         expect(chatItems[0]?.payload).toMatchObject({ from: runAgentHandleOf(done.runId), runId: done.runId });
         expect(chatItems[0]?.payload.text).toEqual(expect.stringContaining("412 genes"));
-        // The submits wake nothing: the run agent wakes once, at the end of the steps, and the chat wakes once for the report.
+        // The starts and the submits wake nothing: the run agent wakes once, at the end of the steps, and the chat wakes once for the report.
         expect(done.woken).toEqual([done.runThreadId, chat]);
 
         const taken = unwrapOrThrow(await takeItems(rig.pool, done.runThreadId, { turnId: "turn-1", step: "opening" }));
         const rendered = renderItems(kinds, taken).map((item) => item.text);
-        expect(rendered[0]).toContain(`[run ${done.runId}] A step submitted its summary.`);
-        expect(rendered[0]).toContain("(This notification occurred 3 times.)");
-        expect(rendered[1]).toContain("This run has no synthesis. End the run with report");
+        expect(rendered[0]).toContain(`[run ${done.runId} step s1 started] The step started.`);
+        expect(rendered[3]).toContain(`[run ${done.runId}] A step submitted its summary.`);
+        expect(rendered[3]).toContain("(This notification occurred 3 times.)");
+        expect(rendered[4]).toContain("This run has no synthesis. End the run with report");
     });
 
     it("wakes the run agent for a reported blocker, and gives an observer the report with no wake", async () => {
@@ -267,7 +297,9 @@ describe("the items of the run agent", () => {
     });
 
     it("puts the end of a watched step into the watching thread, and wakes it", async () => {
-        const watched = await run("step-watch", { s1: "complete", s2: "blocked" }, { chat: "wake" }, { outcome: REPORTED }, { watcher: "s2" });
+        const watched = await run("step-watch", { s1: "complete", s2: "blocked" }, { chat: "wake" }, { outcome: REPORTED }, [
+            { thread: "watcher", step: "s2" },
+        ]);
         const watcher = `watcher-${watched.runId}`;
 
         const items = await itemsOf(watcher);
@@ -276,6 +308,55 @@ describe("the items of the run agent", () => {
         expect(watched.woken).toContain(watcher);
         // A subscription of the run gives no step event.
         expect((await itemsOf(`chat-${watched.runId}`)).map((item) => item.kind)).toEqual(["agent.report"]);
+    });
+
+    it("puts the start of a watched step into the watching thread, and wakes it", async () => {
+        const watched = await run("start-watch", { s1: "complete" }, { chat: "wake" }, { outcome: REPORTED }, [
+            { thread: "watcher", step: "s1", event: "started" },
+        ]);
+        const watcher = `watcher-${watched.runId}`;
+
+        expect((await itemsOf(watcher)).map((item) => [item.kind, item.wake, item.payload])).toEqual([
+            ["step.started", true, { runId: watched.runId, stepId: "s1" }],
+        ]);
+        expect(watched.woken).toContain(watcher);
+    });
+
+    it("wakes the run agent at the start of a step that it watches, with one item of the start", async () => {
+        const watched = await run("agent-start-watch", { s1: "complete", s2: "complete" }, { chat: "wake" }, { outcome: REPORTED }, [
+            { thread: "run-agent", step: "s2", event: "started" },
+        ]);
+
+        const starts = (await itemsOf(watched.runThreadId)).filter((item) => item.kind === "step.started");
+        expect(starts.map((item) => [item.payload.stepId, item.wake])).toEqual([
+            ["s1", false],
+            ["s2", true],
+        ]);
+        // The start of s2 and the end of the steps each wake the run agent.
+        expect(watched.woken.filter((threadId) => threadId === watched.runThreadId)).toHaveLength(2);
+    });
+
+    it("counts the messages that waited for the start of a step, and drops and reports the messages of a step that never started", async () => {
+        const steered = await run("queued", { s1: "blocked", s2: "complete" }, { chat: "wake" }, { outcome: REPORTED }, [], {
+            dependsOn: { s2: ["s1"] },
+            messages: { s1: "Also write qc_rule_choice.txt.", s2: "Also write run_canary.txt." },
+        });
+
+        const agentItems = await itemsOf(steered.runThreadId);
+        expect(agentItems.find((item) => item.kind === "step.started")?.payload).toEqual({ runId: steered.runId, stepId: "s1", delivered: 1 });
+        expect(agentItems.filter((item) => item.kind === "step.started")).toHaveLength(1);
+        expect(agentItems.find((item) => item.kind === "run.steps.ended")?.payload).toMatchObject({ failed: ["s1", "s2"], undelivered: ["s2"] });
+        // The message of the step that started stays in its inbox for its turn. The message of s2 is gone with its id.
+        const s2Thread = stepThreadIdOf(steered.runThreadId, "s2");
+        expect(await itemsOf(stepThreadIdOf(steered.runThreadId, "s1"))).toHaveLength(1);
+        expect(await itemsOf(s2Thread)).toEqual([]);
+        const ids = await rig.pool.query("SELECT 1 FROM cortex_inbox_item_ids WHERE thread_id = $1", [s2Thread]);
+        expect(ids.rows).toEqual([]);
+
+        const taken = unwrapOrThrow(await takeItems(rig.pool, steered.runThreadId, { turnId: "turn-1", step: "opening" }));
+        const rendered = renderItems(kinds, taken).map((item) => item.text);
+        expect(rendered.find((line) => line.includes("step s1 started"))).toContain("It got the message that waited for its start.");
+        expect(rendered.at(-1)).toContain("Your messages to steps that did not start reached no step: s2.");
     });
 
     it("fails the run when the run agent failed, and puts run.failed that names the run agent", async () => {
