@@ -405,7 +405,9 @@ describe("the progress", () => {
         serve("ftp.ebi.ac.uk/b.txt", "bb");
         const lines = await progressOf(["https://ftp.ebi.ac.uk/a.txt", "https://ftp.ebi.ac.uk/b.txt"], false, () => 0);
         expect(lines).toEqual([
+            { id: "progress-test-tool-call", toolUseId: "test-tool-call", text: "Requesting a.txt, file 1 of 2" },
             { id: "progress-test-tool-call", toolUseId: "test-tool-call", text: "a.txt: 0 B of 1 B, file 1 of 2" },
+            { id: "progress-test-tool-call", toolUseId: "test-tool-call", text: "Requesting b.txt, file 2 of 2" },
             { id: "progress-test-tool-call", toolUseId: "test-tool-call", text: "b.txt: 0 B of 2 B, file 2 of 2" },
         ]);
     });
@@ -414,11 +416,16 @@ describe("the progress", () => {
         serve("ftp.ebi.ac.uk/big.txt", "x".repeat(4096));
         let clock = 0;
         const lines = await progressOf(["https://ftp.ebi.ac.uk/big.txt"], false, () => (clock += 2_500));
-        expect(lines[0]?.text).toBe("big.txt: 0 B of 4.0 KB");
+        expect(lines[1]?.text).toBe("big.txt: 0 B of 4.0 KB");
         expect(lines.at(-1)?.text).toBe("big.txt: 4.0 KB of 4.0 KB");
         serve("ftp.ebi.ac.uk/same.txt", "x".repeat(4096));
         const still = await progressOf(["https://ftp.ebi.ac.uk/same.txt"], false, () => 0);
-        expect(still.map((line) => line.text)).toEqual(["same.txt: 0 B of 4.0 KB"]);
+        expect(still.map((line) => line.text)).toEqual(["Requesting same.txt", "same.txt: 0 B of 4.0 KB"]);
+    });
+
+    test("a file that the server does not have gives a line at its request, and a line at the read of its folder", async () => {
+        const lines = await progressOf(["https://ftp.ebi.ac.uk/gone.txt"], false, () => 0);
+        expect(lines.map((line) => line.text)).toEqual(["Requesting gone.txt", "gone.txt is missing: reading its folder"]);
     });
 
     test("an extraction gives its own line", async () => {
