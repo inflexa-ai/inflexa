@@ -39,15 +39,24 @@ export function isRunAgentHandle(handle: string): boolean {
     return handle.startsWith(RUN_AGENT_HANDLE_PREFIX);
 }
 
-const REPORT_HEADER_START = '<from agent="';
-const REPORT_HEADER_KIND = '" kind="report"';
+/** The opening of the tag of a report, and of the header of a report that a transcript stored before the tag. */
+const REPORT_HEADS = [
+    { start: '<from agent="', end: '" kind="report"' },
+    { start: "[from ", end: ", report" },
+] as const;
 
-/** The handle of the agent whose report a text carries, from the tag of the report, for example `<from agent="planner-2" kind="report" generation="1">`. */
+/**
+ * The handle of the agent whose report a text carries, from the tag of the report, for example
+ * `<from agent="planner-2" kind="report" generation="1">`, or from the header `[from planner-2, report, generation 1]` of a stored report.
+ */
 export function reporterOf(text: string): string | undefined {
-    const start = text.indexOf(REPORT_HEADER_START);
-    if (start === -1) return undefined;
-    const end = text.indexOf(REPORT_HEADER_KIND, start);
-    return end === -1 ? undefined : text.slice(start + REPORT_HEADER_START.length, end);
+    for (const head of REPORT_HEADS) {
+        const start = text.indexOf(head.start);
+        if (start === -1) continue;
+        const end = text.indexOf(head.end, start);
+        if (end !== -1) return text.slice(start + head.start.length, end);
+    }
+    return undefined;
 }
 
 /** How long an idle agent stays in the rail after the newest activity of the agents of the thread. */
