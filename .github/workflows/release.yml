@@ -30,15 +30,135 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # hdiutil exists only on macOS, thus a macOS job builds the DMG of the launcher. The
-  # repository is public, so the GitHub-hosted macOS runner costs nothing. The job has no
-  # gate: it runs only when this workflow runs, and the release job uses its DMG only when the
-  # gate opens.
+  # The macOS job builds the native launcher, signs and notarizes it, and puts it in the DMG. The
+  # repository is public, so the GitHub-hosted macOS runner costs nothing. The job runs only when
+  # this workflow runs, and the release job uses its DMG only when the gate of the release opens.
+  #
+  # Without the signing secrets, the job signs ad hoc and skips the notary service, so the job
+  # stays green before the Developer ID exists. The step "Find the signing secrets" also skips the
+  # notary service on a push of a released version. With the secrets, the job obeys Apple's
+  # distribution steps (https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution):
+  # Developer ID, hardened runtime, secure timestamp, no --deep, notarize, staple. The app gets
+  # its own ticket before it goes into the DMG, so that the copy in Applications carries a ticket
+  # for an offline first start.
   launcher:
     runs-on: macos-latest
-    timeout-minutes: 10
+    # Each notarization round waits up to 45 minutes.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+
+      - name: Find the signing secrets
+        id: signing
+        env:
+          P12: ${{ secrets.MACOS_DEVELOPER_ID_P12 }}
+          P12_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_P12_PASSWORD }}
+          KEY_P8: ${{ secrets.NOTARY_API_KEY_P8 }}
+          KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}
+          ISSUER_ID: ${{ secrets.NOTARY_API_ISSUER_ID }}
+        run: |
+          count=0
+          for value in "$P12" "$P12_PASSWORD" "$KEY_P8" "$KEY_ID" "$ISSUER_ID"; do
+            [ -z "$value" ] || count=$((count + 1))
+          done
+          # A push of a version that already has a tag releases nothing, thus it does not wait for
+          # the notary service. A dispatch always signs, so that the maintainers can do a test of
+          # the signing path before a release.
+          version=$(jq -r .version cli/package.json)
+          case "$count" in
+            5)
+              if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] &&
+                git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null; then
+                echo "::notice::v$version is already released: the launcher is signed ad hoc and not notarized"
+                echo "sign=false" >> "$GITHUB_OUTPUT"
+              else
+                echo "sign=true" >> "$GITHUB_OUTPUT"
+              fi
+              ;;
+            0)
+              echo "::notice::No signing secrets: the launcher is signed ad hoc and not notarized"
+              echo "sign=false" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "::error::Only $count of the 5 signing secrets are set"
+              exit 1
+              ;;
+          esac
+
+      - name: Test the macOS launcher
+        run: swift test --package-path cli/launcher/macos
+
+      # One build for each architecture and lipo give a universal binary, because install.sh also
+      # installs inflexa on an Intel Mac. The app gets the install.sh of the release commit, so it
+      # never runs a script that it downloads.
+      - name: Build the app of the macOS launcher
+        run: |
+          pkg=cli/launcher/macos
+          app="$RUNNER_TEMP/Inflexa Pro.app"
+          for arch in arm64 x86_64; do
+            swift build -c release --package-path "$pkg" --triple "$arch-apple-macosx" --product InflexaPro
+          done
+          ditto "$pkg/Inflexa Pro.app" "$app"
+          mkdir -p "$app/Contents/MacOS"
+          lipo -create -output "$app/Contents/MacOS/inflexa-pro" \
+            "$pkg/.build/arm64-apple-macosx/release/InflexaPro" \
+            "$pkg/.build/x86_64-apple-macosx/release/InflexaPro"
+          test "$(lipo -archs "$app/Contents/MacOS/inflexa-pro")" = "x86_64 arm64"
+          cp install.sh "$app/Contents/Resources/install.sh"
+          version=$(jq -r .version cli/package.json)
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" -c "Set :CFBundleVersion $version" "$app/Contents/Info.plist"
+
+      # The certificate goes into a keychain that only this job uses, and the last step deletes it:
+      # https://docs.github.com/en/actions/use-cases-and-examples/deploying/installing-an-apple-certificate-on-macos-runners-for-xcode-development
+      - name: Prepare the signing keychain
+        if: steps.signing.outputs.sign == 'true'
+        env:
+          P12: ${{ secrets.MACOS_DEVELOPER_ID_P12 }}
+          P12_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_P12_PASSWORD }}
+          KEY_P8: ${{ secrets.NOTARY_API_KEY_P8 }}
+        run: |
+          umask 077
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password=$(openssl rand -base64 32)
+          base64 --decode <<<"$P12" > "$RUNNER_TEMP/developer-id.p12"
+          printf '%s\n' "$KEY_P8" > "$RUNNER_TEMP/notary-key.p8"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/developer-id.p12" -P "$P12_PASSWORD" -f pkcs12 -k "$keychain" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain"
+          rm "$RUNNER_TEMP/developer-id.p12"
+          security find-identity -v -p codesigning "$keychain" | grep -q '"Developer ID Application: '
+
+      # The app has one code item, its main executable, thus one codesign of the bundle signs it.
+      # The hardened runtime takes no entitlement: the launcher uses no JIT and loads no library.
+      - name: Sign the app of the macOS launcher
+        env:
+          SIGN: ${{ steps.signing.outputs.sign }}
+        run: |
+          app="$RUNNER_TEMP/Inflexa Pro.app"
+          if [ "$SIGN" = true ]; then
+            codesign -s "Developer ID Application" --keychain "$RUNNER_TEMP/signing.keychain-db" -f --timestamp -o runtime "$app"
+          else
+            codesign -s - -f -o runtime "$app"
+          fi
+          codesign --verify --strict --verbose=2 "$app"
+          info=$(codesign -dvv "$app" 2>&1)
+          echo "$info"
+          grep -q 'flags=.*runtime' <<<"$info"
+
+      - name: Notarize and staple the app of the macOS launcher
+        if: steps.signing.outputs.sign == 'true'
+        env:
+          NOTARY_API_KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}
+          NOTARY_API_ISSUER_ID: ${{ secrets.NOTARY_API_ISSUER_ID }}
+        run: |
+          app="$RUNNER_TEMP/Inflexa Pro.app"
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/app.zip"
+          NOTARY_KEY="$RUNNER_TEMP/notary-key.p8" cli/launcher/macos/notarize.sh "$RUNNER_TEMP/app.zip"
+          xcrun stapler staple "$app"
+          xcrun stapler validate "$app"
 
       # The Applications link lets the person drag the app into Applications from the opened
       # DMG. Finder shows .VolumeIcon.icns only when the volume root has the custom-icon flag
@@ -64,8 +184,7 @@ jobs:
           rw="$RUNNER_TEMP/rw.dmg"
           mnt="$RUNNER_TEMP/rw"
           mkdir -p "$stage" "$mnt"
-          cp -R "cli/launcher/macos/Inflexa Pro.app" "$stage/"
-          cp install.sh "$stage/Inflexa Pro.app/Contents/Resources/install.sh"
+          ditto "$RUNNER_TEMP/Inflexa Pro.app" "$stage/Inflexa Pro.app"
           cp cli/launcher/macos/VolumeIcon.icns "$stage/.VolumeIcon.icns"
           ln -s /Applications "$stage/Applications"
           hdi create -ov -volname "Inflexa Pro" -srcfolder "$stage" -format UDRW "$rw"
@@ -73,23 +192,59 @@ jobs:
           xattr -wx com.apple.FinderInfo 0000000000000000040000000000000000000000000000000000000000000000 "$mnt"
           hdi detach "$mnt"
           hdi convert "$rw" -format UDZO -ov -o "$RUNNER_TEMP/Inflexa-Pro-macOS.dmg"
+          hdiutil verify "$RUNNER_TEMP/Inflexa-Pro-macOS.dmg"
 
-      # The release ships this image as it is, thus the job opens it and makes sure that the
-      # app script is executable, the app holds install.sh and its icon, the Applications link is
-      # there, and the volume has its icon and the custom-icon flag.
+      - name: Sign, notarize, and staple the DMG of the macOS launcher
+        if: steps.signing.outputs.sign == 'true'
+        env:
+          NOTARY_API_KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}
+          NOTARY_API_ISSUER_ID: ${{ secrets.NOTARY_API_ISSUER_ID }}
+        run: |
+          dmg="$RUNNER_TEMP/Inflexa-Pro-macOS.dmg"
+          codesign -s "Developer ID Application" --keychain "$RUNNER_TEMP/signing.keychain-db" --timestamp -i ai.inflexa.pro-launcher.dmg "$dmg"
+          NOTARY_KEY="$RUNNER_TEMP/notary-key.p8" cli/launcher/macos/notarize.sh "$dmg"
+          xcrun stapler staple "$dmg"
+          xcrun stapler validate "$dmg"
+
+      # The release ships this image as it is, thus the job opens it and makes sure that the app is
+      # a universal binary with a valid signature, the app holds install.sh and its icon, the
+      # Applications link is there, and the volume has its icon and the custom-icon flag. With the
+      # secrets, Gatekeeper must also accept the app and the DMG as notarized.
       # The job does not detach the image: the runner is discarded, and the upload reads the
       # image file. A detach right after the attach fails now and then with "Resource busy".
       - name: Check the DMG of the macOS launcher
+        env:
+          SIGN: ${{ steps.signing.outputs.sign }}
         run: |
+          dmg="$RUNNER_TEMP/Inflexa-Pro-macOS.dmg"
           mnt="$RUNNER_TEMP/mnt"
+          app="$mnt/Inflexa Pro.app"
           mkdir -p "$mnt"
-          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$RUNNER_TEMP/Inflexa-Pro-macOS.dmg"
-          test -x "$mnt/Inflexa Pro.app/Contents/MacOS/inflexa-pro"
-          test -f "$mnt/Inflexa Pro.app/Contents/Resources/install.sh"
-          test -f "$mnt/Inflexa Pro.app/Contents/Resources/AppIcon.icns"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg"
+          test -x "$app/Contents/MacOS/inflexa-pro"
+          test "$(lipo -archs "$app/Contents/MacOS/inflexa-pro")" = "x86_64 arm64"
+          test "$(vtool -show-build "$app/Contents/MacOS/inflexa-pro" | grep -c 'minos 13.0')" = 2
+          codesign --verify --strict --verbose=2 "$app"
+          test -f "$app/Contents/Resources/install.sh"
+          test -f "$app/Contents/Resources/AppIcon.icns"
           test "$(readlink "$mnt/Applications")" = /Applications
           test -f "$mnt/.VolumeIcon.icns"
           test "$(xattr -px com.apple.FinderInfo "$mnt" | tr -d ' \n' | cut -c17-18)" = 04
+          if [ "$SIGN" = true ]; then
+            xcrun stapler validate "$app"
+            app_check=$(spctl -a -t exec -vv "$app" 2>&1)
+            dmg_check=$(spctl -a -t open --context context:primary-signature -vv "$dmg" 2>&1)
+            echo "$app_check"
+            echo "$dmg_check"
+            grep -q 'source=Notarized Developer ID' <<<"$app_check"
+            grep -q 'source=Notarized Developer ID' <<<"$dmg_check"
+          fi
+
+      - name: Delete the signing keychain
+        if: always() && steps.signing.outputs.sign == 'true'
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+          rm -f "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/notary-key.p8"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -248,8 +403,8 @@ jobs:
           name: launcher-dmg
           path: cli/dist
 
-      # The launcher is not signed or notarized, thus SHA256SUMS and the provenance below are
-      # the proof of its origin.
+      # Without the signing secrets, the launcher has no Developer ID, thus SHA256SUMS and the
+      # provenance below are the proof of its origin.
       - name: Generate checksums
         if: steps.gate.outputs.release == 'true'
         working-directory: cli/dist

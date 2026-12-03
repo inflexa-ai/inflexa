@@ -1,3 +1,6 @@
 # Build-time embedded artifacts cached by scripts/build.ts: the pinned llama-server release archives and
 # the bge-small embedding-model GGUF. Downloaded on demand (hash-verified against the vendored pins), never committed.
 .llama-cache/
+
+# The SwiftPM build of the macOS launcher.
+launcher/macos/.build/
