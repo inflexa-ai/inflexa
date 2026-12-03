@@ -860,6 +860,31 @@ payload carries `replay: false`. The script then reports it as skipped, and not
 as drift. The script runs on demand, never in CI. As a result the offline suite
 stays offline.
 
+## The published surface is a contract
+
+An embedder imports the published package at its own pin, and the harness cannot
+see the code of an embedder. Thus each shape that an embedder reads is a
+contract. The surface has these parts:
+
+- the front door `src/index.ts`, and the interfaces that an embedder realizes
+  (see "Public interface")
+- each deep subpath that an embedder imports
+- the wire contracts under `src/contracts/`, which a client reads from a stream
+- the provenance records under `src/provenance/`, which the artifact registry of
+  an embedder translates
+- the `cortex_*` tables and their accessors under `src/state/`.
+
+When a change alters a shape of this surface, obey these steps:
+
+- If a field becomes optional, or a value becomes absent on some path, treat the
+  change as breaking. An embedder can refuse a value without the field.
+- Make sure that each path that produces the value sets it. A type that lets a
+  field be absent does not prove that a consumer accepts its absence.
+- Do a test with the real output of the producer, not with a fixture that you
+  write by hand.
+- Name the change of the contract in the pull request, thus each embedder can
+  find it before it moves its pin.
+
 ## References
 
 - **Context glossary**: [`CONTEXT.md`](CONTEXT.md) — the operative domain language
