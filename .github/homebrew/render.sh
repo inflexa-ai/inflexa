@@ -8,9 +8,8 @@
 # Binary hashes come from the release's own SHA256SUMS — the file the release
 # workflow generated and attested — never recomputed from re-downloaded
 # binaries, so the formula pins exactly what that workflow built.
-# THIRD-PARTY-NOTICES.txt is the one asset SHA256SUMS does not cover (the
-# release job only sums inflexa-*), so its hash is computed here from the
-# downloaded copy.
+# SHA256SUMS does not cover THIRD-PARTY-NOTICES.txt (refer to the checksum
+# step of release.yml), so its hash is computed here from the downloaded copy.
 set -euo pipefail
 
 version="$1"

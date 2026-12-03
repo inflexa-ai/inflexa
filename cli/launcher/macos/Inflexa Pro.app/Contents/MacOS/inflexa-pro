@@ -1,0 +1,83 @@
+#!/bin/bash
+# The Inflexa Pro launcher for macOS: find inflexa, install it when it is missing, then run
+# `inflexa gui`. A failed step shows its output in a dialog, because the person who opens this
+# app sees no terminal.
+#
+# The script runs main only when bash executes it. A test sources it, replaces the dialog
+# functions and the variables, and calls main.
+set -uo pipefail
+
+# Finder starts an app with PATH=/usr/bin:/bin:/usr/sbin:/sbin. These folders go before it, in
+# the order of the search: the default folder of install.sh, then Homebrew. The server that
+# `inflexa gui` starts inherits the same PATH, so it also finds a container runtime in these
+# folders.
+search_dirs="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"
+
+# The release copies the install.sh of its own commit here, so the app never runs a script that
+# it downloads.
+installer="$(dirname "${BASH_SOURCE[0]}")/../Resources/install.sh"
+
+# The output goes to osascript as an argument, never as script text, so no quote in it can
+# change the AppleScript.
+show_error() {
+  /usr/bin/osascript - "$1" "$2" >/dev/null 2>&1 <<'APPLESCRIPT'
+on run argv
+  activate
+  display dialog (item 2 of argv) with title ("Inflexa Pro: " & (item 1 of argv)) buttons {"OK"} default button 1 with icon stop
+end run
+APPLESCRIPT
+}
+
+# exec makes the pid of the background job the pid of the dialog, so that a kill closes it.
+# Hide closes only the window. The install and the start continue.
+progress_window() {
+  exec /usr/bin/osascript -e 'activate' \
+    -e 'display dialog "Inflexa Pro starts. The first start installs Inflexa, and it can take some minutes." with title "Inflexa Pro" buttons {"Hide"} with icon note' \
+    >/dev/null 2>&1
+}
+
+# After Hide, bash reaps the window, and its pid can go to a different process. Thus the kill
+# goes only to a pid that the job table shows as a running job of this script.
+close_window() {
+  if jobs -pr | grep -qx "$window_pid"; then
+    kill "$window_pid" 2>/dev/null
+    wait "$window_pid" 2>/dev/null
+  fi
+}
+
+fail() {
+  close_window
+  show_error "$1" "$2"
+  exit 1
+}
+
+# The output becomes an exec argument of osascript. An argument near the argv limit (about 1 MiB)
+# stops the exec, thus the dialog gets the last 4 KiB, and of those the last 20 lines. osascript
+# also refuses an argument that is not valid UTF-8 (error -1700), thus iconv drops those bytes,
+# also a character that the byte cut divided, and keeps the rest.
+log_tail() {
+  tail -c 4096 "$log" | tail -n 20 | /usr/bin/iconv -c -f UTF-8 -t UTF-8
+}
+
+main() {
+  PATH="$search_dirs:$PATH"
+  export PATH
+  progress_window &
+  window_pid=$!
+  log=$(mktemp "${TMPDIR:-/tmp}/inflexa-pro.XXXXXX") || fail "Start" "The app cannot make a temporary file."
+  trap 'close_window; rm -f "$log"' EXIT
+
+  if ! command -v inflexa >/dev/null; then
+    /bin/bash "$installer" >"$log" 2>&1 ||
+      fail "Install" "The install of Inflexa failed:"$'\n\n'"$(log_tail)"
+    command -v inflexa >/dev/null ||
+      fail "Install" "The install ended, but Inflexa is not in $search_dirs."$'\n\n'"$(log_tail)"
+  fi
+
+  inflexa gui >"$log" 2>&1 ||
+    fail "Open" "Inflexa could not open Inflexa Pro:"$'\n\n'"$(log_tail)"
+}
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  main "$@"
+fi

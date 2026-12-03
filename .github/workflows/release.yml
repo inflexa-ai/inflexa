@@ -30,7 +30,61 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # hdiutil exists only on macOS, thus a macOS job builds the DMG of the launcher. The
+  # repository is public, so the GitHub-hosted macOS runner costs nothing. The job has no
+  # gate: it runs only when this workflow runs, and the release job uses its DMG only when the
+  # gate opens.
+  launcher:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+
+      # The Applications link lets the person drag the app into Applications from the opened
+      # DMG. On GitHub macOS runners, hdiutil create fails now and then with "Resource busy"
+      # (actions/runner-images#7522), thus the step tries again on that error only.
+      - name: Build the DMG of the macOS launcher
+        run: |
+          stage="$RUNNER_TEMP/dmg"
+          dmg="$RUNNER_TEMP/Inflexa-Pro-macOS.dmg"
+          mkdir -p "$stage"
+          cp -R "cli/launcher/macos/Inflexa Pro.app" "$stage/"
+          mkdir -p "$stage/Inflexa Pro.app/Contents/Resources"
+          cp install.sh "$stage/Inflexa Pro.app/Contents/Resources/install.sh"
+          ln -s /Applications "$stage/Applications"
+          for attempt in 1 2 3 4 5; do
+            out=$(hdiutil create -ov -volname "Inflexa Pro" -srcfolder "$stage" -format UDZO "$dmg" 2>&1) && break
+            echo "$out"
+            case "$out" in
+              *"Resource busy"*) ;;
+              *) exit 1 ;;
+            esac
+            [ "$attempt" -lt 5 ] || exit 1
+            sleep $((attempt * 5))
+          done
+
+      # The release ships this image as it is, thus the job opens it and makes sure that the
+      # app script is executable, the app holds install.sh, and the Applications link is there.
+      # The job does not detach the image: the runner is discarded, and the upload reads the
+      # image file. A detach right after the attach fails now and then with "Resource busy".
+      - name: Check the DMG of the macOS launcher
+        run: |
+          mnt="$RUNNER_TEMP/mnt"
+          mkdir -p "$mnt"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$RUNNER_TEMP/Inflexa-Pro-macOS.dmg"
+          test -x "$mnt/Inflexa Pro.app/Contents/MacOS/inflexa-pro"
+          test -f "$mnt/Inflexa Pro.app/Contents/Resources/install.sh"
+          test "$(readlink "$mnt/Applications")" = /Applications
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: launcher-dmg
+          path: ${{ runner.temp }}/Inflexa-Pro-macOS.dmg
+          if-no-files-found: error
+          compression-level: 0
+
   release:
+    needs: launcher
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -172,10 +226,19 @@ jobs:
           INFLEXA_API_ORIGIN: ${{ vars.INFLEXA_API_ORIGIN }}
         run: bun run build:all
 
+      - name: Get the DMG of the macOS launcher
+        if: steps.gate.outputs.release == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: launcher-dmg
+          path: cli/dist
+
+      # The launcher is not signed or notarized, thus SHA256SUMS and the provenance below are
+      # the proof of its origin.
       - name: Generate checksums
         if: steps.gate.outputs.release == 'true'
         working-directory: cli/dist
-        run: sha256sum inflexa-* > SHA256SUMS
+        run: sha256sum inflexa-* Inflexa-Pro-macOS.dmg > SHA256SUMS
 
       # The SSG-neutral CLI reference package the website consumes (manifest.json +
       # CommonMark pages — see the cli-reference-docs spec). The lint job already ran
@@ -214,15 +277,17 @@ jobs:
       - uses: actions/attest-build-provenance@0f67c3f4856b2e3261c31976d6725780e5e4c373 # v4.1.1
         if: steps.gate.outputs.release == 'true'
         with:
-          subject-path: cli/dist/inflexa-*
+          subject-path: |
+            cli/dist/inflexa-*
+            cli/dist/Inflexa-Pro-macOS.dmg
 
       # Signed SBOM attestations: each binary carries the CycloneDX SBOM that
       # scripts/build.ts wrote for it and baked into it (`inflexa sbom` reads
       # the baked copy). A user verifies one with `gh attestation verify
       # <binary> --repo inflexa-ai/inflexa --predicate-type
       # https://cyclonedx.org/bom`. The SBOM files are named sbom-*, not
-      # inflexa-*, thus the checksum, provenance, and channel globs above
-      # stay on the binaries.
+      # inflexa-*, thus the checksum and provenance lists above and the
+      # channel globs do not include them.
       - name: Attest the SBOM of inflexa-darwin-arm64
         if: steps.gate.outputs.release == 'true'
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
@@ -292,7 +357,7 @@ jobs:
             --target "$GITHUB_SHA" \
             --title "v$VERSION" \
             --generate-notes \
-            dist/inflexa-* dist/SHA256SUMS dist/SHA256SUMS.sig dist/SHA256SUMS.pem dist/THIRD-PARTY-NOTICES.txt dist/sbom-*.cdx.json dist/cli-docs.tar.gz
+            dist/inflexa-* dist/SHA256SUMS dist/SHA256SUMS.sig dist/SHA256SUMS.pem dist/THIRD-PARTY-NOTICES.txt dist/sbom-*.cdx.json dist/cli-docs.tar.gz dist/Inflexa-Pro-macOS.dmg
           gh release edit "v$VERSION" --draft=false
 
       # Downstream distribution runs as separate dispatched workflows

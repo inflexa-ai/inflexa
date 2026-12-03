@@ -117,7 +117,7 @@ brew install inflexa-ai/tap/inflexa
 ```
 
 <details>
-<summary>Other install options: script, Windows, npm, binary</summary>
+<summary>Other install options: script, Windows, npm, binary, macOS app</summary>
 
 macOS or Linux, without Homebrew. The script makes sure that the checksum is correct, then installs to `~/.local/bin`:
 
@@ -138,6 +138,10 @@ npm install -g @inflexa-ai/inflexa
 ```
 
 To install by hand, download a binary from the [latest release](https://github.com/inflexa-ai/inflexa/releases/latest).
+
+macOS app. Download `Inflexa-Pro-macOS.dmg` from the [latest release](https://github.com/inflexa-ai/inflexa/releases/latest). Open the DMG, and drag Inflexa Pro to Applications. If the Mac has no `inflexa`, the app installs it. Then the app opens Inflexa Pro.
+
+Inflexa does not sign or notarize the app. To make sure that the DMG comes from the release workflow, run `gh attestation verify Inflexa-Pro-macOS.dmg --repo inflexa-ai/inflexa`. Then at the first open, use System Settings > Privacy & Security > Open Anyway.
 
 </details>
 
