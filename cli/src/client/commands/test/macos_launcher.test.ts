@@ -365,4 +365,12 @@ describe("macos-launcher: the app bundle", () => {
     test("the launcher script is executable, because macOS cannot start the app without the bit", () => {
         expect(statSync(SCRIPT).mode & 0o111).toBe(0o111);
     });
+
+    test("scenario: the app bundle names an icon that exists — CFBundleIconFile is AppIcon, and Contents/Resources/AppIcon.icns is an icns file", () => {
+        const contents = join(SCRIPT, "..", "..");
+        const plist = readFileSync(join(contents, "Info.plist"), "utf8");
+
+        expect(plist.match(/<key>CFBundleIconFile<\/key>\s*<string>([^<]*)<\/string>/)?.[1]).toBe("AppIcon");
+        expect(readFileSync(join(contents, "Resources", "AppIcon.icns")).subarray(0, 4).toString("latin1")).toBe("icns");
+    });
 });
