@@ -17,6 +17,7 @@ import { describeCause } from "../src/lib/cause.ts";
 import { unknownRecordSchema } from "../src/lib/json_record.ts";
 import { present } from "../src/lib/present.ts";
 import { audienceInvalidReason } from "../src/modules/auth/auth.ts";
+import { isSecureOrigin } from "../src/modules/license/nexus.ts";
 import { LLAMA_PINS, LLAMA_RUNTIME_TAG, llamaArtifactUrl, type LlamaPin, type LlamaTargetKey } from "../src/modules/embedding/llama_runtime.ts";
 import { MODEL_ARTIFACT, MODEL_SHA256, MODEL_URL } from "../src/modules/embedding/model_pin.ts";
 import { contentHashOf, packContent, type PackEntry } from "../src/modules/harness/content-pack.ts";
@@ -137,6 +138,13 @@ if (audienceReason !== null) {
     console.error(
         `error: INFLEXA_AUTH0_AUDIENCE is not a usable API identifier (${audienceReason}) — it must be the dedicated resource-server URI, not a credential or the Auth0 Management API`,
     );
+    process.exit(1);
+}
+
+// The license routes get a bearer token or a license key at this origin. The runtime refuses a clear-text or malformed
+// origin before it sends a credential, thus such a value would ship a binary whose each license call fails.
+if (!isSecureOrigin(present(process.env.INFLEXA_API_ORIGIN, "INFLEXA_API_ORIGIN"))) {
+    console.error("error: INFLEXA_API_ORIGIN must be an https origin (or http on a loopback host) with no path, for example https://api.inflexa.ai");
     process.exit(1);
 }
 

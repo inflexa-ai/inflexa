@@ -1,0 +1,173 @@
+import { existsSync, lstatSync } from "node:fs";
+import { readdir, rename, rm } from "node:fs/promises";
+import { join } from "node:path";
+
+import { randomUUIDv7 } from "bun";
+import { err, ok, ResultAsync, type Result } from "neverthrow";
+
+import { describeCause } from "../../lib/cause.ts";
+import { env } from "../../lib/env.ts";
+import { mkdirResult } from "../../lib/fs.ts";
+import { ASCII_DIGITS, ASCII_LOWERCASE, ASCII_UPPERCASE, consistsOf, isAsciiDigits } from "../../lib/text.ts";
+import type { BundleOffer } from "./nexus.ts";
+
+/** Why a bundle was not installed. Each message is for the person. */
+export type BundleError =
+    | { readonly type: "invalid_offer"; readonly message: string }
+    | { readonly type: "download_failed"; readonly message: string }
+    | { readonly type: "hash_mismatch"; readonly message: string }
+    | { readonly type: "extract_failed"; readonly message: string };
+
+/** What an install reads and where it writes. Tests replace each one. */
+export type BundleOpts = {
+    readonly fetch: (url: string, init: RequestInit) => Promise<Response>;
+    /** The folder of the bundles: `<data root>/gui`. */
+    readonly guiDir: string;
+    /** The largest archive that the server downloads. */
+    readonly maxBytes: number;
+    readonly timeoutMs: number;
+};
+
+/** The production {@link BundleOpts}. The bundle of Inflexa Pro is a few MiB, thus 256 MiB stops only a fault. */
+export const DEFAULT_BUNDLE_OPTS: BundleOpts = {
+    fetch: (url, init) => fetch(url, init),
+    guiDir: env.guiDir,
+    maxBytes: 256 * 1024 * 1024,
+    timeoutMs: 10 * 60_000,
+};
+
+const HEX_LOWERCASE = "0123456789abcdef";
+const PRERELEASE_CHARS = `${ASCII_DIGITS}${ASCII_LOWERCASE}${ASCII_UPPERCASE}.-`;
+
+/** True for an `https:` URL. A presigned URL of the bundle bucket is always one, and the URL carries its signature, which clear text would show on the wire. */
+function isHttpsUrl(value: string): boolean {
+    return URL.canParse(value) && new URL(value).protocol === "https:";
+}
+
+/**
+ * True for a release tag such as `v1.2.3` or `v1.2.3-rc.1`. The tag names a folder of the data root, and it comes
+ * from the network, thus nothing but this form reaches a path.
+ */
+export function isReleaseTag(version: string): boolean {
+    if (!version.startsWith("v")) return false;
+    const dash = version.indexOf("-");
+    const core = dash === -1 ? version.slice(1) : version.slice(1, dash);
+    const parts = core.split(".");
+    if (parts.length !== 3 || !parts.every(isAsciiDigits)) return false;
+    return dash === -1 || consistsOf(version.slice(dash + 1), PRERELEASE_CHARS);
+}
+
+/** The folder of an installed bundle of `version`, or `null` when no `index.html` is at its root. */
+export function installedBundle(version: string, opts: Pick<BundleOpts, "guiDir"> = DEFAULT_BUNDLE_OPTS): string | null {
+    if (!isReleaseTag(version)) return null;
+    const root = join(opts.guiDir, version);
+    return existsSync(join(root, "index.html")) ? root : null;
+}
+
+/**
+ * Download the archive of `offer`, compare its SHA-256 with the offer, and extract it to `<guiDir>/<version>/`. The
+ * archive and the extract go to staging paths in `guiDir` first, and a rename on one file system puts the folder in
+ * place. Thus a failure at any step leaves no bundle at the final path. After the install, each other entry of
+ * `guiDir` goes: the server serves one bundle, and the folder stays bounded.
+ */
+export async function installBundle(offer: BundleOffer, opts: BundleOpts = DEFAULT_BUNDLE_OPTS): Promise<Result<string, BundleError>> {
+    if (!isReleaseTag(offer.version) || offer.sha256.length !== 64 || !consistsOf(offer.sha256, HEX_LOWERCASE) || !isHttpsUrl(offer.url)) {
+        return err({ type: "invalid_offer", message: "Nexus offered a bundle with a version, a SHA-256, or a URL that is not valid." });
+    }
+    const made = mkdirResult(opts.guiDir, "make the folder of the bundles");
+    if (made.isErr()) return err({ type: "extract_failed", message: `Cannot make ${opts.guiDir}: ${describeCause(made.error.cause)}` });
+
+    const id = randomUUIDv7();
+    const archivePath = join(opts.guiDir, `.download-${id}.tar.gz`);
+    const stagePath = join(opts.guiDir, `.stage-${id}`);
+    const finalPath = join(opts.guiDir, offer.version);
+    const cleanup = async (): Promise<void> => {
+        await rm(archivePath, { force: true }).catch(() => undefined);
+        await rm(stagePath, { recursive: true, force: true }).catch(() => undefined);
+    };
+
+    const installed = await download(offer, archivePath, opts)
+        .andThen(() => extract(archivePath, stagePath))
+        .andThen(() =>
+            ResultAsync.fromPromise(
+                (async () => {
+                    await rm(finalPath, { recursive: true, force: true });
+                    await rename(stagePath, finalPath);
+                })(),
+                (cause): BundleError => ({ type: "extract_failed", message: `Cannot move the bundle to ${finalPath}: ${describeCause(cause)}` }),
+            ),
+        );
+    await cleanup();
+    if (installed.isErr()) return err(installed.error);
+    await removeOthers(opts.guiDir, offer.version);
+    return ok(finalPath);
+}
+
+/** Stream the archive to `path` with a running SHA-256, and stop at the byte limit. */
+function download(offer: BundleOffer, path: string, opts: BundleOpts): ResultAsync<void, BundleError> {
+    return ResultAsync.fromPromise(
+        (async (): Promise<Result<void, BundleError>> => {
+            // A presigned URL names the object itself. A redirect would leave the origin that the check above passed.
+            const response = await opts.fetch(offer.url, { redirect: "error", signal: AbortSignal.timeout(opts.timeoutMs) });
+            if (!response.ok || response.body === null) {
+                // An unread body holds its socket until the timeout. An early return from the read loop below cancels the
+                // body through the iterator.
+                await response.body?.cancel().catch(() => undefined);
+                return err({ type: "download_failed", message: `The download of Inflexa Pro ${offer.version} failed: HTTP ${response.status}.` });
+            }
+            const hasher = new Bun.CryptoHasher("sha256");
+            const writer = Bun.file(path).writer();
+            let bytes = 0;
+            try {
+                for await (const chunk of response.body) {
+                    bytes += chunk.byteLength;
+                    if (bytes > opts.maxBytes) {
+                        return err({ type: "download_failed", message: `The bundle of Inflexa Pro ${offer.version} is larger than ${opts.maxBytes} bytes.` });
+                    }
+                    hasher.update(chunk);
+                    await writer.write(chunk);
+                }
+            } finally {
+                await writer.end();
+            }
+            const digest = hasher.digest("hex");
+            if (digest !== offer.sha256) {
+                return err({
+                    type: "hash_mismatch",
+                    message: `The bundle of Inflexa Pro ${offer.version} failed the integrity check (SHA-256 ${digest}, expected ${offer.sha256}). Nothing was installed.`,
+                });
+            }
+            return ok(undefined);
+        })(),
+        (cause): BundleError => ({ type: "download_failed", message: `The download of Inflexa Pro ${offer.version} failed: ${describeCause(cause)}` }),
+    ).andThen((result) => result);
+}
+
+/**
+ * Extract the archive into `stagePath` with `Bun.Archive`, which writes each entry inside the target: it refuses an
+ * absolute path, removes each `..` part, skips a symbolic link whose target leaves the folder, and skips each hard
+ * link (Bun 1.4; a test pins each of these). The archive needs
+ * its bytes in memory, which the download limit bounds. The root of the bundle must hold `index.html` as a file.
+ */
+function extract(archivePath: string, stagePath: string): ResultAsync<void, BundleError> {
+    return ResultAsync.fromPromise(
+        (async (): Promise<Result<void, BundleError>> => {
+            const bytes = await Bun.file(archivePath).bytes();
+            await new Bun.Archive(bytes).extract(stagePath);
+            const index = join(stagePath, "index.html");
+            if (!existsSync(index) || !lstatSync(index).isFile()) {
+                return err({ type: "extract_failed", message: "The bundle of Inflexa Pro has no index.html at its root. Nothing was installed." });
+            }
+            return ok(undefined);
+        })(),
+        (cause): BundleError => ({ type: "extract_failed", message: `The bundle of Inflexa Pro does not extract: ${describeCause(cause)}` }),
+    ).andThen((result) => result);
+}
+
+/** Remove each entry of `guiDir` but `keep`. A failure stays in the folder, and the next install tries again. */
+async function removeOthers(guiDir: string, keep: string): Promise<void> {
+    const entries = await readdir(guiDir).catch((): string[] => []);
+    await Promise.all(
+        entries.filter((entry) => entry !== keep).map((entry) => rm(join(guiDir, entry), { recursive: true, force: true }).catch(() => undefined)),
+    );
+}

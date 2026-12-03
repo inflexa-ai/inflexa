@@ -751,10 +751,14 @@ spec is the contract.
   `Origin: null` on a `GET` or `HEAD` under `/report-sessions/`, because a sandboxed
   report page has an opaque origin. `/api/*` keeps the full check. A route test that
   calls `request()` on the app sends no socket, thus it passes the check.
-- **The web page and the browser sign-in.** Each server serves a placeholder page at
-  `/gui/`, in each build channel. `inflexa gui` signs a browser in: it gets a
-  one-time nonce, prints the sign-in link, and opens it. The link sets a session
+- **The web page and the browser sign-in.** `inflexa gui` signs a browser in: it gets
+  a one-time nonce, prints the sign-in link, and opens it. The link sets a session
   cookie, and an `/api/*` route accepts the bearer token or that cookie.
+- **Inflexa Pro at `/gui/`.** `modules/license/` asks Nexus for the license of a
+  license key or of the signed-in user, and gets the bundle of Inflexa Pro. Until a
+  licensed bundle is ready, `/gui/` serves the activation page, which reads
+  `/api/v1/license`. Only the GUI calls Nexus: the TUI and the boot never do. A dev
+  run reads `INFLEXA_API_ORIGIN` from `cli/.env`.
 - **The command kinds.** `registerAction(command, kind, policy, handler)` takes a
   `CommandKind`. An `instance` command connects to the server, or starts one,
   before its action runs. A `machine` command and a `standalone` command run with

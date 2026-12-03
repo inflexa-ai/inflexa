@@ -11,8 +11,9 @@ import { describeCause } from "../../lib/cause.ts";
  * offline_access is required: inflexa's sliding session (log in once, renew on
  * use) depends on rotating refresh tokens. This deliberately diverges from a
  * sibling admin CLI that forbids the scope because it is a high-privilege tool.
+ * `read:license` lets the token of the CLI call the license routes of Nexus.
  */
-const AUTH_SCOPE = "openid profile email offline_access";
+const AUTH_SCOPE = "openid profile email offline_access read:license";
 
 /**
  * Remaining validity below which the access token is refreshed: covers clock
@@ -89,6 +90,8 @@ export type AuthError =
     | { type: "authorization_expired" }
     | { type: "authorization_denied" }
     | { type: "refresh_failed"; detail: string }
+    /** Auth0 refused the refresh with a 400, 401, or 403, for example `invalid_grant`: the stored grant cannot renew. */
+    | { type: "refresh_rejected"; detail: string }
     | { type: "revoke_failed"; detail: string }
     | { type: "token_read_failed"; cause: unknown }
     | { type: "token_write_failed"; cause: unknown };
@@ -139,6 +142,7 @@ export function describeAuthError(error: AuthError): string {
         case "authorization_denied":
             return "Authorization was denied in the browser.";
         case "refresh_failed":
+        case "refresh_rejected":
             return `Could not renew the session (${error.detail}) — run \`inflexa auth login\`.`;
         case "revoke_failed":
             return `Could not revoke the session at Auth0: ${error.detail}`;
@@ -347,7 +351,10 @@ export async function refreshAccessToken(config: Auth0Config, current: StoredAut
     const wire = JSON.parseWith(raw, tokenWireSchema);
     if (wire === null) return err({ type: "refresh_failed", detail: `unexpected response: ${raw}` });
     if (!response.ok || wire.error) {
-        return err({ type: "refresh_failed", detail: wire.error_description ?? wire.error ?? `HTTP ${response.status}` });
+        const detail = wire.error_description ?? wire.error ?? `HTTP ${response.status}`;
+        // A 400, 401, or 403 is the verdict of Auth0 on the grant (`invalid_grant`, a revoked or reused refresh token). A
+        // 429 or a 5xx is temporary, the same as a network fault.
+        return err([400, 401, 403].includes(response.status) ? { type: "refresh_rejected", detail } : { type: "refresh_failed", detail });
     }
 
     // Persist before returning: rotation invalidated the refresh token we just

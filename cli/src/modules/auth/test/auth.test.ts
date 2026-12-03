@@ -7,6 +7,8 @@ import {
     audienceInvalidReason,
     describeAuthError,
     isExpiring,
+    refreshAccessToken,
+    requestDeviceCode,
     resolveAuth0ConfigFrom,
     tokenWireToStoredAuth,
     type AuthError,
@@ -14,6 +16,8 @@ import {
 } from "../auth.ts";
 import { currentUserEmail, decodeIdTokenClaims } from "../whoami.ts";
 import { env } from "../../../lib/env.ts";
+import { fakeFetch, fetchInputUrl } from "../../../test_support/fake_fetch.ts";
+import { replaceProperty } from "../../../test_support/replace_property.ts";
 
 /** A JWT whose payload segment encodes `payloadJson`; header + signature are placeholders. */
 function jwtWithPayload(payloadJson: string): string {
@@ -41,6 +45,7 @@ describe("describeAuthError", () => {
         { type: "authorization_expired" },
         { type: "authorization_denied" },
         { type: "refresh_failed", detail: "stale" },
+        { type: "refresh_rejected", detail: "invalid_grant" },
         { type: "revoke_failed", detail: "denied" },
         { type: "token_read_failed", cause: new Error("read failed") },
         { type: "token_write_failed", cause: new Error("write failed") },
@@ -246,5 +251,69 @@ describe("currentUserEmail", () => {
         mkdirSync(dirname(env.authPath), { recursive: true });
         writeFileSync(env.authPath, "{ not json");
         expect(currentUserEmail()).toBeNull();
+    });
+});
+
+describe("the calls to Auth0", () => {
+    const CONFIG = { domain: "tenant.auth0.test", clientId: "client-1", audience: "https://api.inflexa.ai" };
+
+    /** Answer each Auth0 call with `answer`, and keep the URL and the form of each call. */
+    function auth0(answer: () => Promise<Response>): { url: string; form: URLSearchParams }[] {
+        const calls: { url: string; form: URLSearchParams }[] = [];
+        replaceProperty(
+            globalThis,
+            "fetch",
+            fakeFetch(async (input, init) => {
+                calls.push({ url: fetchInputUrl(input), form: new URLSearchParams(init?.body instanceof URLSearchParams ? init.body : undefined) });
+                return answer();
+            }),
+        );
+        return calls;
+    }
+
+    test("the scope names the license: the device-code request holds read:license in `scope`", async () => {
+        const calls = auth0(() =>
+            Promise.resolve(
+                Response.json({
+                    device_code: "dc",
+                    user_code: "ABCD",
+                    verification_uri_complete: "https://tenant.auth0.test/activate?user_code=ABCD",
+                    expires_in: 900,
+                    interval: 5,
+                }),
+            ),
+        );
+        const device = await requestDeviceCode(CONFIG);
+        expect(device._unsafeUnwrap().userCode).toBe("ABCD");
+        expect(calls.map((c) => c.url)).toEqual(["https://tenant.auth0.test/oauth/device/code"]);
+        expect(calls[0]?.form.get("scope")?.split(" ")).toEqual(["openid", "profile", "email", "offline_access", "read:license"]);
+    });
+
+    test("a refresh that Auth0 refuses with 400, 401, or 403 is refresh_rejected", async () => {
+        for (const status of [400, 401, 403]) {
+            auth0(() => Promise.resolve(Response.json({ error: "invalid_grant", error_description: "Unknown or invalid refresh token." }, { status })));
+            const error = (await refreshAccessToken(CONFIG, storedAuth()))._unsafeUnwrapErr();
+            expect(error).toEqual({ type: "refresh_rejected", detail: "Unknown or invalid refresh token." });
+        }
+    });
+
+    test("a refresh that gets 429 or a 5xx stays refresh_failed: it is temporary, not a verdict on the grant", async () => {
+        for (const status of [429, 500, 503]) {
+            auth0(() => Promise.resolve(Response.json({ error: "temporarily_unavailable" }, { status })));
+            expect({ status, error: (await refreshAccessToken(CONFIG, storedAuth()))._unsafeUnwrapErr() }).toEqual({
+                status,
+                error: { type: "refresh_failed", detail: "temporarily_unavailable" },
+            });
+        }
+    });
+
+    test("a refresh that does not reach Auth0, or gets a body that does not parse, is refresh_failed", async () => {
+        auth0(() => Promise.reject(new TypeError("fetch failed")));
+        expect((await refreshAccessToken(CONFIG, storedAuth()))._unsafeUnwrapErr()).toMatchObject({ type: "refresh_failed" });
+        auth0(() => Promise.resolve(new Response("<html>bad gateway</html>", { status: 400 })));
+        expect((await refreshAccessToken(CONFIG, storedAuth()))._unsafeUnwrapErr()).toEqual({
+            type: "refresh_failed",
+            detail: "unexpected response: <html>bad gateway</html>",
+        });
     });
 });

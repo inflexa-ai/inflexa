@@ -7,6 +7,7 @@ import { getCookie } from "hono/cookie";
 import { getLogger } from "../lib/log.ts";
 import { isAsciiDigits } from "../lib/text.ts";
 import { createCustomizationService, defaultCustomizationOpts } from "../modules/customization/service.ts";
+import { createLicenseGate, type LicenseGateOpts } from "../modules/license/gate.ts";
 import type { ServerBoot } from "./boot.ts";
 import { createBrowserSessionStore, SIGN_IN_AGAIN_MESSAGE, SIGN_IN_PATH, sessionCookieName, type BrowserSessionStore } from "./browser_session.ts";
 import { apiError, listenerPort, loggedPath, type ServerEnv } from "./http.ts";
@@ -22,6 +23,7 @@ import { conversationRoutes, DEFAULT_CONVERSATION_ROUTE_OPTS } from "./routes/co
 import { customizationRoutes } from "./routes/customization.ts";
 import { fsRoutes } from "./routes/fs.ts";
 import { guiRoutes } from "./routes/gui.ts";
+import { DEFAULT_LICENSE_GATE_OPTS, licenseRoutes } from "./routes/license.ts";
 import { machineRoutes } from "./routes/machine.ts";
 import { pausedWorkCollectionRoutes, pausedWorkRoutes, workRoutes } from "./routes/paused_work.ts";
 import { projectRoutes } from "./routes/projects.ts";
@@ -42,13 +44,14 @@ export type AppDeps = {
     readonly pageGrants: PageGrantStore;
 };
 
-/** The clock of the browser sign-in store in {@link buildApp}. A test replaces it to move the time. */
+/** The clock of the browser sign-in store, and the license gate of the GUI, in {@link buildApp}. A test replaces each one. */
 export type AppOpts = {
     readonly now: () => number;
+    readonly license: LicenseGateOpts;
 };
 
 /** The production {@link AppOpts}. */
-export const DEFAULT_APP_OPTS: AppOpts = { now: Date.now };
+export const DEFAULT_APP_OPTS: AppOpts = { now: Date.now, license: DEFAULT_LICENSE_GATE_OPTS };
 
 /**
  * The HTTP app of the local server: the Host and Origin check on each path, the credential check on each `/api/`
@@ -59,8 +62,10 @@ export function buildApp(deps: AppDeps, opts: AppOpts = DEFAULT_APP_OPTS): Hono<
     const app = new Hono<ServerEnv>();
     app.use("*", hostOriginGuard());
     const sessions = createBrowserSessionStore(opts.now);
+    const license = createLicenseGate({ hasSessions: () => sessions.count() > 0, endSessions: () => sessions.clear() }, opts.license);
     app.use("/api/*", credentialAuth(deps.token, sessions));
     app.route(SIGN_IN_PATH, browserSessionRoutes(sessions));
+    app.route("/api/v1/license", licenseRoutes(license));
     app.route("/api/v1/server", serverRoutes(deps.boot, deps.lifecycle));
     app.route("/api/v1/fs", fsRoutes(deps.boot));
     app.route("/api/v1/projects", projectRoutes());
@@ -89,7 +94,7 @@ export function buildApp(deps: AppDeps, opts: AppOpts = DEFAULT_APP_OPTS): Hono<
     // Outside `/api`: no API credential reaches it, and only a page grant gives access.
     app.route("/report-sessions", reportPageRoutes(deps.pageGrants));
     app.get("/gui", (c) => c.redirect("/gui/", 301));
-    app.route("/gui/", guiRoutes());
+    app.route("/gui/", guiRoutes(license));
     app.notFound((c) => apiError(c, "not_found", `No route for ${c.req.method} ${c.req.path}.`));
     // A handler gives its failures as error bodies. This is the net for a throw past that, for example from
     // a harness call, and it keeps the internal cause out of the response.

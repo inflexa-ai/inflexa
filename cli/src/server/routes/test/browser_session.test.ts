@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import { signIn } from "../../../test_support/browser_session.ts";
 import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
+import { offlineGateOpts } from "../../../test_support/license.ts";
 import { idleBoot, idleLifecycle } from "../../../test_support/server.ts";
 import { buildApp } from "../../app.ts";
 import { createPageGrantStore } from "../../report_page_grants.ts";
@@ -19,7 +20,10 @@ const START = Date.parse("2026-10-08T10:00:00.000Z");
 function appWithClock(): { app: ReturnType<typeof buildApp>; advance: (ms: number) => void } {
     let at = START;
     return {
-        app: buildApp({ token: TOKEN, lifecycle: idleLifecycle(), boot: idleBoot(), pageGrants: createPageGrantStore() }, { now: () => at }),
+        app: buildApp(
+            { token: TOKEN, lifecycle: idleLifecycle(), boot: idleBoot(), pageGrants: createPageGrantStore() },
+            { now: () => at, license: offlineGateOpts() },
+        ),
         advance: (ms) => void (at += ms),
     };
 }

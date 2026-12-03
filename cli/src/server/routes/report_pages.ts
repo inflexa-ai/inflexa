@@ -12,7 +12,7 @@ import { env } from "../../lib/env.ts";
 import { errnoCode } from "../../lib/fs.ts";
 import { classifyRealPath, workspaceReadRoot, type ReadRoot } from "../../modules/analysis/boundary.ts";
 import type { WorkspaceError } from "../../modules/analysis/output.ts";
-import { apiError, GRANT_SEGMENT, holdConnection, internalError, listenerPort, type ServerEnv } from "../http.ts";
+import { apiError, GRANT_SEGMENT, holdConnection, internalError, isSafeId, listenerPort, pathSegments, type ServerEnv } from "../http.ts";
 import type { PageGrantStore } from "../report_page_grants.ts";
 import { DEFAULT_FILE_ROUTE_OPTS, serveFile, type FileRouteOpts } from "./files.ts";
 
@@ -45,30 +45,9 @@ const PUBLIC_FILE_HEADERS: Readonly<Record<string, string>> = { "Access-Control-
 
 const PUBLIC_LINK_MESSAGE = "A public file of the report session must be a file at its own path.";
 
-/** Whether an id of the path is one safe segment: not empty, no separator, no NUL byte, and not `.` or `..`. */
-function isSafeId(id: string): boolean {
-    return id !== "" && id !== "." && id !== ".." && !id.includes("/") && !id.includes("\\") && !id.includes("\0");
-}
-
 /** Whether a segment of the path inside the session folder can name a file: safe, and not hidden. */
 function isServedSegment(segment: string): boolean {
     return isSafeId(segment) && !segment.startsWith(".");
-}
-
-/**
- * The decoded segments of the path of the request after `report-sessions`, or `null` for a path that does not
- * decode. The route reads the ids from the same segments as the file, thus the router and the route cannot
- * disagree on them.
- */
-function pathSegments(c: Context): string[] | null {
-    const raw = new URL(c.req.url).pathname.split("/").slice(1);
-    if (raw[0] !== SESSIONS_DIR) return null;
-    try {
-        return raw.slice(1).map((segment) => decodeURIComponent(segment));
-    } catch {
-        // A segment with a bad percent escape names no file.
-        return null;
-    }
 }
 
 /** Why {@link locateSessionFolder} found no session folder. */
@@ -143,7 +122,8 @@ export function reportPageRoutes(grants: PageGrantStore, opts: FileRouteOpts = D
     });
 
     routes.get("/*", async (c) => {
-        const segments = pathSegments(c);
+        // The route reads the ids from the same segments as the file, thus the router and the route cannot disagree on them.
+        const segments = pathSegments(c, SESSIONS_DIR);
         const [analysisId = "", threadId = "", ...rest] = segments ?? [];
         const grantToken = rest[0] === GRANT_SEGMENT ? (rest[1] ?? "") : null;
         const tail = grantToken === null ? rest : rest.slice(2);

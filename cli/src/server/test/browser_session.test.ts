@@ -89,3 +89,25 @@ describe("the sessions", () => {
         expect(store.hasSession(nonce)).toBe(false);
     });
 });
+
+describe("the count and the clear of the sessions", () => {
+    test("the count follows each session that the store makes, up to the limit", () => {
+        const { store } = storeWithClock();
+        expect(store.count()).toBe(0);
+        store.openSession();
+        expect(store.count()).toBe(1);
+        for (let i = 0; i < BROWSER_SESSION_LIMIT + 3; i++) store.openSession();
+        expect(store.count()).toBe(BROWSER_SESSION_LIMIT);
+    });
+
+    test("the clear ends each session: no secret works after it, and a new session works", () => {
+        const { store } = storeWithClock();
+        const secrets = [store.openSession(), store.openSession()];
+        store.clear();
+        expect(store.count()).toBe(0);
+        for (const secret of secrets) expect(store.hasSession(secret)).toBe(false);
+        const fresh = store.openSession();
+        expect(store.hasSession(fresh)).toBe(true);
+        expect(store.count()).toBe(1);
+    });
+});

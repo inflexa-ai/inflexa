@@ -311,6 +311,8 @@ export const bakedEnv = Object.freeze({
     auth0Domain: process.env.INFLEXA_AUTH0_DOMAIN,
     auth0ClientId: process.env.INFLEXA_AUTH0_CLIENT_ID,
     auth0Audience: process.env.INFLEXA_AUTH0_AUDIENCE,
+    /** The origin of Nexus, which answers the license of a caller and gives the download URL of Inflexa Pro. See modules/license/. */
+    nexusUrl: process.env.INFLEXA_API_ORIGIN,
     // Build channel — `production` | `development` — baked at build time so a shipped binary's
     // identity is fixed at compile and cannot be swayed by the user's runtime environment. The literal
     // `process.env.INFLEXA_BUILD_CHANNEL` dot access is load-bearing: scripts/build.ts scans this block
@@ -553,6 +555,13 @@ export type StackPaths = {
     readonly serverFilePath: string;
     /** The output of a background server (`inflexa server start`). Channel-aware, because two servers must not rotate one file. */
     readonly serverLogPath: string;
+    /**
+     * The time of the last licensed answer of Nexus, and the bundle of Inflexa Pro that the server serves. Channel-aware,
+     * because the record names the CLI version that selected the bundle, and two versions would each get it again.
+     */
+    readonly licenseRecordPath: string;
+    /** The bundles of Inflexa Pro: `<root>/gui/<version>/`. Channel-aware, because a server deletes each bundle that it does not serve. */
+    readonly guiDir: string;
 };
 
 /**
@@ -573,6 +582,8 @@ export function stackPaths(root: string, fixedRoot: string, channel: string | un
     const setupStateFile = dev ? "setup-state.dev.json" : "setup-state.json";
     const serverFile = dev ? "server.dev.json" : "server.json";
     const serverLogFile = dev ? "server.dev.log" : "server.log";
+    const licenseRecordFile = dev ? "license.dev.json" : "license.json";
+    const guiDirName = dev ? "gui-dev" : "gui";
     return {
         cliproxyConfigPath: join(root, proxyDir, "config.yaml"),
         cliproxyAuthDir: join(root, proxyDir, "auth"),
@@ -582,6 +593,8 @@ export function stackPaths(root: string, fixedRoot: string, channel: string | un
         setupStatePath: join(root, setupStateFile),
         serverFilePath: join(fixedRoot, serverFile),
         serverLogPath: join(fixedRoot, "logs", serverLogFile),
+        licenseRecordPath: join(root, licenseRecordFile),
+        guiDir: join(root, guiDirName),
     };
 }
 
@@ -620,6 +633,12 @@ export const env = Object.freeze({
     /** The OAuth tokens of the MCP servers when the macOS Keychain is not available: a `0600` file, keyed by endpoint. */
     mcpTokensPath: join(dataRoot.path, "mcp-tokens.json"),
     credentialsPath: join(dataRoot.path, "credentials.json"),
+    /** The license key that a person entered on the activation page of `inflexa gui`: a `0600` file. See modules/license/store.ts. */
+    licenseKeyPath: join(dataRoot.path, "license-key"),
+    /** The install ID that each call to Nexus sends: a random UUID, made one time. */
+    installIdPath: join(dataRoot.path, "install-id"),
+    licenseRecordPath: stackDirs.licenseRecordPath,
+    guiDir: stackDirs.guiDir,
     /**
      * The default reference-data store, when the `refs.dir` config key is absent. Read the store through
      * `resolveRefsDir` (lib/config.ts). The download tool of the harness makes the folder at the first download.
@@ -947,6 +966,15 @@ export const envDoc: Readonly<
         description: "the values of stored credentials when the macOS Keychain is not available (mode 0600)",
         baseVar: dataRootVar,
     },
+    licenseKeyPath: { kind: "path", label: "license key", description: "the license key of Inflexa Pro (mode 0600)", baseVar: dataRootVar },
+    installIdPath: { kind: "path", label: "install ID", description: "the random ID that each license request to Nexus sends", baseVar: dataRootVar },
+    licenseRecordPath: {
+        kind: "path",
+        label: "license record",
+        description: "the time of the last license answer, and the bundle of Inflexa Pro that the server serves",
+        baseVar: dataRootVar,
+    },
+    guiDir: { kind: "path", label: "Inflexa Pro", description: "the bundle of Inflexa Pro that the server serves at /gui/", baseVar: dataRootVar },
     refsDir: {
         kind: "path",
         label: "references",
