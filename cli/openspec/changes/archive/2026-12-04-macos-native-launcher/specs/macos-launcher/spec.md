@@ -25,12 +25,16 @@ The main executable of the app SHALL be a universal Mach-O binary for arm64 and 
 
 ### Requirement: The release signs and notarizes the app when the signing secrets exist
 
-With the five signing secrets, the release workflow SHALL sign the app with the Developer ID, the hardened runtime, and a secure timestamp, notarize and staple the app, then sign, notarize, and staple the DMG. Gatekeeper SHALL accept the app and the DMG as notarized before the workflow uploads the DMG. Without the secrets, the workflow SHALL sign the app ad hoc with the hardened runtime and skip the notary service. With only some of the secrets, the workflow SHALL fail.
+With the five signing secrets, in a run of a version that has no tag and in each dispatch, the release workflow SHALL sign the app with the Developer ID, the hardened runtime, and a secure timestamp, notarize and staple the app, then sign, notarize, and staple the DMG. Gatekeeper SHALL accept the app and the DMG as notarized before the workflow uploads the DMG. On a push of a version that already has a tag, the workflow releases nothing, and it SHALL sign the app ad hoc and skip the notary service. Without the secrets, the workflow SHALL sign the app ad hoc with the hardened runtime and skip the notary service. With only some of the secrets, the workflow SHALL fail.
 
 #### Scenario: A release with the secrets
-- **WHEN** the five signing secrets exist and the release workflow runs
+- **WHEN** the five signing secrets exist, and the version has no tag or a person dispatches the workflow
 - **THEN** `spctl` reports `source=Notarized Developer ID` for the app and for the DMG
 - **AND** `stapler validate` passes for the app and for the DMG
+
+#### Scenario: A push of a released version
+- **WHEN** the five signing secrets exist and a push runs the workflow for a version that already has a tag
+- **THEN** the workflow signs the app ad hoc and skips the notary service
 
 #### Scenario: A release without the secrets
 - **WHEN** no signing secret exists
