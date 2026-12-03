@@ -50,7 +50,7 @@ The CLI SHALL group authentication under a parent `auth` command, exposing `logi
 
 ### Requirement: Logout command
 
-`inflexa auth logout` SHALL first attempt to revoke the stored refresh token at Auth0 (best-effort), then delete the local token file, and SHALL be idempotent — it exits zero even when no tokens are stored or revocation fails. Local credential deletion SHALL never be blocked by revocation failure.
+`inflexa auth logout` SHALL first attempt to revoke the stored refresh token at Auth0 (best-effort), then delete the local token file, and SHALL be idempotent — it exits zero even when no tokens are stored or revocation fails. Local credential deletion SHALL never be blocked by revocation failure. The command SHALL also delete the license key file `<data>/license-key`, also when no tokens are stored.
 
 #### Scenario: Successful logout
 
@@ -64,8 +64,13 @@ The CLI SHALL group authentication under a parent `auth` command, exposing `logi
 
 #### Scenario: Already logged out
 
-- **WHEN** the user runs `inflexa auth logout` with no stored tokens
+- **WHEN** the user runs `inflexa auth logout` with no stored tokens and no license key
 - **THEN** the CLI prints that no one is logged in and exits zero
+
+#### Scenario: A license key and no sign-in
+
+- **WHEN** the user runs `inflexa auth logout` with a stored license key and no stored tokens
+- **THEN** the CLI deletes the license key file, prints that it deleted the license key, and exits zero
 
 ### Requirement: Whoami command
 

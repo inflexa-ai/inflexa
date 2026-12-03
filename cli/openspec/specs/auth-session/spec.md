@@ -55,7 +55,7 @@ The flow additionally depends on tenant configuration outside this repository, w
 
 ### Requirement: Device authorization initiation
 
-The session layer SHALL request a device code via `POST https://{INFLEXA_AUTH0_DOMAIN}/oauth/device/code` (form-encoded) with `client_id`, `audience`, and scope `openid profile email offline_access`.
+The session layer SHALL request a device code via `POST https://{INFLEXA_AUTH0_DOMAIN}/oauth/device/code` (form-encoded) with `client_id`, `audience`, and scope `openid profile email offline_access read:license`. The `read:license` scope lets the token of the CLI read the license of the user at Nexus.
 
 #### Scenario: Successful initiation
 
@@ -66,6 +66,11 @@ The session layer SHALL request a device code via `POST https://{INFLEXA_AUTH0_D
 
 - **WHEN** Auth0 responds with a non-200 status (e.g. device grant not enabled on the application)
 - **THEN** a typed error is returned carrying Auth0's `error_description` verbatim
+
+#### Scenario: The scope names the license
+
+- **WHEN** the session layer requests a device code
+- **THEN** the `scope` field holds `read:license`
 
 ### Requirement: Token polling
 

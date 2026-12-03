@@ -1,8 +1,9 @@
-## Purpose
+# license-access Specification
 
+## Purpose
 How the CLI proves a license to Nexus and gets Inflexa Pro: the credentials, the install ID, the calls to the license routes, the bundle download, the daily license question, and the offline limit.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: The Nexus URL is baked into the build
 
@@ -57,7 +58,7 @@ The credential of a license call MUST be the license key when `<data>/license-ke
 
 ### Requirement: The server asks Nexus for the license of the credential
 
-With an access token, the server MUST call `GET {nexus}/api/v1/me/license` with `Authorization: Bearer <token>`. With a key, it MUST call `GET {nexus}/api/v1/license-key` with `X-Inflexa-License-Key`. The answer is `licensed`, `unlicensed`, `refused`, or `no answer`. A 200 with `licensed: true` or `false` gives the first two. A 401 gives `refused`. A 403 for a token on the license route also gives `refused`, because a token without `read:license` gets it. Each other status, a network failure, a timeout, or a body that does not parse gives `no answer`.
+With an access token, the server MUST call `GET {nexus}/api/v1/me/license` with `Authorization: Bearer <token>`. With a key, it MUST call `GET {nexus}/api/v1/license-key` with `X-Inflexa-License-Key`. The answer is `licensed`, `unlicensed`, `refused`, or `no answer`. A 200 with `licensed: true` or `false` gives the first two. A 401 gives `refused`. A 403 for a token on the license route also gives `refused`, because a token without `read:license` gets it. Each other status, a network failure, a timeout, or a body that does not parse gives `no answer`. A license call MUST follow no redirect: a redirect gives `no answer`, and no request goes to its location.
 
 #### Scenario: A licensed user
 
@@ -74,6 +75,11 @@ With an access token, the server MUST call `GET {nexus}/api/v1/me/license` with 
 - **GIVEN** a stored sign-in whose token has no `read:license`
 - **WHEN** Nexus answers 403 on `GET /api/v1/me/license`
 - **THEN** the answer is `refused`, the server removes the time of the last licensed answer, and the activation page asks for a new sign-in
+
+#### Scenario: A redirect
+
+- **WHEN** Nexus answers a license call with a redirect
+- **THEN** the answer is `no answer`, and the server sends no request to the new location
 
 #### Scenario: Nexus does not answer
 
