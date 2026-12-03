@@ -18,9 +18,3 @@
 - [x] 3.3 Sign with the hardened runtime and a timestamp, notarize and staple the app, then sign, notarize, and staple the DMG
 - [x] 3.4 Check the DMG: architectures, signature, icons, flag, and with the secrets the Gatekeeper result
 - [x] 3.5 Run the job on the branch without the secrets, and take screenshots of the progress window and the error dialog with a fake `inflexa`
-
-## 4. After the secrets exist
-
-- [ ] 4.1 Dispatch the workflow on a commit with a released version, and wait for "Accepted" of the first submissions
-- [ ] 4.2 Run the job with the secrets, and open a browser download of the DMG on a Mac
-- [ ] 4.3 Change the macOS part of the README to the notarized app
