@@ -33,6 +33,10 @@ export type BrowserSessionStore = {
     /** Make a session, and give its secret. */
     openSession(): string;
     hasSession(secret: string): boolean;
+    /** The count of the sessions. */
+    count(): number;
+    /** End each session. Each browser then gets 401 and must sign in again. */
+    clear(): void;
 };
 
 function newSecret(): string {
@@ -85,6 +89,12 @@ export function createBrowserSessionStore(now: () => number = Date.now): Browser
         },
         hasSession(secret) {
             return sessions.has(digest(secret));
+        },
+        count() {
+            return sessions.size;
+        },
+        clear() {
+            sessions.clear();
         },
     };
 }

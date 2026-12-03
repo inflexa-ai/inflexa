@@ -1,6 +1,19 @@
+import { describeCause } from "../../lib/cause.ts";
+import { deleteLicenseKey } from "../license/store.ts";
 import { deleteAuth, describeAuthError, loadAuth, resolveAuth0Config, revokeRefreshToken, type StoredAuth } from "./auth.ts";
 
+/** `inflexa auth logout`: revoke and delete the sign-in, and delete the license key of Inflexa Pro. */
 export async function logout(): Promise<void> {
+    deleteLicenseKey().match(
+        (deleted) => {
+            if (deleted) console.log("  Deleted the license key of Inflexa Pro.");
+        },
+        (error) => {
+            console.error(`  Could not delete the license key: ${describeCause(error.cause)}`);
+            process.exitCode = 1;
+        },
+    );
+
     const loaded = loadAuth().match(
         (value): StoredAuth | "absent" | "unreadable" => value,
         (error) => (error.type === "not_authenticated" ? "absent" : "unreadable"),

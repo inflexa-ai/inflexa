@@ -53,6 +53,26 @@ export function listenerPort<E extends ListenerEnv>(c: Context<E>): number | und
     return server?.port;
 }
 
+/** Whether a decoded segment of a path is one safe segment: not empty, no separator, no NUL byte, and not `.` or `..`. */
+export function isSafeId(id: string): boolean {
+    return id !== "" && id !== "." && id !== ".." && !id.includes("/") && !id.includes("\\") && !id.includes("\0");
+}
+
+/**
+ * The decoded segments of the path of the request after its first segment `prefix`, or `null` for a path under a
+ * different prefix or with a segment that does not decode.
+ */
+export function pathSegments(c: Context, prefix: string): string[] | null {
+    const raw = new URL(c.req.url).pathname.split("/").slice(1);
+    if (raw[0] !== prefix) return null;
+    try {
+        return raw.slice(1).map((segment) => decodeURIComponent(segment));
+    } catch {
+        // A segment with a bad percent escape names no file.
+        return null;
+    }
+}
+
 /** An error response: the {@link ApiError} body, with the HTTP status of its code. */
 export function apiError(c: Context, code: ApiErrorCode, message: string, details?: unknown): Response {
     const body: ApiError = details === undefined ? { error: code, message } : { error: code, message, details };

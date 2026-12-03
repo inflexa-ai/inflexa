@@ -417,10 +417,12 @@ describe("stackPaths", () => {
             setupStatePath: join(root, "setup-state.json"),
             serverFilePath: join(fixed, "server.json"),
             serverLogPath: join(fixed, "logs", "server.log"),
+            licenseRecordPath: join(root, "license.json"),
+            guiDir: join(root, "gui"),
         });
     });
 
-    test("dev paths are the sibling variants (cliproxy-dev/, postgres-dev/, searxng-dev/, docker-compose.dev.yml)", () => {
+    test("dev paths are the sibling variants (cliproxy-dev/, postgres-dev/, searxng-dev/, docker-compose.dev.yml, license.dev.json, gui-dev/)", () => {
         expect(stackPaths(root, fixed, undefined)).toEqual({
             cliproxyConfigPath: join(root, "cliproxy-dev", "config.yaml"),
             cliproxyAuthDir: join(root, "cliproxy-dev", "auth"),
@@ -430,6 +432,8 @@ describe("stackPaths", () => {
             setupStatePath: join(root, "setup-state.dev.json"),
             serverFilePath: join(fixed, "server.dev.json"),
             serverLogPath: join(fixed, "logs", "server.dev.log"),
+            licenseRecordPath: join(root, "license.dev.json"),
+            guiDir: join(root, "gui-dev"),
         });
     });
 

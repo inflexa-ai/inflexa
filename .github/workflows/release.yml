@@ -158,7 +158,7 @@ jobs:
       - name: Build release binaries
         if: steps.gate.outputs.release == 'true'
         working-directory: cli
-        # The Auth0 values are repository *variables*, not secrets: they are
+        # The Auth0 values and the Nexus URL are repository *variables*, not secrets: they are
         # baked into the shipped binary, so they are public by definition.
         # scripts/build.ts refuses to build if any is missing or if the
         # audience is not a usable API identifier, and smoke-tests the
@@ -169,6 +169,7 @@ jobs:
           INFLEXA_AUTH0_DOMAIN: ${{ vars.INFLEXA_AUTH0_DOMAIN }}
           INFLEXA_AUTH0_CLIENT_ID: ${{ vars.INFLEXA_AUTH0_CLIENT_ID }}
           INFLEXA_AUTH0_AUDIENCE: ${{ vars.INFLEXA_AUTH0_AUDIENCE }}
+          INFLEXA_API_ORIGIN: ${{ vars.INFLEXA_API_ORIGIN }}
         run: bun run build:all
 
       - name: Generate checksums

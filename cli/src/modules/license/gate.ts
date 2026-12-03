@@ -1,0 +1,372 @@
+import { ok, type Result } from "neverthrow";
+
+import type { LicenseState } from "../../api/license.ts";
+import { describeCause } from "../../lib/cause.ts";
+import type { FsError } from "../../lib/fs.ts";
+import { getLogger } from "../../lib/log.ts";
+import { withoutSuffix } from "../../lib/text.ts";
+import { installBundle, installedBundle, type BundleError, type BundleOpts } from "./bundle.ts";
+import { checkLicense, requestBundle, type LicenseCredential, type NexusOpts } from "./nexus.ts";
+import { deleteLicenseKey, readLicenseKey, readLicenseRecord, saveLicenseKey, writeLicenseRecord, type LicenseRecord } from "./store.ts";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** How long the GUI works with no answer from Nexus, after the last licensed answer. */
+export const OFFLINE_LIMIT_MS = 10 * DAY_MS;
+
+/** How often the server looks if the daily license question is due. */
+const DAILY_CHECK_TICK_MS = 60 * 60 * 1000;
+
+const KEY_REFUSED_NOTICE = "Nexus refused the license key: it is not a key, or Inflexa staff revoked it. Enter a different key, or sign in.";
+const TOKEN_REFUSED_NOTICE = "Nexus refused the sign-in. Sign in again.";
+
+/** The state of the GUI on the server: the wire states, the bundle folder of `ready`, and `idle` before the first activation. */
+export type GateState =
+    Exclude<LicenseState, { state: "ready" }> | { readonly state: "ready"; readonly version: string; readonly root: string } | { readonly state: "idle" };
+
+/** The browser sessions, which the daily question ends when the license goes. */
+export type SessionControl = {
+    hasSessions(): boolean;
+    endSessions(): void;
+};
+
+/**
+ * The access token of the signed-in user. `none` is no stored sign-in, or a grant that Auth0 refused, with the notice
+ * for the person. `no_answer` is a refresh that did not reach Auth0.
+ */
+export type TokenOutcome =
+    | { readonly kind: "token"; readonly token: string }
+    | { readonly kind: "none"; readonly notice: string | null }
+    | { readonly kind: "no_answer"; readonly detail: string }
+    | { readonly kind: "failed"; readonly message: string };
+
+/** A device flow that waits for the person: the code to show, and the wait for the confirmation. */
+export type StartedDeviceFlow = {
+    readonly userCode: string;
+    readonly verificationUri: string;
+    readonly expiresInSeconds: number;
+    /** Settles when the person confirms and the sign-in is stored, or with the failure for the person. */
+    finish(): Promise<Result<void, string>>;
+};
+
+/** The sign-in of the user. The composition root gives the Auth0 device flow, and this module does not import it. */
+export type SignInOpts = {
+    readonly accessToken: () => Promise<TokenOutcome>;
+    readonly startDeviceFlow: () => Promise<Result<StartedDeviceFlow, string>>;
+};
+
+/** What the gate reads and calls. Tests replace each one. */
+export type LicenseGateOpts = {
+    readonly now: () => number;
+    readonly nexus: NexusOpts;
+    readonly bundle: BundleOpts;
+    readonly signIn: SignInOpts;
+    /** Run `fn` each `ms`, and give the stop. */
+    readonly every: (ms: number, fn: () => Promise<void>) => () => void;
+};
+
+/** The GUI of one server: its state, and the actions of the activation page. */
+export type LicenseGate = {
+    state(): GateState;
+    /** Ask Nexus, and get the bundle when it is due. A call while one runs makes the run go again. Settles when the state settles. */
+    activate(): Promise<void>;
+    /** Start the device flow, unless one runs. Settles when the state shows the code, or the failure. */
+    signIn(): Promise<void>;
+    /** Keep the key, and start an activation. */
+    enterKey(key: string): Result<void, FsError>;
+    /** The daily license question. The timer of the gate calls it each hour, and it asks only when a session exists and a day passed. */
+    dailyCheck(): Promise<void>;
+};
+
+/** The outcome of one license question. */
+type Asked =
+    | { readonly kind: "licensed"; readonly credential: LicenseCredential }
+    | { readonly kind: "unlicensed" }
+    | { readonly kind: "signed_out"; readonly notice: string | null }
+    | { readonly kind: "no_answer"; readonly detail: string }
+    | { readonly kind: "failed"; readonly message: string };
+
+/**
+ * The state machine of the GUI. The server calls Nexus only through it, and only for the activation page, `/gui/`, and
+ * the daily question with a browser session. Thus the TUI and the boot never reach Nexus. The hourly timer starts at
+ * the first activation.
+ */
+export function createLicenseGate(sessions: SessionControl, opts: LicenseGateOpts): LicenseGate {
+    const log = getLogger("license");
+    let state: GateState = { state: "idle" };
+    let run: Promise<void> | null = null;
+    /** Counts the activations that a person asked for. A run that ends with a new count runs again. */
+    let requested = 0;
+    let askedAt: number | null = null;
+    let signInStart: Promise<void> | null = null;
+    let stopTimer: (() => void) | null = null;
+
+    function updateRecord(change: (record: LicenseRecord) => LicenseRecord): void {
+        const written = readLicenseRecord().andThen((record) => writeLicenseRecord(change(record)));
+        if (written.isErr()) log.warn({ err: written.error.cause }, "could not write the license record");
+    }
+
+    function withinOfflineLimit(record: LicenseRecord): boolean {
+        if (record.confirmedAt === null) return false;
+        // A time after now (a clock set back, an edited file) counts as expired, or the limit would never end.
+        const age = opts.now() - Date.parse(record.confirmedAt);
+        return Number.isFinite(age) && age >= 0 && age < OFFLINE_LIMIT_MS;
+    }
+
+    function refused(credential: LicenseCredential): { readonly kind: "signed_out"; readonly notice: string } {
+        // A refused credential has no license: it must not ride the offline limit of an older licensed answer.
+        updateRecord((record) => ({ ...record, confirmedAt: null }));
+        if (credential.kind === "token") return { kind: "signed_out", notice: TOKEN_REFUSED_NOTICE };
+        // Nexus answers 401 for a revoked or unknown key, thus the key can never work again.
+        const deleted = deleteLicenseKey();
+        if (deleted.isErr()) log.warn({ err: deleted.error.cause }, "could not delete a refused license key");
+        return { kind: "signed_out", notice: KEY_REFUSED_NOTICE };
+    }
+
+    async function credential(): Promise<{ readonly kind: "credential"; readonly value: LicenseCredential } | Asked> {
+        const key = readLicenseKey();
+        if (key.isErr()) return { kind: "failed", message: `The server cannot read the license key: ${describeCause(key.error.cause)}` };
+        if (key.value !== null) return { kind: "credential", value: { kind: "key", key: key.value } };
+        const token = await opts.signIn.accessToken();
+        switch (token.kind) {
+            case "token":
+                return { kind: "credential", value: { kind: "token", token: token.token } };
+            case "none":
+                return { kind: "signed_out", notice: token.notice };
+            case "no_answer":
+            case "failed":
+                return token;
+            default: {
+                const exhaustive: never = token;
+                throw new Error(`unhandled token outcome: ${JSON.stringify(exhaustive)}`);
+            }
+        }
+    }
+
+    /** The last license question. Each question waits for it, because each writes the record from its own read. */
+    let asking: Promise<unknown> = Promise.resolve();
+
+    /** One license question at a time: the daily question and an activation can both ask. */
+    function ask(): Promise<Asked> {
+        const next = asking.then(askOnce, askOnce);
+        asking = next.catch(() => undefined);
+        return next;
+    }
+
+    async function askOnce(): Promise<Asked> {
+        askedAt = opts.now();
+        const found = await credential();
+        if (found.kind === "signed_out") {
+            // A sign-in that Auth0 refused, or none, has no license: the next offline day must not ride an older answer.
+            updateRecord((record) => ({ ...record, confirmedAt: null }));
+        }
+        if (found.kind !== "credential") return found;
+        const answer = await checkLicense(found.value, opts.nexus);
+        if (answer.isErr()) return { kind: "failed", message: answer.error.message };
+        switch (answer.value.kind) {
+            case "licensed": {
+                const confirmedAt = new Date(opts.now()).toISOString();
+                updateRecord((record) => ({ ...record, confirmedAt }));
+                return { kind: "licensed", credential: found.value };
+            }
+            case "unlicensed":
+                // A lost seat must not ride the offline limit of an older licensed answer.
+                updateRecord((record) => ({ ...record, confirmedAt: null }));
+                return { kind: "unlicensed" };
+            case "refused":
+                return refused(found.value);
+            case "no_answer":
+                return answer.value;
+            default: {
+                const exhaustive: never = answer.value;
+                throw new Error(`unhandled license answer: ${JSON.stringify(exhaustive)}`);
+            }
+        }
+    }
+
+    function offline(detail: string): GateState {
+        const record = readLicenseRecord();
+        if (record.isErr()) return { state: "failed", message: `The server cannot read the license record: ${describeCause(record.error.cause)}` };
+        const root = record.value.bundle === null ? null : installedBundle(record.value.bundle.version, opts.bundle);
+        if (record.value.bundle !== null && root !== null && withinOfflineLimit(record.value)) {
+            return { state: "ready", version: record.value.bundle.version, root };
+        }
+        return {
+            state: "failed",
+            message: `Inflexa got no license answer (${withoutSuffix(detail, ".")}). Inflexa Pro works offline for 10 days after the last license answer. Connect to the internet, then load this page again.`,
+        };
+    }
+
+    async function bundleFor(credential: LicenseCredential): Promise<GateState> {
+        const record = readLicenseRecord();
+        if (record.isErr()) return { state: "failed", message: `The server cannot read the license record: ${describeCause(record.error.cause)}` };
+        const recorded = record.value.bundle;
+        const recordedRoot = recorded === null ? null : installedBundle(recorded.version, opts.bundle);
+        const fallback = (message: string): GateState =>
+            recorded !== null && recordedRoot !== null ? { state: "ready", version: recorded.version, root: recordedRoot } : { state: "failed", message };
+        if (recorded !== null && recordedRoot !== null && recorded.cliVersion === opts.nexus.cliVersion) {
+            return { state: "ready", version: recorded.version, root: recordedRoot };
+        }
+
+        const answer = await requestBundle(credential, opts.nexus);
+        if (answer.isErr()) return { state: "failed", message: answer.error.message };
+        switch (answer.value.kind) {
+            case "unlicensed":
+                updateRecord((current) => ({ ...current, confirmedAt: null }));
+                return { state: "unlicensed" };
+            case "refused":
+                return { state: "signed_out", notice: refused(credential).notice };
+            case "no_answer":
+                return fallback(`Inflexa cannot get Inflexa Pro: ${answer.value.detail}`);
+            case "offer": {
+                const offer = answer.value.offer;
+                const present = installedBundle(offer.version, opts.bundle);
+                const root: Result<string, BundleError> = present === null ? await installBundle(offer, opts.bundle) : ok(present);
+                if (root.isErr()) {
+                    log.warn({ reason: root.error.type }, root.error.message);
+                    return fallback(root.error.message);
+                }
+                updateRecord((current) => ({ ...current, bundle: { version: offer.version, cliVersion: opts.nexus.cliVersion } }));
+                return { state: "ready", version: offer.version, root: root.value };
+            }
+            default: {
+                const exhaustive: never = answer.value;
+                throw new Error(`unhandled bundle answer: ${JSON.stringify(exhaustive)}`);
+            }
+        }
+    }
+
+    async function resolve(): Promise<GateState> {
+        const asked = await ask();
+        switch (asked.kind) {
+            case "licensed":
+                return bundleFor(asked.credential);
+            case "unlicensed":
+                return { state: "unlicensed" };
+            case "signed_out":
+                return { state: "signed_out", notice: asked.notice };
+            case "no_answer":
+                return offline(asked.detail);
+            case "failed":
+                return { state: "failed", message: asked.message };
+            default: {
+                const exhaustive: never = asked;
+                throw new Error(`unhandled license question: ${JSON.stringify(exhaustive)}`);
+            }
+        }
+    }
+
+    async function resolveLoop(): Promise<void> {
+        try {
+            let served: number;
+            do {
+                served = requested;
+                state = { state: "checking" };
+                state = await resolve();
+            } while (served !== requested);
+        } catch (cause) {
+            // Each step gives a Result, thus a throw is a fault that nobody expects. The state must not stay `checking`,
+            // because no route starts an activation from it.
+            log.error({ err: cause }, "a license activation failed");
+            state = { state: "failed", message: `The license check failed: ${describeCause(cause)}` };
+        } finally {
+            run = null;
+        }
+    }
+
+    function activate(): Promise<void> {
+        requested += 1;
+        if (run !== null) return run;
+        stopTimer ??= opts.every(DAILY_CHECK_TICK_MS, dailyCheck);
+        run = resolveLoop();
+        return run;
+    }
+
+    async function startSignIn(): Promise<void> {
+        const flow = await opts.signIn.startDeviceFlow();
+        if (flow.isErr()) {
+            state = { state: "signed_out", notice: flow.error };
+            return;
+        }
+        state = {
+            state: "signing_in",
+            userCode: flow.value.userCode,
+            verificationUri: flow.value.verificationUri,
+            expiresAt: new Date(opts.now() + flow.value.expiresInSeconds * 1000).toISOString(),
+        };
+        // The wait runs past the request that started it: the page reads the state until the person confirms. An
+        // expired, a denied, or a failed flow goes back to `signed_out` with its reason.
+        const shown = state;
+        // A key that the person enters during the flow replaces this state. A late end of the flow must then leave the
+        // newer state alone.
+        const end = (notice: string): void => {
+            if (state === shown) state = { state: "signed_out", notice };
+        };
+        void flow.value.finish().then(
+            (done) => done.match(() => void activate(), end),
+            (cause: unknown) => {
+                log.error({ err: cause }, "a device flow failed");
+                end(`The sign-in failed: ${describeCause(cause)}`);
+            },
+        );
+    }
+
+    /** A function, not a read of `run`: the compiler keeps the narrowing of a read across an `await`. */
+    function activationRuns(): boolean {
+        return run !== null;
+    }
+
+    async function dailyCheck(): Promise<void> {
+        // Only a served GUI has a license to lose. A browser on the activation page keeps its session.
+        if (state.state !== "ready" || !sessions.hasSessions() || run !== null) return;
+        if (askedAt !== null && opts.now() - askedAt < DAY_MS) return;
+        // A throw is a fault that nobody expects. It counts as no answer, thus the offline limit still ends the GUI.
+        const asked = await ask().catch((cause: unknown): Asked => {
+            log.error({ err: cause }, "the daily license question failed");
+            return { kind: "no_answer", detail: describeCause(cause) };
+        });
+        const lost = ((): GateState | null => {
+            switch (asked.kind) {
+                case "licensed":
+                    return null;
+                case "no_answer": {
+                    const record = readLicenseRecord();
+                    return record.isOk() && withinOfflineLimit(record.value) ? null : offline(asked.detail);
+                }
+                case "unlicensed":
+                    return { state: "unlicensed" };
+                case "signed_out":
+                    return { state: "signed_out", notice: asked.notice };
+                case "failed":
+                    return { state: "failed", message: asked.message };
+                default: {
+                    const exhaustive: never = asked;
+                    throw new Error(`unhandled license question: ${JSON.stringify(exhaustive)}`);
+                }
+            }
+        })();
+        if (lost === null) return;
+        sessions.endSessions();
+        // An activation that waited behind this question sets the state itself, from its own question.
+        if (!activationRuns()) state = lost;
+    }
+
+    return {
+        state: () => state,
+        activate,
+        signIn() {
+            if (signInStart !== null) return signInStart;
+            if (state.state === "signing_in") return Promise.resolve();
+            signInStart = startSignIn().finally(() => {
+                signInStart = null;
+            });
+            return signInStart;
+        },
+        enterKey(key) {
+            return saveLicenseKey(key).map(() => {
+                void activate();
+            });
+        },
+        dailyCheck,
+    };
+}

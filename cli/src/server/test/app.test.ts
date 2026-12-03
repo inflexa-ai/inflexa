@@ -15,6 +15,7 @@ import { invalidateWorkspaceRoot, workspaceRootForAnalysisId } from "../../modul
 import { writeMarker } from "../../modules/anchor/marker.ts";
 import { signIn } from "../../test_support/browser_session.ts";
 import { freshDb } from "../../test_support/db.ts";
+import { offlineGateOpts } from "../../test_support/license.ts";
 import { errorBody, jsonBody } from "../../test_support/response_body.ts";
 import { idleLifecycle, startTestServer, type TestServer } from "../../test_support/server.ts";
 import { z } from "zod";
@@ -412,18 +413,18 @@ describe("the Origin null exception of the report pages", () => {
 describe("the web GUI", () => {
     const deps = { token: TOKEN, lifecycle: idleLifecycle(), boot: fakeBoot(STARTING).boot, pageGrants: createPageGrantStore() };
 
-    test("the default app serves the placeholder page at /gui/ with no credential", async () => {
-        const response = await buildApp(deps).request("/gui/");
+    test("an app with no licensed bundle serves the activation page at /gui/ with no credential", async () => {
+        const response = await buildApp(deps, { now: Date.now, license: offlineGateOpts() }).request("/gui/");
         expect(response.status).toBe(200);
         expect(response.headers.get("Content-Type")).toStartWith("text/html");
+        expect(response.headers.get("Cache-Control")).toBe("no-store");
         const page = await response.text();
-        expect(page).toContain("<title>Inflexa</title>");
-        expect(page).toContain("Not implemented");
-        expect(page).not.toContain("<script");
+        expect(page).toContain("<title>Inflexa Pro</title>");
+        expect(page).not.toContain(TOKEN);
     });
 
     test("/gui with no trailing slash moves to /gui/, where the page is", async () => {
-        const response = await buildApp(deps).request("/gui");
+        const response = await buildApp(deps, { now: Date.now, license: offlineGateOpts() }).request("/gui");
         expect(response.status).toBe(301);
         expect(response.headers.get("Location")).toBe("/gui/");
     });

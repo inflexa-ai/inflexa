@@ -1,0 +1,929 @@
+import { afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+
+import { err, ok, type Result } from "neverthrow";
+
+import { env } from "../../../lib/env.ts";
+import {
+    fakeHttp,
+    fakeSignIn,
+    fixtureArchive,
+    json,
+    manualTimer,
+    removeLicenseFiles,
+    settleActivation,
+    TEST_BUCKET_URL,
+    testGateOpts,
+    type FakeHttp,
+    type FakeSignIn,
+    type ManualTimer,
+} from "../../../test_support/license.ts";
+import { awaitOk } from "../../../test_support/result.ts";
+import { createLicenseGate, OFFLINE_LIMIT_MS, type LicenseGate, type StartedDeviceFlow, type TokenOutcome } from "../gate.ts";
+import { readLicenseRecord, saveLicenseKey, writeLicenseRecord } from "../store.ts";
+
+const START = Date.parse("2026-12-01T10:00:00.000Z");
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
+const LICENSE_TOKEN = "/api/v1/me/license";
+const LICENSE_KEY = "/api/v1/license-key";
+const BUNDLE_TOKEN = "/api/v1/me/license/bundle";
+const BUNDLE_KEY = "/api/v1/license-key/bundle";
+
+let archive: Awaited<ReturnType<typeof fixtureArchive>>;
+let base: string;
+let guiDir: string;
+
+beforeAll(async () => {
+    archive = await fixtureArchive({ "index.html": "<!doctype html><title>Inflexa Pro</title>", "assets/index-a1b2.js": "console.log(1);" });
+});
+
+beforeEach(() => {
+    base = realpathSync(mkdtempSync(join(tmpdir(), "inflexa-gate-")));
+    guiDir = join(base, "gui");
+});
+
+afterEach(() => {
+    removeLicenseFiles();
+    rmSync(base, { recursive: true, force: true });
+});
+
+/** What the fake Nexus answers. A test changes an answer between two questions. */
+type Script = {
+    license: () => Response | Promise<Response>;
+    bundle: () => Response | Promise<Response>;
+};
+
+function offer(version = "v1.2.3"): Response {
+    return json({ version, sha256: archive.sha256, url: `${TEST_BUCKET_URL}/${version}.tar.gz?sig=s` });
+}
+
+const NO_ANSWER = (): Response => json({ code: 503, message: "down" }, 503);
+
+type World = {
+    readonly gate: LicenseGate;
+    readonly http: FakeHttp;
+    readonly timer: ManualTimer;
+    readonly signIn: FakeSignIn;
+    readonly script: Script;
+    advance(ms: number): void;
+    /** The count of the calls of `endSessions`. */
+    ended(): number;
+    sessions: boolean;
+};
+
+function makeWorld(o: { signIn?: FakeSignIn; noBaseUrl?: boolean; script?: Partial<Script> } = {}): World {
+    let now = START;
+    let ended = 0;
+    const script: Script = { license: () => json({ licensed: true }), bundle: () => offer(), ...o.script };
+    const http = fakeHttp((url) => {
+        if (url.origin === TEST_BUCKET_URL) return new Response(archive.bytes);
+        return url.pathname.endsWith("/bundle") ? script.bundle() : script.license();
+    });
+    const timer = manualTimer();
+    const signIn = o.signIn ?? fakeSignIn();
+    const world: World = {
+        http,
+        timer,
+        signIn,
+        script,
+        sessions: false,
+        advance: (ms) => void (now += ms),
+        ended: () => ended,
+        gate: createLicenseGate(
+            {
+                hasSessions: () => world.sessions,
+                endSessions: () => void (ended += 1),
+            },
+            testGateOpts({
+                http,
+                guiDir,
+                now: () => now,
+                signIn,
+                every: timer.every,
+                baseUrl: o.noBaseUrl === true ? null : undefined,
+            }),
+        ),
+    };
+    return world;
+}
+
+/** A bundle folder of `version` with `index.html`, and its record. */
+async function seedBundle(version: string, cliVersion: string, confirmedAt: string | null): Promise<void> {
+    mkdirSync(join(guiDir, version), { recursive: true });
+    writeFileSync(join(guiDir, version, "index.html"), "<html></html>");
+    await awaitOk(writeLicenseRecord({ confirmedAt, bundle: { version, cliVersion } }));
+}
+
+function iso(ms: number): string {
+    return new Date(ms).toISOString();
+}
+
+const signedInAs = (token: string): FakeSignIn => fakeSignIn(() => ({ kind: "token", token }));
+
+describe("the states of the design table", () => {
+    test("idle: a gate that no route activated has state idle, sends no request, and starts no timer", () => {
+        const world = makeWorld();
+        expect(world.gate.state()).toEqual({ state: "idle" });
+        expect(world.http.requests).toEqual([]);
+        expect(world.timer.intervals()).toEqual([]);
+    });
+
+    test("signed_out: a key file that holds no valid key (a line break in its middle) is no key, with no request", async () => {
+        mkdirSync(dirname(env.licenseKeyPath), { recursive: true });
+        writeFileSync(env.licenseKeyPath, "lk_live\r\nX-Injected: 1\n");
+        const world = makeWorld();
+        await world.gate.activate();
+        expect(world.gate.state()).toEqual({ state: "signed_out", notice: null });
+        expect(world.http.requests).toEqual([]);
+    });
+
+    test("signed_out: no key and no stored sign-in sends no request to Nexus", async () => {
+        const world = makeWorld();
+        await world.gate.activate();
+        expect(world.gate.state()).toEqual({ state: "signed_out", notice: null });
+        expect(world.http.requests).toEqual([]);
+    });
+
+    test("signed_out: a revoked key gets 401, and the server deletes the key file", async () => {
+        await awaitOk(saveLicenseKey("lk_revoked"));
+        const world = makeWorld({ script: { license: () => json({ code: 401, message: "unknown key" }, 401) } });
+        await world.gate.activate();
+        const state = world.gate.state();
+        expect(state.state).toBe("signed_out");
+        expect(state.state === "signed_out" ? state.notice : null).toContain("refused the license key");
+        expect(existsSync(env.licenseKeyPath)).toBe(false);
+        expect(world.http.nexusPaths()).toEqual([LICENSE_KEY]);
+    });
+
+    test("signed_out: a token that Nexus refuses", async () => {
+        const world = makeWorld({ signIn: signedInAs("at"), script: { license: () => new Response("", { status: 401 }) } });
+        await world.gate.activate();
+        expect(world.gate.state()).toEqual({ state: "signed_out", notice: "Nexus refused the sign-in. Sign in again." });
+    });
+
+    test("signed_out: a stored token that gets 403 (a sign-in with no read:license) asks for a new sign-in", async () => {
+        const world = makeWorld({
+            signIn: signedInAs("at"),
+            script: { license: () => json({ code: 403, error: "insufficient_scope", message: "No read:license." }, 403) },
+        });
+        await world.gate.activate();
+        expect(world.gate.state()).toEqual({ state: "signed_out", notice: "Nexus refused the sign-in. Sign in again." });
+        expect(world.http.nexusPaths()).toEqual([LICENSE_TOKEN]);
+    });
+
+    test("a key that gets 403 is no answer, and the key stays", async () => {
+        await awaitOk(saveLicenseKey("lk_live"));
+        const world = makeWorld({ script: { license: () => json({ code: 403, error: "forbidden", message: "No." }, 403) } });
+        await world.gate.activate();
+        expect(world.gate.state()).toEqual({
+            state: "failed",
+            message:
+                "Inflexa got no license answer (Nexus answered HTTP 403 forbidden: No). Inflexa Pro works offline for 10 days after the last license answer. Connect to the internet, then load this page again.",
+        });
+        expect(existsSync(env.licenseKeyPath)).toBe(true);
+    });
+
+    test("signed_out: a stored sign-in that Auth0 refused gives its notice, with no request", async () => {
+        const world = makeWorld({ signIn: fakeSignIn(() => ({ kind: "none", notice: "Your sign-in expired. Sign in again." })) });
+        await world.gate.activate();
+        expect(world.gate.state()).toEqual({ state: "signed_out", notice: "Your sign-in expired. Sign in again." });
+        expect(world.http.requests).toEqual([]);
+    });
+
+    test("checking: the state while the license question runs", async () => {
+        const answer = Promise.withResolvers<Response>();
+        const world = makeWorld({ signIn: signedInAs("at"), script: { license: () => answer.promise } });
+        const run = world.gate.activate();
+        expect(world.gate.state()).toEqual({ state: "checking" });
+        answer.resolve(json({ licensed: true }));
+        await run;
+        expect(world.gate.state()).toMatchObject({ state: "ready", version: "v1.2.3" });
+    });
+
+    test("unlicensed: licensed false removes the time of the last licensed answer and keeps the bundle record", async () => {
+        await seedBundle("v1.2.3", "1.4.0", iso(START - DAY));
+        const world = makeWorld({ signIn: signedInAs("at"), script: { license: () => json({ licensed: false }) } });
+        await world.gate.activate();
+        expect(world.gate.state()).toEqual({ state: "unlicensed" });
+        expect(await awaitOk(readLicenseRecord())).toEqual({ confirmedAt: null, bundle: { version: "v1.2.3", cliVersion: "1.4.0" } });
+        expect(world.http.count(BUNDLE_TOKEN)).toBe(0);
+    });
+
+    test("unlicensed: 403 license_required from the bundle route", async () => {
+        const world = makeWorld({
+            signIn: signedInAs("at"),
+            script: { bundle: () => json({ code: 403, error: "license_required", message: "No seat." }, 403) },
+        });
+        await world.gate.activate();
+        expect(world.gate.state()).toEqual({ state: "unlicensed" });
+        expect((await awaitOk(readLicenseRecord())).confirmedAt).toBeNull();
+        expect(existsSync(guiDir)).toBe(false);
+    });
+
+    test("ready: the first activation records the answer time and the version that Nexus gave", async () => {
+        const world = makeWorld({ signIn: signedInAs("at") });
+        await world.gate.activate();
+        expect(world.gate.state()).toEqual({ state: "ready", version: "v1.2.3", root: join(guiDir, "v1.2.3") });
+        expect(await awaitOk(readLicenseRecord())).toEqual({ confirmedAt: iso(START), bundle: { version: "v1.2.3", cliVersion: "1.4.0" } });
+        expect(world.http.nexusPaths()).toEqual([LICENSE_TOKEN, BUNDLE_TOKEN]);
+        expect(readdirSync(guiDir)).toEqual(["v1.2.3"]);
+    });
+
+    test("ready: the download of the bundle sends no credential and no install ID", async () => {
+        const world = makeWorld({ signIn: signedInAs("at") });
+        await world.gate.activate();
+        const download = world.http.requests.find((r) => r.url.origin === TEST_BUCKET_URL);
+        expect(download?.url.search).toBe("?sig=s");
+        for (const name of ["Authorization", "X-Inflexa-License-Key", "X-Inflexa-Install-ID", "X-Inflexa-CLI-Version"]) {
+            expect(download?.headers.has(name)).toBe(false);
+        }
+    });
+
+    test("failed: no answer and no recorded bundle", async () => {
+        const world = makeWorld({ signIn: signedInAs("at"), script: { license: NO_ANSWER } });
+        await world.gate.activate();
+        const state = world.gate.state();
+        expect(state.state).toBe("failed");
+        expect(state.state === "failed" ? state.message : "").toContain("works offline for 10 days");
+        expect(state.state === "failed" ? state.message : "").toContain("HTTP 503");
+    });
+
+    test("failed: a bundle that fails the integrity check, with no recorded bundle", async () => {
+        const world = makeWorld({
+            signIn: signedInAs("at"),
+            script: { bundle: () => json({ version: "v1.2.3", sha256: "0".repeat(64), url: `${TEST_BUCKET_URL}/x` }) },
+        });
+        await world.gate.activate();
+        const state = world.gate.state();
+        expect(state.state).toBe("failed");
+        expect(state.state === "failed" ? state.message : "").toContain("integrity check");
+        expect(readdirSync(guiDir)).toEqual([]);
+        expect((await awaitOk(readLicenseRecord())).bundle).toBeNull();
+    });
+
+    test("failed: a build with no Nexus URL names INFLEXA_API_ORIGIN and sends no request", async () => {
+        const world = makeWorld({ signIn: signedInAs("at"), noBaseUrl: true });
+        await world.gate.activate();
+        const state = world.gate.state();
+        expect(state.state).toBe("failed");
+        expect(state.state === "failed" ? state.message : "").toContain("INFLEXA_API_ORIGIN");
+        expect(world.http.requests).toEqual([]);
+    });
+
+    test("failed: a sign-in that cannot be read gives its message", async () => {
+        const world = makeWorld({ signIn: fakeSignIn(() => ({ kind: "failed", message: "auth.json is malformed" })) });
+        await world.gate.activate();
+        expect(world.gate.state()).toEqual({ state: "failed", message: "auth.json is malformed" });
+    });
+
+    test("failed: a key file that the server cannot read", async () => {
+        mkdirSync(env.licenseKeyPath, { recursive: true });
+        try {
+            const world = makeWorld({ signIn: signedInAs("at") });
+            await world.gate.activate();
+            const state = world.gate.state();
+            expect(state.state).toBe("failed");
+            expect(state.state === "failed" ? state.message : "").toStartWith("The server cannot read the license key:");
+            expect(world.http.requests).toEqual([]);
+        } finally {
+            rmSync(env.licenseKeyPath, { recursive: true, force: true });
+        }
+    });
+
+    test("failed: a license record that the server cannot read, after a licensed answer and after no answer", async () => {
+        mkdirSync(env.licenseRecordPath, { recursive: true });
+        try {
+            for (const license of [() => json({ licensed: true }), NO_ANSWER]) {
+                const world = makeWorld({ signIn: signedInAs("at"), script: { license } });
+                await world.gate.activate();
+                const state = world.gate.state();
+                expect(state.state).toBe("failed");
+                expect(state.state === "failed" ? state.message : "").toStartWith("The server cannot read the license record:");
+                expect(world.http.count(BUNDLE_TOKEN)).toBe(0);
+            }
+        } finally {
+            rmSync(env.licenseRecordPath, { recursive: true, force: true });
+        }
+    });
+
+    test("a refresh that did not reach Auth0 counts as no answer, thus the recorded bundle serves within the limit", async () => {
+        await seedBundle("v1.2.3", "1.4.0", iso(START - DAY));
+        const world = makeWorld({ signIn: fakeSignIn(() => ({ kind: "no_answer", detail: "Auth0 did not answer." })) });
+        await world.gate.activate();
+        expect(world.gate.state()).toMatchObject({ state: "ready", version: "v1.2.3" });
+        expect(world.http.requests).toEqual([]);
+    });
+
+    test("a revoked key whose 401 has a body larger than 64 KiB is deleted", async () => {
+        await awaitOk(saveLicenseKey("lk_revoked"));
+        const world = makeWorld({ script: { license: () => new Response("x".repeat(70 * 1024), { status: 401 }) } });
+        await world.gate.activate();
+        expect(world.gate.state()).toMatchObject({ state: "signed_out" });
+        expect(existsSync(env.licenseKeyPath)).toBe(false);
+    });
+
+    test("a refused key on the bundle route deletes the key file", async () => {
+        await awaitOk(saveLicenseKey("lk"));
+        const world = makeWorld({ script: { bundle: () => new Response("", { status: 401 }) } });
+        await world.gate.activate();
+        expect(world.gate.state()).toMatchObject({ state: "signed_out" });
+        expect(existsSync(env.licenseKeyPath)).toBe(false);
+        expect(world.http.nexusPaths()).toEqual([LICENSE_KEY, BUNDLE_KEY]);
+    });
+});
+
+describe("the bundle route falls back to the recorded bundle", () => {
+    test("no answer from the bundle route serves the bundle of an older CLI", async () => {
+        await seedBundle("v1.2.3", "1.3.0", iso(START - DAY));
+        const world = makeWorld({ signIn: signedInAs("at"), script: { bundle: NO_ANSWER } });
+        await world.gate.activate();
+        expect(world.gate.state()).toMatchObject({ state: "ready", version: "v1.2.3" });
+        expect((await awaitOk(readLicenseRecord())).bundle).toEqual({ version: "v1.2.3", cliVersion: "1.3.0" });
+    });
+
+    test("no answer from the bundle route with no recorded bundle fails", async () => {
+        const world = makeWorld({ signIn: signedInAs("at"), script: { bundle: NO_ANSWER } });
+        await world.gate.activate();
+        const state = world.gate.state();
+        expect(state.state).toBe("failed");
+        expect(state.state === "failed" ? state.message : "").toContain("Inflexa cannot get Inflexa Pro");
+    });
+
+    test("a new bundle that fails the integrity check keeps the recorded bundle", async () => {
+        await seedBundle("v1.2.3", "1.3.0", iso(START - DAY));
+        const world = makeWorld({
+            signIn: signedInAs("at"),
+            script: { bundle: () => json({ version: "v1.3.0", sha256: "0".repeat(64), url: `${TEST_BUCKET_URL}/x` }) },
+        });
+        await world.gate.activate();
+        expect(world.gate.state()).toMatchObject({ state: "ready", version: "v1.2.3" });
+        expect(readdirSync(guiDir)).toEqual(["v1.2.3"]);
+    });
+});
+
+describe("the license key wins over the signed-in user", () => {
+    test("a key and a sign-in: the call goes to /api/v1/license-key with the key, and no Authorization header", async () => {
+        await awaitOk(saveLicenseKey("lk_live_abc"));
+        const signIn = signedInAs("at");
+        const world = makeWorld({ signIn });
+        await world.gate.activate();
+        expect(world.http.nexusPaths()).toEqual([LICENSE_KEY, BUNDLE_KEY]);
+        for (const request of world.http.requests.filter((r) => r.url.origin !== TEST_BUCKET_URL)) {
+            expect(request.headers.get("X-Inflexa-License-Key")).toBe("lk_live_abc");
+            expect(request.headers.has("Authorization")).toBe(false);
+        }
+        expect(signIn.tokenCalls()).toBe(0);
+    });
+
+    test("a key entry writes the key with mode 0600 and starts an activation", async () => {
+        const world = makeWorld();
+        await awaitOk(world.gate.enterKey("lk_new"));
+        expect(statSync(env.licenseKeyPath).mode & 0o777).toBe(0o600);
+        expect(world.gate.state()).toEqual({ state: "checking" });
+        await world.gate.activate();
+        expect(world.gate.state()).toMatchObject({ state: "ready" });
+        expect(world.http.requests[0]?.headers.get("X-Inflexa-License-Key")).toBe("lk_new");
+    });
+});
+
+describe("the bundle route is called one time for each CLI version", () => {
+    test("a server restart: a bundle that this CLI version selected asks for the license only", async () => {
+        await seedBundle("v1.2.3", "1.4.0", iso(START - DAY));
+        const world = makeWorld({ signIn: signedInAs("at") });
+        await world.gate.activate();
+        expect(world.gate.state()).toMatchObject({ state: "ready", version: "v1.2.3" });
+        expect(world.http.nexusPaths()).toEqual([LICENSE_TOKEN]);
+        expect(world.http.requests.some((r) => r.url.origin === TEST_BUCKET_URL)).toBe(false);
+    });
+
+    test("a recorded bundle that is gone: the record names v1.2.3 and no folder exists", async () => {
+        await awaitOk(writeLicenseRecord({ confirmedAt: iso(START - DAY), bundle: { version: "v1.2.3", cliVersion: "1.4.0" } }));
+        const world = makeWorld({ signIn: signedInAs("at") });
+        await world.gate.activate();
+        expect(world.http.count(BUNDLE_TOKEN)).toBe(1);
+        expect(world.gate.state()).toMatchObject({ state: "ready", version: "v1.2.3" });
+    });
+
+    test("a recorded folder with no index.html counts as gone", async () => {
+        await seedBundle("v1.2.3", "1.4.0", iso(START - DAY));
+        rmSync(join(guiDir, "v1.2.3", "index.html"));
+        const world = makeWorld({ signIn: signedInAs("at") });
+        await world.gate.activate();
+        expect(world.http.count(BUNDLE_TOKEN)).toBe(1);
+    });
+
+    test("a CLI update: a bundle that the CLI 1.3.0 selected makes the CLI 1.4.0 install the version that Nexus gives", async () => {
+        await seedBundle("v1.2.3", "1.3.0", iso(START - DAY));
+        const world = makeWorld({ signIn: signedInAs("at"), script: { bundle: () => offer("v1.3.0") } });
+        await world.gate.activate();
+        expect(world.http.count(BUNDLE_TOKEN)).toBe(1);
+        expect(world.gate.state()).toEqual({ state: "ready", version: "v1.3.0", root: join(guiDir, "v1.3.0") });
+        expect(readdirSync(guiDir)).toEqual(["v1.3.0"]);
+        expect((await awaitOk(readLicenseRecord())).bundle).toEqual({ version: "v1.3.0", cliVersion: "1.4.0" });
+    });
+
+    test("a CLI update that Nexus answers with the installed version downloads nothing", async () => {
+        await seedBundle("v1.2.3", "1.3.0", iso(START - DAY));
+        const world = makeWorld({ signIn: signedInAs("at") });
+        await world.gate.activate();
+        expect(world.http.requests.some((r) => r.url.origin === TEST_BUCKET_URL)).toBe(false);
+        expect((await awaitOk(readLicenseRecord())).bundle).toEqual({ version: "v1.2.3", cliVersion: "1.4.0" });
+    });
+
+    test("two activations of one server call the bundle route one time", async () => {
+        const world = makeWorld({ signIn: signedInAs("at") });
+        await world.gate.activate();
+        await world.gate.activate();
+        expect(world.http.count(BUNDLE_TOKEN)).toBe(1);
+        expect(world.http.count(LICENSE_TOKEN)).toBe(2);
+    });
+});
+
+describe("the GUI works offline for 10 days after the last licensed answer", () => {
+    test("offline after 3 days: the server serves the recorded bundle", async () => {
+        await seedBundle("v1.2.3", "1.4.0", iso(START - 3 * DAY));
+        const world = makeWorld({ signIn: signedInAs("at"), script: { license: () => Promise.reject(new TypeError("fetch failed")) } });
+        await world.gate.activate();
+        expect(world.gate.state()).toEqual({ state: "ready", version: "v1.2.3", root: join(guiDir, "v1.2.3") });
+        expect((await awaitOk(readLicenseRecord())).confirmedAt).toBe(iso(START - 3 * DAY));
+    });
+
+    test("offline after 11 days: the activation page gets the message about the license server", async () => {
+        await seedBundle("v1.2.3", "1.4.0", iso(START - 11 * DAY));
+        const world = makeWorld({ signIn: signedInAs("at"), script: { license: NO_ANSWER } });
+        await world.gate.activate();
+        const state = world.gate.state();
+        expect(state.state).toBe("failed");
+        expect(state).toEqual({
+            state: "failed",
+            message:
+                "Inflexa got no license answer (Nexus answered HTTP 503: down). Inflexa Pro works offline for 10 days after the last license answer. Connect to the internet, then load this page again.",
+        });
+    });
+
+    test("the offline message puts the detail in parentheses with no final period of its own", async () => {
+        const world = makeWorld({ signIn: signedInAs("at"), script: { license: () => json({}) } });
+        await world.gate.activate();
+        const state = world.gate.state();
+        expect(state.state === "failed" ? state.message : "").toStartWith(
+            "Inflexa got no license answer (Nexus gave a license answer that does not parse). Inflexa Pro works offline",
+        );
+    });
+
+    test("the limit: 1 ms under 10 days serves, and exactly 10 days does not", async () => {
+        await seedBundle("v1.2.3", "1.4.0", iso(START - OFFLINE_LIMIT_MS + 1));
+        const inside = makeWorld({ signIn: signedInAs("at"), script: { license: NO_ANSWER } });
+        await inside.gate.activate();
+        expect(inside.gate.state().state).toBe("ready");
+
+        await seedBundle("v1.2.3", "1.4.0", iso(START - OFFLINE_LIMIT_MS));
+        const outside = makeWorld({ signIn: signedInAs("at"), script: { license: NO_ANSWER } });
+        await outside.gate.activate();
+        expect(outside.gate.state().state).toBe("failed");
+    });
+
+    test("a licensed answer with a time after now counts as expired", async () => {
+        await seedBundle("v1.2.3", "1.4.0", iso(START + HOUR));
+        const world = makeWorld({ signIn: signedInAs("at"), script: { license: NO_ANSWER } });
+        await world.gate.activate();
+        expect(world.gate.state().state).toBe("failed");
+    });
+
+    test("a refused token cannot go offline: licensed at day 0, 401 at day 1, no answer at day 2 fails", async () => {
+        const world = makeWorld({ signIn: signedInAs("at") });
+        await world.gate.activate();
+        expect(world.gate.state().state).toBe("ready");
+        expect((await awaitOk(readLicenseRecord())).confirmedAt).toBe(iso(START));
+
+        world.advance(DAY);
+        world.script.license = () => new Response("", { status: 401 });
+        await world.gate.activate();
+        expect(world.gate.state()).toEqual({ state: "signed_out", notice: "Nexus refused the sign-in. Sign in again." });
+        expect((await awaitOk(readLicenseRecord())).confirmedAt).toBeNull();
+
+        world.advance(DAY);
+        world.script.license = NO_ANSWER;
+        await world.gate.activate();
+        const state = world.gate.state();
+        expect(state.state).toBe("failed");
+        expect(state.state === "failed" ? state.message : "").toStartWith("Inflexa got no license answer (Nexus answered HTTP 503: down).");
+    });
+
+    test("a refused bundle route cannot go offline: the 401 clears the licensed answer, and no answer next day fails", async () => {
+        await seedBundle("v1.2.3", "1.3.0", iso(START - DAY));
+        const world = makeWorld({ signIn: signedInAs("at"), script: { bundle: () => new Response("", { status: 401 }) } });
+        await world.gate.activate();
+        expect(world.gate.state()).toEqual({ state: "signed_out", notice: "Nexus refused the sign-in. Sign in again." });
+        expect(await awaitOk(readLicenseRecord())).toEqual({ confirmedAt: null, bundle: { version: "v1.2.3", cliVersion: "1.3.0" } });
+
+        world.advance(DAY);
+        world.script.license = NO_ANSWER;
+        await world.gate.activate();
+        expect(world.gate.state().state).toBe("failed");
+    });
+
+    test("a sign-in that Auth0 refused cannot go offline: licensed at day 0, no credential at day 1, no answer at day 2 fails", async () => {
+        let token: TokenOutcome = { kind: "token", token: "at" };
+        const world = makeWorld({ signIn: fakeSignIn(() => token) });
+        await world.gate.activate();
+        expect((await awaitOk(readLicenseRecord())).confirmedAt).toBe(iso(START));
+
+        world.advance(DAY);
+        token = { kind: "none", notice: "Your sign-in expired. Sign in again." };
+        await world.gate.activate();
+        expect(world.gate.state()).toEqual({ state: "signed_out", notice: "Your sign-in expired. Sign in again." });
+        expect((await awaitOk(readLicenseRecord())).confirmedAt).toBeNull();
+
+        world.advance(DAY);
+        token = { kind: "no_answer", detail: "Auth0 did not answer." };
+        await world.gate.activate();
+        const state = world.gate.state();
+        expect(state.state).toBe("failed");
+        expect(state.state === "failed" ? state.message : "").toStartWith("Inflexa got no license answer (Auth0 did not answer).");
+    });
+
+    test("a lost seat cannot go offline: licensed false, then no answer, fails with the bundle on disk", async () => {
+        await seedBundle("v1.2.3", "1.4.0", iso(START - DAY));
+        const world = makeWorld({ signIn: signedInAs("at"), script: { license: () => json({ licensed: false }) } });
+        await world.gate.activate();
+        world.script.license = NO_ANSWER;
+        await world.gate.activate();
+        expect(world.gate.state().state).toBe("failed");
+    });
+});
+
+describe("the daily question", () => {
+    async function readyWorld(): Promise<World> {
+        const world = makeWorld({ signIn: signedInAs("at") });
+        await world.gate.activate();
+        expect(world.gate.state().state).toBe("ready");
+        return world;
+    }
+
+    test("the first activation starts one timer of one hour, and a second activation starts none", async () => {
+        const world = await readyWorld();
+        await world.gate.activate();
+        expect(world.timer.intervals()).toEqual([HOUR]);
+    });
+
+    test("no session: a day passes and the server does not call Nexus", async () => {
+        const world = await readyWorld();
+        const before = world.http.requests.length;
+        world.advance(25 * HOUR);
+        await world.timer.tick();
+        expect(world.http.requests.length).toBe(before);
+    });
+
+    test("ready, a session, and 24 hours: the timer asks Nexus one time", async () => {
+        const world = await readyWorld();
+        world.sessions = true;
+        world.advance(DAY);
+        await world.timer.tick();
+        expect(world.http.count(LICENSE_TOKEN)).toBe(2);
+        expect((await awaitOk(readLicenseRecord())).confirmedAt).toBe(iso(START + DAY));
+        expect(world.gate.state().state).toBe("ready");
+        expect(world.ended()).toBe(0);
+        expect(world.http.count(BUNDLE_TOKEN)).toBe(1);
+    });
+
+    test("under 24 hours after the last question, the server does not ask", async () => {
+        const world = await readyWorld();
+        world.sessions = true;
+        world.advance(DAY - 1);
+        await world.gate.dailyCheck();
+        expect(world.http.count(LICENSE_TOKEN)).toBe(1);
+    });
+
+    test("a seat that an admin released: licensed false ends each browser session", async () => {
+        const world = await readyWorld();
+        world.sessions = true;
+        world.script.license = () => json({ licensed: false });
+        world.advance(DAY);
+        await world.gate.dailyCheck();
+        expect(world.ended()).toBe(1);
+        expect(world.gate.state()).toEqual({ state: "unlicensed" });
+        expect((await awaitOk(readLicenseRecord())).confirmedAt).toBeNull();
+    });
+
+    test("a refused key ends each browser session and deletes the key", async () => {
+        await awaitOk(saveLicenseKey("lk"));
+        const world = await readyWorld();
+        world.sessions = true;
+        world.script.license = () => new Response("", { status: 401 });
+        world.advance(DAY);
+        await world.gate.dailyCheck();
+        expect(world.ended()).toBe(1);
+        expect(world.gate.state()).toMatchObject({ state: "signed_out" });
+        expect(existsSync(env.licenseKeyPath)).toBe(false);
+    });
+
+    test("no credential ends each browser session", async () => {
+        let signedIn = true;
+        const world = makeWorld({ signIn: fakeSignIn(() => (signedIn ? { kind: "token", token: "at" } : { kind: "none", notice: null })) });
+        await world.gate.activate();
+        world.sessions = true;
+        signedIn = false;
+        world.advance(DAY);
+        await world.gate.dailyCheck();
+        expect(world.ended()).toBe(1);
+        expect(world.gate.state()).toEqual({ state: "signed_out", notice: null });
+    });
+
+    test("a day with no answer: with a licensed answer 2 days ago, each browser session continues", async () => {
+        const world = await readyWorld();
+        world.sessions = true;
+        world.script.license = NO_ANSWER;
+        world.advance(2 * DAY);
+        await world.gate.dailyCheck();
+        expect(world.ended()).toBe(0);
+        expect(world.gate.state().state).toBe("ready");
+    });
+
+    test("a question with no answer counts as the last question", async () => {
+        const world = await readyWorld();
+        world.sessions = true;
+        world.script.license = NO_ANSWER;
+        world.advance(DAY);
+        await world.gate.dailyCheck();
+        world.advance(HOUR);
+        await world.gate.dailyCheck();
+        expect(world.http.count(LICENSE_TOKEN)).toBe(2);
+    });
+
+    test("no answer past 10 days ends each browser session", async () => {
+        const world = await readyWorld();
+        world.sessions = true;
+        world.script.license = NO_ANSWER;
+        world.advance(OFFLINE_LIMIT_MS);
+        await world.gate.dailyCheck();
+        expect(world.ended()).toBe(1);
+        expect(world.gate.state().state).toBe("failed");
+    });
+
+    test("a question that fails for the setup ends each browser session", async () => {
+        let readable = true;
+        const world = makeWorld({
+            signIn: fakeSignIn(() => (readable ? { kind: "token", token: "at" } : { kind: "failed", message: "auth.json is malformed" })),
+        });
+        await world.gate.activate();
+        world.sessions = true;
+        world.advance(DAY);
+        readable = false;
+        await world.gate.dailyCheck();
+        expect(world.ended()).toBe(1);
+        expect(world.gate.state()).toEqual({ state: "failed", message: "auth.json is malformed" });
+    });
+
+    test("a throw in the daily question counts as no answer: within the limit the sessions stay, past it they end", async () => {
+        let throws = false;
+        const world = makeWorld({
+            signIn: fakeSignIn(() => {
+                if (throws) throw new Error("the sign-in store broke");
+                return { kind: "token", token: "at" };
+            }),
+        });
+        await world.gate.activate();
+        world.sessions = true;
+        throws = true;
+
+        world.advance(2 * DAY);
+        await world.gate.dailyCheck();
+        expect(world.ended()).toBe(0);
+        expect(world.gate.state().state).toBe("ready");
+
+        world.advance(OFFLINE_LIMIT_MS);
+        await world.gate.dailyCheck();
+        expect(world.ended()).toBe(1);
+        const state = world.gate.state();
+        expect(state.state).toBe("failed");
+        expect(state.state === "failed" ? state.message : "").toStartWith("Inflexa got no license answer (Error: the sign-in store broke).");
+    });
+
+    test("the license questions run one at a time: an activation during a held daily question asks after it ends", async () => {
+        const world = await readyWorld();
+        world.sessions = true;
+        const log: string[] = [];
+        const heldDaily = Promise.withResolvers<Response>();
+        const heldActivation = Promise.withResolvers<Response>();
+        const answers = [
+            () => heldDaily.promise.then((r) => (log.push("answer daily"), r)),
+            () => heldActivation.promise.then((r) => (log.push("answer activation"), r)),
+        ];
+        world.script.license = () => {
+            log.push(`request ${log.filter((e) => e.startsWith("request")).length + 1}`);
+            const answer = answers.shift();
+            if (answer === undefined) throw new Error("an unexpected license request");
+            return answer();
+        };
+        world.advance(DAY);
+
+        const daily = world.gate.dailyCheck();
+        await settleActivation();
+        world.advance(HOUR);
+        const activation = world.gate.activate();
+        await settleActivation();
+        expect(log).toEqual(["request 1"]);
+
+        heldDaily.resolve(json({ licensed: false }));
+        await daily;
+        await settleActivation();
+        // The daily answer lost the license: it ends the sessions, and it leaves the state to the run that waited behind it.
+        expect(log).toEqual(["request 1", "answer daily", "request 2"]);
+        expect(world.ended()).toBe(1);
+        expect(world.gate.state()).toEqual({ state: "checking" });
+
+        heldActivation.resolve(json({ licensed: true }));
+        await activation;
+        expect(log).toEqual(["request 1", "answer daily", "request 2", "answer activation"]);
+        expect(world.ended()).toBe(1);
+        expect(world.gate.state()).toMatchObject({ state: "ready", version: "v1.2.3" });
+        expect((await awaitOk(readLicenseRecord())).confirmedAt).toBe(iso(START + DAY + HOUR));
+    });
+
+    test("a gate that is not ready does not ask", async () => {
+        const world = makeWorld();
+        await world.gate.activate();
+        expect(world.gate.state().state).toBe("signed_out");
+        world.sessions = true;
+        world.advance(2 * DAY);
+        await world.gate.dailyCheck();
+        expect(world.http.requests).toEqual([]);
+        expect(world.ended()).toBe(0);
+    });
+});
+
+describe("the device flow", () => {
+    function flow(finish: StartedDeviceFlow["finish"]): StartedDeviceFlow {
+        return { userCode: "ABCD-EFGH", verificationUri: "https://auth.test/activate?user_code=ABCD-EFGH", expiresInSeconds: 900, finish };
+    }
+
+    /**
+     * A device flow whose end the test decides. `end` settles the promise that the gate waits on, and it settles after
+     * the handler of the gate ran: the gate attached that handler at the sign-in, before the test waits.
+     */
+    function heldFlow(): { readonly flow: StartedDeviceFlow; end(notice: string | null): Promise<void> } {
+        const decided = Promise.withResolvers<string | null>();
+        const finished = decided.promise.then((notice) => (notice === null ? ok(undefined) : err(notice)));
+        return {
+            flow: flow(() => finished),
+            end: async (notice) => {
+                decided.resolve(notice);
+                await finished.then(() => undefined);
+            },
+        };
+    }
+
+    test("a sign-in in progress: two calls start one device flow and show one code", async () => {
+        const held = heldFlow();
+        const world = makeWorld({ signIn: fakeSignIn(undefined, () => ok(held.flow)) });
+        await Promise.all([world.gate.signIn(), world.gate.signIn()]);
+        await world.gate.signIn();
+        expect(world.signIn.flowCalls()).toBe(1);
+        expect(world.gate.state()).toEqual({
+            state: "signing_in",
+            userCode: "ABCD-EFGH",
+            verificationUri: "https://auth.test/activate?user_code=ABCD-EFGH",
+            expiresAt: iso(START + 900_000),
+        });
+    });
+
+    test("a device flow that cannot start goes to signed_out with its reason", async () => {
+        const world = makeWorld({ signIn: fakeSignIn(undefined, () => err("Missing INFLEXA_AUTH0_DOMAIN.")) });
+        await world.gate.signIn();
+        expect(world.gate.state()).toEqual({ state: "signed_out", notice: "Missing INFLEXA_AUTH0_DOMAIN." });
+    });
+
+    test("a device flow that expires goes to signed_out with a notice that names the expired code", async () => {
+        const held = heldFlow();
+        const world = makeWorld({ signIn: fakeSignIn(undefined, () => ok(held.flow)) });
+        await world.gate.signIn();
+        await held.end("The sign-in code expired before it was confirmed. Select Sign in again.");
+        expect(world.gate.state()).toEqual({ state: "signed_out", notice: "The sign-in code expired before it was confirmed. Select Sign in again." });
+        expect(world.http.requests).toEqual([]);
+    });
+
+    test("a confirmed sign-in starts an activation with the new token", async () => {
+        const held = heldFlow();
+        let stored = false;
+        const world = makeWorld({
+            signIn: fakeSignIn(
+                () => (stored ? { kind: "token", token: "fresh" } : { kind: "none", notice: null }),
+                () => ok(held.flow),
+            ),
+        });
+        await seedBundle("v1.2.3", "1.4.0", iso(START - DAY));
+        await world.gate.signIn();
+        stored = true;
+        await held.end(null);
+        expect(world.gate.state()).toEqual({ state: "checking" });
+        await settleActivation();
+        expect(world.gate.state()).toMatchObject({ state: "ready", version: "v1.2.3" });
+        expect(world.http.nexusPaths()).toEqual([LICENSE_TOKEN]);
+        expect(world.http.requests[0]?.headers.get("Authorization")).toBe("Bearer fresh");
+    });
+
+    /** A device flow whose `finish` rejects when the test decides: a fault in the poll, not an answer of Auth0. */
+    function crashingFlow(): { readonly flow: StartedDeviceFlow; crash(): Promise<void> } {
+        const decided = Promise.withResolvers<undefined>();
+        const finished = decided.promise.then((): Promise<Result<void, string>> => Promise.reject(new Error("the poll crashed")));
+        return {
+            flow: flow(() => finished),
+            crash: async () => {
+                decided.resolve(undefined);
+                await finished.then(
+                    () => undefined,
+                    () => undefined,
+                );
+            },
+        };
+    }
+
+    test("a device flow whose finish rejects goes to signed_out with the notice that the sign-in failed", async () => {
+        const crashing = crashingFlow();
+        const world = makeWorld({ signIn: fakeSignIn(undefined, () => ok(crashing.flow)) });
+        await world.gate.signIn();
+        await crashing.crash();
+        expect(world.gate.state()).toEqual({ state: "signed_out", notice: "The sign-in failed: Error: the poll crashed" });
+    });
+
+    test("a late rejection of a device flow leaves the state of a key that the person entered during the flow", async () => {
+        const crashing = crashingFlow();
+        await seedBundle("v1.2.3", "1.4.0", iso(START - DAY));
+        const world = makeWorld({ signIn: fakeSignIn(undefined, () => ok(crashing.flow)) });
+        await world.gate.signIn();
+        await awaitOk(world.gate.enterKey("lk_during_flow"));
+        await settleActivation();
+        expect(world.gate.state()).toMatchObject({ state: "ready", version: "v1.2.3" });
+        expect(world.http.nexusPaths()).toEqual([LICENSE_KEY]);
+        await crashing.crash();
+        expect(world.gate.state()).toMatchObject({ state: "ready", version: "v1.2.3" });
+    });
+
+    test("a late end of a device flow leaves the state of a key that the person entered during the flow", async () => {
+        await seedBundle("v1.2.3", "1.4.0", iso(START - DAY));
+        const held = heldFlow();
+        const world = makeWorld({ signIn: fakeSignIn(undefined, () => ok(held.flow)) });
+        await world.gate.signIn();
+        expect(world.gate.state().state).toBe("signing_in");
+        await awaitOk(world.gate.enterKey("lk_during_flow"));
+        await settleActivation();
+        expect(world.http.nexusPaths()).toEqual([LICENSE_KEY]);
+        expect(world.gate.state()).toMatchObject({ state: "ready", version: "v1.2.3" });
+        await held.end("The sign-in code expired before it was confirmed. Select Sign in again.");
+        expect(world.gate.state()).toMatchObject({ state: "ready", version: "v1.2.3" });
+    });
+});
+
+describe("the activation", () => {
+    test("a call while one runs gives the same run, and the run asks again", async () => {
+        const first = Promise.withResolvers<Response>();
+        let calls = 0;
+        const world = makeWorld({
+            signIn: signedInAs("at"),
+            script: {
+                license: () => {
+                    calls += 1;
+                    return calls === 1 ? first.promise : json({ licensed: true });
+                },
+            },
+        });
+        const a = world.gate.activate();
+        const b = world.gate.activate();
+        expect(b).toBe(a);
+        first.resolve(json({ licensed: true }));
+        await a;
+        expect(calls).toBe(2);
+        expect(world.gate.state().state).toBe("ready");
+    });
+
+    test("a throw inside an activation gives failed, not a checking state that no route leaves", async () => {
+        let throws = true;
+        const world = makeWorld({
+            signIn: fakeSignIn(() => {
+                if (throws) throw new Error("the sign-in store broke");
+                return { kind: "token", token: "at" };
+            }),
+        });
+        await world.gate.activate();
+        expect(world.gate.state()).toEqual({ state: "failed", message: "The license check failed: Error: the sign-in store broke" });
+        throws = false;
+        await world.gate.activate();
+        expect(world.gate.state()).toMatchObject({ state: "ready", version: "v1.2.3" });
+    });
+
+    test("a gate that is never activated sends zero Nexus requests, also with a session and days on the clock", async () => {
+        const world = makeWorld({ signIn: signedInAs("at") });
+        world.sessions = true;
+        for (let day = 0; day < 3; day++) {
+            world.advance(DAY);
+            world.gate.state();
+            await world.gate.dailyCheck();
+        }
+        expect(world.http.requests).toEqual([]);
+        expect(world.timer.intervals()).toEqual([]);
+        expect(existsSync(env.installIdPath)).toBe(false);
+    });
+});

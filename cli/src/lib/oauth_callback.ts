@@ -9,8 +9,8 @@ import { describeCause } from "./cause.ts";
 // The address bar of the browser still holds the full callback URL. The person pastes it into the terminal, and
 // this module sends the same request to the loopback port of this machine, where the listener waits.
 
-/** The loopback host names that a callback URL can name. */
-const LOOPBACK_HOST_NAMES = ["127.0.0.1", "localhost", "[::1]"];
+/** The loopback host names of a URL: a listener of this machine. */
+export const LOOPBACK_HOST_NAMES = ["127.0.0.1", "localhost", "[::1]"];
 
 /** How long a delivery of a pasted callback waits for the listener. A loopback listener answers in milliseconds. */
 const DELIVERY_TIMEOUT_MS = 10_000;
