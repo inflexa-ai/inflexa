@@ -132,6 +132,77 @@ async function inlineBlocks(html: string): Promise<{ scripts: string[]; styles: 
     return { scripts, styles };
 }
 
+/**
+ * A check of the listed forms that make the browser load a file, not of each form: an element with `src`, `srcset`, or
+ * `poster`, an element other than `<a>` with `href` or `xlink:href` (`<link>`, and `<image>` and `<use>` of SVG), an
+ * `<object>` with `data`, and `url(`, `image-set(`, `@import`, or `@font-face` in a style, in any case. An element
+ * reports as its tag and the attributes that load. The exact Content-Security-Policy blocks at runtime each load that it
+ * governs. No directive of the CSP governs a meta refresh, a navigation that needs no user action, thus the check also
+ * reports `<meta http-equiv="refresh">` (in any case).
+ */
+async function externalLoads(html: string): Promise<string[]> {
+    const found: string[] = [];
+    await new HTMLRewriter()
+        .on(`[src], [href]:not(a), [xlink\\:href]:not(a), [srcset], [poster], object[data], meta[http-equiv="refresh" i]`, {
+            element(element) {
+                const loads = element.tagName === "a" ? ["src", "srcset", "poster"] : ["src", "href", "xlink:href", "srcset", "poster"];
+                const attributes = loads.filter((name) => element.hasAttribute(name));
+                if (element.tagName === "object" && element.hasAttribute("data")) attributes.push("data");
+                if (element.tagName === "meta" && element.getAttribute("http-equiv")?.toLowerCase() === "refresh") attributes.push("http-equiv=refresh");
+                found.push(`<${element.tagName} ${attributes.join(" ")}>`);
+            },
+        })
+        .transform(new Response(html))
+        .text();
+    const { styles } = await inlineBlocks(html);
+    for (const style of styles.map((text) => text.toLowerCase())) {
+        for (const token of ["url(", "image-set(", "@import", "@font-face"]) if (style.includes(token)) found.push(token);
+    }
+    return found;
+}
+
+/** The text with each run of whitespace as one space, and no space next to the punctuation of CSS. */
+function squeeze(text: string): string {
+    let out = "";
+    for (const char of text) {
+        const space = char.trim() === "";
+        if (space && (out === "" || out.endsWith(" ") || "(:{;,".includes(out.at(-1) ?? ""))) continue;
+        if (!space && "(){}:;,".includes(char) && out.endsWith(" ")) out = out.slice(0, -1);
+        out += space ? " " : char;
+    }
+    return out.trim();
+}
+
+/** The body of each CSS block at the top level of `css` whose prelude is `prelude`, compared after `squeeze`. */
+function topLevelBlocks(css: string, prelude: string): string[] {
+    const bodies: string[] = [];
+    let start = 0;
+    for (let i = 0; i < css.length; i++) {
+        if (css[i] === ";" || css[i] === "}") start = i + 1;
+        if (css[i] !== "{") continue;
+        let depth = 0;
+        let end = i;
+        for (; end < css.length; end++) {
+            if (css[end] === "{") depth++;
+            if (css[end] === "}" && --depth === 0) break;
+        }
+        if (squeeze(css.slice(start, i)) === squeeze(prelude)) bodies.push(css.slice(i + 1, end));
+        i = end;
+        start = end + 1;
+    }
+    return bodies;
+}
+
+/** The declarations of a CSS block with no nested block, by property name, with the squeezed value of each. */
+function declarations(body: string): Map<string, string> {
+    const found = new Map<string, string>();
+    for (const declaration of body.split(";")) {
+        const colon = declaration.indexOf(":");
+        if (colon !== -1) found.set(declaration.slice(0, colon).trim(), squeeze(declaration.slice(colon + 1)));
+    }
+    return found;
+}
+
 describe("the activation page", () => {
     test("a server with no credential: /gui/analyses/a1 answers 200 with the activation page and `Cache-Control: no-store`", async () => {
         const app = appWith({ http: nexus() });
@@ -229,6 +300,77 @@ describe("the activation page", () => {
         expect(withCookie).toBe(plain);
         expect(withCookie).not.toContain(TOKEN);
         expect(withCookie).not.toContain(cookie.split("=")[1] ?? cookie);
+    });
+
+    test("the page loads nothing outside itself: no element that loads a file, and no `url(`, `image-set(`, `@import`, or `@font-face` in its style", async () => {
+        const page = await (await appWith({ http: nexus() }).request("/gui/")).text();
+        expect(await externalLoads(page)).toEqual([]);
+    });
+
+    test("the check of the loads reports each file that a page loads: a font, a style sheet, an import, an image, SVG, media, and an object, and a meta refresh, a navigation that the CSP does not govern", async () => {
+        const fontPage = `<!doctype html><html><head><style>@font-face { font-family: Inter; src: url(/gui/inter.woff2); }</style><link rel="stylesheet" href="/gui/a.css"></head><body></body></html>`;
+        expect(await externalLoads(fontPage)).toEqual(["<link href>", "url(", "@font-face"]);
+        expect(await externalLoads(`<style>@import "a.css";</style>`)).toEqual(["@import"]);
+        expect(await externalLoads(`<style>@IMPORT "a.css"; main { background: URL(/a.png); }</style>`)).toEqual(["url(", "@import"]);
+        expect(await externalLoads(`<style>main { background: image-set("a.png" 1x); }</style>`)).toEqual(["image-set("]);
+        expect(await externalLoads(`<main><img src="/gui/mark.png"></main>`)).toEqual(["<img src>"]);
+        expect(await externalLoads(`<picture><source srcset="/gui/a.avif"></picture>`)).toEqual(["<source srcset>"]);
+        expect(await externalLoads(`<video poster="/gui/a.png"></video>`)).toEqual(["<video poster>"]);
+        expect(await externalLoads(`<object data="/gui/a.svg"></object>`)).toEqual(["<object data>"]);
+        expect(await externalLoads(`<svg><image href="/gui/a.png"/><use href="/gui/s.svg#m"/></svg>`)).toEqual(["<image href>", "<use href>"]);
+        expect(await externalLoads(`<head><meta http-equiv="Refresh" content="0; url=https://example.com/"></head>`)).toEqual(["<meta http-equiv=refresh>"]);
+        expect(await externalLoads(`<svg><image xlink:href="/gui/a.png"/><use XLink:Href="/gui/s.svg#m"/></svg>`)).toEqual([
+            "<image xlink:href>",
+            "<use xlink:href>",
+        ]);
+        expect(
+            await externalLoads(
+                `<head><meta http-equiv="content-type" content="text/html"></head><main><a href="/gui/">Home</a><svg><a xlink:href="/gui/">Home</a></svg><div data-x="1"></div></main>`,
+            ),
+        ).toEqual([]);
+    });
+
+    test("the dark theme: the dark `:root` sets each token of the light `:root` again, except `--radius` and a `var(...)` token, which follow the theme; `:root` keeps `color-scheme: light dark`", async () => {
+        const { styles } = await inlineBlocks(await (await appWith({ http: nexus() }).request("/gui/")).text());
+        const style = styles[0] ?? "";
+        const lightRoots = topLevelBlocks(style, ":root");
+        expect(lightRoots).toHaveLength(1);
+        const light = declarations(lightRoots[0] ?? "");
+        expect(light.get("color-scheme")).toBe("light dark");
+        const darkRoots = topLevelBlocks(style, "@media (prefers-color-scheme: dark)").flatMap((media) => topLevelBlocks(media, ":root"));
+        expect(darkRoots).toHaveLength(1);
+        const dark = declarations(darkRoots[0] ?? "");
+        const themed = [...light].filter(([name, value]) => name.startsWith("--") && name !== "--radius" && !value.startsWith("var(")).map(([name]) => name);
+        expect(themed).toContain("--background");
+        expect(themed.filter((name) => !dark.has(name))).toEqual([]);
+        expect([...dark.keys()].filter((name) => !light.has(name))).toEqual([]);
+    });
+
+    test("the wordmark: an inline SVG named Inflexa, with an `inf` group of 3 paths in `fill: var(--primary)` and a `currentColor` group of 4 paths, comes before #view in <main>, outside #view, and the page names Inflexa Pro", async () => {
+        const page = await (await appWith({ http: nexus() }).request("/gui/")).text();
+        const order: string[] = [];
+        const viewBoxes: (string | null)[] = [];
+        let infPaths = 0;
+        let lexaPaths = 0;
+        await new HTMLRewriter()
+            .on(`main > svg[role="img"][aria-label="Inflexa"]`, {
+                element: (svg) => {
+                    order.push("wordmark");
+                    viewBoxes.push(svg.getAttribute("viewBox"));
+                },
+            })
+            .on(`main > svg[role="img"][aria-label="Inflexa"] > g.inf path`, { element: () => void infPaths++ })
+            .on(`main > svg[role="img"][aria-label="Inflexa"] > g[fill="currentColor"] path`, { element: () => void lexaPaths++ })
+            .on("main > #view", { element: () => void order.push("#view") })
+            .on("#view svg", { element: () => void order.push("svg in #view") })
+            .transform(new Response(page))
+            .text();
+        expect(order).toEqual(["wordmark", "#view"]);
+        expect(viewBoxes).toEqual(["100 60 1300 390"]);
+        expect({ infPaths, lexaPaths }).toEqual({ infPaths: 3, lexaPaths: 4 });
+        const { styles } = await inlineBlocks(page);
+        expect(declarations(topLevelBlocks(styles[0] ?? "", ".wordmark .inf")[0] ?? "").get("fill")).toBe("var(--primary)");
+        expect(page).toContain("<h1>Inflexa Pro</h1>");
     });
 });
 
