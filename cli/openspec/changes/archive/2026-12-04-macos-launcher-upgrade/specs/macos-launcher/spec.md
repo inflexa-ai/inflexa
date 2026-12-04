@@ -2,7 +2,7 @@
 
 ### Requirement: The app upgrades an inflexa that has no gui command
 
-When `inflexa gui` fails, the app SHALL read `inflexa --help`. When the help lists no `gui` command, the app SHALL run `inflexa upgrade` once and then `inflexa gui` again, with the same `inflexa`. The app SHALL NOT run `inflexa upgrade` on another path, and SHALL NOT run a package manager itself. When the second `inflexa gui` fails, the dialog SHALL show the output of that `inflexa gui`, then the output of `inflexa upgrade`. When the help lists `gui`, or cannot be read, the dialog SHALL show the output of the first `inflexa gui` and the app SHALL NOT upgrade.
+When `inflexa gui` fails, the app SHALL read `inflexa --help`. When the help lists no `gui` command, the app SHALL run `inflexa upgrade` once and then `inflexa gui` again, with the same `inflexa`. The app SHALL NOT run `inflexa upgrade` on another path, and SHALL NOT run a package manager itself. When the second `inflexa gui` fails, the dialog SHALL show the output of that `inflexa gui`, then the output of `inflexa upgrade`. When the help lists `gui`, or cannot be read whole (64 KiB or more), the dialog SHALL show the output of the first `inflexa gui` and the app SHALL NOT upgrade.
 
 #### Scenario: A current inflexa
 - **WHEN** a folder holds an `inflexa` with a `gui` command and `inflexa gui` exits 0
