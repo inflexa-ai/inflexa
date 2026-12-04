@@ -25,7 +25,8 @@ public func defaultSearchDirs(home: String) -> [String] {
 }
 
 /// Finds `inflexa` and runs `inflexa gui`. When no `inflexa` is found, it runs the bundled
-/// install.sh first, then searches again.
+/// install.sh first, then searches again. When an old `inflexa` has no gui command, it runs
+/// `inflexa upgrade` once, then `inflexa gui` again.
 public struct Launcher: Sendable {
     /// The folders that go before the inherited PATH, in the order of the search.
     public let searchDirs: [String]
@@ -53,7 +54,7 @@ public struct Launcher: Sendable {
     /// Runs the steps and blocks until `inflexa gui` ends. Returns nil on success.
     public func run() -> Failure? {
         let logPath = (tempDir as NSString).appendingPathComponent("inflexa-pro.\(UUID().uuidString)")
-        guard FileManager.default.createFile(atPath: logPath, contents: nil),
+        guard FileManager.default.createFile(atPath: logPath, contents: nil, attributes: [.posixPermissions: 0o600]),
               let log = FileHandle(forUpdatingAtPath: logPath)
         else {
             return Failure(step: .start, message: "The app cannot make a temporary file.")
@@ -77,10 +78,43 @@ public struct Launcher: Sendable {
             inflexa = found
         }
 
-        if run(inflexa, ["gui"], log: log) != 0 {
-            return Failure(step: .open, message: withOutput("Inflexa could not open Inflexa Pro:", log))
+        if run(inflexa, ["gui"], log: log) == 0 {
+            return nil
         }
-        return nil
+        let guiFailure = withOutput("Inflexa could not open Inflexa Pro:", log)
+        guard !hasGuiCommand(inflexa, log: log) else {
+            return Failure(step: .open, message: guiFailure)
+        }
+
+        // An inflexa older than the gui command (0.24.2). `inflexa upgrade` decides by the channel
+        // of the install: it replaces an install.sh copy, and only names the command for Homebrew
+        // or npm. The app runs no package manager, thus the dialog shows that command.
+        _ = run(inflexa, ["upgrade"], log: log)
+        let upgradeOutput = logTail(readTail(log))
+        if run(inflexa, ["gui"], log: log) == 0 {
+            return nil
+        }
+        let message = withOutput("This Inflexa had no gui command. The app ran inflexa upgrade, but Inflexa could not open Inflexa Pro:", log)
+        return Failure(
+            step: .open,
+            message: upgradeOutput.isEmpty ? message : "\(message)\n\ninflexa upgrade:\n\n\(upgradeOutput)"
+        )
+    }
+
+    /// True when `inflexa --help` lists a `gui` command, or when the help cannot be read whole, so that
+    /// only a readable help without `gui` leads to an upgrade. The command list is the contract of
+    /// the CLI, and the text of the error of an unknown command is not. The list puts each command
+    /// at the start of a line with an indent of two spaces, under "Commands:" in 0.24.0 and under
+    /// group headings in later versions, thus the app reads each line and no heading.
+    private func hasGuiCommand(_ inflexa: String, log: FileHandle) -> Bool {
+        guard run(inflexa, ["--help"], log: log) == 0,
+              (try? log.seek(toOffset: 0)) != nil,
+              let data = try? log.read(upToCount: helpBytes),
+              data.count < helpBytes
+        else { return true }
+        return String(decoding: data, as: UTF8.self)
+            .split(separator: "\n")
+            .contains { $0.hasPrefix("  gui ") || $0 == "  gui" }
     }
 
     /// Runs a child with stdout and stderr in the log, which it empties first. Returns the exit
@@ -130,6 +164,8 @@ public func findExecutable(_ name: String, path: String) -> String? {
 public let logTailBytes = 4096
 /// The maximum of output lines that the error dialog shows.
 public let logTailLines = 20
+/// The maximum of bytes that the app reads of `inflexa --help`, which is some KiB.
+let helpBytes = 65536
 
 private func readTail(_ log: FileHandle) -> Data {
     guard let end = try? log.seekToEnd() else { return Data() }
@@ -139,24 +175,11 @@ private func readTail(_ log: FileHandle) -> Data {
 }
 
 /// The text of the dialog from the last bytes of the output: the last 20 lines, without the
-/// final newlines, and without the bytes that are not valid UTF-8. The byte cut can divide a
-/// character, and the decoder drops that character too.
+/// final newlines, without the bytes that are not valid UTF-8, and without terminal escape
+/// sequences. The byte cut can divide a character, and the decoder drops that character too.
 public func logTail(_ data: Data) -> String {
-    var bytes = data.suffix(logTailBytes)
-    while bytes.last == UInt8(ascii: "\n") {
-        bytes.removeLast()
-    }
-    var newlines = 0
-    var start = bytes.startIndex
-    for index in bytes.indices.reversed() where bytes[index] == UInt8(ascii: "\n") {
-        newlines += 1
-        if newlines == logTailLines {
-            start = bytes.index(after: index)
-            break
-        }
-    }
     var scalars = String.UnicodeScalarView()
-    var iterator = bytes[start...].makeIterator()
+    var iterator = data.suffix(logTailBytes).makeIterator()
     var decoder = UTF8()
     decoding: while true {
         switch decoder.decode(&iterator) {
@@ -165,5 +188,62 @@ public func logTail(_ data: Data) -> String {
         case .error: continue
         }
     }
-    return String(scalars)
+    // The escapes go before the cut of the final newlines and of the lines, because the prompts
+    // library ends its output with an escape after the last newline.
+    // withoutEscapes turns "\r\n" into "\n", and the split is on the scalar.
+    var lines = withoutEscapes(scalars).split(separator: "\n", omittingEmptySubsequences: false)
+    while lines.last?.isEmpty == true {
+        lines.removeLast()
+    }
+    return lines.suffix(logTailLines).map { String(String.UnicodeScalarView($0)) }.joined(separator: "\n")
+}
+
+// The prompts library of inflexa writes colors and cursor moves also when stdout is a file, and
+// an NSAlert shows them as text. A CSI sequence is ESC [, parameter bytes, then a final byte in
+// 0x40...0x7E. Each other escape is ESC and one more printable character. A spinner redraws its
+// line: "\r" or ESC [ G moves to column 1, then text or ESC [ J / ESC [ K replaces the line. Thus,
+// as on a terminal, the line goes only when text or an erase follows the move, and a "\n" ends
+// the move.
+private func withoutEscapes(_ scalars: String.UnicodeScalarView) -> String.UnicodeScalarView {
+    var result = String.UnicodeScalarView()
+    var atColumnOne = false
+    func clearLine() {
+        if let newline = result.lastIndex(of: "\n") {
+            result.removeSubrange(result.index(after: newline)...)
+        } else {
+            result.removeAll()
+        }
+    }
+    func write(_ scalar: Unicode.Scalar) {
+        if scalar == "\n" {
+            atColumnOne = false
+        } else if atColumnOne {
+            clearLine()
+            atColumnOne = false
+        }
+        result.append(scalar)
+    }
+    var iterator = scalars.makeIterator()
+    while let scalar = iterator.next() {
+        if scalar == "\r" {
+            atColumnOne = true
+            continue
+        }
+        guard scalar == "\u{1B}" else {
+            write(scalar)
+            continue
+        }
+        guard let next = iterator.next() else { break }
+        if next == "[" {
+            while let byte = iterator.next() {
+                guard (0x40...0x7E).contains(byte.value) else { continue }
+                if byte == "G" { atColumnOne = true }
+                if (byte == "J" || byte == "K"), atColumnOne { clearLine() }
+                break
+            }
+        } else if next.value < 0x20 {
+            write(next)
+        }
+    }
+    return result
 }
