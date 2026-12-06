@@ -830,7 +830,7 @@ The activation page MUST use the colors, the radius, and the control look of Inf
 
 The routes under `/api/v1/license` MUST accept only the bearer token or a session cookie, the same as each other `/api/` route.
 
-- `GET /api/v1/license` MUST answer 200 with the state: `signed_out` with a `notice`, `signing_in` with `userCode`, `verificationUri`, and `expiresAt`, `checking`, `unlicensed`, `ready` with `version`, or `failed` with a `message`.
+- `GET /api/v1/license` MUST answer 200 with the state: `signed_out` with a `notice`, `signing_in` with `userCode`, `verificationUri`, and `expiresAt`, `checking`, `unlicensed`, `ready` with `version` and an optional `source`, or `failed` with a `message`. `source` is the source of the last licensed answer. It is absent when that answer had no source, and when an activation gets no answer from Nexus and serves the recorded bundle. A daily question with no answer keeps the current `source`.
 - `POST /api/v1/license/sign-in` MUST start the device flow, unless one runs, and answer 202 with the state.
 - `POST /api/v1/license/check` MUST start an activation when the state is `idle`, `signed_out`, `unlicensed`, or `failed`, and answer 202 with the state. The page sends it at each load. Thus a person who got a seat, or who signed in with `inflexa auth login`, loads the page again.
 - `POST /api/v1/license/key` MUST take `{key}`, keep the key, start an activation, and answer 202 with the state. The route trims the key. A key that is empty, longer than 256 characters, or not printable ASCII with no space gets 400 `validation_error`.
@@ -866,6 +866,18 @@ The routes under `/api/v1/license` MUST accept only the bearer token or a sessio
 
 - **WHEN** a request to `GET /api/v1/license` sends no bearer token and no session cookie
 - **THEN** the server answers 401 `unauthorized`
+
+#### Scenario: Ready with the source of a key
+
+- **GIVEN** a stored license key, and Nexus that answers with the nickname `Lab PC 1` and the organization `Acme`
+- **WHEN** the activation ends
+- **THEN** `GET /api/v1/license` answers `{"state": "ready", "version": "v1.2.3", "source": {"kind": "key", "nickname": "Lab PC 1", "organization": {"id": "<uuid>", "name": "Acme"}}}`
+
+#### Scenario: Ready with no answer from Nexus
+
+- **GIVEN** a recorded bundle and a licensed answer 3 days ago
+- **WHEN** the activation gets no answer from Nexus
+- **THEN** `GET /api/v1/license` answers `ready` with no `source`
 
 ### Requirement: The server serves the bundle of Inflexa Pro at /gui/
 
@@ -3716,3 +3728,25 @@ Each thread that `GET {A}/threads`, `GET {T}`, and the attention read give MUST 
 - **GIVEN** a thread whose turn waits for the answer of an ask
 - **WHEN** a client lists the threads of the analysis
 - **THEN** the thread carries the attention `approval` with the title of the ask
+
+### Requirement: GET /api/v1/me gives the identity of the stored sign-in
+
+`GET /api/v1/me` MUST answer with the identity of the stored sign-in: `name`, `email`, `subject`, and `picture` from the claims of the ID token, each only when the claim is present and not empty. `picture` MUST be an `https:` URL. A claim of a different form gives no `picture`, and the other claims stay.
+
+#### Scenario: An ID token with a picture
+
+- **GIVEN** a stored sign-in whose ID token has `"picture": "https://cdn.example/a.png"`
+- **WHEN** a client sends `GET /api/v1/me`
+- **THEN** the answer has `"picture": "https://cdn.example/a.png"`
+
+#### Scenario: An ID token with no picture
+
+- **GIVEN** a stored sign-in whose ID token has no `picture` claim
+- **WHEN** a client sends `GET /api/v1/me`
+- **THEN** the answer has no `picture`, and it has the name and the email
+
+#### Scenario: A picture that is not https
+
+- **GIVEN** a stored sign-in whose ID token has `"picture": "javascript:alert(1)"`
+- **WHEN** a client sends `GET /api/v1/me`
+- **THEN** the answer has no `picture`, and `claimsDecoded` is true
