@@ -14,6 +14,7 @@ import { asStr256 } from "../../../lib/types.ts";
 import { defaultOutputSubdir } from "../../../modules/analysis/output.ts";
 import type { OpenExternalError } from "../../../lib/open_external.ts";
 import { writeMarker } from "../../../modules/anchor/marker.ts";
+import { writeAuthFile } from "../../../test_support/auth0_child.ts";
 import { freshDb } from "../../../test_support/db.ts";
 import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
 import { assertTestSandbox } from "../../../test_support/sandbox.ts";
@@ -42,6 +43,13 @@ function persistedConfig(): Record<string, unknown> {
     return parsedJson(readFileSync(env.configPath, "utf8"), unknownRecordSchema);
 }
 
+/** Store a session whose ID token carries `claims`. */
+function storeIdToken(claims: Record<string, unknown>): void {
+    assertTestSandbox(env.authPath);
+    const payload = Buffer.from(JSON.stringify(claims)).toString("base64url");
+    writeAuthFile(env.authPath, { accessToken: "a", refreshToken: "r", idToken: `h.${payload}.s`, expiresAt: "2030-01-01T00:00:00.000Z" });
+}
+
 beforeEach(() => {
     assertTestSandbox(env.configPath);
     mkdirSync(dirname(env.configPath), { recursive: true });
@@ -60,10 +68,7 @@ describe("GET /api/v1/me", () => {
     });
 
     test("a stored session gives the claims of its ID token and the expiry", async () => {
-        assertTestSandbox(env.authPath);
-        const claims = Buffer.from(JSON.stringify({ sub: "auth0|1", email: "ada@example.com", name: "Ada" })).toString("base64url");
-        mkdirSync(dirname(env.authPath), { recursive: true });
-        writeFileSync(env.authPath, JSON.stringify({ accessToken: "a", refreshToken: "r", idToken: `h.${claims}.s`, expiresAt: "2030-01-01T00:00:00.000Z" }));
+        storeIdToken({ sub: "auth0|1", email: "ada@example.com", name: "Ada" });
 
         const me = await jsonBody(routesWith().request("/me"));
         expect(me).toEqual({
@@ -74,6 +79,35 @@ describe("GET /api/v1/me", () => {
             claimsDecoded: true,
             expiresAt: "2030-01-01T00:00:00.000Z",
         });
+    });
+});
+
+describe("the picture in GET /api/v1/me", () => {
+    test("an ID token with a picture: the answer has the https URL", async () => {
+        storeIdToken({ sub: "auth0|1", email: "ada@example.com", name: "Ada", picture: "https://cdn.example/a.png" });
+        expect(await jsonBody(routesWith().request("/me"))).toEqual({
+            signedIn: true,
+            name: "Ada",
+            email: "ada@example.com",
+            picture: "https://cdn.example/a.png",
+            subject: "auth0|1",
+            claimsDecoded: true,
+            expiresAt: "2030-01-01T00:00:00.000Z",
+        });
+    });
+
+    test("an ID token with no picture: the answer has no picture, and it has the name and the email", async () => {
+        storeIdToken({ sub: "auth0|1", email: "ada@example.com", name: "Ada" });
+        const me = await jsonBody(routesWith().request("/me"));
+        expect(me).toMatchObject({ signedIn: true, name: "Ada", email: "ada@example.com", claimsDecoded: true });
+        expect(me).not.toHaveProperty("picture");
+    });
+
+    test("a picture that is not https: the answer has no picture, the other claims stay, and claimsDecoded is true", async () => {
+        storeIdToken({ sub: "auth0|1", email: "ada@example.com", name: "Ada", picture: "javascript:alert(1)" });
+        const me = await jsonBody(routesWith().request("/me"));
+        expect(me).toMatchObject({ signedIn: true, name: "Ada", email: "ada@example.com", subject: "auth0|1", claimsDecoded: true });
+        expect(me).not.toHaveProperty("picture");
     });
 });
 

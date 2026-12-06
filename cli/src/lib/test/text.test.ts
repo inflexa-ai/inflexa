@@ -8,6 +8,7 @@ import {
     consistsOf,
     hasWhitespace,
     isAsciiDigits,
+    isHttpsUrl,
     isPrintableAscii,
     isWhitespace,
     mentionsAny,
@@ -162,5 +163,12 @@ describe("isPrintableAscii", () => {
     test("accepts the space to the tilde and nothing else", () => {
         for (const char of [" ", "a", "~", "0", "!"]) expect(isPrintableAscii(char)).toBe(true);
         for (const char of ["", "\t", "\n", "\x7f", "\u00e9", "\u{1f600}", "ab"]) expect(isPrintableAscii(char)).toBe(false);
+    });
+});
+
+describe("isHttpsUrl", () => {
+    test("accepts an https URL in any case and refuses each other scheme, a relative URL, and text that is not a URL", () => {
+        for (const value of ["https://a/b", "HTTPS://A"]) expect(isHttpsUrl(value)).toBe(true);
+        for (const value of ["http://a", "javascript:alert(1)", "//a", "not a url", ""]) expect(isHttpsUrl(value)).toBe(false);
     });
 });

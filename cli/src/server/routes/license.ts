@@ -94,7 +94,7 @@ export function licenseState(state: GateState): LicenseState {
         case "idle":
             return { state: "checking" };
         case "ready":
-            return { state: "ready", version: state.version };
+            return { state: "ready", version: state.version, source: state.source };
         default:
             return state;
     }

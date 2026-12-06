@@ -8,6 +8,7 @@ import { z } from "zod";
 
 import { env } from "../../../lib/env.ts";
 import type { LicenseGateOpts } from "../../../modules/license/gate.ts";
+import { writeLicenseRecord } from "../../../modules/license/store.ts";
 import { childAuthPath, runAuth0Child, writeAuthFile } from "../../../test_support/auth0_child.ts";
 import { signIn as signInBrowser } from "../../../test_support/browser_session.ts";
 import {
@@ -20,11 +21,13 @@ import {
     seedInstalledBundle,
     settleActivation,
     TEST_BUCKET_URL,
+    TEST_CLI_VERSION,
     testGateOpts,
     type FakeHttp,
     type FakeSignIn,
 } from "../../../test_support/license.ts";
 import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
+import { awaitOk } from "../../../test_support/result.ts";
 import { idleBoot, idleLifecycle } from "../../../test_support/server.ts";
 import { buildApp } from "../../app.ts";
 import { createPageGrantStore } from "../../report_page_grants.ts";
@@ -143,6 +146,46 @@ describe("GET /api/v1/license", () => {
         await stateOf(app);
         await settleActivation();
         expect(await stateOf(app)).toEqual({ state: "ready", version: "v1.2.3" });
+    });
+});
+
+describe("the source in GET /api/v1/license", () => {
+    const ACME = { id: "0193b1c2-7c00-7000-8000-000000000001", name: "Acme" };
+
+    test("ready with the source of a key: the body is the exact JSON of the spec", async () => {
+        await seedBundle();
+        const app = appWith({ http: licensingNexus(() => json({ licensed: true, key: { nickname: "Lab PC 1" }, organization: ACME })) });
+        expect((await postKey(app, { key: "lk_live_abc" })).status).toBe(202);
+        await settleActivation();
+        expect(await stateOf(app)).toEqual({
+            state: "ready",
+            version: "v1.2.3",
+            source: { kind: "key", nickname: "Lab PC 1", organization: { id: ACME.id, name: "Acme" } },
+        });
+    });
+
+    test("ready with the source of a signed-in user: the body names the organizations", async () => {
+        await seedBundle();
+        const app = appWith({
+            http: licensingNexus(() => json({ licensed: true, organizations: [ACME] })),
+            signIn: fakeSignIn(() => ({ kind: "token", token: "at" })),
+        });
+        await stateOf(app);
+        await settleActivation();
+        expect(await stateOf(app)).toEqual({ state: "ready", version: "v1.2.3", source: { kind: "user", organizations: [ACME] } });
+    });
+
+    test("ready with no answer from Nexus: a recorded bundle and a licensed answer 3 days ago give ready with no `source`", async () => {
+        await seedBundle();
+        await awaitOk(
+            writeLicenseRecord({ confirmedAt: new Date(START - 3 * DAY).toISOString(), bundle: { version: "v1.2.3", cliVersion: TEST_CLI_VERSION } }),
+        );
+        const http = licensingNexus(() => json({ code: 503, message: "down" }, 503));
+        const app = appWith({ http, signIn: fakeSignIn(() => ({ kind: "token", token: "at" })) });
+        await stateOf(app);
+        await settleActivation();
+        expect(await stateOf(app)).toEqual({ state: "ready", version: "v1.2.3" });
+        expect(http.count("/api/v1/me/license")).toBe(1);
     });
 });
 
