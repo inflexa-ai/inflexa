@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 
 import { err, ok, type Result } from "neverthrow";
 
+import type { LicenseOrganization, LicenseSource } from "../../../api/license.ts";
 import { env } from "../../../lib/env.ts";
 import {
     fakeHttp,
@@ -21,7 +22,7 @@ import {
     type ManualTimer,
 } from "../../../test_support/license.ts";
 import { awaitOk } from "../../../test_support/result.ts";
-import { createLicenseGate, OFFLINE_LIMIT_MS, type LicenseGate, type StartedDeviceFlow, type TokenOutcome } from "../gate.ts";
+import { createLicenseGate, OFFLINE_LIMIT_MS, type GateState, type LicenseGate, type StartedDeviceFlow, type TokenOutcome } from "../gate.ts";
 import { readLicenseRecord, saveLicenseKey, writeLicenseRecord } from "../store.ts";
 
 const START = Date.parse("2026-12-01T10:00:00.000Z");
@@ -751,6 +752,127 @@ describe("the daily question", () => {
         world.advance(2 * DAY);
         await world.gate.dailyCheck();
         expect(world.http.requests).toEqual([]);
+        expect(world.ended()).toBe(0);
+    });
+});
+
+describe("the source of the license", () => {
+    const ACME = { id: "0193b1c2-7c00-7000-8000-000000000001", name: "Acme" };
+    const ACME_LABS = { id: ACME.id, name: "Acme Labs" };
+    const BETA = { id: "0193b1c2-7c00-7000-8000-000000000002", name: "Beta" };
+    const USER_ACME: LicenseSource = { kind: "user", organizations: [ACME] };
+    const KEY_ACME: LicenseSource = { kind: "key", nickname: "Lab PC 1", organization: ACME };
+
+    const licensedWith = (organizations: LicenseOrganization[]) => (): Response => json({ licensed: true, organizations });
+
+    /** The source of a `ready` state. A state that is not `ready` gives its name, thus an assertion on `undefined` fails for it. */
+    function sourceOf(state: GateState): LicenseSource | undefined | string {
+        return state.state === "ready" ? state.source : `not ready: ${state.state}`;
+    }
+
+    async function readyWithAcme(): Promise<World> {
+        const world = makeWorld({ signIn: signedInAs("at"), script: { license: licensedWith([ACME]) } });
+        await world.gate.activate();
+        expect(sourceOf(world.gate.state())).toEqual(USER_ACME);
+        world.sessions = true;
+        return world;
+    }
+
+    test("ready with a fresh bundle offer carries the source of the licensed answer", async () => {
+        const world = makeWorld({ signIn: signedInAs("at"), script: { license: licensedWith([ACME]) } });
+        await world.gate.activate();
+        expect(world.gate.state()).toEqual({ state: "ready", version: "v1.2.3", root: join(guiDir, "v1.2.3"), source: USER_ACME });
+        expect(world.http.nexusPaths()).toEqual([LICENSE_TOKEN, BUNDLE_TOKEN]);
+    });
+
+    test("ready with the recorded bundle of this CLI version carries the source of a license key", async () => {
+        await awaitOk(saveLicenseKey("lk_live"));
+        await seedBundle("v1.2.3", "1.4.0", iso(START - DAY));
+        const world = makeWorld({ script: { license: () => json({ licensed: true, key: { nickname: "Lab PC 1" }, organization: ACME }) } });
+        await world.gate.activate();
+        expect(world.gate.state()).toEqual({ state: "ready", version: "v1.2.3", root: join(guiDir, "v1.2.3"), source: KEY_ACME });
+        expect(world.http.nexusPaths()).toEqual([LICENSE_KEY]);
+    });
+
+    test("ready with the recorded bundle after the bundle route fails carries the source of the licensed answer", async () => {
+        const failures: Script["bundle"][] = [NO_ANSWER, () => json({ version: "v1.3.0", sha256: "0".repeat(64), url: `${TEST_BUCKET_URL}/x` })];
+        for (const bundle of failures) {
+            await seedBundle("v1.2.3", "1.3.0", iso(START - DAY));
+            const world = makeWorld({ signIn: signedInAs("at"), script: { license: licensedWith([ACME]), bundle } });
+            await world.gate.activate();
+            expect(world.gate.state()).toEqual({ state: "ready", version: "v1.2.3", root: join(guiDir, "v1.2.3"), source: USER_ACME });
+        }
+    });
+
+    test("ready with no answer from Nexus: the offline ready has no source, also after a ready with a source", async () => {
+        const world = await readyWithAcme();
+        world.advance(3 * DAY);
+        world.script.license = NO_ANSWER;
+        await world.gate.activate();
+        expect(world.gate.state()).toEqual({ state: "ready", version: "v1.2.3", root: join(guiDir, "v1.2.3") });
+    });
+
+    test("a renamed organization: the daily licensed answer gives the state ready the new name", async () => {
+        const world = await readyWithAcme();
+        world.script.license = licensedWith([ACME_LABS]);
+        world.advance(DAY);
+        await world.gate.dailyCheck();
+        expect(world.gate.state()).toEqual({
+            state: "ready",
+            version: "v1.2.3",
+            root: join(guiDir, "v1.2.3"),
+            source: { kind: "user", organizations: [ACME_LABS] },
+        });
+        expect(world.ended()).toBe(0);
+        expect(world.http.count(BUNDLE_TOKEN)).toBe(1);
+    });
+
+    test("a daily answer with no display fields: the state ready has no source", async () => {
+        const world = await readyWithAcme();
+        world.script.license = () => json({ licensed: true });
+        world.advance(DAY);
+        await world.gate.dailyCheck();
+        expect(world.gate.state()).toMatchObject({ state: "ready", version: "v1.2.3" });
+        expect(sourceOf(world.gate.state())).toBeUndefined();
+        expect(world.ended()).toBe(0);
+    });
+
+    test("a daily question with no answer: with a licensed answer 2 days ago, the state ready keeps its source", async () => {
+        const world = await readyWithAcme();
+        world.script.license = NO_ANSWER;
+        world.advance(2 * DAY);
+        await world.gate.dailyCheck();
+        expect(world.gate.state()).toEqual({ state: "ready", version: "v1.2.3", root: join(guiDir, "v1.2.3"), source: USER_ACME });
+        expect(world.ended()).toBe(0);
+        expect(world.http.count(LICENSE_TOKEN)).toBe(2);
+    });
+
+    test("a daily licensed answer leaves the state of an activation that started during the question", async () => {
+        const world = await readyWithAcme();
+        const heldDaily = Promise.withResolvers<Response>();
+        const heldActivation = Promise.withResolvers<Response>();
+        const answers = [() => heldDaily.promise, () => heldActivation.promise];
+        world.script.license = () => {
+            const answer = answers.shift();
+            if (answer === undefined) throw new Error("an unexpected license request");
+            return answer();
+        };
+        world.advance(DAY);
+
+        const daily = world.gate.dailyCheck();
+        await settleActivation();
+        world.advance(HOUR);
+        const activation = world.gate.activate();
+        await settleActivation();
+
+        heldDaily.resolve(json({ licensed: true, organizations: [ACME_LABS] }));
+        await daily;
+        await settleActivation();
+        expect(world.gate.state()).toEqual({ state: "checking" });
+
+        heldActivation.resolve(json({ licensed: true, organizations: [BETA] }));
+        await activation;
+        expect(sourceOf(world.gate.state())).toEqual({ kind: "user", organizations: [BETA] });
         expect(world.ended()).toBe(0);
     });
 });

@@ -2,6 +2,7 @@ import { err, ok, ResultAsync, type Result } from "neverthrow";
 import { z } from "zod";
 
 import pkg from "../../../package.json";
+import type { LicenseSource } from "../../api/license.ts";
 import { describeCause } from "../../lib/cause.ts";
 import { bakedEnv } from "../../lib/env.ts";
 import { LOOPBACK_HOST_NAMES } from "../../lib/oauth_callback.ts";
@@ -11,11 +12,12 @@ import { installId } from "./store.ts";
 export type LicenseCredential = { readonly kind: "token"; readonly token: string } | { readonly kind: "key"; readonly key: string };
 
 /**
- * The answer of a license call. `refused` is a 401: a revoked or unknown key, or a token that Nexus does not accept. A 403
- * for a token on the license route is `refused` too.
+ * The answer of a license call. `licensed` carries the source when Nexus names it. `refused` is a 401: a revoked or
+ * unknown key, or a token that Nexus does not accept. A 403 for a token on the license route is `refused` too.
  * `no_answer` is each other failure, with its detail for the person.
  */
-export type LicenseAnswer = { readonly kind: "licensed" } | { readonly kind: "unlicensed" } | { readonly kind: "refused" } | NoAnswer;
+export type LicenseAnswer =
+    { readonly kind: "licensed"; readonly source?: LicenseSource } | { readonly kind: "unlicensed" } | { readonly kind: "refused" } | NoAnswer;
 
 /** What the bundle route gives: the release tag, the SHA-256 of the archive, and a URL that works for a short time. */
 export type BundleOffer = {
@@ -80,7 +82,20 @@ async function boundedText(response: Response): Promise<string | null> {
     return new TextDecoder().decode(Buffer.concat(chunks));
 }
 
-const licenseSchema = z.object({ licensed: z.boolean() });
+const organizationSchema = z.object({ id: z.string().min(1), name: z.string().min(1) });
+/**
+ * The display fields are optional: an older Nexus sends none. A display field that does not parse is dropped, not the
+ * answer, because a fault in a name must not end the license.
+ */
+const licenseSchema = z.object({
+    licensed: z.boolean(),
+    organizations: z.array(organizationSchema).min(1).optional().catch(undefined),
+    key: z
+        .object({ nickname: z.string().min(1) })
+        .optional()
+        .catch(undefined),
+    organization: organizationSchema.optional().catch(undefined),
+});
 const bundleSchema = z.object({ version: z.string(), sha256: z.string(), url: z.string() });
 /** The error body of Nexus: `{code, error, message}` with a reason code, or `{code, message}` with none. */
 const errorSchema = z.object({ error: z.string().optional(), message: z.string().optional() });
@@ -95,8 +110,15 @@ export async function checkLicense(credential: LicenseCredential, opts: NexusOpt
         if (reply.kind !== "body") return reply;
         const body = JSON.parseWith(reply.text, licenseSchema);
         if (body === null) return { kind: "no_answer", detail: "Nexus gave a license answer that does not parse." };
-        return body.licensed ? { kind: "licensed" } : { kind: "unlicensed" };
+        if (!body.licensed) return { kind: "unlicensed" };
+        return { kind: "licensed", source: licenseSource(credential, body) };
     });
+}
+
+function licenseSource(credential: LicenseCredential, body: z.infer<typeof licenseSchema>): LicenseSource | undefined {
+    if (credential.kind === "token") return body.organizations === undefined ? undefined : { kind: "user", organizations: body.organizations };
+    if (body.key === undefined || body.organization === undefined) return undefined;
+    return { kind: "key", nickname: body.key.nickname, organization: body.organization };
 }
 
 /** `GET /api/v1/me/license/bundle` for a token, or `GET /api/v1/license-key/bundle` for a key. */

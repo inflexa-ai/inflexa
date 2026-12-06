@@ -142,6 +142,28 @@ describe("decodeIdTokenClaims", () => {
         expect(decodeIdTokenClaims(token)).toEqual({ email: "a@b.com" });
     });
 
+    test("keeps an https picture", () => {
+        const token = jwtWithPayload(JSON.stringify({ email: "a@b.com", picture: "https://cdn.example/a.png" }));
+        expect(decodeIdTokenClaims(token)).toEqual({ email: "a@b.com", picture: "https://cdn.example/a.png" });
+    });
+
+    test("a bad picture drops only the picture: the email stays, and the claims still decode", () => {
+        for (const picture of [
+            "javascript:alert(1)",
+            "http://x/a.png",
+            "//cdn.example/a.png",
+            "not a url",
+            "",
+            42,
+            null,
+            { url: "https://cdn.example/a.png" },
+        ]) {
+            const claims = decodeIdTokenClaims(jwtWithPayload(JSON.stringify({ sub: "auth0|1", email: "a@b.com", picture })));
+            expect({ picture, claims }).toEqual({ picture, claims: { sub: "auth0|1", email: "a@b.com" } });
+            expect(claims?.picture).toBeUndefined();
+        }
+    });
+
     test("returns null when there is no payload segment", () => {
         expect(decodeIdTokenClaims("no-dots-here")).toBeNull();
     });

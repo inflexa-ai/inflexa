@@ -61,6 +61,8 @@ export type MeView =
           signedIn: true;
           name?: string;
           email?: string;
+          /** The `picture` claim of the ID token: an `https:` URL. */
+          picture?: string;
           /** The `sub` claim of the ID token. */
           subject?: string;
           /** False when the stored ID token does not decode. The session still exists. */

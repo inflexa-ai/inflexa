@@ -149,6 +149,7 @@ export function machineRoutes(opts: MachineRouteOpts = DEFAULT_MACHINE_ROUTE_OPT
                         signedIn: true,
                         name: claims?.name || undefined,
                         email: claims?.email || undefined,
+                        picture: claims?.picture,
                         subject: claims?.sub || undefined,
                         claimsDecoded: claims !== null,
                         expiresAt: new Date(auth.expiresAt).toISOString(),

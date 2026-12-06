@@ -101,3 +101,8 @@ export function consistsOf(text: string, rest: string, first: string = rest): bo
 export function isPrintableAscii(char: string): boolean {
     return char.length === 1 && char >= " " && char <= "~";
 }
+
+/** True for an `https:` URL, by the parser that a browser uses. A prefix check would miss case and leading space. */
+export function isHttpsUrl(value: string): boolean {
+    return URL.canParse(value) && new URL(value).protocol === "https:";
+}

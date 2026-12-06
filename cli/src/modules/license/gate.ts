@@ -1,6 +1,6 @@
 import { ok, type Result } from "neverthrow";
 
-import type { LicenseState } from "../../api/license.ts";
+import type { LicenseSource, LicenseState } from "../../api/license.ts";
 import { describeCause } from "../../lib/cause.ts";
 import type { FsError } from "../../lib/fs.ts";
 import { getLogger } from "../../lib/log.ts";
@@ -22,7 +22,9 @@ const TOKEN_REFUSED_NOTICE = "Nexus refused the sign-in. Sign in again.";
 
 /** The state of the GUI on the server: the wire states, the bundle folder of `ready`, and `idle` before the first activation. */
 export type GateState =
-    Exclude<LicenseState, { state: "ready" }> | { readonly state: "ready"; readonly version: string; readonly root: string } | { readonly state: "idle" };
+    | Exclude<LicenseState, { state: "ready" }>
+    | { readonly state: "ready"; readonly version: string; readonly root: string; readonly source?: LicenseSource }
+    | { readonly state: "idle" };
 
 /** The browser sessions, which the daily question ends when the license goes. */
 export type SessionControl = {
@@ -80,7 +82,7 @@ export type LicenseGate = {
 
 /** The outcome of one license question. */
 type Asked =
-    | { readonly kind: "licensed"; readonly credential: LicenseCredential }
+    | { readonly kind: "licensed"; readonly credential: LicenseCredential; readonly source?: LicenseSource }
     | { readonly kind: "unlicensed" }
     | { readonly kind: "signed_out"; readonly notice: string | null }
     | { readonly kind: "no_answer"; readonly detail: string }
@@ -167,7 +169,7 @@ export function createLicenseGate(sessions: SessionControl, opts: LicenseGateOpt
             case "licensed": {
                 const confirmedAt = new Date(opts.now()).toISOString();
                 updateRecord((record) => ({ ...record, confirmedAt }));
-                return { kind: "licensed", credential: found.value };
+                return { kind: "licensed", credential: found.value, source: answer.value.source };
             }
             case "unlicensed":
                 // A lost seat must not ride the offline limit of an older licensed answer.
@@ -239,8 +241,10 @@ export function createLicenseGate(sessions: SessionControl, opts: LicenseGateOpt
     async function resolve(): Promise<GateState> {
         const asked = await ask();
         switch (asked.kind) {
-            case "licensed":
-                return bundleFor(asked.credential);
+            case "licensed": {
+                const next = await bundleFor(asked.credential);
+                return next.state === "ready" ? { ...next, source: asked.source } : next;
+            }
             case "unlicensed":
                 return { state: "unlicensed" };
             case "signed_out":
@@ -320,6 +324,7 @@ export function createLicenseGate(sessions: SessionControl, opts: LicenseGateOpt
         // Only a served GUI has a license to lose. A browser on the activation page keeps its session.
         if (state.state !== "ready" || !sessions.hasSessions() || run !== null) return;
         if (askedAt !== null && opts.now() - askedAt < DAY_MS) return;
+        const served = state;
         // A throw is a fault that nobody expects. It counts as no answer, thus the offline limit still ends the GUI.
         const asked = await ask().catch((cause: unknown): Asked => {
             log.error({ err: cause }, "the daily license question failed");
@@ -328,6 +333,8 @@ export function createLicenseGate(sessions: SessionControl, opts: LicenseGateOpt
         const lost = ((): GateState | null => {
             switch (asked.kind) {
                 case "licensed":
+                    // A sign-in or an activation during the question replaced the state, and that state stays.
+                    if (state === served) state = { ...served, source: asked.source };
                     return null;
                 case "no_answer": {
                     const record = readLicenseRecord();

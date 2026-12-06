@@ -186,6 +186,111 @@ describe("the answer of the license route", () => {
     });
 });
 
+describe("the source of a licensed answer", () => {
+    const ACME = { id: "0193b1c2-7c00-7000-8000-000000000001", name: "Acme" };
+    const BETA = { id: "0193b1c2-7c00-7000-8000-000000000002", name: "Beta" };
+
+    async function answerFor(credential: LicenseCredential, body: unknown): Promise<unknown> {
+        return awaitOk(checkLicense(credential, opts(fakeHttp(() => json(body)))));
+    }
+
+    test("a signed-in user with organizations: the token answer gives the source of kind user", async () => {
+        expect(await answerFor(TOKEN, { licensed: true, organizations: [ACME] })).toEqual({
+            kind: "licensed",
+            source: { kind: "user", organizations: [ACME] },
+        });
+    });
+
+    test("a user with two organizations keeps each, in the order of Nexus", async () => {
+        expect(await answerFor(TOKEN, { licensed: true, organizations: [BETA, ACME] })).toEqual({
+            kind: "licensed",
+            source: { kind: "user", organizations: [BETA, ACME] },
+        });
+    });
+
+    test("a license key with a nickname: the key answer gives the source of kind key", async () => {
+        expect(await answerFor(KEY, { licensed: true, key: { nickname: "Lab PC 1" }, organization: ACME })).toEqual({
+            kind: "licensed",
+            source: { kind: "key", nickname: "Lab PC 1", organization: ACME },
+        });
+    });
+
+    test("an older Nexus: licensed true with no display fields is licensed with no source, for a token and for a key", async () => {
+        for (const credential of [TOKEN, KEY]) {
+            const answer = await answerFor(credential, { licensed: true });
+            expect(answer).toEqual({ kind: "licensed" });
+        }
+    });
+
+    test("a display field that does not parse: organizations as a string is licensed with no source", async () => {
+        const answer = await answerFor(TOKEN, { licensed: true, organizations: "Acme" });
+        expect(answer).toEqual({ kind: "licensed" });
+    });
+
+    test("an empty list of organizations is licensed with no source", async () => {
+        const answer = await answerFor(TOKEN, { licensed: true, organizations: [] });
+        expect(answer).toEqual({ kind: "licensed" });
+    });
+
+    test("one bad element drops the whole list: licensed with no source, not a list with a hole", async () => {
+        for (const bad of [{ id: 5, name: "Beta" }, { id: BETA.id }, null, "Beta"]) {
+            const answer = await answerFor(TOKEN, { licensed: true, organizations: [ACME, bad] });
+            expect(answer).toEqual({ kind: "licensed" });
+        }
+    });
+
+    test("a key answer with no organization, with no key, or with a nickname that is not a string is licensed with no source", async () => {
+        for (const body of [
+            { licensed: true, key: { nickname: "Lab PC 1" } },
+            { licensed: true, organization: ACME },
+            { licensed: true, key: { nickname: 7 }, organization: ACME },
+            { licensed: true, key: { nickname: "Lab PC 1" }, organization: { name: "Acme" } },
+        ]) {
+            const answer = await answerFor(KEY, body);
+            expect(answer).toEqual({ kind: "licensed" });
+        }
+    });
+
+    test("an empty organization id, an empty organization name, or an empty key nickname is licensed with no source", async () => {
+        for (const organization of [
+            { id: "", name: ACME.name },
+            { id: ACME.id, name: "" },
+        ]) {
+            expect(await answerFor(TOKEN, { licensed: true, organizations: [organization] })).toEqual({ kind: "licensed" });
+            expect(await answerFor(KEY, { licensed: true, key: { nickname: "Lab PC 1" }, organization })).toEqual({ kind: "licensed" });
+        }
+        expect(await answerFor(KEY, { licensed: true, key: { nickname: "" }, organization: ACME })).toEqual({ kind: "licensed" });
+    });
+
+    test("each credential reads only its own display fields: a token ignores key fields, and a key ignores organizations", async () => {
+        const both = { licensed: true, organizations: [ACME], key: { nickname: "Lab PC 1" }, organization: BETA };
+        expect(await answerFor(TOKEN, both)).toEqual({ kind: "licensed", source: { kind: "user", organizations: [ACME] } });
+        expect(await answerFor(KEY, both)).toEqual({ kind: "licensed", source: { kind: "key", nickname: "Lab PC 1", organization: BETA } });
+        expect(await answerFor(TOKEN, { licensed: true, key: { nickname: "Lab PC 1" }, organization: BETA })).toEqual({ kind: "licensed" });
+        expect(await answerFor(KEY, { licensed: true, organizations: [ACME] })).toEqual({ kind: "licensed" });
+    });
+
+    test("unknown fields of Nexus do not reach the source", async () => {
+        expect(await answerFor(TOKEN, { licensed: true, organizations: [{ ...ACME, seats: 5, role: "admin" }], plan: "pro" })).toStrictEqual({
+            kind: "licensed",
+            source: { kind: "user", organizations: [ACME] },
+        });
+        expect(await answerFor(KEY, { licensed: true, key: { nickname: "Lab PC 1", id: "k_1" }, organization: { ...ACME, seats: 5 } })).toStrictEqual({
+            kind: "licensed",
+            source: { kind: "key", nickname: "Lab PC 1", organization: ACME },
+        });
+    });
+
+    test("a display field does not decide the answer: licensed false with organizations stays unlicensed", async () => {
+        expect(await answerFor(TOKEN, { licensed: false, organizations: [ACME] })).toStrictEqual({ kind: "unlicensed" });
+        expect(await answerFor(KEY, { licensed: false, key: { nickname: "Lab PC 1" }, organization: ACME })).toStrictEqual({ kind: "unlicensed" });
+    });
+
+    test("a display field that does not parse does not make the answer fail: licensed false with a bad list stays unlicensed", async () => {
+        expect(await answerFor(TOKEN, { licensed: false, organizations: "Acme" })).toStrictEqual({ kind: "unlicensed" });
+    });
+});
+
 describe("the answer of the bundle route", () => {
     test("200 with a bundle body is the offer", async () => {
         const offer = { version: "v1.2.3", sha256: "b".repeat(64), url: "https://bucket.test/v1.2.3.tar.gz" };

@@ -8,7 +8,7 @@ import { err, ok, ResultAsync, type Result } from "neverthrow";
 import { describeCause } from "../../lib/cause.ts";
 import { env } from "../../lib/env.ts";
 import { mkdirResult } from "../../lib/fs.ts";
-import { ASCII_DIGITS, ASCII_LOWERCASE, ASCII_UPPERCASE, consistsOf, isAsciiDigits } from "../../lib/text.ts";
+import { ASCII_DIGITS, ASCII_LOWERCASE, ASCII_UPPERCASE, consistsOf, isAsciiDigits, isHttpsUrl } from "../../lib/text.ts";
 import type { BundleOffer } from "./nexus.ts";
 
 /** Why a bundle was not installed. Each message is for the person. */
@@ -39,11 +39,6 @@ export const DEFAULT_BUNDLE_OPTS: BundleOpts = {
 const HEX_LOWERCASE = "0123456789abcdef";
 const PRERELEASE_CHARS = `${ASCII_DIGITS}${ASCII_LOWERCASE}${ASCII_UPPERCASE}.-`;
 
-/** True for an `https:` URL. A presigned URL of the bundle bucket is always one, and the URL carries its signature, which clear text would show on the wire. */
-function isHttpsUrl(value: string): boolean {
-    return URL.canParse(value) && new URL(value).protocol === "https:";
-}
-
 /**
  * True for a release tag such as `v1.2.3` or `v1.2.3-rc.1`. The tag names a folder of the data root, and it comes
  * from the network, thus nothing but this form reaches a path.
@@ -71,6 +66,7 @@ export function installedBundle(version: string, opts: Pick<BundleOpts, "guiDir"
  * `guiDir` goes: the server serves one bundle, and the folder stays bounded.
  */
 export async function installBundle(offer: BundleOffer, opts: BundleOpts = DEFAULT_BUNDLE_OPTS): Promise<Result<string, BundleError>> {
+    // A presigned URL of the bundle bucket is always `https:`, and it carries its signature, which clear text would show on the wire.
     if (!isReleaseTag(offer.version) || offer.sha256.length !== 64 || !consistsOf(offer.sha256, HEX_LOWERCASE) || !isHttpsUrl(offer.url)) {
         return err({ type: "invalid_offer", message: "Nexus offered a bundle with a version, a SHA-256, or a URL that is not valid." });
     }

@@ -2,6 +2,7 @@ import { Buffer } from "node:buffer";
 
 import { z } from "zod";
 
+import { isHttpsUrl } from "../../lib/text.ts";
 import { describeAuthError, loadAuth, type StoredAuth } from "./auth.ts";
 
 /** Unknown claims are stripped by the schema; only the displayed ones matter. */
@@ -9,6 +10,8 @@ const idTokenClaimsSchema = z.object({
     sub: z.string().optional(),
     email: z.string().optional(),
     name: z.string().optional(),
+    /** The UI puts it in an `img` element. A claim that is not an `https:` URL is dropped, and the other claims stay. */
+    picture: z.string().refine(isHttpsUrl).optional().catch(undefined),
 });
 type IdTokenClaims = z.infer<typeof idTokenClaimsSchema>;
 
