@@ -22,7 +22,7 @@ import { FailedFlightDialog } from "./components/dialog/failed_flight_dialog.tsx
 import { customizeCommands } from "./customize_commands.tsx";
 import { storeFlightLines } from "./hooks/sandbox_gate.tsx";
 
-import { agentModels, bootState, refreshAgentModels, type BootState } from "./hooks/boot.ts";
+import { agentModels, bootState, offerSetupAgain, refreshAgentModels, type BootState } from "./hooks/boot.ts";
 import { refreshOpenThread, resolveThreadId } from "./hooks/thread.ts";
 import { latestPlanCard, sessionOpenables, type SessionOpenable } from "./hooks/conversation.ts";
 import { openArtifact } from "./hooks/artifacts.ts";
@@ -675,7 +675,7 @@ export function ModelPickerDialog(props: {
  */
 async function openModelPicker(ctx: Workspace, agent: AgentName): Promise<void> {
     if (bootState().phase !== "ready") {
-        notify({ kind: "info", text: `Harness is still booting${GLYPHS.ellipsis}` });
+        notify(refuseBeforeReady(bootState().phase));
         return;
     }
     const agents = await fetchAgents();
@@ -685,7 +685,7 @@ async function openModelPicker(ctx: Workspace, agent: AgentName): Promise<void> 
     }
     const view = agents.value.agents.find((entry) => entry.role === agent);
     if (view?.current === null || view === undefined) {
-        notify({ kind: "info", text: `Harness is still booting${GLYPHS.ellipsis}` });
+        notify(refuseBeforeReady(bootState().phase));
         return;
     }
     const current = view.current;
@@ -1012,12 +1012,8 @@ export function newSessionFlow(ctx: Workspace, opts: SessionOpts = DEFAULT_SESSI
     const phase = bootState().phase;
     if (phase !== "ready") {
         // `failed` is terminal, so "still booting" would promise a wait that never ends and contradict
-        // the status bar the user is looking at. Every other non-ready phase IS a wait.
-        opts.notify(
-            phase === "failed"
-                ? { kind: "warn", text: "The harness did not start — conversations are unavailable." }
-                : { kind: "info", text: `Harness is still booting${GLYPHS.ellipsis}` },
-        );
+        // the status bar the user is looking at. Every other non-ready phase IS a wait (`refuseBeforeReady`).
+        opts.notify(phase === "failed" ? { kind: "warn", text: "The harness did not start — conversations are unavailable." } : refuseBeforeReady(phase));
         return;
     }
     ctx.openSession(randomUUIDv7(), ctx.workingDir, analysis);
@@ -1081,12 +1077,8 @@ export async function openSwitchSession(ctx: Workspace, opts: SessionOpts = DEFA
     const phase = bootState().phase;
     if (phase !== "ready" || !opts.ready()) {
         // `failed` is terminal, so "still booting" would promise a wait that never ends and contradict
-        // the status bar the user is looking at. Every other non-ready phase IS a wait.
-        opts.notify(
-            phase === "failed"
-                ? { kind: "warn", text: "The harness did not start — conversations are unavailable." }
-                : { kind: "info", text: `Harness is still booting${GLYPHS.ellipsis}` },
-        );
+        // the status bar the user is looking at. Every other non-ready phase IS a wait (`refuseBeforeReady`).
+        opts.notify(phase === "failed" ? { kind: "warn", text: "The harness did not start — conversations are unavailable." } : refuseBeforeReady(phase));
         return;
     }
     const threads = (await opts.listThreads(analysis.id)).match(
@@ -1125,19 +1117,29 @@ const OPEN_SESSION_UNREADABLE = "Could not read this session — nothing was ope
 const NO_REPORT_CHILD = "No report session in this conversation — ask the agent to start one.";
 const NO_OPEN_ANALYSIS = "No analysis is open — open an analysis to open the page of a report session.";
 const NO_ANALYSIS_TO_SWITCH = "No analysis is open — open an analysis to switch report sessions.";
+/**
+ * The refusal of a command that needs the runtime, in a phase that is a wait: `booting`, or `setup`, whose wait ends only
+ * when the person does a setup step. In `setup` it also offers the first missing step again, because "not now" closed it,
+ * thus each caller of it writes the boot store.
+ */
+function refuseBeforeReady(phase: BootState["phase"]): Notice {
+    if (phase !== "setup") return { kind: "info", text: `Harness is still booting${GLYPHS.ellipsis}` };
+    return offerSetupAgain()
+        ? { kind: "warn", text: "Inflexa needs setup first. Do the setup step that opens." }
+        : { kind: "info", text: `Inflexa sets up the database${GLYPHS.ellipsis}` };
+}
+
 const NOT_A_REPORT_SESSION = "The open session is not a report session — only a report session has a page.";
 
 /**
  * The refusal a report-session flow raises before the boot reaches `ready`.
  *
  * `failed` is terminal, thus "still booting" would promise a wait that never ends and contradict the
- * status bar the user reads. Every other non-ready phase IS a wait. The three report flows take their
+ * status bar the user reads. Every other non-ready phase IS a wait (`refuseBeforeReady`). The three report flows take their
  * words from here, because one boot state must not reach the user as three different facts.
  */
 function reportBootNotice(phase: BootState["phase"]): Notice {
-    return phase === "failed"
-        ? { kind: "warn", text: "The harness did not start — report sessions are unavailable." }
-        : { kind: "info", text: `Harness is still booting${GLYPHS.ellipsis}` };
+    return phase === "failed" ? { kind: "warn", text: "The harness did not start — report sessions are unavailable." } : refuseBeforeReady(phase);
 }
 
 /**
@@ -2394,11 +2396,9 @@ export async function openRestoreSession(ctx: Workspace, opts: SessionOpts = DEF
     const phase = bootState().phase;
     if (phase !== "ready" || !opts.ready()) {
         // `failed` is terminal, so "still booting" would promise a wait that never ends and contradict
-        // the status bar the user is looking at. Every other non-ready phase IS a wait.
+        // the status bar the user is looking at. Every other non-ready phase IS a wait (`refuseBeforeReady`).
         opts.notify(
-            phase === "failed"
-                ? { kind: "warn", text: "The harness did not start — archived conversations are unavailable." }
-                : { kind: "info", text: `Harness is still booting${GLYPHS.ellipsis}` },
+            phase === "failed" ? { kind: "warn", text: "The harness did not start — archived conversations are unavailable." } : refuseBeforeReady(phase),
         );
         return;
     }
@@ -2743,7 +2743,7 @@ export const commands: Command[] = [
             // than silently no-op'ing — the command is analysis-scoped via `enabled`, not boot-scoped,
             // since the predicate only sees the workspace.
             if (bootState().phase !== "ready") {
-                notify({ kind: "info", text: `Harness is still booting${GLYPHS.ellipsis}` });
+                notify(refuseBeforeReady(bootState().phase));
                 return;
             }
             gatedForceReprofile(a, { currentAnalysisId: () => ctx.analysis?.id ?? null, threadId: ctx.sessionId ?? undefined });

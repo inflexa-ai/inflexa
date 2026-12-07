@@ -4,7 +4,8 @@ import { createRoot } from "solid-js";
 
 import type { AgentList, AgentSelection } from "../../../api/machine.ts";
 import { API_VERSION, type BootProgress, type ServerDiscovery, type ServerState } from "../../../api/server.ts";
-import type { ClientError } from "../../../client/api.ts";
+import type { PostgresJob, PostgresStepId, SetupStepId } from "../../../api/setup.ts";
+import { describeClientError, type ClientError } from "../../../client/api.ts";
 import { describeServerError } from "../../../client/server.ts";
 import { env } from "../../../lib/env.ts";
 import {
@@ -15,13 +16,18 @@ import {
     refreshAgentModels,
     watchServerBoot,
     watchAgentModels,
+    runSetupStep,
+    offerSetupAgain,
     __resetBootForTest,
     __setBootStateForTest,
     type BootRecoveryOpts,
+    type BootState,
     type ServerCheckOpts,
+    type SetupStepOpts,
 } from "../boot.ts";
+import { __resetNoticesForTest, currentNotice } from "../notice.ts";
 import { setChatStatus } from "../status.ts";
-import { watchBootRecovery } from "../../app.tsx";
+import { watchBootRecovery, watchSetupOffer } from "../../app.tsx";
 import { dialogClear, dialogIsOpen, dialogPush } from "../../components/dialog/dialog_host.tsx";
 import { present } from "../../../lib/present.ts";
 
@@ -422,6 +428,387 @@ describe("the dialog that offers the recovery of a failed boot", () => {
     test("a dialog that the person opened over it stays open", () => {
         mount();
         __setBootStateForTest({ phase: "failed", message: "No Inflexa server answers.", recovery: "start_server" });
+        dialogPush(() => null);
+
+        __setBootStateForTest({ phase: "ready", model: "m", connection: { provider: "anthropic", mode: "cliproxy" } });
+
+        expect(dialogIsOpen()).toBe(true);
+    });
+});
+
+// A server in `setup_required` is not a failed boot: the store settles at its own setup state, and the chat offers the
+// first missing step. A Postgres job that runs keeps the store reading the server, thus the header shows its step.
+describe("the setup state of the boot store", () => {
+    const setupRequired = (missing: SetupStepId[], postgresJob: PostgresJob | null = null): ServerState => ({
+        ...identity,
+        phase: "setup_required",
+        missing,
+        postgresJob,
+    });
+    const runningJob = (step: PostgresStepId): PostgresJob => ({
+        state: "running",
+        startedAt: identity.startedAt,
+        step: { id: step, startedAt: identity.startedAt },
+        done: [],
+    });
+    const failedJob: PostgresJob = {
+        state: "failed",
+        startedAt: identity.startedAt,
+        failedAt: identity.startedAt,
+        failedStep: "containers",
+        message: "the postgres container exited with code 1",
+        done: [],
+    };
+
+    afterEach(() => __resetNoticesForTest());
+
+    /** Let the boot that a probe follows read the server to its end. */
+    async function settle(): Promise<void> {
+        for (let i = 0; i < 3; i++) await Promise.sleep(0);
+    }
+
+    test("a server in `setup_required` with no job settles the store at `setup` with the missing steps, and reads one time", async () => {
+        const script = scripted([() => okAsync(setupRequired(["engine", "postgres", "connection", "embedding"]))]);
+        await watchServerBoot(script.opts);
+        expect(bootState()).toEqual({ phase: "setup", missing: ["engine", "postgres", "connection", "embedding"], job: null });
+        expect(script.reads()).toBe(1);
+        expect(script.sleeps()).toBe(0);
+    });
+
+    test("a failed job settles at `setup` with the job, thus the chat offers the step again with its message", async () => {
+        await watchServerBoot(scripted([() => okAsync(setupRequired(["postgres"], failedJob))]).opts);
+        expect(bootState()).toEqual({ phase: "setup", missing: ["postgres"], job: failedJob });
+    });
+
+    test("a job that runs keeps the store reading, publishes `setup` with the job at each read, and settles when the job ends", async () => {
+        const seen: BootState[] = [];
+        const answers = [
+            () => okAsync(setupRequired(["postgres"], runningJob("compose_file"))),
+            () => okAsync(setupRequired(["postgres"], runningJob("images"))),
+            () => okAsync(setupRequired(["connection"], { state: "succeeded", startedAt: identity.startedAt, endedAt: identity.startedAt, done: [] })),
+        ];
+        const script = scripted(answers);
+        const opts: ServerCheckOpts = {
+            ...script.opts,
+            sleep: async (ms) => {
+                seen.push(bootState());
+                await script.opts.sleep(ms);
+            },
+        };
+
+        await watchServerBoot(opts);
+
+        expect(seen).toEqual([
+            { phase: "setup", missing: ["postgres"], job: runningJob("compose_file") },
+            { phase: "setup", missing: ["postgres"], job: runningJob("images") },
+        ]);
+        expect(bootState()).toMatchObject({ phase: "setup", missing: ["connection"], job: { state: "succeeded" } });
+        expect(script.reads()).toBe(3);
+    });
+
+    test("a job that succeeds and boots the server: the store shows the boot, not the step of the job that ended", async () => {
+        const seen: BootState[] = [];
+        const script = scripted([() => okAsync(setupRequired(["postgres"], runningJob("database"))), () => okAsync(starting), () => okAsync(ready("m"))]);
+        const opts: ServerCheckOpts = {
+            ...script.opts,
+            sleep: async (ms) => {
+                seen.push(bootState());
+                await script.opts.sleep(ms);
+            },
+        };
+
+        await watchServerBoot(opts);
+
+        expect(seen[1]).toEqual({ phase: "booting" });
+        expect(bootState().phase).toBe("ready");
+    });
+
+    test("a tick in `setup` does not follow a server that is still in `setup_required` with no job, thus the dialog stays", async () => {
+        await watchServerBoot(scripted([() => okAsync(setupRequired(["engine"]))]).opts);
+        const offered = bootState();
+
+        const probe = scripted([() => okAsync(setupRequired(["engine"]))]);
+        expect(await checkServer(probe.opts)).toBe(false);
+        await settle();
+
+        expect(bootState()).toBe(offered);
+        expect(probe.reads()).toBe(1);
+    });
+
+    test("a tick in `setup` follows a server in a different phase", async () => {
+        await watchServerBoot(scripted([() => okAsync(setupRequired(["connection"]))]).opts);
+
+        const probe = scripted([() => okAsync(starting), () => okAsync(ready("m"))]);
+        expect(await checkServer(probe.opts)).toBe(false);
+        expect(bootState().phase).toBe("booting");
+        await settle();
+
+        expect(bootState().phase).toBe("ready");
+    });
+
+    test("a tick in `setup` follows a job that a different client started, and shows its step", async () => {
+        await watchServerBoot(scripted([() => okAsync(setupRequired(["postgres"]))]).opts);
+        const seen: BootState[] = [];
+        const probe = scripted([
+            () => okAsync(setupRequired(["postgres"], runningJob("images"))),
+            () => okAsync(setupRequired(["postgres"], runningJob("images"))),
+            () => okAsync(setupRequired(["postgres"], failedJob)),
+        ]);
+        const opts: ServerCheckOpts = {
+            ...probe.opts,
+            sleep: async (ms) => {
+                seen.push(bootState());
+                await probe.opts.sleep(ms);
+            },
+        };
+
+        await checkServer(opts);
+        await settle();
+
+        expect(seen).toEqual([{ phase: "setup", missing: ["postgres"], job: runningJob("images") }]);
+        expect(bootState()).toEqual({ phase: "setup", missing: ["postgres"], job: failedJob });
+        expect(probe.reads()).toBe(3);
+    });
+
+    // A crash leaves the discovery file, thus the probe finds a server that does not answer.
+    test("a server in `setup` that stopped answering turns the store to `failed`, and the recovery is a start after a crash", async () => {
+        await watchServerBoot(scripted([() => okAsync(setupRequired(["engine"]))]).opts);
+        const unreachable: ClientError = {
+            type: "unreachable",
+            reason: "connection_failed",
+            baseUrl: "http://127.0.0.1:8436",
+            cause: new Error("ECONNREFUSED"),
+        };
+
+        expect(await checkServer(scripted([() => errAsync(unreachable)]).opts)).toBe(false);
+
+        expect(bootState()).toEqual({
+            phase: "failed",
+            message: `The Inflexa server at http://127.0.0.1:8436 stopped answering while this chat was open. It probably crashed. Its log is ${env.serverLogPath}.`,
+            recovery: "restart_server",
+        });
+    });
+
+    // A clean stop removes the discovery file, thus no server runs.
+    test("a server in `setup` that stopped cleanly turns the store to `failed`, and the recovery is the start of a server", async () => {
+        await watchServerBoot(scripted([() => okAsync(setupRequired(["postgres"], failedJob))]).opts);
+        const stopped: ClientError = { type: "unreachable", reason: "not_running", baseUrl: "http://127.0.0.1:8436", cause: null };
+
+        expect(await checkServer(scripted([() => errAsync(stopped)]).opts)).toBe(false);
+
+        const settled = bootState();
+        expect(settled).toMatchObject({ phase: "failed", recovery: "start_server" });
+        expect(settled.phase === "failed" ? settled.message : "").toContain("`inflexa server status`");
+    });
+
+    test("a probe in `setup` that the server answers with an error leaves the store, thus the dialog stays", async () => {
+        await watchServerBoot(scripted([() => okAsync(setupRequired(["engine"]))]).opts);
+        const offered = bootState();
+        const refused: ClientError = { type: "http", status: 500, body: { error: "internal_error", message: "The server failed to handle the request." } };
+
+        expect(await checkServer(scripted([() => errAsync(refused)]).opts)).toBe(false);
+
+        expect(bootState()).toBe(offered);
+    });
+
+    test("a tick while the store follows a job reads nothing more", async () => {
+        __setBootStateForTest({ phase: "setup", missing: ["postgres"], job: runningJob("images") });
+        const followed = bootState();
+
+        expect(await checkServer(scripted([() => okAsync(ready("m"))]).opts)).toBe(false);
+        await settle();
+
+        expect(bootState()).toBe(followed);
+    });
+
+    /** Setup step opts over a scripted watch, with a log of each step call and each read. */
+    function loggedSetupOpts(answers: (() => ResultAsync<ServerState, ClientError>)[], refusal: ClientError | null = null) {
+        const calls: string[] = [];
+        const watch = scripted(answers);
+        const answer = (call: string): ResultAsync<unknown, ClientError> => {
+            calls.push(call);
+            return refusal === null ? okAsync(undefined) : errAsync(refusal);
+        };
+        const opts: SetupStepOpts = {
+            ...watch.opts,
+            readState: () => {
+                calls.push("read");
+                return watch.opts.readState();
+            },
+            selectEngine: (runtime) => answer(`engine ${runtime}`),
+            startPostgres: () => answer("postgres"),
+            useLocalEmbedder: () => answer("embedding"),
+        };
+        return { opts, calls };
+    }
+
+    test.each([
+        [{ kind: "engine", runtime: "docker" } as const, "engine docker"],
+        [{ kind: "engine", runtime: "podman" } as const, "engine podman"],
+        [{ kind: "postgres" } as const, "postgres"],
+        [{ kind: "embedding" } as const, "embedding"],
+    ])("the step %o sends its route, then the store follows the boot of the server", async (action, call) => {
+        __setBootStateForTest({ phase: "setup", missing: ["engine", "postgres", "embedding"], job: null });
+        const { opts, calls } = loggedSetupOpts([() => okAsync(starting), () => okAsync(ready("m"))]);
+
+        await runSetupStep(action, opts);
+
+        expect(calls).toEqual([call, "read", "read"]);
+        expect(bootState().phase).toBe("ready");
+        expect(currentNotice()).toBeNull();
+    });
+
+    test("a refused step shows its message, and the store settles at `setup` again, which offers the step again", async () => {
+        __setBootStateForTest({ phase: "setup", missing: ["engine"], job: null });
+        const refusal: ClientError = {
+            type: "http",
+            status: 409,
+            body: { error: "conflict", message: "Docker is installed but not running." },
+        };
+        const { opts, calls } = loggedSetupOpts([() => okAsync(setupRequired(["engine"]))], refusal);
+
+        await runSetupStep({ kind: "engine", runtime: "docker" }, opts);
+
+        expect(calls).toEqual(["engine docker", "read"]);
+        expect(currentNotice()).toEqual({ kind: "error", text: describeClientError(refusal) });
+        expect(currentNotice()?.text).toContain("Docker is installed but not running.");
+        expect(bootState()).toEqual({ phase: "setup", missing: ["engine"], job: null });
+    });
+});
+
+// The chat offers the first missing setup step in a dialog at each settle at `setup` with no job that runs.
+describe("the dialog that offers a setup step", () => {
+    let dispose: (() => void) | null = null;
+    afterEach(() => {
+        dispose?.();
+        dispose = null;
+        dialogClear();
+    });
+
+    function mount(offerOf: Parameters<typeof watchSetupOffer>[0]): void {
+        createRoot((d) => {
+            dispose = d;
+            watchSetupOffer(offerOf);
+        });
+    }
+
+    test("it opens at a settle at `setup`, with the boot state of that settle, and closes when the boot reaches ready", async () => {
+        const offers: BootState[] = [];
+        mount((boot) => {
+            offers.push(boot);
+            return Promise.resolve(() => null);
+        });
+        const setup: BootState = { phase: "setup", missing: ["engine"], job: null };
+        __setBootStateForTest(setup);
+        await Promise.sleep(0);
+        expect(offers).toEqual([setup]);
+        expect(dialogIsOpen()).toBe(true);
+
+        __setBootStateForTest({ phase: "ready", model: "m", connection: { provider: "anthropic", mode: "cliproxy" } });
+        expect(dialogIsOpen()).toBe(false);
+    });
+
+    test("no offer while a Postgres job runs", async () => {
+        let offers = 0;
+        mount(() => {
+            offers += 1;
+            return Promise.resolve(() => null);
+        });
+        __setBootStateForTest({
+            phase: "setup",
+            missing: ["postgres"],
+            job: { state: "running", startedAt: identity.startedAt, step: null, done: [] },
+        });
+        await Promise.sleep(0);
+        expect(offers).toBe(0);
+        expect(dialogIsOpen()).toBe(false);
+    });
+
+    test("an offer whose boot state changed while it read the server is dropped", async () => {
+        const read = Promise.withResolvers<undefined>();
+        mount(async () => {
+            await read.promise;
+            return () => null;
+        });
+        __setBootStateForTest({ phase: "setup", missing: ["engine"], job: null });
+        __setBootStateForTest({ phase: "booting" });
+        read.resolve(undefined);
+        await Promise.sleep(0);
+        expect(dialogIsOpen()).toBe(false);
+    });
+
+    test("an offer of nothing opens no dialog", async () => {
+        mount(() => Promise.resolve(null));
+        __setBootStateForTest({ phase: "setup", missing: ["engine"], job: null });
+        await Promise.sleep(0);
+        expect(dialogIsOpen()).toBe(false);
+    });
+
+    test('an offer again after "not now": the same `setup` state as a new object opens the offer again', async () => {
+        const offers: BootState[] = [];
+        mount((boot) => {
+            offers.push(boot);
+            return Promise.resolve(() => null);
+        });
+        const setup: BootState = { phase: "setup", missing: ["postgres"], job: null };
+        __setBootStateForTest(setup);
+        await Promise.sleep(0);
+        dialogClear();
+        expect(dialogIsOpen()).toBe(false);
+
+        expect(offerSetupAgain()).toBe(true);
+        await Promise.sleep(0);
+
+        expect(bootState()).not.toBe(setup);
+        expect(bootState()).toEqual(setup);
+        expect(offers).toEqual([setup, setup]);
+        expect(dialogIsOpen()).toBe(true);
+    });
+
+    test("an offer again after a failed Postgres job republishes the state with the job", () => {
+        const failed: BootState = {
+            phase: "setup",
+            missing: ["postgres"],
+            job: { state: "failed", startedAt: identity.startedAt, failedAt: identity.startedAt, failedStep: "containers", message: "no", done: [] },
+        };
+        __setBootStateForTest(failed);
+        expect(offerSetupAgain()).toBe(true);
+        expect(bootState()).not.toBe(failed);
+        expect(bootState()).toEqual(failed);
+    });
+
+    const noOffer: [string, BootState][] = [
+        ["idle", { phase: "idle" }],
+        ["booting", { phase: "booting" }],
+        ["ready", { phase: "ready", model: "m", connection: { provider: "anthropic", mode: "cliproxy" } }],
+        ["failed", { phase: "failed", message: "postgres unreachable" }],
+        [
+            "setup with a Postgres job that runs",
+            { phase: "setup", missing: ["postgres"], job: { state: "running", startedAt: identity.startedAt, step: null, done: [] } },
+        ],
+    ];
+
+    test.each(noOffer)("no offer again in the phase %s: it gives false, the store keeps its object, and no offer opens", async (_phase, state) => {
+        let offers = 0;
+        mount(() => {
+            offers += 1;
+            return Promise.resolve(() => null);
+        });
+        __setBootStateForTest(state);
+        const before = bootState();
+
+        expect(offerSetupAgain()).toBe(false);
+        await Promise.sleep(0);
+
+        expect(bootState()).toBe(before);
+        expect(offers).toBe(0);
+        expect(dialogIsOpen()).toBe(false);
+    });
+
+    test("a dialog that the person opened over the offer stays open at ready", async () => {
+        mount(() => Promise.resolve(() => null));
+        __setBootStateForTest({ phase: "setup", missing: ["engine"], job: null });
+        await Promise.sleep(0);
         dialogPush(() => null);
 
         __setBootStateForTest({ phase: "ready", model: "m", connection: { provider: "anthropic", mode: "cliproxy" } });

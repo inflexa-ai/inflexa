@@ -47,14 +47,19 @@ export type StartedDeviceFlow = {
     readonly userCode: string;
     readonly verificationUri: string;
     readonly expiresInSeconds: number;
-    /** Settles when the person confirms and the sign-in is stored, or with the failure for the person. */
-    finish(): Promise<Result<void, string>>;
+    /**
+     * Settles when the person confirms, or with the failure for the person. The sign-in is stored only when `keep()` is
+     * still true at the confirmation: a sign-out during the flow must not be undone by its late end.
+     */
+    finish(keep: () => boolean): Promise<Result<void, string>>;
 };
 
 /** The sign-in of the user. The composition root gives the Auth0 device flow, and this module does not import it. */
 export type SignInOpts = {
     readonly accessToken: () => Promise<TokenOutcome>;
     readonly startDeviceFlow: () => Promise<Result<StartedDeviceFlow, string>>;
+    /** Delete the stored sign-in and the license key. The error is the message of each file that stayed. */
+    readonly deleteSignIn: () => Promise<Result<void, string>>;
 };
 
 /** What the gate reads and calls. Tests replace each one. */
@@ -78,6 +83,13 @@ export type LicenseGate = {
     enterKey(key: string): Result<void, FsError>;
     /** The daily license question. The timer of the gate calls it each hour, and it asks only when a session exists and a day passed. */
     dailyCheck(): Promise<void>;
+    /**
+     * Delete the sign-in and the license key, go back to `signed_out` with no notice, and end each browser session. A
+     * device flow that started before it ends with no effect, and a sign-in that the person starts during it waits for
+     * its end. A delete that fails changes no state and no session, except a flow that the person confirmed during the
+     * delete: it stored nothing, thus it ends at `signed_out` with a notice.
+     */
+    signOut(): Promise<Result<void, string>>;
 };
 
 /** The outcome of one license question. */
@@ -101,7 +113,15 @@ export function createLicenseGate(sessions: SessionControl, opts: LicenseGateOpt
     let requested = 0;
     let askedAt: number | null = null;
     let signInStart: Promise<void> | null = null;
+    /** `signOutsDone` when `signInStart` began. */
+    let signInStartDone = 0;
     let stopTimer: (() => void) | null = null;
+    // A device flow that started before a sign-out that succeeded must not sign the person in again, and one that the
+    // person confirms while a sign-out deletes stores nothing. Neither count ever goes back, thus no count is reused.
+    let signOutsDone = 0;
+    let signOutsRunning = 0;
+    /** Settles when each sign-out that started so far settled. A sign-in waits for it. */
+    let signOutsSettled: Promise<void> = Promise.resolve();
 
     function updateRecord(change: (record: LicenseRecord) => LicenseRecord): void {
         const written = readLicenseRecord().andThen((record) => writeLicenseRecord(change(record)));
@@ -287,7 +307,12 @@ export function createLicenseGate(sessions: SessionControl, opts: LicenseGateOpt
     }
 
     async function startSignIn(): Promise<void> {
+        // Before the start: a sign-out that succeeds while the start waits for Auth0 also ends this flow.
+        const doneAtStart = signOutsDone;
         const flow = await opts.signIn.startDeviceFlow();
+        // That sign-out set `signed_out`, thus the code of this flow is never shown, and the flow ends with no effect. A
+        // sign-out that still runs decides later, through `keep`: a failed one changes no state.
+        if (signOutsDone !== doneAtStart) return;
         if (flow.isErr()) {
             state = { state: "signed_out", notice: flow.error };
             return;
@@ -301,18 +326,61 @@ export function createLicenseGate(sessions: SessionControl, opts: LicenseGateOpt
         // The wait runs past the request that started it: the page reads the state until the person confirms. An
         // expired, a denied, or a failed flow goes back to `signed_out` with its reason.
         const shown = state;
+        const keep = (): boolean => signOutsRunning === 0 && signOutsDone === doneAtStart;
         // A key that the person enters during the flow replaces this state. A late end of the flow must then leave the
         // newer state alone.
         const end = (notice: string): void => {
             if (state === shown) state = { state: "signed_out", notice };
         };
-        void flow.value.finish().then(
-            (done) => done.match(() => void activate(), end),
+        void flow.value.finish(keep).then(
+            (done) => {
+                // A flow that ended during a sign-out stored nothing. A sign-out that succeeded already set the state;
+                // after one that failed, the page must not wait for a flow that is gone.
+                if (!keep()) {
+                    end("A sign-out came during the sign-in. Select Sign in again.");
+                    return;
+                }
+                done.match(() => void activate(), end);
+            },
             (cause: unknown) => {
                 log.error({ err: cause }, "a device flow failed");
                 end(`The sign-in failed: ${describeCause(cause)}`);
             },
         );
+    }
+
+    async function runSignOut(): Promise<Result<void, string>> {
+        // Before the delete: a device flow that the person confirms during the delete must not store a sign-in.
+        signOutsRunning += 1;
+        const deleted = await opts.signIn.deleteSignIn().finally(() => {
+            signOutsRunning -= 1;
+        });
+        // A delete that failed is no sign-out: a flow that runs keeps its right to store the sign-in.
+        if (deleted.isErr()) return deleted;
+        signOutsDone += 1;
+        // An activation that runs asked with the deleted credentials. It goes again after its current question,
+        // reads no credential, and settles at `signed_out`.
+        if (run !== null) requested += 1;
+        state = { state: "signed_out", notice: null };
+        sessions.endSessions();
+        return ok(undefined);
+    }
+
+    function signIn(): Promise<void> {
+        if (signInStart !== null) {
+            // A sign-out that succeeded ends a start that began before it with no effect, and one that runs can end it.
+            // Thus a sign-in after the start of that sign-out starts a new flow after it.
+            return signInStartDone === signOutsDone && signOutsRunning === 0 ? signInStart : signInStart.then(signIn);
+        }
+        signInStartDone = signOutsDone;
+        // A sign-in that the person starts during a sign-out starts after it: the flow must not race the delete. A flow
+        // that shows its code is read after the wait, because a sign-out that succeeds ends it.
+        signInStart = signOutsSettled
+            .then(() => (state.state === "signing_in" ? undefined : startSignIn()))
+            .finally(() => {
+                signInStart = null;
+            });
+        return signInStart;
     }
 
     /** A function, not a read of `run`: the compiler keeps the narrowing of a read across an `await`. */
@@ -361,19 +429,22 @@ export function createLicenseGate(sessions: SessionControl, opts: LicenseGateOpt
     return {
         state: () => state,
         activate,
-        signIn() {
-            if (signInStart !== null) return signInStart;
-            if (state.state === "signing_in") return Promise.resolve();
-            signInStart = startSignIn().finally(() => {
-                signInStart = null;
-            });
-            return signInStart;
-        },
+        signIn,
         enterKey(key) {
             return saveLicenseKey(key).map(() => {
                 void activate();
             });
         },
         dailyCheck,
+        signOut() {
+            const signedOut = runSignOut();
+            signOutsSettled = signOutsSettled.then(() =>
+                signedOut.then(
+                    () => undefined,
+                    () => undefined,
+                ),
+            );
+            return signedOut;
+        },
     };
 }

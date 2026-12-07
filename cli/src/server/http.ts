@@ -180,10 +180,12 @@ export function requireRuntime<R>(boot: ServerBoot<R>): MiddlewareHandler<Server
 /**
  * The `details` of a 503 `unavailable` body: the phase, and the step. In `starting` the step is the one that
  * runs now, or `null` before the first step. In `failed` it is the step that failed, or `null` for a fault
- * before the first step. A ready boot has no step.
+ * before the first step. `setup_required` and a ready boot have no step.
  */
 export function unavailableDetails(state: ServerBootState): RuntimeUnavailableDetails {
     switch (state.phase) {
+        case "setup_required":
+            return { phase: state.phase, step: null };
         case "starting":
             return { phase: state.phase, step: state.boot.step?.id ?? null };
         case "failed":
@@ -202,6 +204,9 @@ export function unavailableDetails(state: ServerBootState): RuntimeUnavailableDe
  * boots again. A command prints it as its remedy, thus it names no API route.
  */
 function unavailableMessage(state: ServerBootState): string {
+    if (state.phase === "setup_required") {
+        return `The Inflexa server needs setup before it boots its runtime (phase \`setup_required\`). Missing: ${state.missing.join(", ")}.\n  Finish these setup steps in Inflexa Pro or in the chat.`;
+    }
     if (state.phase !== "failed") return "The Inflexa server is still booting its runtime (phase `starting`). Try again in a moment.";
     const after =
         state.bootError.reason === SIGN_IN_REQUIRED ? "The server boots again after the sign-in." : "Then run `inflexa up`: the server boots again after it.";

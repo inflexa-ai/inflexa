@@ -13,6 +13,7 @@ import {
     type ServerBootState,
     type ServerIdentity,
 } from "../api/server.ts";
+import type { PostgresJob, SetupStepId } from "../api/setup.ts";
 import { causeDetailLines, describeCause } from "../lib/cause.ts";
 import { env } from "../lib/env.ts";
 import { getLogger } from "../lib/log.ts";
@@ -31,8 +32,9 @@ export type ServerBoot<R = HarnessRuntime> = {
     /** The booted runtime, or `null` until the phase is `ready`. */
     runtime(): R | null;
     /**
-     * Start a boot when none runs and none succeeded: at the start of the server, and again after `failed`.
-     * Otherwise it does nothing. The promise settles when the attempt settles. It never rejects.
+     * Start a boot attempt when none runs and none succeeded: at the start of the server, and again after
+     * `setup_required` or `failed`. Otherwise it does nothing. A runtime that is ready never boots again, because DBOS
+     * registers its workflows one time for each process. The promise settles when the attempt settles. It never rejects.
      */
     start(): Promise<void>;
 };
@@ -42,6 +44,10 @@ export type BootedRuntime = Pick<HarnessRuntime, "connection"> & { readonly conv
 
 /** The work of a boot, and the reactions to its outcome. Tests replace each one. `R` is the runtime handle that the boot gives. */
 export type ServerBootOpts<R extends BootedRuntime = HarnessRuntime> = {
+    /** The setup gate that each attempt reads before its first step: the missing setup steps, in order. It writes nothing. */
+    readonly missingSetup: () => Promise<SetupStepId[]>;
+    /** The last Postgres job of the setup, which the phase `setup_required` shows. */
+    readonly postgresJob: () => PostgresJob | null;
     /**
      * Make the machine ready (containers, proxy, embedder), then boot the harness runtime. It reports its steps
      * through `progress`, and it binds `makeSessionPagePublisher` on the runtime when that value is present.
@@ -65,8 +71,8 @@ export type BootProgressOpts = {
     readonly onPullProgress: (progress: BootPullProgress) => void;
 };
 
-/** The production {@link ServerBootOpts}. */
-export const DEFAULT_SERVER_BOOT_OPTS: ServerBootOpts = {
+/** The production {@link ServerBootOpts}, except the setup gate: the composition root gives the one of its setup service. */
+export const DEFAULT_SERVER_BOOT_OPTS: Omit<ServerBootOpts, "missingSetup" | "postgresJob"> = {
     boot: bootServerRuntime,
     now: () => new Date(),
     onReady: collectDebrisAtReady,
@@ -75,6 +81,7 @@ export const DEFAULT_SERVER_BOOT_OPTS: ServerBootOpts = {
 
 /** The phase without the runtime: the runtime handle is kept apart, because no client gets it. */
 type Phase<R> =
+    | { phase: "setup_required"; missing: SetupStepId[] }
     | { phase: "starting"; attemptStartedAt: string; step: BootStepRunning | null; done: BootStepDone[] }
     | { phase: "ready"; runtime: R }
     | { phase: "failed"; bootError: ServerBootError; attemptStartedAt: string; failedAt: string; failedStep: BootStepId | null };
@@ -91,6 +98,8 @@ export function createServerBoot<R extends BootedRuntime>(startedAt: Date, opts:
     function state(): ServerBootState {
         const base: ServerIdentity = { version: pkg.version, apiVersion: API_VERSION, startedAt: startedAt.toISOString() };
         switch (current.phase) {
+            case "setup_required":
+                return { ...base, phase: "setup_required", missing: [...current.missing], postgresJob: opts.postgresJob() };
             case "starting":
                 return {
                     ...base,
@@ -140,6 +149,17 @@ export function createServerBoot<R extends BootedRuntime>(startedAt: Date, opts:
         };
     }
 
+    /** The setup gate first: a missing step ends the attempt before its first boot step, and writes nothing. */
+    async function runAttempt(running: Extract<Phase<R>, { phase: "starting" }>, progress: BootProgressOpts): Promise<Phase<R>> {
+        const missing = await opts.missingSetup();
+        if (missing.length > 0) return { phase: "setup_required", missing };
+        const result = await opts.boot(progress, opts.makeSessionPagePublisher);
+        return result.match(
+            (runtime): Phase<R> => ({ phase: "ready", runtime }),
+            (bootError): Phase<R> => fail(running, bootError),
+        );
+    }
+
     function start(): Promise<void> {
         if (attempt !== null) return attempt;
         if (current.phase === "ready") return Promise.resolve();
@@ -158,17 +178,10 @@ export function createServerBoot<R extends BootedRuntime>(startedAt: Date, opts:
                 running.step.progress = pull;
             },
         };
-        // The second handler keeps the phase from staying `starting` forever when the boot throws past
+        // The second handler keeps the phase from staying `starting` forever when the gate or the boot throws past
         // its own Result channel.
-        attempt = opts.boot(progress, opts.makeSessionPagePublisher).then(
-            (result) =>
-                settle(
-                    result.match(
-                        (runtime): Phase<R> => ({ phase: "ready", runtime }),
-                        (bootError): Phase<R> => fail(running, bootError),
-                    ),
-                ),
-            (cause: unknown) => settle(fail(running, { reason: "runtime_boot_failed", message: describeCause(cause), detailLines: causeDetailLines(cause) })),
+        attempt = runAttempt(running, progress).then(settle, (cause: unknown) =>
+            settle(fail(running, { reason: "runtime_boot_failed", message: describeCause(cause), detailLines: causeDetailLines(cause) })),
         );
         return attempt;
     }

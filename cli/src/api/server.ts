@@ -1,12 +1,14 @@
+import type { PostgresJob, SetupStepId } from "./setup.ts";
+
 /**
  * The version of the wire contract of the HTTP API. Raise it when a route changes the shape of a request or an
  * answer, thus a client and a server of different shapes refuse each other with a clear message. The `v1` segment
  * of each path is a separate, stable name: it does not follow this number.
  */
-export const API_VERSION = 3;
+export const API_VERSION = 4;
 
 /** The phase of the harness runtime boot inside the server. A route that needs the runtime gives 503 `unavailable` until `ready`. */
-export type ServerPhase = "starting" | "ready" | "failed";
+export type ServerPhase = "setup_required" | "starting" | "ready" | "failed";
 
 /**
  * The {@link ServerBootError} reason of a provider login that is absent or dead. The boot cannot ask for a login,
@@ -101,7 +103,15 @@ export type BootProgress = {
 export type ServerBootState = ServerIdentity &
     (
         | {
-              /** The boot runs: the first attempt, or a new one after `failed`. */
+              /** A setup step that the boot needs is missing, thus no boot step ran. A setup route, or `POST /api/v1/server/boot`, starts a new attempt. */
+              phase: "setup_required";
+              /** Each missing step, in the setup order. Not empty. */
+              missing: SetupStepId[];
+              /** The last Postgres job of this server process, or `null` when none ran. */
+              postgresJob: PostgresJob | null;
+          }
+        | {
+              /** The boot runs: the first attempt, or a new one after `setup_required` or `failed`. */
               phase: "starting";
               /** The progress of the attempt that runs now. */
               boot: BootProgress;
@@ -134,9 +144,9 @@ export type ServerState = ServerBootState & {
 
 /** The `details` of the 503 `unavailable` body of a route that needs the runtime. */
 export type RuntimeUnavailableDetails = {
-    /** The boot phase that makes the runtime unavailable: `starting` or `failed`. */
+    /** The boot phase that makes the runtime unavailable: `setup_required`, `starting`, or `failed`. */
     phase: ServerPhase;
-    /** The step that runs now (`starting`), the step that failed (`failed`), or `null`. */
+    /** The step that runs now (`starting`), the step that failed (`failed`), or `null` (`setup_required`, or no step). */
     step: BootStepId | null;
 };
 

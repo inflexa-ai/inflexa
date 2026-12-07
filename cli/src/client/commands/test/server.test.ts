@@ -35,6 +35,9 @@ const READY: ServerState = {
     stopping: null,
 };
 
+/** The identity part of a state of the server of {@link DISCOVERY}. */
+const SERVER_IDENTITY = { version: pkg.version, apiVersion: API_VERSION, startedAt: DISCOVERY.startedAt } as const;
+
 const IDLE: ServerActivity = { stopping: null, turns: 0, profileDrives: 0, durable: { state: "counted", runs: 0, profiles: 0 } };
 const BUSY: ServerActivity = { stopping: null, turns: 2, profileDrives: 0, durable: { state: "counted", runs: 1, profiles: 0 } };
 
@@ -270,6 +273,33 @@ describe("inflexa server status", () => {
     });
 });
 
+describe("inflexa server status of a server that waits for setup", () => {
+    const SETUP_REQUIRED: ServerState = { ...SERVER_IDENTITY, phase: "setup_required", missing: ["engine", "postgres"], postgresJob: null, stopping: null };
+
+    test("the phase row names the missing steps", async () => {
+        const { opts, out, world } = machine();
+        running(world);
+        world.state = SETUP_REQUIRED;
+        await serverStatus({ json: false }, opts);
+        expect(out()).toContain("setup_required: engine, postgres");
+        expect(out()).not.toContain("failed");
+    });
+
+    test("--json gives the missing steps, and `null` in each other phase", async () => {
+        const waiting = machine();
+        running(waiting.world);
+        waiting.world.state = SETUP_REQUIRED;
+        await serverStatus({ json: true }, waiting.opts);
+        // The command writes `JSON.stringify` of a `ServerStatusView`.
+        expect(parsedJson(waiting.out(), z.json())).toMatchObject({ phase: "setup_required", missingSetup: ["engine", "postgres"], bootError: null });
+
+        const ready = machine();
+        running(ready.world);
+        await serverStatus({ json: true }, ready.opts);
+        expect(parsedJson(ready.out(), z.json())).toMatchObject({ phase: "ready", missingSetup: null });
+    });
+});
+
 describe("inflexa server stop", () => {
     test("with no server, it says so, sends nothing, and succeeds", async () => {
         const { opts, out, world } = machine();
@@ -452,6 +482,24 @@ describe("the boot after `inflexa up`", () => {
         await bootServerAfterUp(opts);
         expect(world.boots).toBe(1);
         expect(out()).toContain("boots again");
+    });
+
+    test("a server that waits for setup boots again, and the command says so", async () => {
+        const { opts, out, world } = machine();
+        running(world);
+        world.state = { ...SERVER_IDENTITY, phase: "setup_required", missing: ["connection"], postgresJob: null, stopping: null };
+        await bootServerAfterUp(opts);
+        expect(world.boots).toBe(1);
+        expect(out()).toBe(`The Inflexa server (pid ${DISCOVERY.pid}) boots again. \`inflexa server status\` shows its phase.\n`);
+    });
+
+    test("a server that boots now gets no request and no line", async () => {
+        const { opts, out, world } = machine();
+        running(world);
+        world.state = { ...SERVER_IDENTITY, phase: "starting", boot: { attemptStartedAt: DISCOVERY.startedAt, step: null, done: [] }, stopping: null };
+        await bootServerAfterUp(opts);
+        expect(world.boots).toBe(0);
+        expect(out()).toBe("");
     });
 
     test("a ready server, or no server, gets no request and no line", async () => {

@@ -12,12 +12,14 @@ import {
     resolveAuth0Config,
     saveAuth,
 } from "../../modules/auth/auth.ts";
+import { deleteStoredSignIn } from "../../modules/auth/logout.ts";
 import { DEFAULT_BUNDLE_OPTS } from "../../modules/license/bundle.ts";
 import type { GateState, LicenseGate, LicenseGateOpts, StartedDeviceFlow, TokenOutcome } from "../../modules/license/gate.ts";
 import { DEFAULT_NEXUS_OPTS } from "../../modules/license/nexus.ts";
 import { isLicenseKeyText, MAX_LICENSE_KEY_LENGTH } from "../../modules/license/store.ts";
+import { getLogger } from "../../lib/log.ts";
 import { runEvery } from "../../lib/timer.ts";
-import { internalError, readBody, type ServerEnv } from "../http.ts";
+import { holdConnection, internalError, readBody, type ServerEnv } from "../http.ts";
 
 const keySchema: z.ZodType<LicenseKeyRequest> = z.object({
     // The key goes into an HTTP header, which takes no control character, and a key holds no space.
@@ -65,6 +67,15 @@ function signInNotice(error: AuthError): string {
     }
 }
 
+/** The file part of a sign-out: the delete of `inflexa auth logout`. A revocation that did not happen is a log line. */
+async function deleteSignIn(): Promise<Result<void, string>> {
+    return (await deleteStoredSignIn())
+        .map((outcome) => {
+            for (const warning of outcome.warnings) getLogger("license").warn(warning);
+        })
+        .mapErr((error) => error.failures.join(" "));
+}
+
 /** The device flow of `inflexa auth login`, which stores the sign-in in the same file. */
 async function startDeviceFlow(): Promise<Result<StartedDeviceFlow, string>> {
     const config = resolveAuth0Config();
@@ -75,7 +86,8 @@ async function startDeviceFlow(): Promise<Result<StartedDeviceFlow, string>> {
         userCode: device.value.userCode,
         verificationUri: device.value.verificationUriComplete,
         expiresInSeconds: device.value.expiresIn,
-        finish: async () => (await pollForToken(config.value, device.value)).andThen(saveAuth).mapErr(signInNotice),
+        finish: async (keep) =>
+            (await pollForToken(config.value, device.value)).andThen((auth) => (keep() ? saveAuth(auth) : ok(undefined))).mapErr(signInNotice),
     });
 }
 
@@ -84,7 +96,7 @@ export const DEFAULT_LICENSE_GATE_OPTS: LicenseGateOpts = {
     now: Date.now,
     nexus: DEFAULT_NEXUS_OPTS,
     bundle: DEFAULT_BUNDLE_OPTS,
-    signIn: { accessToken, startDeviceFlow },
+    signIn: { accessToken, startDeviceFlow, deleteSignIn },
     every: (ms, fn) => runEvery(ms, () => void fn(), { unref: true }),
 };
 
@@ -100,7 +112,10 @@ export function licenseState(state: GateState): LicenseState {
     }
 }
 
-/** The routes under `/api/v1/license`: the state of Inflexa Pro, the sign-in, and the license key. The activation page calls them. */
+/**
+ * The routes under `/api/v1/license`: the state of Inflexa Pro, the sign-in, the sign-out, and the license key. The activation
+ * page calls them.
+ */
 export function licenseRoutes(gate: LicenseGate): Hono<ServerEnv> {
     const routes = new Hono<ServerEnv>();
 
@@ -117,9 +132,21 @@ export function licenseRoutes(gate: LicenseGate): Hono<ServerEnv> {
         return c.json<LicenseState>(licenseState(gate.state()), 202);
     });
 
+    // The start of a device flow, and a sign-out that runs before it, can each wait 15 s for Auth0.
     routes.post("/sign-in", async (c) => {
+        holdConnection(c);
         await gate.signIn();
         return c.json<LicenseState>(licenseState(gate.state()), 202);
+    });
+
+    // The browser of the request ends with the other sessions: its next request gets 401, and it signs in again
+    // with a new link.
+    routes.post("/sign-out", async (c) => {
+        // The revoke of the refresh token can wait 15 s for Auth0.
+        holdConnection(c);
+        const out = await gate.signOut();
+        if (out.isErr()) return internalError(c, out.error, "sign out");
+        return c.json<LicenseState>(licenseState(gate.state()));
     });
 
     routes.post("/key", async (c) => {

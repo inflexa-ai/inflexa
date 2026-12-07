@@ -10,6 +10,7 @@ import { intro, outro, log, note, spinner as clackSpinner } from "@clack/prompts
 import { Result, ResultAsync, ok, err } from "neverthrow";
 import { z } from "zod";
 import type { BootPullProgress, BootStepId } from "../../api/server.ts";
+import type { EngineConflict, PostgresStepId } from "../../api/setup.ts";
 import {
     ensureRuntime,
     readConfig,
@@ -707,12 +708,13 @@ export async function setup(options: SetupOptions): Promise<void> {
     const rt = readyResult.value;
     // Rootless Docker and userns-remap cannot run the sandbox, thus setup refuses them before it provisions a
     // stack there. Each other failure to read the engine stays with the boot, which fails on it with the same message.
-    const executor = await resolveSandboxExecutor(rt);
-    if (executor.isErr() && executor.error.type === "unsupported_docker") {
+    const executor = await engineExecutor(rt);
+    if (executor.isErr()) {
         console.error(`\n  ${executor.error.message}\n`);
         process.exitCode = 1;
         return;
     }
+    const detected = executor.value;
 
     // Read after the answers validate, the answered-embedding gate, and the runtime probes. Each of those
     // sits outside the `try` that writes a checkpoint, so a run that dies in one records nothing.
@@ -738,7 +740,7 @@ export async function setup(options: SetupOptions): Promise<void> {
     intro("inflexa setup");
     const rootFacts = await inspectDataRoot(dataRoot);
     for (const line of dataRootNotes(dataRoot, rootFacts)) log[line.level](line.text);
-    if (executor.isOk()) for (const line of executorReadout(rt, executor.value)) log[line.level](line.text);
+    if (detected !== null) for (const line of executorReadout(rt, detected)) log[line.level](line.text);
     if (canPrompt) {
         const moved = await offerLocalDataRoot(dataRoot, rootFacts);
         if (moved.isErr()) {
@@ -1092,61 +1094,33 @@ export async function setup(options: SetupOptions): Promise<void> {
             }
             pgConn = resolvedPostgres.value;
 
-            if (!(await composeAvailable(rt))) {
-                log.error(composeMissingMessage(rt));
-                process.exitCode = 1;
-                return;
-            }
-
             const s = clackSpinner();
-
-            s.start("Generating Docker Compose file");
-            const composeWriteErr = writeComposeFile(pgConn, mode).match(
-                () => null,
-                (e) => e,
-            );
-            if (composeWriteErr) {
-                s.error("Failed to write compose file");
-                log.error(composeWriteErr.message);
+            // The spinner text of each step, and the line that ends it.
+            const stepText: Record<PostgresStackStep, { start: string; stop: string }> = {
+                compose_file: { start: "Generating Docker Compose file", stop: "Compose file ready" },
+                images: { start: options.force ? "Pulling images (this may take a moment)" : "Pulling the missing images", stop: "Images ready" },
+                containers: { start: "Starting containers", stop: "Containers running" },
+                database: { start: "Waiting for Postgres", stop: "Postgres ready with pgvector" },
+            };
+            // An object, not a `let`: the step callback sets it, and the compiler keeps no narrowing of a `let` that a closure sets.
+            const shown: { step: PostgresStackStep | null } = { step: null };
+            const stack = await provisionPostgresStack(rt, mode, pgConn, {
+                force: options.force,
+                start: options.start,
+                onStep: (id) => {
+                    if (shown.step !== null) s.stop(stepText[shown.step].stop);
+                    shown.step = id;
+                    s.start(stepText[id].start);
+                },
+                onPullProgress: () => undefined,
+            });
+            if (stack.isErr()) {
+                s.error(`${stepText[stack.error.step].start} failed`);
+                log.error(stack.error.message);
                 process.exitCode = 1;
                 return;
             }
-            s.stop("Compose file ready");
-
-            if (options.force) {
-                s.start("Pulling images (this may take a moment)");
-                const pullResult = await composePull(rt);
-                if (pullResult.isErr()) {
-                    s.error("Image pull failed");
-                    log.error(pullResult.error.message);
-                    process.exitCode = 1;
-                    return;
-                }
-                s.stop("Images pulled");
-            }
-
-            if (options.start) {
-                s.start("Starting containers");
-                const upResult = await composeUp(rt, mode);
-                if (upResult.isErr()) {
-                    s.error("Failed to start containers");
-                    log.error(upResult.error.message);
-                    process.exitCode = 1;
-                    return;
-                }
-                s.stop("Containers running");
-
-                s.start("Waiting for Postgres");
-                const { provisionPostgres } = await import("./postgres.ts");
-                const pgResult = await provisionPostgres({ start: true, force: options.force, postgres: true });
-                if (pgResult.isErr()) {
-                    s.error("Postgres provisioning failed");
-                    log.error(pgResult.error.message);
-                    process.exitCode = 1;
-                    return;
-                }
-                s.stop("Postgres ready with pgvector");
-            }
+            if (shown.step !== null) s.stop(stepText[shown.step].stop);
         } else {
             pgConn = resolvePostgresConfig();
         }
@@ -3672,6 +3646,97 @@ async function warnStalePinsAtLaunch(): Promise<void> {
         check: (modelId) => checkModelAccess(key.value, modelId, AbortSignal.timeout(PROBE_TIMEOUT_MS)),
         warn: (message) => log.warn(message),
     });
+}
+
+// --- the steps that `inflexa setup` and the setup routes of the server share ---
+
+/** Why an engine cannot carry the stack: it does not answer, or it cannot run the sandbox. The message names the remedy. */
+export type EngineRefusal = { readonly type: "engine_refused"; readonly reason: EngineConflict["reason"]; readonly message: string };
+
+/**
+ * The sandbox fact of the ready engine `rt`, for the readout of setup. Rootless Docker and userns-remap cannot run the
+ * sandbox, thus they are a refusal. A different failure to read the engine gives `null`: the boot fails on it with the
+ * same message, thus setup does not refuse the engine for it.
+ */
+export async function engineExecutor(rt: ContainerRuntime): Promise<Result<DetectedExecutor | null, EngineRefusal>> {
+    const executor = await resolveSandboxExecutor(rt);
+    if (executor.isOk()) return ok(executor.value);
+    return executor.error.type === "unsupported_docker"
+        ? err({ type: "engine_refused", reason: "sandbox_unsupported", message: executor.error.message })
+        : ok(null);
+}
+
+/**
+ * Select the engine `rt` for the stack: probe it alone, with no fallback to a different engine, refuse an engine
+ * that cannot run the sandbox, and save it as the runtime of the config. The rule of an answered `--runtime`.
+ */
+export async function selectEngine(rt: ContainerRuntime): Promise<Result<void, EngineRefusal | ConfigError>> {
+    const ready = await ensureReady(rt);
+    if (ready.isErr()) return err({ type: "engine_refused", reason: ready.error.reason, message: ready.error.message });
+    const executor = await engineExecutor(rt);
+    if (executor.isErr()) return err(executor.error);
+    return readConfigForWrite().andThen((config) => writeConfig({ ...config, runtime: rt.id }));
+}
+
+/** How {@link provisionPostgresStack} runs, and how it reports its steps. */
+export type PostgresStackOpts = {
+    /** Pull each image again, also an image that the engine holds. */
+    readonly force: boolean;
+    /** Start the containers and make the database. False stops after the compose file, or after the pull of `force`. */
+    readonly start: boolean;
+    /** Runs at the start of each step. */
+    readonly onStep: (id: PostgresStackStep) => void;
+    /** Runs with the moved bytes of the pull of the missing images. */
+    readonly onPullProgress: (progress: BootPullProgress) => void;
+};
+
+/** A step of {@link provisionPostgresStack}: each Postgres step after the settings, which the caller saves. */
+export type PostgresStackStep = Exclude<PostgresStepId, "settings">;
+
+/** The step of the Postgres stack that failed, and why. */
+export type PostgresStepFault = { readonly step: PostgresStackStep; readonly message: string };
+
+/**
+ * The Postgres steps after the settings: the compose file of `conn` and `mode`, the images, the containers, and the
+ * database with pgvector. The error names the step that failed.
+ */
+export async function provisionPostgresStack(
+    rt: ContainerRuntime,
+    mode: ConnectionMode,
+    conn: PostgresConnection,
+    opts: PostgresStackOpts,
+): Promise<Result<void, PostgresStepFault>> {
+    const fault = (step: PostgresStackStep, message: string): Result<never, PostgresStepFault> => err({ step, message });
+    opts.onStep("compose_file");
+    if (!(await composeAvailable(rt))) return fault("compose_file", composeMissingMessage(rt));
+    const written = writeComposeFile(conn, mode);
+    if (written.isErr()) return fault("compose_file", written.error.message);
+
+    // `--force` pulls each image again also with `--no-start`, which skips only the containers and the database.
+    if (opts.force || opts.start) {
+        opts.onStep("images");
+        const pulled = opts.force ? await composePull(rt) : await composePullIfMissing(rt, mode, opts.onPullProgress);
+        if (pulled.isErr()) return fault("images", pulled.error.message);
+    }
+    if (!opts.start) return ok(undefined);
+
+    opts.onStep("containers");
+    const up = await composeUp(rt, mode);
+    if (up.isErr()) return fault("containers", up.error.message);
+
+    opts.onStep("database");
+    const { provisionPostgres } = await import("./postgres.ts");
+    const database = await provisionPostgres({ start: true, force: opts.force, postgres: true });
+    if (database.isErr()) return fault("database", database.error.message);
+    return ok(undefined);
+}
+
+/**
+ * Save the answered Postgres fields with the rules of a batch setup, and give the connection that the stack uses. The
+ * setup route of the server calls it with no terminal.
+ */
+export function savePostgresAnswers(answered: SetupAnswers["postgres"]): Promise<Result<PostgresConnection, ConfigError>> {
+    return promptPostgresConfig(answered, false);
 }
 
 // --- shared entry of the server boot and `inflexa up` ----------------------

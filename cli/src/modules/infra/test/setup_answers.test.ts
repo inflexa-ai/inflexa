@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,18 +8,23 @@ import {
     answerOf,
     answerSpelling,
     answersFromFlags,
+    CONTAINER_ENV_VALUE_ERROR,
     describeSetupAnswersError,
     isBatchRun,
     isVendorSlug,
     loadSetupAnswers,
     readAnswersFile,
+    reservedPortProblem,
     resolveSetupAnswers,
+    type SetupAnswerFlags,
     type SetupAnswers,
     type SetupAnswersContext,
     type SetupAnswersError,
     type SetupAuthAnswer,
 } from "../setup_answers.ts";
+import * as setupModule from "../setup.ts";
 import { providerKindForSlug } from "../setup.ts";
+import { buildProgram } from "../../../cli/index.ts";
 import { type ModelAuthConfig } from "../../../lib/config.ts";
 import { reservedPostgresPorts } from "../../../lib/env.ts";
 import { present } from "../../../lib/present.ts";
@@ -608,6 +613,19 @@ describe("answer normalization — one schema, so both front-ends read a value i
         expect(problemsOf(answersFromFlags({ provider: "   " })._unsafeUnwrapErr()).join("\n")).toContain("must not be empty");
         expect(problemsOf(answersFromFlags({ baseUrl: "  " })._unsafeUnwrapErr()).join("\n")).toContain("must not be empty");
     });
+
+    test("a Postgres user, password, or database with a NUL or a lone surrogate is refused, from the flags and from the file", () => {
+        const flags = ["postgresUser", "postgresPassword", "postgresDatabase"] as const;
+        const problems = flags.flatMap((flag) =>
+            ["a\u0000b", "a\ud800b"].map((value) => problemsOf(answersFromFlags({ [flag]: value })._unsafeUnwrapErr()).join("\n")),
+        );
+        expect(problems).toHaveLength(6);
+        for (const problem of problems) expect(problem).toContain(CONTAINER_ENV_VALUE_ERROR);
+
+        const path = join(dir, "fleet.yml");
+        writeFileSync(path, 'postgres:\n  password: "a\\0b"\n');
+        expect(problemsOf(readAnswersFile(path)._unsafeUnwrapErr()).join("\n")).toContain(CONTAINER_ENV_VALUE_ERROR);
+    });
 });
 
 describe("resolveSetupAnswers — precedence", () => {
@@ -938,11 +956,24 @@ describe("resolveSetupAnswers — no answer is ever silently ignored", () => {
 describe("resolveSetupAnswers — reserved Postgres ports", () => {
     test("a reserved channel default is a hard error under batch (a silently unpersisted value is invisible in automation)", () => {
         for (const port of reservedPostgresPorts) {
-            const text = problemsOf(resolveSetupAnswers({ postgres: { port } }, undefined, batch())._unsafeUnwrapErr()).join("\n");
+            const problems = problemsOf(resolveSetupAnswers({ postgres: { port } }, undefined, batch())._unsafeUnwrapErr());
+            const text = problems.join("\n");
             expect(text).toContain("--postgres-port");
             expect(text).toContain("postgres.port");
             expect(text).toContain(String(port));
+            // The reason is shared with the Postgres route of the server, and batch setup names the port by its flag and its key.
+            expect(problems).toContain(`\`--postgres-port\` / \`postgres.port\` ${present(reservedPortProblem(port))}`);
         }
+    });
+
+    test("the shared reserved-port rule gives the reason with no subject, and no problem for a port that is not reserved", () => {
+        for (const port of reservedPostgresPorts) {
+            const reason = present(reservedPortProblem(port));
+            expect(reason).toStartWith(`${port} is a reserved channel default (${reservedPostgresPorts.join(", ")})`);
+            expect(reason).not.toContain("--postgres-port");
+            expect(reason).not.toContain("postgres.port");
+        }
+        expect(reservedPortProblem(5555)).toBeNull();
     });
 
     test("interactive behavior is unchanged — the wizard keeps its warn-and-use-once", () => {
@@ -1179,5 +1210,68 @@ describe("vocabulary agreement with the orchestrator", () => {
         const answered: SetupAuthAnswer = { kind: "command", command: "helper", scheme: "bearer", format: "raw", ttlMs: 1000 };
         const persisted: ModelAuthConfig = answered;
         expect(persisted).toEqual(answered);
+    });
+});
+
+// The contract of a managed customer: a fleet runs exactly this command with no terminal, thus a change of the
+// registry or of the answers layer that breaks it must fail here first. The real registry parses the argv, the action
+// of `setup` is replaced to capture its flags (the real one provisions containers), and the context is the one that
+// `setup()` gives for `--yes`.
+describe("the setup command of a managed customer (contract)", () => {
+    const MANAGED_ARGV = [
+        "setup",
+        "--yes",
+        "--connection",
+        "direct",
+        "--base-url",
+        "https://gateway.example/v1",
+        "--provider",
+        "anthropic",
+        "--auth-command",
+        "helper token",
+        "--auth-scheme",
+        "bearer",
+        "--model",
+        "claude-sonnet-4-5",
+        "--resource-share",
+        "50",
+        "--runtime",
+        "podman",
+        "--sandbox",
+    ];
+
+    let setupSpy: ReturnType<typeof spyOn<typeof setupModule, "setup">> | undefined;
+    afterEach(() => {
+        setupSpy?.mockRestore();
+        setupSpy = undefined;
+    });
+
+    test("`inflexa setup --yes --connection direct … --runtime podman --sandbox` resolves with no prompt and no error", async () => {
+        const forwarded: SetupAnswerFlags[] = [];
+        setupSpy = spyOn(setupModule, "setup").mockImplementation((options) => {
+            forwarded.push(options.flags ?? {});
+            return Promise.resolve();
+        });
+        await buildProgram().parseAsync(MANAGED_ARGV, { from: "user" });
+        expect(forwarded).toHaveLength(1);
+
+        const resolved = loadSetupAnswers(present(forwarded[0]), { batch: true })._unsafeUnwrap();
+
+        expect(resolved.batch).toBe(true);
+        expect(resolved.connectionMode).toBe("direct");
+        expect(resolved.notes).toEqual([]);
+        expect(resolved.answers).toEqual({
+            connection: {
+                mode: "direct",
+                provider: "anthropic",
+                baseURL: "https://gateway.example/v1",
+                protocol: undefined,
+                model: "claude-sonnet-4-5",
+                auth: { kind: "command", command: "helper token", scheme: "bearer", format: undefined },
+            },
+            resources: { sharePct: 50 },
+            runtime: "podman",
+            sandbox: true,
+        });
     });
 });

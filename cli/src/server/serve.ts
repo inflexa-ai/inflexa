@@ -1,32 +1,35 @@
-import { closeSync, copyFileSync, openSync, statSync, truncateSync, writeSync } from "node:fs";
+import { closeSync, copyFileSync, fstatSync, openSync, readSync, statSync, truncateSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname } from "node:path";
 
 import type { Subprocess } from "bun";
 import type { Hono } from "hono";
-import { err, ok, Result } from "neverthrow";
+import { err, ok, type Result } from "neverthrow";
+import { z } from "zod";
 
 import pkg from "../../package.json";
 import { API_VERSION, type ServerBootState, type ServerDiscovery, type ShutdownMode } from "../api/server.ts";
 import { readServerDiscovery, serverBaseUrl } from "../client/api.ts";
-import { DEFAULT_ENSURE_SERVER_OPTS, describeServerError, discoveryProcess, lookupServer, waitForServer } from "../client/server.ts";
+import { DEFAULT_ENSURE_SERVER_OPTS, describeServerError, discoveryProcess, lookupServer, SERVER_STOP_WAIT_MS, waitForServer } from "../client/server.ts";
 import { describeCause } from "../lib/cause.ts";
 import { fail } from "../lib/cli.ts";
 import { selfInvocation } from "../lib/self_invocation.ts";
-import { SERVE_DETACHED_CHILD_FLAG } from "../lib/child_flags.ts";
+import { SERVE_AFTER_PID_FLAG, SERVE_AFTER_START_FLAG, SERVE_DETACHED_CHILD_FLAG } from "../lib/child_flags.ts";
 import { env, fsPoolSize, printable, serverChildEnv } from "../lib/env.ts";
-import { errnoCode, mkdirResult, renameResult, rmResult, writeFileResult, type FsError } from "../lib/fs.ts";
-import { foreignHost, isProcessAlive, ownProcessIdentity } from "../lib/lock.ts";
+import { errnoCode, mkdirResult, READ_NO_FOLLOW_FLAGS, renameResult, rmResult, unlinkResult, writeFileResult, type FsError } from "../lib/fs.ts";
+import { foreignHost, isProcessAlive, ownProcessIdentity, type ProcessIdentity } from "../lib/lock.ts";
 import { getLogger } from "../lib/log.ts";
-import { onShutdown, setSignalStop, shutdown } from "../lib/shutdown.ts";
+import { onShutdown, setSignalStop, shutdown, shutdownStarted } from "../lib/shutdown.ts";
 import { runEvery } from "../lib/timer.ts";
 import { watchAnalysisActivity } from "../modules/analysis/activity.ts";
 import { watchPendingFlush } from "../modules/libs/store.ts";
 import { ownInstall } from "../modules/update/channel.ts";
 import { buildApp } from "./app.ts";
 import { createServerBoot, DEFAULT_SERVER_BOOT_OPTS } from "./boot.ts";
+import { BROWSER_SESSION_LIMIT, createBrowserSessionStore, type BrowserSessionStore } from "./browser_session.ts";
 import type { ServerEnv } from "./http.ts";
-import { createServerLifecycle, DEFAULT_SERVER_LIFECYCLE_OPTS } from "./lifecycle.ts";
+import { createServerLifecycle, DEFAULT_SERVER_LIFECYCLE_OPTS, type Successor } from "./lifecycle.ts";
+import { createSetupService } from "./setup.ts";
 import { defaultInputDriftOpts, watchInputDrift } from "./profile_queue.ts";
 import { createPageGrantStore, createSessionPagePublisherFactory } from "./report_page_grants.ts";
 
@@ -85,24 +88,46 @@ export const DEFAULT_SERVE_DETACHED_OPTS: ServeDetachedOpts = {
  * The listener stays open until the exit: no new server can bind the port while this one still holds the
  * runtime lock, and the discovery file exists exactly while its process holds the port.
  */
-export async function runServe(): Promise<void> {
+export async function runServe(predecessor?: Predecessor): Promise<void> {
+    const sessions = createBrowserSessionStore();
+    if (predecessor !== undefined) {
+        const waited = (await waitForPredecessor(predecessor, DEFAULT_PREDECESSOR_WAIT_OPTS)).match(
+            (outcome) => outcome,
+            (message) => fail(message),
+        );
+        if (waited === "stopping") return;
+    }
     const startedAt = new Date();
     const token = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("hex");
     const pageGrants = createPageGrantStore();
+    const setup = createSetupService();
     const boot = createServerBoot(startedAt, {
         ...DEFAULT_SERVER_BOOT_OPTS,
+        missingSetup: () => setup.missing(),
+        postgresJob: () => setup.postgresJob(),
         makeSessionPagePublisher: createSessionPagePublisherFactory(pageGrants, serverBaseUrl(env.serverPort)),
         onSettle: printBootOutcome,
     });
-    const lifecycle = createServerLifecycle({ ...DEFAULT_SERVER_LIFECYCLE_OPTS, exit: (code) => shutdown(code) });
+    const lifecycle = createServerLifecycle({
+        ...DEFAULT_SERVER_LIFECYCLE_OPTS,
+        // `lifecycle` is set before a stop can call this.
+        exit: restartExit({
+            restarting: () => lifecycle.restarting(),
+            handOver: () => handOverSessions(sessionHandoverPath(env.serverFilePath), sessions),
+            shutdown,
+        }),
+        startSuccessor: () => startRestartSuccessor(env.serverLogPath, DEFAULT_SERVE_DETACHED_OPTS, sessionHandoverPath(env.serverFilePath)),
+    });
     setSignalStop((code) => lifecycle.stopForSignal(code));
 
     // Bind before the discovery file is written: a second server fails here, and it must not replace the file of
     // the server that holds the port.
-    listen(buildApp({ token, boot, lifecycle, pageGrants }), env.serverPort).match(
+    listen(buildApp({ token, boot, lifecycle, pageGrants, setup, sessions }), env.serverPort).match(
         () => undefined,
         (e) => fail(describeBindFailure(e.cause)),
     );
+    // After the bind: a different server that took the port in the gap of the restart must not cost the handover file.
+    if (predecessor !== undefined) sessions.adopt(takeOverSessions(sessionHandoverPath(env.serverFilePath), predecessor));
     const discovery: ServerDiscovery = {
         pid: process.pid,
         port: env.serverPort,
@@ -227,6 +252,95 @@ export async function runServeDetached(serveOpts: ServeDetachedOpts): Promise<vo
 }
 
 /**
+ * The server process that a restart replaces, as its successor knows it: the predecessor gives its pid and its start
+ * token on the argv of the successor. The successor cannot read the token itself, because the predecessor can exit
+ * before the successor starts to wait.
+ */
+export type Predecessor = Pick<ProcessIdentity, "pid" | "start">;
+
+/** What the successor of a restart reads while it waits for its predecessor. Tests replace each one. */
+export type PredecessorWaitOpts = {
+    /** Whether the process of `predecessor` lives. */
+    readonly isAlive: (predecessor: Predecessor) => boolean;
+    /** Whether a stop signal started the shutdown of this process. */
+    readonly stopping: () => boolean;
+    readonly now: () => number;
+    readonly sleep: (ms: number) => Promise<void>;
+    readonly limitMs: number;
+    readonly pollMs: number;
+};
+
+/** The production {@link PredecessorWaitOpts}: the stop limit of a drain, and a look each 200 ms. */
+export const DEFAULT_PREDECESSOR_WAIT_OPTS: PredecessorWaitOpts = {
+    // The successor runs on the machine of its predecessor, thus the record names no different machine.
+    isAlive: (predecessor) => isProcessAlive({ ...predecessor, machine: null, host: null }),
+    stopping: shutdownStarted,
+    now: Date.now,
+    sleep: (ms) => Promise.sleep(ms),
+    limitMs: SERVER_STOP_WAIT_MS.drain,
+    pollMs: 200,
+};
+
+/**
+ * Wait until the process of `predecessor` exits: the successor of a restart binds the port, writes the discovery file,
+ * and takes the runtime lock only after the exit of its predecessor. The start token makes a reused pid read as an exit.
+ * A predecessor that lives past the limit gives the message, because a second server must not share the data home. A
+ * stop signal during the wait (a cancelled restart) gives `stopping`: the shutdown of this process runs, and the process
+ * must not bind the port before its exit, also when the predecessor exits in that time.
+ */
+export async function waitForPredecessor(predecessor: Predecessor, opts: PredecessorWaitOpts): Promise<Result<"exited" | "stopping", string>> {
+    // A signal that came while this process loaded runs its handler only at a turn of the event loop, not within a
+    // microtask. Without the turn, the first look sees no stop, and the successor binds the port before it stops.
+    await opts.sleep(0);
+    const deadline = opts.now() + opts.limitMs;
+    while (!opts.stopping()) {
+        if (!opts.isAlive(predecessor)) return ok("exited");
+        if (opts.now() >= deadline) {
+            return err(`The Inflexa server pid ${predecessor.pid} did not stop within ${opts.limitMs / 1000} s, thus its restart did not start a new server.`);
+        }
+        await opts.sleep(opts.pollMs);
+    }
+    return ok("stopping");
+}
+
+/**
+ * Start the successor of a restart: a detached server that waits for the exit of this process, with the identity of
+ * this process on its argv. The end of the successor (a stop or a signal that cancels the restart) kills it while it
+ * waits, and deletes the session handover file at `handoverPath`, which the exit of this process can have written.
+ */
+export function startRestartSuccessor<C extends Pick<Subprocess, "unref" | "kill">>(
+    logPath: string,
+    serveOpts: ServeDetachedOpts<C>,
+    handoverPath: string,
+): Result<Successor, FsError> {
+    return spawnDetachedServer(logPath, serveOpts, ownProcessIdentity()).map((child) => ({
+        end: () => {
+            child.kill();
+            unlinkResult(handoverPath, "delete the session handover file").match(
+                () => undefined,
+                (e) => getLogger("server").warn({ err: e.cause, path: handoverPath }, "could not delete the session handover file"),
+            );
+        },
+    }));
+}
+
+/**
+ * The process exit of a server: the last step of a restart hands the browser sessions to the successor, after each chat
+ * turn ended. A stop or a signal that cancels the restart ends the successor before it calls the exit again, thus that
+ * exit writes no handover.
+ */
+export function restartExit(opts: {
+    readonly restarting: () => boolean;
+    readonly handOver: () => void;
+    readonly shutdown: (code: number) => Promise<unknown>;
+}): (code: number) => Promise<unknown> {
+    return (code) => {
+        if (opts.restarting()) opts.handOver();
+        return opts.shutdown(code);
+    };
+}
+
+/**
  * The line that the server log gets when the server starts to stop. `mode` is the stop that a client asked for,
  * or `null` when no client asked, thus a signal stops the process.
  */
@@ -249,16 +363,95 @@ export function listen(app: Hono<ServerEnv>, port: number): Result<ReturnType<ty
     }
 }
 
+/** Write the discovery file `discovery` to `path`, private to the user (refer to {@link writePrivateJson}). */
+export function writeServerDiscovery(path: string, discovery: ServerDiscovery): Result<void, FsError> {
+    return writePrivateJson(path, discovery, "server discovery file");
+}
+
 /**
- * Write `discovery` to `path` with mode 0600, through a temporary file and a rename. A reader thus never sees a
+ * Write `value` as JSON to `path` with mode 0600, through a temporary file and a rename. A reader thus never sees a
  * part of the file, and the rename also replaces a file that a killed server left with a wider mode.
  */
-export function writeServerDiscovery(path: string, discovery: ServerDiscovery): Result<void, FsError> {
+function writePrivateJson(path: string, value: unknown, what: string): Result<void, FsError> {
     const temporary = `${path}.${process.pid}.tmp`;
-    return mkdirResult(dirname(path), "make the server discovery folder")
-        .andThen(() => rmResult(temporary, "remove an old temporary discovery file"))
-        .andThen(() => writeFileResult(temporary, `${JSON.stringify(discovery, null, 2)}\n`, "write the server discovery file", { mode: 0o600 }))
-        .andThen(() => renameResult(temporary, path, "publish the server discovery file"));
+    return mkdirResult(dirname(path), `make the folder of the ${what}`)
+        .andThen(() => rmResult(temporary, `remove an old temporary ${what}`))
+        .andThen(() => writeFileResult(temporary, `${JSON.stringify(value, null, 2)}\n`, `write the ${what}`, { mode: 0o600 }))
+        .andThen(() => renameResult(temporary, path, `publish the ${what}`));
+}
+
+/** The largest session handover file that a successor reads. The limit of digests and a pid fit in less than 4 KiB. */
+const SESSION_HANDOVER_MAX_BYTES = 16 * 1024;
+
+/** The session handover file of a restart, beside the discovery file of the channel. */
+export function sessionHandoverPath(discoveryPath: string): string {
+    return `${discoveryPath}.sessions`;
+}
+
+/** The content of the session handover file: the pid of the server that wrote it, and the digest of each session secret. */
+const sessionHandoverSchema = z.object({
+    pid: z.number().int().positive(),
+    /** The start token of the process (`processStartToken` of `lib/lock.ts`), or `null` when it is not known. */
+    start: z.string().nullable(),
+    digests: z.array(z.hash("sha256")).max(BROWSER_SESSION_LIMIT),
+});
+
+/**
+ * The last step of a restart: write the digest of each browser session for the successor, then end the sessions of
+ * this process. The file holds no secret: a digest gives no access, because the server compares the digest of the
+ * secret that a cookie presents. A write that fails costs each browser a new sign-in, thus it is a log line only.
+ */
+export function handOverSessions(path: string, sessions: Pick<BrowserSessionStore, "digests" | "clear">): void {
+    writePrivateJson(path, { pid: process.pid, start: ownProcessIdentity().start, digests: sessions.digests() }, "session handover file").match(
+        () => undefined,
+        (e) => getLogger("server").warn({ err: e.cause, path }, "could not hand the browser sessions to the successor"),
+    );
+    sessions.clear();
+}
+
+/**
+ * The session digests that `predecessor` handed over. The file is read one time: it is deleted at the read,
+ * also when its content is not valid. A file of a different server, a file that does not parse, and no file give no
+ * session.
+ */
+export function takeOverSessions(path: string, predecessor: Predecessor): string[] {
+    const text = readHandoverFile(path).match(
+        (read) => read,
+        (e) => {
+            // No file is a normal case: the predecessor wrote none, for example after a write that failed and logged.
+            if (errnoCode(e.cause) !== "ENOENT") getLogger("server").warn({ err: e.cause, path }, "could not read the session handover file");
+            return null;
+        },
+    );
+    unlinkResult(path, "delete the session handover file").match(
+        () => undefined,
+        (e) => getLogger("server").warn({ err: e.cause, path }, "could not delete the session handover file"),
+    );
+    if (text === null) return [];
+    const handover = JSON.parseWith(text, sessionHandoverSchema);
+    // The pid and the start token: a stale file of a different process with a reused pid gives no session.
+    return handover !== null && handover.pid === predecessor.pid && handover.start === predecessor.start ? handover.digests : [];
+}
+
+/**
+ * The text of the handover file at `path`, or `null` when it is not a regular file of at most
+ * {@link SESSION_HANDOVER_MAX_BYTES}: no valid handover is larger, and a large file would stall the start of the
+ * successor. A link, a FIFO, or a device is no handover.
+ */
+function readHandoverFile(path: string): Result<string | null, FsError> {
+    let fd: number | undefined;
+    try {
+        fd = openSync(path, READ_NO_FOLLOW_FLAGS);
+        const entry = fstatSync(fd);
+        if (!entry.isFile() || entry.size > SESSION_HANDOVER_MAX_BYTES) return ok(null);
+        const bytes = Buffer.alloc(entry.size);
+        const read = readSync(fd, bytes, 0, entry.size, 0);
+        return ok(bytes.toString("utf8", 0, read));
+    } catch (cause) {
+        return err({ type: "io_failed", op: "read the session handover file", cause });
+    } finally {
+        if (fd !== undefined) closeSync(fd);
+    }
 }
 
 /** Remove the discovery file at `path` when it names this process. A sync exit hook has nothing to report a failure to. */
@@ -343,14 +536,24 @@ function boundServerLog(path: string): () => void {
  * working folder is the home folder, so that a long-lived server holds no folder of the person open. Its environment
  * requests the file pool of the server, which the runtime of the child reads at its first file call.
  */
-export function spawnDetachedServer<C extends Pick<Subprocess, "unref">>(logPath: string, serveOpts: ServeDetachedOpts<C>): Result<C, FsError> {
+export function spawnDetachedServer<C extends Pick<Subprocess, "unref">>(
+    logPath: string,
+    serveOpts: ServeDetachedOpts<C>,
+    predecessor?: Predecessor,
+): Result<C, FsError> {
     return mkdirResult(dirname(logPath), "make the server log folder").andThen((): Result<C, FsError> => {
         let fd: number | undefined;
         try {
             fd = openSync(logPath, "a", 0o600);
             writeSync(fd, `\n--- inflexa server ${pkg.version}, started ${new Date().toISOString()} ---\n`);
             const child = serveOpts.spawn({
-                cmd: selfInvocation(["server", "start", SERVE_DETACHED_CHILD_FLAG]),
+                cmd: selfInvocation([
+                    "server",
+                    "start",
+                    SERVE_DETACHED_CHILD_FLAG,
+                    ...(predecessor === undefined ? [] : [SERVE_AFTER_PID_FLAG, String(predecessor.pid)]),
+                    ...(predecessor === undefined || predecessor.start === null ? [] : [SERVE_AFTER_START_FLAG, predecessor.start]),
+                ]),
                 cwd: homedir(),
                 env: serverChildEnv(undefined),
                 detached: true,
@@ -377,6 +580,9 @@ function printBootOutcome(state: ServerBootState): void {
         case "failed":
             console.error(`  The harness runtime failed to boot: ${state.bootError.message}`);
             for (const line of state.bootError.detailLines) console.error(`    ${line}`);
+            return;
+        case "setup_required":
+            console.log(`  The server needs setup before it boots its runtime. Missing: ${state.missing.join(", ")}.`);
             return;
         case "starting":
             return;

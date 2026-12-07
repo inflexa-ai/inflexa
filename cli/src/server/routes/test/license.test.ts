@@ -1,17 +1,18 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { err, ok } from "neverthrow";
 import { z } from "zod";
 
 import { env } from "../../../lib/env.ts";
-import type { LicenseGateOpts } from "../../../modules/license/gate.ts";
-import { writeLicenseRecord } from "../../../modules/license/store.ts";
+import { createLicenseGate, type LicenseGate, type LicenseGateOpts, type SignInOpts } from "../../../modules/license/gate.ts";
+import { saveLicenseKey, writeLicenseRecord } from "../../../modules/license/store.ts";
 import { childAuthPath, runAuth0Child, writeAuthFile } from "../../../test_support/auth0_child.ts";
 import { signIn as signInBrowser } from "../../../test_support/browser_session.ts";
 import {
+    bundleNexus,
     fakeHttp,
     fakeSignIn,
     fixtureArchive,
@@ -20,7 +21,6 @@ import {
     removeLicenseFiles,
     seedInstalledBundle,
     settleActivation,
-    TEST_BUCKET_URL,
     TEST_CLI_VERSION,
     testGateOpts,
     type FakeHttp,
@@ -28,10 +28,12 @@ import {
 } from "../../../test_support/license.ts";
 import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
 import { awaitOk } from "../../../test_support/result.ts";
-import { idleBoot, idleLifecycle } from "../../../test_support/server.ts";
+import { idleAppDeps } from "../../../test_support/server.ts";
+import { createBrowserSessionStore, SIGN_IN_AGAIN_MESSAGE } from "../../browser_session.ts";
 import { buildApp } from "../../app.ts";
-import { createPageGrantStore } from "../../report_page_grants.ts";
-import { DEFAULT_LICENSE_GATE_OPTS } from "../license.ts";
+import { fakeFetch } from "../../../test_support/fake_fetch.ts";
+import { replaceProperty } from "../../../test_support/replace_property.ts";
+import { DEFAULT_LICENSE_GATE_OPTS, licenseRoutes } from "../license.ts";
 
 const TOKEN = "a".repeat(64);
 const AUTH = { Authorization: `Bearer ${TOKEN}` };
@@ -56,20 +58,10 @@ afterEach(() => {
     rmSync(base, { recursive: true, force: true });
 });
 
-/** A Nexus that licenses each credential and offers the fixture bundle, and a bucket that serves it. */
-function licensingNexus(license: () => Response = () => json({ licensed: true })): FakeHttp {
-    return fakeHttp((url) => {
-        if (url.origin === TEST_BUCKET_URL) return new Response(archive.bytes);
-        if (url.pathname.endsWith("/bundle")) return json({ version: "v1.2.3", sha256: archive.sha256, url: `${TEST_BUCKET_URL}/v1.2.3.tar.gz` });
-        return license();
-    });
-}
-
 function appWith(license: Partial<LicenseGateOpts> & { http: FakeHttp }): ReturnType<typeof buildApp> {
-    return buildApp(
-        { token: TOKEN, lifecycle: idleLifecycle(), boot: idleBoot(), pageGrants: createPageGrantStore() },
-        { now: () => START, license: { ...testGateOpts({ http: license.http, guiDir: join(base, "gui"), now: () => START }), ...license } },
-    );
+    return buildApp(idleAppDeps(TOKEN, { sessions: createBrowserSessionStore(() => START) }), {
+        license: { ...testGateOpts({ http: license.http, guiDir: join(base, "gui"), now: () => START }), ...license },
+    });
 }
 
 async function stateOf(app: ReturnType<typeof buildApp>, headers: Record<string, string> = AUTH): Promise<z.infer<typeof stateSchema>> {
@@ -95,7 +87,7 @@ function seedBundle(): Promise<void> {
 
 describe("the credential of the license routes", () => {
     test("no credential: each license route answers 401 `unauthorized`, writes no key, and calls no Nexus", async () => {
-        const http = licensingNexus();
+        const http = bundleNexus(archive);
         const signIn = fakeSignIn();
         const app = appWith({ http, signIn });
         const requests: [string, RequestInit][] = [
@@ -114,7 +106,7 @@ describe("the credential of the license routes", () => {
     });
 
     test("a signed-in browser reads the state with its session cookie", async () => {
-        const app = appWith({ http: licensingNexus() });
+        const app = appWith({ http: bundleNexus(archive) });
         const cookie = await signInBrowser(app, TOKEN);
         expect(await stateOf(app, { Cookie: cookie, "Sec-Fetch-Site": "same-origin" })).toEqual({ state: "checking" });
     });
@@ -123,7 +115,7 @@ describe("the credential of the license routes", () => {
 describe("GET /api/v1/license", () => {
     test("an idle gate shows `checking` and starts one activation", async () => {
         const signIn = fakeSignIn();
-        const app = appWith({ http: licensingNexus(), signIn });
+        const app = appWith({ http: bundleNexus(archive), signIn });
         expect(await stateOf(app)).toEqual({ state: "checking" });
         await settleActivation();
         expect(await stateOf(app)).toEqual({ state: "signed_out", notice: null });
@@ -132,7 +124,7 @@ describe("GET /api/v1/license", () => {
 
     test("the poll starts no activation after the first: a signed_out gate stays as it is", async () => {
         const signIn = fakeSignIn();
-        const app = appWith({ http: licensingNexus(), signIn });
+        const app = appWith({ http: bundleNexus(archive), signIn });
         await stateOf(app);
         await settleActivation();
         for (let i = 0; i < 3; i++) await stateOf(app);
@@ -142,7 +134,7 @@ describe("GET /api/v1/license", () => {
 
     test("a licensed sign-in reaches `ready` with the version", async () => {
         await seedBundle();
-        const app = appWith({ http: licensingNexus(), signIn: fakeSignIn(() => ({ kind: "token", token: "at" })) });
+        const app = appWith({ http: bundleNexus(archive), signIn: fakeSignIn(() => ({ kind: "token", token: "at" })) });
         await stateOf(app);
         await settleActivation();
         expect(await stateOf(app)).toEqual({ state: "ready", version: "v1.2.3" });
@@ -154,7 +146,7 @@ describe("the source in GET /api/v1/license", () => {
 
     test("ready with the source of a key: the body is the exact JSON of the spec", async () => {
         await seedBundle();
-        const app = appWith({ http: licensingNexus(() => json({ licensed: true, key: { nickname: "Lab PC 1" }, organization: ACME })) });
+        const app = appWith({ http: bundleNexus(archive, () => json({ licensed: true, key: { nickname: "Lab PC 1" }, organization: ACME })) });
         expect((await postKey(app, { key: "lk_live_abc" })).status).toBe(202);
         await settleActivation();
         expect(await stateOf(app)).toEqual({
@@ -167,7 +159,7 @@ describe("the source in GET /api/v1/license", () => {
     test("ready with the source of a signed-in user: the body names the organizations", async () => {
         await seedBundle();
         const app = appWith({
-            http: licensingNexus(() => json({ licensed: true, organizations: [ACME] })),
+            http: bundleNexus(archive, () => json({ licensed: true, organizations: [ACME] })),
             signIn: fakeSignIn(() => ({ kind: "token", token: "at" })),
         });
         await stateOf(app);
@@ -180,7 +172,7 @@ describe("the source in GET /api/v1/license", () => {
         await awaitOk(
             writeLicenseRecord({ confirmedAt: new Date(START - 3 * DAY).toISOString(), bundle: { version: "v1.2.3", cliVersion: TEST_CLI_VERSION } }),
         );
-        const http = licensingNexus(() => json({ code: 503, message: "down" }, 503));
+        const http = bundleNexus(archive, () => json({ code: 503, message: "down" }, 503));
         const app = appWith({ http, signIn: fakeSignIn(() => ({ kind: "token", token: "at" })) });
         await stateOf(app);
         await settleActivation();
@@ -192,7 +184,7 @@ describe("the source in GET /api/v1/license", () => {
 describe("POST /api/v1/license/check", () => {
     test("no credential answers 401 `unauthorized` and starts no activation", async () => {
         const signIn = fakeSignIn();
-        const app = appWith({ http: licensingNexus(), signIn });
+        const app = appWith({ http: bundleNexus(archive), signIn });
         const response = await postCheck(app, {});
         expect(response.status).toBe(401);
         expect((await errorBody(response)).error).toBe("unauthorized");
@@ -202,7 +194,7 @@ describe("POST /api/v1/license/check", () => {
 
     test("an idle gate answers 202 `checking` and starts the activation", async () => {
         const signIn = fakeSignIn();
-        const app = appWith({ http: licensingNexus(), signIn });
+        const app = appWith({ http: bundleNexus(archive), signIn });
         const response = await postCheck(app);
         expect(response.status).toBe(202);
         expect(await jsonBody(response)).toEqual({ state: "checking" });
@@ -214,7 +206,7 @@ describe("POST /api/v1/license/check", () => {
         let signedIn = false;
         const signIn = fakeSignIn(() => (signedIn ? { kind: "token", token: "at" } : { kind: "none", notice: null }));
         await seedBundle();
-        const app = appWith({ http: licensingNexus(), signIn });
+        const app = appWith({ http: bundleNexus(archive), signIn });
         await postCheck(app);
         await settleActivation();
         expect(await stateOf(app)).toEqual({ state: "signed_out", notice: null });
@@ -228,7 +220,7 @@ describe("POST /api/v1/license/check", () => {
     test("unlicensed: a person who got a seat gets the license at the next check", async () => {
         let licensed = false;
         await seedBundle();
-        const app = appWith({ http: licensingNexus(() => json({ licensed })), signIn: fakeSignIn(() => ({ kind: "token", token: "at" })) });
+        const app = appWith({ http: bundleNexus(archive, () => json({ licensed })), signIn: fakeSignIn(() => ({ kind: "token", token: "at" })) });
         await postCheck(app);
         await settleActivation();
         expect(await stateOf(app)).toEqual({ state: "unlicensed" });
@@ -239,7 +231,7 @@ describe("POST /api/v1/license/check", () => {
     });
 
     test("failed: the next check asks again", async () => {
-        const http = licensingNexus(() => json({ code: 503 }, 503));
+        const http = bundleNexus(archive, () => json({ code: 503 }, 503));
         const app = appWith({ http, signIn: fakeSignIn(() => ({ kind: "token", token: "at" })) });
         await postCheck(app);
         await settleActivation();
@@ -268,7 +260,7 @@ describe("POST /api/v1/license/check", () => {
 
     test("a signed-in browser sends the check with its session cookie", async () => {
         const signIn = fakeSignIn();
-        const app = appWith({ http: licensingNexus(), signIn });
+        const app = appWith({ http: bundleNexus(archive), signIn });
         const cookie = await signInBrowser(app, TOKEN);
         expect((await postCheck(app, { Cookie: cookie, "Sec-Fetch-Site": "same-origin" })).status).toBe(202);
         await settleActivation();
@@ -294,7 +286,7 @@ describe("POST /api/v1/license/sign-in", () => {
 
     test("a sign-in in progress: two posts start one device flow, and the two answers give the same code", async () => {
         const { signIn } = heldFlow();
-        const app = appWith({ http: licensingNexus(), signIn });
+        const app = appWith({ http: bundleNexus(archive), signIn });
         const [first, second] = await Promise.all([
             app.request("/api/v1/license/sign-in", { method: "POST", headers: AUTH }),
             app.request("/api/v1/license/sign-in", { method: "POST", headers: AUTH }),
@@ -312,9 +304,31 @@ describe("POST /api/v1/license/sign-in", () => {
         expect(signIn.flowCalls()).toBe(1);
     });
 
+    // The start of the device flow asks Auth0, which can take 15 s, and a sign-in waits for a sign-out that runs, which
+    // can take 15 s more. The request has no body: Bun.serve closes such a request after 10 s with no byte.
+    test("a sign-in lifts the idle timeout of its request before the device flow starts", async () => {
+        const events: string[] = [];
+        const { signIn } = heldFlow();
+        const app = appWith({
+            http: bundleNexus(archive),
+            signIn: {
+                ...signIn,
+                startDeviceFlow: () => {
+                    events.push("start");
+                    return signIn.startDeviceFlow();
+                },
+            },
+        });
+
+        const response = await app.request("/api/v1/license/sign-in", { method: "POST", headers: AUTH }, listenerRecording(events));
+
+        expect(response.status).toBe(202);
+        expect(events).toEqual(["timeout POST /api/v1/license/sign-in 0", "start"]);
+    });
+
     test("a device flow that expires: the state is `signed_out` with a notice that names the expired code", async () => {
         const held = heldFlow();
-        const app = appWith({ http: licensingNexus(), signIn: held.signIn });
+        const app = appWith({ http: bundleNexus(archive), signIn: held.signIn });
         expect((await app.request("/api/v1/license/sign-in", { method: "POST", headers: AUTH })).status).toBe(202);
         await held.end("The sign-in code expired before it was confirmed. Select Sign in again.");
         expect(await stateOf(app)).toEqual({ state: "signed_out", notice: "The sign-in code expired before it was confirmed. Select Sign in again." });
@@ -324,7 +338,7 @@ describe("POST /api/v1/license/sign-in", () => {
 describe("POST /api/v1/license/key", () => {
     test("a key answers 202, is kept trimmed with mode 0600, and the activation sends it to Nexus", async () => {
         await seedBundle();
-        const http = licensingNexus();
+        const http = bundleNexus(archive);
         const app = appWith({ http });
         const response = await postKey(app, { key: "  lk_live_abc  " });
         expect(response.status).toBe(202);
@@ -338,7 +352,7 @@ describe("POST /api/v1/license/key", () => {
 
     test("a key of 256 characters is kept", async () => {
         await seedBundle();
-        const http = licensingNexus();
+        const http = bundleNexus(archive);
         const app = appWith({ http });
         expect((await postKey(app, { key: "k".repeat(256) })).status).toBe(202);
         await settleActivation();
@@ -346,7 +360,7 @@ describe("POST /api/v1/license/key", () => {
     });
 
     test("an empty key, a key with a control character, and each other bad key answer 400 `validation_error` and write no key file", async () => {
-        const http = licensingNexus();
+        const http = bundleNexus(archive);
         const app = appWith({ http });
         const bad: unknown[] = [
             { key: "" },
@@ -369,13 +383,192 @@ describe("POST /api/v1/license/key", () => {
     });
 
     test("a body that is not JSON answers 400 `invalid_json`", async () => {
-        const app = appWith({ http: licensingNexus() });
+        const app = appWith({ http: bundleNexus(archive) });
         const response = await app.request("/api/v1/license/key", { method: "POST", headers: AUTH, body: "lk_live" });
         expect(response.status).toBe(400);
         expect((await errorBody(response)).error).toBe("invalid_json");
         expect(existsSync(env.licenseKeyPath)).toBe(false);
     });
 });
+
+describe("POST /api/v1/license/sign-out", () => {
+    beforeEach(() => {
+        // A stored sign-in has a refresh token to revoke. The revocation reaches Auth0 only when the build has its
+        // values, and it must never reach the network.
+        replaceProperty(
+            globalThis,
+            "fetch",
+            fakeFetch(() => Promise.resolve(new Response(null, { status: 200 }))),
+        );
+    });
+
+    afterEach(() => {
+        rmSync(env.authPath, { force: true });
+    });
+
+    function postSignOut(app: ReturnType<typeof buildApp>, headers: Record<string, string> = AUTH): Promise<Response> {
+        return Promise.resolve(app.request("/api/v1/license/sign-out", { method: "POST", headers }));
+    }
+
+    /** The fake sign-in of a test, with the production delete of the sign-in file and the key file. */
+    const productionDelete = (): FakeSignIn => ({ ...fakeSignIn(), deleteSignIn: DEFAULT_LICENSE_GATE_OPTS.signIn.deleteSignIn });
+
+    test("a sign-out: 200 `signed_out` with no notice, the key file and the sign-in file are gone, and the browser session gets 401", async () => {
+        await seedBundle();
+        const app = appWith({ http: bundleNexus(archive), signIn: productionDelete() });
+        expect((await postKey(app, { key: "lk_live_abc" })).status).toBe(202);
+        await settleActivation();
+        expect(await stateOf(app)).toEqual({ state: "ready", version: "v1.2.3" });
+        writeAuthFile(env.authPath, { accessToken: "at", refreshToken: "rt", idToken: "it", expiresAt: new Date(START + DAY).toISOString() });
+        const cookie = await signInBrowser(app, TOKEN);
+        const browser = { Cookie: cookie, "Sec-Fetch-Site": "same-origin" };
+        expect(await stateOf(app, browser)).toEqual({ state: "ready", version: "v1.2.3" });
+
+        const response = await postSignOut(app);
+
+        expect(response.status).toBe(200);
+        expect(await jsonBody(response)).toEqual({ state: "signed_out", notice: null });
+        expect(existsSync(env.licenseKeyPath)).toBe(false);
+        expect(existsSync(env.authPath)).toBe(false);
+        const after = await app.request("/api/v1/license", { headers: browser });
+        expect(after.status).toBe(401);
+        expect((await errorBody(after)).error).toBe("unauthorized");
+        expect(await stateOf(app)).toEqual({ state: "signed_out", notice: null });
+    });
+
+    test("a sign-in link of before a sign-out opens no session after it: 401 with the sign-in message, and a new link works", async () => {
+        const app = appWith({ http: bundleNexus(archive), signIn: productionDelete() });
+        const issued = await app.request("/api/v1/session/nonce", { method: "POST", headers: AUTH });
+        expect(issued.status).toBe(201);
+        const { nonce } = z.object({ nonce: z.string() }).parse(await jsonBody(issued));
+
+        expect((await postSignOut(app)).status).toBe(200);
+
+        const stale = await app.request(`/api/v1/session?nonce=${nonce}&next=/gui/`);
+        expect(stale.status).toBe(401);
+        expect(await errorBody(stale)).toMatchObject({ error: "unauthorized", message: SIGN_IN_AGAIN_MESSAGE });
+        expect(stale.headers.get("Set-Cookie")).toBeNull();
+        const cookie = await signInBrowser(app, TOKEN);
+        expect(await stateOf(app, { Cookie: cookie, "Sec-Fetch-Site": "same-origin" })).toMatchObject({ state: "signed_out" });
+    });
+
+    test("a sign-out with no sign-in and no license key answers 200 `signed_out`", async () => {
+        const app = appWith({ http: bundleNexus(archive), signIn: productionDelete() });
+        const response = await postSignOut(app);
+        expect(response.status).toBe(200);
+        expect(await jsonBody(response)).toEqual({ state: "signed_out", notice: null });
+    });
+
+    test("no credential answers 401 `unauthorized`, and the key file stays", async () => {
+        await awaitOk(saveLicenseKey("lk_live_abc"));
+        const app = appWith({ http: bundleNexus(archive), signIn: productionDelete() });
+        const response = await postSignOut(app, {});
+        expect(response.status).toBe(401);
+        expect((await errorBody(response)).error).toBe("unauthorized");
+        expect(existsSync(env.licenseKeyPath)).toBe(true);
+    });
+
+    /** A ready gate over `signIn`, with the count of the ends of the browser sessions. */
+    async function readyGate(signIn: SignInOpts): Promise<{ gate: LicenseGate; ended: () => number }> {
+        await seedBundle();
+        let ended = 0;
+        const gate = createLicenseGate(
+            { hasSessions: () => true, endSessions: () => void (ended += 1) },
+            testGateOpts({ http: bundleNexus(archive), guiDir: join(base, "gui"), now: () => START, signIn }),
+        );
+        await gate.activate();
+        expect(gate.state()).toMatchObject({ state: "ready", version: "v1.2.3" });
+        return { gate, ended: () => ended };
+    }
+
+    test("a failed delete answers 500 `internal_error`, and changes no state and no session", async () => {
+        const { gate, ended } = await readyGate(
+            fakeSignIn(
+                () => ({ kind: "token", token: "at" }),
+                undefined,
+                () => err("Could not delete the license key: EACCES"),
+            ),
+        );
+        const before = gate.state();
+
+        const response = await licenseRoutes(gate).request("/sign-out", { method: "POST" });
+
+        expect(response.status).toBe(500);
+        expect(await errorBody(response)).toEqual({ error: "internal_error", message: "The server failed to handle the request." });
+        expect(gate.state()).toBe(before);
+        expect(ended()).toBe(0);
+    });
+
+    test.skipIf(process.getuid?.() === 0)(
+        "a sign-in file that the production delete cannot remove answers 500, and changes no state and no session",
+        async () => {
+            writeAuthFile(env.authPath, { accessToken: "at", refreshToken: "rt", idToken: "it", expiresAt: new Date(START + DAY).toISOString() });
+            const { gate, ended } = await readyGate({
+                ...fakeSignIn(() => ({ kind: "token", token: "at" })),
+                deleteSignIn: DEFAULT_LICENSE_GATE_OPTS.signIn.deleteSignIn,
+            });
+            const before = gate.state();
+            const folder = dirname(env.authPath);
+            const mode = statSync(folder).mode & 0o777;
+            chmodSync(folder, 0o500);
+            try {
+                const response = await licenseRoutes(gate).request("/sign-out", { method: "POST" });
+
+                expect(response.status).toBe(500);
+                expect(await errorBody(response)).toEqual({ error: "internal_error", message: "The server failed to handle the request." });
+            } finally {
+                chmodSync(folder, mode);
+            }
+            expect(existsSync(env.authPath)).toBe(true);
+            expect(gate.state()).toBe(before);
+            expect(ended()).toBe(0);
+        },
+    );
+
+    test("a sign-out that succeeds answers 200 with the state `signed_out`, and ends each session", async () => {
+        const signIn = fakeSignIn(() => ({ kind: "token", token: "at" }));
+        const { gate, ended } = await readyGate(signIn);
+
+        const response = await licenseRoutes(gate).request("/sign-out", { method: "POST" });
+
+        expect(response.status).toBe(200);
+        expect(await jsonBody(response)).toEqual({ state: "signed_out", notice: null });
+        expect(signIn.deleteCalls()).toBe(1);
+        expect(ended()).toBe(1);
+    });
+
+    // The delete revokes the refresh token at Auth0, which can take 15 s, and the request has no body: Bun.serve closes
+    // such a request after 10 s with no byte. The route lifts the idle timeout before the delete starts.
+    test("a sign-out lifts the idle timeout of its request before the delete starts", async () => {
+        const events: string[] = [];
+        const { gate } = await readyGate(
+            fakeSignIn(
+                () => ({ kind: "token", token: "at" }),
+                undefined,
+                () => {
+                    events.push("delete");
+                    return ok(undefined);
+                },
+            ),
+        );
+
+        const response = await licenseRoutes(gate).request("/sign-out", { method: "POST" }, listenerRecording(events));
+
+        expect(response.status).toBe(200);
+        expect(events).toEqual(["timeout POST /sign-out 0", "delete"]);
+    });
+});
+
+/**
+ * The server bindings that `Bun.serve` gives a route as `c.env`, with a `timeout` that records each call in `events`. An
+ * `app.request()` passes its third argument as `c.env`, thus a route test sees the idle timeout of its request with no
+ * socket and no wait of 10 s. `machine.test.ts` pins over a real listener what a timeout of 0 does.
+ */
+function listenerRecording(events: string[]): { timeout: (request: Request, seconds: number) => void } {
+    return {
+        timeout: (request, seconds) => void events.push(`timeout ${request.method} ${new URL(request.url).pathname} ${seconds}`),
+    };
+}
 
 describe("the daily question ends the browser sessions", () => {
     test("a seat that an admin released: the next API request of the browser gets 401", async () => {
@@ -384,7 +577,7 @@ describe("the daily question ends the browser sessions", () => {
         let licensed = true;
         const timer = manualTimer();
         const app = appWith({
-            http: licensingNexus(() => json({ licensed })),
+            http: bundleNexus(archive, () => json({ licensed })),
             signIn: fakeSignIn(() => ({ kind: "token", token: "at" })),
             now: () => now,
             every: timer.every,
@@ -407,7 +600,7 @@ describe("the daily question ends the browser sessions", () => {
 
 describe("only the GUI calls Nexus", () => {
     test("a server that serves the TUI only sends no request to Nexus and starts no timer", async () => {
-        const http = licensingNexus();
+        const http = bundleNexus(archive);
         const timer = manualTimer();
         const signIn = fakeSignIn(() => ({ kind: "token", token: "at" }));
         const app = appWith({ http, signIn, every: timer.every });
@@ -497,6 +690,22 @@ describe("the sign-in of the production gate", () => {
             expect(outcome).toEqual({ finish: "The sign-in was denied in the browser. Select Sign in again." });
         });
 
+        test("a device flow that the person confirms after a sign-out of the gate stores no sign-in", async () => {
+            writeAuthFile(childAuthPath(home), {
+                accessToken: "at-old",
+                refreshToken: "rt-old",
+                idToken: "it",
+                expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+            });
+            const outcome = await runChild("sign-out-during-flow", {
+                "/oauth/device/code": { status: 200, body: DEVICE_CODE },
+                "/oauth/revoke": { status: 200, body: {} },
+                "/oauth/token": { status: 200, body: { access_token: "at-new", refresh_token: "rt-new", id_token: "it-new", expires_in: 3600 } },
+            });
+            expect(outcome).toEqual({ shown: "signing_in", signedOut: "ok", finish: ["ok"], state: { state: "signed_out", notice: null } });
+            expect(existsSync(childAuthPath(home))).toBe(false);
+        });
+
         test("a confirmed device flow stores the sign-in", async () => {
             const outcome = await runChild("flow", {
                 "/oauth/device/code": { status: 200, body: DEVICE_CODE },
@@ -506,7 +715,10 @@ describe("the sign-in of the production gate", () => {
             expect(readFileSync(childAuthPath(home), "utf8")).toContain("rt-new");
         });
 
-        async function runChild(mode: "token" | "flow", answers: Record<string, { status: number; body: Record<string, unknown> }>): Promise<unknown> {
+        async function runChild(
+            mode: "token" | "flow" | "sign-out-during-flow",
+            answers: Record<string, { status: number; body: Record<string, unknown> }>,
+        ): Promise<unknown> {
             const stdout = await runAuth0Child(join(import.meta.dir, "license_sign_in_child.ts"), [mode, JSON.stringify(answers)], home);
             return JSON.parseResult(stdout, z.looseObject({}))._unsafeUnwrap();
         }

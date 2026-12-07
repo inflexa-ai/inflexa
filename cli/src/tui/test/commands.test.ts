@@ -4,7 +4,7 @@ import { z } from "zod";
 
 import { GLYPHS } from "../../lib/design_system.ts";
 import { __setClipboardWriterForTest } from "../../lib/clipboard.ts";
-import { __setAgentModelsForTest, __setBootStateForTest } from "../hooks/boot.ts";
+import { __setAgentModelsForTest, __setBootStateForTest, bootState, type BootState } from "../hooks/boot.ts";
 import { __resetNoticesForTest, currentNotice } from "../hooks/notice.ts";
 import {
     commands,
@@ -1111,6 +1111,49 @@ describe("session flows", () => {
         expect(booting.notices).toHaveLength(1);
         expect(booting.notices[0]?.kind).toBe("info");
         expect(booting.notices[0]?.text).toContain("booting");
+    });
+
+    test("New session in the phase `setup` warns that Inflexa needs setup, offers the setup step again, and swaps nothing", () => {
+        const setup: BootState = { phase: "setup", missing: ["engine"], job: null };
+        __setBootStateForTest(setup);
+        const t = makeOpts();
+        const w = recordingScope(ANALYSIS, "thread-1");
+
+        newSessionFlow(w.ws, t.opts);
+
+        expect(w.opened).toEqual([]);
+        expect(t.notices).toEqual([{ kind: "warn", text: "Inflexa needs setup first. Do the setup step that opens." }]);
+        // A new object of the same state: the offer watcher of the chat opens the step again after "not now".
+        expect(bootState()).not.toBe(setup);
+        expect(bootState()).toEqual(setup);
+    });
+
+    test("New session while the boot runs offers no setup step: the boot store keeps its object", () => {
+        const booting: BootState = { phase: "booting" };
+        __setBootStateForTest(booting);
+        const t = makeOpts();
+
+        newSessionFlow(recordingScope(ANALYSIS, "thread-1").ws, t.opts);
+
+        expect(t.notices).toEqual([{ kind: "info", text: `Harness is still booting${GLYPHS.ellipsis}` }]);
+        expect(bootState()).toBe(booting);
+    });
+
+    test("New session while a Postgres job runs says that Inflexa sets up the database, offers no setup step, and swaps nothing", () => {
+        const settingUp: BootState = {
+            phase: "setup",
+            missing: ["postgres"],
+            job: { state: "running", startedAt: "2026-12-07T08:00:00.000Z", step: null, done: [] },
+        };
+        __setBootStateForTest(settingUp);
+        const t = makeOpts();
+        const w = recordingScope(ANALYSIS, "thread-1");
+
+        newSessionFlow(w.ws, t.opts);
+
+        expect(w.opened).toEqual([]);
+        expect(t.notices).toEqual([{ kind: "info", text: `Inflexa sets up the database${GLYPHS.ellipsis}` }]);
+        expect(bootState()).toBe(settingUp);
     });
 
     test("the switch picker offers a pinned creation row, present even with zero threads", () => {

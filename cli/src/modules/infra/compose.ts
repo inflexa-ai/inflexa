@@ -74,9 +74,28 @@ const NETWORK_NAME = PREFIX;
  */
 export const POSTGRES_VOLUME_NAME = `${PREFIX}-postgres-data`;
 
-/** Escape a value for use inside a YAML double-quoted string (`"…"`). */
+/**
+ * Escape a value for use inside a YAML double-quoted string (`"…"`) of the compose file, thus the container gets the exact
+ * value. A raw control character, line separator, or noncharacter (U+FFFE, U+FFFF) folds to a space or makes the file
+ * invalid, thus each one is a YAML escape. The compose tool reads `$VAR` and `${VAR}` in a value as a variable, thus `$`
+ * is `$$`. No escape carries a NUL or a lone surrogate into an environment variable: the setup answers and the settings
+ * route refuse them. A config.json that a person edits by hand is not checked: such a NUL fails at the container create,
+ * and a lone surrogate reaches the file as U+FFFD.
+ */
 function escapeYaml(s: string): string {
-    return s.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("\n", "\\n");
+    let escaped = "";
+    for (const c of s) {
+        const code = c.codePointAt(0) ?? 0;
+        if (c === "\\" || c === '"') escaped += `\\${c}`;
+        else if (c === "$") escaped += "$$";
+        else if (c === "\n") escaped += "\\n";
+        else if (c === "\u2028") escaped += "\\L";
+        else if (c === "\u2029") escaped += "\\P";
+        else if (c === "\ufffe" || c === "\uffff") escaped += `\\u${code.toString(16)}`;
+        else if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) escaped += `\\x${code.toString(16).padStart(2, "0")}`;
+        else escaped += c;
+    }
+    return escaped;
 }
 
 /**

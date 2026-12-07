@@ -19,7 +19,16 @@ import {
     type ServerSettings,
     type SettingsPatch,
 } from "../../api/machine.ts";
-import { AGENT_EFFORTS, readConfig, readConfigForWrite, resolvePostgresConfig, resolveRefsDir, writeConfig, type Config, type ConfigError } from "../../lib/config.ts";
+import {
+    AGENT_EFFORTS,
+    readConfig,
+    readConfigForWrite,
+    resolvePostgresConfig,
+    resolveRefsDir,
+    writeConfig,
+    type Config,
+    type ConfigError,
+} from "../../lib/config.ts";
 import { runtimeIds } from "../../lib/container.ts";
 import { listAnalysisInputs } from "../../db/primary_query.ts";
 import { env, isReservedPostgresPort } from "../../lib/env.ts";
@@ -48,9 +57,13 @@ import {
     type ListedModel,
     type ListModelsError,
 } from "../../modules/harness/model_listing.ts";
+import { postgresSettings } from "../../modules/infra/postgres.ts";
 import { explicitPostgresFields } from "../../modules/infra/setup.ts";
+import { CONTAINER_ENV_VALUE_ERROR, isContainerEnvValue } from "../../modules/infra/setup_answers.ts";
 import type { ModelAccess } from "../../modules/proxy/models.ts";
 import { apiError, holdConnection, internalError, readBody, type ServerEnv } from "../http.ts";
+import type { ServerBoot } from "../boot.ts";
+import type { SetupService } from "../setup.ts";
 import { readMachineSandboxReadiness } from "../sandbox_gate.ts";
 
 /** The upper bound of the model probe of an embedding endpoint. A hung endpoint must not hold the request. */
@@ -99,9 +112,9 @@ const patchSettingsBody = z
                     (port) => port === env.postgresPort || !isReservedPostgresPort(port),
                     "A reserved default port (prod 8432, dev 8434) cannot be pinned in config.json.",
                 ),
-            database: z.string().trim().min(1),
-            user: z.string().trim().min(1),
-            password: z.string().min(1).optional(),
+            database: z.string().trim().min(1).refine(isContainerEnvValue, CONTAINER_ENV_VALUE_ERROR),
+            user: z.string().trim().min(1).refine(isContainerEnvValue, CONTAINER_ENV_VALUE_ERROR),
+            password: z.string().min(1).refine(isContainerEnvValue, CONTAINER_ENV_VALUE_ERROR).optional(),
         }),
         embedding: z.discriminatedUnion("mode", [
             z.object({ mode: z.literal("off") }),
@@ -137,7 +150,11 @@ const ABSENT_STAT_CODES: ReadonlySet<string> = new Set(["ENOENT", "ENOTDIR", "EL
  * readiness of the machine (`GET /sandbox`), and the open of a known folder in the file manager (`POST /open-directory`).
  * None of them needs the runtime: a model switch with no runtime applies at the next boot.
  */
-export function machineRoutes(opts: MachineRouteOpts = DEFAULT_MACHINE_ROUTE_OPTS): Hono<ServerEnv> {
+export function machineRoutes(
+    boot: Pick<ServerBoot<unknown>, "start">,
+    setup: Pick<SetupService, "busy">,
+    opts: MachineRouteOpts = DEFAULT_MACHINE_ROUTE_OPTS,
+): Hono<ServerEnv> {
     const routes = new Hono<ServerEnv>();
 
     routes.get("/me", (c) =>
@@ -214,13 +231,22 @@ export function machineRoutes(opts: MachineRouteOpts = DEFAULT_MACHINE_ROUTE_OPT
     routes.patch("/settings", async (c) => {
         const body = await readBody(c, patchSettingsBody);
         if (body.isErr()) return body.error;
+        // A setup step that runs uses the engine and the Postgres settings: a change under it would split the step.
+        if ((body.value.runtime !== undefined || body.value.postgres !== undefined) && setup.busy()) {
+            return apiError(c, "conflict", "A setup step runs: an engine selection or a Postgres job. Wait for its end.");
+        }
         const embedding = body.value.embedding;
         if (embedding?.mode === "api-key" && embedding.apiKey === undefined && readConfig().embedding.apiKey === undefined) {
             const message = "The config holds no api key, thus an `api-key` backend must send one.";
             return apiError(c, "validation_error", message, { formErrors: [], fieldErrors: { embedding: [message] } });
         }
         return saveSettings(body.value).match(
-            () => c.json(serverSettings()),
+            () => {
+                // A change can finish the setup or fix a failed boot. The attempt does nothing in `starting` and in
+                // `ready`: a change after `ready` applies through the restart of the server.
+                void boot.start();
+                return c.json(serverSettings());
+            },
             (e) => internalError(c, e, "save the settings"),
         );
     });
@@ -399,12 +425,11 @@ function agentView(role: AgentName): AgentView {
 /** The server keys of the config, with the Postgres connection resolved and the embedding defaults. Each secret stays out: the body says only if it is set. */
 function serverSettings(): ServerSettings {
     const config = readConfig();
-    const { password: _password, ...postgres } = resolvePostgresConfig();
     const { apiKey, ...embedding } = config.embedding;
     return {
         telemetry: config.telemetry,
         runtime: config.runtime ?? null,
-        postgres: { ...postgres, passwordSet: config.postgres?.password !== undefined },
+        postgres: postgresSettings(config),
         embedding: { ...embedding, apiKeySet: apiKey !== undefined },
         embeddingDefaults: {
             apiBaseUrl: DEFAULT_API_BASE_URL,

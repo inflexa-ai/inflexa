@@ -1,0 +1,635 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { existsSync, rmSync } from "node:fs";
+import { err, ok, type Result } from "neverthrow";
+
+import { writeConfig } from "../../lib/config.ts";
+import { EngineNotReadyError, runtimes } from "../../lib/container.ts";
+import { env } from "../../lib/env.ts";
+import { assertTestSandbox } from "../../test_support/sandbox.ts";
+import { awaitOk } from "../../test_support/result.ts";
+import {
+    CLIPROXY_CONNECTION,
+    EMBEDDING_LOCAL,
+    EMBEDDING_OFF,
+    heldEngineSelection,
+    heldPostgresStack,
+    SETUP_CLOCK_START,
+    setupMachine,
+    TEST_POSTGRES_CONNECTION,
+    TEST_POSTGRES_SETTINGS,
+} from "../../test_support/setup.ts";
+import { DEFAULT_SETUP_SERVICE_OPTS } from "../setup.ts";
+
+/** The ISO time of the clock of the setup machine, `seconds` after its start. */
+function at(seconds: number): string {
+    return new Date(Date.parse(SETUP_CLOCK_START) + seconds * 1000).toISOString();
+}
+
+describe("the setup gate", () => {
+    test("a fresh machine misses each step, in the setup order, and the read probes no engine and runs no step", async () => {
+        const { world, service } = setupMachine();
+
+        expect(await service.missing()).toEqual(["engine", "postgres", "connection", "embedding"]);
+        expect(world.probes).toEqual([]);
+        expect(world.selections).toEqual([]);
+        expect(world.saves).toEqual([]);
+        expect(world.stackCalls).toEqual([]);
+    });
+
+    test("a configured machine misses nothing", async () => {
+        const { world, service } = setupMachine();
+        world.embedding = EMBEDDING_LOCAL;
+        world.selected = runtimes.docker;
+        world.composeFile = true;
+        world.credential = true;
+        expect(await service.missing()).toEqual([]);
+    });
+
+    test("a selected engine that does not answer passes the gate, and the gate does not probe it", async () => {
+        const { world, service } = setupMachine();
+        world.embedding = EMBEDDING_LOCAL;
+        world.selected = runtimes.podman;
+        world.answering.clear();
+        world.composeFile = true;
+        world.credential = true;
+        expect(await service.missing()).toEqual([]);
+        expect(world.probes).toEqual([]);
+    });
+
+    test("no compose file misses only `postgres`", async () => {
+        const { world, service } = setupMachine();
+        world.embedding = EMBEDDING_LOCAL;
+        world.selected = runtimes.docker;
+        world.credential = true;
+        expect(await service.missing()).toEqual(["postgres"]);
+    });
+
+    test("a models block that is not valid passes the gate in cliproxy mode with no credential", async () => {
+        const { world, service } = setupMachine();
+        world.embedding = EMBEDDING_LOCAL;
+        world.selected = runtimes.docker;
+        world.composeFile = true;
+        world.connection = { ...CLIPROXY_CONNECTION, invalid: true };
+        expect(await service.missing()).toEqual([]);
+    });
+
+    test("a direct connection passes the gate with no provider credential", async () => {
+        const { world, service } = setupMachine();
+        world.embedding = EMBEDDING_LOCAL;
+        world.selected = runtimes.docker;
+        world.composeFile = true;
+        world.connection = { mode: "direct", provider: "anthropic", invalid: false };
+        expect(await service.missing()).toEqual([]);
+    });
+
+    test("cliproxy mode with no credential misses only `connection`", async () => {
+        const { world, service } = setupMachine();
+        world.embedding = EMBEDDING_LOCAL;
+        world.selected = runtimes.docker;
+        world.composeFile = true;
+        expect(await service.missing()).toEqual(["connection"]);
+    });
+
+    test("an embedder that does not resolve misses only `embedding`, with each other step done", async () => {
+        const { world, service } = setupMachine();
+        world.selected = runtimes.docker;
+        world.composeFile = true;
+        world.credential = true;
+        expect(await service.missing()).toEqual(["embedding"]);
+        world.embedding = { mode: "api-key", ready: false, reason: "not_configured", message: "The api-key embedder has no key." };
+        expect(await service.missing()).toEqual(["embedding"]);
+        world.embedding = EMBEDDING_LOCAL;
+        expect(await service.missing()).toEqual([]);
+    });
+});
+
+describe("the status reads", () => {
+    test("the engines come in the registry order with their state, and a fresh machine selects none", async () => {
+        const { world, service } = setupMachine();
+        expect(await service.engine()).toEqual({
+            selected: null,
+            ready: false,
+            engines: [
+                { id: "docker", label: runtimes.docker.label, ready: true, reason: null, message: null },
+                {
+                    id: "podman",
+                    label: runtimes.podman.label,
+                    ready: false,
+                    reason: "not_running",
+                    message: `${runtimes.podman.label} is installed but not running.`,
+                },
+            ],
+        });
+        expect(world.probes.toSorted()).toEqual(["docker", "podman"]);
+    });
+
+    test("each engine that does not answer gives the reason of its probe beside its message, and an engine that answers gives none", async () => {
+        const faults = { docker: "denied", podman: "not_installed" } as const;
+        const { service } = setupMachine({
+            probeEngine: (rt) => Promise.resolve(err(new EngineNotReadyError(`${rt.label}: ${faults[rt.id]}`, faults[rt.id]))),
+        });
+        expect((await service.engine()).engines).toEqual([
+            { id: "docker", label: runtimes.docker.label, ready: false, reason: "denied", message: `${runtimes.docker.label}: denied` },
+            { id: "podman", label: runtimes.podman.label, ready: false, reason: "not_installed", message: `${runtimes.podman.label}: not_installed` },
+        ]);
+    });
+
+    test("`ready` is true only when the selected engine answers", async () => {
+        const { world, service } = setupMachine();
+        world.selected = runtimes.docker;
+        expect(await service.engine()).toMatchObject({ selected: "docker", ready: true });
+        world.selected = runtimes.podman;
+        expect(await service.engine()).toMatchObject({ selected: "podman", ready: false });
+    });
+
+    test("the Postgres status gives the compose file, the settings, and no job before the first job", () => {
+        const { world, service } = setupMachine();
+        expect(service.postgres()).toEqual({ provisioned: false, settings: TEST_POSTGRES_SETTINGS, job: null });
+        world.composeFile = true;
+        expect(service.postgres().provisioned).toBe(true);
+        expect(service.postgresJob()).toBeNull();
+    });
+
+    test("the embedding status gives the mode, whether the embedder resolves, and why it does not", () => {
+        const { world, service } = setupMachine();
+        expect(service.embedding()).toEqual(EMBEDDING_OFF);
+        world.embedding = EMBEDDING_LOCAL;
+        expect(service.embedding()).toEqual({ mode: "local", ready: true, reason: null, message: null });
+    });
+
+    test("the connection status: cliproxy is ready with a credential file, and direct is always ready", async () => {
+        const { world, service } = setupMachine();
+        expect(await service.connection()).toEqual({ mode: "cliproxy", provider: "claude", ready: false });
+        world.credential = true;
+        expect(await service.connection()).toEqual({ mode: "cliproxy", provider: "claude", ready: true });
+        world.credential = false;
+        world.connection = { mode: "direct", provider: "openai", invalid: false };
+        expect(await service.connection()).toEqual({ mode: "direct", provider: "openai", ready: true });
+    });
+});
+
+describe("the Postgres job", () => {
+    test("a job that succeeds records each step in order with its times, and settles with true", async () => {
+        const { world, service } = setupMachine();
+        world.selected = runtimes.docker;
+        world.stack = (stackOpts) => {
+            for (const id of ["compose_file", "images", "containers", "database"] as const) stackOpts.onStep(id);
+            return Promise.resolve(ok(undefined));
+        };
+
+        const job = (await service.startPostgres({ port: 6000 }))._unsafeUnwrap();
+
+        expect(await job).toBe(true);
+        // The clock moves one second at each read: the job start, then one read at each step start, then the end.
+        expect(service.postgresJob()).toEqual({
+            state: "succeeded",
+            startedAt: at(0),
+            endedAt: at(6),
+            done: [
+                { id: "settings", startedAt: at(1), endedAt: at(2) },
+                { id: "compose_file", startedAt: at(2), endedAt: at(3) },
+                { id: "images", startedAt: at(3), endedAt: at(4) },
+                { id: "containers", startedAt: at(4), endedAt: at(5) },
+                { id: "database", startedAt: at(5), endedAt: at(6) },
+            ],
+        });
+        expect(world.saves).toEqual([{ port: 6000 }]);
+        expect(world.stackCalls).toEqual([{ rt: runtimes.docker, mode: "cliproxy", conn: TEST_POSTGRES_CONNECTION, force: false, start: true }]);
+    });
+
+    test("a job that succeeds lets the gate pass `postgres`", async () => {
+        const { world, service } = setupMachine();
+        world.selected = runtimes.docker;
+        world.credential = true;
+        world.embedding = EMBEDDING_LOCAL;
+        world.stack = (stackOpts) => {
+            stackOpts.onStep("compose_file");
+            world.composeFile = true;
+            return Promise.resolve(ok(undefined));
+        };
+        const job = (await service.startPostgres({}))._unsafeUnwrap();
+        expect(await job).toBe(true);
+        expect(await service.missing()).toEqual([]);
+    });
+
+    test("the progress of the job: the step `images` runs, `done` gives `settings` and `compose_file`, and the pull bytes show", async () => {
+        const { world, service } = setupMachine();
+        world.selected = runtimes.docker;
+        const held = heldPostgresStack();
+        world.stack = held.stack;
+        const job = (await service.startPostgres({}))._unsafeUnwrap();
+        await held.called;
+        const stack = held.opts();
+
+        stack.onPullProgress({ doneBytes: 1, totalBytes: 2 });
+        stack.onStep("compose_file");
+        stack.onPullProgress({ doneBytes: 1, totalBytes: 2 });
+        expect(service.postgres().job).not.toHaveProperty("step.progress");
+        stack.onStep("images");
+        stack.onPullProgress({ doneBytes: 40, totalBytes: 120 });
+
+        expect(service.postgres().job).toEqual({
+            state: "running",
+            startedAt: at(0),
+            step: { id: "images", startedAt: at(3), progress: { doneBytes: 40, totalBytes: 120 } },
+            done: [
+                { id: "settings", startedAt: at(1), endedAt: at(2) },
+                { id: "compose_file", startedAt: at(2), endedAt: at(3) },
+            ],
+        });
+        expect(await service.missing()).toContain("postgres");
+
+        stack.onStep("containers");
+        expect(service.postgres().job).toMatchObject({ state: "running", step: { id: "containers" } });
+        expect(service.postgres().job).not.toHaveProperty("step.progress");
+        held.end(null);
+        expect(await job).toBe(true);
+    });
+
+    test("a failed step ends the job `failed` with the step and the message, and `done` holds only the steps that ended", async () => {
+        const { world, service } = setupMachine();
+        world.selected = runtimes.docker;
+        world.composeFile = true;
+        world.credential = true;
+        world.embedding = EMBEDDING_LOCAL;
+        world.stack = (stackOpts) => {
+            for (const id of ["compose_file", "images", "containers"] as const) stackOpts.onStep(id);
+            return Promise.resolve(err({ step: "containers", message: "the proxy container exited with code 1" }));
+        };
+
+        const job = (await service.startPostgres({}))._unsafeUnwrap();
+
+        expect(await job).toBe(false);
+        expect(service.postgresJob()).toEqual({
+            state: "failed",
+            startedAt: at(0),
+            failedAt: at(5),
+            failedStep: "containers",
+            message: "the proxy container exited with code 1",
+            done: [
+                { id: "settings", startedAt: at(1), endedAt: at(2) },
+                { id: "compose_file", startedAt: at(2), endedAt: at(3) },
+                { id: "images", startedAt: at(3), endedAt: at(4) },
+            ],
+        });
+        // The compose file exists: the failed job leaves it to the boot, whose compose steps report their own fault.
+        expect(await service.missing()).toEqual([]);
+    });
+
+    test("a job that fails before its compose file keeps `postgres` missing", async () => {
+        const { world, service } = setupMachine();
+        world.selected = runtimes.docker;
+        world.credential = true;
+        world.embedding = EMBEDDING_LOCAL;
+        world.stack = (stackOpts) => {
+            stackOpts.onStep("compose_file");
+            return Promise.resolve(err({ step: "compose_file", message: "docker compose is not installed" }));
+        };
+
+        expect(await (await service.startPostgres({}))._unsafeUnwrap()).toBe(false);
+
+        expect(service.postgresJob()).toMatchObject({ state: "failed", failedStep: "compose_file" });
+        expect(await service.missing()).toEqual(["postgres"]);
+    });
+
+    test("a settings save that fails ends the job at the step `settings`, and runs no stack step", async () => {
+        const { world, service } = setupMachine({ savePostgres: () => Promise.resolve(err({ type: "config_write_failed", cause: new Error("EACCES") })) });
+        world.selected = runtimes.docker;
+
+        const job = (await service.startPostgres({ user: "lab" }))._unsafeUnwrap();
+
+        expect(await job).toBe(false);
+        expect(service.postgresJob()).toMatchObject({
+            state: "failed",
+            failedStep: "settings",
+            message: "Could not save the Postgres settings: config_write_failed.",
+            done: [],
+        });
+        expect(world.stackCalls).toEqual([]);
+    });
+
+    test("a stack that throws ends the job `failed` at the step that ran, and a new job can start", async () => {
+        const { world, service } = setupMachine();
+        world.selected = runtimes.docker;
+        const held = heldPostgresStack();
+        world.stack = held.stack;
+        const first = (await service.startPostgres({}))._unsafeUnwrap();
+        await held.called;
+        held.opts().onStep("compose_file");
+        held.opts().onStep("images");
+        held.fail(new Error("the engine socket closed"));
+
+        expect(await first).toBe(false);
+        const failed = service.postgresJob();
+        expect(failed).toMatchObject({ state: "failed", failedStep: "images", done: [{ id: "settings" }, { id: "compose_file" }] });
+        expect(failed?.state === "failed" ? failed.message : "").toContain("the engine socket closed");
+
+        world.stack = () => Promise.resolve(ok(undefined));
+        const second = (await service.startPostgres({}))._unsafeUnwrap();
+        expect(await second).toBe(true);
+        expect(service.postgresJob()?.state).toBe("succeeded");
+    });
+
+    test("a second start while a job runs is refused, and the first job continues", async () => {
+        const { world, service } = setupMachine();
+        world.selected = runtimes.docker;
+        const held = heldPostgresStack();
+        world.stack = held.stack;
+        const first = (await service.startPostgres({}))._unsafeUnwrap();
+
+        expect((await service.startPostgres({ port: 6000 }))._unsafeUnwrapErr()).toEqual({
+            type: "refused",
+            message: "A Postgres setup job runs. Wait for its end.",
+        });
+        expect(world.saves).toEqual([{}]);
+        expect(service.postgresJob()?.state).toBe("running");
+
+        held.end(null);
+        expect(await first).toBe(true);
+    });
+
+    test("a second start while the first one probes the engine is refused, and only one job runs", async () => {
+        const probe = Promise.withResolvers<undefined>();
+        const { world, service } = setupMachine({
+            probeEngine: () => probe.promise.then((): Result<void, EngineNotReadyError> => ok(undefined)),
+        });
+        world.selected = runtimes.docker;
+
+        const first = service.startPostgres({});
+        const second = await service.startPostgres({});
+        probe.resolve(undefined);
+
+        expect(second._unsafeUnwrapErr()).toEqual({ type: "refused", message: "A Postgres setup job runs. Wait for its end." });
+        expect(await (await first)._unsafeUnwrap()).toBe(true);
+        expect(world.saves).toEqual([{}]);
+    });
+
+    test("no selected engine refuses the job, starts no job, and leaves the next start free", async () => {
+        const { world, service } = setupMachine();
+
+        expect((await service.startPostgres({}))._unsafeUnwrapErr()).toEqual({ type: "refused", message: "Select a container engine that answers first." });
+        expect(service.postgresJob()).toBeNull();
+        expect(world.saves).toEqual([]);
+
+        world.selected = runtimes.docker;
+        expect(await (await service.startPostgres({}))._unsafeUnwrap()).toBe(true);
+    });
+
+    test("a selected engine that does not answer refuses the job, and the gate keeps the reason it had", async () => {
+        const { world, service } = setupMachine();
+        world.selected = runtimes.podman;
+        world.composeFile = true;
+        world.credential = true;
+        world.embedding = EMBEDDING_LOCAL;
+
+        expect((await service.startPostgres({}))._unsafeUnwrapErr()).toEqual({ type: "refused", message: "Select a container engine that answers first." });
+        expect(world.probes).toEqual(["podman"]);
+        expect(service.postgresJob()).toBeNull();
+        expect(await service.missing()).toEqual([]);
+    });
+});
+
+describe("the engine choice", () => {
+    test("an engine that the step accepts gives the engine status with the new selection", async () => {
+        const { world, service } = setupMachine();
+
+        const engine = await awaitOk(service.selectEngine("docker"));
+
+        expect(world.selections).toEqual(["docker"]);
+        expect(engine).toMatchObject({ selected: "docker", ready: true });
+    });
+
+    test("a refusal of the engine passes through with its reason and its message, with the remedy", async () => {
+        const remedy = "Docker is installed but not running.\n  Start Docker Desktop, then try again.";
+        for (const reason of ["not_running", "sandbox_unsupported"] as const) {
+            const { service } = setupMachine({ selectEngine: () => Promise.resolve(err({ type: "engine_refused", reason, message: remedy })) });
+            expect((await service.selectEngine("docker"))._unsafeUnwrapErr()).toEqual({ type: "engine_refused", reason, message: remedy });
+        }
+    });
+
+    test("a config that cannot be written gives the config error, not a refusal", async () => {
+        const cause = new Error("EROFS");
+        const { service } = setupMachine({ selectEngine: () => Promise.resolve(err({ type: "config_write_failed", cause })) });
+        expect((await service.selectEngine("podman"))._unsafeUnwrapErr()).toEqual({ type: "config_write_failed", cause });
+    });
+
+    test("an engine selection that runs counts `engine` missing, and its end lets the gate pass", async () => {
+        const held = heldEngineSelection();
+        expect(await held.service.missing()).toEqual([]);
+
+        const selection = held.service.selectEngine("podman");
+        await held.called;
+
+        expect(await held.service.missing()).toEqual(["engine"]);
+        held.end();
+        await awaitOk(selection);
+        expect(await held.service.missing()).toEqual([]);
+        expect(held.world.selected).toBe(runtimes.podman);
+    });
+
+    test("a second selection during one is refused, and only the first one selects", async () => {
+        const held = heldEngineSelection();
+        const first = held.service.selectEngine("podman");
+        await held.called;
+
+        expect((await held.service.selectEngine("docker"))._unsafeUnwrapErr()).toEqual({
+            type: "refused",
+            message: "An engine selection runs. Wait for its end.",
+        });
+
+        held.end();
+        expect(await awaitOk(first)).toMatchObject({ selected: "podman" });
+        expect(held.world.selections).toEqual(["podman"]);
+    });
+
+    test("a Postgres job during an engine selection is refused, and starts no job", async () => {
+        const held = heldEngineSelection();
+        held.world.answering.add("podman");
+        const selection = held.service.selectEngine("podman");
+        await held.called;
+
+        expect((await held.service.startPostgres({ port: 6000 }))._unsafeUnwrapErr()).toEqual({
+            type: "refused",
+            message: "An engine selection runs. Wait for its end.",
+        });
+        expect(held.world.saves).toEqual([]);
+        expect(held.world.stackCalls).toEqual([]);
+        expect(held.service.postgresJob()).toBeNull();
+
+        held.end();
+        await awaitOk(selection);
+        expect(await (await held.service.startPostgres({}))._unsafeUnwrap()).toBe(true);
+    });
+
+    test("a selection that is refused frees the gate and the next selection", async () => {
+        const { world, service } = setupMachine();
+        world.answering.clear();
+        expect((await service.selectEngine("docker"))._unsafeUnwrapErr()).toMatchObject({ type: "engine_refused", reason: "not_running" });
+        expect(await service.missing()).toContain("engine");
+
+        world.answering.add("docker");
+        expect(await awaitOk(service.selectEngine("docker"))).toMatchObject({ selected: "docker" });
+        expect(await service.missing()).not.toContain("engine");
+    });
+
+    test("an engine step that throws frees the gate and the next selection", async () => {
+        let throws = true;
+        const { world, service } = setupMachine({
+            selectEngine: (rt) => {
+                if (throws) return Promise.reject(new Error("the engine probe crashed"));
+                world.selected = rt;
+                return Promise.resolve(ok(undefined));
+            },
+        });
+        world.selected = runtimes.docker;
+        world.composeFile = true;
+        world.credential = true;
+        world.embedding = EMBEDDING_LOCAL;
+
+        await expect(service.selectEngine("podman")).rejects.toThrow("the engine probe crashed");
+        expect(await service.missing()).toEqual([]);
+
+        throws = false;
+        expect(await awaitOk(service.selectEngine("podman"))).toMatchObject({ selected: "podman" });
+    });
+
+    test("a choice while a Postgres job runs is refused, and the engine stays", async () => {
+        const { world, service } = setupMachine();
+        world.selected = runtimes.docker;
+        const held = heldPostgresStack();
+        world.stack = held.stack;
+        const job = (await service.startPostgres({}))._unsafeUnwrap();
+
+        expect((await service.selectEngine("podman"))._unsafeUnwrapErr()).toEqual({ type: "refused", message: "A Postgres setup job runs. Wait for its end." });
+        expect(world.selections).toEqual([]);
+        expect(world.selected).toBe(runtimes.docker);
+
+        held.end(null);
+        expect(await job).toBe(true);
+    });
+});
+
+// The settings route refuses a change of the engine or of the Postgres settings while `busy()` is true.
+describe("the busy state of the setup service", () => {
+    test("a fresh service is not busy", () => {
+        expect(setupMachine().service.busy()).toBe(false);
+    });
+
+    test("an engine selection is busy from its start to its end", async () => {
+        const held = heldEngineSelection();
+        const selection = held.service.selectEngine("podman");
+        await held.called;
+        expect(held.service.busy()).toBe(true);
+        held.end();
+        await awaitOk(selection);
+        expect(held.service.busy()).toBe(false);
+    });
+
+    test("a refused engine selection is not busy after its end", async () => {
+        const { world, service } = setupMachine();
+        world.answering.clear();
+        expect((await service.selectEngine("docker"))._unsafeUnwrapErr()).toMatchObject({ type: "engine_refused", reason: "not_running" });
+        expect(service.busy()).toBe(false);
+    });
+
+    test("a Postgres job is busy from the probe of its engine to the end of the job, also a job that fails", async () => {
+        for (const fault of [null, { step: "containers", message: "the stack did not start" }] as const) {
+            const probe = Promise.withResolvers<undefined>();
+            const { world, service } = setupMachine({ probeEngine: () => probe.promise.then((): Result<void, EngineNotReadyError> => ok(undefined)) });
+            world.selected = runtimes.docker;
+            const held = heldPostgresStack();
+            world.stack = held.stack;
+
+            const started = service.startPostgres({});
+            expect(service.busy()).toBe(true);
+            probe.resolve(undefined);
+            const job = (await started)._unsafeUnwrap();
+            await held.called;
+            expect(service.busy()).toBe(true);
+
+            held.end(fault);
+            expect(await job).toBe(fault === null);
+            expect(service.busy()).toBe(false);
+        }
+    });
+
+    test("a Postgres job that the engine refuses is not busy after the refusal", async () => {
+        const { world, service } = setupMachine();
+        world.selected = runtimes.podman;
+        expect((await service.startPostgres({}))._unsafeUnwrapErr()).toMatchObject({ type: "refused" });
+        expect(service.busy()).toBe(false);
+    });
+
+    // The production probe spawns the engine CLI, and a spawn that fails (EMFILE, a binary that went away) throws.
+    test("a probe of the engine that throws leaves the service not busy: the throw reaches the caller, and a later job starts", async () => {
+        let throws = true;
+        const { world, service } = setupMachine({
+            probeEngine: (): Promise<Result<void, EngineNotReadyError>> => {
+                if (!throws) return Promise.resolve(ok(undefined));
+                throws = false;
+                return Promise.reject(new Error("spawn docker EMFILE"));
+            },
+        });
+        world.selected = runtimes.docker;
+        world.composeFile = true;
+        world.credential = true;
+        world.embedding = EMBEDDING_LOCAL;
+
+        await expect(service.startPostgres({})).rejects.toThrow("spawn docker EMFILE");
+
+        expect(service.busy()).toBe(false);
+        expect(await service.missing()).toEqual([]);
+        const job = await awaitOk(service.startPostgres({}));
+        expect(await job).toBe(true);
+        expect(world.stackCalls).toHaveLength(1);
+    });
+});
+
+// The production reads of the gate, over the sandboxed config file. Each one only reads: the gate writes nothing.
+describe("the production reads of the setup gate", () => {
+    beforeEach(() => {
+        assertTestSandbox(env.configPath);
+        rmSync(env.configPath, { force: true });
+    });
+    afterEach(() => {
+        rmSync(env.configPath, { force: true });
+    });
+
+    test("a fresh config: no runtime, the cliproxy default with a valid models block, and an embedder that does not resolve", () => {
+        expect(DEFAULT_SETUP_SERVICE_OPTS.selectedRuntime()).toBeNull();
+        expect(DEFAULT_SETUP_SERVICE_OPTS.connection()).toMatchObject({ mode: "cliproxy", invalid: false });
+        expect(DEFAULT_SETUP_SERVICE_OPTS.embedding()).toEqual({
+            mode: "off",
+            ready: false,
+            reason: "not_configured",
+            message: "Embeddings are not configured. Run `inflexa setup --embeddings local` to enable local embeddings.",
+        });
+        expect(existsSync(env.configPath)).toBe(false);
+    });
+
+    test("a configured config: the runtime, a direct connection, and an embedder that resolves", () => {
+        writeConfig({
+            telemetry: false,
+            theme: "tokyo-night",
+            leaderTimeout: 2000,
+            runtime: "podman",
+            embedding: { mode: "api-key", apiKey: "sk-test" },
+            models: { connection: { mode: "direct", provider: "openai", baseURL: "https://gw.corp/v1" } },
+        })._unsafeUnwrap();
+
+        expect(DEFAULT_SETUP_SERVICE_OPTS.selectedRuntime()).toBe(runtimes.podman);
+        expect(DEFAULT_SETUP_SERVICE_OPTS.connection()).toEqual({ mode: "direct", provider: "openai", invalid: false });
+        expect(DEFAULT_SETUP_SERVICE_OPTS.embedding()).toEqual({ mode: "api-key", ready: true, reason: null, message: null });
+    });
+
+    test("a models block that is not valid reads as `invalid`, and the gate passes its connection", () => {
+        writeConfig({
+            telemetry: false,
+            theme: "tokyo-night",
+            leaderTimeout: 2000,
+            embedding: { mode: "off" },
+            models: { connection: { mode: "cliproxy", provider: "anthropic" }, agents: { conversation: 123 } },
+        })._unsafeUnwrap();
+        expect(DEFAULT_SETUP_SERVICE_OPTS.connection()).toMatchObject({ mode: "cliproxy", provider: "anthropic", invalid: true });
+    });
+});

@@ -1,7 +1,7 @@
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 
-import { err, type Result } from "neverthrow";
+import { err, ok, type Result } from "neverthrow";
 
 import { env } from "../lib/env.ts";
 import type { LicenseGateOpts, SignInOpts, StartedDeviceFlow, TokenOutcome } from "../modules/license/gate.ts";
@@ -90,15 +90,21 @@ export function manualTimer(): ManualTimer {
 export type FakeSignIn = SignInOpts & {
     tokenCalls(): number;
     flowCalls(): number;
+    deleteCalls(): number;
 };
 
-/** A sign-in that gives `token` and starts `flow`. The default has no stored sign-in and no device flow. */
+/**
+ * A sign-in that gives `token`, starts `flow`, and deletes with `remove`. The default has no stored sign-in, no device
+ * flow, and a delete that succeeds and touches no file.
+ */
 export function fakeSignIn(
     token: () => TokenOutcome = () => ({ kind: "none", notice: null }),
-    flow: () => Result<StartedDeviceFlow, string> = () => err("This test has no device flow."),
+    flow: () => Result<StartedDeviceFlow, string> | Promise<Result<StartedDeviceFlow, string>> = () => err("This test has no device flow."),
+    remove: () => Result<void, string> | Promise<Result<void, string>> = () => ok(undefined),
 ): FakeSignIn {
     let tokenCalls = 0;
     let flowCalls = 0;
+    let deleteCalls = 0;
     return {
         accessToken: () => {
             tokenCalls += 1;
@@ -108,8 +114,13 @@ export function fakeSignIn(
             flowCalls += 1;
             return Promise.resolve(flow());
         },
+        deleteSignIn: () => {
+            deleteCalls += 1;
+            return Promise.resolve(remove());
+        },
         tokenCalls: () => tokenCalls,
         flowCalls: () => flowCalls,
+        deleteCalls: () => deleteCalls,
     };
 }
 
@@ -165,4 +176,19 @@ export async function seedInstalledBundle(guiDir: string, version: string, files
     await new Bun.Archive(files).extract(join(guiDir, version));
     const written = writeLicenseRecord({ confirmedAt: new Date().toISOString(), bundle: { version, cliVersion: TEST_CLI_VERSION } });
     if (written.isErr()) throw new Error("seedInstalledBundle: the license record was not written", { cause: written.error });
+}
+
+/**
+ * A Nexus that answers each license question with `license` and offers the bundle `v1.2.3` of `archive`, and a bucket
+ * that serves the archive. The default licenses each credential.
+ */
+export function bundleNexus(
+    archive: { readonly bytes: Uint8Array<ArrayBuffer>; readonly sha256: string },
+    license: () => Response = () => json({ licensed: true }),
+): FakeHttp {
+    return fakeHttp((url) => {
+        if (url.origin === TEST_BUCKET_URL) return new Response(archive.bytes);
+        if (url.pathname.endsWith("/bundle")) return json({ version: "v1.2.3", sha256: archive.sha256, url: `${TEST_BUCKET_URL}/v1.2.3.tar.gz` });
+        return license();
+    });
 }

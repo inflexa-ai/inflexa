@@ -1,4 +1,4 @@
-import { constants, type BigIntStats } from "node:fs";
+import type { BigIntStats } from "node:fs";
 import { open } from "node:fs/promises";
 import { basename } from "node:path";
 
@@ -6,7 +6,7 @@ import type { Context } from "hono";
 import { getMimeType, mimes } from "hono/utils/mime";
 import { err, ok, ResultAsync, type Result } from "neverthrow";
 
-import { errnoCode } from "../../lib/fs.ts";
+import { errnoCode, READ_NO_FOLLOW_FLAGS } from "../../lib/fs.ts";
 import { getLogger } from "../../lib/log.ts";
 import { isPrintableAscii, withoutPrefix } from "../../lib/text.ts";
 import { classifyRealPath, type ReadRoots } from "../../modules/analysis/boundary.ts";
@@ -30,12 +30,6 @@ export type FileRouteOpts = {
 
 /** The production {@link FileRouteOpts}. */
 export const DEFAULT_FILE_ROUTE_OPTS: FileRouteOpts = { open, chunkBytes: 64 * 1024 };
-
-// A platform that has no such flag (Windows) opens the file without it, which the Node types of `constants` do not show.
-function platformFlag(flag: number | undefined): number {
-    return flag ?? 0;
-}
-const OPEN_FLAGS = constants.O_RDONLY | platformFlag(constants.O_NOFOLLOW) | platformFlag(constants.O_NONBLOCK);
 
 /** The types that a browser runs as a document with script. They get `Content-Security-Policy: sandbox`. */
 const SANDBOXED_TYPES: ReadonlySet<string> = new Set(["text/html", "application/xhtml+xml", "image/svg+xml", "application/xml", "text/xml"]);
@@ -137,7 +131,7 @@ export async function openRealPath(
     }
 
     const { realPath } = verdict.value;
-    const handle = await ResultAsync.fromPromise(opts.open(realPath, OPEN_FLAGS), (cause) => cause);
+    const handle = await ResultAsync.fromPromise(opts.open(realPath, READ_NO_FOLLOW_FLAGS), (cause) => cause);
     if (handle.isErr()) return err(openFailure(c, handle.error, notAFile));
     return ok({ handle: handle.value, realPath });
 }

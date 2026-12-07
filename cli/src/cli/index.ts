@@ -1,7 +1,15 @@
 import { Command, Help, Option, type ParseOptionsResult } from "commander";
 
 import pkg from "../../package.json";
-import { CATALOG_TRANSFER_FLAG, CLIENT_START_FLAG, IMAGE_TRANSFER_FLAG, SERVE_DETACHED_CHILD_FLAG, STORE_FLUSH_FLAG } from "../lib/child_flags.ts";
+import {
+    CATALOG_TRANSFER_FLAG,
+    CLIENT_START_FLAG,
+    IMAGE_TRANSFER_FLAG,
+    SERVE_AFTER_PID_FLAG,
+    SERVE_AFTER_START_FLAG,
+    SERVE_DETACHED_CHILD_FLAG,
+    STORE_FLUSH_FLAG,
+} from "../lib/child_flags.ts";
 import { browserEnvDoc, devCommandsEnabled, embeddingEnvDoc, env, envDoc, knowledgeEnvDoc, modelConnectionEnvDoc, updateEnvDoc } from "../lib/env.ts";
 import { present } from "../lib/present.ts";
 import { keysOf } from "../lib/types.ts";
@@ -510,6 +518,8 @@ export function buildProgram(): Command {
             .command("start")
             .description("Start the local server in the background, and return when it answers")
             .addOption(new Option(SERVE_DETACHED_CHILD_FLAG).hideHelp())
+            .addOption(new Option(`${SERVE_AFTER_PID_FLAG} <pid>`).hideHelp().argParser((value) => Number(value)))
+            .addOption(new Option(`${SERVE_AFTER_START_FLAG} <token>`).hideHelp())
             .addOption(new Option(CLIENT_START_FLAG).hideHelp()),
         "machine",
         {
@@ -518,9 +528,18 @@ export function buildProgram(): Command {
                 "`inflexa server start` starts the local server, and this conversation runs inside that server, thus it runs already. " +
                 "It is not available to you.",
         },
-        async (options: { runDetached?: boolean }) => {
+        async (options: { runDetached?: boolean; afterPid?: number; afterStart?: string }) => {
             const { DEFAULT_SERVE_DETACHED_OPTS, runServe, runServeDetached } = await import("../server/serve.ts");
-            if (options.runDetached === true) await runServe();
+            const afterPid = options.afterPid;
+            if (afterPid !== undefined && !(Number.isSafeInteger(afterPid) && afterPid > 0)) {
+                const { fail } = await import("../lib/cli.ts");
+                fail(`${SERVE_AFTER_PID_FLAG} needs the pid of the server that the restart replaces, a positive integer.`);
+            }
+            if (afterPid === undefined && options.afterStart !== undefined) {
+                const { fail } = await import("../lib/cli.ts");
+                fail(`${SERVE_AFTER_START_FLAG} needs ${SERVE_AFTER_PID_FLAG}.`);
+            }
+            if (options.runDetached === true) await runServe(afterPid === undefined ? undefined : { pid: afterPid, start: options.afterStart ?? null });
             else await runServeDetached(DEFAULT_SERVE_DETACHED_OPTS);
         },
     );
@@ -1580,6 +1599,10 @@ export function buildProgram(): Command {
                     runtime: options.runtime,
                 },
             });
+            // A server that waits for the setup boots now. A failed setup sets the exit code and asks nothing.
+            if (process.exitCode === 1) return;
+            const { bootServerAfterUp } = await import("../client/commands/server.ts");
+            await bootServerAfterUp();
         },
     );
 

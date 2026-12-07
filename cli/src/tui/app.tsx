@@ -6,6 +6,9 @@ import type { AskReply } from "../api/conversation.ts";
 import { describeClientError } from "../client/api.ts";
 import { answerAsk as answerAskOnServer } from "../client/conversation.ts";
 import { answerRunAsk } from "../client/runs.ts";
+import { fetchSetupStatus } from "../client/setup.ts";
+import type { EngineProbe, PostgresJob } from "../api/setup.ts";
+import type { ContainerRuntimeId } from "../lib/container.ts";
 import type { AnswerRunAskBody, RunAskView } from "../api/runs.ts";
 import { holdPausedWork, resumePausedWork } from "../client/paused_work.ts";
 import { GLYPHS, size, zIndex } from "../lib/design_system.ts";
@@ -16,7 +19,7 @@ import { splitWhitespace } from "../lib/text.ts";
 import { writeClipboard } from "../lib/clipboard.ts";
 import { theme, themeVariant, noticeColor, type Notice } from "./theme.ts";
 import { chatStatus, modelRetry, modelRetryText, type ChatStatus, type ModelRetryStatus } from "./hooks/status.ts";
-import { bootRecoveryOpts, bootState, recoverServerBoot, watchAgentModels, type BootRecovery, type BootState } from "./hooks/boot.ts";
+import { bootRecoveryOpts, bootState, recoverServerBoot, runSetupStep, watchAgentModels, type BootRecovery, type BootState } from "./hooks/boot.ts";
 import * as conversation from "./hooks/conversation.ts";
 import { activeAsk, queuedCount, settleAsk, type PendingAsk } from "./hooks/asks.ts";
 import { clearTurnPause, dockedPause, pausedProfileOf, refreshPausedWork, remedyOf, type TurnScope, type TurnWait } from "./hooks/pauses.ts";
@@ -481,6 +484,12 @@ export function headerStatusOf(
         const text = boot.recovery === "start_server" ? "server not running" : boot.recovery === "restart_server" ? "server stopped" : "boot failed";
         return { text: `${GLYPHS.cross} ${text}`, tone: "error" };
     }
+    if (boot.phase === "setup") {
+        const job = boot.job;
+        if (job?.state !== "running") return { text: `${GLYPHS.circleHalf} setup needed`, tone: "warn" };
+        const step = job.step === null ? "" : `: ${job.step.id.replaceAll("_", " ")}`;
+        return { text: `${GLYPHS.circleHalf} setting up the database${step}${GLYPHS.ellipsis}`, tone: "warn" };
+    }
     // Until the runtime is ready (idle before the boot fires, or booting), no turn can run — show
     // the boot state rather than a misleading "ready". Once ready, the turn-scoped status wins.
     if (boot.phase !== "ready") return { text: `${GLYPHS.circleHalf} booting${GLYPHS.ellipsis}`, tone: "warn" };
@@ -512,6 +521,42 @@ export function watchBootRecovery(dialogOf: (recovery: BootRecovery, message: st
             }
         }),
     );
+}
+
+/**
+ * Offer the first missing setup step of each settle at `setup` (a server in `setup_required` with no Postgres job that
+ * runs) in the dialog that `offerOf` draws. `offerOf` can read the server first, thus it settles later: an offer
+ * whose boot state changed in the meantime is dropped. A boot that reaches `ready` closes the offer that is still on
+ * top, as {@link watchBootRecovery} does. Call once from `App`, inside its reactive owner.
+ */
+export function watchSetupOffer(offerOf: (boot: Extract<BootState, { phase: "setup" }>) => Promise<(() => JSX.Element) | null>): void {
+    let offered: (() => JSX.Element) | null = null;
+    createEffect(
+        on(bootState, (boot) => {
+            if (boot.phase === "setup" && boot.job?.state !== "running") {
+                void offerOf(boot).then((render) => {
+                    if (render === null || bootState() !== boot) return;
+                    offered = render;
+                    dialogPush(render, () => {
+                        if (offered === render) offered = null;
+                    });
+                });
+            } else if (boot.phase === "ready" && offered !== null && dialogTop() === offered) {
+                dialogClose("dismiss");
+            }
+        }),
+    );
+}
+
+/** The engine rows of the setup dialog: each engine, with its state. */
+function engineItems(engines: readonly EngineProbe[]): { value: ContainerRuntimeId; title: string; meta: string }[] {
+    return engines.map((engine) => ({ value: engine.id, title: engine.label, meta: engine.ready ? "ready" : "not ready" }));
+}
+
+/** The question of the database step, with the message of a Postgres job that failed. */
+function postgresOfferMessage(job: PostgresJob | null): string {
+    const failed = job?.state === "failed" ? `The last database setup failed at the step ${job.failedStep ?? "settings"}: ${job.message}\n\n` : "";
+    return `${failed}Set up the database with the current settings? The default settings suit one person on this machine. The settings screen changes them.`;
 }
 
 /**
@@ -693,6 +738,101 @@ export function App(props: AppProps): JSX.Element {
                 onCancel={() => dialogClose("cancel")}
             />
         );
+    });
+
+    watchSetupOffer(async (boot) => {
+        const step = boot.missing[0];
+        switch (step) {
+            case undefined:
+                return null;
+            case "engine": {
+                const status = await fetchSetupStatus();
+                if (status.isErr()) {
+                    // A new boot attempt reads the gate again, and its settle at `setup` offers the step again.
+                    const reason = describeClientError(status.error);
+                    return () => (
+                        <ConfirmDialog
+                            title="Container engine"
+                            message={`Could not read the container engines: ${reason}\n\nTry again?`}
+                            defaultActive="confirm"
+                            confirmLabel="try again"
+                            cancelLabel="not now"
+                            onConfirm={() => {
+                                dialogClose();
+                                void recoverServerBoot("boot_again", bootRecoveryOpts(renderer));
+                            }}
+                            onCancel={() => dialogClose("cancel")}
+                        />
+                    );
+                }
+                const engines = status.value.engine.engines;
+                const detail = engines.flatMap((engine) => (engine.message === null ? [] : [`${engine.label}: ${engine.message}`]));
+                if (detail.length > 0) notify({ kind: "info", text: detail.join("\n") });
+                return () => (
+                    <SelectDialog
+                        title="Select a container engine"
+                        items={engineItems(engines)}
+                        initialValue={engines.find((engine) => engine.ready)?.id}
+                        emptyText="No engine"
+                        onCancel={() => dialogClose("cancel")}
+                        onSelect={(runtime: ContainerRuntimeId) => {
+                            dialogClose();
+                            void runSetupStep({ kind: "engine", runtime });
+                        }}
+                    />
+                );
+            }
+            case "postgres":
+                return () => (
+                    <ConfirmDialog
+                        title="Database setup"
+                        message={postgresOfferMessage(boot.job)}
+                        defaultActive="confirm"
+                        confirmLabel="set up"
+                        cancelLabel="not now"
+                        onConfirm={() => {
+                            dialogClose();
+                            void runSetupStep({ kind: "postgres" });
+                        }}
+                        onCancel={() => dialogClose("cancel")}
+                    />
+                );
+            case "connection": {
+                const offer = bootRecoveryOffer("sign_in", "Inflexa needs a sign-in to a model provider.");
+                return () => (
+                    <ConfirmDialog
+                        title={offer.title}
+                        message={offer.message}
+                        defaultActive={offer.defaultActive}
+                        cancelLabel="not now"
+                        onConfirm={() => {
+                            dialogClose();
+                            void recoverServerBoot("sign_in", bootRecoveryOpts(renderer));
+                        }}
+                        onCancel={() => dialogClose("cancel")}
+                    />
+                );
+            }
+            case "embedding":
+                return () => (
+                    <ConfirmDialog
+                        title="Embeddings"
+                        message="Inflexa indexes your data with an embedding model. Use the built-in local model? It runs on this machine, and the settings screen can change it."
+                        defaultActive="confirm"
+                        confirmLabel="use local model"
+                        cancelLabel="not now"
+                        onConfirm={() => {
+                            dialogClose();
+                            void runSetupStep({ kind: "embedding" });
+                        }}
+                        onCancel={() => dialogClose("cancel")}
+                    />
+                );
+            default: {
+                const exhaustive: never = step;
+                throw new Error(`unhandled setup step: ${String(exhaustive)}`);
+            }
+        }
     });
 
     // Open the DATA PROFILE details view. Snapshots the profile as of open (a
@@ -1446,6 +1586,13 @@ export function App(props: AppProps): JSX.Element {
         await conversation.send({ sessionId: turn.sessionId, analysisId: turn.analysisId, userText: text });
     }
 
+    /** The phase that shows the boot animation or the failed-boot message: `booting`, `failed`, or a Postgres job that runs. */
+    const bootIndicatorPhase = (): BootState["phase"] | undefined => {
+        const boot = bootState();
+        if (boot.phase === "booting" || boot.phase === "failed") return boot.phase;
+        return boot.phase === "setup" && boot.job?.state === "running" ? boot.phase : undefined;
+    };
+
     // The failed message the boot gate surfaces in the chat column; `undefined` while merely booting.
     const bootFailureMessage = (): string | undefined => {
         const boot = bootState();
@@ -1562,7 +1709,7 @@ export function App(props: AppProps): JSX.Element {
                         terminal — the Chat stream yields the squeeze instead. paddingLeft aligns it with
                         the stream content. Keyed on the phase, thus a new boot after a failure mounts a
                         fresh indicator whose age starts at 0. */}
-                            <Show when={bootState().phase === "booting" || bootState().phase === "failed" ? bootState().phase : undefined} keyed>
+                            <Show when={bootIndicatorPhase()} keyed>
                                 <box width="100%" flexShrink={0} backgroundColor={theme().bg} paddingLeft={1} paddingRight={1}>
                                     <BootIndicator message={bootFailureMessage()} />
                                 </box>

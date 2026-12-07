@@ -9,23 +9,21 @@ import { z } from "zod";
 import type { LicenseGateOpts } from "../../../modules/license/gate.ts";
 import { signIn as signInBrowser } from "../../../test_support/browser_session.ts";
 import {
-    fakeHttp,
+    bundleNexus,
     fakeSignIn,
     fixtureArchive,
     json,
     removeLicenseFiles,
     seedInstalledBundle,
     settleActivation,
-    TEST_BUCKET_URL,
     testGateOpts,
     type FakeHttp,
     type FakeSignIn,
 } from "../../../test_support/license.ts";
 import { jsonBody } from "../../../test_support/response_body.ts";
-import { idleBoot, idleLifecycle } from "../../../test_support/server.ts";
+import { idleAppDeps } from "../../../test_support/server.ts";
 import { buildApp } from "../../app.ts";
 import { FAVICON_PNG } from "../gui.ts";
-import { createPageGrantStore } from "../../report_page_grants.ts";
 
 const TOKEN = "a".repeat(64);
 const AUTH = { Authorization: `Bearer ${TOKEN}` };
@@ -68,19 +66,10 @@ afterEach(() => {
     rmSync(outside, { recursive: true, force: true });
 });
 
-function nexus(license: () => Response = () => json({ licensed: true })): FakeHttp {
-    return fakeHttp((url) => {
-        if (url.origin === TEST_BUCKET_URL) return new Response(archive.bytes);
-        if (url.pathname.endsWith("/bundle")) return json({ version: "v1.2.3", sha256: archive.sha256, url: `${TEST_BUCKET_URL}/v1.2.3.tar.gz` });
-        return license();
-    });
-}
-
 function appWith(license: Partial<LicenseGateOpts> & { http: FakeHttp }): ReturnType<typeof buildApp> {
-    return buildApp(
-        { token: TOKEN, lifecycle: idleLifecycle(), boot: idleBoot(), pageGrants: createPageGrantStore() },
-        { now: Date.now, license: { ...testGateOpts({ http: license.http, guiDir: join(base, "gui") }), ...license } },
-    );
+    return buildApp(idleAppDeps(TOKEN), {
+        license: { ...testGateOpts({ http: license.http, guiDir: join(base, "gui") }), ...license },
+    });
 }
 
 const stateSchema = z.looseObject({ state: z.string() });
@@ -92,7 +81,7 @@ async function stateOf(app: ReturnType<typeof buildApp>): Promise<string> {
 /** An app whose gate is `ready` with the fixture bundle on disk, through a license key and the fake Nexus. */
 async function readyApp(): Promise<ReturnType<typeof buildApp>> {
     await seedInstalledBundle(join(base, "gui"), "v1.2.3", BUNDLE);
-    const app = appWith({ http: nexus() });
+    const app = appWith({ http: bundleNexus(archive) });
     const kept = await app.request("/api/v1/license/key", {
         method: "POST",
         headers: { ...AUTH, "Content-Type": "application/json" },
@@ -227,7 +216,7 @@ function icnsEntries(file: Buffer): Map<string, Buffer> {
 
 describe("the activation page", () => {
     test("a server with no credential: /gui/analyses/a1 answers 200 with the activation page and `Cache-Control: no-store`", async () => {
-        const app = appWith({ http: nexus() });
+        const app = appWith({ http: bundleNexus(archive) });
         const response = await app.request("/gui/analyses/a1");
         expect(response.status).toBe(200);
         expect(response.headers.get("Content-Type")).toStartWith("text/html");
@@ -240,7 +229,7 @@ describe("the activation page", () => {
     });
 
     test("the CSP permits only the inline script and style of the page, images of its own origin, and connections to its own origin", async () => {
-        const response = await appWith({ http: nexus() }).request("/gui/");
+        const response = await appWith({ http: bundleNexus(archive) }).request("/gui/");
         const { scripts, styles } = await inlineBlocks(await response.text());
         expect(scripts).toHaveLength(1);
         expect(styles).toHaveLength(1);
@@ -258,7 +247,7 @@ describe("the activation page", () => {
     });
 
     test("the user text says Inflexa Pro, the instruction to run `inflexa gui`, and the address for a seat", async () => {
-        const page = await (await appWith({ http: nexus() }).request("/gui/")).text();
+        const page = await (await appWith({ http: bundleNexus(archive) }).request("/gui/")).text();
         expect(page).toContain("inflexa gui");
         expect(page).toContain("sales@inflexa.ai");
         expect(page).toContain("organization admin");
@@ -266,7 +255,7 @@ describe("the activation page", () => {
 
     test("a request to an idle gate starts the first activation", async () => {
         const signIn: FakeSignIn = fakeSignIn();
-        const app = appWith({ http: nexus(), signIn });
+        const app = appWith({ http: bundleNexus(archive), signIn });
         await app.request("/gui/analyses/a1");
         await settleActivation();
         expect(signIn.tokenCalls()).toBe(1);
@@ -280,7 +269,7 @@ describe("the activation page", () => {
             { state: "failed", signIn: fakeSignIn(() => ({ kind: "token", token: "at" })), license: () => json({ code: 503 }, 503) },
         ];
         for (const { state, signIn, license } of cases) {
-            const http = nexus(license);
+            const http = bundleNexus(archive, license);
             const app = appWith({ http, signIn });
             await app.request("/gui/");
             await settleActivation();
@@ -293,13 +282,13 @@ describe("the activation page", () => {
     });
 
     test("the page asks for a check at its load with a credential, then reads the state", async () => {
-        const page = await (await appWith({ http: nexus() }).request("/gui/")).text();
+        const page = await (await appWith({ http: bundleNexus(archive) }).request("/gui/")).text();
         expect(page).toContain(`call("POST", "/api/v1/license/check")`);
         expect(page).toContain(`call("GET", "/api/v1/license")`);
     });
 
     test("the signing_in view also shows the key form, after the link to the sign-in page", async () => {
-        const page = await (await appWith({ http: nexus() }).request("/gui/")).text();
+        const page = await (await appWith({ http: bundleNexus(archive) }).request("/gui/")).text();
         const start = page.indexOf(`case "signing_in"`);
         const end = page.indexOf(`case "unlicensed"`);
         expect(start).toBeGreaterThan(-1);
@@ -310,13 +299,13 @@ describe("the activation page", () => {
     });
 
     test("the path with no trailing slash: /gui answers 301 to /gui/", async () => {
-        const response = await appWith({ http: nexus() }).request("/gui");
+        const response = await appWith({ http: bundleNexus(archive) }).request("/gui");
         expect(response.status).toBe(301);
         expect(response.headers.get("Location")).toBe("/gui/");
     });
 
     test("the page holds no credential: a request with the session cookie gets the same page, with no token", async () => {
-        const app = appWith({ http: nexus() });
+        const app = appWith({ http: bundleNexus(archive) });
         const cookie = await signInBrowser(app, TOKEN);
         const plain = await (await app.request("/gui/")).text();
         const withCookie = await (await app.request("/gui/", { headers: { Cookie: cookie } })).text();
@@ -326,12 +315,12 @@ describe("the activation page", () => {
     });
 
     test("the page loads nothing outside itself but its icon: one `<link href>`, and no `url(`, `image-set(`, `@import`, or `@font-face` in its style", async () => {
-        const page = await (await appWith({ http: nexus() }).request("/gui/")).text();
+        const page = await (await appWith({ http: bundleNexus(archive) }).request("/gui/")).text();
         expect(await externalLoads(page)).toEqual(["<link href>"]);
     });
 
     test("the page links `/favicon.ico` as its icon, and its CSP has `img-src 'self'` (scenario: The activation page shows the icon)", async () => {
-        const response = await appWith({ http: nexus() }).request("/gui/");
+        const response = await appWith({ http: bundleNexus(archive) }).request("/gui/");
         const links: { rel: string | null; href: string | null }[] = [];
         await new HTMLRewriter()
             .on("link", {
@@ -369,7 +358,7 @@ describe("the activation page", () => {
     });
 
     test("the dark theme: the dark `:root` sets each token of the light `:root` again, except `--radius` and a `var(...)` token, which follow the theme; `:root` keeps `color-scheme: light dark`", async () => {
-        const { styles } = await inlineBlocks(await (await appWith({ http: nexus() }).request("/gui/")).text());
+        const { styles } = await inlineBlocks(await (await appWith({ http: bundleNexus(archive) }).request("/gui/")).text());
         const style = styles[0] ?? "";
         const lightRoots = topLevelBlocks(style, ":root");
         expect(lightRoots).toHaveLength(1);
@@ -385,7 +374,7 @@ describe("the activation page", () => {
     });
 
     test("the wordmark: an inline SVG named Inflexa, with an `inf` group of 3 paths in `fill: var(--primary)` and a `currentColor` group of 4 paths, comes before #view in <main>, outside #view, and the page names Inflexa Pro", async () => {
-        const page = await (await appWith({ http: nexus() }).request("/gui/")).text();
+        const page = await (await appWith({ http: bundleNexus(archive) }).request("/gui/")).text();
         const order: string[] = [];
         const viewBoxes: (string | null)[] = [];
         let infPaths = 0;
@@ -416,7 +405,7 @@ describe("the icon at /favicon.ico", () => {
     const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
     test("a request with no credential gets 200, `Content-Type: image/png`, and a body that starts with the PNG signature (scenario: A browser asks for the icon)", async () => {
-        const response = await appWith({ http: nexus() }).request("/favicon.ico");
+        const response = await appWith({ http: bundleNexus(archive) }).request("/favicon.ico");
         expect(response.status).toBe(200);
         expect(response.headers.get("Content-Type")).toBe("image/png");
         expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
@@ -430,7 +419,7 @@ describe("the icon at /favicon.ico", () => {
 
     test("a server with a licensed bundle serves the same icon, with no credential", async () => {
         const app = await readyApp();
-        const idle = await appWith({ http: nexus() }).request("/favicon.ico");
+        const idle = await appWith({ http: bundleNexus(archive) }).request("/favicon.ico");
         const ready = await app.request("/favicon.ico");
         expect(ready.status).toBe(200);
         expect(ready.headers.get("Content-Type")).toBe("image/png");

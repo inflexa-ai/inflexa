@@ -2,6 +2,7 @@ import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { err, ok, type Result } from "neverthrow";
 
 import { API_VERSION, type ServerBootError, type ServerBootState } from "../../api/server.ts";
+import type { PostgresJob, SetupStepId } from "../../api/setup.ts";
 import * as harnessConfig from "../../modules/harness/config.ts";
 import * as harnessRuntime from "../../modules/harness/runtime.ts";
 import * as setup from "../../modules/infra/setup.ts";
@@ -25,37 +26,68 @@ function at(seconds: number): string {
     return new Date(STARTED_AT.getTime() + seconds * 1000).toISOString();
 }
 
+/** What the setup gate of {@link controlled} gives: the missing steps, a throw, or a wait that the test ends. */
+type Gate = { missing: SetupStepId[] } | { throws: Error } | { held: Promise<SetupStepId[]> };
+
 /**
  * Boot opts whose boot waits for the test to settle it, a log of the calls of each reaction, and a clock that the
- * test moves. `attempts` holds the callbacks that the holder gave to each attempt, in order.
+ * test moves. `attempts` holds the callbacks that the holder gave to each attempt, in order. The setup gate passes
+ * until a test sets `gate`, and `job` is the Postgres job that the gate shows.
+ *
+ * The holder reads the gate before it calls the boot, thus the boot of an attempt starts one microtask after `start`.
+ * `settle` and `reject` keep an outcome that comes before the boot, and `untilBoot` waits for the call of the boot.
  */
-function controlled(): {
+type Controlled = {
     opts: ServerBootOpts<BootedRuntime>;
     attempts: BootProgressOpts[];
     advance: (seconds: number) => void;
     settle: (outcome: Outcome) => void;
     reject: (cause: unknown) => void;
+    /** Settles when the boot ran `count` times. */
+    untilBoot: (count: number) => Promise<void>;
     boots: () => number;
+    gateReads: () => number;
+    gate: Gate;
+    job: PostgresJob | null;
     readies: BootedRuntime[];
     settled: ServerBootState[];
-} {
+};
+
+function controlled(): Controlled {
     let boots = 0;
+    let gateReads = 0;
     let clock = STARTED_AT.getTime();
     const attempts: BootProgressOpts[] = [];
-    let settle: (outcome: Outcome) => void = () => undefined;
-    let reject: (cause: unknown) => void = () => undefined;
+    let pending: PromiseWithResolvers<Outcome> | null = null;
+    let early: { outcome: Outcome } | { cause: unknown } | null = null;
+    const bootWaiters: { count: number; resolve: () => void }[] = [];
     const readies: BootedRuntime[] = [];
     const settled: ServerBootState[] = [];
-    return {
+    const world: Controlled = {
         opts: {
+            missingSetup: () => {
+                gateReads += 1;
+                const gate = world.gate;
+                if ("throws" in gate) return Promise.reject(gate.throws);
+                return "held" in gate ? gate.held : Promise.resolve([...gate.missing]);
+            },
+            postgresJob: () => world.job,
             boot: (progress) => {
                 boots += 1;
                 attempts.push(progress);
+                const deferred = Promise.withResolvers<Outcome>();
+                if (early === null) pending = deferred;
+                else if ("outcome" in early) deferred.resolve(early.outcome);
+                else deferred.reject(early.cause);
+                early = null;
+                for (const waiter of bootWaiters.splice(0)) {
+                    if (boots >= waiter.count) waiter.resolve();
+                    else bootWaiters.push(waiter);
+                }
                 // `ok`/`err` stay in return position, where the must-use rule sees the Result consumed.
-                return new Promise<Outcome>((resolve, fail) => {
-                    settle = resolve;
-                    reject = fail;
-                }).then((outcome): Result<BootedRuntime, ServerBootError> => ("runtime" in outcome ? ok(outcome.runtime) : err(outcome.bootError)));
+                return deferred.promise.then((outcome): Result<BootedRuntime, ServerBootError> =>
+                    "runtime" in outcome ? ok(outcome.runtime) : err(outcome.bootError),
+                );
             },
             now: () => new Date(clock),
             onReady: (runtime) => readies.push(runtime),
@@ -65,12 +97,30 @@ function controlled(): {
         advance: (seconds) => {
             clock += seconds * 1000;
         },
-        settle: (outcome) => settle(outcome),
-        reject: (cause) => reject(cause),
+        settle: (outcome) => {
+            if (pending === null) early = { outcome };
+            else pending.resolve(outcome);
+            pending = null;
+        },
+        reject: (cause) => {
+            if (pending === null) early = { cause };
+            else pending.reject(cause);
+            pending = null;
+        },
+        untilBoot: (count) => {
+            if (boots >= count) return Promise.resolve();
+            const waiter = Promise.withResolvers<undefined>();
+            bootWaiters.push({ count, resolve: () => waiter.resolve(undefined) });
+            return waiter.promise;
+        },
         boots: () => boots,
+        gateReads: () => gateReads,
+        gate: { missing: [] },
+        job: null,
         readies,
         settled,
     };
+    return world;
 }
 
 describe("createServerBoot", () => {
@@ -147,10 +197,11 @@ describe("createServerBoot", () => {
         }
     });
 
-    test("a step moves to `done` with its start time and its end time when the next step starts", () => {
+    test("a step moves to `done` with its start time and its end time when the next step starts", async () => {
         const c = controlled();
         const boot = createServerBoot(STARTED_AT, c.opts);
         void boot.start();
+        await c.untilBoot(1);
         const progress = present(c.attempts[0]);
 
         c.advance(1);
@@ -179,10 +230,11 @@ describe("createServerBoot", () => {
         });
     });
 
-    test("the progress shows only on the `images` step and goes with the step", () => {
+    test("the progress shows only on the `images` step and goes with the step", async () => {
         const c = controlled();
         const boot = createServerBoot(STARTED_AT, c.opts);
         void boot.start();
+        await c.untilBoot(1);
         const progress = present(c.attempts[0]);
 
         progress.onPullProgress({ doneBytes: 1, totalBytes: 2 });
@@ -205,6 +257,7 @@ describe("createServerBoot", () => {
         const c = controlled();
         const boot = createServerBoot(STARTED_AT, c.opts);
         const attempt = boot.start();
+        await c.untilBoot(1);
         const progress = present(c.attempts[0]);
         c.advance(1);
         progress.onStep("containers");
@@ -221,6 +274,7 @@ describe("createServerBoot", () => {
         const c = controlled();
         const boot = createServerBoot(STARTED_AT, c.opts);
         const attempt = boot.start();
+        await c.untilBoot(1);
         c.advance(1);
         present(c.attempts[0]).onStep("embedder");
         c.advance(2);
@@ -244,6 +298,7 @@ describe("createServerBoot", () => {
         const c = controlled();
         const boot = createServerBoot(STARTED_AT, c.opts);
         const first = boot.start();
+        await c.untilBoot(1);
         present(c.attempts[0]).onStep("container_engine");
         present(c.attempts[0]).onStep("images");
         c.settle({ bootError: { reason: "infra_unready", message: "pull", detailLines: [] } });
@@ -259,6 +314,7 @@ describe("createServerBoot", () => {
         const c = controlled();
         const boot = createServerBoot(STARTED_AT, c.opts);
         const first = boot.start();
+        await c.untilBoot(1);
         present(c.attempts[0]).onStep("images");
         c.settle({ bootError: { reason: "infra_unready", message: "pull", detailLines: [] } });
         await first;
@@ -272,6 +328,154 @@ describe("createServerBoot", () => {
         void boot.start();
         present(c.attempts[0]).onStep("runtime");
         expect(boot.state()).toMatchObject({ phase: "starting", boot: { step: null, done: [] } });
+    });
+});
+
+describe("the setup gate of each boot attempt", () => {
+    const FAILED_JOB: PostgresJob = {
+        state: "failed",
+        startedAt: at(1),
+        failedAt: at(4),
+        failedStep: "containers",
+        message: "the containers did not start",
+        done: [{ id: "settings", startedAt: at(1), endedAt: at(2) }],
+    };
+
+    test("a missing step ends the attempt in `setup_required` with the steps and the Postgres job, and runs no boot step", async () => {
+        const c = controlled();
+        c.gate = { missing: ["engine", "postgres", "connection"] };
+        c.job = FAILED_JOB;
+        const boot = createServerBoot(STARTED_AT, c.opts);
+
+        await boot.start();
+
+        const setupState: unknown = boot.state();
+        expect(setupState).toEqual({
+            version: anyOf(String),
+            apiVersion: API_VERSION,
+            startedAt: STARTED_AT.toISOString(),
+            phase: "setup_required",
+            missing: ["engine", "postgres", "connection"],
+            postgresJob: FAILED_JOB,
+        });
+        expect(c.boots()).toBe(0);
+        expect(boot.runtime()).toBeNull();
+        expect(c.readies).toEqual([]);
+        expect(c.settled.map((s) => s.phase)).toEqual(["setup_required"]);
+    });
+
+    test("the attempt is `starting` with no step while the gate reads", async () => {
+        const c = controlled();
+        const held = Promise.withResolvers<SetupStepId[]>();
+        c.gate = { held: held.promise };
+        const boot = createServerBoot(STARTED_AT, c.opts);
+        c.advance(2);
+
+        const attempt = boot.start();
+        expect(boot.state()).toMatchObject({ phase: "starting", boot: { attemptStartedAt: at(2), step: null, done: [] } });
+
+        held.resolve(["postgres"]);
+        await attempt;
+        expect(boot.state()).toMatchObject({ phase: "setup_required", missing: ["postgres"] });
+    });
+
+    test("`setup_required` shows the Postgres job of each read, with no new attempt", async () => {
+        const c = controlled();
+        c.gate = { missing: ["postgres"] };
+        const boot = createServerBoot(STARTED_AT, c.opts);
+        await boot.start();
+        expect(boot.state()).toMatchObject({ phase: "setup_required", postgresJob: null });
+
+        const running: PostgresJob = { state: "running", startedAt: at(5), step: { id: "images", startedAt: at(6) }, done: [] };
+        c.job = running;
+
+        expect(boot.state()).toMatchObject({ phase: "setup_required", missing: ["postgres"], postgresJob: running });
+        expect(c.gateReads()).toBe(1);
+    });
+
+    test("a start from `setup_required` runs a new attempt that boots when the gate passes", async () => {
+        const c = controlled();
+        c.gate = { missing: ["connection"] };
+        const boot = createServerBoot(STARTED_AT, c.opts);
+        await boot.start();
+        expect(boot.state().phase).toBe("setup_required");
+
+        c.gate = { missing: [] };
+        c.advance(10);
+        const again = boot.start();
+        expect(boot.state()).toMatchObject({ phase: "starting", boot: { attemptStartedAt: at(10), step: null, done: [] } });
+        c.settle({ runtime: fakeRuntime("claude-after-setup") });
+        await again;
+
+        expect(boot.state()).toMatchObject({ phase: "ready", connection: { model: "claude-after-setup" } });
+        expect(c.gateReads()).toBe(2);
+        expect(c.boots()).toBe(1);
+        expect(c.settled.map((s) => s.phase)).toEqual(["setup_required", "ready"]);
+    });
+
+    test("a start from `failed` reads the gate again, and a step that went missing ends in `setup_required`", async () => {
+        const c = controlled();
+        const boot = createServerBoot(STARTED_AT, c.opts);
+        const first = boot.start();
+        c.settle({ bootError: { reason: "infra_unready", message: "start the containers", detailLines: [] } });
+        await first;
+        expect(boot.state().phase).toBe("failed");
+
+        c.gate = { missing: ["postgres"] };
+        c.job = FAILED_JOB;
+        await boot.start();
+
+        expect(boot.state()).toMatchObject({ phase: "setup_required", missing: ["postgres"], postgresJob: FAILED_JOB });
+        expect(c.boots()).toBe(1);
+    });
+
+    test("a start after `ready` reads no gate and starts no attempt", async () => {
+        const c = controlled();
+        const boot = createServerBoot(STARTED_AT, c.opts);
+        const first = boot.start();
+        c.settle({ runtime: fakeRuntime("claude-test") });
+        await first;
+
+        c.gate = { missing: ["engine"] };
+        await boot.start();
+
+        expect(boot.state().phase).toBe("ready");
+        expect(c.gateReads()).toBe(1);
+        expect(c.boots()).toBe(1);
+        expect(c.settled.map((s) => s.phase)).toEqual(["ready"]);
+    });
+
+    test("a start while the gate reads joins the attempt, and reads the gate one time", async () => {
+        const c = controlled();
+        const held = Promise.withResolvers<SetupStepId[]>();
+        c.gate = { held: held.promise };
+        const boot = createServerBoot(STARTED_AT, c.opts);
+
+        const first = boot.start();
+        const joined = boot.start();
+        expect(joined).toBe(first);
+        held.resolve(["engine"]);
+        await first;
+
+        expect(c.gateReads()).toBe(1);
+        expect(boot.state()).toMatchObject({ phase: "setup_required", missing: ["engine"] });
+    });
+
+    test("a gate that throws ends the attempt in `failed` with the reason `runtime_boot_failed`, and runs no boot step", async () => {
+        const c = controlled();
+        c.gate = { throws: new Error("the compose file stat threw") };
+        const boot = createServerBoot(STARTED_AT, c.opts);
+        c.advance(3);
+
+        await boot.start();
+
+        const state = boot.state();
+        expect(state).toMatchObject({ phase: "failed", attemptStartedAt: at(3), failedAt: at(3), failedStep: null });
+        if (state.phase !== "failed") return;
+        expect(state.bootError.reason).toBe("runtime_boot_failed");
+        expect(state.bootError.message).toContain("the compose file stat threw");
+        expect(c.boots()).toBe(0);
+        expect(c.settled.map((s) => s.phase)).toEqual(["failed"]);
     });
 });
 

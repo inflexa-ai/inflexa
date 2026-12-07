@@ -1,14 +1,15 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PAGE_ASSETS } from "@inflexa-ai/harness/report-render/assets.js";
-import { errAsync, ok, okAsync } from "neverthrow";
+import { err, errAsync, ok, okAsync } from "neverthrow";
 
 import type { ServerBootState, ServerState, ShutdownMode } from "../../api/server.ts";
 import type { ClientOpts } from "../../client/api.ts";
 import { fetchServerState } from "../../client/server.ts";
 import { insertAnalysis, insertAnchor } from "../../db/primary_mutation.ts";
+import type { FsError } from "../../lib/fs.ts";
 import { releaseInstanceLock } from "../../lib/lock.ts";
 import { asStr256 } from "../../lib/types.ts";
 import { invalidateWorkspaceRoot, workspaceRootForAnalysisId } from "../../modules/analysis/output.ts";
@@ -17,14 +18,21 @@ import { signIn } from "../../test_support/browser_session.ts";
 import { freshDb } from "../../test_support/db.ts";
 import { offlineGateOpts } from "../../test_support/license.ts";
 import { errorBody, jsonBody } from "../../test_support/response_body.ts";
-import { idleLifecycle, startTestServer, type TestServer } from "../../test_support/server.ts";
+import { heldBoot, idleAppDeps, idleLifecycle, startTestServer, type TestServer } from "../../test_support/server.ts";
+import type { MachineSandboxReadiness } from "../../api/machine.ts";
+import { fetchSetupStatus, selectSetupEngine, startPostgresSetup } from "../../client/setup.ts";
+import { runtimes } from "../../lib/container.ts";
+import { awaitOk } from "../../test_support/result.ts";
+import { heldPostgresStack, setupMachine } from "../../test_support/setup.ts";
+import * as sandboxGate from "../sandbox_gate.ts";
+import type { SetupService } from "../setup.ts";
+import { createBrowserSessionStore, type BrowserSessionStore } from "../browser_session.ts";
 import { z } from "zod";
 
 import { buildApp } from "../app.ts";
 import type { ServerBoot } from "../boot.ts";
 import type { ServerLifecycle } from "../lifecycle.ts";
 import type { PoolRuntime } from "../http.ts";
-import { createPageGrantStore } from "../report_page_grants.ts";
 import { serverRoutes, type ServerRouteOpts } from "../routes/server.ts";
 import { anyOf, stringContaining } from "../../test_support/matchers.ts";
 import { present } from "../../lib/present.ts";
@@ -35,25 +43,9 @@ const identity = { version: "0.0.0-test", apiVersion: 1, startedAt: "2026-10-02T
 
 const STARTING: ServerBootState = { ...identity, phase: "starting", boot: { attemptStartedAt: identity.startedAt, step: null, done: [] } };
 
-/** A boot that holds `state` and counts the calls of `start`. */
-function fakeBoot(state: ServerBootState): { boot: ServerBoot; starts: () => number } {
-    let starts = 0;
-    return {
-        boot: {
-            state: () => state,
-            runtime: () => null,
-            start: () => {
-                starts += 1;
-                return Promise.resolve();
-            },
-        },
-        starts: () => starts,
-    };
-}
-
 describe("the credential check", () => {
-    const { boot } = fakeBoot(STARTING);
-    const app = buildApp({ token: TOKEN, lifecycle: idleLifecycle(), boot, pageGrants: createPageGrantStore() });
+    const { boot } = heldBoot(STARTING);
+    const app = buildApp(idleAppDeps(TOKEN, { boot }));
 
     test("no Authorization header gives 401 `unauthorized`", async () => {
         const response = await app.request("/api/v1/server");
@@ -72,6 +64,22 @@ describe("the credential check", () => {
         expect((await app.request("/api/v1/server", { headers: AUTH })).status).toBe(200);
     });
 
+    test("each setup route needs the bearer token or a session cookie, and no credential starts no boot", async () => {
+        const fake = heldBoot({ ...identity, phase: "setup_required", missing: ["engine"], postgresJob: null });
+        const setupApp = buildApp(idleAppDeps(TOKEN, { boot: fake.boot }));
+        const requests: [string, RequestInit][] = [
+            ["/api/v1/setup", {}],
+            ["/api/v1/setup/engine", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ runtime: "docker" }) }],
+            ["/api/v1/setup/postgres", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }],
+        ];
+        for (const [path, init] of requests) {
+            const response = await setupApp.request(path, init);
+            expect(response.status).toBe(401);
+            expect(await response.json()).toMatchObject({ error: "unauthorized" });
+        }
+        expect(fake.starts()).toBe(0);
+    });
+
     test("an unknown path under /api/ is checked first, then gives 404 `not_found`", async () => {
         expect((await app.request("/api/v1/nothing")).status).toBe(401);
         const response = await app.request("/api/v1/nothing", { headers: AUTH });
@@ -81,8 +89,8 @@ describe("the credential check", () => {
 });
 
 describe("the agent routes", () => {
-    const { boot } = fakeBoot(STARTING);
-    const app = buildApp({ token: TOKEN, lifecycle: idleLifecycle(), boot, pageGrants: createPageGrantStore() });
+    const { boot } = heldBoot(STARTING);
+    const app = buildApp(idleAppDeps(TOKEN, { boot }));
 
     test("`/api/v1/agents` gives the models of the roles, and `/api/v1/catalog/agents` gives the agents of the catalog", async () => {
         const roles = z
@@ -99,8 +107,8 @@ describe("the agent routes", () => {
 
 describe("the file system routes", () => {
     // A boot with no runtime: the routes must answer while the runtime boot is not ready.
-    const { boot } = fakeBoot(STARTING);
-    const app = buildApp({ token: TOKEN, lifecycle: idleLifecycle(), boot, pageGrants: createPageGrantStore() });
+    const { boot } = heldBoot(STARTING);
+    const app = buildApp(idleAppDeps(TOKEN, { boot }));
     const listPath = "/api/v1/fs/list?path=%2F";
 
     test("no credential gives 401, and the bearer token gives 200 before the runtime boot is ready", async () => {
@@ -122,8 +130,8 @@ describe("the file system routes", () => {
 });
 
 describe("the read route", () => {
-    const { boot } = fakeBoot(STARTING);
-    const app = buildApp({ token: TOKEN, lifecycle: idleLifecycle(), boot, pageGrants: createPageGrantStore() });
+    const { boot } = heldBoot(STARTING);
+    const app = buildApp(idleAppDeps(TOKEN, { boot }));
     let home = "";
     let figure = "";
 
@@ -178,8 +186,8 @@ describe("the read route", () => {
 });
 
 describe("the session cookie", () => {
-    const { boot } = fakeBoot(STARTING);
-    const app = buildApp({ token: TOKEN, lifecycle: idleLifecycle(), boot, pageGrants: createPageGrantStore() });
+    const { boot } = heldBoot(STARTING);
+    const app = buildApp(idleAppDeps(TOKEN, { boot }));
     const SIGN_IN_AGAIN = "Run `inflexa gui` again.";
 
     async function expectUnauthorized(response: Response, message: string): Promise<void> {
@@ -210,7 +218,7 @@ describe("the session cookie", () => {
 
     test("a cookie of a restarted server gives 401 with the message that names `inflexa gui`", async () => {
         const cookie = await signIn(app, TOKEN);
-        const restarted = buildApp({ token: TOKEN, lifecycle: idleLifecycle(), boot, pageGrants: createPageGrantStore() });
+        const restarted = buildApp(idleAppDeps(TOKEN, { boot }));
         await expectUnauthorized(await restarted.request("/api/v1/server", { headers: { Cookie: cookie, "Sec-Fetch-Site": "same-origin" } }), SIGN_IN_AGAIN);
     });
 
@@ -277,8 +285,8 @@ describe("the session cookie", () => {
 });
 
 describe("the Host and Origin check", () => {
-    const { boot } = fakeBoot(STARTING);
-    const app = buildApp({ token: TOKEN, lifecycle: idleLifecycle(), boot, pageGrants: createPageGrantStore() });
+    const { boot } = heldBoot(STARTING);
+    const app = buildApp(idleAppDeps(TOKEN, { boot }));
     // The Bun server that `Bun.serve` passes as `c.env`. The check reads the bound port from it.
     const listener = { port: 8436 };
     const send = async (headers: Record<string, string>, path = "/api/v1/server"): Promise<Response> => await app.request(path, { headers }, listener);
@@ -411,10 +419,10 @@ describe("the Origin null exception of the report pages", () => {
 });
 
 describe("the web GUI", () => {
-    const deps = { token: TOKEN, lifecycle: idleLifecycle(), boot: fakeBoot(STARTING).boot, pageGrants: createPageGrantStore() };
+    const deps = idleAppDeps(TOKEN, { boot: heldBoot(STARTING).boot });
 
     test("an app with no licensed bundle serves the activation page at /gui/ with no credential", async () => {
-        const response = await buildApp(deps, { now: Date.now, license: offlineGateOpts() }).request("/gui/");
+        const response = await buildApp(deps, { license: offlineGateOpts() }).request("/gui/");
         expect(response.status).toBe(200);
         expect(response.headers.get("Content-Type")).toStartWith("text/html");
         expect(response.headers.get("Cache-Control")).toBe("no-store");
@@ -424,7 +432,7 @@ describe("the web GUI", () => {
     });
 
     test("/gui with no trailing slash moves to /gui/, where the page is", async () => {
-        const response = await buildApp(deps, { now: Date.now, license: offlineGateOpts() }).request("/gui");
+        const response = await buildApp(deps, { license: offlineGateOpts() }).request("/gui");
         expect(response.status).toBe(301);
         expect(response.headers.get("Location")).toBe("/gui/");
     });
@@ -444,6 +452,19 @@ describe("GET /api/v1/server", () => {
             { ...identity, phase: "ready", connection: { provider: "anthropic", mode: "cliproxy", model: "claude-test" } },
             {
                 ...identity,
+                phase: "setup_required",
+                missing: ["postgres", "connection"],
+                postgresJob: {
+                    state: "failed",
+                    startedAt: "2026-10-02T00:00:01.000Z",
+                    failedAt: "2026-10-02T00:00:04.000Z",
+                    failedStep: "containers",
+                    message: "the postgres container exited with code 1",
+                    done: [{ id: "settings", startedAt: "2026-10-02T00:00:01.000Z", endedAt: "2026-10-02T00:00:02.000Z" }],
+                },
+            },
+            {
+                ...identity,
                 phase: "failed",
                 bootError: { reason: "postgres_unavailable", message: "start Postgres", detailLines: ["ECONNREFUSED"] },
                 attemptStartedAt: "2026-10-02T00:00:01.000Z",
@@ -452,12 +473,7 @@ describe("GET /api/v1/server", () => {
             },
         ];
         for (const state of states) {
-            const response = await buildApp({
-                token: TOKEN,
-                lifecycle: idleLifecycle(),
-                boot: fakeBoot(state).boot,
-                pageGrants: createPageGrantStore(),
-            }).request("/api/v1/server", {
+            const response = await buildApp(idleAppDeps(TOKEN, { boot: heldBoot(state).boot })).request("/api/v1/server", {
                 headers: AUTH,
             });
             expect(response.status).toBe(200);
@@ -469,7 +485,7 @@ describe("GET /api/v1/server", () => {
         const ready: ServerBootState = { ...identity, phase: "ready", connection: { provider: "anthropic", mode: "cliproxy", model: "claude-test" } };
         for (const state of [STARTING, ready]) {
             const lifecycle = recordingLifecycle(0);
-            const app = buildApp({ token: TOKEN, lifecycle, boot: fakeBoot(state).boot, pageGrants: createPageGrantStore() });
+            const app = buildApp(idleAppDeps(TOKEN, { boot: heldBoot(state).boot, lifecycle }));
             const read = async (): Promise<unknown> => (await app.request("/api/v1/server", { headers: AUTH })).json();
             expect(await read()).toEqual({ ...state, stopping: null });
 
@@ -484,6 +500,34 @@ describe("GET /api/v1/server", () => {
     });
 });
 
+describe("the browser sessions after a restart", () => {
+    function appOf(sessions: BrowserSessionStore): ReturnType<typeof buildApp> {
+        return buildApp(idleAppDeps(TOKEN, { boot: heldBoot(STARTING).boot, sessions }), { license: offlineGateOpts() });
+    }
+
+    test("a store that adopts the digests of the predecessor accepts its cookie, and a different secret gets 401", async () => {
+        const predecessorSessions = createBrowserSessionStore();
+        const cookie = await signIn(appOf(predecessorSessions), TOKEN);
+        const successorSessions = createBrowserSessionStore();
+        successorSessions.adopt(predecessorSessions.digests());
+        const successor = appOf(successorSessions);
+
+        const accepted = await successor.request("/api/v1/server", { headers: { Cookie: cookie, "Sec-Fetch-Site": "same-origin" } });
+        expect(accepted.status).toBe(200);
+
+        const name = present(cookie.split("=")[0]);
+        const other = await successor.request("/api/v1/server", { headers: { Cookie: `${name}=${"f".repeat(64)}`, "Sec-Fetch-Site": "same-origin" } });
+        expect(other.status).toBe(401);
+        expect(await errorBody(other)).toMatchObject({ error: "unauthorized" });
+    });
+
+    test("a store that adopts nothing refuses the cookie of the predecessor", async () => {
+        const cookie = await signIn(appOf(createBrowserSessionStore()), TOKEN);
+        const response = await appOf(createBrowserSessionStore()).request("/api/v1/server", { headers: { Cookie: cookie, "Sec-Fetch-Site": "same-origin" } });
+        expect(response.status).toBe(401);
+    });
+});
+
 describe("POST /api/v1/server/boot", () => {
     test("starts the boot and gives 202 with the state", async () => {
         const failed: ServerBootState = {
@@ -494,29 +538,32 @@ describe("POST /api/v1/server/boot", () => {
             failedAt: identity.startedAt,
             failedStep: null,
         };
-        const fake = fakeBoot(failed);
-        const response = await buildApp({ token: TOKEN, lifecycle: idleLifecycle(), boot: fake.boot, pageGrants: createPageGrantStore() }).request(
-            "/api/v1/server/boot",
-            {
-                method: "POST",
-                headers: AUTH,
-            },
-        );
+        const fake = heldBoot(failed);
+        const response = await buildApp(idleAppDeps(TOKEN, { boot: fake.boot })).request("/api/v1/server/boot", {
+            method: "POST",
+            headers: AUTH,
+        });
         expect(response.status).toBe(202);
         expect(await response.json()).toEqual({ ...failed, stopping: null });
+        expect(fake.starts()).toBe(1);
+    });
+
+    test("starts an attempt from `setup_required`, and gives 202 with the state", async () => {
+        const setupRequired: ServerBootState = { ...identity, phase: "setup_required", missing: ["connection"], postgresJob: null };
+        const fake = heldBoot(setupRequired);
+        const response = await buildApp(idleAppDeps(TOKEN, { boot: fake.boot })).request("/api/v1/server/boot", { method: "POST", headers: AUTH });
+        expect(response.status).toBe(202);
+        expect(await response.json()).toEqual({ ...setupRequired, stopping: null });
         expect(fake.starts()).toBe(1);
     });
 
     test("gives the mode of a stop in progress in the 202 body", async () => {
         const lifecycle = recordingLifecycle(0);
         lifecycle.requestShutdown("now");
-        const response = await buildApp({ token: TOKEN, lifecycle, boot: fakeBoot(STARTING).boot, pageGrants: createPageGrantStore() }).request(
-            "/api/v1/server/boot",
-            {
-                method: "POST",
-                headers: AUTH,
-            },
-        );
+        const response = await buildApp(idleAppDeps(TOKEN, { boot: heldBoot(STARTING).boot, lifecycle })).request("/api/v1/server/boot", {
+            method: "POST",
+            headers: AUTH,
+        });
         expect(response.status).toBe(202);
         expect(await response.json()).toMatchObject({ phase: "starting", stopping: "now" });
     });
@@ -524,7 +571,7 @@ describe("POST /api/v1/server/boot", () => {
 
 describe("a handler that throws", () => {
     test("gives 500 `internal_error` with generic text, never the cause", async () => {
-        const app = buildApp({ token: TOKEN, lifecycle: idleLifecycle(), boot: fakeBoot(STARTING).boot, pageGrants: createPageGrantStore() });
+        const app = buildApp(idleAppDeps(TOKEN, { boot: heldBoot(STARTING).boot }));
         app.get("/api/v1/boom", () => {
             throw new Error("secret internal detail");
         });
@@ -538,7 +585,7 @@ describe("a handler that throws", () => {
 
 describe("the client against the app (no port)", () => {
     const state: ServerBootState = { ...identity, phase: "ready", connection: { provider: "openai", mode: "direct", model: "gpt-test" } };
-    const app = buildApp({ token: TOKEN, lifecycle: idleLifecycle(), boot: fakeBoot(state).boot, pageGrants: createPageGrantStore() });
+    const app = buildApp(idleAppDeps(TOKEN, { boot: heldBoot(state).boot }));
     const clientWith = (token: string): ClientOpts => ({
         discover: () => ok({ baseUrl: "http://127.0.0.1:8436", token }),
         fetch: async (url, init) => await app.request(url, init),
@@ -557,17 +604,84 @@ describe("the client against the app (no port)", () => {
     });
 });
 
-/** A lifecycle that records each stop request, and keeps the mode of the first, as the real one does. */
-function recordingLifecycle(activeTurns: number): ServerLifecycle & { requests: ShutdownMode[] } {
+// The fetchers of the setup routes, against the app: a path or a method that the client and the server spell
+// differently fails here.
+describe("the setup client against the app (no port)", () => {
+    const IMAGES: MachineSandboxReadiness = { image: { state: "present", image: "sandbox:test" }, store: "installed", catalogFarmPresent: true };
+
+    function clientOf(service: SetupService): { opts: ClientOpts; starts: () => number } {
+        const fake = heldBoot({ ...identity, phase: "setup_required", missing: ["engine", "postgres"], postgresJob: null });
+        const app = buildApp(idleAppDeps(TOKEN, { boot: fake.boot, setup: service }));
+        return {
+            opts: { discover: () => ok({ baseUrl: "http://127.0.0.1:8436", token: TOKEN }), fetch: async (url, init) => await app.request(url, init) },
+            starts: fake.starts,
+        };
+    }
+
+    test("fetchSetupStatus gives the body of GET /api/v1/setup", async () => {
+        const readiness = spyOn(sandboxGate, "readMachineSandboxReadiness").mockImplementation(() => Promise.resolve(IMAGES));
+        try {
+            const status = await awaitOk(fetchSetupStatus(clientOf(setupMachine().service).opts));
+            expect(status).toMatchObject({ engine: { selected: null }, postgres: { provisioned: false, job: null }, images: IMAGES, license: null });
+        } finally {
+            readiness.mockRestore();
+        }
+    });
+
+    test("selectSetupEngine sends PUT /api/v1/setup/engine, and a refusal is an `http` 409 with the message", async () => {
+        const { world, service } = setupMachine();
+        const client = clientOf(service);
+        expect(await awaitOk(selectSetupEngine("docker", client.opts))).toMatchObject({ selected: "docker", ready: true });
+        expect(world.selected).toBe(runtimes.docker);
+        expect(client.starts()).toBe(1);
+
+        expect((await selectSetupEngine("podman", client.opts))._unsafeUnwrapErr()).toMatchObject({
+            type: "http",
+            status: 409,
+            body: { error: "conflict", message: `${runtimes.podman.label} is installed but not running.` },
+        });
+    });
+
+    test("startPostgresSetup sends POST /api/v1/setup/postgres with the body, and gets the running job", async () => {
+        const { world, service } = setupMachine();
+        world.selected = runtimes.docker;
+        const held = heldPostgresStack();
+        world.stack = held.stack;
+        const started = await awaitOk(startPostgresSetup({ port: 6000 }, clientOf(service).opts));
+        expect(started).toMatchObject({ job: { state: "running" } });
+        expect(world.saves).toEqual([{ port: 6000 }]);
+        held.end(null);
+    });
+});
+
+/**
+ * A lifecycle that records each stop request and each restart request, and keeps the mode of the first stop, as the
+ * real one does. A restart with `successorFault` set starts no stop and gives the fault.
+ */
+function recordingLifecycle(
+    activeTurns: number,
+    successorFault: FsError | null = null,
+): ServerLifecycle & { requests: ShutdownMode[]; restarts: ShutdownMode[] } {
     const requests: ShutdownMode[] = [];
+    const restarts: ShutdownMode[] = [];
     let first: ShutdownMode | null = null;
+    let restarting = false;
     return {
         requests,
+        restarts,
         requestShutdown: (mode) => {
             requests.push(mode);
             first ??= mode;
             return { mode: first, activeTurns };
         },
+        requestRestart: (mode) => {
+            restarts.push(mode);
+            if (successorFault !== null) return err(successorFault);
+            if (first === null) restarting = true;
+            first ??= mode;
+            return ok({ mode: first, activeTurns });
+        },
+        restarting: () => restarting,
         stopping: () => first,
         stopForSignal: () => undefined,
         stoppedBySignal: () => false,
@@ -575,11 +689,11 @@ function recordingLifecycle(activeTurns: number): ServerLifecycle & { requests: 
 }
 
 describe("POST /api/v1/server/shutdown", () => {
-    const idle = fakeBoot(STARTING).boot;
+    const idle = heldBoot(STARTING).boot;
 
     test.each([["now"], ["drain"]] as const)("mode %s gives 202 at once, with the mode and the running turns", async (mode) => {
         const lifecycle = recordingLifecycle(2);
-        const response = await buildApp({ token: TOKEN, boot: idle, lifecycle, pageGrants: createPageGrantStore() }).request("/api/v1/server/shutdown", {
+        const response = await buildApp(idleAppDeps(TOKEN, { boot: idle, lifecycle })).request("/api/v1/server/shutdown", {
             method: "POST",
             headers: { ...AUTH, "Content-Type": "application/json" },
             body: JSON.stringify({ mode }),
@@ -591,7 +705,7 @@ describe("POST /api/v1/server/shutdown", () => {
 
     test("a mode that is not `now` or `drain` gives 400 `validation_error`, and starts no stop", async () => {
         const lifecycle = recordingLifecycle(0);
-        const response = await buildApp({ token: TOKEN, boot: idle, lifecycle, pageGrants: createPageGrantStore() }).request("/api/v1/server/shutdown", {
+        const response = await buildApp(idleAppDeps(TOKEN, { boot: idle, lifecycle })).request("/api/v1/server/shutdown", {
             method: "POST",
             headers: { ...AUTH, "Content-Type": "application/json" },
             body: JSON.stringify({ mode: "later" }),
@@ -603,12 +717,58 @@ describe("POST /api/v1/server/shutdown", () => {
 
     test("needs the bearer token", async () => {
         const lifecycle = recordingLifecycle(0);
-        const response = await buildApp({ token: TOKEN, boot: idle, lifecycle, pageGrants: createPageGrantStore() }).request("/api/v1/server/shutdown", {
+        const response = await buildApp(idleAppDeps(TOKEN, { boot: idle, lifecycle })).request("/api/v1/server/shutdown", {
             method: "POST",
             body: JSON.stringify({ mode: "now" }),
         });
         expect(response.status).toBe(401);
         expect(lifecycle.requests).toEqual([]);
+    });
+});
+
+describe("POST /api/v1/server/restart", () => {
+    const idle = heldBoot(STARTING).boot;
+
+    function restart(lifecycle: ServerLifecycle, init: RequestInit): Promise<Response> {
+        return Promise.resolve(buildApp(idleAppDeps(TOKEN, { boot: idle, lifecycle })).request("/api/v1/server/restart", init));
+    }
+
+    test.each([["now"], ["drain"]] as const)("mode %s gives 202 with the accepted stop, and asks the lifecycle for a restart", async (mode) => {
+        const lifecycle = recordingLifecycle(1);
+        const response = await restart(lifecycle, { method: "POST", headers: { ...AUTH, "Content-Type": "application/json" }, body: JSON.stringify({ mode }) });
+        expect(response.status).toBe(202);
+        expect(await response.json()).toEqual({ mode, activeTurns: 1 });
+        expect(lifecycle.restarts).toEqual([mode]);
+        expect(lifecycle.requests).toEqual([]);
+    });
+
+    test("a body that is not a stop mode gives 400 `validation_error`, and starts no restart", async () => {
+        const lifecycle = recordingLifecycle(0);
+        for (const body of [JSON.stringify({ mode: "later" }), JSON.stringify({})]) {
+            const response = await restart(lifecycle, { method: "POST", headers: { ...AUTH, "Content-Type": "application/json" }, body });
+            expect(response.status).toBe(400);
+            expect((await errorBody(response)).error).toBe("validation_error");
+        }
+        expect(lifecycle.restarts).toEqual([]);
+    });
+
+    test("a successor that does not start gives 500 `internal_error`, and the server does not stop", async () => {
+        const lifecycle = recordingLifecycle(0, { type: "io_failed", op: "start the successor of the server", cause: new Error("spawn inflexa ENOENT") });
+        const response = await restart(lifecycle, {
+            method: "POST",
+            headers: { ...AUTH, "Content-Type": "application/json" },
+            body: JSON.stringify({ mode: "now" }),
+        });
+        expect(response.status).toBe(500);
+        expect(await errorBody(response)).toEqual({ error: "internal_error", message: "The server failed to handle the request." });
+        expect(lifecycle.stopping()).toBeNull();
+    });
+
+    test("needs the bearer token", async () => {
+        const lifecycle = recordingLifecycle(0);
+        const response = await restart(lifecycle, { method: "POST", body: JSON.stringify({ mode: "now" }) });
+        expect(response.status).toBe(401);
+        expect(lifecycle.restarts).toEqual([]);
     });
 });
 
@@ -638,7 +798,7 @@ describe("GET /api/v1/server/activity", () => {
 
     test("with no runtime, no workflow runs in the server", async () => {
         const body = await activity(
-            fakeBoot(STARTING).boot,
+            heldBoot(STARTING).boot,
             counts(() => okAsync({ runs: 9, profiles: 9, turns: 9 })),
         );
         expect(body).toHaveProperty("durable", { state: "no_runtime" });

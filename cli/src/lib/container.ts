@@ -99,6 +99,19 @@ export const runtimes: Record<ContainerRuntimeId, ContainerRuntime> = {
  */
 export class ContainerRuntimeError extends Error {}
 
+/** Why an engine does not answer: the reason that a GUI puts in its own words, apart from the remedy of the message. */
+export type EngineFault = "not_installed" | "not_running" | "denied";
+
+/** A {@link ContainerRuntimeError} of {@link ensureReady}, with its {@link EngineFault}. */
+export class EngineNotReadyError extends ContainerRuntimeError {
+    constructor(
+        message: string,
+        readonly reason: EngineFault,
+    ) {
+        super(message);
+    }
+}
+
 /** Captured result of a container command. */
 export type CaptureResult = { code: number; stdout: string; stderr: string };
 
@@ -204,12 +217,18 @@ export async function inherit(rt: ContainerRuntime, args: string[]): Promise<num
  * guidance: `notFoundHint` when the binary is absent, `deniedHint` when `info` fails with "permission denied"
  * on the socket, and `notReadyHint` when `info` fails otherwise (daemon down / Podman machine not started).
  */
-export async function ensureReady(rt: ContainerRuntime): Promise<Result<void, ContainerRuntimeError>> {
-    if (!Bun.which(rt.bin)) return err(new ContainerRuntimeError(rt.notFoundHint));
+export async function ensureReady(rt: ContainerRuntime): Promise<Result<void, EngineNotReadyError>> {
+    if (!Bun.which(rt.bin)) return err(new EngineNotReadyError(rt.notFoundHint, "not_installed"));
     // `info` exits non-zero when the runtime is installed but not reachable. A socket that refuses this user
     // (EACCES) also exits non-zero, and a "start the daemon" hint then sends the person to a daemon that runs.
     const { code, stderr } = await capture(rt, ["info"], { timeoutMs: ENGINE_QUERY_TIMEOUT_MS });
-    if (code !== 0) return err(new ContainerRuntimeError(stderr.toLowerCase().includes("permission denied") ? rt.deniedHint : rt.notReadyHint));
+    if (code !== 0) {
+        return err(
+            stderr.toLowerCase().includes("permission denied")
+                ? new EngineNotReadyError(rt.deniedHint, "denied")
+                : new EngineNotReadyError(rt.notReadyHint, "not_running"),
+        );
+    }
     return ok(undefined);
 }
 

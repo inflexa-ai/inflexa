@@ -81,6 +81,17 @@ function trimmedAnswer(error: string): z.ZodString {
 }
 
 /**
+ * True when `value` can be a variable of the Postgres container: an environment variable holds no NUL, and a UTF-8 file
+ * holds no lone surrogate. The compose writer escapes each other character.
+ */
+export function isContainerEnvValue(value: string): boolean {
+    return value.isWellFormed() && !value.includes("\u0000");
+}
+
+/** The refusal of a value that {@link isContainerEnvValue} refuses. */
+export const CONTAINER_ENV_VALUE_ERROR = "must not hold a NUL character or a lone surrogate";
+
+/**
  * A URL answer: a {@link trimmedAnswer} that must also parse AS a URL — which is to say WITH a scheme,
  * because the WHATWG parser is given no base to resolve against. `gw.corp/v1`, the shape a hand-written
  * file most often carries, fails here rather than at the first model request.
@@ -156,20 +167,20 @@ export const setupAnswersSchema = z.strictObject({
     /** The harness substrate's connection fields; unanswered fields keep their per-field defaults and persist nothing. */
     postgres: z
         .strictObject({
-            user: trimmedAnswer("must not be empty").optional(),
+            user: trimmedAnswer("must not be empty").refine(isContainerEnvValue, { error: CONTAINER_ENV_VALUE_ERROR }).optional(),
             /**
              * The ONE free-text answer that is not trimmed: a password's leading or trailing whitespace is a
              * character of the secret, and silently stripping it would provision a Postgres the operator's own
              * credential no longer opens.
              */
-            password: z.string().min(1, { error: "must not be empty" }).optional(),
+            password: z.string().min(1, { error: "must not be empty" }).refine(isContainerEnvValue, { error: CONTAINER_ENV_VALUE_ERROR }).optional(),
             port: z
                 .number()
                 .int()
                 .min(1, { error: "must be a port between 1 and 65535" })
                 .max(65535, { error: "must be a port between 1 and 65535" })
                 .optional(),
-            database: trimmedAnswer("must not be empty").optional(),
+            database: trimmedAnswer("must not be empty").refine(isContainerEnvValue, { error: CONTAINER_ENV_VALUE_ERROR }).optional(),
             host: trimmedAnswer("must not be empty").optional(),
         })
         .optional(),
@@ -205,6 +216,16 @@ export const setupAnswersSchema = z.strictObject({
  * {@link answerOf}.
  */
 export type SetupAnswers = z.infer<typeof setupAnswersSchema>;
+
+/**
+ * Why a Postgres port that no prompt asks cannot be an answer, or `null`: a reserved channel default is never persisted,
+ * thus an unattended answer of it would be silently dropped. Batch setup and the Postgres route of the server refuse it,
+ * and each one names the port in its own words: the flags, or the field of the request.
+ */
+export function reservedPortProblem(port: number): string | null {
+    if (!isReservedPostgresPort(port)) return null;
+    return `${port} is a reserved channel default (${reservedPostgresPorts.join(", ")}) that setup never persists — one channel's stack would collide with the other's. Pick another port.`;
+}
 
 // --- errors ----------------------------------------------------------------
 
@@ -1172,11 +1193,8 @@ export function resolveSetupAnswers(
     // The wizard warns and uses a reserved port for the current run without persisting it. That is
     // acceptable with a human watching and poison in automation, where "the value you passed was silently
     // not persisted" is invisible — so batch refuses it instead.
-    if (batch && port !== undefined && isReservedPostgresPort(port)) {
-        problems.push(
-            `${answerSpelling("postgres.port")} ${port} is a reserved channel default (${reservedPostgresPorts.join(", ")}) that setup never persists — one channel's stack would collide with the other's. Pick another port.`,
-        );
-    }
+    const reserved = port === undefined ? null : reservedPortProblem(port);
+    if (batch && reserved !== null) problems.push(`${answerSpelling("postgres.port")} ${reserved}`);
 
     validateEmbedding(answers, batch, context.embeddingApiKey ?? resolveEmbeddingApiKey, problems);
 

@@ -212,7 +212,7 @@ describe("ensureServer: version skew", () => {
         runServer(world, { ...DISCOVERY, apiVersion: 2 }, { ...STARTING, apiVersion: 2 });
         const e = (await ensureServer(opts))._unsafeUnwrapErr();
         expect(e.type).toBe("api_mismatch");
-        expect(describeServerError(e)).toContain(`inflexa ${pkg.version} with API version 3`);
+        expect(describeServerError(e)).toContain(`inflexa ${pkg.version} with API version ${API_VERSION}`);
         expect(world.starts).toBe(0);
     });
 

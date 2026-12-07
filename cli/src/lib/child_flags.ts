@@ -6,6 +6,20 @@
 export const SERVE_DETACHED_CHILD_FLAG = "--run-detached";
 
 /**
+ * The hidden option of the detached child of a restart: the pid of the server that it replaces. The child waits for the
+ * exit of that process before it binds the port, because the old server holds the port, the discovery file, and the
+ * runtime lock until its exit.
+ */
+export const SERVE_AFTER_PID_FLAG = "--after-pid";
+
+/**
+ * The hidden option of the detached child of a restart: the start token of the process of {@link SERVE_AFTER_PID_FLAG},
+ * which the old server gives for itself. The child cannot read it, because the old server can exit before the child
+ * starts. The token tells the old server from a later process with the same pid.
+ */
+export const SERVE_AFTER_START_FLAG = "--after-start";
+
+/**
  * The hidden flag that a client adds when it starts `inflexa server start` for itself. The argv cannot otherwise
  * tell such a start from the `inflexa server start` of a person, and the client start would read the update again,
  * thus the person would see the update notice two times. `server start` accepts the flag and ignores it.

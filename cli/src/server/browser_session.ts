@@ -8,7 +8,7 @@ export const BROWSER_SESSION_LIMIT = 32;
 /** The path of the sign-in route. It is the one route under `/api/` that needs no credential. */
 export const SIGN_IN_PATH = "/api/v1/session";
 
-/** The 401 message of a sign-in or a cookie that the server does not know, for example after a restart. */
+/** The 401 message of a sign-in or a cookie that the server does not know, for example after a stop or a crash. */
 export const SIGN_IN_AGAIN_MESSAGE = "This browser is not signed in to this server. Run `inflexa gui` again.";
 
 /**
@@ -25,7 +25,10 @@ export type IssuedNonce = {
     readonly expiresAtMs: number;
 };
 
-/** The nonces and the browser sessions of one server. It lives in memory, thus a restart ends each session. */
+/**
+ * The nonces and the browser sessions of one server. It lives in memory, thus a stop or a crash ends each session. The
+ * restart route hands the session digests to the successor.
+ */
 export type BrowserSessionStore = {
     issueNonce(): IssuedNonce;
     /** True, one time, for a nonce that the store made and that did not expire. */
@@ -35,8 +38,12 @@ export type BrowserSessionStore = {
     hasSession(secret: string): boolean;
     /** The count of the sessions. */
     count(): number;
-    /** End each session. Each browser then gets 401 and must sign in again. */
+    /** End each session, and each nonce that is not used: a sign-in link of before the end opens no session after it. */
     clear(): void;
+    /** The SHA-256 digest of each session secret, oldest first, for the successor of a restart. Never a secret. */
+    digests(): string[];
+    /** Take over the sessions of a predecessor by their digests, up to the limit. A session has no expiry. */
+    adopt(digests: readonly string[]): void;
 };
 
 function newSecret(): string {
@@ -95,6 +102,17 @@ export function createBrowserSessionStore(now: () => number = Date.now): Browser
         },
         clear() {
             sessions.clear();
+            nonces.clear();
+        },
+        digests() {
+            return [...sessions];
+        },
+        adopt(digests) {
+            for (const adopted of digests) {
+                if (sessions.has(adopted)) continue;
+                while (sessions.size >= BROWSER_SESSION_LIMIT) dropOldest(sessions);
+                sessions.add(adopted);
+            }
         },
     };
 }
