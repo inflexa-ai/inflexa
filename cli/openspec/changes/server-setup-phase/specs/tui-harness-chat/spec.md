@@ -22,7 +22,7 @@ A server in the phase `setup_required` MUST NOT show a failed boot. The boot sto
 - `engine`: a select dialog of the engines of `GET /api/v1/setup`, with the state of each. A choice sends `PUT /api/v1/setup/engine`. A refusal shows its message and offers the step again.
 - `postgres`: a confirm dialog for the default database settings. The confirm sends `POST /api/v1/setup/postgres` with no field. While the job runs, the boot animation renders, and the header shows the step of the job. A failed job offers the step again with its message.
 - `connection`: the `sign_in` recovery.
-- `embedding`: a confirm dialog for the built-in local model. The confirm sends `PATCH /api/v1/settings` with the mode `local`.
+- `embedding`: a confirm dialog for the built-in local model. The confirm sends `PATCH /api/v1/settings` with the mode `local` and the path of the built-in model.
 
 After each step the TUI follows the boot of the server. The header MUST show `setup needed` in the phase `setup_required`.
 

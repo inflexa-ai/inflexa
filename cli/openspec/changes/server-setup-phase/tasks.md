@@ -17,6 +17,11 @@
 - [ ] 3.2 Add the setup service (the Postgres job and the status reads) and `src/server/routes/setup.ts` with `GET /setup`, `PUT /setup/engine`, and `POST /setup/postgres`. Wire it in `serve.ts` and `app.ts`. Done when: Hipp's route tests cover each scenario of the `server-setup` spec.
 - [ ] 3.3 Give the 503 `unavailable` body and message of `src/server/http.ts` the phase `setup_required`. Done when: the route test of the 503 body passes.
 
+## 3b. The embedding step and the restart (user decisions C67, C68)
+
+- [ ] 3b.1 Add `embedding` to the setup gate and to `GET /api/v1/setup`. `PATCH /api/v1/settings` starts a boot attempt after a save. The `embedder` boot step prepares a missing built-in model. Done when: Hipp's tests cover the gate, the patch, and the self-heal, and the fresh-machine probe reaches `ready`.
+- [ ] 3b.2 Add `POST /api/v1/server/restart`: the lifecycle starts the successor, which waits for the old pid, then stops. Done when: Hipp's tests cover the lifecycle and the route, and the probe shows a new pid and `startedAt` on the same port.
+
 ## 4. The sign-out
 
 - [ ] 4.1 Split `logout()` into a core that gives a `Result`, and keep the output of `inflexa auth logout`. Done when: the logout tests pass.
@@ -26,7 +31,7 @@
 
 - [ ] 5.1 Add the fetchers of the setup routes in `src/client/setup.ts`, and show the phase `setup_required` in `inflexa server status`. Done when: the client tests pass.
 - [ ] 5.2 Send `POST /api/v1/server/boot` from `inflexa up` and from a `setup()` that succeeded, for a server in `setup_required` or `failed`. Done when: Hipp's tests show the request for each phase.
-- [ ] 5.3 Show the setup steps in the TUI: the boot store maps `setup_required` to the setup recovery, and `app.tsx` offers the engine select dialog, the database confirm dialog, and the sign-in. The header shows `setup needed`. Done when: Hipp's TUI tests cover the scenarios of the `tui-harness-chat` delta.
+- [ ] 5.3 Show the setup steps in the TUI: the boot store maps `setup_required` to the setup recovery, and `app.tsx` offers the engine select dialog, the database confirm dialog, the sign-in, and the embedding confirm dialog. The header shows `setup needed`. Done when: Hipp's TUI tests cover the scenarios of the `tui-harness-chat` delta.
 
 ## 6. The contract test
 
