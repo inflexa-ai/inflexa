@@ -4,7 +4,7 @@
 
 ### Requirement: The server restarts into a new process
 
-`POST /api/v1/server/restart` MUST take the body of the shutdown route (`{mode}`), start a successor server process, then stop in that mode, and answer 202 with the accepted stop. The successor MUST wait for the exit of the old process, then bind the same port, write a new discovery file, and boot with the saved settings. The route works in each phase. A restart during a stop MUST start no second successor. A successor that cannot start MUST answer 500 `internal_error`, and the server MUST NOT stop. The successor MUST take over the browser sessions of its predecessor through a 0600 file that holds only the session digests and the pid of the predecessor. It MUST delete the file at the read, and take the digests only from its own predecessor.
+`POST /api/v1/server/restart` MUST take the body of the shutdown route (`{mode}`), start a successor server process, then stop in that mode, and answer 202 with the accepted stop. The successor MUST wait for the exit of the old process, then bind the same port, write a new discovery file, and boot with the saved settings. The route works in each phase. A restart during a stop MUST start no second successor. A successor that cannot start MUST answer 500 `internal_error`, and the server MUST NOT stop. The successor MUST take over the browser sessions of its predecessor through a 0600 file that holds only the session digests, and the pid and the start token of the predecessor. The predecessor MUST give its pid and its start token on the argv of the successor. The successor MUST delete the file at the read, and take the digests only when the pid and the start token equal those of the argv. A shutdown request or a stop signal during a restart MUST end the successor, and no handover file MUST stay.
 
 #### Scenario: A settings change after ready applies
 
@@ -18,9 +18,21 @@
 - **WHEN** a client sends `POST /api/v1/server/restart`
 - **THEN** the session cookie of the browser gets 200 from `GET /api/v1/server` of the successor, the handover file is gone, and it never held the cookie secret
 
+#### Scenario: A predecessor that exits before the wait
+
+- **GIVEN** a restart whose predecessor writes the handover file and exits before its successor starts to wait
+- **WHEN** the successor starts
+- **THEN** it takes the digests of the file, and the session cookie of the browser gets 200 from the successor
+
+#### Scenario: A stop cancels the restart
+
+- **GIVEN** a server that restarts in the mode `drain`, and a successor that waits for its exit
+- **WHEN** a client sends `POST /api/v1/server/shutdown`, or the process gets SIGTERM
+- **THEN** the successor ends, no server answers after the exit, and no handover file stays
+
 #### Scenario: A handover file of a different server
 
-- **GIVEN** a handover file that names a pid other than the predecessor
+- **GIVEN** a handover file that names a pid or a start token other than those of the predecessor
 - **WHEN** the successor starts
 - **THEN** it deletes the file and takes no session
 
@@ -40,7 +52,7 @@ The server MUST start the boot of the harness runtime after it binds its port an
 
 The message of the 503 `unavailable` MUST name the phase. In the phase `failed`, it MUST also give the cause and say that the server boots again after `inflexa up`.
 
-The boot MUST NOT ask for a provider login, also in a terminal. A missing or dead login MUST fail the boot with the reason `sign_in_required` and the remedy `inflexa up` in a terminal. Each other fault of the containers, the proxy, and the embedder MUST fail the boot with the reason `infra_unready`. A fault of the harness boot MUST keep the `type` of the harness error as its reason.
+The boot MUST NOT ask for a provider login, also in a terminal. A missing login is the setup step `connection`: the boot attempt ends in `setup_required`. A dead login MUST fail the boot with the reason `sign_in_required` and the remedy `inflexa up` in a terminal. Each other fault of the containers, the proxy, and the embedder MUST fail the boot with the reason `infra_unready`. A fault of the harness boot MUST keep the `type` of the harness error as its reason.
 
 #### Scenario: A SQLite route works while the runtime starts
 
@@ -103,7 +115,7 @@ The routes under `/api/v1/license` MUST accept only the bearer token or a sessio
 - `GET /api/v1/license` MUST answer 200 with the state: `signed_out` with a `notice`, `signing_in` with `userCode`, `verificationUri`, and `expiresAt`, `checking`, `unlicensed`, `ready` with `version` and an optional `source`, or `failed` with a `message`. `source` is the source of the last licensed answer. It is absent when that answer had no source, and when an activation gets no answer from Nexus and serves the recorded bundle. A daily question with no answer keeps the current `source`.
 - `POST /api/v1/license/sign-in` MUST start the device flow, unless one runs, and answer 202 with the state.
 - `POST /api/v1/license/check` MUST start an activation when the state is `idle`, `signed_out`, `unlicensed`, or `failed`, and answer 202 with the state. The page sends it at each load. Thus a person who got a seat, or who signed in with `inflexa auth login`, loads the page again.
-- `POST /api/v1/license/sign-out` MUST sign the user out and answer 200 with the state `signed_out` and no notice. It MUST delete the license key, revoke the refresh token at Auth0 when it can, and delete the stored sign-in. It MUST end each browser session. A device flow that ends later MUST leave the state `signed_out`. A failed delete MUST answer 500 `internal_error`, and it MUST change no state and no session. An activation that runs at the sign-out MUST settle at `signed_out`.
+- `POST /api/v1/license/sign-out` MUST sign the user out and answer 200 with the state `signed_out` and no notice. It MUST delete the license key, revoke the refresh token at Auth0 when it can, and delete the stored sign-in. It MUST end each browser session and each sign-in nonce of `inflexa gui`. A device flow that started before the sign-out, or whose start ran during it, MUST end with no effect: it shows no code, and it stores no sign-in. A sign-in that a client starts during a sign-out MUST start after it, and after a sign-out that succeeded it MUST start a new device flow. A failed delete MUST answer 500 `internal_error`, and it MUST change no license state and no browser session, except a device flow that the person confirmed during the delete: it stored nothing, thus it ends at `signed_out` with a notice. The sign-out deletes the license key and the stored sign-in each apart from the other: a file that it deleted before the failure stays deleted, and a new sign-out deletes the rest. A revocation of the refresh token that succeeded before the failure stays. An activation that runs at the sign-out MUST settle at `signed_out`.
 - `POST /api/v1/license/key` MUST take `{key}`, keep the key, start an activation, and answer 202 with the state. The route trims the key. A key that is empty, longer than 256 characters, or not printable ASCII with no space gets 400 `validation_error`.
 
 #### Scenario: A load of the page asks again

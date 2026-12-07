@@ -57,7 +57,7 @@ The 503 `unavailable` body of a runtime route gives `details.phase: "setup_requi
 
 ### The setup status
 
-`GET /api/v1/setup` answers 200 with `SetupStatus`. The read writes nothing, and it never asks Nexus.
+`GET /api/v1/setup` answers 200 with `SetupStatus`. The read writes nothing, and it never asks Nexus. A GUI shows the `reason` of an engine and of the embedder, never a `message`: no screen tells a GUI user to run a terminal command (decision of Linus for C4, 2026-12-07).
 
 ```ts
 export type SetupStatus = {
@@ -85,8 +85,16 @@ export type EngineProbe = {
     label: string;
     /** True when the engine answers. */
     ready: boolean;
-    /** Why the engine does not answer, with the remedy, or `null` when it answers. */
+    /** Why the engine does not answer, for the GUI to put in its own words, or `null` when it answers. */
+    reason: "not_installed" | "not_running" | "denied" | null;
+    /** The same fault for the TUI and the CLI, with a remedy that can name a terminal command. A GUI does not show it. */
     message: string | null;
+};
+
+/** The `details` of the 409 `conflict` of `PUT /api/v1/setup/engine` for an engine that setup refuses. */
+export type EngineConflict = {
+    /** The engine does not answer, or it answers but cannot run the sandbox (rootless Docker, userns-remap). */
+    reason: "not_installed" | "not_running" | "denied" | "sandbox_unsupported";
 };
 
 export type PostgresSetup = {
@@ -128,7 +136,9 @@ export type EmbeddingSetup = {
     mode: "local" | "api-key" | "off";
     /** True when the embedder resolves from the config. */
     ready: boolean;
-    /** Why the embedder does not resolve, or `null` when it resolves. */
+    /** `not_configured` when the embedder does not resolve, for the GUI to put in its own words, or `null`. */
+    reason: "not_configured" | null;
+    /** The same fault for the TUI and the CLI, with a remedy that can name a terminal command. A GUI does not show it. */
     message: string | null;
 };
 ```
@@ -148,20 +158,22 @@ Each setup route needs the bearer token or a session cookie, the same as each `/
 
 The `embedding` step has no route of its own. A client sets `embedding` with `PATCH /api/v1/settings`: the GUI pre-selects the built-in local model (`{"embedding": {"mode": "local", "modelPath": <embeddingDefaults.builtinModelPath of GET /api/v1/settings>}}`) and shows `api-key` under the advanced part. The `embedder` step of the boot acquires a missing built-in model, the same as `inflexa setup --embeddings local`: a compiled binary copies its embedded asset with no network. The TUI offers the built-in local model. After a successful patch the server starts a boot attempt. The attempt does nothing in `starting` and in `ready`, thus a patch after `ready` still applies at the next server process.
 
-`POST /api/v1/server/restart` applies the saved settings after `ready`. The server starts its successor process, then it stops in the `mode` of the body, the same as `POST /api/v1/server/shutdown`. The successor waits until the old process exits, then it binds the same port, writes a new discovery file with a new token, and boots. A client waits on `GET /api/v1/server`: it reads the discovery file again, and a new `startedAt` names the successor. The route works in each phase. A second restart or a shutdown during a stop gives the mode of the first stop, and it starts no second successor. A successor that cannot start answers 500 `internal_error`, and the server does not stop.
+`POST /api/v1/server/restart` applies the saved settings after `ready`. The server starts its successor process, then it stops in the `mode` of the body, the same as `POST /api/v1/server/shutdown`. The successor waits until the old process exits, then it binds the same port, writes a new discovery file with a new token, and boots. A client waits on `GET /api/v1/server`: it reads the discovery file again, and a new `startedAt` names the successor. The route works in each phase. A second restart or a shutdown during a stop gives the mode of the first stop, and it starts no second successor. A shutdown request or a stop signal during a restart ends the successor, which waits for the exit, thus the stop leaves no server (the Quit of the macOS app, decision D2) and leaves no handover file: the end of the successor also deletes a file that the exit already wrote. A successor that cannot start answers 500 `internal_error`, and the server does not stop.
 
 The successor takes over the live browser sessions of its predecessor, thus a GUI tab keeps its cookie across the restart and waits on `GET /api/v1/server` (decision of Linus for C67, finding R1 of himmel#342). The handover:
 
 - It carries only the SHA-256 digest of each session secret, never a secret or a cookie. A browser session has no expiry: it lives as long as the store of its server. A nonce is not handed over.
-- The predecessor writes the file `<discovery file>.sessions` at the last step of a restart stop, after each chat turn ended: mode 0600, through a temporary file and a rename. The file holds the pid of the predecessor and the digests, at most the store limit.
-- The successor reads the file only when it is the successor of that pid (`--after-pid`), after the exit of the predecessor. It deletes the file at the read, also when the content is not valid. It takes the digests only when the pid in the file equals its predecessor. A file of a different pid, a file that does not parse, and an absent file give no session.
+- The predecessor writes the file `<discovery file>.sessions` at the last step of a restart stop, after each chat turn ended: mode 0600, through a temporary file and a rename. The file holds the pid and the start token of the predecessor and the digests, at most the store limit.
+- The successor reads the file only when it is the successor of that pid (`--after-pid`), after the exit of the predecessor. It deletes the file at the read, also when the content is not valid. The delete is an unlink, never recursive: a folder at the path stays, and the successor logs it. It reads only a regular file, not a link, a FIFO, or a device, of at most 16 KiB: the open refuses a link and does not wait on a FIFO, and the checks and the read use the open descriptor. It takes the digests only when the pid and the start token in the file equal the identity that the predecessor gave on the argv of the successor (`--after-pid`, `--after-start`). The successor cannot read the start token itself: the predecessor can exit before the successor starts to wait, and the token of a pid that exited is not known. A file of a different process, a file that does not parse, and an absent file give no session. The read runs after the bind of the port.
 - A plain stop and a crash write no file. A server that starts with no `--after-pid` deletes no file and reads none.
-- The predecessor ends its own sessions after it writes the file, and its process then exits.
+- A successor that gives up leaves the file: its predecessor lives past the limit (and writes the file at its later exit), or the bind fails. The file holds digests only, mode 0600, and it names a process that exited, thus no later successor takes it. The next successor deletes it at its read.
+- A successor that gets a stop signal during its load or its wait (the end of a cancelled restart) binds nothing, also when its predecessor exits during its shutdown: the wait gives the event loop one turn before its first look, thus the handler of a signal that came during the load runs first.
+- The predecessor ends its own sessions and its sign-in nonces after it writes the file, and its process then exits.
 - A digest does not give access: the server compares the digest of the presented cookie secret. The file has the same owner and mode as the discovery file, which holds the bearer token.
 
 The errors:
 
-- `PUT /setup/engine`: 400 `validation_error` for an unknown runtime. 409 `conflict` when the phase is `starting` or `ready`. 409 `conflict` while a Postgres job runs. 409 `conflict` with the message of the engine when it does not answer, or when it cannot run the sandbox (rootless Docker, userns-remap). The 409 is a refusal of the request in the state of the machine, not a fault of the server.
+- `PUT /setup/engine`: 400 `validation_error` for an unknown runtime. 409 `conflict` when the phase is `starting` or `ready`. 409 `conflict` while a Postgres job or a different engine selection runs. 409 `conflict` with the message of the engine and `details: EngineConflict` when it does not answer, or when it cannot run the sandbox (rootless Docker, userns-remap). A GUI shows `details.reason` in its own words, never the message. The 409 is a refusal of the request in the state of the machine, not a fault of the server.
 - `POST /setup/postgres`: 400 `validation_error` for a bad field, or a port that is a reserved channel default. 409 `conflict` when the phase is `starting` or `ready`, when a Postgres job runs, or when no selected engine answers.
 
 The body of `POST /setup/postgres` uses the `postgres` block of the setup answers. An absent field keeps its current value. An empty body keeps each current value. On a fresh data home, `{}` gives the defaults.
@@ -200,11 +212,11 @@ Two functions move out of the body of `setup()` into `src/modules/infra/setup.ts
 
 `start()` starts an attempt from `setup_required` and from `failed`, and it does nothing while an attempt runs or after `ready`. A second runtime in one process is not possible (DBOS). The setup routes refuse a change in `starting` and in `ready` with 409 `conflict`, because the engine and the Postgres stack are in use then. A settings change after `ready` applies through the restart route (user decision C67).
 
-The restart starts the successor first, as a detached `inflexa server start` child that carries the pid of the old server. The successor waits for the exit of that pid, with the stop limit of the mode, before it binds. Thus the old server keeps its port, its discovery file, and its runtime lock until it exits, and the successor finds them free. A successor that waits past the limit exits with a line in the server log.
+The restart starts the successor first, as a detached `inflexa server start` child that carries the pid and the start token of the old server. The successor waits for the exit of that pid, with the stop limit of the mode, before it binds. Thus the old server keeps its port, its discovery file, and its runtime lock until it exits, and the successor finds them free. A successor that waits past the limit exits with a line in the server log.
 
 ### The sign-out
 
-`logout()` of `src/modules/auth/logout.ts` gets a core, `deleteStoredSignIn`, that gives a `Result` and prints nothing. `inflexa auth logout` prints from it. The license gate gets `signOut()`: it deletes the sign-in through its sign-in options, sets `signed_out` with no notice, and ends each browser session. A device flow that started before the sign-out ends with no effect: the flow stores its sign-in only when no sign-out came after its start. An activation that runs goes again after its current question, thus it reads the deleted credentials and settles at `signed_out`. A daily question that runs leaves the new state alone. The browser of the request then gets 401 on its next request. Only the bearer token gets a new sign-in link: the macOS app (issue #974) or `inflexa gui` makes it. A failed delete answers 500 and changes no state and no session.
+`logout()` of `src/modules/auth/logout.ts` gets a core, `deleteStoredSignIn`, that gives a `Result` and prints nothing. `inflexa auth logout` prints from it. The license gate gets `signOut()`: it deletes the sign-in through its sign-in options, sets `signed_out` with no notice, and ends each browser session. A device flow that started before the sign-out ends with no effect: the flow stores its sign-in only when no sign-out runs and none succeeded after its start. Its start counts from before the request to Auth0, thus a flow whose start ran during a sign-out shows no code. Neither count goes back. A sign-in that the person starts during a sign-out starts after it. After a sign-out that succeeded it starts a new flow, also when an older flow showed its code. After a failed one, the older flow that still shows its code stays the one flow. The sign-out also ends the sign-in nonces of `inflexa gui`, thus a link of before it opens no session. An activation that runs goes again after its current question, thus it reads the deleted credentials and settles at `signed_out`. A daily question that runs leaves the new state alone. The browser of the request then gets 401 on its next request. Only the bearer token gets a new sign-in link: the macOS app (issue #974) or `inflexa gui` makes it. A failed delete answers 500 and changes no license state and no browser session, except a flow that the person confirmed during the delete: it stored nothing, thus it ends at `signed_out` with a notice. The license key and the stored sign-in go each apart from the other, thus a file that went before the failure stays gone, and a new sign-out deletes the rest.
 
 ### The TUI
 
@@ -228,8 +240,9 @@ The header shows `setup needed`.
 - [A change of the Postgres user, password, or database on an existing data folder] → The same as `inflexa setup` and `PATCH /api/v1/settings` today: Postgres applies them only at the first init of the volume.
 - [`inflexa up` or `inflexa setup` in a terminal during a Postgres job of the server] → Accepted: each compose step is idempotent, and the two processes write the same compose file.
 - [The engine probe spawns `<engine> info` for each engine in `GET /api/v1/setup`] → The probe has the timeout of the engine query. The GUI reads the status on its own edges, not in a tight poll. `GET /api/v1/server` does not probe.
+- [A restart has a short window with no discovery file: the predecessor removes its file at its exit, and the successor writes its own after its next look (200 ms) and its bind] → Accepted: an `inflexa server stop` in that window finds no server and exits 0, and the successor then binds and boots. A stop before the exit of the predecessor cancels the restart. A marker file that `server stop` reads would close the window, and it costs more than the window is worth now.
 - [A client of API version 3 cannot read a server of version 4] → The version check that exists refuses it with the stop-and-retry message.
-- [The engine and the connection messages can name a terminal command] → The GUI shows them as text. Issue #972 replaces the connection remedy.
+- [The engine messages and the boot errors that existed before this change can name a terminal command] → The epic rule says that no message of the server tells a GUI user to run a terminal command. The messages that this change adds name the setup step. The messages that existed before are a follow-up for Linus.
 
 ## Migration Plan
 

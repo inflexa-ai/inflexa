@@ -10,7 +10,7 @@ The setup model of the local server. It gives the gate that tells a machine that
 
 Each boot attempt MUST read the setup gate before its first boot step, and the read MUST write nothing. The gate has the steps `engine`, `postgres`, `connection`, and `embedding`, in this order. When a step is missing, the attempt MUST end in the phase `setup_required`. Its `missing` gives the missing steps in order, and no boot step MUST run.
 
-- `engine` is missing when the config selects no runtime. The gate does not probe the engine: a selected engine that does not answer fails the boot with `infra_unready`.
+- `engine` is missing when the config selects no runtime, or while an engine selection runs. The gate does not probe the engine: a selected engine that does not answer fails the boot with `infra_unready`.
 - `postgres` is missing when the compose file of the stack does not exist, or while a Postgres job runs.
 - `connection` is missing in `cliproxy` mode when no provider credential file exists. It is never missing in `direct` mode, or when the `models` block is not valid. The boot then fails with `model_connection_invalid`.
 - `embedding` is missing when the embedder does not resolve from the `embedding` config key. A fresh config has the mode `off`.
@@ -60,18 +60,20 @@ In the phase `setup_required`, `GET /api/v1/server` MUST give `missing` and `pos
 
 `GET /api/v1/setup` MUST answer 200 with `engine`, `postgres`, `connection`, `embedding`, `images`, and `license`, in each phase. The read MUST write nothing, and it MUST NOT ask Nexus.
 
-- `engine`: the selected runtime or `null`, `ready`, and each supported engine with its `id`, `label`, `ready`, and the `message` of an engine that does not answer.
+- `engine`: the selected runtime or `null`, `ready`, and each supported engine with its `id`, `label`, `ready`, and for an engine that does not answer its `reason` (`not_installed`, `not_running`, or `denied`) and its `message`.
 - `postgres`: `provisioned` (the compose file exists), the resolved `settings` with no password, and the `job` or `null`.
 - `connection`: the `mode`, the `provider`, and `ready`.
-- `embedding`: the `mode`, `ready`, and the `message` of an embedder that does not resolve.
+- `embedding`: the `mode`, `ready`, and for an embedder that does not resolve the `reason` `not_configured` and its `message`.
 - `images`: the body of `GET /api/v1/sandbox`.
 - `license`: the state of the license gate, or `null` before the first activation.
+
+A `reason` is for a GUI, which puts it in its own words. A `message` is for the TUI and the CLI, and its remedy can name a terminal command.
 
 #### Scenario: The status of a fresh machine
 
 - **GIVEN** a fresh data home, and Docker that answers and Podman that is not installed
 - **WHEN** a client sends `GET /api/v1/setup`
-- **THEN** `engine.selected` is `null`, `engine.ready` is false, the Docker probe is ready, and the Podman probe gives its message
+- **THEN** `engine.selected` is `null`, `engine.ready` is false, the Docker probe is ready with the reason `null`, and the Podman probe gives the reason `not_installed` and its message
 - **AND** `postgres.provisioned` is false, `connection.ready` is false, and `license` is `null`
 
 #### Scenario: The status asks no license
@@ -84,7 +86,7 @@ In the phase `setup_required`, `GET /api/v1/server` MUST give `missing` and `pos
 
 `PUT /api/v1/setup/engine` MUST take `{runtime}`, a supported runtime id. It MUST probe only that engine, with no fallback to a different engine. An engine that answers and can run the sandbox MUST become the runtime of the config. The route MUST answer 200 with the engine status, and then start a boot attempt.
 
-The route MUST answer 400 `validation_error` for an unknown runtime. It MUST answer 409 `conflict` and write nothing in these cases: the phase is `starting` or `ready`, a Postgres job runs, the engine does not answer, or the engine cannot run the sandbox. The message MUST give the reason of the engine.
+The route MUST answer 400 `validation_error` for an unknown runtime. It MUST answer 409 `conflict` and write nothing in these cases: the phase is `starting` or `ready`, a Postgres job or a different engine selection runs, the engine does not answer, or the engine cannot run the sandbox. For an engine that does not answer or cannot run the sandbox, the message MUST give the remedy of the engine, and `details.reason` MUST give the reason: `not_installed`, `not_running`, `denied`, or `sandbox_unsupported`.
 
 #### Scenario: A choice of an engine that answers
 
@@ -96,7 +98,7 @@ The route MUST answer 400 `validation_error` for an unknown runtime. It MUST ans
 
 - **GIVEN** Docker that is installed but not started
 - **WHEN** a client sends `PUT /api/v1/setup/engine` with `{"runtime": "docker"}`
-- **THEN** the server answers 409 `conflict` with the remedy of Docker, and the config is not changed
+- **THEN** the server answers 409 `conflict` with the remedy of Docker and `details.reason` set to `not_running`, and the config is not changed
 
 #### Scenario: No engine change while the runtime is ready
 
@@ -110,7 +112,7 @@ The route MUST answer 400 `validation_error` for an unknown runtime. It MUST ans
 
 The job MUST run the steps `settings`, `compose_file`, `images`, `containers`, and `database`, in this order. `settings` saves the answered fields with the rules of the batch setup. An absent field keeps its current value. `images` pulls only the missing images of the stack, and it gives the byte progress of the boot pull. `database` waits for Postgres, makes the database, and installs pgvector. A job that succeeds MUST start a boot attempt. A job that fails MUST give the failed step and the message. The phase does not change while a job runs: a job can start in `setup_required` or in `failed`.
 
-The route MUST answer 400 `validation_error` for a bad field and for a reserved channel port. It MUST answer 409 `conflict` when the phase is `starting` or `ready`, when a Postgres job runs, or when no selected engine answers.
+The route MUST answer 400 `validation_error` for a bad field and for a reserved channel port. A `user`, a `password`, or a `database` that holds a NUL character or a lone surrogate is a bad field, also for `PATCH /api/v1/settings` and for batch setup, because no environment variable of the container can hold it. The compose file MUST give each other value to the container exactly: a `$`, each control character, each line separator, and U+FFFE and U+FFFF are escapes. It MUST answer 409 `conflict` when the phase is `starting` or `ready`, when a Postgres job or an engine selection runs, or when no selected engine answers. A message of the route names the field of the request, never a command-line flag.
 
 #### Scenario: The defaults
 
@@ -143,6 +145,17 @@ The route MUST answer 400 `validation_error` for a bad field and for a reserved 
 - **WHEN** a client sends `POST /api/v1/setup/postgres` with the port of the other build channel
 - **THEN** the server answers 400 `validation_error`, and the config is not changed
 
+#### Scenario: A password that no container can hold
+
+- **WHEN** a client sends `POST /api/v1/setup/postgres` with a password that holds a NUL character
+- **THEN** the server answers 400 `validation_error` that names the field `password`, and the config is not changed
+
+#### Scenario: A password with a dollar sign
+
+- **GIVEN** a Postgres job with the password `pa$word`
+- **WHEN** the job writes the compose file
+- **THEN** the file holds `pa$$word`, and the container gets the password `pa$word`
+
 ### Requirement: Setup and the routes share one implementation of each step
 
 The engine choice and the Postgres steps of `inflexa setup` MUST run the same logic as the engine route and the Postgres route. Thus an answered `--runtime` and the engine route refuse the same engines, and `--postgres-*` answers and the Postgres route save the same config.
@@ -155,7 +168,7 @@ The engine choice and the Postgres steps of `inflexa setup` MUST run the same lo
 
 ### Requirement: A settings change starts a boot attempt
 
-After `PATCH /api/v1/settings` saves its change, the server MUST start a boot attempt. The attempt does nothing in `starting` and in `ready`. Thus the embedding step of the setup, and each other settings fix of a failed boot, boots the server with no restart of the process.
+After `PATCH /api/v1/settings` saves its change, the server MUST start a boot attempt. A patch of `runtime` or `postgres` MUST answer 409 `conflict` while an engine selection or a Postgres job runs. The attempt does nothing in `starting` and in `ready`. Thus the embedding step of the setup, and each other settings fix of a failed boot, boots the server with no restart of the process.
 
 #### Scenario: The built-in local embedder finishes the setup
 
