@@ -27,6 +27,9 @@ On a fresh machine the server starts its boot at once, and the boot fails with `
 - `local-server`: the boot phases and the boot again after a change, `inflexa up` after a setup, and the sign-out route of the license routes.
 - `tui-harness-chat`: the boot gate of the chat shows and does the missing setup step.
 - `setup-answers`: the setup command of a managed customer resolves with no prompt, and a setup that succeeds asks the waiting server to boot.
+- `cliproxy-credential-health`: a boot with no credential ends in `setup_required` with `connection`, and only a dead credential fails the boot with `sign_in_required`.
+- `local-embeddings`: the readiness gate prepares a missing built-in model, and the settings patch writes only the config.
+- `data-profile-launch`: a prerequisite that is a missing setup step gives `setup_required`, not a boot error.
 
 ## Impact
 
