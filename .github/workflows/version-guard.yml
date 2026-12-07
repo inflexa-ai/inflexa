@@ -36,8 +36,7 @@ jobs:
           # The primary authorization signal: a head branch inside this repo
           # can only be created by someone with write access, which this repo
           # grants solely to the maintainers team — and a fork cannot spoof
-          # the full_name (nobody else can own inflexa-ai/inflexa). This also
-          # covers automation (release-prep pushes its bump branch here).
+          # the full_name (nobody else can own inflexa-ai/inflexa).
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           # Fallback for a maintainer releasing from a personal fork.
           # author_association is computed server-side (no extra token
