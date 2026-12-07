@@ -1,5 +1,23 @@
 # Spec Delta
 
+## ADDED Requirements
+
+### Requirement: The server restarts into a new process
+
+`POST /api/v1/server/restart` MUST take the body of the shutdown route (`{mode}`), start a successor server process, then stop in that mode, and answer 202 with the accepted stop. The successor MUST wait for the exit of the old process, then bind the same port, write a new discovery file, and boot with the saved settings. The route works in each phase. A restart during a stop MUST start no second successor. A successor that cannot start MUST answer 500 `internal_error`, and the server MUST NOT stop.
+
+#### Scenario: A settings change after ready applies
+
+- **GIVEN** a server in the phase `ready`, and a settings change that `PATCH /api/v1/settings` saved
+- **WHEN** a client sends `POST /api/v1/server/restart` with `{"mode": "drain"}`
+- **THEN** the server answers 202 and stops, and a new server process with a new `startedAt` answers on the same port and boots with the saved settings
+
+#### Scenario: A restart during a stop
+
+- **GIVEN** a server that stops after a `POST /api/v1/server/shutdown`
+- **WHEN** a client sends `POST /api/v1/server/restart`
+- **THEN** the server answers 202 with the mode of the first stop, and no successor starts
+
 ## MODIFIED Requirements
 
 ### Requirement: The runtime boots behind the routes
@@ -73,7 +91,7 @@ The routes under `/api/v1/license` MUST accept only the bearer token or a sessio
 - `GET /api/v1/license` MUST answer 200 with the state: `signed_out` with a `notice`, `signing_in` with `userCode`, `verificationUri`, and `expiresAt`, `checking`, `unlicensed`, `ready` with `version` and an optional `source`, or `failed` with a `message`. `source` is the source of the last licensed answer. It is absent when that answer had no source, and when an activation gets no answer from Nexus and serves the recorded bundle. A daily question with no answer keeps the current `source`.
 - `POST /api/v1/license/sign-in` MUST start the device flow, unless one runs, and answer 202 with the state.
 - `POST /api/v1/license/check` MUST start an activation when the state is `idle`, `signed_out`, `unlicensed`, or `failed`, and answer 202 with the state. The page sends it at each load. Thus a person who got a seat, or who signed in with `inflexa auth login`, loads the page again.
-- `POST /api/v1/license/sign-out` MUST sign the user out and answer 200 with the state `signed_out` and no notice. It MUST delete the license key, revoke the refresh token at Auth0 when it can, and delete the stored sign-in. It MUST end each browser session. A device flow that ends later MUST leave the state `signed_out`. A failed delete MUST answer 500 `internal_error`.
+- `POST /api/v1/license/sign-out` MUST sign the user out and answer 200 with the state `signed_out` and no notice. It MUST delete the license key, revoke the refresh token at Auth0 when it can, and delete the stored sign-in. It MUST end each browser session. A device flow that ends later MUST leave the state `signed_out`. A failed delete MUST answer 500 `internal_error`, and it MUST change no state and no session. An activation that runs at the sign-out MUST settle at `signed_out`.
 - `POST /api/v1/license/key` MUST take `{key}`, keep the key, start an activation, and answer 202 with the state. The route trims the key. A key that is empty, longer than 256 characters, or not printable ASCII with no space gets 400 `validation_error`.
 
 #### Scenario: A load of the page asks again

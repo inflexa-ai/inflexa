@@ -7,8 +7,8 @@
 
 ## 2. The shared setup steps
 
-- [ ] 2.1 Move the engine choice of the batch path of `setup()` into `selectEngine(id)` in `src/modules/infra/setup.ts`, and call it from `setup()`. Done when: the setup tests pass, and an answered `--runtime` that does not answer still fails with its message.
-- [ ] 2.2 Move the Postgres steps of `setup()` into `provisionPostgresStack(...)` with a step callback and the pull progress, and call it from `setup()` with its spinner. Done when: the setup tests pass.
+- [ ] 2.1 Move the sandbox refusal of `setup()` into `engineExecutor(rt)`, and add `selectEngine(rt)` (probe with no fallback, `engineExecutor`, save) for the route. `setup()` keeps its fallback and its save position. Done when: the setup tests pass, and an answered `--runtime` that does not answer still fails with its message.
+- [ ] 2.2 Move the Postgres steps after the settings of `setup()` into `provisionPostgresStack(rt, mode, conn, { force, start, onStep, onPullProgress })`, and call it from `setup()` with its spinner. Done when: the setup tests pass, `--force` still pulls each image, and `--no-start` still starts no container.
 - [ ] 2.3 Add the setup gate read (`engine`, `postgres`, `connection`) that writes nothing. Done when: Hipp's tests show each missing step on a fresh data home, and no config write.
 
 ## 3. The boot holder and the setup routes

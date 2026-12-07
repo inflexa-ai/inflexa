@@ -6,7 +6,7 @@
 
 Opening an analysis chat in the TUI MUST NOT boot a harness runtime in the TUI process. The local server owns the runtime and its prerequisites: the model connection gate, the container and proxy gate, and the harness config gate. It boots them at its own start, with no interactive prompt. Before the alternate screen, the launcher MUST resolve its target through the server. The read of the analysis takes its instance lock in the server. Thus an analysis that a different process holds MUST stop the launch with a plain line before the screen is taken.
 
-After `render()`, the TUI MUST read the boot phase of the server (`GET /api/v1/server`) each 500 ms. It writes the phase into a boot-state store (`booting → ready | failed`), until the phase is `ready` or `failed`. While the phase is not `ready`, the chat input MUST be gated: a submit does nothing, and the input affordance and the status bar show the gate. A boot animation MUST render (a spinner and the elapsed time, in the design gallery). The surfaces of the session MUST show a placeholder or stay disabled, because the server reads the thread metadata from Postgres. These are the session line of the sidebar and the session-switch command.
+After `render()`, the TUI MUST read the boot phase of the server (`GET /api/v1/server`) each 500 ms. It writes the phase into a boot-state store (`booting → ready | setup | failed`), until the phase is `ready`, `failed`, or `setup_required` with no Postgres job that runs. While the phase is not `ready`, the chat input MUST be gated: a submit does nothing, and the input affordance and the status bar show the gate. A boot animation MUST render (a spinner and the elapsed time, in the design gallery). The surfaces of the session MUST show a placeholder or stay disabled, because the server reads the thread metadata from Postgres. These are the session line of the sidebar and the session-switch command.
 
 When the store reaches `ready`, the TUI MUST resolve the conversation thread of the open analysis. It is the newest live thread of the `conversation` type that the server lists for the analysis. Otherwise it is a new thread id (`randomUUIDv7()`), whose row the first turn makes. The listing orders by last activity, thus without the type filter a new report child would be the thread of the next launch.
 
@@ -17,11 +17,12 @@ A failed boot, and a server that does not answer, MUST render one actionable mes
 - `start_server`, for a server that does not answer: the TUI starts a server through the spawn path of an instance command. It shows `booting` while the start runs, and then it follows the boot. A failed start offers the start again with its reason.
 - `restart_server`, for a server that stopped answering while the store was `ready`, and whose discovery file stayed: the trace of a crash. The message names the address, says that the server probably crashed, and names the log of the server. The start is the same as for `start_server`.
 
-A server in the phase `setup_required` MUST NOT show a failed boot. The TUI MUST offer the first missing step of the server, through the setup routes:
+A server in the phase `setup_required` MUST NOT show a failed boot. The boot store MUST settle at its own setup state with the missing steps, and the poll MUST treat it as settled: a tick follows the boot again only when the server is in a different phase. The TUI MUST offer the first missing step of the server, through the setup routes:
 
 - `engine`: a select dialog of the engines of `GET /api/v1/setup`, with the state of each. A choice sends `PUT /api/v1/setup/engine`. A refusal shows its message and offers the step again.
-- `postgres`: a confirm dialog for the default database settings. The confirm sends `POST /api/v1/setup/postgres` with no field. While the job runs, the boot indicator shows its step. A failed job offers the step again with its message.
+- `postgres`: a confirm dialog for the default database settings. The confirm sends `POST /api/v1/setup/postgres` with no field. While the job runs, the boot animation renders, and the header shows the step of the job. A failed job offers the step again with its message.
 - `connection`: the `sign_in` recovery.
+- `embedding`: a confirm dialog for the built-in local model. The confirm sends `PATCH /api/v1/settings` with the mode `local`.
 
 After each step the TUI follows the boot of the server. The header MUST show `setup needed` in the phase `setup_required`.
 
@@ -111,3 +112,9 @@ Ctrl+C at each boot stage MUST quit the TUI through the graceful shutdown path, 
 - **GIVEN** a server in `setup_required` with `engine` missing
 - **WHEN** the person selects an engine that does not answer
 - **THEN** the TUI shows the message of the engine and offers the engine step again
+
+#### Scenario: The setup dialog stays across the ticks
+
+- **GIVEN** a TUI that offers the engine step of a server in `setup_required`
+- **WHEN** the poll ticks and the server is still in `setup_required`
+- **THEN** the dialog stays open, and the TUI follows no new boot
