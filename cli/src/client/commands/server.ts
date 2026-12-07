@@ -13,6 +13,7 @@ import {
     type ServerPhase,
     type ShutdownMode,
 } from "../../api/server.ts";
+import type { SetupStepId } from "../../api/setup.ts";
 import { describeCause } from "../../lib/cause.ts";
 import { confirm, fail, stdinIsTTY } from "../../lib/cli.ts";
 import { env } from "../../lib/env.ts";
@@ -94,6 +95,8 @@ export type ServerStatusView =
           phase: ServerPhase;
           connection: ServerConnection | null;
           bootError: ServerBootError | null;
+          /** The missing setup steps in the phase `setup_required`, else `null`. */
+          missingSetup: SetupStepId[] | null;
           /** `null` when the activity read failed. */
           activity: ServerActivity | null;
           log: string;
@@ -135,6 +138,7 @@ async function statusView(lookup: ServerLookup, opts: ServerCommandOpts): Promis
                 phase: state.phase,
                 connection: state.phase === "ready" ? state.connection : null,
                 bootError: state.phase === "failed" ? state.bootError : null,
+                missingSetup: state.phase === "setup_required" ? state.missing : null,
                 activity: activity.unwrapOr(null),
                 log: opts.logPath,
             };
@@ -179,7 +183,9 @@ function renderStatus(view: ServerStatusView, lookup: ServerLookup): string {
                     ? `ready (${view.connection.provider} · ${view.connection.mode} · ${view.connection.model})`
                     : view.bootError !== null
                       ? `failed: ${view.bootError.message}`
-                      : view.phase;
+                      : view.missingSetup !== null
+                        ? `setup_required: ${view.missingSetup.join(", ")}`
+                        : view.phase;
             return (
                 "Inflexa server: running\n" +
                 rows([
@@ -367,8 +373,9 @@ export async function stopServerAfterUpgrade(newVersion: string, opts: ServerCom
 }
 
 /**
- * After `inflexa up` made the machine ready: ask a server whose boot failed to boot again. No server, or a server in
- * a different phase, needs nothing, because a server that boots later finds the ready machine.
+ * After `inflexa up` or `inflexa setup` made the machine ready: ask a server that waits for setup, or whose boot failed,
+ * to boot again. No server, or a server in a different phase, needs nothing, because a server that boots later finds
+ * the ready machine.
  */
 export async function bootServerAfterUp(opts: ServerCommandOpts = DEFAULT_SERVER_COMMAND_OPTS): Promise<void> {
     const found = await lookupServer(opts);
@@ -377,7 +384,7 @@ export async function bootServerAfterUp(opts: ServerCommandOpts = DEFAULT_SERVER
         return;
     }
     const lookup = found.value;
-    if (lookup.kind !== "answering" || lookup.state.phase !== "failed") return;
+    if (lookup.kind !== "answering" || (lookup.state.phase !== "failed" && lookup.state.phase !== "setup_required")) return;
     const pid = lookup.discovery.pid;
     (await requestServerBoot(serverClient(lookup.discovery, opts.fetch, opts.probeTimeoutMs))).match(
         () => opts.write(`The Inflexa server (pid ${pid}) boots again. \`inflexa server status\` shows its phase.\n`),

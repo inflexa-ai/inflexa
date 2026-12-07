@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { NONCE_LIFETIME_MS } from "../../api/browser_session.ts";
 import { BROWSER_SESSION_LIMIT, createBrowserSessionStore } from "../browser_session.ts";
 import { isLowerHex } from "../../test_support/text_shapes.ts";
+import { present } from "../../lib/present.ts";
 
 /** A store on a clock that a test moves. */
 function storeWithClock(): { store: ReturnType<typeof createBrowserSessionStore>; advance: (ms: number) => void } {
@@ -109,5 +110,96 @@ describe("the count and the clear of the sessions", () => {
         const fresh = store.openSession();
         expect(store.hasSession(fresh)).toBe(true);
         expect(store.count()).toBe(1);
+    });
+
+    test("the clear ends each nonce that is not used: a nonce of before it is refused after it, and a new nonce works", () => {
+        const { store } = storeWithClock();
+        const before = [store.issueNonce().nonce, store.issueNonce().nonce];
+        store.clear();
+        for (const nonce of before) expect(store.consumeNonce(nonce)).toBe(false);
+        expect(store.consumeNonce(store.issueNonce().nonce)).toBe(true);
+    });
+});
+
+// A restart hands the sessions to the successor by their digests: the successor knows each cookie of the predecessor,
+// and no secret leaves the process.
+describe("the handover of the sessions", () => {
+    const sha256 = (text: string): string => new Bun.CryptoHasher("sha256").update(text).digest("hex");
+
+    test("the digests are the SHA-256 of each secret, oldest first, and hold no secret", () => {
+        const { store } = storeWithClock();
+        const first = store.openSession();
+        const second = store.openSession();
+        const digests = store.digests();
+        expect(digests).toEqual([sha256(first), sha256(second)]);
+        expect(digests).not.toContain(first);
+        expect(digests).not.toContain(second);
+    });
+
+    test("a store that adopts the digests knows each original secret, and no other secret", () => {
+        const { store: predecessor } = storeWithClock();
+        const secrets = [predecessor.openSession(), predecessor.openSession()];
+        const { store: successor } = storeWithClock();
+
+        successor.adopt(predecessor.digests());
+
+        for (const secret of secrets) expect(successor.hasSession(secret)).toBe(true);
+        expect(successor.hasSession(predecessor.openSession())).toBe(false);
+        // A digest is not a secret: a cookie that presents the digest names no session.
+        expect(successor.hasSession(present(predecessor.digests()[0]))).toBe(false);
+        expect(successor.count()).toBe(2);
+    });
+
+    test("an adopted session is a session like each other: the clear ends it", () => {
+        const { store: predecessor } = storeWithClock();
+        const secret = predecessor.openSession();
+        const { store: successor } = storeWithClock();
+        successor.adopt(predecessor.digests());
+        successor.clear();
+        expect(successor.hasSession(secret)).toBe(false);
+    });
+
+    test("adopt keeps the limit: at the limit plus one, the oldest digest goes", () => {
+        const { store: predecessor } = storeWithClock();
+        const secrets = Array.from({ length: BROWSER_SESSION_LIMIT }, () => predecessor.openSession());
+        const { store: successor } = storeWithClock();
+        const own = successor.openSession();
+
+        successor.adopt(predecessor.digests());
+
+        expect(successor.count()).toBe(BROWSER_SESSION_LIMIT);
+        expect(successor.hasSession(own)).toBe(false);
+        for (const secret of secrets) expect(successor.hasSession(secret)).toBe(true);
+    });
+
+    test("adopt of a digest that the store holds drops no session, also at the limit", () => {
+        const { store } = storeWithClock();
+        const secrets = Array.from({ length: BROWSER_SESSION_LIMIT }, () => store.openSession());
+
+        store.adopt([sha256(present(secrets[0])), sha256(present(secrets[BROWSER_SESSION_LIMIT - 1]))]);
+
+        expect(store.count()).toBe(BROWSER_SESSION_LIMIT);
+        for (const secret of secrets) expect(store.hasSession(secret)).toBe(true);
+    });
+
+    test("a digest twice in one handover is one session", () => {
+        const { store } = storeWithClock();
+        store.adopt([sha256("secret-a"), sha256("secret-a")]);
+        expect(store.count()).toBe(1);
+        expect(store.hasSession("secret-a")).toBe(true);
+    });
+
+    test("adopt of the limit plus one digests keeps the newest ones", () => {
+        const { store: predecessor } = storeWithClock();
+        const older = predecessor.openSession();
+        const digests = [sha256(older), ...Array.from({ length: BROWSER_SESSION_LIMIT }, (_, i) => sha256(`secret-${i}`))];
+        const { store: successor } = storeWithClock();
+
+        successor.adopt(digests);
+
+        expect(successor.count()).toBe(BROWSER_SESSION_LIMIT);
+        expect(successor.hasSession(older)).toBe(false);
+        expect(successor.hasSession("secret-0")).toBe(true);
+        expect(successor.hasSession(`secret-${BROWSER_SESSION_LIMIT - 1}`)).toBe(true);
     });
 });

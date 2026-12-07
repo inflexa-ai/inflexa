@@ -8,7 +8,7 @@ import { getLogger } from "../../lib/log.ts";
 import type { HarnessRuntime } from "../../modules/harness/runtime.ts";
 import type { ServerBoot } from "../boot.ts";
 import { countLiveDurableWork, type LiveDurableWork } from "../durable_work.ts";
-import { readBody, type PoolRuntime, type ServerEnv } from "../http.ts";
+import { internalError, readBody, type PoolRuntime, type ServerEnv } from "../http.ts";
 import type { ServerLifecycle } from "../lifecycle.ts";
 import { profileWorkCount } from "../profile_queue.ts";
 import { runningTurnCount } from "../turns.ts";
@@ -32,7 +32,7 @@ const shutdownBody = z.object({ mode: z.enum(["now", "drain"]) });
 
 /**
  * The routes under `/api/v1/server`: the boot state, a new boot after a failure, the work that a stop
- * interrupts, and the stop. None needs the runtime. The activity read passes the pool of the runtime handle `R`
+ * interrupts, the stop, and the restart. None needs the runtime. The activity read passes the pool of the runtime handle `R`
  * to the ledger read, thus a test gives a handle with a pool only.
  */
 export function serverRoutes<R extends PoolRuntime = HarnessRuntime>(
@@ -61,6 +61,15 @@ export function serverRoutes<R extends PoolRuntime = HarnessRuntime>(
                       },
                   );
         return c.json<ServerActivity>({ stopping: lifecycle.stopping(), turns: opts.runningTurnCount(), profileDrives: opts.profileWorkCount(), durable });
+    });
+    // 202: the successor starts before the response, and the stop runs after it. The client reads `GET /api/v1/server`
+    // until a server with a new `startedAt` answers.
+    routes.post("/restart", async (c) => {
+        const body = await readBody(c, shutdownBody);
+        if (body.isErr()) return body.error;
+        const accepted = lifecycle.requestRestart(body.value.mode);
+        if (accepted.isErr()) return internalError(c, accepted.error.cause, "start the successor of the server");
+        return c.json<ShutdownAccepted>(accepted.value, 202);
     });
     // 202: the stop runs after the response. The client waits for the exit of the pid in the discovery file.
     routes.post("/shutdown", async (c) => {

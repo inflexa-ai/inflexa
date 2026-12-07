@@ -718,11 +718,17 @@ spec is the contract.
   port, the bearer token, and the versions. A client reads it at each request.
   `INFLEXA_SERVER_FILE` names a different file, and a client under this variable
   starts no server.
+- **The setup phase.** Each boot attempt reads the setup gate first: a selected
+  engine, a compose file, a provider credential in `cliproxy` mode, and an embedder.
+  A missing step gives the phase `setup_required`, and no boot step runs. The routes
+  under `/api/v1/setup` and `PATCH /api/v1/settings` do the steps, and each one
+  starts a new attempt. A runtime that is `ready` never boots again in its process,
+  because DBOS registers once. `POST /api/v1/server/restart` starts a new process.
 - **The sign-in.** The boot of the server never asks for a provider login. A
-  missing or dead login fails the boot with the reason `sign_in_required`.
-  `inflexa up` in a terminal signs in. Then it asks the failed server to boot again
-  (`POST /api/v1/server/boot`). The TUI offers the sign-in in a dialog, and it runs
-  `inflexa up` in its own terminal.
+  missing login is the setup step `connection`. A dead login fails the boot with the
+  reason `sign_in_required`. `inflexa up` in a terminal signs in. Then it asks the
+  server to boot again (`POST /api/v1/server/boot`). The TUI offers the sign-in in a
+  dialog, and it runs `inflexa up` in its own terminal.
 - **The chat routes.** `POST {T}/chat` takes `{ messageId, message }` and answers
   202 with `{ messageId, turnId, disposition }`. It gives no frame. `GET {T}/stream`
   gives the events of the thread across its turns: `turn-started`, `frame`,

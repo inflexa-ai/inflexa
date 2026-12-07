@@ -36,6 +36,22 @@ import { MODEL_SHA256, MODEL_URL } from "./model_pin.ts";
 import { DEFAULT_API_BASE_URL, DEFAULT_API_EMBEDDING_DIMENSIONS, DEFAULT_API_EMBEDDING_MODEL } from "./resolve.ts";
 import { messageOf } from "../../lib/cause.ts";
 
+/** The part of a clack spinner that the embedding steps use. */
+type StepSpinner = Pick<ReturnType<typeof clackSpinner>, "start" | "stop" | "error">;
+
+/**
+ * A clack spinner on a terminal, and plain lines elsewhere. The server runs these steps when its boot prepares the
+ * built-in model, and its stdout is the server log: a spinner there writes cursor escape codes for each frame.
+ */
+function stepSpinner(): StepSpinner {
+    if (process.stdout.isTTY) return clackSpinner();
+    return {
+        start: (message) => log.step(message ?? ""),
+        stop: (message) => log.success(message ?? ""),
+        error: (message) => log.error(message ?? ""),
+    };
+}
+
 /**
  * How embedding setup can fail. One variant per stage of the flow — read the answers, acquire the bytes,
  * verify them, persist the choice — so a caller can tell an unusable model apart from an unusable answer
@@ -172,7 +188,7 @@ export async function acquireModel(): Promise<Result<void, EmbeddingSetupError>>
 
         await mkdir(dirname(env.embeddingModelPath), { recursive: true });
 
-        const s = clackSpinner();
+        const s = stepSpinner();
         s.start(embedded ? "Installing the bundled bge-small-en-v1.5 model (q8_0, ~36 MB)" : "Downloading bge-small-en-v1.5 (q8_0, ~36 MB) from HuggingFace");
 
         // One hasher spans both byte sources so the digest check below is source-agnostic.
@@ -270,7 +286,7 @@ function buildProbeSession(): AgentSession {
  * for the process lifetime — setup only needs the one probe.
  */
 export async function verifyModel(modelPath: string, expectedDim?: number): Promise<Result<number, EmbeddingSetupError>> {
-    const s = clackSpinner();
+    const s = stepSpinner();
     s.start("Verifying model (spawn runtime + embed probe)");
 
     const provider = createLocalEmbeddingProvider({ modelPath });
@@ -484,7 +500,7 @@ function warnOnWidthChange(
  * reuses it.
  */
 async function materializeEmbeddingRuntime(): Promise<Result<void, EmbeddingSetupError>> {
-    const runtimeSpinner = clackSpinner();
+    const runtimeSpinner = stepSpinner();
     runtimeSpinner.start("Preparing the local embedding runtime (llama-server)");
     const runtime = await ensureLlamaServer();
     if (runtime.isErr()) {
@@ -499,11 +515,12 @@ async function materializeEmbeddingRuntime(): Promise<Result<void, EmbeddingSetu
     return ok(undefined);
 }
 
-/** The built-in-model branch: materialize runtime, acquire the pinned bge-small, verify at 384, write config. */
-async function runBuiltinLocalSetup(config: ReturnType<typeof readConfig>): Promise<Result<void, EmbeddingSetupError>> {
-    warnOnWidthChange(config.embedding, { mode: "local", modelPath: env.embeddingModelPath });
-    log.message("Setting up the built-in embedding model (bge-small-en-v1.5, 384-dim, via the pinned llama-server runtime — no API key needed)");
-
+/**
+ * Make the built-in model usable: materialize the runtime, acquire the pinned bge-small, and verify it at 384. The
+ * verification spawns the runtime one time, and that first spawn is the slow one, thus a later boot probe does not
+ * meet it.
+ */
+async function prepareBuiltinModel(): Promise<Result<void, EmbeddingSetupError>> {
     const runtime = await materializeEmbeddingRuntime();
     if (runtime.isErr()) return runtime;
 
@@ -513,7 +530,16 @@ async function runBuiltinLocalSetup(config: ReturnType<typeof readConfig>): Prom
     // Assert the 384 width: the bundled model is SHA-256-pinned, so any other width here means a corrupt
     // or wrong asset, not a legitimate model choice.
     const verifyResult = await verifyModel(env.embeddingModelPath, LOCAL_EMBEDDING_DIMENSIONS);
-    if (verifyResult.isErr()) return err(verifyResult.error);
+    return verifyResult.map(() => undefined);
+}
+
+/** The built-in-model branch: materialize runtime, acquire the pinned bge-small, verify at 384, write config. */
+async function runBuiltinLocalSetup(config: ReturnType<typeof readConfig>): Promise<Result<void, EmbeddingSetupError>> {
+    warnOnWidthChange(config.embedding, { mode: "local", modelPath: env.embeddingModelPath });
+    log.message("Setting up the built-in embedding model (bge-small-en-v1.5, 384-dim, via the pinned llama-server runtime — no API key needed)");
+
+    const prepared = await prepareBuiltinModel();
+    if (prepared.isErr()) return prepared;
 
     // Write the config choice. No `dimensions` — the built-in is always 384, which the provider defaults to,
     // so recording it would be redundant. `writeConfig` is sync; mapErr translates its ConfigError, map
@@ -587,7 +613,7 @@ async function runCustomLocalSetup(config: ReturnType<typeof readConfig>, answer
  * guessed `dimensions`. Failures are `verify_failed` — the message carries the provider's own cause.
  */
 async function probeApiEmbedding(candidate: { baseURL: string; apiKey: string; model: string }): Promise<Result<number, EmbeddingSetupError>> {
-    const s = clackSpinner();
+    const s = stepSpinner();
     s.start(`Probing ${candidate.baseURL} with one ${candidate.model} embed`);
 
     const provider = createEmbeddingProvider({
@@ -778,10 +804,9 @@ async function promptEmbeddingMode(): Promise<EmbeddingMode> {
  * Launch-time readiness gate, mirroring `ensureProxyReady` (which likewise
  * self-heals its container substrate at launch). For `local` mode:
  *
- * 1. The GGUF must exist — a missing model means setup never ran (or was undone),
- *    so the remediation is `inflexa setup --embeddings local`, which succeeds in
- *    every install context — and in a compiled binary succeeds offline, since both
- *    the model and the runtime are build-time embedded assets.
+ * 1. The GGUF must exist. A missing built-in model is acquired here, the same as
+ *    `inflexa setup --embeddings local` does: a compiled binary copies its embedded
+ *    asset offline. A missing custom GGUF is an error with its remediation.
  * 2. The pinned runtime must be materialized. When it already is, this is a cheap
  *    directory-existence check and no acquisition work happens. When it is NOT,
  *    the gate materializes it right here rather than returning ok: deferring to
@@ -790,8 +815,9 @@ async function promptEmbeddingMode(): Promise<EmbeddingMode> {
  *    can. Compiled binaries materialize from their embedded asset with no
  *    network, so this failure path is effectively the offline from-source case.
  *
- * It still NEVER spawns the sidecar or probe-embeds — materialization is
- * download/extract only, and the launch gate must stay off the inference path.
+ * A model that is present spawns no sidecar and embeds nothing: the gate stays off
+ * the inference path. Only the preparation of a missing built-in model spawns the
+ * runtime one time, to verify the model, the same as `inflexa setup --embeddings local`.
  * For `off` / `api-key`, readiness is not the embedding setup's concern —
  * return `ok`.
  */
@@ -803,6 +829,14 @@ export async function ensureEmbedderReady(): Promise<Result<void, EmbeddingSetup
     // path, and checking `env.embeddingModelPath` would spuriously fail when that path isn't the built-in
     // one. Fall back to the built-in location only when nothing is recorded (a legacy/hand-edited config).
     const modelPath = configuredPath ?? env.embeddingModelPath;
+    // The built-in model self-heals like the runtime below: a client that selects it through `PATCH /api/v1/settings`
+    // writes only the config. The same preparation as `inflexa setup --embeddings local` runs here: a compiled binary
+    // copies its embedded asset with no network, and the verification takes the slow first spawn of the runtime out of
+    // the boot probe, whose limit is 15 s. A custom GGUF stays the person's own file.
+    if (modelPath === env.embeddingModelPath && !(await Bun.file(modelPath).exists())) {
+        const prepared = await prepareBuiltinModel();
+        if (prepared.isErr()) return prepared;
+    }
     if (!(await Bun.file(modelPath).exists())) {
         return err({
             type: "not_configured",

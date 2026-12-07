@@ -125,7 +125,10 @@ export type EmbeddingDefaults = {
     builtinModelPath: string;
 };
 
-/** The body of `GET` and `PATCH /api/v1/settings`. A change applies at the next boot of the runtime. */
+/**
+ * The body of `GET` and `PATCH /api/v1/settings`. A change applies at the next boot of the runtime: a patch starts a boot
+ * attempt in `setup_required` and in `failed`, and `POST /api/v1/server/restart` applies a change after `ready`.
+ */
 export type ServerSettings = ServerSettingsValues & {
     embeddingDefaults: EmbeddingDefaults;
     /** The absolute path of the data root of Inflexa on the server machine. A `PATCH` cannot change it. */

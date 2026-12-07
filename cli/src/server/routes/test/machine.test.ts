@@ -7,19 +7,28 @@ import { err, ok } from "neverthrow";
 import { z } from "zod";
 
 import { EMBEDDING_API_KEY_HEADER, type MachineSandboxReadiness } from "../../../api/machine.ts";
+import { API_VERSION, type ServerBootState } from "../../../api/server.ts";
 import { insertAnalysis, insertAnalysisInput, insertAnchor } from "../../../db/primary_mutation.ts";
 import { env } from "../../../lib/env.ts";
 import { unknownRecordSchema } from "../../../lib/json_record.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { defaultOutputSubdir } from "../../../modules/analysis/output.ts";
+import { CONTAINER_ENV_VALUE_ERROR } from "../../../modules/infra/setup_answers.ts";
 import type { OpenExternalError } from "../../../lib/open_external.ts";
 import { writeMarker } from "../../../modules/anchor/marker.ts";
 import { writeAuthFile } from "../../../test_support/auth0_child.ts";
 import { freshDb } from "../../../test_support/db.ts";
 import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
 import { assertTestSandbox } from "../../../test_support/sandbox.ts";
+import { heldBoot } from "../../../test_support/server.ts";
+import { heldEngineSelection, heldPostgresStack, idleSetup, setupMachine } from "../../../test_support/setup.ts";
+import type { SetupService } from "../../setup.ts";
+import { runtimes } from "../../../lib/container.ts";
+import { awaitOk } from "../../../test_support/result.ts";
+import { createServerBoot, type BootedRuntime, type ServerBoot } from "../../boot.ts";
 import { DEFAULT_MACHINE_ROUTE_OPTS, machineRoutes, type MachineRouteOpts } from "../machine.ts";
 import { parsedJson } from "../../../test_support/json.ts";
+import { anyOf } from "../../../test_support/matchers.ts";
 import { present } from "../../../lib/present.ts";
 import { describeCause } from "../../../lib/cause.ts";
 
@@ -30,8 +39,22 @@ import { describeCause } from "../../../lib/cause.ts";
 /** The two path fields that a settings test computes on. */
 const settingsPaths = z.looseObject({ dataDir: z.string(), serverLogPath: z.string() });
 
-function routesWith(over: Partial<MachineRouteOpts> = {}): ReturnType<typeof machineRoutes> {
-    return machineRoutes({ ...DEFAULT_MACHINE_ROUTE_OPTS, ...over });
+/** The phase of a machine that waits for its embedder: the settings route starts a boot attempt after each saved change. */
+const WAITING: ServerBootState = {
+    version: "0.0.0-test",
+    apiVersion: API_VERSION,
+    startedAt: "2026-12-07T08:00:00.000Z",
+    phase: "setup_required",
+    missing: ["embedding"],
+    postgresJob: null,
+};
+
+function routesWith(
+    over: Partial<MachineRouteOpts> = {},
+    boot: Pick<ServerBoot<unknown>, "start"> = heldBoot<unknown>(WAITING).boot,
+    setup: Pick<SetupService, "busy"> = idleSetup(),
+): ReturnType<typeof machineRoutes> {
+    return machineRoutes(boot, setup, { ...DEFAULT_MACHINE_ROUTE_OPTS, ...over });
 }
 
 function json(method: string, body: unknown): RequestInit {
@@ -389,6 +412,21 @@ describe("the settings", () => {
         expect(persistedConfig()["postgres"]).toEqual({ user: "me" });
     });
 
+    test("PATCH refuses a password, a user, or a database with a NUL or a lone surrogate with 400 `validation_error`, and writes no config", async () => {
+        const before = readFileSync(env.configPath, "utf8");
+        const valid = { host: "localhost", port: env.postgresPort, database: "inflexa", user: "inflexa", password: "inflexa" };
+        for (const field of ["password", "user", "database"] as const) {
+            for (const value of ["a\u0000b", "\ud800"]) {
+                const response = await routesWith().request("/settings", json("PATCH", { postgres: { ...valid, [field]: value } }));
+                expect(response.status).toBe(400);
+                const body = await errorBody(response);
+                expect(body.error).toBe("validation_error");
+                expect(JSON.stringify(body.details)).toContain(CONTAINER_ENV_VALUE_ERROR);
+            }
+        }
+        expect(readFileSync(env.configPath, "utf8")).toBe(before);
+    });
+
     test("PATCH refuses a reserved Postgres port with 400", async () => {
         const response = await routesWith().request(
             "/settings",
@@ -396,6 +434,192 @@ describe("the settings", () => {
         );
         expect(response.status).toBe(400);
         expect(await jsonBody(response)).toMatchObject({ error: "validation_error" });
+    });
+});
+
+describe("a settings change starts a boot attempt", () => {
+    test("the built-in local embedder finishes the setup: the mode `local` with the `builtinModelPath` of the settings answers 200 and starts a boot attempt", async () => {
+        const boot = heldBoot<unknown>(WAITING);
+        const routes = routesWith({}, boot.boot);
+        const builtinModelPath = z.object({ embeddingDefaults: z.object({ builtinModelPath: z.string() }) }).parse(await jsonBody(routes.request("/settings")))
+            .embeddingDefaults.builtinModelPath;
+
+        const response = await routes.request("/settings", json("PATCH", { embedding: { mode: "local", modelPath: builtinModelPath } }));
+
+        expect(response.status).toBe(200);
+        expect(await jsonBody(response)).toMatchObject({ embedding: { mode: "local", modelPath: env.embeddingModelPath } });
+        expect(persistedConfig()["embedding"]).toEqual({ mode: "local", modelPath: env.embeddingModelPath });
+        expect(boot.starts()).toBe(1);
+    });
+
+    test("the mode `local` with no `modelPath` answers 400 `validation_error`, writes nothing, and starts no boot attempt", async () => {
+        const boot = heldBoot<unknown>(WAITING);
+        const response = await routesWith({}, boot.boot).request("/settings", json("PATCH", { embedding: { mode: "local" } }));
+
+        expect(response.status).toBe(400);
+        expect(await errorBody(response)).toMatchObject({ error: "validation_error", details: { fieldErrors: { embedding: [anyOf(String)] } } });
+        expect(persistedConfig()["embedding"]).toBeUndefined();
+        expect(boot.starts()).toBe(0);
+    });
+
+    test("a saved change starts one boot attempt, and the body is the saved settings", async () => {
+        const boot = heldBoot<unknown>(WAITING);
+        const response = await routesWith({}, boot.boot).request("/settings", json("PATCH", { telemetry: true }));
+        expect(response.status).toBe(200);
+        expect(await jsonBody(response)).toMatchObject({ telemetry: true });
+        expect(boot.starts()).toBe(1);
+    });
+
+    test("a settings change after ready: the change is saved, and no boot attempt starts", async () => {
+        let boots = 0;
+        // The boot holder reads only the connection identity and the conversation model of the handle.
+        const runtime: BootedRuntime = { conversation: { model: "m" }, connection: { provider: "anthropic", mode: "cliproxy" } };
+        const holder = createServerBoot<BootedRuntime>(new Date(), {
+            missingSetup: () => Promise.resolve([]),
+            postgresJob: () => null,
+            boot: () => {
+                boots += 1;
+                return Promise.resolve(ok(runtime));
+            },
+            now: () => new Date(),
+            onReady: () => undefined,
+            onSettle: () => undefined,
+        });
+        await holder.start();
+        expect(holder.state().phase).toBe("ready");
+
+        const response = await routesWith({}, holder).request("/settings", json("PATCH", { telemetry: true }));
+        await holder.start();
+
+        expect(response.status).toBe(200);
+        expect(persistedConfig()).toMatchObject({ telemetry: true });
+        expect(holder.state().phase).toBe("ready");
+        expect(boots).toBe(1);
+    });
+
+    test("a refused change (400) starts no boot attempt", async () => {
+        const boot = heldBoot<unknown>(WAITING);
+        const routes = routesWith({}, boot.boot);
+        for (const body of [
+            { embedding: { mode: "api-key" } },
+            { postgres: { host: "localhost", port: 8432, database: "inflexa", user: "inflexa" } },
+            { telemetry: "yes" },
+        ]) {
+            const response = await routes.request("/settings", json("PATCH", body));
+            expect(response.status).toBe(400);
+            expect((await errorBody(response)).error).toBe("validation_error");
+        }
+        expect(boot.starts()).toBe(0);
+    });
+
+    test("a change that the server cannot write (500) starts no boot attempt, and the config stays as it was", async () => {
+        writeFileSync(env.configPath, "{ not json");
+        const boot = heldBoot<unknown>(WAITING);
+
+        const response = await routesWith({}, boot.boot).request("/settings", json("PATCH", { telemetry: true }));
+
+        expect(response.status).toBe(500);
+        expect(await errorBody(response)).toEqual({ error: "internal_error", message: "The server failed to handle the request." });
+        expect(readFileSync(env.configPath, "utf8")).toBe("{ not json");
+        expect(boot.starts()).toBe(0);
+    });
+});
+
+// A setup step that runs uses the engine and the Postgres settings: a change of either one under it would split the step.
+describe("a settings change during a setup step", () => {
+    const POSTGRES = { host: "localhost", port: 9999, database: "inflexa", user: "me", password: "inflexa" };
+    const BUSY = { error: "conflict" as const, message: "A setup step runs: an engine selection or a Postgres job. Wait for its end." };
+
+    type RunningStep = { readonly service: SetupService; end(): Promise<void> };
+
+    /** A setup service whose engine selection runs until `end`. */
+    async function engineSelection(): Promise<RunningStep> {
+        const held = heldEngineSelection();
+        const selection = held.service.selectEngine("podman");
+        await held.called;
+        return {
+            service: held.service,
+            end: async () => {
+                held.end();
+                await awaitOk(selection);
+            },
+        };
+    }
+
+    /** A setup service whose Postgres job runs until `end`. */
+    async function postgresJob(): Promise<RunningStep> {
+        const { world, service } = setupMachine();
+        world.selected = runtimes.docker;
+        const stack = heldPostgresStack();
+        world.stack = stack.stack;
+        // Not `awaitOk`: the ok value is the promise of the job, and an async return would wait for the end of the job.
+        const job = (await service.startPostgres({}))._unsafeUnwrap();
+        await stack.called;
+        return {
+            service,
+            end: async () => {
+                stack.end(null);
+                expect(await job).toBe(true);
+            },
+        };
+    }
+
+    const STEPS = [
+        ["an engine selection", engineSelection],
+        ["a Postgres job", postgresJob],
+    ] as const;
+
+    test.each(STEPS)(
+        "during %s, a change of `runtime` or `postgres` answers 409 `conflict`, writes nothing, and starts no boot attempt",
+        async (_step, start) => {
+            const step = await start();
+            expect(step.service.busy()).toBe(true);
+            const before = readFileSync(env.configPath, "utf8");
+            const boot = heldBoot<unknown>(WAITING);
+            const routes = routesWith({}, boot.boot, step.service);
+
+            for (const body of [
+                { runtime: "podman" },
+                { runtime: null },
+                { postgres: POSTGRES },
+                { runtime: "podman", telemetry: true, embedding: { mode: "off" } },
+            ]) {
+                const response = await routes.request("/settings", json("PATCH", body));
+                expect(response.status).toBe(409);
+                expect(await errorBody(response)).toEqual(BUSY);
+            }
+
+            expect(readFileSync(env.configPath, "utf8")).toBe(before);
+            expect(boot.starts()).toBe(0);
+            await step.end();
+        },
+    );
+
+    test.each(STEPS)("during %s, a change of only `embedding` or `telemetry` answers 200, is written, and starts a boot attempt", async (_step, start) => {
+        const step = await start();
+        const boot = heldBoot<unknown>(WAITING);
+        const routes = routesWith({}, boot.boot, step.service);
+
+        expect((await routes.request("/settings", json("PATCH", { telemetry: true }))).status).toBe(200);
+        expect((await routes.request("/settings", json("PATCH", { embedding: { mode: "off" } }))).status).toBe(200);
+
+        expect(persistedConfig()).toMatchObject({ telemetry: true, embedding: { mode: "off" } });
+        expect(boot.starts()).toBe(2);
+        await step.end();
+    });
+
+    test.each(STEPS)("after the end of %s, a change of `runtime` and `postgres` answers 200", async (_step, start) => {
+        const step = await start();
+        await step.end();
+        expect(step.service.busy()).toBe(false);
+
+        const response = await routesWith({}, heldBoot<unknown>(WAITING).boot, step.service).request(
+            "/settings",
+            json("PATCH", { runtime: "podman", postgres: POSTGRES }),
+        );
+
+        expect(response.status).toBe(200);
+        expect(persistedConfig()).toMatchObject({ runtime: "podman", postgres: { port: 9999, user: "me" } });
     });
 });
 

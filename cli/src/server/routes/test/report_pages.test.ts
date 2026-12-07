@@ -20,7 +20,7 @@ import { signIn } from "../../../test_support/browser_session.ts";
 import { fakeClient } from "../../../test_support/fake_client.ts";
 import { freshDb } from "../../../test_support/db.ts";
 import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
-import { idleBoot, idleLifecycle } from "../../../test_support/server.ts";
+import { idleAppDeps } from "../../../test_support/server.ts";
 import { buildApp } from "../../app.ts";
 import type { ServerEnv } from "../../http.ts";
 import { createPageGrantStore, createSessionPagePublisherFactory, type PageGrantStore } from "../../report_page_grants.ts";
@@ -47,7 +47,7 @@ beforeEach(async () => {
     invalidateWorkspaceRoot();
     now = 1_000_000;
     grants = createPageGrantStore(() => now);
-    app = buildApp({ token: TOKEN, boot: idleBoot(), lifecycle: idleLifecycle(), pageGrants: grants });
+    app = buildApp(idleAppDeps(TOKEN, { pageGrants: grants }));
     // realpath so the paths match the canonical paths of the route (macOS /var -> /private/var).
     home = realpathSync(mkdtempSync(join(tmpdir(), "inflexa-report-pages-")));
     outside = realpathSync(mkdtempSync(join(tmpdir(), "inflexa-report-pages-outside-")));
@@ -512,7 +512,7 @@ describe("POST /api/v1/analyses/:analysisId/report-sessions/:threadId/access", (
             },
             remainingSeconds: (token, analysisId, threadId) => grants.remainingSeconds(token, analysisId, threadId),
         };
-        app = buildApp({ token: TOKEN, boot: idleBoot(), lifecycle: idleLifecycle(), pageGrants: counting });
+        app = buildApp(idleAppDeps(TOKEN, { pageGrants: counting }));
         mkdirSync(join(root, "report-sessions", "empty"), { recursive: true });
         mkdirSync(join(root, "report-sessions", "dir", "index.html"), { recursive: true });
         for (const thread of ["none", "empty", "dir"]) await expectError(await access(thread), 404, "not_found");

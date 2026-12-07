@@ -177,6 +177,35 @@ describe("StatusBar state segment", () => {
         expect(headerStatusOf(READY, "error", 2)).toEqual({ text: `${GLYPHS.cross} error`, tone: "error" });
     });
 
+    test("a server that needs setup says `setup needed`, also with a failed Postgres job, and never that the boot failed", () => {
+        const setup: BootState = { phase: "setup", missing: ["engine", "postgres"], job: null };
+        expect(headerStatusOf(setup, "idle", 0)).toEqual({ text: `${GLYPHS.circleHalf} setup needed`, tone: "warn" });
+        const failedJob: BootState = {
+            phase: "setup",
+            missing: ["postgres"],
+            job: { state: "failed", startedAt: "t0", failedAt: "t1", failedStep: "containers", message: "exit 1", done: [] },
+        };
+        expect(headerStatusOf(failedJob, "idle", 0)).toEqual({ text: `${GLYPHS.circleHalf} setup needed`, tone: "warn" });
+        // The boot wins over a turn and over the background calls.
+        expect(headerStatusOf(setup, "busy", 2).text).toBe(`${GLYPHS.circleHalf} setup needed`);
+    });
+
+    test("a Postgres job that runs names its step, with the underscore as a space", () => {
+        const running = (step: { id: "compose_file" | "images"; startedAt: string } | null): BootState => ({
+            phase: "setup",
+            missing: ["postgres"],
+            job: { state: "running", startedAt: "t0", step, done: [] },
+        });
+        expect(headerStatusOf(running({ id: "compose_file", startedAt: "t0" }), "idle", 0)).toEqual({
+            text: `${GLYPHS.circleHalf} setting up the database: compose file${GLYPHS.ellipsis}`,
+            tone: "warn",
+        });
+        expect(headerStatusOf(running({ id: "images", startedAt: "t0" }), "idle", 0).text).toBe(
+            `${GLYPHS.circleHalf} setting up the database: images${GLYPHS.ellipsis}`,
+        );
+        expect(headerStatusOf(running(null), "idle", 0).text).toBe(`${GLYPHS.circleHalf} setting up the database${GLYPHS.ellipsis}`);
+    });
+
     test("an idle chat on a running server reads ready", () => {
         expect(headerStatusOf(READY, "idle", 0)).toEqual({ text: `${GLYPHS.circle} ready`, tone: "success" });
         expect(headerStatusOf({ phase: "booting" }, "idle", 0)).toEqual({ text: `${GLYPHS.circleHalf} booting${GLYPHS.ellipsis}`, tone: "warn" });

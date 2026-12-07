@@ -9,7 +9,7 @@ import { API_VERSION, type ServerBootState, type ServerDiscovery } from "../api/
 import type { ClientOpts } from "../client/api.ts";
 import { env } from "../lib/env.ts";
 import { ownProcessIdentity } from "../lib/lock.ts";
-import { buildApp } from "../server/app.ts";
+import { buildApp, type AppDeps } from "../server/app.ts";
 import type { ServerBoot } from "../server/boot.ts";
 import type { HarnessRuntime } from "../modules/harness/runtime.ts";
 import type { ServerLifecycle } from "../server/lifecycle.ts";
@@ -18,6 +18,8 @@ import { listen, writeServerDiscovery } from "../server/serve.ts";
 import { ownInstall } from "../modules/update/channel.ts";
 import { assertTestSandbox } from "./sandbox.ts";
 import { freshDb } from "./db.ts";
+import { idleSetup } from "./setup.ts";
+import { createBrowserSessionStore } from "../server/browser_session.ts";
 import { present } from "../lib/present.ts";
 import { describeCause } from "../lib/cause.ts";
 
@@ -44,22 +46,61 @@ export type TestServer = {
  */
 export function idleBoot<R = HarnessRuntime>(): ServerBoot<R> {
     const startedAt = new Date().toISOString();
-    const state: ServerBootState = {
+    return heldBoot<R>({
         version: "0.0.0-test",
         apiVersion: API_VERSION,
         startedAt,
         phase: "starting",
         boot: { attemptStartedAt: startedAt, step: null, done: [] },
+    }).boot;
+}
+
+/** A boot that holds `state` and counts the calls of `start`. A test of a route that reads the phase gives the phase it wants. */
+export function heldBoot<R = HarnessRuntime>(state: ServerBootState): { boot: ServerBoot<R>; starts: () => number } {
+    let starts = 0;
+    return {
+        boot: {
+            state: () => state,
+            runtime: () => null,
+            start: () => {
+                starts += 1;
+                return Promise.resolve();
+            },
+        },
+        starts: () => starts,
     };
-    return { state: () => state, runtime: () => null, start: () => Promise.resolve() };
+}
+
+/**
+ * The {@link AppDeps} of an app test that does not exercise the boot, the stop, or the setup: an idle boot, an idle
+ * lifecycle, a gate that passes, and new stores. `over` replaces the parts that a test steers.
+ */
+export function idleAppDeps(token: string, over: Partial<AppDeps> = {}): AppDeps {
+    return {
+        token,
+        lifecycle: idleLifecycle(),
+        boot: idleBoot(),
+        pageGrants: createPageGrantStore(),
+        setup: idleSetup(),
+        sessions: createBrowserSessionStore(),
+        ...over,
+    };
 }
 
 /**
  * A lifecycle that never stops the process: the test process must outlive each request. It accepts a stop
- * request and records nothing. A test of the stop builds its own lifecycle (server/test/lifecycle.test.ts).
+ * request and a restart request, and records nothing. A test of the stop builds its own lifecycle
+ * (server/test/lifecycle.test.ts).
  */
 export function idleLifecycle(): ServerLifecycle {
-    return { requestShutdown: (mode) => ({ mode, activeTurns: 0 }), stopping: () => null, stopForSignal: () => undefined, stoppedBySignal: () => false };
+    return {
+        requestShutdown: (mode) => ({ mode, activeTurns: 0 }),
+        requestRestart: (mode) => ok({ mode, activeTurns: 0 }),
+        stopping: () => null,
+        stopForSignal: () => undefined,
+        stoppedBySignal: () => false,
+        restarting: () => false,
+    };
 }
 
 /**
@@ -86,7 +127,7 @@ export function startTestServer(opts: { boot?: ServerBoot } = {}): TestServer {
     const boot = opts.boot ?? idleBoot();
 
     // Test support fails loudly: a test with no server has nothing to run against.
-    const server = listen(buildApp({ token, boot, lifecycle: idleLifecycle(), pageGrants: createPageGrantStore() }), 0).match(
+    const server = listen(buildApp(idleAppDeps(token, { boot })), 0).match(
         (s) => s,
         (e) => {
             throw new Error(`startTestServer: could not bind a free port: ${describeCause(e.cause)}`);

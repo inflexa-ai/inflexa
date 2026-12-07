@@ -39,17 +39,61 @@ import { awaitOk } from "../../../test_support/result.ts";
 import { parsedJson } from "../../../test_support/json.ts";
 import { runStackChild, srcPath } from "../../../test_support/stack_child.ts";
 import { describeCause } from "../../../lib/cause.ts";
+import { present } from "../../../lib/present.ts";
 
-/** Undoes the two escapes of `escapeYaml` (`\\"` and `\\\\`) in one left-to-right pass, as a YAML parser does. */
-function unescapeYaml(text: string): string {
+/**
+ * True for a character that a YAML reader of compose folds or refuses when it is raw in a double-quoted scalar: a C0 or
+ * C1 control character, DEL, the line separator, the paragraph separator, U+FFFE, or U+FFFF.
+ */
+function isUnsafeRaw(ch: string): boolean {
+    const code = ch.charCodeAt(0);
+    return code < 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029 || code === 0xfffe || code === 0xffff;
+}
+
+function codePointName(ch: string): string {
+    return `U+${ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}`;
+}
+
+/** Each raw character of `yaml` that {@link isUnsafeRaw} names, but the LF that ends a line, as `U+XXXX`. */
+function rawControls(yaml: string): string[] {
+    const found: string[] = [];
+    for (let at = 0; at < yaml.length; at++) {
+        if (isUnsafeRaw(yaml.charAt(at)) && yaml.charAt(at) !== "\n") found.push(codePointName(yaml.charAt(at)));
+    }
+    return found;
+}
+
+/** `text` with each character that {@link isUnsafeRaw} names as `<U+XXXX>`, thus the diff of a failed assertion shows it. */
+function visible(text: string): string {
     let out = "";
     for (let at = 0; at < text.length; at++) {
+        const ch = text.charAt(at);
+        out += isUnsafeRaw(ch) ? `<${codePointName(ch)}>` : ch;
+    }
+    return out;
+}
+
+/** The text between the quotation marks of `key` of the Postgres environment in `yaml`, as the file holds it. */
+function postgresScalar(yaml: string, key: "POSTGRES_DB" | "POSTGRES_USER" | "POSTGRES_PASSWORD"): string {
+    const prefix = `      ${key}: "`;
+    const line = present(
+        yaml.split("\n").find((l) => l.startsWith(prefix)),
+        `the ${key} line`,
+    );
+    return line.slice(prefix.length, -1);
+}
+
+/** Undoes the escapes that a host path of these tests holds (`\\`, `\"`, and the `$$` of compose) in one left-to-right pass. */
+function unescapePath(text: string): string {
+    let out = "";
+    for (let at = 0; at < text.length; at++) {
+        const ch = text.charAt(at);
         const next = text.charAt(at + 1);
-        if (text.charAt(at) === "\\" && (next === '"' || next === "\\")) {
+        if ((ch === "\\" && (next === '"' || next === "\\")) || (ch === "$" && next === "$")) {
             out += next;
             at++;
         } else {
-            out += text.charAt(at);
+            out += ch;
         }
     }
     return out;
@@ -81,12 +125,11 @@ function isDatedDigestPin(reference: string): boolean {
 }
 
 /**
- * Every absolute host path bound as a volume in a generated compose file, read back as the YAML parser
- * would give it. A volume scalar is `"<host>:<container>"`. The container path is absolute and holds no
- * `:`, so the LAST `:/` splits the two — a drive letter (`C:\`) never matches it, and a port mapping
- * (`127.0.0.1:8432:5432`) has none. The scalar is matched up to the last `"` of the line, because an
- * escaped quotation mark can sit inside it. A named volume's source is a bare name, not an absolute
- * path, so the final filter drops it: a named volume is not a bind mount.
+ * Every absolute host path bound as a volume in a generated compose file, read back with {@link unescapePath}. A
+ * volume scalar is `"<host>:<container>"`. The container path is absolute and holds no `:`, so the LAST `:/` splits
+ * the two — a drive letter (`C:\`) never matches it, and a port mapping (`127.0.0.1:8432:5432`) has none. The scalar
+ * is matched up to the last `"` of the line, because an escaped quotation mark can sit inside it. A named volume's
+ * source is a bare name, not an absolute path, so the final filter drops it: a named volume is not a bind mount.
  */
 function bindMountHosts(yaml: string): string[] {
     const hosts: string[] = [];
@@ -98,8 +141,7 @@ function bindMountHosts(yaml: string): string[] {
         const value = quoted.slice(1, -1);
         const split = value.lastIndexOf(":/");
         if (split === -1) continue;
-        // Undo escapeYaml's two escapes in one left-to-right pass, as a YAML parser does.
-        const host = unescapeYaml(value.slice(0, split));
+        const host = unescapePath(value.slice(0, split));
         if (host.startsWith("/") || isWindowsDrivePath(host)) hosts.push(host);
     }
     return hosts;
@@ -154,6 +196,74 @@ describe("host paths in the compose file", () => {
         expect(yaml).toContain(`      - "${env.cliproxyAuthDir}:/root/.cli-proxy-api"\n`);
         expect(yaml).toContain(`      - "${env.postgresDataDir}:/var/lib/postgresql"\n`);
         expect(yaml).toContain(`      - "${env.searxngSettingsPath}:/etc/searxng/settings.yml:ro"\n`);
+    });
+});
+
+describe("the escape of a value in the compose file", () => {
+    function withPassword(password: string): string {
+        return generateComposeFile({ ...resolvePostgresConfig(), password }, "direct", quotedPosixHost);
+    }
+
+    function ch(code: number): string {
+        return String.fromCodePoint(code);
+    }
+
+    test("each escape class gives its exact text in the double-quoted scalar of the Postgres password", () => {
+        const table: [string, string][] = [
+            ["inflexa", "inflexa"],
+            [`caf${ch(0xe9)} ${ch(0x1f600)}`, `caf${ch(0xe9)} ${ch(0x1f600)}`],
+            ["a\\b", "a\\\\b"],
+            ['a"b', 'a\\"b'],
+            ["pa$word", "pa$$word"],
+            ["pa${word}", "pa$${word}"],
+            ["pa$$word", "pa$$$$word"],
+            ["a\nb", "a\\nb"],
+            ["a\rb", "a\\x0db"],
+            ["a\tb", "a\\x09b"],
+            ["a\x01b", "a\\x01b"],
+            ["a\x1fb", "a\\x1fb"],
+            ["a\x7fb", "a\\x7fb"],
+            [`a${ch(0x80)}b`, "a\\x80b"],
+            [`a${ch(0x85)}b`, "a\\x85b"],
+            [`a${ch(0x9f)}b`, "a\\x9fb"],
+            [`a${ch(0x2028)}b`, "a\\Lb"],
+            [`a${ch(0x2029)}b`, "a\\Pb"],
+            [`a${ch(0xfffe)}b`, "a\\ufffeb"],
+            [`a${ch(0xffff)}b`, "a\\uffffb"],
+        ];
+        expect(table.map(([value]) => visible(postgresScalar(withPassword(value), "POSTGRES_PASSWORD")))).toEqual(table.map(([, text]) => text));
+    });
+
+    test("no value of a character that a YAML reader folds or refuses puts that character raw in the file", () => {
+        // NUL is not in the sweep: the setup answers refuse it.
+        const codes = [
+            ...Array.from({ length: 0x1f }, (_, index) => index + 1),
+            ...Array.from({ length: 0x21 }, (_, index) => index + 0x7f),
+            0x2028,
+            0x2029,
+            0xfffe,
+            0xffff,
+        ];
+        expect(codes.flatMap((code) => rawControls(withPassword(`a${ch(code)}b`)))).toEqual([]);
+    });
+
+    test("a `$` in the database, the user, and each host path is written as `$$`, the escape of compose for one `$`", () => {
+        const dollarHost: ComposeHost = {
+            platform: "linux",
+            cliproxyConfigPath: "/home/da$na/.local/share/inflexa/cliproxy/config.yaml",
+            cliproxyAuthDir: "/home/da$na/.local/share/inflexa/cliproxy/auth",
+            postgresDataDir: "/home/da$na/.local/share/inflexa/postgres",
+            searxngSettingsPath: "/home/da$na/.local/share/inflexa/searxng/settings.yml",
+        };
+        const yaml = generateComposeFile({ ...resolvePostgresConfig(), database: "in$db", user: "us$er" }, "cliproxy", dollarHost);
+        expect([postgresScalar(yaml, "POSTGRES_DB"), postgresScalar(yaml, "POSTGRES_USER")]).toEqual(["in$$db", "us$$er"]);
+        expect(yaml).toContain('      - "/home/da$$na/.local/share/inflexa/postgres:/var/lib/postgresql"\n');
+        expect(bindMountHosts(yaml)).toEqual([
+            dollarHost.cliproxyConfigPath,
+            dollarHost.cliproxyAuthDir,
+            dollarHost.postgresDataDir,
+            dollarHost.searxngSettingsPath,
+        ]);
     });
 });
 
@@ -375,6 +485,11 @@ describe("compose regeneration on mode drift", () => {
         const regenerated = readFileSync(composeFilePath, "utf8");
         expect(regenerated).toContain(`${PROXY_CONTAINER_NAME}:`);
         expect(regenerated).toContain(`${POSTGRES_CONTAINER_NAME}:`);
+    });
+
+    test("the compose file that the write makes for the Postgres password `pa$word` holds `pa$$word` (scenario: A password with a dollar sign)", () => {
+        writeComposeFile({ ...resolvePostgresConfig(), password: "pa$word" }, "direct")._unsafeUnwrap();
+        expect(readFileSync(composeFilePath, "utf8")).toContain('\n      POSTGRES_PASSWORD: "pa$$word"\n');
     });
 
     // The umask of the runner decides the mode of a file that the write makes without a mode. A umask of 077 alone gives

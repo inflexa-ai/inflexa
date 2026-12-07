@@ -21,6 +21,32 @@ export function srcPath(relative: string): string {
     return join(import.meta.dir, "..", relative);
 }
 
+/** A port of `127.0.0.1` that no process holds at the time of the call: the OS gives a free one, and the probe lets it go. */
+export function freeLocalPort(): number {
+    const listener = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data: () => undefined } });
+    const port = listener.port;
+    listener.stop(true);
+    return port;
+}
+
+/**
+ * The environment of a child of a test, over a bare environment: its home, its data home, and its config home are in
+ * `home`, and the `NODE_ENV` and the sandbox marker satisfy the data-loss guard of `lib/env.ts` with `home`. `vars` comes
+ * last, thus it can set a stack variable. Give the child `home` as its working directory too, so that Bun loads no
+ * `cli/.env` for it.
+ */
+export function stackChildEnv(home: string, vars: Record<string, string>): Record<string, string> {
+    return {
+        PATH: Bun.env.PATH ?? "",
+        HOME: home,
+        XDG_DATA_HOME: join(home, "data"),
+        XDG_CONFIG_HOME: join(home, "config"),
+        NODE_ENV: "test",
+        INFLEXA_TEST_SANDBOX: home,
+        ...vars,
+    };
+}
+
 /**
  * Run `script` in a child Bun process whose environment holds only `opts.vars`, so a test can set the variables
  * that `lib/env.ts` freezes at import (the stack ports and the stack name).
@@ -45,15 +71,7 @@ export async function runStackChild(script: string, opts: StackChildOpts): Promi
         const errPath = join(home, "child.stderr");
         const proc = Bun.spawn([process.execPath, "-e", script], {
             cwd: home,
-            env: {
-                PATH: Bun.env.PATH ?? "",
-                HOME: home,
-                XDG_DATA_HOME: join(home, "data"),
-                XDG_CONFIG_HOME: join(home, "config"),
-                NODE_ENV: "test",
-                INFLEXA_TEST_SANDBOX: home,
-                ...opts.vars,
-            },
+            env: stackChildEnv(home, opts.vars),
             stdin: "ignore",
             stdout: Bun.file(outPath),
             stderr: Bun.file(errPath),

@@ -1,0 +1,257 @@
+import { existsSync } from "node:fs";
+
+import { err, ok, type Result } from "neverthrow";
+
+import type { PostgresSettings } from "../api/machine.ts";
+import type {
+    ConnectionSetup,
+    EmbeddingSetup,
+    EngineProbe,
+    EngineSetup,
+    PostgresJob,
+    PostgresSetup,
+    PostgresStepDone,
+    PostgresStepId,
+    PostgresStepRunning,
+    SetupPostgresRequest,
+    SetupStepId,
+} from "../api/setup.ts";
+import { describeCause } from "../lib/cause.ts";
+import { readConfig, selectedRuntime, type ConfigError } from "../lib/config.ts";
+import { ensureReady, runtimeIds, runtimes, type ContainerRuntime, type ContainerRuntimeId, type EngineNotReadyError } from "../lib/container.ts";
+import { env } from "../lib/env.ts";
+import { getLogger } from "../lib/log.ts";
+import { resolveEmbedder } from "../modules/embedding/resolve.ts";
+import { resolveModelConnection } from "../modules/harness/config.ts";
+import type { ConnectionMode } from "../modules/infra/compose.ts";
+import type { PostgresConnection } from "../modules/infra/postgres_types.ts";
+import {
+    hasProviderCredential,
+    provisionPostgresStack,
+    savePostgresAnswers,
+    selectEngine,
+    type EngineRefusal,
+    type PostgresStackOpts,
+    type PostgresStepFault,
+} from "../modules/infra/setup.ts";
+import { postgresSettings } from "../modules/infra/postgres.ts";
+
+/** The mode and the vendor of the model connection, and whether its `models` block is not valid. */
+export type SetupConnection = { readonly mode: ConnectionMode; readonly provider: string; readonly invalid: boolean };
+
+const POSTGRES_BUSY = "A Postgres setup job runs. Wait for its end.";
+
+/** What the setup service reads and runs. Tests replace each one, because a real probe spawns the engine. */
+export type SetupServiceOpts = {
+    /** The runtime of the config, or `null` when none is selected. */
+    readonly selectedRuntime: () => ContainerRuntime | null;
+    /** Whether the engine `rt` answers. */
+    readonly probeEngine: (rt: ContainerRuntime) => Promise<Result<void, EngineNotReadyError>>;
+    /** Whether the compose file of the stack exists. */
+    readonly composeFileExists: () => boolean;
+    readonly connection: () => SetupConnection;
+    /** The embedder of the config, resolved the same way as the boot resolves it. */
+    readonly embedding: () => EmbeddingSetup;
+    /** Whether a provider credential file of the proxy exists. */
+    readonly hasProviderCredential: () => Promise<boolean>;
+    readonly postgresSettings: () => PostgresSettings;
+    readonly selectEngine: (rt: ContainerRuntime) => Promise<Result<void, EngineRefusal | ConfigError>>;
+    readonly savePostgres: (answered: SetupPostgresRequest) => Promise<Result<PostgresConnection, ConfigError>>;
+    readonly provisionStack: (
+        rt: ContainerRuntime,
+        mode: ConnectionMode,
+        conn: PostgresConnection,
+        opts: PostgresStackOpts,
+    ) => Promise<Result<void, PostgresStepFault>>;
+    readonly now: () => Date;
+};
+
+/** The production {@link SetupServiceOpts}. */
+export const DEFAULT_SETUP_SERVICE_OPTS: SetupServiceOpts = {
+    selectedRuntime,
+    probeEngine: ensureReady,
+    composeFileExists: () => existsSync(env.composeFilePath),
+    connection: () => {
+        const connection = resolveModelConnection();
+        return { mode: connection.mode, provider: connection.provider, invalid: connection.configError !== undefined };
+    },
+    hasProviderCredential: () => hasProviderCredential(env.cliproxyAuthDir),
+    embedding: () => {
+        const config = readConfig();
+        return resolveEmbedder(config).match(
+            (): EmbeddingSetup => ({ mode: config.embedding.mode, ready: true, reason: null, message: null }),
+            (error): EmbeddingSetup => ({ mode: config.embedding.mode, ready: false, reason: "not_configured", message: error.message }),
+        );
+    },
+    postgresSettings: () => postgresSettings(),
+    selectEngine,
+    savePostgres: savePostgresAnswers,
+    provisionStack: provisionPostgresStack,
+    now: () => new Date(),
+};
+
+/** Why the setup service refuses a step in the state of the machine. Each one is a 409 `conflict` with the message. */
+export type SetupRefusal = { readonly type: "refused"; readonly message: string };
+
+/** The step of the Postgres job that failed, and why. */
+type JobFault = { readonly step: PostgresStepId; readonly message: string };
+
+/** The setup model of one server process: the gate of the boot, the status reads, and the setup steps. */
+export type SetupService = {
+    /**
+     * The missing setup steps, in the setup order. It writes nothing. An engine selection that runs counts as a missing
+     * `engine`. A Postgres job that runs counts as a missing `postgres`. A job that failed leaves the compose file to the
+     * boot: a boot request then runs the same compose steps, and a fault fails the boot with its message.
+     */
+    missing(): Promise<SetupStepId[]>;
+    /** The last Postgres job of this process, or `null` when none ran. */
+    postgresJob(): PostgresJob | null;
+    /** The selected engine, and a probe of each engine. */
+    engine(): Promise<EngineSetup>;
+    postgres(): PostgresSetup;
+    connection(): Promise<ConnectionSetup>;
+    embedding(): EmbeddingSetup;
+    /** True while an engine selection or a Postgres job runs: the engine and the Postgres settings are in use then. */
+    busy(): boolean;
+    /** Select the engine `id`, with the rule of an answered `--runtime`. */
+    selectEngine(id: ContainerRuntimeId): Promise<Result<EngineSetup, SetupRefusal | EngineRefusal | ConfigError>>;
+    /**
+     * Save `answered` and start a Postgres job in the background. The ok value settles when the job ends, with true for
+     * a job that succeeded. A refusal starts no job.
+     */
+    startPostgres(answered: SetupPostgresRequest): Promise<Result<Promise<boolean>, SetupRefusal>>;
+};
+
+/** Make the setup service of one server process. */
+export function createSetupService(opts: SetupServiceOpts = DEFAULT_SETUP_SERVICE_OPTS): SetupService {
+    let job: PostgresJob | null = null;
+    // True from the first check of a Postgres request to the end of its job. It closes the window of the engine probe,
+    // in which `job` does not show the new job yet.
+    let postgresBusy = false;
+    // True while an engine selection probes and saves. The gate counts `engine` missing then, thus a boot attempt that
+    // starts in that window ends in `setup_required` and does not run on the engine that the selection replaces.
+    let engineBusy = false;
+
+    /** The selected engine when it answers, else `null`. The Postgres job needs it. */
+    async function selectedEngineAnswers(): Promise<ContainerRuntime | null> {
+        const rt = opts.selectedRuntime();
+        if (rt === null) return null;
+        return (await opts.probeEngine(rt)).isOk() ? rt : null;
+    }
+
+    /**
+     * Whether the gate passes the AI connection. A `models` block that is not valid resolves to the `cliproxy` default
+     * with a config error, and it passes: the boot fails on it with `model_connection_invalid`, which names the block.
+     */
+    async function connectionReady(connection: SetupConnection): Promise<boolean> {
+        return connection.mode === "direct" || connection.invalid || (await opts.hasProviderCredential());
+    }
+
+    async function engine(): Promise<EngineSetup> {
+        const selected = opts.selectedRuntime();
+        const engines = await Promise.all(
+            runtimeIds.map(async (id): Promise<EngineProbe> => {
+                const rt = runtimes[id];
+                const probe = await opts.probeEngine(rt);
+                return probe.match(
+                    (): EngineProbe => ({ id, label: rt.label, ready: true, reason: null, message: null }),
+                    (error): EngineProbe => ({ id, label: rt.label, ready: false, reason: error.reason, message: error.message }),
+                );
+            }),
+        );
+        return { selected: selected?.id ?? null, ready: engines.some((probe) => probe.id === selected?.id && probe.ready), engines };
+    }
+
+    function postgres(): PostgresSetup {
+        return { provisioned: opts.composeFileExists(), settings: opts.postgresSettings(), job };
+    }
+
+    /** Run the Postgres job that `startPostgres` claimed, and keep its state in `job`. */
+    async function runPostgres(rt: ContainerRuntime, answered: SetupPostgresRequest): Promise<boolean> {
+        const startedAt = opts.now().toISOString();
+        const running: Extract<PostgresJob, { state: "running" }> = { state: "running", startedAt, step: null, done: [] };
+        job = running;
+        const onStep = (id: PostgresStepRunning["id"]): void => {
+            const at = opts.now().toISOString();
+            if (running.step !== null) running.done.push({ id: running.step.id, startedAt: running.step.startedAt, endedAt: at });
+            running.step = { id, startedAt: at };
+        };
+        const finish = (fault: JobFault | null): boolean => {
+            const at = opts.now().toISOString();
+            const done: PostgresStepDone[] = running.step === null ? running.done : [...running.done, { ...running.step, endedAt: at }];
+            if (fault === null) {
+                job = { state: "succeeded", startedAt, endedAt: at, done };
+                return true;
+            }
+            // The failed step did not end, thus it is not in `done`.
+            job = { state: "failed", startedAt, failedAt: at, failedStep: fault.step, message: fault.message, done: running.done };
+            return false;
+        };
+        try {
+            onStep("settings");
+            const conn = await opts.savePostgres(answered);
+            if (conn.isErr()) return finish({ step: "settings", message: `Could not save the Postgres settings: ${conn.error.type}.` });
+            const stack = await opts.provisionStack(rt, opts.connection().mode, conn.value, {
+                force: false,
+                start: true,
+                onStep,
+                onPullProgress: (progress) => {
+                    if (running.step?.id === "images") running.step.progress = progress;
+                },
+            });
+            return finish(stack.isErr() ? stack.error : null);
+        } catch (cause) {
+            // Each step gives a Result, thus a throw is a fault that nobody expects. The job must not stay `running`.
+            getLogger("server").error({ err: cause }, "a Postgres setup job failed");
+            return finish({ step: running.step?.id ?? "settings", message: describeCause(cause) });
+        } finally {
+            postgresBusy = false;
+        }
+    }
+
+    return {
+        async missing() {
+            const missing: SetupStepId[] = [];
+            // No probe: a selected engine that does not answer fails the boot with `infra_unready`, which keeps the
+            // remedy of an existing installation, and the gate spawns no process.
+            if (engineBusy || opts.selectedRuntime() === null) missing.push("engine");
+            if (postgresBusy || !opts.composeFileExists()) missing.push("postgres");
+            if (!(await connectionReady(opts.connection()))) missing.push("connection");
+            if (!opts.embedding().ready) missing.push("embedding");
+            return missing;
+        },
+        postgresJob: () => job,
+        busy: () => engineBusy || postgresBusy,
+        engine,
+        embedding: () => opts.embedding(),
+        postgres,
+        async connection() {
+            const connection = opts.connection();
+            return { mode: connection.mode, provider: connection.provider, ready: await connectionReady(connection) };
+        },
+        async selectEngine(id) {
+            if (postgresBusy) return err({ type: "refused", message: POSTGRES_BUSY });
+            if (engineBusy) return err({ type: "refused", message: "An engine selection runs. Wait for its end." });
+            engineBusy = true;
+            const selected = await opts.selectEngine(runtimes[id]).finally(() => {
+                engineBusy = false;
+            });
+            if (selected.isErr()) return err(selected.error);
+            return ok(await engine());
+        },
+        async startPostgres(answered) {
+            if (postgresBusy) return err({ type: "refused", message: POSTGRES_BUSY });
+            if (engineBusy) return err({ type: "refused", message: "An engine selection runs. Wait for its end." });
+            postgresBusy = true;
+            let rt: ContainerRuntime | null = null;
+            try {
+                rt = await selectedEngineAnswers();
+            } finally {
+                // A probe that throws (a spawn that fails) must not keep the flag: the gate would report `postgres` until a restart.
+                if (rt === null) postgresBusy = false;
+            }
+            if (rt === null) return err({ type: "refused", message: "Select a container engine that answers first." });
+            return ok(runPostgres(rt, answered));
+        },
+    };
+}

@@ -148,6 +148,11 @@ export function stopForSignal(exitCode: number): void {
     signalStop(exitCode);
 }
 
+/** True after a shutdown started: its hooks run, and the process exits at their end. */
+export function shutdownStarted(): boolean {
+    return shuttingDown;
+}
+
 /** Async cleanup hooks registered by modules (e.g. provenance flush). Runs alongside log/telemetry flush. */
 const asyncHooks: (() => Promise<void>)[] = [];
 

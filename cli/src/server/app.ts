@@ -9,10 +9,11 @@ import { isAsciiDigits } from "../lib/text.ts";
 import { createCustomizationService, defaultCustomizationOpts } from "../modules/customization/service.ts";
 import { createLicenseGate, type LicenseGateOpts } from "../modules/license/gate.ts";
 import type { ServerBoot } from "./boot.ts";
-import { createBrowserSessionStore, SIGN_IN_AGAIN_MESSAGE, SIGN_IN_PATH, sessionCookieName, type BrowserSessionStore } from "./browser_session.ts";
+import { SIGN_IN_AGAIN_MESSAGE, SIGN_IN_PATH, sessionCookieName, type BrowserSessionStore } from "./browser_session.ts";
 import { apiError, listenerPort, loggedPath, type ServerEnv } from "./http.ts";
 import type { ServerLifecycle } from "./lifecycle.ts";
 import type { PageGrantStore } from "./report_page_grants.ts";
+import type { SetupService } from "./setup.ts";
 import { analysisGuard } from "./analysis_guard.ts";
 import { analysisCollectionRoutes, analysisRoutes, DEFAULT_ANALYSIS_LIST_OPTS, DEFAULT_ANALYSIS_ROUTE_OPTS } from "./routes/analyses.ts";
 import { anchorRoutes, DEFAULT_ANCHOR_ROUTE_OPTS } from "./routes/anchors.ts";
@@ -31,6 +32,7 @@ import { provenanceRoutes } from "./routes/provenance.ts";
 import { reportPageRoutes, reportSessionAccessRoutes } from "./routes/report_pages.ts";
 import { DEFAULT_RUN_ROUTES_OPTS, runRoutes } from "./routes/runs.ts";
 import { serverRoutes } from "./routes/server.ts";
+import { setupRoutes } from "./routes/setup.ts";
 import { farmLinkRoutes, storeRoutes } from "./routes/store.ts";
 import { usageRoutes } from "./routes/usage.ts";
 
@@ -42,16 +44,19 @@ export type AppDeps = {
     readonly lifecycle: ServerLifecycle;
     /** The page grants of the report sessions. The one store of the process: the publisher of the runtime mints into it. */
     readonly pageGrants: PageGrantStore;
+    /** The setup model of the server: the same service that the boot reads its setup gate from. */
+    readonly setup: SetupService;
+    /** The browser sessions of the server. A restart hands their digests to the successor. */
+    readonly sessions: BrowserSessionStore;
 };
 
-/** The clock of the browser sign-in store, and the license gate of the GUI, in {@link buildApp}. A test replaces each one. */
+/** The license gate of the GUI in {@link buildApp}. A test replaces it. */
 export type AppOpts = {
-    readonly now: () => number;
     readonly license: LicenseGateOpts;
 };
 
 /** The production {@link AppOpts}. */
-export const DEFAULT_APP_OPTS: AppOpts = { now: Date.now, license: DEFAULT_LICENSE_GATE_OPTS };
+export const DEFAULT_APP_OPTS: AppOpts = { license: DEFAULT_LICENSE_GATE_OPTS };
 
 /**
  * The HTTP app of the local server: the Host and Origin check on each path, the credential check on each `/api/`
@@ -61,15 +66,16 @@ export const DEFAULT_APP_OPTS: AppOpts = { now: Date.now, license: DEFAULT_LICEN
 export function buildApp(deps: AppDeps, opts: AppOpts = DEFAULT_APP_OPTS): Hono<ServerEnv> {
     const app = new Hono<ServerEnv>();
     app.use("*", hostOriginGuard());
-    const sessions = createBrowserSessionStore(opts.now);
+    const sessions = deps.sessions;
     const license = createLicenseGate({ hasSessions: () => sessions.count() > 0, endSessions: () => sessions.clear() }, opts.license);
     app.use("/api/*", credentialAuth(deps.token, sessions));
     app.route(SIGN_IN_PATH, browserSessionRoutes(sessions));
     app.route("/api/v1/license", licenseRoutes(license));
     app.route("/api/v1/server", serverRoutes(deps.boot, deps.lifecycle));
+    app.route("/api/v1/setup", setupRoutes(deps.boot, deps.setup, license));
     app.route("/api/v1/fs", fsRoutes(deps.boot));
     app.route("/api/v1/projects", projectRoutes());
-    app.route("/api/v1", machineRoutes());
+    app.route("/api/v1", machineRoutes(deps.boot, deps.setup));
     app.route("/api/v1", storeRoutes());
     // The MCP connections live in the runtime, thus a server that is still booting reports no start failure.
     const mcpFailures = (): ReadonlyMap<string, McpServerFailure> => deps.boot.runtime()?.mcpServerFailures() ?? new Map();

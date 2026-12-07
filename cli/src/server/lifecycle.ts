@@ -1,4 +1,7 @@
+import { err, ok, type Result } from "neverthrow";
+
 import { SHUTDOWN_DRAIN_LIMIT_MS, type ShutdownAccepted, type ShutdownMode } from "../api/server.ts";
+import type { FsError } from "../lib/fs.ts";
 import { abortRunningTurns, refuseNewTurns, runningTurnCount, whenNoRunningTurns } from "./turns.ts";
 
 /**
@@ -14,6 +17,12 @@ export type ServerLifecycle = {
      * nothing and gives the mode of the first.
      */
     requestShutdown(mode: ShutdownMode): ShutdownAccepted;
+    /**
+     * Start the successor process of the server, then start the stop in `mode`. During a stop it starts no successor and
+     * gives the mode of that stop. A successor that does not start gives its cause, and the server does not stop. A stop
+     * request or a signal during the restart ends the successor.
+     */
+    requestRestart(mode: ShutdownMode): Result<ShutdownAccepted, FsError>;
     /** The mode of the stop in progress, or `null` while the server runs. */
     stopping(): ShutdownMode | null;
     /**
@@ -23,6 +32,8 @@ export type ServerLifecycle = {
     stopForSignal(exitCode: number): void;
     /** True when a signal started the stop in progress. */
     stoppedBySignal(): boolean;
+    /** True when the stop in progress is a restart whose successor waits for the exit, and no stop cancelled it. */
+    restarting(): boolean;
 };
 
 /** The turn registry, the clock, and the process exit of a stop. Tests replace each one. */
@@ -40,10 +51,21 @@ export type ServerLifecycleOpts = {
      * that a client asked for, and the conventional 128 + signal number for a signal.
      */
     readonly exit: (code: number) => Promise<unknown>;
+    /**
+     * Start the successor of a restart, which waits for the exit of this process, and give its end. Real: a detached
+     * `inflexa server start`, which a SIGTERM ends while it waits.
+     */
+    readonly startSuccessor: () => Result<Successor, FsError>;
 };
 
-/** The production {@link ServerLifecycleOpts}, without the process exit, which the composition root supplies. */
-export const DEFAULT_SERVER_LIFECYCLE_OPTS: Omit<ServerLifecycleOpts, "exit"> = {
+/** The successor process of a restart, as the stop holder sees it. */
+export type Successor = {
+    /** End the successor: a stop or a signal during the restart cancels the restart. */
+    readonly end: () => void;
+};
+
+/** The production {@link ServerLifecycleOpts}, without the process exit and the successor start, which the composition root supplies. */
+export const DEFAULT_SERVER_LIFECYCLE_OPTS: Omit<ServerLifecycleOpts, "exit" | "startSuccessor"> = {
     drainLimitMs: SHUTDOWN_DRAIN_LIMIT_MS,
     abortGraceMs: ABORT_GRACE_MS,
     refuseNewTurns,
@@ -61,8 +83,18 @@ export const DEFAULT_SERVER_LIFECYCLE_OPTS: Omit<ServerLifecycleOpts, "exit"> = 
 export function createServerLifecycle(opts: ServerLifecycleOpts): ServerLifecycle {
     let current: ShutdownMode | null = null;
     let bySignal = false;
+    let successor: Successor | null = null;
+
+    /** A stop request or a signal during a restart: the person asked for a stop, thus no successor may start. */
+    function cancelRestart(): void {
+        successor?.end();
+        successor = null;
+    }
 
     async function stop(mode: ShutdownMode, exitCode: number): Promise<void> {
+        // The stop starts after the response of the request that asked for it leaves. With no runtime and no turn, the
+        // exit hooks end within the microtasks of that request, and the process would exit before the response.
+        await opts.sleep(0);
         if (mode === "drain") await Promise.race([opts.whenNoRunningTurns(), opts.sleep(opts.drainLimitMs)]);
         opts.abortRunningTurns();
         await Promise.race([opts.whenNoRunningTurns(), opts.sleep(opts.abortGraceMs)]);
@@ -79,11 +111,22 @@ export function createServerLifecycle(opts: ServerLifecycleOpts): ServerLifecycl
 
     return {
         requestShutdown(mode) {
-            if (current !== null) return { mode: current, activeTurns: opts.runningTurnCount() };
+            if (current !== null) {
+                cancelRestart();
+                return { mode: current, activeTurns: opts.runningTurnCount() };
+            }
             return start(mode, 0);
+        },
+        requestRestart(mode) {
+            if (current !== null) return ok({ mode: current, activeTurns: opts.runningTurnCount() });
+            const started = opts.startSuccessor();
+            if (started.isErr()) return err(started.error);
+            successor = started.value;
+            return ok(start(mode, 0));
         },
         stopping: () => current,
         stopForSignal(exitCode) {
+            cancelRestart();
             if (current !== null) {
                 void opts.exit(exitCode);
                 return;
@@ -92,5 +135,6 @@ export function createServerLifecycle(opts: ServerLifecycleOpts): ServerLifecycl
             start("now", exitCode);
         },
         stoppedBySignal: () => bySignal,
+        restarting: () => successor !== null,
     };
 }

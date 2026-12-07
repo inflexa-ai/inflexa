@@ -4,8 +4,10 @@ import { Result, type ResultAsync } from "neverthrow";
 
 import type { AgentEffort, AgentList, AgentName, AgentSelection } from "../../api/machine.ts";
 import { API_VERSION, SIGN_IN_REQUIRED, type ServerConnection, type ServerDiscovery, type ServerState } from "../../api/server.ts";
+import type { PostgresJob, SetupStepId } from "../../api/setup.ts";
 import { describeClientError, readServerDiscovery, type ClientError } from "../../client/api.ts";
-import { fetchAgents } from "../../client/machine.ts";
+import { fetchAgents, fetchSettings, updateSettings } from "../../client/machine.ts";
+import { selectSetupEngine, startPostgresSetup } from "../../client/setup.ts";
 import {
     DEFAULT_ENSURE_SERVER_OPTS,
     describeServerError,
@@ -15,6 +17,7 @@ import {
     startDetachedServer,
 } from "../../client/server.ts";
 import { describeCause } from "../../lib/cause.ts";
+import type { ContainerRuntimeId } from "../../lib/container.ts";
 import { env } from "../../lib/env.ts";
 import { selfInvocation } from "../../lib/self_invocation.ts";
 import { notify } from "./notice.ts";
@@ -31,6 +34,8 @@ import { chatStatus } from "./status.ts";
  * - `booting` — the server is `starting`; the input is gated and the animation renders;
  * - `ready` — the server runtime is ready, carrying the conversation agent's `model` at boot and the shared
  *   `connection` identity (provider slug + mode) the status surface renders;
+ * - `setup` — the server needs setup (`setup_required`), carrying the missing steps and the last Postgres job. A job
+ *   that runs keeps the store reading the server; otherwise the chat offers the first missing step;
  * - `failed` — the boot failed, or no server answers, carrying one actionable `message` and the `recovery`
  *   that the chat offers (none when a server answered with a refusal). The store leaves it through
  *   {@link recoverServerBoot}, through {@link checkServer} when a server answers again, or the user quits.
@@ -44,6 +49,7 @@ export type BootState =
     | { phase: "idle" }
     | { phase: "booting" }
     | { phase: "ready"; model: string; connection: Pick<ServerConnection, "provider" | "mode"> }
+    | { phase: "setup"; missing: SetupStepId[]; job: PostgresJob | null }
     | { phase: "failed"; message: string; recovery?: BootRecovery };
 
 /**
@@ -77,8 +83,9 @@ export const DEFAULT_BOOT_WATCH_OPTS: BootWatchOpts = {
 };
 
 /**
- * Read the server state until its phase is `ready` or `failed`, and publish it to the boot store. A read
- * that fails (no server answers) settles the store as `failed` with the instruction of the client error.
+ * Read the server state until its phase is `ready`, `failed`, or `setup_required` with no Postgres job that runs, and
+ * publish it to the boot store. A read that fails (no server answers) settles the store as `failed` with the
+ * instruction of the client error.
  *
  * Idempotent while in flight or settled-ready: a call whose current phase is already `booting` or `ready`
  * is a no-op, so the launcher may fire it once post-render (fire-and-forget) without guarding against a
@@ -92,15 +99,27 @@ export async function watchServerBoot(opts: BootWatchOpts = DEFAULT_BOOT_WATCH_O
     await followBoot(opts);
 }
 
-/** Publish `booting`, then read the server state until its phase is `ready` or `failed`, and publish it. */
+/**
+ * Publish `booting`, then read the server state until its phase is `ready`, `failed`, or `setup_required` with no
+ * Postgres job that runs, and publish it. A job that runs publishes `setup` at each read, thus the header shows its step.
+ */
 async function followBoot(opts: BootWatchOpts): Promise<void> {
     setState({ phase: "booting" });
     for (;;) {
         const read = await opts.readState();
+        const showsSetup = state().phase === "setup";
         const settled = read.match(
             (server): BootState | null => {
                 switch (server.phase) {
+                    case "setup_required": {
+                        const setup: BootState = { phase: "setup", missing: server.missing, job: server.postgresJob };
+                        if (server.postgresJob?.state !== "running") return setup;
+                        setState(setup);
+                        return null;
+                    }
                     case "starting":
+                        // A Postgres job that ended starts the boot: the store shows the boot, not the last step of the job.
+                        if (showsSetup) setState({ phase: "booting" });
                         return null;
                     case "ready":
                         return {
@@ -163,9 +182,9 @@ function crashedServerState(baseUrl: string): BootState {
  * Probe the server one time, at a tick of the chat poll, and keep the store true to it. Gives `true` when the
  * server that the store settled as ready still answers.
  *
- * - No answer while the store is ready: the store settles at `failed` with the `start_server` recovery,
- *   one time, thus the chat offers the start one time. The probe never starts a server itself, because
- *   the person can have stopped it on purpose.
+ * - No answer while the store is `ready` or `setup`: the store settles at `failed` one time, thus the chat offers one
+ *   recovery one time: `restart_server` when the discovery file stayed (the trace of a crash), else `start_server`.
+ *   The probe never starts a server itself, because the person can have stopped it on purpose.
  * - An answer while the store shows no server, or a boot failure that the server no longer has, or an
  *   answer of a different server (a new start time) while the store is ready: the store follows that
  *   boot again, thus the header, the sidebar, and the transcript read again at its `ready` edge.
@@ -176,7 +195,8 @@ export async function checkServer(opts: ServerCheckOpts = DEFAULT_SERVER_CHECK_O
     // Read after the await: the boot can change while the probe waits for its answer.
     const boot = state();
     if (read.isErr()) {
-        if (boot.phase === "ready" && read.error.type === "unreachable") {
+        // A server that waits for setup can stop too, and nothing else of the chat reads it while no dialog is open.
+        if ((boot.phase === "ready" || boot.phase === "setup") && read.error.type === "unreachable") {
             // A clean stop removes the discovery file. A file whose server does not answer stayed after a crash.
             setState(read.error.reason === "connection_failed" ? crashedServerState(read.error.baseUrl) : noServerState(read.error));
         }
@@ -190,6 +210,12 @@ export async function checkServer(opts: ServerCheckOpts = DEFAULT_SERVER_CHECK_O
             return false;
         case "failed":
             if (boot.recovery === "start_server" || boot.recovery === "restart_server" || server.phase !== "failed") followServer(server, opts);
+            return false;
+        case "setup":
+            // The store reads the server itself while a job runs. A different client can start a job: the store then
+            // follows it, and shows its step.
+            if (boot.job?.state === "running") return false;
+            if (server.phase !== "setup_required" || server.postgresJob?.state === "running") followServer(server, opts);
             return false;
         case "idle":
         case "booting":
@@ -253,7 +279,7 @@ async function startServerFromChat(): Promise<Result<void, string>> {
 }
 
 /**
- * Act on the recovery of a failed boot, then read the server phase again until `ready` or `failed`. The sign-in
+ * Act on the recovery of a failed boot, then read the server phase again until `ready`, `failed`, or `setup`. The sign-in
  * needs no boot request of its own: `inflexa up` sends it after a sign-in that succeeded. A boot request that the
  * server did not take settles the store as `failed` with nothing more to offer. A start of a server shows as
  * `booting` while it runs, and a start that failed offers the start again with its reason.
@@ -292,6 +318,55 @@ export async function recoverServerBoot(recovery: BootRecovery, opts: BootRecove
     await watchServerBoot(opts);
 }
 
+/** A setup step that the chat does for a server in `setup_required`. The `connection` step is the `sign_in` recovery. */
+export type SetupAction = { readonly kind: "engine"; readonly runtime: ContainerRuntimeId } | { readonly kind: "postgres" } | { readonly kind: "embedding" };
+
+/** How {@link runSetupStep} acts, and how it reads the boot after. Tests replace each one. */
+export type SetupStepOpts = BootWatchOpts & {
+    /** `PUT /api/v1/setup/engine`. */
+    readonly selectEngine: (runtime: ContainerRuntimeId) => ResultAsync<unknown, ClientError>;
+    /** `POST /api/v1/setup/postgres` with no field: the current settings, which are the defaults on a fresh data home. */
+    readonly startPostgres: () => ResultAsync<unknown, ClientError>;
+    /** `PATCH /api/v1/settings` with the built-in local embedder. The server starts a boot attempt after the save. */
+    readonly useLocalEmbedder: () => ResultAsync<unknown, ClientError>;
+};
+
+/** The production {@link SetupStepOpts}. */
+export const DEFAULT_SETUP_STEP_OPTS: SetupStepOpts = {
+    ...DEFAULT_BOOT_WATCH_OPTS,
+    selectEngine: (runtime) => selectSetupEngine(runtime),
+    startPostgres: () => startPostgresSetup({}),
+    // The settings name the path of the built-in model on the server machine. The boot acquires the model there.
+    useLocalEmbedder: () =>
+        fetchSettings().andThen((settings) => updateSettings({ embedding: { mode: "local", modelPath: settings.embeddingDefaults.builtinModelPath } })),
+};
+
+/**
+ * Do one setup step through the setup routes, then follow the boot of the server. A refusal shows its message in a
+ * toast, and the store settles at the setup state again, which offers the step again.
+ */
+export async function runSetupStep(action: SetupAction, opts: SetupStepOpts = DEFAULT_SETUP_STEP_OPTS): Promise<void> {
+    const sent = await sendSetupAction(action, opts);
+    if (sent.isErr()) notify({ kind: "error", text: describeClientError(sent.error) });
+    await followBoot(opts);
+}
+
+/** The setup route of `action`. */
+function sendSetupAction(action: SetupAction, opts: SetupStepOpts): ResultAsync<unknown, ClientError> {
+    switch (action.kind) {
+        case "engine":
+            return opts.selectEngine(action.runtime);
+        case "postgres":
+            return opts.startPostgres();
+        case "embedding":
+            return opts.useLocalEmbedder();
+        default: {
+            const exhaustive: never = action;
+            throw new Error(`unhandled setup action: ${JSON.stringify(exhaustive)}`);
+        }
+    }
+}
+
 /**
  * Run `inflexa up` in the terminal of the TUI: suspend the renderer, give the terminal to the child, then restore the
  * renderer. A failed run waits for Enter first, because the restore clears its output from the screen.
@@ -324,6 +399,18 @@ async function waitForEnter(line: string): Promise<void> {
         process.stdin.resume();
     });
     process.stdin.pause();
+}
+
+/**
+ * Offer the first missing setup step again: publish the `setup` state again, which the offer watcher of the chat reads.
+ * A command that needs the runtime calls it, because "not now" closed the offer and the server phase did not change.
+ * Gives `false` when it offered nothing: a Postgres job that runs is the setup step, and its header shows its step.
+ */
+export function offerSetupAgain(): boolean {
+    const boot = state();
+    if (boot.phase !== "setup" || boot.job?.state === "running") return false;
+    setState({ ...boot });
+    return true;
 }
 
 /** Test hook: drop the boot phase back to `idle`. Test-only. */

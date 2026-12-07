@@ -24,11 +24,10 @@ import type { BusEvent } from "../../../types/events.ts";
 import { freshDb } from "../../../test_support/db.ts";
 import { hungMarker, releaseHungMarker } from "../../../test_support/hung_marker.ts";
 import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
-import { idleBoot, idleLifecycle } from "../../../test_support/server.ts";
+import { idleAppDeps, idleBoot } from "../../../test_support/server.ts";
 import { buildApp } from "../../app.ts";
 import type { ServerBoot } from "../../boot.ts";
 import type { PoolRuntime, ServerEnv } from "../../http.ts";
-import { createPageGrantStore } from "../../report_page_grants.ts";
 import {
     analysisCollectionRoutes,
     analysisRoutes,
@@ -555,7 +554,7 @@ describe("the analysis guard", () => {
     const auth = { Authorization: `Bearer ${TOKEN}` };
 
     test("404 `not_found` for an unknown analysis, for each `{A}` route", async () => {
-        const app = buildApp({ token: TOKEN, boot: idleBoot(), lifecycle: idleLifecycle(), pageGrants: createPageGrantStore() });
+        const app = buildApp(idleAppDeps(TOKEN));
         for (const path of ["/api/v1/analyses/nope", "/api/v1/analyses/nope/inputs"]) {
             const response = await app.request(path, { headers: auth });
             expect(response.status).toBe(404);
@@ -569,12 +568,9 @@ describe("the analysis guard", () => {
         mkdirSync(join(instanceLockPath(a.id), ".."), { recursive: true });
         writeFileSync(instanceLockPath(a.id), JSON.stringify(processIdentity(process.ppid)));
         try {
-            const response = await buildApp({ token: TOKEN, boot: idleBoot(), lifecycle: idleLifecycle(), pageGrants: createPageGrantStore() }).request(
-                `/api/v1/analyses/${a.id}`,
-                {
-                    headers: auth,
-                },
-            );
+            const response = await buildApp(idleAppDeps(TOKEN)).request(`/api/v1/analyses/${a.id}`, {
+                headers: auth,
+            });
             expect(response.status).toBe(409);
             const body = await errorBody(response);
             expect(body).toMatchObject({ error: "locked", details: { holderPid: process.ppid } });
@@ -585,13 +581,10 @@ describe("the analysis guard", () => {
     });
 
     test("the resolve route has no analysis id, thus the guard does not answer it", async () => {
-        const response = await buildApp({ token: TOKEN, boot: idleBoot(), lifecycle: idleLifecycle(), pageGrants: createPageGrantStore() }).request(
-            "/api/v1/analyses/resolve",
-            {
-                ...json("POST", { cwd: tmp() }),
-                headers: { ...auth, "Content-Type": "application/json" },
-            },
-        );
+        const response = await buildApp(idleAppDeps(TOKEN)).request("/api/v1/analyses/resolve", {
+            ...json("POST", { cwd: tmp() }),
+            headers: { ...auth, "Content-Type": "application/json" },
+        });
         expect(response.status).toBe(200);
     });
 });

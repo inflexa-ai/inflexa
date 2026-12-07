@@ -6,7 +6,7 @@ import { Writable } from "node:stream";
 
 import type { SandboxExecutor } from "@inflexa-ai/harness";
 import pkg from "../../../../package.json";
-import { ok, err } from "neverthrow";
+import { ok, err, type Result } from "neverthrow";
 import { z } from "zod";
 import {
     adoptedConnection,
@@ -44,13 +44,18 @@ import {
     recordCliproxyProvider,
     retryWhileUnreachable,
     selectDefaultModel,
+    selectEngine,
+    engineExecutor,
+    provisionPostgresStack,
     setup,
     warnStalePins,
     writeDirectConnection,
     type DirectModelDeps,
+    type PostgresStackOpts,
     type ProbeAttempt,
 } from "../setup.ts";
-import { type PostgresConnection } from "../postgres_types.ts";
+import { type PostgresConnection, type PostgresError } from "../postgres_types.ts";
+import * as postgresModule from "../postgres.ts";
 import { answerSpelling, type AnswerValueKey, type SetupAnswerFlags } from "../setup_answers.ts";
 import * as compose from "../compose.ts";
 import * as embeddingSetup from "../../embedding/setup.ts";
@@ -61,7 +66,7 @@ import * as harnessConfig from "../../harness/config.ts";
 import { __resetModelCacheForTest, type ModelAccess } from "../../proxy/models.ts";
 import * as configModule from "../../../lib/config.ts";
 import { readConfig, writeConfig } from "../../../lib/config.ts";
-import type { BootStepId } from "../../../api/server.ts";
+import type { BootPullProgress, BootStepId } from "../../../api/server.ts";
 import * as container from "../../../lib/container.ts";
 import * as cliPrompts from "../../../lib/cli.ts";
 import { fakeFetch, respondWith, fetchInputUrl } from "../../../test_support/fake_fetch.ts";
@@ -77,6 +82,7 @@ import { unsetEnvVar } from "../../../test_support/env_vars.ts";
 import { assertTestSandbox } from "../../../test_support/sandbox.ts";
 import { present } from "../../../lib/present.ts";
 import { parsedJson } from "../../../test_support/json.ts";
+import { awaitOk } from "../../../test_support/result.ts";
 import { runStackChild, srcPath } from "../../../test_support/stack_child.ts";
 import { describeCause } from "../../../lib/cause.ts";
 
@@ -2217,7 +2223,9 @@ describe("setup() — batch orchestration", () => {
         // fleet member would silently provision on a different engine than its siblings.
         spies.push(
             spyOn(container, "ensureReady").mockImplementation((rt) =>
-                Promise.resolve(rt.id === "docker" ? ok(undefined) : err(new container.ContainerRuntimeError("Podman is installed but not ready."))),
+                Promise.resolve(
+                    rt.id === "docker" ? ok(undefined) : err(new container.EngineNotReadyError("Podman is installed but not ready.", "not_running")),
+                ),
             ),
         );
 
@@ -2244,6 +2252,22 @@ describe("setup() — batch orchestration", () => {
 
         expect(process.exitCode).toBe(1);
         expect(errors).toContain("Use rootful Docker, Docker Desktop, or Podman");
+        expect(existsSync(env.configPath)).toBe(false);
+    });
+
+    test("the same refusal: `--runtime docker` and the engine step refuse rootless Docker with the same message", async () => {
+        const rootless = "Rootless Docker cannot run the sandbox.\n  Use rootful Docker, Docker Desktop, or Podman, then re-run.";
+        spies.push(
+            spyOn(container, "ensureReady").mockImplementation(() => Promise.resolve(ok(undefined))),
+            spyOn(container, "resolveSandboxExecutor").mockImplementation(() => Promise.resolve(err({ type: "unsupported_docker", message: rootless }))),
+        );
+
+        const errors = await runCapturingStderr(batch({ runtime: "docker" }));
+        const refused = (await selectEngine(container.runtimes.docker))._unsafeUnwrapErr();
+
+        expect(process.exitCode).toBe(1);
+        expect(refused).toEqual({ type: "engine_refused", reason: "sandbox_unsupported", message: rootless });
+        expect(errors).toContain(rootless);
         expect(existsSync(env.configPath)).toBe(false);
     });
 
@@ -3439,5 +3463,197 @@ describe("executorReadout", () => {
             level: "warn",
             text: 'The OCI runtime of rootless Podman is runc, not crun, thus the sandbox gets none of your supplementary groups, and it cannot read the data of a project group. Set runtime = "crun" in containers.conf.',
         });
+    });
+});
+
+// The engine step and the Postgres steps that `inflexa setup` and the setup routes of the server share. The engine and
+// the compose calls are the spy level of the batch orchestration above. The config is the real sandboxed file.
+describe("the engine step that setup and the engine route share", () => {
+    const spies: { mockRestore: () => void }[] = [];
+    beforeEach(() => {
+        assertTestSandbox(env.configPath);
+        rmSync(env.configPath, { force: true });
+    });
+    afterEach(() => {
+        for (const spy of spies.splice(0)) spy.mockRestore();
+        rmSync(env.configPath, { force: true });
+    });
+
+    test("an engine that answers and can run the sandbox becomes the runtime of the config, and only that engine is probed", async () => {
+        const probed: string[] = [];
+        spies.push(
+            spyOn(container, "ensureReady").mockImplementation((rt) => {
+                probed.push(rt.id);
+                return Promise.resolve(ok(undefined));
+            }),
+            spyOn(container, "resolveSandboxExecutor").mockImplementation(() => Promise.resolve(ok(VM_EXECUTOR))),
+        );
+
+        await awaitOk(selectEngine(container.runtimes.podman));
+
+        expect(readConfig().runtime).toBe("podman");
+        expect(probed).toEqual(["podman"]);
+    });
+
+    test.each([["not_installed"], ["not_running"], ["denied"]] as const)(
+        "an engine that does not answer (%s) is refused with that reason and its message, with no fallback, and the config is not written",
+        async (reason) => {
+            spies.push(
+                spyOn(container, "ensureReady").mockImplementation((rt) =>
+                    Promise.resolve(rt.id === "podman" ? ok(undefined) : err(new container.EngineNotReadyError(`Docker: ${reason}.`, reason))),
+                ),
+            );
+
+            expect((await selectEngine(container.runtimes.docker))._unsafeUnwrapErr()).toEqual({
+                type: "engine_refused",
+                reason,
+                message: `Docker: ${reason}.`,
+            });
+            expect(existsSync(env.configPath)).toBe(false);
+        },
+    );
+
+    test("an engine whose info does not read is selected: the boot reports that fault", async () => {
+        spies.push(
+            spyOn(container, "ensureReady").mockImplementation(() => Promise.resolve(ok(undefined))),
+            spyOn(container, "resolveSandboxExecutor").mockImplementation(() =>
+                Promise.resolve(err({ type: "engine_info_failed", message: "Could not read the Docker engine info." })),
+            ),
+        );
+
+        await awaitOk(selectEngine(container.runtimes.docker));
+
+        expect(readConfig().runtime).toBe("docker");
+        expect(await awaitOk(engineExecutor(container.runtimes.docker))).toBeNull();
+    });
+
+    test("engineExecutor gives the sandbox fact of an engine that can run the sandbox", async () => {
+        spies.push(spyOn(container, "resolveSandboxExecutor").mockImplementation(() => Promise.resolve(ok(VM_EXECUTOR))));
+        expect(await awaitOk(engineExecutor(container.runtimes.docker))).toEqual(VM_EXECUTOR);
+    });
+});
+
+describe("the Postgres steps that setup and the Postgres route share (provisionPostgresStack)", () => {
+    const CONN: PostgresConnection = { host: "localhost", port: 6000, database: "inflexa", user: "inflexa", password: "inflexa" };
+    const spies: { mockRestore: () => void }[] = [];
+    /** Each engine call of the steps, in order. */
+    let calls: string[];
+    /** Each step that the steps started, in order. */
+    let steps: string[];
+
+    /** The compose and Postgres calls of the steps: each one records itself and succeeds unless `fail` names it. */
+    function stack(fail: { readonly call: string; readonly message: string } | null = null, available = true): void {
+        const answer = (call: string): Result<void, PostgresError> =>
+            fail?.call === call ? err({ type: "container_start_failed", message: fail.message }) : ok(undefined);
+        spies.push(
+            spyOn(compose, "composeAvailable").mockImplementation(() => {
+                calls.push("available");
+                return Promise.resolve(available);
+            }),
+            spyOn(compose, "writeComposeFile").mockImplementation((conn, mode) => {
+                calls.push(`write ${conn.port} ${mode}`);
+                return answer("write");
+            }),
+            spyOn(compose, "composePull").mockImplementation(() => {
+                calls.push("pull all");
+                return Promise.resolve(answer("pull all"));
+            }),
+            spyOn(compose, "composePullIfMissing").mockImplementation((_rt, mode, onProgress) => {
+                calls.push(`pull missing ${mode}`);
+                onProgress({ doneBytes: 40, totalBytes: 120 });
+                return Promise.resolve(answer("pull missing"));
+            }),
+            spyOn(compose, "composeUp").mockImplementation((_rt, mode) => {
+                calls.push(`up ${mode}`);
+                return Promise.resolve(answer("up"));
+            }),
+            spyOn(postgresModule, "provisionPostgres").mockImplementation((options) => {
+                calls.push(`database start=${String(options.start)} force=${String(options.force)}`);
+                return Promise.resolve(
+                    fail?.call === "database"
+                        ? err({ type: "vector_install_failed", message: fail.message })
+                        : ok({ kind: "provisioned" as const, conn: CONN }),
+                );
+            }),
+        );
+    }
+
+    function stackOpts(over: Partial<PostgresStackOpts> = {}): PostgresStackOpts & { progress: BootPullProgress[] } {
+        const progress: BootPullProgress[] = [];
+        return {
+            force: false,
+            start: true,
+            onStep: (id) => steps.push(id),
+            onPullProgress: (p) => progress.push(p),
+            progress,
+            ...over,
+        };
+    }
+
+    beforeEach(() => {
+        calls = [];
+        steps = [];
+    });
+    afterEach(() => {
+        for (const spy of spies.splice(0)) spy.mockRestore();
+    });
+
+    test("each step runs in order: the compose file, the missing images with their progress, the containers, and the database", async () => {
+        stack();
+        const opts = stackOpts();
+
+        await awaitOk(provisionPostgresStack(container.runtimes.docker, "cliproxy", CONN, opts));
+
+        expect(steps).toEqual(["compose_file", "images", "containers", "database"]);
+        expect(calls).toEqual(["available", "write 6000 cliproxy", "pull missing cliproxy", "up cliproxy", "database start=true force=false"]);
+        expect(opts.progress).toEqual([{ doneBytes: 40, totalBytes: 120 }]);
+    });
+
+    test("`force` pulls each image again, as `--force` does", async () => {
+        stack();
+        await awaitOk(provisionPostgresStack(container.runtimes.podman, "direct", CONN, stackOpts({ force: true })));
+        expect(calls).toEqual(["available", "write 6000 direct", "pull all", "up direct", "database start=true force=true"]);
+    });
+
+    test("`start: false` with no `force` pulls nothing and stops after the compose file, as `--no-start` does", async () => {
+        stack();
+        await awaitOk(provisionPostgresStack(container.runtimes.docker, "cliproxy", CONN, stackOpts({ start: false })));
+        expect(steps).toEqual(["compose_file"]);
+        expect(calls).toEqual(["available", "write 6000 cliproxy"]);
+    });
+
+    test("`force` with `start: false` pulls each image again, then stops before the containers, as `--force --no-start` does", async () => {
+        stack();
+        const opts = stackOpts({ force: true, start: false });
+        await awaitOk(provisionPostgresStack(container.runtimes.docker, "cliproxy", CONN, opts));
+        expect(steps).toEqual(["compose_file", "images"]);
+        expect(calls).toEqual(["available", "write 6000 cliproxy", "pull all"]);
+        expect(opts.progress).toEqual([]);
+    });
+
+    test("`force` with `start: false` whose pull fails gives the step `images` with its message", async () => {
+        stack({ call: "pull all", message: "the registry refused the pull" });
+        const fault = (await provisionPostgresStack(container.runtimes.docker, "cliproxy", CONN, stackOpts({ force: true, start: false })))._unsafeUnwrapErr();
+        expect(fault).toEqual({ step: "images", message: "the registry refused the pull" });
+        expect(calls).toEqual(["available", "write 6000 cliproxy", "pull all"]);
+    });
+
+    test("no compose command fails the step `compose_file` with the remedy, and writes no compose file", async () => {
+        stack(null, false);
+        const fault = (await provisionPostgresStack(container.runtimes.docker, "cliproxy", CONN, stackOpts()))._unsafeUnwrapErr();
+        expect(fault).toEqual({ step: "compose_file", message: compose.composeMissingMessage(container.runtimes.docker) });
+        expect(calls).toEqual(["available"]);
+    });
+
+    test.each([
+        ["write", "compose_file", ["compose_file"]],
+        ["pull missing", "images", ["compose_file", "images"]],
+        ["up", "containers", ["compose_file", "images", "containers"]],
+        ["database", "database", ["compose_file", "images", "containers", "database"]],
+    ] as const)("a fault of `%s` fails the step `%s` with its message, and runs no later step", async (call, step, started) => {
+        stack({ call, message: `the ${call} broke` });
+        const fault = (await provisionPostgresStack(container.runtimes.docker, "cliproxy", CONN, stackOpts()))._unsafeUnwrapErr();
+        expect(fault).toEqual({ step, message: `the ${call} broke` });
+        expect(steps).toEqual([...started]);
     });
 });

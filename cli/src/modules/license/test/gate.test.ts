@@ -7,6 +7,8 @@ import { err, ok, type Result } from "neverthrow";
 
 import type { LicenseOrganization, LicenseSource } from "../../../api/license.ts";
 import { env } from "../../../lib/env.ts";
+import { present } from "../../../lib/present.ts";
+import { saveAuth, type StoredAuth } from "../../auth/auth.ts";
 import {
     fakeHttp,
     fakeSignIn,
@@ -1048,4 +1050,645 @@ describe("the activation", () => {
         expect(world.timer.intervals()).toEqual([]);
         expect(existsSync(env.installIdPath)).toBe(false);
     });
+});
+
+describe("the sign-out", () => {
+    function flow(finish: StartedDeviceFlow["finish"]): StartedDeviceFlow {
+        return { userCode: "ABCD-EFGH", verificationUri: "https://auth.test/activate?user_code=ABCD-EFGH", expiresInSeconds: 900, finish };
+    }
+
+    afterEach(() => rmSync(env.authPath, { force: true }));
+
+    const CONFIRMED: StoredAuth = { accessToken: "at-new", refreshToken: "rt-new", idToken: "it-new", expiresAt: iso(START + HOUR) };
+
+    /**
+     * A device flow whose confirmation the test decides. At the confirmation it stores {@link CONFIRMED} with the real
+     * `saveAuth` when `keep()` allows it, the same as the production flow of the license routes.
+     */
+    function savingFlow(): { readonly flow: StartedDeviceFlow; confirm(): Promise<void> } {
+        const confirmed = Promise.withResolvers<undefined>();
+        const finished: Promise<Result<void, string>>[] = [];
+        return {
+            flow: flow((keep) => {
+                const done = confirmed.promise.then(() => (keep() ? saveAuth(CONFIRMED) : ok(undefined)).mapErr((e) => e.type));
+                finished.push(done);
+                return done;
+            }),
+            confirm: async () => {
+                confirmed.resolve(undefined);
+                for (const done of finished) await done.then(() => undefined);
+            },
+        };
+    }
+
+    test("a ready gate deletes the sign-in, goes to `signed_out` with no notice, and each browser session ends", async () => {
+        const world = makeWorld({ signIn: signedInAs("at") });
+        await world.gate.activate();
+        expect(world.gate.state()).toMatchObject({ state: "ready", version: "v1.2.3" });
+        world.sessions = true;
+
+        await awaitOk(world.gate.signOut());
+
+        expect(world.signIn.deleteCalls()).toBe(1);
+        expect(world.gate.state()).toEqual({ state: "signed_out", notice: null });
+        expect(world.ended()).toBe(1);
+    });
+
+    test("a sign-out with no activation that runs starts no activation", async () => {
+        const world = makeWorld();
+        await awaitOk(world.gate.signOut());
+        await settleActivation();
+        expect(world.gate.state()).toEqual({ state: "signed_out", notice: null });
+        expect(world.http.requests).toEqual([]);
+        expect(world.signIn.tokenCalls()).toBe(0);
+    });
+
+    test("a device flow that the person confirms after the sign-out stores no sign-in, leaves `signed_out`, and starts no activation", async () => {
+        const saving = savingFlow();
+        const world = makeWorld({
+            signIn: fakeSignIn(
+                () => ({ kind: "token", token: "fresh" }),
+                () => ok(saving.flow),
+            ),
+        });
+        await world.gate.signIn();
+        expect(world.gate.state().state).toBe("signing_in");
+
+        await awaitOk(world.gate.signOut());
+        await saving.confirm();
+        await settleActivation();
+
+        expect(existsSync(env.authPath)).toBe(false);
+        expect(world.gate.state()).toEqual({ state: "signed_out", notice: null });
+        expect(world.signIn.tokenCalls()).toBe(0);
+        expect(world.http.requests).toEqual([]);
+    });
+
+    test("a device flow that the person confirms while the delete runs stores no sign-in", async () => {
+        const saving = savingFlow();
+        const deleting = Promise.withResolvers<undefined>();
+        const world = makeWorld({
+            signIn: fakeSignIn(
+                () => ({ kind: "token", token: "fresh" }),
+                () => ok(saving.flow),
+                () => deleting.promise.then((): Result<void, string> => ok(undefined)),
+            ),
+        });
+        await world.gate.signIn();
+
+        const signedOut = world.gate.signOut();
+        await saving.confirm();
+        expect(existsSync(env.authPath)).toBe(false);
+        deleting.resolve(undefined);
+        await awaitOk(signedOut);
+        await settleActivation();
+
+        expect(existsSync(env.authPath)).toBe(false);
+        expect(world.gate.state()).toEqual({ state: "signed_out", notice: null });
+        expect(world.signIn.tokenCalls()).toBe(0);
+    });
+
+    test("a device flow that expires after the sign-out leaves the state of the sign-out, with no notice", async () => {
+        const decided = Promise.withResolvers<undefined>();
+        const finished = decided.promise.then((): Result<void, string> => err("The sign-in code expired before it was confirmed. Select Sign in again."));
+        const world = makeWorld({ signIn: fakeSignIn(undefined, () => ok(flow(() => finished))) });
+        await world.gate.signIn();
+
+        await awaitOk(world.gate.signOut());
+        decided.resolve(undefined);
+        await finished.then(() => undefined);
+
+        expect(world.gate.state()).toEqual({ state: "signed_out", notice: null });
+    });
+
+    test("a device flow that starts after the sign-out stores its sign-in and signs the person in again", async () => {
+        const saving = savingFlow();
+        const world = makeWorld({
+            signIn: fakeSignIn(
+                () => (existsSync(env.authPath) ? { kind: "token", token: "fresh" } : { kind: "none", notice: null }),
+                () => ok(saving.flow),
+            ),
+        });
+        await seedBundle("v1.2.3", "1.4.0", iso(START - DAY));
+        await awaitOk(world.gate.signOut());
+        await world.gate.signIn();
+        await saving.confirm();
+        await settleActivation();
+
+        expect(existsSync(env.authPath)).toBe(true);
+        expect(world.gate.state()).toMatchObject({ state: "ready", version: "v1.2.3" });
+    });
+
+    test("an activation that runs at the sign-out asks again after its current question, and settles at `signed_out`", async () => {
+        const held = Promise.withResolvers<Response>();
+        let signedIn = true;
+        const world = makeWorld({
+            signIn: fakeSignIn(
+                () => (signedIn ? { kind: "token", token: "at" } : { kind: "none", notice: null }),
+                undefined,
+                () => {
+                    signedIn = false;
+                    return ok(undefined);
+                },
+            ),
+            script: { license: () => held.promise },
+        });
+        await seedBundle("v1.2.3", "1.4.0", iso(START - DAY));
+        const activation = world.gate.activate();
+        await settleActivation();
+        expect(world.gate.state()).toEqual({ state: "checking" });
+        expect(world.http.nexusPaths()).toEqual([LICENSE_TOKEN]);
+
+        await awaitOk(world.gate.signOut());
+        held.resolve(json({ licensed: true }));
+        await activation;
+
+        expect(world.gate.state()).toEqual({ state: "signed_out", notice: null });
+        expect(world.signIn.tokenCalls()).toBe(2);
+        expect(world.http.nexusPaths()).toEqual([LICENSE_TOKEN]);
+    });
+
+    test("a delete that fails gives its message, changes no state, and ends no session", async () => {
+        const world = makeWorld({
+            signIn: fakeSignIn(
+                () => ({ kind: "token", token: "at" }),
+                undefined,
+                () => err("Could not delete the license key: EACCES"),
+            ),
+        });
+        await world.gate.activate();
+        const before = world.gate.state();
+        expect(before).toMatchObject({ state: "ready", version: "v1.2.3" });
+        world.sessions = true;
+
+        expect((await world.gate.signOut())._unsafeUnwrapErr()).toBe("Could not delete the license key: EACCES");
+
+        expect(world.gate.state()).toBe(before);
+        expect(world.ended()).toBe(0);
+    });
+
+    test("a device flow confirmed while a delete runs that then fails ends at `signed_out` with its notice, and a new sign-in starts a new flow", async () => {
+        const flows = [savingFlow(), savingFlow()];
+        const saving = present(flows[0]);
+        const deleting = Promise.withResolvers<undefined>();
+        const world = makeWorld({
+            signIn: fakeSignIn(
+                () => ({ kind: "none", notice: null }),
+                () => ok(present(flows[world.signIn.flowCalls() - 1]).flow),
+                () => deleting.promise.then((): Result<void, string> => err("Could not delete the license key: EACCES")),
+            ),
+        });
+        await world.gate.signIn();
+
+        const signedOut = world.gate.signOut();
+        await saving.confirm();
+        deleting.resolve(undefined);
+        expect((await signedOut)._unsafeUnwrapErr()).toBe("Could not delete the license key: EACCES");
+
+        expect(existsSync(env.authPath)).toBe(false);
+        expect(world.gate.state()).toEqual({ state: "signed_out", notice: "A sign-out came during the sign-in. Select Sign in again." });
+        expect(world.signIn.tokenCalls()).toBe(0);
+
+        await world.gate.signIn();
+        expect(world.signIn.flowCalls()).toBe(2);
+        expect(world.gate.state()).toMatchObject({ state: "signing_in", userCode: "ABCD-EFGH" });
+    });
+
+    /** A delete of the sign-in for each sign-out, in order, whose answer the test gives: `null` deletes, a message fails. */
+    function heldDeletes(count: number): {
+        readonly remove: (deleteCalls: () => number) => () => Promise<Result<void, string>>;
+        answer(index: number, failure: string | null): void;
+    } {
+        const answers = Array.from({ length: count }, () => Promise.withResolvers<string | null>());
+        return {
+            // `ok`/`err` stay in return position, where the must-use rule sees the Result consumed.
+            remove: (deleteCalls) => () =>
+                present(answers[deleteCalls() - 1]).promise.then((failure): Result<void, string> => (failure === null ? ok(undefined) : err(failure))),
+            answer: (index, failure) => present(answers[index]).resolve(failure),
+        };
+    }
+
+    // The review order K2-N1: a failed sign-out must not hand its place to a later sign-out that succeeds. The counts of
+    // the gate never go back, thus the flow of the sign-in keeps the count of the start of the flow.
+    test("a sign-in during a sign-out that fails starts after it, and a later sign-out that succeeds keeps its confirmation from storing a sign-in", async () => {
+        const saving = savingFlow();
+        const deletes = heldDeletes(2);
+        const world = makeWorld({
+            signIn: fakeSignIn(
+                () => (existsSync(env.authPath) ? { kind: "token", token: "fresh" } : { kind: "none", notice: null }),
+                () => ok(saving.flow),
+                deletes.remove(() => world.signIn.deleteCalls()),
+            ),
+        });
+
+        const signOutA = world.gate.signOut();
+        const signingIn = world.gate.signIn();
+        await settleActivation();
+        expect(world.signIn.flowCalls()).toBe(0);
+        expect(world.gate.state().state).not.toBe("signing_in");
+
+        deletes.answer(0, "Could not delete the license key: EACCES");
+        expect((await signOutA)._unsafeUnwrapErr()).toBe("Could not delete the license key: EACCES");
+        await signingIn;
+        expect(world.signIn.flowCalls()).toBe(1);
+        expect(world.gate.state()).toMatchObject({ state: "signing_in", userCode: "ABCD-EFGH" });
+
+        const signOutB = world.gate.signOut();
+        deletes.answer(1, null);
+        await awaitOk(signOutB);
+        await saving.confirm();
+        await settleActivation();
+
+        expect(existsSync(env.authPath)).toBe(false);
+        expect(world.gate.state()).toEqual({ state: "signed_out", notice: null });
+        expect(world.signIn.tokenCalls()).toBe(0);
+        expect(world.http.requests).toEqual([]);
+    });
+
+    test("a sign-in during a sign-out that succeeds starts its flow after it, and that flow, confirmed, stores the sign-in and activates", async () => {
+        const saving = savingFlow();
+        const deletes = heldDeletes(1);
+        const world = makeWorld({
+            signIn: fakeSignIn(
+                () => (existsSync(env.authPath) ? { kind: "token", token: "fresh" } : { kind: "none", notice: null }),
+                () => ok(saving.flow),
+                deletes.remove(() => world.signIn.deleteCalls()),
+            ),
+        });
+        await seedBundle("v1.2.3", "1.4.0", iso(START - DAY));
+
+        const signedOut = world.gate.signOut();
+        const signingIn = world.gate.signIn();
+        await settleActivation();
+        expect(world.signIn.flowCalls()).toBe(0);
+
+        deletes.answer(0, null);
+        await awaitOk(signedOut);
+        await signingIn;
+        expect(world.signIn.flowCalls()).toBe(1);
+        expect(world.gate.state()).toMatchObject({ state: "signing_in", userCode: "ABCD-EFGH" });
+
+        await saving.confirm();
+        await settleActivation();
+
+        expect(existsSync(env.authPath)).toBe(true);
+        expect(world.gate.state()).toMatchObject({ state: "ready", version: "v1.2.3" });
+        expect(world.http.requests[0]?.headers.get("Authorization")).toBe("Bearer fresh");
+    });
+
+    test("a sign-in waits for each sign-out that runs: two sign-outs, and the flow starts after the second one ends", async () => {
+        const deletes = heldDeletes(2);
+        const world = makeWorld({
+            signIn: fakeSignIn(
+                undefined,
+                () => ok(savingFlow().flow),
+                deletes.remove(() => world.signIn.deleteCalls()),
+            ),
+        });
+
+        const first = world.gate.signOut();
+        const second = world.gate.signOut();
+        const signingIn = world.gate.signIn();
+        deletes.answer(0, null);
+        await awaitOk(first);
+        await settleActivation();
+        expect(world.signIn.flowCalls()).toBe(0);
+
+        deletes.answer(1, "Could not delete the license key: EACCES");
+        expect((await second)._unsafeUnwrapErr()).toBe("Could not delete the license key: EACCES");
+        await signingIn;
+        expect(world.signIn.flowCalls()).toBe(1);
+        expect(world.gate.state().state).toBe("signing_in");
+    });
+
+    test("a delete that throws rejects the sign-out, and a later sign-in starts and stores its sign-in", async () => {
+        const saving = savingFlow();
+        const world = makeWorld({
+            signIn: fakeSignIn(
+                () => (existsSync(env.authPath) ? { kind: "token", token: "fresh" } : { kind: "none", notice: null }),
+                () => ok(saving.flow),
+                () => Promise.reject(new Error("the delete crashed")),
+            ),
+        });
+        await seedBundle("v1.2.3", "1.4.0", iso(START - DAY));
+
+        await expect(world.gate.signOut()).rejects.toThrow("the delete crashed");
+        await world.gate.signIn();
+        await saving.confirm();
+        await settleActivation();
+
+        expect(existsSync(env.authPath)).toBe(true);
+        expect(world.gate.state()).toMatchObject({ state: "ready", version: "v1.2.3" });
+    });
+
+    test("a delete that fails leaves a device flow that runs: its confirmation stores the sign-in and starts the activation", async () => {
+        const saving = savingFlow();
+        const world = makeWorld({
+            signIn: fakeSignIn(
+                () => (existsSync(env.authPath) ? { kind: "token", token: "fresh" } : { kind: "none", notice: null }),
+                () => ok(saving.flow),
+                () => err("Could not delete the license key: EACCES"),
+            ),
+        });
+        await seedBundle("v1.2.3", "1.4.0", iso(START - DAY));
+        await world.gate.signIn();
+        const shown = world.gate.state();
+        expect(shown.state).toBe("signing_in");
+
+        expect((await world.gate.signOut())._unsafeUnwrapErr()).toBe("Could not delete the license key: EACCES");
+        expect(world.gate.state()).toBe(shown);
+        await saving.confirm();
+        await settleActivation();
+
+        expect(world.gate.state()).toMatchObject({ state: "ready", version: "v1.2.3" });
+        expect(existsSync(env.authPath)).toBe(true);
+    });
+
+    /** A sign-in whose device flow starts when the test releases it, and stores {@link CONFIRMED} at the confirmation. */
+    function heldStartWorld(remove?: () => Promise<Result<void, string>>): {
+        readonly world: World;
+        readonly saving: ReturnType<typeof savingFlow>;
+        readonly release: () => void;
+    } {
+        const saving = savingFlow();
+        const starting = Promise.withResolvers<undefined>();
+        const world = makeWorld({
+            signIn: fakeSignIn(
+                () => (existsSync(env.authPath) ? { kind: "token", token: "fresh" } : { kind: "none", notice: null }),
+                () => starting.promise.then((): Result<StartedDeviceFlow, string> => ok(saving.flow)),
+                remove,
+            ),
+        });
+        return { world, saving, release: () => starting.resolve(undefined) };
+    }
+
+    test("a device flow whose start a sign-out that succeeds overtakes shows no code, and its confirmation stores no sign-in", async () => {
+        const { world, saving, release } = heldStartWorld();
+        await seedBundle("v1.2.3", "1.4.0", iso(START - DAY));
+        const signingIn = world.gate.signIn();
+        await settleActivation();
+        expect(world.signIn.flowCalls()).toBe(1);
+
+        await awaitOk(world.gate.signOut());
+        release();
+        await signingIn;
+        expect(world.gate.state()).toEqual({ state: "signed_out", notice: null });
+
+        await saving.confirm();
+        await settleActivation();
+
+        expect(existsSync(env.authPath)).toBe(false);
+        expect(world.gate.state()).toEqual({ state: "signed_out", notice: null });
+        expect(world.signIn.tokenCalls()).toBe(0);
+        expect(world.http.requests).toEqual([]);
+    });
+
+    test("a device flow whose start ends while a delete runs that then fails shows its code, and its confirmation stores the sign-in", async () => {
+        const deletes = heldDeletes(1);
+        const { world, saving, release } = heldStartWorld(deletes.remove(() => world.signIn.deleteCalls()));
+        await seedBundle("v1.2.3", "1.4.0", iso(START - DAY));
+        const signingIn = world.gate.signIn();
+        await settleActivation();
+
+        const signedOut = world.gate.signOut();
+        release();
+        await signingIn;
+        deletes.answer(0, "Could not delete the license key: EACCES");
+        expect((await signedOut)._unsafeUnwrapErr()).toBe("Could not delete the license key: EACCES");
+        expect(world.gate.state()).toMatchObject({ state: "signing_in", userCode: "ABCD-EFGH" });
+
+        await saving.confirm();
+        await settleActivation();
+
+        expect(existsSync(env.authPath)).toBe(true);
+        expect(world.gate.state()).toMatchObject({ state: "ready", version: "v1.2.3" });
+    });
+
+    test("a device flow whose start ends while a delete runs that then succeeds ends at `signed_out`, and its confirmation stores no sign-in", async () => {
+        const deletes = heldDeletes(1);
+        const { world, saving, release } = heldStartWorld(deletes.remove(() => world.signIn.deleteCalls()));
+        const signingIn = world.gate.signIn();
+        await settleActivation();
+
+        const signedOut = world.gate.signOut();
+        release();
+        await signingIn;
+        deletes.answer(0, null);
+        await awaitOk(signedOut);
+        expect(world.gate.state()).toEqual({ state: "signed_out", notice: null });
+
+        await saving.confirm();
+        await settleActivation();
+
+        expect(existsSync(env.authPath)).toBe(false);
+        expect(world.gate.state()).toEqual({ state: "signed_out", notice: null });
+        expect(world.signIn.tokenCalls()).toBe(0);
+    });
+
+    test("a sign-in that the person sends during a sign-out, while an older flow shows its code, starts a new flow after a sign-out that succeeds", async () => {
+        const older = savingFlow();
+        const newer = savingFlow();
+        const flows = [older.flow, { ...newer.flow, userCode: "IJKL-MNOP", verificationUri: "https://auth.test/activate?user_code=IJKL-MNOP" }];
+        const deletes = heldDeletes(1);
+        const world = makeWorld({
+            signIn: fakeSignIn(
+                () => (existsSync(env.authPath) ? { kind: "token", token: "fresh" } : { kind: "none", notice: null }),
+                () => ok(present(flows[world.signIn.flowCalls() - 1])),
+                deletes.remove(() => world.signIn.deleteCalls()),
+            ),
+        });
+        await seedBundle("v1.2.3", "1.4.0", iso(START - DAY));
+        await world.gate.signIn();
+        expect(world.gate.state()).toMatchObject({ state: "signing_in", userCode: "ABCD-EFGH" });
+
+        const signedOut = world.gate.signOut();
+        const signingIn = world.gate.signIn();
+        await settleActivation();
+        expect(world.signIn.flowCalls()).toBe(1);
+
+        deletes.answer(0, null);
+        await awaitOk(signedOut);
+        await signingIn;
+        expect(world.signIn.flowCalls()).toBe(2);
+        expect(world.gate.state()).toMatchObject({ state: "signing_in", userCode: "IJKL-MNOP" });
+
+        await newer.confirm();
+        await settleActivation();
+
+        expect(existsSync(env.authPath)).toBe(true);
+        expect(world.gate.state()).toMatchObject({ state: "ready", version: "v1.2.3" });
+    });
+
+    test("a sign-in that the person sends during a sign-out that fails, while an older flow shows its code, starts no new flow, and the older flow stores its sign-in", async () => {
+        const older = savingFlow();
+        const deletes = heldDeletes(1);
+        const world = makeWorld({
+            signIn: fakeSignIn(
+                () => (existsSync(env.authPath) ? { kind: "token", token: "fresh" } : { kind: "none", notice: null }),
+                () => ok(older.flow),
+                deletes.remove(() => world.signIn.deleteCalls()),
+            ),
+        });
+        await seedBundle("v1.2.3", "1.4.0", iso(START - DAY));
+        await world.gate.signIn();
+        const shown = world.gate.state();
+        expect(shown).toMatchObject({ state: "signing_in", userCode: "ABCD-EFGH" });
+
+        const signedOut = world.gate.signOut();
+        const signingIn = world.gate.signIn();
+        await settleActivation();
+        deletes.answer(0, "Could not delete the license key: EACCES");
+        expect((await signedOut)._unsafeUnwrapErr()).toBe("Could not delete the license key: EACCES");
+        await signingIn;
+
+        expect(world.signIn.flowCalls()).toBe(1);
+        expect(world.gate.state()).toBe(shown);
+
+        await older.confirm();
+        await settleActivation();
+
+        expect(existsSync(env.authPath)).toBe(true);
+        expect(world.gate.state()).toMatchObject({ state: "ready", version: "v1.2.3" });
+    });
+
+    /** A device flow that shows `userCode`, and whose confirmation never comes. */
+    function flowWithCode(userCode: string): StartedDeviceFlow {
+        return { ...flow(() => new Promise(() => undefined)), userCode, verificationUri: `https://auth.test/activate?user_code=${userCode}` };
+    }
+
+    test("a sign-in after a sign-out that succeeded, while the start of an older sign-in waits for Auth0, starts a new flow after it and shows its code", async () => {
+        const starts = [Promise.withResolvers<undefined>(), Promise.withResolvers<undefined>()];
+        const flows = [flowWithCode("ABCD-EFGH"), flowWithCode("IJKL-MNOP")];
+        const world = makeWorld({
+            signIn: fakeSignIn(undefined, () => {
+                const at = world.signIn.flowCalls() - 1;
+                return present(starts[at]).promise.then((): Result<StartedDeviceFlow, string> => ok(present(flows[at])));
+            }),
+        });
+        const first = world.gate.signIn();
+        await settleActivation();
+        expect(world.signIn.flowCalls()).toBe(1);
+
+        await awaitOk(world.gate.signOut());
+        const second = world.gate.signIn();
+        for (const start of starts) start.resolve(undefined);
+        await first;
+        await second;
+        await settleActivation();
+
+        expect({ state: world.gate.state(), starts: world.signIn.flowCalls(), joined: second === first }).toMatchObject({
+            state: { state: "signing_in", userCode: "IJKL-MNOP" },
+            starts: 2,
+            joined: false,
+        });
+    });
+
+    test("a second sign-in with no sign-out between joins the start of the first: the same promise, and one start", async () => {
+        const starting = Promise.withResolvers<undefined>();
+        const world = makeWorld({
+            signIn: fakeSignIn(undefined, () => starting.promise.then((): Result<StartedDeviceFlow, string> => ok(flowWithCode("ABCD-EFGH")))),
+        });
+        const first = world.gate.signIn();
+        await settleActivation();
+
+        const second = world.gate.signIn();
+        starting.resolve(undefined);
+        await second;
+
+        expect(second).toBe(first);
+        expect(world.signIn.flowCalls()).toBe(1);
+        expect(world.gate.state()).toMatchObject({ state: "signing_in", userCode: "ABCD-EFGH" });
+    });
+
+    /**
+     * A gate whose device flow starts wait for the test (`starts`, one for each start), whose first start shows
+     * ABCD-EFGH and second IJKL-MNOP, and whose one delete of a sign-out the test answers.
+     */
+    function heldStartsAndDelete(): {
+        readonly world: World;
+        readonly starts: PromiseWithResolvers<undefined>[];
+        readonly deletes: ReturnType<typeof heldDeletes>;
+    } {
+        const starts = [Promise.withResolvers<undefined>(), Promise.withResolvers<undefined>()];
+        const flows = [flowWithCode("ABCD-EFGH"), flowWithCode("IJKL-MNOP")];
+        const deletes = heldDeletes(1);
+        const world = makeWorld({
+            signIn: fakeSignIn(
+                undefined,
+                () => {
+                    const at = world.signIn.flowCalls() - 1;
+                    return present(starts[at]).promise.then((): Result<StartedDeviceFlow, string> => ok(present(flows[at])));
+                },
+                deletes.remove(() => world.signIn.deleteCalls()),
+            ),
+        });
+        return { world, starts, deletes };
+    }
+
+    /** `promise` settles within 1 s: a sign-in must never wait for ever. */
+    function settlesSoon(promise: Promise<void>): Promise<string> {
+        return Promise.race([promise.then(() => "settled"), Promise.sleep(1_000).then(() => "still waits after 1 s")]);
+    }
+
+    test.each([["the delete ends first"], ["Auth0 answers first"]] as const)(
+        "a sign-in during a sign-out that succeeds, while an older start waits for Auth0, starts a new flow after it and shows its code (%s)",
+        async (order) => {
+            const { world, starts, deletes } = heldStartsAndDelete();
+            const first = world.gate.signIn();
+            await settleActivation();
+            const signedOut = world.gate.signOut();
+            await settleActivation();
+
+            const second = world.gate.signIn();
+            if (order === "the delete ends first") {
+                deletes.answer(0, null);
+                await awaitOk(signedOut);
+                present(starts[0]).resolve(undefined);
+            } else {
+                present(starts[0]).resolve(undefined);
+                await first;
+                deletes.answer(0, null);
+                await awaitOk(signedOut);
+            }
+            present(starts[1]).resolve(undefined);
+            await first;
+            expect(await settlesSoon(second)).toBe("settled");
+            await settleActivation();
+
+            expect({ state: world.gate.state(), starts: world.signIn.flowCalls(), joined: second === first }).toMatchObject({
+                state: { state: "signing_in", userCode: "IJKL-MNOP" },
+                starts: 2,
+                joined: false,
+            });
+        },
+    );
+
+    test.each([["the delete fails first"], ["Auth0 answers first"]] as const)(
+        "a sign-in during a sign-out that fails, while an older start waits for Auth0, keeps the older flow as the one flow, and each sign-in settles (%s)",
+        async (order) => {
+            const { world, starts, deletes } = heldStartsAndDelete();
+            const first = world.gate.signIn();
+            await settleActivation();
+            const signedOut = world.gate.signOut();
+            await settleActivation();
+
+            const second = world.gate.signIn();
+            if (order === "the delete fails first") {
+                deletes.answer(0, "Could not delete the license key: EACCES");
+                expect((await signedOut)._unsafeUnwrapErr()).toBe("Could not delete the license key: EACCES");
+                present(starts[0]).resolve(undefined);
+            } else {
+                present(starts[0]).resolve(undefined);
+                await first;
+                deletes.answer(0, "Could not delete the license key: EACCES");
+                expect((await signedOut)._unsafeUnwrapErr()).toBe("Could not delete the license key: EACCES");
+            }
+            expect(await settlesSoon(first)).toBe("settled");
+            expect(await settlesSoon(second)).toBe("settled");
+            await settleActivation();
+
+            expect(world.signIn.flowCalls()).toBe(1);
+            expect(world.gate.state()).toMatchObject({ state: "signing_in", userCode: "ABCD-EFGH" });
+        },
+    );
 });

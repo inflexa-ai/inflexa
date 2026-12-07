@@ -8,6 +8,7 @@ import {
     CAPTURE_TIMEOUT_CODE,
     capture,
     ContainerRuntimeError,
+    EngineNotReadyError,
     engineCapacity,
     ensureReady,
     firstReadyRuntime,
@@ -25,6 +26,7 @@ import {
     type SandboxExecutorProbes,
 } from "../container.ts";
 import { runAfter } from "../timer.ts";
+import { awaitOk } from "../../test_support/result.ts";
 
 describe("runtime mountArg", () => {
     test("docker uses the bare host:container form", () => {
@@ -567,26 +569,47 @@ describe("ensureReady", () => {
         for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
     });
 
-    /** Docker, with a binary whose `info` prints `stderr` and exits 1. */
-    function failingDocker(stderr: string): ContainerRuntime {
+    /** Docker, with a binary whose `info` prints `stderr` and exits with `code`. */
+    function failingDocker(stderr: string, code = 1): ContainerRuntime {
         const dir = mkdtempSync(join(tmpdir(), "rt-"));
         dirs.push(dir);
         const bin = join(dir, "docker");
-        writeFileSync(bin, `#!/bin/sh\necho '${stderr}' >&2\nexit 1\n`);
+        writeFileSync(bin, `#!/bin/sh\necho '${stderr}' >&2\nexit ${code}\n`);
         chmodSync(bin, 0o755);
         return { ...runtimes.docker, bin };
     }
 
-    test("a socket that refuses this user names the docker group, not a stopped daemon", async () => {
+    test("a socket that refuses this user names the docker group, not a stopped daemon, with the reason `denied`", async () => {
         const rt = failingDocker("permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock");
-        const message = (await ensureReady(rt))._unsafeUnwrapErr().message;
-        expect(message).toBe(runtimes.docker.deniedHint);
-        expect(message).toContain("`docker` group");
+        const fault = (await ensureReady(rt))._unsafeUnwrapErr();
+        expect(fault).toBeInstanceOf(EngineNotReadyError);
+        expect(fault).toBeInstanceOf(ContainerRuntimeError);
+        expect(fault.reason).toBe("denied");
+        expect(fault.message).toBe(runtimes.docker.deniedHint);
+        expect(fault.message).toContain("`docker` group");
     });
 
-    test("a daemon that does not answer gives the start hint", async () => {
+    test("the denial matches in each letter case", async () => {
+        const fault = (await ensureReady(failingDocker("Got Permission Denied while trying to connect")))._unsafeUnwrapErr();
+        expect({ reason: fault.reason, message: fault.message }).toEqual({ reason: "denied", message: runtimes.docker.deniedHint });
+    });
+
+    test("a daemon that does not answer gives the start hint, with the reason `not_running`", async () => {
         const rt = failingDocker("Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?");
-        expect((await ensureReady(rt))._unsafeUnwrapErr().message).toBe(runtimes.docker.notReadyHint);
+        const fault = (await ensureReady(rt))._unsafeUnwrapErr();
+        expect({ reason: fault.reason, message: fault.message }).toEqual({ reason: "not_running", message: runtimes.docker.notReadyHint });
+    });
+
+    test("a binary that is not on the path gives the install hint, with the reason `not_installed`, and runs nothing", async () => {
+        const dir = mkdtempSync(join(tmpdir(), "rt-"));
+        dirs.push(dir);
+        const fault = (await ensureReady({ ...runtimes.docker, bin: join(dir, "docker") }))._unsafeUnwrapErr();
+        expect(fault).toBeInstanceOf(EngineNotReadyError);
+        expect({ reason: fault.reason, message: fault.message }).toEqual({ reason: "not_installed", message: runtimes.docker.notFoundHint });
+    });
+
+    test("an `info` that exits 0 is ready, also with text on its error stream", async () => {
+        await awaitOk(ensureReady(failingDocker("permission denied: a warning only", 0)));
     });
 });
 

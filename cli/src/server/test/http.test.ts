@@ -184,6 +184,20 @@ describe("requireRuntime", () => {
         for (const message of [starting.message, signInMessage, otherMessage]) expect(message).not.toContain("/api/v1/");
     });
 
+    test("a runtime route during setup: 503 `unavailable` with details.phase `setup_required`, details.step null, and the missing steps in the message", async () => {
+        const setupRequired: ServerBootState = { ...identity, phase: "setup_required", missing: ["engine", "postgres"], postgresJob: null };
+        const response = await appFor(bootIn(setupRequired, null)).request("/needs");
+        expect(response.status).toBe(503);
+        const body = await errorBody(response);
+        expect(body).toMatchObject({ error: "unavailable", details: { phase: "setup_required", step: null } });
+        expect(body.message).toContain("phase `setup_required`");
+        expect(body.message).toContain("Missing: engine, postgres.");
+        expect(body.message).toContain("Finish these setup steps in Inflexa Pro or in the chat.");
+        expect(body.message).not.toContain("/api/v1/");
+        // A GUI shows the message, and a browser has no terminal: the message names no command.
+        expect(body.message).not.toContain("inflexa ");
+    });
+
     test("a ready boot hands the runtime to the handler", async () => {
         const readyState: ServerBootState = { ...identity, phase: "ready", connection: { provider: "anthropic", mode: "cliproxy", model: "m" } };
         const response = await appFor(bootIn(readyState, runtime)).request("/needs");

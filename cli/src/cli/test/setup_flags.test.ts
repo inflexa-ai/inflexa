@@ -1,11 +1,16 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { Command } from "commander";
 
 import { buildProgram } from "../index.ts";
+import { API_VERSION, type ServerBootState } from "../../api/server.ts";
+import { env } from "../../lib/env.ts";
 import * as setupModule from "../../modules/infra/setup.ts";
+import { assertTestSandbox } from "../../test_support/sandbox.ts";
+import { heldBoot, startTestServer, type TestServer } from "../../test_support/server.ts";
+import type { ServerBoot } from "../../server/boot.ts";
 import { loadSetupAnswers, type SetupAnswerFlags, type SetupAnswers, type SetupAnswersContext } from "../../modules/infra/setup_answers.ts";
 import { present } from "../../lib/present.ts";
 
@@ -201,5 +206,61 @@ describe("setup registry — every declared batch option reaches the answers lay
         // survive parsing, merging, and validation with its value intact.
         const exercised = new Set([...exercisedOptionNames(API_KEY_ARGV), ...exercisedOptionNames(LOCAL_ARGV), "config"]);
         expect([...exercised].toSorted()).toEqual(batchOptionNames().toSorted());
+    });
+});
+
+// The registry asks a waiting server to boot after a setup that succeeded. A server of this process waits in
+// `setup_required`, and the discovery file of the client names it. The action of `setup` is replaced, because the
+// real one provisions containers.
+describe("setup registry — a setup that succeeds asks a waiting server to boot", () => {
+    const WAITING: ServerBootState = {
+        version: "0.0.0-test",
+        apiVersion: API_VERSION,
+        startedAt: "2026-12-07T08:00:00.000Z",
+        phase: "setup_required",
+        missing: ["postgres"],
+        postgresJob: null,
+    };
+    let server: TestServer;
+    let waiting: { boot: ServerBoot; starts: () => number };
+    let output: string[];
+    let writeSpy: ReturnType<typeof spyOn<typeof process.stdout, "write">>;
+
+    beforeEach(() => {
+        waiting = heldBoot(WAITING);
+        server = startTestServer({ boot: waiting.boot });
+        assertTestSandbox(env.serverFilePath);
+        mkdirSync(dirname(env.serverFilePath), { recursive: true });
+        copyFileSync(server.discoveryPath, env.serverFilePath);
+        output = [];
+        writeSpy = spyOn(process.stdout, "write").mockImplementation((text) => {
+            output.push(String(text));
+            return true;
+        });
+        process.exitCode = 0;
+    });
+    afterEach(async () => {
+        writeSpy.mockRestore();
+        setupSpy?.mockRestore();
+        setupSpy = undefined;
+        process.exitCode = 0;
+        rmSync(env.serverFilePath, { force: true });
+        await server.stop();
+    });
+
+    test("a batch setup that succeeds sends the boot request to the server, one time", async () => {
+        setupSpy = spyOn(setupModule, "setup").mockImplementation(() => Promise.resolve());
+        await buildProgram().parseAsync(["setup", "--yes"], { from: "user" });
+        expect(waiting.starts()).toBe(1);
+        expect(output.join("")).toContain(`The Inflexa server (pid ${process.pid}) boots again.`);
+    });
+
+    test("a setup that fails sends no boot request", async () => {
+        setupSpy = spyOn(setupModule, "setup").mockImplementation(() => {
+            process.exitCode = 1;
+            return Promise.resolve();
+        });
+        await buildProgram().parseAsync(["setup", "--yes"], { from: "user" });
+        expect(waiting.starts()).toBe(0);
     });
 });

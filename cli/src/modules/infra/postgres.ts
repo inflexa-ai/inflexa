@@ -1,5 +1,6 @@
 import { type Result, ok, err } from "neverthrow";
-import { ensureRuntime, resolveConnectionMode, resolvePostgresConfig } from "../../lib/config.ts";
+import type { PostgresSettings } from "../../api/machine.ts";
+import { ensureRuntime, readConfig, resolveConnectionMode, resolvePostgresConfig, type Config } from "../../lib/config.ts";
 import { capture, type ContainerRuntime, type CaptureResult } from "../../lib/container.ts";
 import { isAsciiDigits, mentionsAny } from "../../lib/text.ts";
 import { DEFAULT_IMAGE, type PostgresConnection, type PostgresError, type ProvisionOutcome, type SetupOptions } from "./postgres_types.ts";
@@ -297,4 +298,10 @@ export async function ensurePostgresReadyOrExit(): Promise<PostgresConnection> {
         process.exit(1);
     }
     return result.value;
+}
+
+/** The resolved Postgres connection of `config`, with no password: the body says only if the config holds one. */
+export function postgresSettings(config: Config = readConfig()): PostgresSettings {
+    const { password: _password, ...postgres } = resolvePostgresConfig();
+    return { ...postgres, passwordSet: config.postgres?.password !== undefined };
 }

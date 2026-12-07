@@ -206,18 +206,6 @@ describe("ensureEmbedderReady", () => {
         expect(result.isOk()).toBe(true);
     });
 
-    test("local mode + model missing → err not_configured, directing to `inflexa setup` and naming the path", async () => {
-        writeConfigWith({ mode: "local", modelPath: env.embeddingModelPath });
-        const result = await ensureEmbedderReady();
-        expect(result.isErr()).toBe(true);
-        const e = result._unsafeUnwrapErr();
-        expect(e.type).toBe("not_configured");
-        // Remediation names the setup command and the config field (works in every install context now),
-        // and the missing path so the user sees exactly what the gate looked for.
-        expect(e.message).toContain("inflexa setup");
-        expect(e.message).toContain(env.embeddingModelPath);
-    });
-
     test("local mode with a custom modelPath gates on THAT path, not the built-in location", async () => {
         // A custom GGUF living somewhere other than env.embeddingModelPath — the built-in location is left
         // absent on purpose, so a gate that (wrongly) checked it instead would fail this.
@@ -237,7 +225,7 @@ describe("ensureEmbedderReady", () => {
         rmSync(customDir, { recursive: true, force: true });
     });
 
-    test("local mode with a custom modelPath that is absent → not_configured naming that path", async () => {
+    test("local mode with a custom modelPath that is absent → not_configured naming that path, and no built-in model is acquired", async () => {
         const customPath = join(tmpdir(), "inflexa-absent-model-fixture.gguf");
         rmSync(customPath, { force: true });
         writeConfigWith({ mode: "local", modelPath: customPath });
@@ -246,6 +234,8 @@ describe("ensureEmbedderReady", () => {
         const e = result._unsafeUnwrapErr();
         expect(e.type).toBe("not_configured");
         expect(e.message).toContain(customPath);
+        expect(e.message).toContain("inflexa setup");
+        expect(existsSync(env.embeddingModelPath)).toBe(false);
     });
 
     test("local mode + model present + runtime materialized → ok with zero acquisition work", async () => {
@@ -294,6 +284,114 @@ describe("ensureEmbedderReady", () => {
         expect(e.type).toBe("runtime_unavailable");
         expect(e.message).toContain("network unreachable");
         expect(e.message).toContain("inflexa setup --embeddings local");
+    });
+});
+
+// The built-in model heals itself at the gate: a client that selects it through `PATCH /api/v1/settings` writes only
+// the config. These tests force a compiled binary with an embedded fixture asset and its pin (no network), a
+// materialized runtime, and a stub sidecar for the verification probe, the same levels that `acquireModel` and the
+// answered local setup use. A fetch that leaves the loopback stub fails: no branch here may download.
+describe("ensureEmbedderReady — the built-in model heals itself", () => {
+    const modelBytes = new TextEncoder().encode("bge-small fixture model bytes — not a real gguf");
+    const modelSha256 = new Bun.CryptoHasher("sha256").update(modelBytes).digest("hex");
+    const PIN_URL = "https://fixture.invalid/bge-small-en-v1.5-q8_0.gguf";
+    const fixtureDirs: string[] = [];
+    let stub: ReturnType<typeof startEmbeddingStub> | null = null;
+
+    beforeEach(() => {
+        // The verification probe reaches the stub sidecar over loopback. Each other request is a download that must not run.
+        const realFetch = globalThis.fetch;
+        replaceProperty(
+            globalThis,
+            "fetch",
+            fakeFetch((input, init) => {
+                const url = fetchInputUrl(input);
+                if (url.startsWith("http://127.0.0.1:")) return realFetch(input, init);
+                return Promise.reject(new Error(`this test makes no network call: ${url}`));
+            }),
+        );
+        const dir = mkdtempSync(join(tmpdir(), "inflexa-embed-asset-"));
+        fixtureDirs.push(dir);
+        const asset = join(dir, "bge-small-en-v1.5-q8_0.gguf");
+        writeFileSync(asset, modelBytes);
+        __setCompiledBinaryForTest(true);
+        __setEmbeddedModelForTest(asset);
+        __setModelPinForTest({ url: PIN_URL, sha256: modelSha256 });
+        placeMaterializedRuntime();
+    });
+
+    afterEach(() => {
+        stub?.stop();
+        stub = null;
+        __setCompiledBinaryForTest(null);
+        __setEmbeddedModelForTest(null);
+        __setModelPinForTest(null);
+        __setSidecarLauncherForTest(null);
+        __resetLocalRuntimeForTest();
+        assertTestSandbox(`${env.embeddingModelPath}.part`);
+        rmSync(`${env.embeddingModelPath}.part`, { force: true });
+        for (const dir of fixtureDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+    });
+
+    test("an absent built-in model is acquired and verified at 384, and the gate gives ok", async () => {
+        writeConfigWith({ mode: "local", modelPath: env.embeddingModelPath });
+        stub = startEmbeddingStub(LOCAL_EMBEDDING_DIMENSIONS);
+        useStubSidecar(stub.origin);
+
+        const { value: result } = await captureStdout(() => ensureEmbedderReady());
+
+        expect(result.isOk()).toBe(true);
+        expect(await Bun.file(env.embeddingModelPath).text()).toBe(new TextDecoder().decode(modelBytes));
+        expect(stub.requests.map((r) => r.path)).toContain("/v1/embeddings");
+    });
+
+    test("a config with no model path heals the built-in model the same way", async () => {
+        writeConfigWith({ mode: "local" });
+        stub = startEmbeddingStub(LOCAL_EMBEDDING_DIMENSIONS);
+        useStubSidecar(stub.origin);
+
+        const { value: result } = await captureStdout(() => ensureEmbedderReady());
+
+        expect(result.isOk()).toBe(true);
+        expect(existsSync(env.embeddingModelPath)).toBe(true);
+    });
+
+    test("an embedded asset that fails its checksum gives `acquire_failed`, and no model lands", async () => {
+        writeConfigWith({ mode: "local", modelPath: env.embeddingModelPath });
+        __setModelPinForTest({ url: PIN_URL, sha256: "0".repeat(64) });
+        stub = startEmbeddingStub(LOCAL_EMBEDDING_DIMENSIONS);
+        useStubSidecar(stub.origin);
+
+        const { value: result } = await captureStdout(() => ensureEmbedderReady());
+
+        const e = result._unsafeUnwrapErr();
+        expect(e.type).toBe("acquire_failed");
+        expect(e.message).toContain("does not match the pinned checksum");
+        expect(existsSync(env.embeddingModelPath)).toBe(false);
+        expect(stub.requests).toEqual([]);
+    });
+
+    test("a built-in model that verifies at a different width gives `dimension_mismatch`", async () => {
+        writeConfigWith({ mode: "local", modelPath: env.embeddingModelPath });
+        stub = startEmbeddingStub(512);
+        useStubSidecar(stub.origin);
+
+        const { value: result } = await captureStdout(() => ensureEmbedderReady());
+
+        expect(result._unsafeUnwrapErr()).toMatchObject({ type: "dimension_mismatch", expected: LOCAL_EMBEDDING_DIMENSIONS, actual: 512 });
+    });
+
+    test("a built-in model that is present is not acquired or verified again", async () => {
+        writeConfigWith({ mode: "local", modelPath: env.embeddingModelPath });
+        placeFakeModel();
+        stub = startEmbeddingStub(LOCAL_EMBEDDING_DIMENSIONS);
+        useStubSidecar(stub.origin);
+
+        const result = await ensureEmbedderReady();
+
+        expect(result.isOk()).toBe(true);
+        expect(await Bun.file(env.embeddingModelPath).text()).toBe("fake-gguf");
+        expect(stub.requests).toEqual([]);
     });
 });
 

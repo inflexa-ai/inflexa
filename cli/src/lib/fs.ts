@@ -1,4 +1,4 @@
-import { constants, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, type Stats } from "node:fs";
+import { constants, mkdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
 import { access, mkdir, open, readFile, readlink, rename, rm, stat, writeFile } from "node:fs/promises";
 import { type Result, ResultAsync, ok, err } from "neverthrow";
 import PQueue from "p-queue";
@@ -9,6 +9,17 @@ import PQueue from "p-queue";
  * failed" without inspecting the cause.
  */
 export type FsError = { type: "io_failed"; op: string; cause: unknown };
+
+// A platform that has no such flag (Windows) opens the file without it, which the Node types of `constants` do not show.
+function platformFlag(flag: number | undefined): number {
+    return flag ?? 0;
+}
+
+/**
+ * The flags of an open for a read that refuses a final symbolic link and never waits on a FIFO. A caller then reads the
+ * type and the size from the open descriptor, thus a swap of the path after the open changes nothing.
+ */
+export const READ_NO_FOLLOW_FLAGS = constants.O_RDONLY | platformFlag(constants.O_NOFOLLOW) | platformFlag(constants.O_NONBLOCK);
 
 /** Read a UTF-8 text file, wrapping `readFileSync` throws into `Result`. */
 export function readFileResult(path: string, op: string): Result<string, FsError> {
@@ -95,6 +106,16 @@ export function rmResult(path: string, op: string): Result<void, FsError> {
         return ok(undefined);
     } catch (cause) {
         return err({ type: "io_failed", op, cause });
+    }
+}
+
+/** Remove a file or a link, never a folder, wrapping `unlinkSync` throws into `Result`. An absent path is a success. */
+export function unlinkResult(path: string, op: string): Result<void, FsError> {
+    try {
+        unlinkSync(path);
+        return ok(undefined);
+    } catch (cause) {
+        return errnoCode(cause) === "ENOENT" ? ok(undefined) : err({ type: "io_failed", op, cause });
     }
 }
 
