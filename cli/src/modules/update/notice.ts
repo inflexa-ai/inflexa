@@ -6,7 +6,8 @@ import { z } from "zod";
 
 import pkg from "../../../package.json";
 import { env } from "../../lib/env.ts";
-import { installChannel, upgradeInstruction, type InstallChannel } from "./channel.ts";
+import type { InstallChannel } from "../../api/server.ts";
+import { installChannel, upgradeInstruction } from "./channel.ts";
 import { isNewerVersion } from "./latest.ts";
 
 /** How long one shown ask holds the next one. One day, the interval `gh` and `update-notifier` settled on. */

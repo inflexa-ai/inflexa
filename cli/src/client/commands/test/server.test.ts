@@ -23,6 +23,7 @@ const DISCOVERY: ServerDiscovery = {
     machine: null,
     host: null,
     processStart: null,
+    install: { path: "/Users/someone/.inflexa/bin/inflexa", channel: "installer" },
 };
 
 const READY: ServerState = {
@@ -178,8 +179,9 @@ describe("inflexa server status", () => {
             String(DISCOVERY.pid),
             String(DISCOVERY.port),
             "ready (anthropic · cliproxy · claude-test)",
-            `server    inflexa ${pkg.version}, API ${API_VERSION}`,
-            `client    inflexa ${pkg.version}, API ${API_VERSION}`,
+            `  server    inflexa ${pkg.version}, API ${API_VERSION}, /Users/someone/.inflexa/bin/inflexa (installer)\n`,
+            // A test process runs from source, thus the client binary is the runtime that runs the test.
+            `  client    inflexa ${pkg.version}, API ${API_VERSION}, ${process.execPath} (source)\n`,
             new Date(DISCOVERY.startedAt).toLocaleString(),
             "2 chat turns, 1 run",
             opts.logPath,
@@ -202,6 +204,51 @@ describe("inflexa server status", () => {
             server: { version: pkg.version, apiVersion: API_VERSION },
             client: { version: pkg.version, apiVersion: API_VERSION },
             activity: IDLE,
+            log: opts.logPath,
+        });
+    });
+
+    test("--json gives the path and the install channel of the server binary and of the client binary (scenario: The status of a running server)", async () => {
+        const { opts, out, world } = machine();
+        running(world);
+        await serverStatus({ json: true }, opts);
+        // The command writes `JSON.stringify` of a `ServerStatusView`.
+        const view = parsedJson(out(), z.looseObject({ state: z.string(), server: z.json(), client: z.json() }));
+        expect(view.state).toBe("running");
+        expect(view.server).toEqual({
+            version: pkg.version,
+            apiVersion: API_VERSION,
+            install: { path: "/Users/someone/.inflexa/bin/inflexa", channel: "installer" },
+        });
+        expect(view.client).toEqual({ version: pkg.version, apiVersion: API_VERSION, install: { path: process.execPath, channel: "source" } });
+    });
+
+    test("a silent server of an older discovery file, with no install, shows `install: null` in --json and the words for an unrecorded path in the text (scenario: A file of an older server)", async () => {
+        const json = machine();
+        json.world.file = { ...DISCOVERY, install: null };
+        json.world.live = true;
+        await serverStatus({ json: true }, json.opts);
+        // The command writes `JSON.stringify` of a `ServerStatusView`.
+        const view = parsedJson(json.out(), z.looseObject({ state: z.string(), server: z.json() }));
+        expect(view.state).toBe("not_answering");
+        expect(view.server).toEqual({ version: pkg.version, apiVersion: API_VERSION, install: null });
+
+        const text = machine();
+        text.world.file = { ...DISCOVERY, install: null };
+        text.world.live = true;
+        await serverStatus({ json: false }, text.opts);
+        expect(text.out()).toContain(`  server    inflexa ${pkg.version}, API ${API_VERSION}, a path that the server did not record\n`);
+        expect(text.out()).toContain(`  client    inflexa ${pkg.version}, API ${API_VERSION}, ${process.execPath} (source)\n`);
+    });
+
+    test("with no server, --json still gives the path and the install channel of the client binary", async () => {
+        const { opts, out } = machine();
+        await serverStatus({ json: true }, opts);
+        // The command writes `JSON.stringify` of a `ServerStatusView`.
+        const view: unknown = parsedJson(out(), z.json());
+        expect(view).toEqual({
+            state: "not_running",
+            client: { version: pkg.version, apiVersion: API_VERSION, install: { path: process.execPath, channel: "source" } },
             log: opts.logPath,
         });
     });

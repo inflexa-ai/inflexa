@@ -2,7 +2,7 @@ import { err, errAsync, ok, okAsync, ResultAsync, type Result } from "neverthrow
 import { z } from "zod";
 
 import { apiErrorSchema, type ApiError } from "../api/common.ts";
-import type { ServerDiscovery } from "../api/server.ts";
+import { INSTALL_CHANNELS, type ServerDiscovery } from "../api/server.ts";
 import type { JsonParseError } from "../extensions/json.ext.ts";
 import { env } from "../lib/env.ts";
 import { errnoCode, readFileResult, type FsError } from "../lib/fs.ts";
@@ -67,6 +67,13 @@ const discoverySchema = z.object({
     machine: z.string().nullable().default(null),
     host: z.string().nullable().default(null),
     processStart: z.string().nullable().default(null),
+    // A message reads the install, and nothing decides by it. A channel that a later server adds must not turn
+    // the whole file into "no server", thus a value that this client cannot read becomes null.
+    install: z
+        .object({ path: z.string(), channel: z.enum(INSTALL_CHANNELS) })
+        .nullable()
+        .default(null)
+        .catch(null),
 });
 
 /**

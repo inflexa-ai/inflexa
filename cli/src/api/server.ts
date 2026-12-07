@@ -144,6 +144,32 @@ export type RuntimeUnavailableDetails = {
 export type ServerChannel = "development" | "production";
 
 /**
+ * How a binary reached the machine. The answer decides what an upgrade is permitted to do: only `installer` owns
+ * the file it runs from, so only `installer` may replace that file. `installChannel` of `modules/update/channel.ts`
+ * reads it from the path.
+ */
+export const INSTALL_CHANNELS = [
+    /** `install.sh` or `install.ps1` put the binary in place, so nothing else tracks the file. */
+    "installer",
+    /** Under a Homebrew Cellar. The formula owns the file, and `brew upgrade` is the only correct writer. */
+    "homebrew",
+    /** Inside a `node_modules` tree, delivered by the `@inflexa-ai/inflexa` wrapper. npm owns the file. */
+    "npm",
+    /** `bun run dev`, a test process, or any run that is not the compiled binary. There is no file to replace. */
+    "source",
+] as const;
+
+/** One of {@link INSTALL_CHANNELS}. */
+export type InstallChannel = (typeof INSTALL_CHANNELS)[number];
+
+/** The executable of a process of inflexa, and how it reached the machine. */
+export type BinaryInstall = {
+    /** `process.execPath`: the compiled binary, or `bun` for a run from source. */
+    path: string;
+    channel: InstallChannel;
+};
+
+/**
  * The discovery file of a running server (`<default data root>/server.json`, `server.dev.json` in the dev
  * channel). The server writes it with mode 0600 after it binds its port, and removes it at its stop. A client
  * reads it to find the server and its bearer token.
@@ -164,6 +190,8 @@ export type ServerDiscovery = {
     host: string | null;
     /** The start token of the server process (`processStartToken` of `lib/lock.ts`). `null` when it is not known. */
     processStart: string | null;
+    /** The binary of the server. `null` in a file of an older server, which does not say. */
+    install: BinaryInstall | null;
 };
 
 /** How long a `drain` stop waits for the running chat turns before it aborts them. */

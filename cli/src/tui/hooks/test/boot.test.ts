@@ -45,6 +45,7 @@ const DISCOVERY: ServerDiscovery = {
     machine: null,
     host: null,
     processStart: null,
+    install: null,
 };
 
 /** Watch opts that answer each read with the next of `answers` (the last one repeats), and count the reads and the sleeps. */

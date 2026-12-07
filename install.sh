@@ -70,7 +70,8 @@ main() {
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
 
-  curl -fsSL --proto '=https' -o "$tmp/$asset" "$base/$asset" || die "download failed: $base/$asset"
+  # The progress bar goes to stderr, and the Inflexa Pro app shows its last state in its window.
+  curl -fL --progress-bar --proto '=https' -o "$tmp/$asset" "$base/$asset" || die "download failed: $base/$asset"
   curl -fsSL --proto '=https' -o "$tmp/SHA256SUMS" "$base/SHA256SUMS" || die "download failed: $base/SHA256SUMS"
 
   expected=$(awk -v name="$asset" '$2 == name { print $1 }' "$tmp/SHA256SUMS")

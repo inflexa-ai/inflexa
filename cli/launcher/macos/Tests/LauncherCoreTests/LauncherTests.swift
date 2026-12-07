@@ -4,7 +4,7 @@ import Testing
 
 /// A temp tree for one test: the search folders, a folder of the inherited PATH, the records of
 /// the fakes, the temp folder of the log, and the path of install.sh. The tree goes at deinit.
-final class Sandbox {
+final class Sandbox: Sendable {
     let root: String
     let searchDirs: [String]
     let macPath: String
@@ -12,6 +12,7 @@ final class Sandbox {
     let stash: String
     let tempDir: String
     let installer: String
+    let shell: String
 
     init() throws {
         let root = FileManager.default.temporaryDirectory
@@ -23,6 +24,7 @@ final class Sandbox {
         stash = "\(root)/stash"
         tempDir = "\(root)/tmp"
         installer = "\(root)/install.sh"
+        shell = "\(root)/login-shell"
         for dir in searchDirs + [macPath, records, stash, tempDir] {
             try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         }
@@ -32,39 +34,65 @@ final class Sandbox {
         try? FileManager.default.removeItem(atPath: root)
     }
 
-    func launcher(inheritedPath: String = "/usr/bin:/bin", tempDir: String? = nil) -> Launcher {
-        Launcher(searchDirs: searchDirs, inheritedPath: inheritedPath, installer: installer, tempDir: tempDir ?? self.tempDir)
+    /// The app version "1.0" is the one of the source Info.plist. It is not SemVer, thus the start runs no
+    /// `inflexa --version`.
+    func launcher(
+        inheritedPath: String = "/usr/bin:/bin",
+        tempDir: String? = nil,
+        shell: String? = nil,
+        appVersion: String = "1.0",
+        progress: @escaping @Sendable (Status) -> Void = { _ in },
+        limits: Limits = Sandbox.limits
+    ) -> Launcher {
+        Launcher(
+            searchDirs: searchDirs,
+            inheritedPath: inheritedPath,
+            installer: installer,
+            tempDir: tempDir ?? self.tempDir,
+            shell: shell,
+            appVersion: appVersion,
+            progress: progress,
+            limits: limits
+        )
     }
 
+    /// Limits far above the time of a fake child under load, thus only a test that sets a short limit sees a
+    /// timeout.
+    static let limits = Limits(loginShell: 60, version: 60, upgrade: 60, stop: 60, open: 60, grace: 2)
+
     func write(_ path: String, _ text: String) throws {
+        try FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
         try Data(text.utf8).write(to: URL(fileURLWithPath: path))
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
     }
 
-    /// A fake inflexa: it appends its path and its argv to the records of the calls, and records its
-    /// PATH. `--help` writes `help` and exits `helpStatus`, `upgrade` runs the shell `upgrade`, and
-    /// each other command writes `output` and exits `status`.
+    func link(_ path: String, to target: String) throws {
+        try FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: path, withDestinationPath: target)
+    }
+
+    /// A fake inflexa: it appends its path, its argv, and its INFLEXA_NO_UPDATE_NOTIFIER to the records of the
+    /// calls, and records its PATH. `--version` prints `version` and exits 0, and `upgrade` exits 0. `commands`
+    /// replaces the body of an argv (`"$*"`). Each other argv writes `output` and exits `status`.
     func fakeInflexa(
         at path: String,
         output: String = "",
         status: Int32 = 0,
-        help: String = Help.current,
-        helpStatus: Int32 = 0,
-        upgrade: String = "exit 0"
+        version: String = "0.28.0\n",
+        commands: [String: String] = [:]
     ) throws {
+        let bodies = ["--version": "printf '%s' \(quote(version))\nexit 0", "upgrade": "exit 0"]
+            .merging(commands) { _, given in given }
+        let cases = bodies.map { argv, body in "\(quote(argv)))\n\(body)\n;;" }.joined(separator: "\n")
         try write(path, """
         #!/bin/bash
         printf '%s\\n' "$0" >>\(quote("\(records)/inflexa.path"))
         printf '%s\\n' "$*" >>\(quote("\(records)/inflexa.calls"))
+        printf '%s\\n' "${INFLEXA_NO_UPDATE_NOTIFIER-unset}" >>\(quote("\(records)/inflexa.notifier"))
+        printf 'inflexa %s\\n' "$*" >>\(quote("\(records)/events"))
         printf '%s' "$PATH" >\(quote("\(records)/inflexa.env-path"))
-        case "$1" in
-        --help)
-            printf '%s' \(quote(help))
-            exit \(helpStatus)
-            ;;
-        upgrade)
-            \(upgrade)
-            ;;
+        case "$*" in
+        \(cases)
         esac
         printf '%s' \(quote(output))
         exit \(status)
@@ -74,7 +102,11 @@ final class Sandbox {
 
     /// The argv of each call of a fake inflexa, in order, or nil when no fake inflexa ran.
     func calls() -> [String]? {
-        recorded("inflexa.calls").map { $0.split(separator: "\n", omittingEmptySubsequences: false).dropLast().map(String.init) }
+        lines("inflexa.calls")
+    }
+
+    func lines(_ name: String) -> [String]? {
+        recorded(name).map { $0.split(separator: "\n", omittingEmptySubsequences: false).dropLast().map(String.init) }
     }
 
     /// A fake command that records that it ran.
@@ -82,15 +114,58 @@ final class Sandbox {
         try write(path, "#!/bin/bash\ntouch \(quote("\(records)/\((path as NSString).lastPathComponent).ran"))\n")
     }
 
-    /// A fake install.sh: it records that it ran and its PATH, runs the body, and exits.
+    /// A fake tool, for example brew or npm: it records its path, its argv, and its INFLEXA_NO_UPDATE_NOTIFIER into
+    /// `<name>.path`, `<name>.calls`, and `<name>.notifier`, and `<name> <argv>` into the events. Then it runs the body.
+    func fakeTool(_ name: String, at path: String, _ body: String = "exit 0") throws {
+        try write(path, """
+        #!/bin/bash
+        printf '%s\\n' "$0" >>\(quote("\(records)/\(name).path"))
+        printf '%s\\n' "$*" >>\(quote("\(records)/\(name).calls"))
+        printf '%s\\n' "${INFLEXA_NO_UPDATE_NOTIFIER-unset}" >>\(quote("\(records)/\(name).notifier"))
+        printf '\(name) %s\\n' "$*" >>\(quote("\(records)/events"))
+        \(body)
+
+        """)
+    }
+
+    /// A fake install.sh: it records that it ran, its PATH, and its INFLEXA_NO_UPDATE_NOTIFIER, runs the body,
+    /// and exits.
     func fakeInstaller(_ body: String) throws {
         try write(installer, """
         #!/bin/bash
         touch \(quote("\(records)/installer.ran"))
         printf '%s' "$PATH" >\(quote("\(records)/installer.env-path"))
+        printf '%s' "${INFLEXA_NO_UPDATE_NOTIFIER-unset}" >\(quote("\(records)/installer.notifier"))
         \(body)
 
         """)
+    }
+
+    /// A fake login shell for `-l -c <command>`: it records its argv, runs `before` as a profile script does, then
+    /// runs the command with `loginPath` as its PATH. The command runs in a subshell of the profile, thus it keeps the
+    /// options that the profile sets, as in a login shell. Then it runs `after`, and exits with the status of the
+    /// command.
+    func fakeShell(loginPath: String, before: String = "", after: String = "") throws {
+        try write(shell, """
+        #!/bin/bash
+        printf '%s\\n' "$@" >\(quote("\(records)/shell.argv"))
+        printf '%s' "${INFLEXA_NO_UPDATE_NOTIFIER-unset}" >\(quote("\(records)/shell.notifier"))
+        \(before)
+        export PATH=\(quote(loginPath))
+        (eval "$3")
+        status=$?
+        \(after)
+        exit $status
+
+        """)
+    }
+
+    /// A global npm prefix: the package file in `lib/node_modules`, and the relative link in `bin` that npm makes.
+    func npmPrefix(version: String) throws -> String {
+        let prefix = "\(root)/npm-global"
+        try fakeInflexa(at: "\(prefix)/lib/node_modules/@inflexa-ai/inflexa/bin/inflexa.js", version: version)
+        try link("\(prefix)/bin/inflexa", to: "../lib/node_modules/@inflexa-ai/inflexa/bin/inflexa.js")
+        return prefix
     }
 
     func recorded(_ name: String) -> String? {
@@ -103,6 +178,36 @@ final class Sandbox {
 
     func quote(_ text: String) -> String {
         "'\(text.replacingOccurrences(of: "'", with: "'\\''"))'"
+    }
+}
+
+extension Launcher {
+    /// The start and the open, without the stop of `Session` after a failed open: `inflexa gui` only after a start
+    /// that succeeded. `SessionTests` cover the stop and the dialog of a failed upgrade.
+    func launch() -> Failure? {
+        switch start() {
+        case let .success(started): return open(started.inflexa)
+        case let .failure(failure): return failure
+        }
+    }
+}
+
+/// Collects the statuses that `progress` gets, from the thread of the call.
+final class StatusLog: @unchecked Sendable {
+    // The lock guards `items`, thus the class is safe to share across threads.
+    private let lock = NSLock()
+    private var items: [Status] = []
+
+    func append(_ status: Status) {
+        lock.lock()
+        items.append(status)
+        lock.unlock()
+    }
+
+    var statuses: [Status] {
+        lock.lock()
+        defer { lock.unlock() }
+        return items
     }
 }
 
@@ -119,7 +224,7 @@ struct FindTests {
         try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa")
         try box.fakeInstaller("")
 
-        let failure = box.launcher().run()
+        let failure = box.launcher().launch()
 
         #expect(failure == nil)
         #expect(box.recorded("inflexa.path") == "\(box.searchDirs[0])/inflexa\n")
@@ -127,13 +232,14 @@ struct FindTests {
         #expect(box.recorded("installer.ran") == nil)
     }
 
-    @Test("scenario: the first folder wins — ~/.local/bin before /opt/homebrew/bin")
+    @Test("scenario: the first folder wins — ~/.local/bin before /opt/homebrew/bin, when the login PATH has no inflexa")
     func firstFolderWins() throws {
         let box = try Sandbox()
+        try box.fakeShell(loginPath: "\(box.root)/login-bin")
         try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa")
         try box.fakeInflexa(at: "\(box.searchDirs[1])/inflexa")
 
-        #expect(box.launcher().run() == nil)
+        #expect(box.launcher(shell: box.shell).launch() == nil)
         #expect(box.recorded("inflexa.path") == "\(box.searchDirs[0])/inflexa\n")
     }
 
@@ -144,7 +250,7 @@ struct FindTests {
         try box.fakeInflexa(at: "\(box.macPath)/inflexa")
         let inherited = "\(box.macPath):/usr/bin:/bin"
 
-        #expect(box.launcher(inheritedPath: inherited).run() == nil)
+        #expect(box.launcher(inheritedPath: inherited).launch() == nil)
         #expect(box.recorded("inflexa.path") == "\(box.searchDirs[2])/inflexa\n")
         #expect(box.recorded("inflexa.env-path") == (box.searchDirs + [inherited]).joined(separator: ":"))
     }
@@ -155,7 +261,7 @@ struct FindTests {
         try box.fakeInflexa(at: "\(box.macPath)/inflexa")
         try box.fakeInstaller("")
 
-        #expect(box.launcher(inheritedPath: "\(box.macPath):/usr/bin:/bin").run() == nil)
+        #expect(box.launcher(inheritedPath: "\(box.macPath):/usr/bin:/bin").launch() == nil)
         #expect(box.recorded("inflexa.path") == "\(box.macPath)/inflexa\n")
         #expect(box.recorded("installer.ran") == nil)
     }
@@ -165,7 +271,7 @@ struct FindTests {
         let box = try Sandbox()
         try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa")
 
-        #expect(box.launcher(inheritedPath: "").run() == nil)
+        #expect(box.launcher(inheritedPath: "").launch() == nil)
         #expect(box.recorded("inflexa.env-path") == box.searchDirs.joined(separator: ":"))
     }
 
@@ -190,7 +296,7 @@ struct InstallTests {
         try box.fakeInflexa(at: "\(box.stash)/inflexa")
         try box.fakeInstaller("cp \(box.quote("\(box.stash)/inflexa")) \(box.quote("\(box.searchDirs[0])/inflexa"))\necho installed")
 
-        let failure = box.launcher().run()
+        let failure = box.launcher().launch()
 
         #expect(failure == nil)
         #expect(box.recorded("installer.ran") == "")
@@ -208,16 +314,16 @@ struct FailureTests {
         let box = try Sandbox()
         try box.write("\(box.searchDirs[0])/inflexa", "#!/bin/bash\nstat -f %Lp \(box.quote(box.tempDir))/inflexa-pro.* >\(box.quote("\(box.records)/log.mode"))\n")
 
-        #expect(box.launcher().run() == nil)
+        #expect(box.launcher().launch() == nil)
         #expect(box.recorded("log.mode") == "600\n")
     }
 
-    @Test("success — run returns nil and removes the temporary file")
+    @Test("success — the start and the open give no failure and remove the temporary file")
     func successRemovesLog() throws {
         let box = try Sandbox()
         try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", output: "opened\n")
 
-        #expect(box.launcher().run() == nil)
+        #expect(box.launcher().launch() == nil)
         #expect(try box.tempFiles() == [])
     }
 
@@ -227,7 +333,7 @@ struct FailureTests {
         try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa")
         try box.fakeInstaller("")
 
-        let failure = box.launcher(tempDir: "\(box.root)/missing").run()
+        let failure = box.launcher(tempDir: "\(box.root)/missing").launch()
 
         #expect(failure == Failure(step: .start, message: "The app cannot make a temporary file."))
         #expect(box.calls() == nil)
@@ -244,11 +350,35 @@ struct FailureTests {
         exit 3
         """)
 
-        let failure = box.launcher().run()
+        let failure = box.launcher().launch()
 
         #expect(failure == Failure(step: .install, message: "The install of Inflexa failed:\n\ncurl: (6) Could not resolve host"))
         #expect(box.calls() == nil)
         #expect(try box.tempFiles() == [])
+    }
+
+    @Test("install.sh that hangs past the upgrade limit — dialog 'Install' with its output, and no gui")
+    func installHangs() throws {
+        try untilHangReached(from: 0.2) { limit in
+            let box = try Sandbox()
+            let printed = "\(box.records)/install.printed"
+            try box.fakeInstaller("echo 'Downloading inflexa'\ntouch \(box.quote(printed))\nexec sleep 60")
+            let limits = Limits(loginShell: 60, version: 60, upgrade: limit, stop: 60, open: 60, grace: sigtermGrace)
+
+            let begin = Date()
+            let failure = try #require(box.launcher(limits: limits).launch())
+            let elapsed = Date().timeIntervalSince(begin)
+
+            #expect(failure.step == .install)
+            #expect(failure.message.hasPrefix("The install of Inflexa failed:"))
+            #expect(box.calls() == nil)
+            #expect(elapsed >= limits.upgrade)
+            #expect(elapsed < 30)
+            #expect(try box.tempFiles() == [])
+            guard FileManager.default.fileExists(atPath: printed) else { return false }
+            #expect(failure == Failure(step: .install, message: "The install of Inflexa failed:\n\nDownloading inflexa"))
+            return true
+        }
     }
 
     @Test("the install fails with no output — the dialog shows only the message")
@@ -256,7 +386,7 @@ struct FailureTests {
         let box = try Sandbox()
         try box.fakeInstaller("exit 1")
 
-        #expect(box.launcher().run() == Failure(step: .install, message: "The install of Inflexa failed:"))
+        #expect(box.launcher().launch() == Failure(step: .install, message: "The install of Inflexa failed:"))
     }
 
     @Test("the install dialog shows the last 20 lines of a longer output")
@@ -265,7 +395,7 @@ struct FailureTests {
         try box.fakeInstaller("for ((n = 1; n <= 25; n++)); do echo \"line $n\"; done\nexit 1")
 
         let last20 = (6 ... 25).map { "line \($0)" }.joined(separator: "\n")
-        #expect(box.launcher().run() == Failure(step: .install, message: "The install of Inflexa failed:\n\n\(last20)"))
+        #expect(box.launcher().launch() == Failure(step: .install, message: "The install of Inflexa failed:\n\n\(last20)"))
     }
 
     @Test("scenario: the install succeeds but no inflexa is found — the dialog names the folders")
@@ -273,7 +403,7 @@ struct FailureTests {
         let box = try Sandbox()
         try box.fakeInstaller("echo \"installed to /somewhere/else\"")
 
-        let failure = box.launcher().run()
+        let failure = box.launcher().launch()
 
         let dirs = box.searchDirs.joined(separator: ":")
         #expect(failure == Failure(step: .install, message: "The install ended, but Inflexa is not in \(dirs).\n\ninstalled to /somewhere/else"))
@@ -286,14 +416,14 @@ struct FailureTests {
         try box.fakeInstaller("")
 
         let dirs = box.searchDirs.joined(separator: ":")
-        #expect(box.launcher().run() == Failure(step: .install, message: "The install ended, but Inflexa is not in \(dirs)."))
+        #expect(box.launcher().launch() == Failure(step: .install, message: "The install ended, but Inflexa is not in \(dirs)."))
     }
 
     @Test("the bundled install.sh is missing — dialog 'Install' with the error of bash")
     func installerMissing() throws {
         let box = try Sandbox()
 
-        let failure = try #require(box.launcher().run())
+        let failure = try #require(box.launcher().launch())
 
         #expect(failure.step == .install)
         #expect(failure.message.hasPrefix("The install of Inflexa failed:\n\n"))
@@ -305,10 +435,10 @@ struct FailureTests {
         let box = try Sandbox()
         try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", output: "Error: no container runtime (docker or podman)\n", status: 2)
 
-        let failure = box.launcher().run()
+        let failure = box.launcher().launch()
 
         #expect(failure == Failure(step: .open, message: "Inflexa could not open Inflexa Pro:\n\nError: no container runtime (docker or podman)"))
-        #expect(box.calls() == ["gui", "--help"])
+        #expect(box.calls() == ["gui"])
         #expect(try box.tempFiles() == [])
     }
 
@@ -321,10 +451,10 @@ struct FailureTests {
         cp \(box.quote("\(box.stash)/inflexa")) \(box.quote("\(box.searchDirs[0])/inflexa"))
         """)
 
-        let failure = box.launcher().run()
+        let failure = box.launcher().launch()
 
         #expect(box.recorded("installer.ran") == "")
-        #expect(box.calls() == ["gui", "--help"])
+        #expect(box.calls() == ["gui"])
         #expect(failure == Failure(step: .open, message: "Inflexa could not open Inflexa Pro:\n\ngui broke"))
         #expect(try box.tempFiles() == [])
     }
@@ -335,7 +465,7 @@ struct FailureTests {
         // Executable, but neither Mach-O nor a script, so that the kernel refuses to start it.
         try box.write("\(box.searchDirs[0])/inflexa", "\u{0}\u{1}\u{2}\u{3}")
 
-        let failure = try #require(box.launcher().run())
+        let failure = try #require(box.launcher().launch())
 
         #expect(failure.step == .open)
         #expect(failure.message.hasPrefix("Inflexa could not open Inflexa Pro:\n\n"))
@@ -354,7 +484,7 @@ struct FailureTests {
 
         """)
 
-        let failure = box.launcher().run()
+        let failure = box.launcher().launch()
 
         // The last 4096 bytes are 4085 x and "\nlast line\n", and the dialog drops the final newline.
         #expect(failure == Failure(step: .open, message: "Inflexa could not open Inflexa Pro:\n\n\(String(repeating: "x", count: 4085))\nlast line"))
@@ -365,7 +495,7 @@ struct FailureTests {
         let box = try Sandbox()
         try box.write("\(box.searchDirs[0])/inflexa", "#!/bin/bash\nprintf 'valid line one\\n\\377\\376valid line two \u{2014} end\\n'\nexit 1\n")
 
-        let failure = box.launcher().run()
+        let failure = box.launcher().launch()
 
         #expect(failure == Failure(step: .open, message: "Inflexa could not open Inflexa Pro:\n\nvalid line one\nvalid line two \u{2014} end"))
     }
@@ -376,7 +506,7 @@ struct FailureTests {
         let hostile = "say \"boom\" & quit\n\" & (do shell script \"touch /tmp/x\") & \"\nend run 'single' $HOME `id`"
         try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", output: hostile, status: 1)
 
-        let failure = box.launcher().run()
+        let failure = box.launcher().launch()
 
         #expect(failure == Failure(step: .open, message: "Inflexa could not open Inflexa Pro:\n\n\(hostile)"))
     }
@@ -429,56 +559,6 @@ struct LogTailTests {
     }
 }
 
-/// The shapes of `inflexa --help`: 0.24.0 lists the commands under "Commands:" and has no gui, and
-/// 0.27.0 lists them under group headings with gui under "Server:".
-enum Help {
-    static let old = """
-    Usage: inflexa [options] [command]
-
-    Launch the interactive TUI (default), or run one of the commands below.
-
-    Options:
-      -V, --version                           output the version number
-      -h, --help                              display help for command
-
-    Commands:
-      config                                  View and change settings
-      serve [options]                         Run the local Inflexa server in the foreground (Ctrl+C stops it), or in the background with --detach
-      server                                  Inspect and stop the local Inflexa server
-      upgrade                                 Install the newest inflexa release, or name the command that does
-      up                                      Start the inflexa infrastructure containers (proxy + Postgres)
-
-    Paths:
-      logs              /Users/someone/.local/share/inflexa/logs  one file per local day, 7-day retention
-
-    """
-
-    static let current = """
-    Usage: inflexa [options] [command]
-
-    Launch the interactive TUI (default), or run one of the commands below.
-
-    Options:
-      -V, --version                           output the version number
-      -h, --help                              display help for command
-
-    Analyses:
-      new [options] [name] [paths...]         Create an analysis anchored at the current directory and open its chat
-
-    Server:
-      gui                                     Open the web page of the local server in the browser, signed in with a one-time link
-      server                                  Start, inspect, and stop the local Inflexa server
-
-    Setup:
-      upgrade                                 Install the newest inflexa release, or name the command that does
-      help [topic]                            Show the help of a command, or `inflexa help env` for the paths and the environment variables
-
-    """
-}
-
-/// The error of 0.24.0 for `inflexa gui`: commander reads gui as an argument of the default action.
-let oldGuiError = "error: too many arguments. Expected 0 arguments but got 1: gui.\n"
-
 /// The output of a clack spinner when stdout is not a TTY: the guide bar, a first frame, then
 /// each next frame and the stop line after ESC [ 1 G (column 1) and ESC [ J (erase down).
 let spinnerOutput = "\u{1B}[90m│\u{1B}[39m\n"
@@ -487,251 +567,6 @@ let spinnerOutput = "\u{1B}[90m│\u{1B}[39m\n"
     + "\u{1B}[1G\u{1B}[J\u{1B}[35m◓\u{1B}[39m  Reading the newest release.."
     + "\u{1B}[1G\u{1B}[J\u{1B}[35m◑\u{1B}[39m  Reading the newest release..."
     + "\u{1B}[1G\u{1B}[J\u{1B}[32m◇\u{1B}[39m  Read the newest release\n"
-
-@Suite("macos-launcher: the app upgrades an inflexa that has no gui command")
-struct UpgradeTests {
-    @Test("no inflexa — install.sh, then gui, and no --help and no upgrade")
-    func noneInstalled() throws {
-        let box = try Sandbox()
-        try box.fakeInflexa(at: "\(box.stash)/inflexa")
-        try box.fakeInstaller("cp \(box.quote("\(box.stash)/inflexa")) \(box.quote("\(box.searchDirs[0])/inflexa"))")
-
-        #expect(box.launcher().run() == nil)
-        #expect(box.recorded("installer.ran") == "")
-        #expect(box.calls() == ["gui"])
-    }
-
-    @Test("scenario: a current inflexa — gui exits 0, and the app runs only inflexa gui")
-    func current() throws {
-        let box = try Sandbox()
-        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa")
-
-        #expect(box.launcher().run() == nil)
-        #expect(box.calls() == ["gui"])
-    }
-
-    @Test("scenario: an old inflexa that the upgrade fixes — gui, --help, upgrade, gui, with the same inflexa")
-    func oldFixedByUpgrade() throws {
-        let box = try Sandbox()
-        let inflexa = "\(box.searchDirs[0])/inflexa"
-        try box.fakeInflexa(at: "\(box.stash)/inflexa")
-        try box.fakeInflexa(
-            at: inflexa,
-            output: oldGuiError,
-            status: 1,
-            help: Help.old,
-            upgrade: """
-            cp \(box.quote("\(box.stash)/inflexa")) "$0.new" && mv "$0.new" "$0"
-            echo "inflexa 0.27.0 is installed."
-            exit 0
-            """
-        )
-
-        #expect(box.launcher().run() == nil)
-        #expect(box.calls() == ["gui", "--help", "upgrade", "gui"])
-        #expect(box.recorded("inflexa.path") == String(repeating: "\(inflexa)\n", count: 4))
-        #expect(try box.tempFiles() == [])
-    }
-
-    @Test("scenario: an old Homebrew inflexa — no brew, and the dialog shows gui, then the upgrade without escapes")
-    func oldHomebrew() throws {
-        let box = try Sandbox()
-        try box.fakeCommand(at: "\(box.searchDirs[1])/brew")
-        let esc = "\u{1B}"
-        let upgradeOutput = "\(esc)[?25l" + spinnerOutput + "\(esc)[90m│\(esc)[39m\n"
-            + "\(esc)[90m└\(esc)[39m  inflexa 0.27.0 is out. This install is managed by another tool, so update it with:\n\n"
-            + "  \(esc)[36mbrew upgrade inflexa\(esc)[39m\n"
-        try box.fakeInflexa(
-            at: "\(box.searchDirs[1])/inflexa",
-            output: oldGuiError,
-            status: 1,
-            help: Help.old,
-            upgrade: "printf '%s' \(box.quote(upgradeOutput))\nexit 0"
-        )
-
-        let failure = try #require(box.launcher().run())
-
-        #expect(box.calls() == ["gui", "--help", "upgrade", "gui"])
-        #expect(box.recorded("brew.ran") == nil)
-        #expect(failure.step == .open)
-        #expect(failure.message.hasPrefix("This Inflexa had no gui command. The app ran inflexa upgrade, but Inflexa could not open Inflexa Pro:"))
-        #expect(failure.message.contains("brew upgrade inflexa"))
-        #expect(!failure.message.contains("Reading the newest release"))
-        #expect(!failure.message.contains(esc))
-        #expect(failure == Failure(step: .open, message: """
-        This Inflexa had no gui command. The app ran inflexa upgrade, but Inflexa could not open Inflexa Pro:
-
-        error: too many arguments. Expected 0 arguments but got 1: gui.
-
-        inflexa upgrade:
-
-        │
-        ◇  Read the newest release
-        │
-        └  inflexa 0.27.0 is out. This install is managed by another tool, so update it with:
-
-          brew upgrade inflexa
-        """))
-        #expect(try box.tempFiles() == [])
-    }
-
-    @Test("the upgrade fails and prints its error — the app ignores the status, runs gui again, and shows the error")
-    func upgradeFails() throws {
-        let box = try Sandbox()
-        try box.fakeInflexa(
-            at: "\(box.searchDirs[0])/inflexa",
-            output: oldGuiError,
-            status: 1,
-            help: Help.old,
-            upgrade: "echo 'upgrade: could not reach github.com' >&2\nexit 1"
-        )
-
-        let failure = box.launcher().run()
-
-        #expect(box.calls() == ["gui", "--help", "upgrade", "gui"])
-        #expect(failure == Failure(step: .open, message: """
-        This Inflexa had no gui command. The app ran inflexa upgrade, but Inflexa could not open Inflexa Pro:
-
-        error: too many arguments. Expected 0 arguments but got 1: gui.
-
-        inflexa upgrade:
-
-        upgrade: could not reach github.com
-        """))
-    }
-
-    @Test("the upgrade adds gui, but the new gui fails for another reason — the dialog shows that error")
-    func upgradeAddsGuiThatFails() throws {
-        let box = try Sandbox()
-        try box.fakeInflexa(at: "\(box.stash)/inflexa", output: "Error: no container runtime (docker or podman)\n", status: 2)
-        try box.fakeInflexa(
-            at: "\(box.searchDirs[0])/inflexa",
-            output: oldGuiError,
-            status: 1,
-            help: Help.old,
-            upgrade: """
-            cp \(box.quote("\(box.stash)/inflexa")) "$0.new" && mv "$0.new" "$0"
-            echo "inflexa 0.27.0 is installed."
-            exit 0
-            """
-        )
-
-        let failure = try #require(box.launcher().run())
-
-        #expect(box.calls() == ["gui", "--help", "upgrade", "gui"])
-        #expect(failure.step == .open)
-        #expect(failure.message.hasPrefix("This Inflexa had no gui command. The app ran inflexa upgrade, but Inflexa could not open Inflexa Pro:"))
-        #expect(failure.message.contains("Error: no container runtime (docker or podman)"))
-        #expect(!failure.message.contains("too many arguments"))
-        #expect(failure == Failure(step: .open, message: """
-        This Inflexa had no gui command. The app ran inflexa upgrade, but Inflexa could not open Inflexa Pro:
-
-        Error: no container runtime (docker or podman)
-
-        inflexa upgrade:
-
-        inflexa 0.27.0 is installed.
-        """))
-    }
-
-    @Test("the upgrade prints nothing — the dialog has no part for the upgrade")
-    func upgradeSilent() throws {
-        let box = try Sandbox()
-        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", output: oldGuiError, status: 1, help: Help.old)
-
-        let failure = box.launcher().run()
-
-        #expect(box.calls() == ["gui", "--help", "upgrade", "gui"])
-        #expect(failure == Failure(step: .open, message: """
-        This Inflexa had no gui command. The app ran inflexa upgrade, but Inflexa could not open Inflexa Pro:
-
-        error: too many arguments. Expected 0 arguments but got 1: gui.
-        """))
-    }
-
-    @Test("scenario: a current inflexa whose gui fails — no upgrade, and the dialog shows the output of gui")
-    func currentGuiFails() throws {
-        let box = try Sandbox()
-        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", output: "Error: no container runtime (docker or podman)\n", status: 2)
-
-        let failure = box.launcher().run()
-
-        #expect(box.calls() == ["gui", "--help"])
-        #expect(failure == Failure(step: .open, message: "Inflexa could not open Inflexa Pro:\n\nError: no container runtime (docker or podman)"))
-    }
-
-    @Test("a help line that is only '  gui' counts as the gui command")
-    func bareGuiLine() throws {
-        let box = try Sandbox()
-        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", output: "gui broke\n", status: 1, help: "Commands:\n  gui\n  server   Start the server\n")
-
-        let failure = box.launcher().run()
-
-        #expect(box.calls() == ["gui", "--help"])
-        #expect(failure == Failure(step: .open, message: "Inflexa could not open Inflexa Pro:\n\ngui broke"))
-    }
-
-    @Test("gui only in a description, in a longer command name, or with a deeper indent is no gui command — the app upgrades")
-    func guiNotACommand() throws {
-        let box = try Sandbox()
-        let help = "Usage: inflexa gui\n\nCommands:\n  guide    Show the guide\n  server   Start the server for the gui\n    gui    an indented option\n"
-        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", output: oldGuiError, status: 1, help: help)
-
-        _ = box.launcher().run()
-
-        #expect(box.calls() == ["gui", "--help", "upgrade", "gui"])
-    }
-
-    /// A help of `size` bytes: "Commands:", one long line of x, then `tail`.
-    func help(size: Int, tail: String = "") -> String {
-        let head = "Commands:\n"
-        return head + String(repeating: "x", count: size - head.utf8.count - tail.utf8.count - 1) + "\n" + tail
-    }
-
-    @Test("a help of 65535 bytes without gui is read whole — the app upgrades")
-    func helpBelowLimit() throws {
-        let box = try Sandbox()
-        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", output: oldGuiError, status: 1, help: help(size: 65535))
-
-        _ = box.launcher().run()
-
-        #expect(box.calls() == ["gui", "--help", "upgrade", "gui"])
-    }
-
-    @Test("a help of 65536 bytes is not read whole — it counts as a gui command, and the app does not upgrade")
-    func helpAtLimit() throws {
-        let box = try Sandbox()
-        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", output: oldGuiError, status: 1, help: help(size: 65536))
-
-        let failure = box.launcher().run()
-
-        #expect(box.calls() == ["gui", "--help"])
-        #expect(failure == Failure(step: .open, message: "Inflexa could not open Inflexa Pro:\n\nerror: too many arguments. Expected 0 arguments but got 1: gui."))
-    }
-
-    @Test("a help of more than 64 KiB that lists gui only after the cut — no upgrade")
-    func helpGuiAfterCut() throws {
-        let box = try Sandbox()
-        let tail = "  gui                                     Open the web page of the local server in the browser\n"
-        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", output: "gui broke\n", status: 1, help: help(size: 70000, tail: tail))
-
-        let failure = box.launcher().run()
-
-        #expect(box.calls() == ["gui", "--help"])
-        #expect(failure == Failure(step: .open, message: "Inflexa could not open Inflexa Pro:\n\ngui broke"))
-    }
-
-    @Test("the help cannot be read (--help exits 1) — no upgrade, and the dialog shows the output of gui")
-    func helpUnreadable() throws {
-        let box = try Sandbox()
-        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", output: oldGuiError, status: 1, help: "error: unknown option '--help'\n", helpStatus: 1)
-
-        let failure = box.launcher().run()
-
-        #expect(box.calls() == ["gui", "--help"])
-        #expect(failure == Failure(step: .open, message: "Inflexa could not open Inflexa Pro:\n\nerror: too many arguments. Expected 0 arguments but got 1: gui."))
-    }
-}
 
 @Suite("macos-launcher: logTail removes terminal escape sequences")
 struct EscapeTests {
@@ -841,5 +676,1486 @@ struct EscapeTests {
     func noEscapes() {
         let text = "plain [text] with [31m brackets \u{2014} and ~ @ ^"
         #expect(logTail(Data(text.utf8)) == text)
+    }
+}
+
+/// The path with each symbolic link resolved, as `installChannel` sees it. The temporary folder of macOS is
+/// under `/var`, a link to `/private/var`.
+func resolved(_ path: String) -> String {
+    realpath(path, nil).map { pointer in
+        defer { free(pointer) }
+        return String(cString: pointer)
+    } ?? path
+}
+
+/// Runs `attempt` with a limit that doubles from `first`, until an attempt returns true: its fake child recorded that
+/// it reached its hang. The limit counts from the spawn, and under load bash can need more than a short limit to
+/// start, thus the app can end the child before its first line. Only the record of the fake shows that the hang,
+/// and not the start, used the limit. A fast machine stops at the first attempt. From 0.2 s, the cap of 8 attempts
+/// ends at a limit of 25.6 s, the last limit that the `elapsed < 30` checks of the callers permit.
+func untilHangReached(from first: Double, _ attempt: (Double) throws -> Bool) rethrows {
+    var limit = first
+    for _ in 0..<8 {
+        if try attempt(limit) { return }
+        limit *= 2
+    }
+    Issue.record("the fake child did not reach its hang before the limit, from \(first) s to \(limit / 2) s")
+}
+
+/// The grace of a test that proves the SIGTERM. After the limit the app waits up to the grace for the exit of the child,
+/// and the fake child sleeps 60 s with no trap. Thus the `elapsed < 30` check passes only when the SIGTERM ends it.
+let sigtermGrace: Double = 60
+
+@Suite("macos-launcher: the app reads the PATH of the login shell")
+struct LoginPathTests {
+    @Test("scenario: inflexa is in a Homebrew prefix that is not standard — the app runs ~/homebrew/bin/inflexa gui and no installer")
+    func nonStandardHomebrewPrefix() throws {
+        let box = try Sandbox()
+        let loginPath = "\(box.root)/homebrew/bin:/usr/bin:/bin"
+        try box.fakeShell(loginPath: loginPath)
+        try box.fakeInflexa(at: "\(box.root)/homebrew/bin/inflexa")
+        try box.fakeInstaller("")
+
+        #expect(box.launcher(shell: box.shell).launch() == nil)
+        #expect(box.recorded("inflexa.path") == "\(box.root)/homebrew/bin/inflexa\n")
+        #expect(box.calls() == ["gui"])
+        #expect(box.recorded("installer.ran") == nil)
+        #expect(box.lines("shell.argv")?.first == "-l")
+        #expect(box.recorded("inflexa.env-path") == ([loginPath] + box.searchDirs + ["/usr/bin:/bin"]).joined(separator: ":"))
+    }
+
+    @Test("scenario: the output of a profile script — text on stdout and stderr, before and after the PATH, does not change the PATH")
+    func profileOutput() throws {
+        let box = try Sandbox()
+        let loginPath = "\(box.root)/login-bin"
+        try box.fakeShell(loginPath: loginPath, before: """
+        echo "Welcome to the shell"
+        echo "INFLEXA_LOGIN_PATH=/evil" >&2
+        echo "warning: nvm is old" >&2
+        printf 'a line without a newline'
+        """, after: """
+        echo
+        echo "INFLEXA_LOGIN_PATH=/evil"
+        echo "INFLEXA_LOGIN_PATH=/evil" >&2
+        """)
+        try box.fakeInflexa(at: "\(loginPath)/inflexa")
+
+        #expect(box.launcher(shell: box.shell).launch() == nil)
+        #expect(box.recorded("inflexa.path") == "\(loginPath)/inflexa\n")
+        #expect(box.recorded("inflexa.env-path") == ([loginPath] + box.searchDirs + ["/usr/bin:/bin"]).joined(separator: ":"))
+    }
+
+    @Test("a profile that sets noclobber, also for /bin/sh, still gives the PATH")
+    func noclobber() throws {
+        let box = try Sandbox()
+        let loginPath = "\(box.root)/login-bin"
+        try box.fakeShell(loginPath: loginPath, before: "set -o noclobber\nexport SHELLOPTS")
+        try box.fakeInflexa(at: "\(loginPath)/inflexa")
+
+        #expect(box.launcher(shell: box.shell).launch() == nil)
+        #expect(box.recorded("inflexa.path") == "\(loginPath)/inflexa\n")
+        #expect(box.recorded("inflexa.env-path") == ([loginPath] + box.searchDirs + ["/usr/bin:/bin"]).joined(separator: ":"))
+    }
+
+    @Test("scenario: the login PATH wins over the fixed folders")
+    func loginPathWins() throws {
+        let box = try Sandbox()
+        let loginPath = "\(box.root)/login-bin"
+        try box.fakeShell(loginPath: loginPath)
+        try box.fakeInflexa(at: "\(loginPath)/inflexa")
+        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa")
+
+        #expect(box.launcher(shell: box.shell).launch() == nil)
+        #expect(box.recorded("inflexa.path") == "\(loginPath)/inflexa\n")
+    }
+
+    @Test("scenario: A relative entry in the login PATH — the search PATH holds the absolute entry and not bin or the empty entry")
+    func relativeEntry() throws {
+        let box = try Sandbox()
+        let toolsBin = "\(box.root)/opt/tools/bin"
+        try box.fakeShell(loginPath: "bin::\(toolsBin)")
+        try box.fakeInflexa(at: "\(toolsBin)/inflexa")
+
+        #expect(box.launcher(shell: box.shell).launch() == nil)
+        #expect(box.recorded("inflexa.path") == "\(toolsBin)/inflexa\n")
+        #expect(box.recorded("inflexa.env-path") == ([toolsBin] + box.searchDirs + ["/usr/bin:/bin"]).joined(separator: ":"))
+    }
+
+    @Test("the login command runs in a real zsh — the PATH that the .zprofile of the sandbox home sets finds inflexa")
+    func realZshLoginProfile() throws {
+        let box = try Sandbox()
+        let home = "\(box.root)/home"
+        let loginBin = "\(home)/login-bin"
+        // HOME and ZDOTDIR point zsh at the sandbox, thus the profile of the person who runs the test never runs.
+        try box.write(box.shell, "#!/bin/sh\nHOME=\(box.quote(home)) ZDOTDIR=\(box.quote(home)) exec /bin/zsh \"$@\"\n")
+        try box.write("\(home)/.zprofile", "export PATH=\(box.quote(loginBin)):\"$PATH\"\n")
+        try box.fakeInflexa(at: "\(loginBin)/inflexa")
+        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa")
+
+        #expect(box.launcher(shell: box.shell).launch() == nil)
+        #expect(box.recorded("inflexa.path") == "\(loginBin)/inflexa\n")
+        #expect(box.recorded("inflexa.env-path")?.hasPrefix("\(loginBin):") == true)
+        #expect(try box.tempFiles() == [])
+    }
+
+    @Test("the PATH file of the login shell has mode 0600, and the app removes it")
+    func loginPathFile() throws {
+        let box = try Sandbox()
+        let loginPath = "\(box.root)/login-bin"
+        try box.fakeShell(loginPath: loginPath, before: """
+        printf '%s' "$INFLEXA_PRO_PATH_FILE" >\(box.quote("\(box.records)/path.file"))
+        stat -f %Lp "$INFLEXA_PRO_PATH_FILE" >\(box.quote("\(box.records)/path.mode"))
+        """)
+        try box.fakeInflexa(at: "\(loginPath)/inflexa")
+
+        #expect(box.launcher(shell: box.shell).launch() == nil)
+        #expect(box.recorded("path.mode") == "600\n")
+        #expect(box.recorded("inflexa.path") == "\(loginPath)/inflexa\n")
+        let file = try #require(box.recorded("path.file"))
+        #expect(file.hasPrefix("\(box.tempDir)/inflexa-pro.path."))
+        #expect(!FileManager.default.fileExists(atPath: file))
+        #expect(try box.tempFiles() == [])
+    }
+
+    /// A login shell that gives no login PATH. Each field changes one part of the fake shell, from the folder that
+    /// holds an inflexa, or from the sandbox.
+    struct NoLoginPathCase: Sendable, CustomTestStringConvertible {
+        let testDescription: String
+        var loginPath: @Sendable (_ loginBin: String) -> String = { $0 }
+        var shell: @Sendable (Sandbox) -> String = { $0.shell }
+        var before = ""
+        var after = ""
+    }
+
+    static let noLoginPathCases = [
+        NoLoginPathCase(testDescription: "a shell that fails before the PATH", before: "exit 1"),
+        NoLoginPathCase(testDescription: "a shell that exits 0 and writes no PATH", before: "exit 0"),
+        NoLoginPathCase(testDescription: "a shell that writes the PATH and then fails", after: "exit 1"),
+        NoLoginPathCase(testDescription: "an empty PATH", loginPath: { _ in "" }),
+        NoLoginPathCase(testDescription: "a PATH with a newline", loginPath: { "\($0)\n/usr/bin" }),
+        NoLoginPathCase(testDescription: "a PATH with no absolute entry", loginPath: { _ in "bin::." }),
+        NoLoginPathCase(testDescription: "a shell that cannot start", shell: { "\($0.root)/no-such-shell" }),
+    ]
+
+    @Test(
+        "a login shell that fails, writes no PATH, writes an empty PATH, a PATH with a newline, or a PATH with no absolute entry, or cannot start gives no login PATH",
+        arguments: noLoginPathCases
+    )
+    func noLoginPath(_ given: NoLoginPathCase) throws {
+        let box = try Sandbox()
+        let loginBin = "\(box.root)/login-bin"
+        try box.fakeShell(loginPath: given.loginPath(loginBin), before: given.before, after: given.after)
+        try box.fakeInflexa(at: "\(loginBin)/inflexa")
+        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa")
+
+        #expect(box.launcher(shell: given.shell(box)).launch() == nil)
+        #expect(box.recorded("inflexa.path") == "\(box.searchDirs[0])/inflexa\n")
+        #expect(box.recorded("inflexa.env-path") == (box.searchDirs + ["/usr/bin:/bin"]).joined(separator: ":"))
+        #expect(try box.tempFiles() == [])
+    }
+
+    @Test("scenario: the login shell hangs — the app sends SIGTERM to the shell after its limit and searches the fixed folders and the inherited PATH")
+    func shellHangs() throws {
+        let box = try Sandbox()
+        try box.fakeShell(loginPath: "\(box.root)/login-bin", before: "exec sleep 60")
+        try box.fakeInflexa(at: "\(box.root)/login-bin/inflexa")
+        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa")
+        let limits = Limits(loginShell: 0.2, version: 60, upgrade: 60, stop: 60, open: 60, grace: sigtermGrace)
+
+        let begin = Date()
+        let failure = box.launcher(shell: box.shell, limits: limits).launch()
+        let elapsed = Date().timeIntervalSince(begin)
+
+        #expect(failure == nil)
+        #expect(box.recorded("inflexa.path") == "\(box.searchDirs[0])/inflexa\n")
+        #expect(box.recorded("inflexa.env-path") == (box.searchDirs + ["/usr/bin:/bin"]).joined(separator: ":"))
+        #expect(elapsed >= limits.loginShell)
+        #expect(elapsed < 30)
+        #expect(try box.tempFiles() == [])
+    }
+
+    @Test("the login shell hangs and ignores SIGTERM — the app leaves it behind after the grace and searches the fixed folders")
+    func shellIgnoresTermLeftBehind() throws {
+        try untilHangReached(from: 0.2) { limit in
+            let box = try Sandbox()
+            let trapped = "\(box.records)/shell.trapped"
+            try box.fakeShell(loginPath: "\(box.root)/login-bin", before: "trap '' TERM\necho $$ >\(box.quote(trapped))\nexec sleep 60")
+            try box.fakeInflexa(at: "\(box.root)/login-bin/inflexa")
+            try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa")
+            let limits = Limits(loginShell: limit, version: 60, upgrade: 60, stop: 60, open: 60, grace: 0.3)
+
+            let begin = Date()
+            let failure = box.launcher(shell: box.shell, limits: limits).launch()
+            let elapsed = Date().timeIntervalSince(begin)
+
+            #expect(failure == nil)
+            #expect(box.recorded("inflexa.path") == "\(box.searchDirs[0])/inflexa\n")
+            #expect(elapsed < 30)
+            // A SIGTERM before the trap ends the shell before the grace.
+            guard let pid = box.recorded("shell.trapped").flatMap({ pid_t($0.trimmingCharacters(in: .whitespacesAndNewlines)) }) else {
+                return false
+            }
+            #expect(elapsed >= limits.loginShell + limits.grace)
+            // The app sent only SIGTERM, thus the child that ignores it still runs. The test ends it.
+            #expect(kill(pid, 0) == 0)
+            kill(pid, SIGKILL)
+            return true
+        }
+    }
+}
+
+@Suite("macos-launcher: each child runs without the release notice")
+struct NotifierTests {
+    @Test("scenario: a child reads no release — inflexa --version, inflexa gui, and the login shell get INFLEXA_NO_UPDATE_NOTIFIER=1")
+    func versionAndGui() throws {
+        let box = try Sandbox()
+        try box.fakeShell(loginPath: "/usr/bin:/bin")
+        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", version: "0.28.0\n")
+
+        #expect(box.launcher(shell: box.shell, appVersion: "0.28.0").launch() == nil)
+        #expect(box.calls() == ["--version", "gui"])
+        #expect(box.lines("inflexa.notifier") == ["1", "1"])
+        #expect(box.recorded("shell.notifier") == "1")
+    }
+
+    @Test("install.sh gets INFLEXA_NO_UPDATE_NOTIFIER=1")
+    func installer() throws {
+        let box = try Sandbox()
+        try box.fakeInflexa(at: "\(box.stash)/inflexa")
+        try box.fakeInstaller("cp \(box.quote("\(box.stash)/inflexa")) \(box.quote("\(box.searchDirs[0])/inflexa"))")
+
+        #expect(box.launcher().launch() == nil)
+        #expect(box.recorded("installer.notifier") == "1")
+        #expect(box.lines("inflexa.notifier") == ["1"])
+    }
+}
+
+/// The output of a clack spinner when stdout is not a TTY, as `inflexa upgrade` writes it.
+let upgradeSpinner = "\u{1B}[?25l" + spinnerOutput + "\u{1B}[?25h"
+
+@Suite("macos-launcher: the app upgrades an inflexa that is lower than the app")
+struct UpgradeTests {
+    /// A Homebrew prefix in the sandbox: the formula file in the Cellar, the link in `bin`, and a fake brew.
+    func homebrew(_ box: Sandbox, version: String, brew: String = "exit 0") throws -> String {
+        let prefix = "\(box.root)/prefix"
+        try box.fakeInflexa(at: "\(prefix)/Cellar/inflexa/0.24.0/bin/inflexa", version: version)
+        try box.link("\(prefix)/bin/inflexa", to: "\(prefix)/Cellar/inflexa/0.24.0/bin/inflexa")
+        try box.fakeTool("brew", at: "\(prefix)/bin/brew", brew)
+        return prefix
+    }
+
+    @Test("scenario: an older Homebrew inflexa — the brew of the prefix upgrades the tap formula, then inflexa gui, and no installer")
+    func olderHomebrew() throws {
+        let box = try Sandbox()
+        let prefix = try homebrew(box, version: "0.24.0\n")
+        try box.fakeInstaller("")
+        try box.fakeTool("brew", at: "\(box.searchDirs[1])/brew")
+
+        let failure = box.launcher(inheritedPath: "\(prefix)/bin:/usr/bin:/bin", appVersion: "0.28.0").launch()
+
+        #expect(failure == nil)
+        #expect(box.lines("events") == ["inflexa --version", "brew upgrade inflexa-ai/tap/inflexa", "inflexa gui"])
+        #expect(box.lines("brew.path").map { $0.map(resolved) } == [resolved("\(prefix)/bin/brew")])
+        #expect(box.lines("brew.notifier") == ["1"])
+        #expect(box.recorded("installer.ran") == nil)
+        #expect(try box.tempFiles() == [])
+    }
+
+    @Test("scenario: an older inflexa of install.sh — inflexa upgrade, then inflexa gui")
+    func olderInstaller() throws {
+        let box = try Sandbox()
+        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", version: "0.27.0\n")
+        try box.fakeInstaller("")
+
+        #expect(box.launcher(appVersion: "0.28.0").launch() == nil)
+        #expect(box.calls() == ["--version", "upgrade", "gui"])
+        #expect(box.recorded("inflexa.path") == String(repeating: "\(box.searchDirs[0])/inflexa\n", count: 3))
+        #expect(box.recorded("installer.ran") == nil)
+    }
+
+    @Test("scenario: an older npm inflexa — the npm of the search PATH installs @inflexa-ai/inflexa@latest into the prefix, then inflexa gui")
+    func olderNpm() throws {
+        let box = try Sandbox()
+        let prefix = try box.npmPrefix(version: "0.27.0\n")
+        try box.fakeTool("npm", at: "\(box.searchDirs[1])/npm")
+        try box.fakeTool("brew", at: "\(prefix)/bin/brew")
+        try box.fakeInstaller("")
+        let launcher = box.launcher(inheritedPath: "\(prefix)/bin:/usr/bin:/bin", appVersion: "0.28.0")
+
+        let started = try launcher.start().get()
+
+        #expect(started.upgradeFailure == nil)
+        #expect(launcher.open(started.inflexa) == nil)
+        #expect(box.lines("events") == [
+            "inflexa --version", "npm install --global --prefix \(resolved(prefix)) @inflexa-ai/inflexa@latest", "inflexa gui",
+        ])
+        #expect(box.lines("npm.path") == ["\(box.searchDirs[1])/npm"])
+        #expect(box.lines("npm.notifier") == ["1"])
+        #expect(box.recorded("installer.ran") == nil)
+        #expect(try box.tempFiles() == [])
+    }
+
+    @Test("scenario: an npm inflexa outside the global folder — no lib before node_modules gives no upgrade, and gui runs")
+    func npmOutsideGlobalFolder() throws {
+        let box = try Sandbox()
+        let dir = "\(box.root)/project"
+        try box.fakeInflexa(at: "\(dir)/node_modules/@inflexa-ai/inflexa/bin/inflexa.js", version: "0.24.0\n")
+        try box.link("\(dir)/bin/inflexa", to: "../node_modules/@inflexa-ai/inflexa/bin/inflexa.js")
+        try box.fakeTool("npm", at: "\(box.searchDirs[1])/npm")
+        let launcher = box.launcher(inheritedPath: "\(dir)/bin:/usr/bin:/bin", appVersion: "0.28.0")
+
+        let started = try launcher.start().get()
+
+        #expect(started.upgradeFailure == "The app did not upgrade Inflexa 0.24.0: \(dir)/bin/inflexa is an npm install outside the global folder of npm.")
+        #expect(launcher.open(started.inflexa) == nil)
+        #expect(box.lines("events") == ["inflexa --version", "inflexa gui"])
+        #expect(box.recorded("npm.calls") == nil)
+    }
+
+    @Test("an older npm inflexa and no npm in the search PATH — no upgrade runs, the start keeps the reason, and gui runs")
+    func npmMissing() throws {
+        let box = try Sandbox()
+        let prefix = try box.npmPrefix(version: "0.27.0\n")
+        let launcher = box.launcher(inheritedPath: "\(prefix)/bin:/usr/bin:/bin", appVersion: "0.28.0")
+        let searchPath = (box.searchDirs + ["\(prefix)/bin:/usr/bin:/bin"]).joined(separator: ":")
+
+        let started = try launcher.start().get()
+
+        #expect(started.upgradeFailure == "The app did not upgrade Inflexa 0.27.0: it found no npm in \(searchPath).")
+        #expect(launcher.open(started.inflexa) == nil)
+        #expect(box.lines("events") == ["inflexa --version", "inflexa gui"])
+    }
+
+    @Test("scenario: the upgrade fails — npm install exits 1, the start keeps its output, and gui runs with the installed inflexa")
+    func npmFails() throws {
+        let box = try Sandbox()
+        let prefix = try box.npmPrefix(version: "0.27.0\n")
+        try box.fakeTool("npm", at: "\(box.searchDirs[0])/npm", "echo 'npm error code EACCES' >&2\nexit 1")
+        let launcher = box.launcher(inheritedPath: "\(prefix)/bin:/usr/bin:/bin", appVersion: "0.28.0")
+
+        let started = try launcher.start().get()
+
+        #expect(started.upgradeFailure == "The upgrade of Inflexa 0.27.0 failed:\n\nnpm error code EACCES")
+        #expect(launcher.open(started.inflexa) == nil)
+        #expect(box.lines("events") == [
+            "inflexa --version", "npm install --global --prefix \(resolved(prefix)) @inflexa-ai/inflexa@latest", "inflexa gui",
+        ])
+    }
+
+    @Test("scenario: a newer or equal inflexa — inflexa gui and no upgrade", arguments: ["0.28.0", "0.28.0+build.7", "0.28.1", "0.29.0-rc.1", "1.0.0"])
+    func newerOrEqual(version: String) throws {
+        let box = try Sandbox()
+        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", version: "\(version)\n")
+
+        #expect(box.launcher(appVersion: "0.28.0").launch() == nil)
+        #expect(box.calls() == ["--version", "gui"])
+    }
+
+    @Test("scenario: a pre-release of the app version — 0.28.0-rc.1 is lower than 0.28.0, and the app upgrades it")
+    func prerelease() throws {
+        let box = try Sandbox()
+        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", version: "0.28.0-rc.1\n")
+
+        #expect(box.launcher(appVersion: "0.28.0").launch() == nil)
+        #expect(box.calls() == ["--version", "upgrade", "gui"])
+    }
+
+    @Test("scenario: a version that is not SemVer — the app version 1.0 of a development build runs no --version and no upgrade")
+    func appVersionNotSemVer() throws {
+        let box = try Sandbox()
+        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", version: "0.1.0\n")
+
+        #expect(box.launcher(appVersion: "1.0").launch() == nil)
+        #expect(box.calls() == ["gui"])
+    }
+
+    @Test(
+        "scenario: a version that is not SemVer — an inflexa --version that is not SemVer gives no upgrade",
+        arguments: ["0.27\n", "inflexa 0.27.0\n", "v0.27.0\n", "", "0.27.0\nnot a version\n"]
+    )
+    func inflexaVersionNotSemVer(version: String) throws {
+        let box = try Sandbox()
+        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", version: version)
+
+        #expect(box.launcher(appVersion: "0.28.0").launch() == nil)
+        #expect(box.calls() == ["--version", "gui"])
+    }
+
+    @Test("the version is the last line of the output — a banner before it does not stop the upgrade")
+    func versionAfterBanner() throws {
+        let box = try Sandbox()
+        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", version: "\u{1B}[32mbanner\u{1B}[39m\n 0.27.0 \n")
+
+        #expect(box.launcher(appVersion: "0.28.0").launch() == nil)
+        #expect(box.calls() == ["--version", "upgrade", "gui"])
+    }
+
+    @Test("scenario: an older inflexa of install.sh — a warning on stderr after the version on stdout does not stop the upgrade")
+    func versionOnStdoutWarningOnStderr() throws {
+        let box = try Sandbox()
+        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", commands: ["--version": "echo 0.27.0\necho 'warning: the config file is old' >&2\nexit 0"])
+
+        #expect(box.launcher(appVersion: "0.28.0").launch() == nil)
+        #expect(box.calls() == ["--version", "upgrade", "gui"])
+    }
+
+    @Test("scenario: the version read fails — an inflexa --version that exits 1 gives inflexa gui and no upgrade")
+    func versionFails() throws {
+        let box = try Sandbox()
+        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", commands: ["--version": "echo 0.1.0\nexit 1"])
+
+        #expect(box.launcher(appVersion: "0.28.0").launch() == nil)
+        #expect(box.calls() == ["--version", "gui"])
+    }
+
+    @Test("scenario: the version read fails — an inflexa --version that hangs past its limit gives inflexa gui and no upgrade")
+    func versionHangs() throws {
+        try untilHangReached(from: 0.2) { limit in
+            let box = try Sandbox()
+            let printed = "\(box.records)/version.printed"
+            try box.fakeInflexa(
+                at: "\(box.searchDirs[0])/inflexa",
+                commands: ["--version": "echo 0.1.0\ntouch \(box.quote(printed))\nexec sleep 60"]
+            )
+            let limits = Limits(loginShell: 60, version: limit, upgrade: 60, stop: 60, open: 60, grace: sigtermGrace)
+
+            let begin = Date()
+            let failure = box.launcher(appVersion: "0.28.0", limits: limits).launch()
+            let elapsed = Date().timeIntervalSince(begin)
+
+            #expect(failure == nil)
+            #expect(box.calls()?.last == "gui")
+            #expect(box.calls()?.contains("upgrade") == false)
+            #expect(elapsed >= limits.version)
+            #expect(elapsed < 30)
+            guard FileManager.default.fileExists(atPath: printed) else { return false }
+            #expect(box.calls() == ["--version", "gui"])
+            return true
+        }
+    }
+
+    /// The command that upgrades `inflexa` for each install channel.
+    enum UpgradeChannel: String, CaseIterable, Sendable {
+        case brew, npm, installer
+    }
+
+    /// Makes an `inflexa` 0.27.0 of `channel` whose upgrade command runs `body`. Returns the inherited PATH that finds
+    /// it, and the event of its upgrade command.
+    func olderInflexa(_ box: Sandbox, _ channel: UpgradeChannel, upgrade body: String) throws -> (inheritedPath: String, event: String) {
+        switch channel {
+        case .brew:
+            let prefix = try homebrew(box, version: "0.27.0\n", brew: body)
+            return ("\(prefix)/bin:/usr/bin:/bin", "brew upgrade inflexa-ai/tap/inflexa")
+        case .npm:
+            let prefix = try box.npmPrefix(version: "0.27.0\n")
+            try box.fakeTool("npm", at: "\(box.searchDirs[1])/npm", body)
+            return ("\(prefix)/bin:/usr/bin:/bin", "npm install --global --prefix \(resolved(prefix)) @inflexa-ai/inflexa@latest")
+        case .installer:
+            try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", version: "0.27.0\n", commands: ["upgrade": body])
+            return ("/usr/bin:/bin", "inflexa upgrade")
+        }
+    }
+
+    @Test("an upgrade that hangs past its limit — the start keeps its output, and gui runs with the installed inflexa", arguments: UpgradeChannel.allCases)
+    func upgradeHangs(channel: UpgradeChannel) throws {
+        try untilHangReached(from: 0.2) { limit in
+            let box = try Sandbox()
+            let printed = "\(box.records)/upgrade.printed"
+            let (inheritedPath, event) = try olderInflexa(box, channel, upgrade: "echo 'Downloading inflexa 0.28.0'\ntouch \(box.quote(printed))\nexec sleep 60")
+            let limits = Limits(loginShell: 60, version: 60, upgrade: limit, stop: 60, open: 60, grace: sigtermGrace)
+            let launcher = box.launcher(inheritedPath: inheritedPath, appVersion: "0.28.0", limits: limits)
+
+            let begin = Date()
+            let started = try launcher.start().get()
+            let elapsed = Date().timeIntervalSince(begin)
+
+            #expect(launcher.open(started.inflexa) == nil)
+            #expect(box.lines("events")?.last == "inflexa gui")
+            #expect(started.upgradeFailure?.hasPrefix("The upgrade of Inflexa 0.27.0 failed:") == true)
+            #expect(elapsed >= limits.upgrade)
+            #expect(elapsed < 30)
+            guard FileManager.default.fileExists(atPath: printed) else { return false }
+            #expect(box.lines("events") == ["inflexa --version", event, "inflexa gui"])
+            #expect(started.upgradeFailure == "The upgrade of Inflexa 0.27.0 failed:\n\nDownloading inflexa 0.28.0")
+            return true
+        }
+    }
+
+    @Test("scenario: the upgrade fails — inflexa upgrade exits 1, the start keeps its output, and gui runs with the installed inflexa")
+    func upgradeFails() throws {
+        let box = try Sandbox()
+        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", version: "0.27.0\n", commands: [
+            "upgrade": "printf '%s' \(box.quote(upgradeSpinner))\necho 'upgrade: could not reach github.com' >&2\nexit 1",
+        ])
+        let launcher = box.launcher(appVersion: "0.28.0")
+
+        let started = try launcher.start().get()
+
+        #expect(started.inflexa.executable == "\(box.searchDirs[0])/inflexa")
+        #expect(started.upgradeFailure == """
+        The upgrade of Inflexa 0.27.0 failed:
+
+        │
+        ◇  Read the newest release
+        upgrade: could not reach github.com
+        """)
+        #expect(launcher.open(started.inflexa) == nil)
+        #expect(box.calls() == ["--version", "upgrade", "gui"])
+        #expect(try box.tempFiles() == [])
+    }
+
+    @Test("scenario: the upgrade fails — brew upgrade exits 1, the start keeps its output, and gui runs with the installed inflexa")
+    func brewFails() throws {
+        let box = try Sandbox()
+        let prefix = try homebrew(box, version: "0.24.0\n", brew: "echo 'Error: inflexa-ai/tap/inflexa: no bottle' >&2\nexit 1")
+        let launcher = box.launcher(inheritedPath: "\(prefix)/bin:/usr/bin:/bin", appVersion: "0.28.0")
+
+        let started = try launcher.start().get()
+
+        #expect(started.upgradeFailure == "The upgrade of Inflexa 0.24.0 failed:\n\nError: inflexa-ai/tap/inflexa: no bottle")
+        #expect(launcher.open(started.inflexa) == nil)
+        #expect(box.lines("events") == ["inflexa --version", "brew upgrade inflexa-ai/tap/inflexa", "inflexa gui"])
+    }
+
+    @Test("a Homebrew prefix with no brew — the start keeps the error of the brew start, and gui runs")
+    func brewMissing() throws {
+        let box = try Sandbox()
+        let prefix = try homebrew(box, version: "0.24.0\n")
+        try FileManager.default.removeItem(atPath: "\(prefix)/bin/brew")
+        let launcher = box.launcher(inheritedPath: "\(prefix)/bin:/usr/bin:/bin", appVersion: "0.28.0")
+
+        let started = try launcher.start().get()
+        let failure = try #require(started.upgradeFailure)
+
+        #expect(failure.hasPrefix("The upgrade of Inflexa 0.24.0 failed:\n\n"))
+        #expect(failure.contains("brew"))
+        #expect(launcher.open(started.inflexa) == nil)
+        #expect(box.calls() == ["--version", "gui"])
+    }
+
+    @Test("an upgrade that succeeds, or an inflexa that is not lower, gives no upgrade failure")
+    func noUpgradeFailure() throws {
+        let box = try Sandbox()
+        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", version: "0.27.0\n")
+
+        #expect(try box.launcher(appVersion: "0.28.0").start().get().upgradeFailure == nil)
+        #expect(try box.launcher(appVersion: "0.27.0").start().get().upgradeFailure == nil)
+        #expect(box.calls() == ["--version", "upgrade", "--version"])
+    }
+
+    @Test("an install by install.sh runs no --version and no upgrade")
+    func freshInstall() throws {
+        let box = try Sandbox()
+        try box.fakeInflexa(at: "\(box.stash)/inflexa", version: "0.27.0\n")
+        try box.fakeInstaller("cp \(box.quote("\(box.stash)/inflexa")) \(box.quote("\(box.searchDirs[0])/inflexa"))")
+
+        #expect(box.launcher(appVersion: "0.28.0").launch() == nil)
+        #expect(box.calls() == ["gui"])
+    }
+}
+
+@Suite("macos-launcher: installChannel")
+struct ChannelTests {
+    @Test("a link into <prefix>/Cellar/inflexa is Homebrew, with the prefix before Cellar")
+    func homebrew() throws {
+        let box = try Sandbox()
+        try box.write("\(box.root)/prefix/Cellar/inflexa/0.24.0/bin/inflexa", "")
+        try box.link("\(box.root)/prefix/bin/inflexa", to: "../Cellar/inflexa/0.24.0/bin/inflexa")
+
+        #expect(installChannel("\(box.root)/prefix/bin/inflexa") == .homebrew(prefix: resolved("\(box.root)/prefix")))
+    }
+
+    @Test("a link into <prefix>/lib/node_modules/@inflexa-ai is npm, with the prefix before lib")
+    func npmGlobal() throws {
+        let box = try Sandbox()
+        try box.write("\(box.root)/npm/lib/node_modules/@inflexa-ai/inflexa/bin/inflexa.js", "")
+        try box.link("\(box.root)/npm/bin/inflexa", to: "../lib/node_modules/@inflexa-ai/inflexa/bin/inflexa.js")
+
+        #expect(installChannel("\(box.root)/npm/bin/inflexa") == .npm(prefix: resolved("\(box.root)/npm")))
+    }
+
+    @Test("a link into node_modules/@inflexa-ai with no lib before node_modules is npm with no prefix")
+    func npmNotGlobal() throws {
+        let box = try Sandbox()
+        try box.write("\(box.root)/project/node_modules/@inflexa-ai/inflexa/bin/inflexa.js", "")
+        try box.link("\(box.root)/project/node_modules/.bin/inflexa", to: "../@inflexa-ai/inflexa/bin/inflexa.js")
+
+        #expect(installChannel("\(box.root)/project/node_modules/.bin/inflexa") == .npm(prefix: nil))
+    }
+
+    @Test(
+        "node_modules at the root, or lib/node_modules at the root, is npm with no prefix or with the prefix /",
+        arguments: [
+            ("/node_modules/@inflexa-ai/inflexa/bin/inflexa.js", Channel.npm(prefix: nil)),
+            ("/lib/node_modules/@inflexa-ai/inflexa/bin/inflexa.js", Channel.npm(prefix: "/")),
+            ("/a/lib/x/node_modules/@inflexa-ai/inflexa/bin/inflexa.js", Channel.npm(prefix: nil)),
+        ]
+    )
+    func npmAtRoot(path: String, channel: Channel) {
+        #expect(installChannel(path) == channel)
+    }
+
+    @Test(
+        "each other path is install.sh",
+        arguments: ["/Users/a/.local/bin/inflexa", "/opt/homebrew/Cellar/other/1.0/bin/other", "/x/node_modules/other/bin/inflexa", "/x/Cellar"]
+    )
+    func installer(path: String) {
+        #expect(installChannel(path) == .installer)
+    }
+
+    @Test("a path that does not exist is read as it is")
+    func missingPath() {
+        #expect(installChannel("/no/such/prefix/Cellar/inflexa/1.0.0/bin/inflexa") == .homebrew(prefix: "/no/such/prefix"))
+        #expect(installChannel("/no/such/node_modules/@inflexa-ai/cli/bin/inflexa") == .npm(prefix: nil))
+        #expect(installChannel("/no/such/lib/node_modules/@inflexa-ai/inflexa/bin/inflexa.js") == .npm(prefix: "/no/such"))
+    }
+}
+
+@Suite("macos-launcher: SemanticVersion")
+struct SemanticVersionTests {
+    func version(_ text: String) throws -> SemanticVersion {
+        try #require(SemanticVersion(text))
+    }
+
+    @Test("the precedence of semver.org section 11 — 1.0.0-alpha < 1.0.0-alpha.1 < … < 1.0.0-rc.1 < 1.0.0")
+    func prereleaseOrder() throws {
+        let order = try ["1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta", "1.0.0-beta.2", "1.0.0-beta.11", "1.0.0-rc.1", "1.0.0"]
+            .map(version)
+        for (lower, higher) in zip(order, order.dropFirst()) {
+            #expect(lower < higher, "\(lower) < \(higher)")
+            #expect(!(higher < lower), "\(higher) is not < \(lower)")
+        }
+    }
+
+    @Test("the core numbers compare as numbers — 1.0.0 < 2.0.0 < 2.1.0 < 2.1.1, and 1.9.0 < 1.10.0")
+    func coreOrder() throws {
+        let order = try ["1.0.0", "2.0.0", "2.1.0", "2.1.1"].map(version)
+        for (lower, higher) in zip(order, order.dropFirst()) {
+            #expect(lower < higher, "\(lower) < \(higher)")
+        }
+        #expect(try version("1.9.0") < version("1.10.0"))
+        #expect(try version("0.27.9-rc.1") < version("0.28.0-alpha"))
+    }
+
+    @Test("a numeric identifier is lower than an alphanumeric one, and alphanumeric identifiers compare in ASCII order")
+    func identifierOrder() throws {
+        #expect(try version("1.0.0-1") < version("1.0.0-a"))
+        #expect(try version("1.0.0-B") < version("1.0.0-a"))
+        #expect(try version("1.0.0-alpha-1") < version("1.0.0-alpha-2"))
+    }
+
+    @Test("numeric identifiers past UInt64 compare by length — 1.0.0-99999999999999999999 < 1.0.0-100000000000000000000")
+    func longNumericIdentifiers() throws {
+        let lower = try version("1.0.0-99999999999999999999")
+        let higher = try version("1.0.0-100000000000000000000")
+        #expect(lower < higher)
+        #expect(!(higher < lower))
+        #expect(try version("1.0.0-18446744073709551616") < version("1.0.0-18446744073709551617"))
+        #expect(try version("1.0.0-100000000000000000000.a") < version("1.0.0-100000000000000000000.b"))
+    }
+
+    @Test("build metadata does not count")
+    func buildMetadata() throws {
+        let a = try version("1.0.0+build.1")
+        let b = try version("1.0.0+sha.5114f85")
+        #expect(a == b)
+        #expect(!(a < b) && !(b < a))
+        #expect(try version("1.0.0-rc.1+build.1") < version("1.0.0"))
+    }
+
+    @Test("whitespace and a final newline around the version go, and the description keeps the version")
+    func trimmed() throws {
+        #expect(try version(" 0.27.0\n").description == "0.27.0")
+        #expect(try version("1.0.0-0A.is.legal") < version("1.0.0"))
+    }
+
+    @Test(
+        "a version that is not SemVer 2.0.0 gives nil",
+        arguments: [
+            "1.0", "1", "", "01.0.0", "1.01.0", "1.0.0-01", "1.0.0-", "1.0.0+", "1.0.0-a..b", "1.0.0+a..b", "v1.0.0",
+            "1.0.0.0", "1.0.0-alpha_beta", "1.0.0-\u{03B1}", "-1.0.0", "1.0.0 rc", "99999999999999999999.0.0", "\u{0661}.0.0",
+        ]
+    )
+    func invalid(text: String) {
+        #expect(SemanticVersion(text) == nil)
+    }
+
+    @Test(
+        "a valid version with a pre-release and build metadata parses",
+        arguments: ["0.0.0", "1.0.0-0", "1.0.0-x.7.z.92", "1.0.0-alpha+001", "1.0.0+20130313144700", "1.0.0-beta+exp.sha.5114f85"]
+    )
+    func valid(text: String) {
+        #expect(SemanticVersion(text) != nil)
+    }
+}
+
+@Suite("macos-launcher: the app shows a progress window until Inflexa Pro opens")
+struct ProgressTests {
+    /// A child that writes `output`, then waits until the test saw the line in `progress`, and fails after 10 s.
+    func waitForProgress(_ box: Sandbox, output: String) -> String {
+        """
+        printf '%s' \(box.quote(output))
+        for ((n = 0; n < 200; n++)); do
+            [ -e \(box.quote("\(box.records)/seen")) ] && exit 0
+            sleep 0.05
+        done
+        echo 'progress never showed the line'
+        exit 7
+        """
+    }
+
+    /// A progress callback that collects each status, and marks the line as seen for `waitForProgress`.
+    func progress(_ box: Sandbox, seen line: String) -> (StatusLog, @Sendable (Status) -> Void) {
+        let log = StatusLog()
+        let seen = "\(box.records)/seen"
+        return (log, { status in
+            log.append(status)
+            if status.line == line { FileManager.default.createFile(atPath: seen, contents: nil) }
+        })
+    }
+
+    @Test("scenario: the window shows the current step — the name of the step and the last progress line of inflexa gui")
+    func currentStep() throws {
+        let box = try Sandbox()
+        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", commands: [
+            "gui": waitForProgress(box, output: "\u{1B}[32mstarting\u{1B}[39m\nwaiting for the server\n"),
+        ])
+        let (log, progress) = progress(box, seen: "waiting for the server")
+
+        #expect(box.launcher(progress: progress).launch() == nil)
+        #expect(log.statuses.first == Status(title: "Opening Inflexa Pro", line: ""))
+        #expect(log.statuses.contains(Status(title: "Opening Inflexa Pro", line: "waiting for the server")))
+        #expect(log.statuses.allSatisfy { !$0.line.contains("\u{1B}") })
+    }
+
+    @Test("scenario: a progress bar redraws its line — the window shows the last state of the line after CR")
+    func carriageReturn() throws {
+        let box = try Sandbox()
+        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", version: "0.27.0\n", commands: [
+            "upgrade": waitForProgress(box, output: "Downloading\n###     10.0%\r########  50.0%\r"),
+        ])
+        let (log, progress) = progress(box, seen: "########  50.0%")
+
+        #expect(box.launcher(appVersion: "0.28.0", progress: progress).launch() == nil)
+        #expect(log.statuses.contains(Status(title: "Upgrading Inflexa 0.27.0", line: "########  50.0%")))
+        #expect(!log.statuses.contains { $0.line.contains("10.0%") || $0.line.contains("\r") })
+    }
+
+    /// The titles of the statuses, with a run of one title as one item.
+    func titles(_ log: StatusLog) -> [String] {
+        log.statuses.map(\.title).reduce(into: []) { titles, title in
+            if titles.last != title { titles.append(title) }
+        }
+    }
+
+    @Test("each step gives its name while its child runs, in the order of the steps")
+    func stepTitles() throws {
+        let box = try Sandbox()
+        try box.fakeShell(loginPath: "/usr/bin:/bin")
+        try box.fakeInflexa(at: "\(box.stash)/inflexa", version: "0.27.0\n")
+        try box.fakeInstaller("cp \(box.quote("\(box.stash)/inflexa")) \(box.quote("\(box.searchDirs[0])/inflexa"))")
+        let log = StatusLog()
+        let launcher = box.launcher(shell: box.shell, appVersion: "0.28.0", progress: { log.append($0) })
+
+        let inflexa = try launcher.start().get().inflexa
+        #expect(launcher.open(inflexa) == nil)
+        #expect(launcher.stop(inflexa) == nil)
+
+        #expect(titles(log) == [
+            "Looking for Inflexa", "Installing Inflexa", "Opening Inflexa Pro", "Stopping the server", "Stopping the containers",
+        ])
+    }
+
+    @Test("an older inflexa gives the names of the search, the upgrade, and the open, in that order")
+    func upgradeTitles() throws {
+        let box = try Sandbox()
+        try box.fakeShell(loginPath: "/usr/bin:/bin")
+        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", version: "0.27.0\n")
+        let log = StatusLog()
+
+        #expect(box.launcher(shell: box.shell, appVersion: "0.28.0", progress: { log.append($0) }).launch() == nil)
+        #expect(titles(log) == [
+            "Looking for Inflexa", "Upgrading Inflexa 0.27.0", "Opening Inflexa Pro",
+        ])
+    }
+
+    @Test("lastLine gives the last line without escapes, and an empty text for no output")
+    func lastLineOfOutput() {
+        #expect(lastLine(Data()) == "")
+        #expect(lastLine(Data("\n\n".utf8)) == "")
+        #expect(lastLine(Data("one\ntwo\n".utf8)) == "two")
+        #expect(lastLine(Data("a\n10%\r\u{1B}[K100%".utf8)) == "100%")
+    }
+}
+
+@Suite("macos-launcher: the app owns the server while it runs")
+struct ServerTests {
+    func inflexa(_ box: Sandbox) -> Inflexa {
+        Inflexa(executable: "\(box.searchDirs[0])/inflexa", searchPath: (box.searchDirs + ["/usr/bin:/bin"]).joined(separator: ":"))
+    }
+
+    @Test("scenario: Quit stops the server and the containers — inflexa server stop --drain, then inflexa down")
+    func quitStops() throws {
+        let box = try Sandbox()
+        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa")
+
+        #expect(box.launcher().stop(inflexa(box)) == nil)
+        #expect(box.calls() == ["server stop --drain", "down"])
+        #expect(try box.tempFiles() == [])
+    }
+
+    @Test("scenario: the stop fails — dialog 'Stop' with the output of the stop, and no inflexa down")
+    func stopFails() throws {
+        let box = try Sandbox()
+        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", commands: [
+            "server stop --drain": "echo 'The Inflexa server (pid 42) does not answer at port 8435.' >&2\nexit 1",
+        ])
+
+        let failure = box.launcher().stop(inflexa(box))
+
+        #expect(failure == Failure(step: .stop, message: "Inflexa could not stop the server:\n\nThe Inflexa server (pid 42) does not answer at port 8435."))
+        #expect(box.calls() == ["server stop --drain"])
+        #expect(try box.tempFiles() == [])
+    }
+
+    /// A command of the stop that hangs, the message of its dialog, and the calls of the stop.
+    struct StopHang: Sendable, CustomTestStringConvertible {
+        let command: String
+        let message: String
+        let calls: [String]
+        var testDescription: String { command }
+    }
+
+    @Test(
+        "scenario: the stop hangs — the app sends SIGTERM to the command of the stop after the stop limit, dialog 'Stop', and runs no command after it",
+        arguments: [
+            StopHang(command: "server stop --drain", message: "Inflexa could not stop the server:", calls: ["server stop --drain"]),
+            StopHang(command: "down", message: "Inflexa could not stop the containers:", calls: ["server stop --drain", "down"]),
+        ]
+    )
+    func stopHangs(_ given: StopHang) throws {
+        try untilHangReached(from: 0.2) { limit in
+            let box = try Sandbox()
+            let printed = "\(box.records)/stop.printed"
+            try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", commands: [
+                given.command: "echo 'Waiting for the end.'\ntouch \(box.quote(printed))\nexec sleep 60",
+            ])
+            let limits = Limits(loginShell: 60, version: 60, upgrade: 60, stop: limit, open: 60, grace: sigtermGrace)
+
+            let begin = Date()
+            let failure = try #require(box.launcher(limits: limits).stop(inflexa(box)))
+            let elapsed = Date().timeIntervalSince(begin)
+
+            // The limit is the same for each command of the stop. Under load the app can end a command before its
+            // first line, `server stop --drain` too, thus only the record of the hang shows which command it ended.
+            #expect(failure.step == .stop)
+            #expect(failure.message.hasPrefix("Inflexa could not stop the "))
+            #expect(given.calls.starts(with: box.calls() ?? []))
+            #expect(elapsed >= limits.stop)
+            #expect(elapsed < 30)
+            #expect(try box.tempFiles() == [])
+            guard FileManager.default.fileExists(atPath: printed) else { return false }
+            #expect(box.calls() == given.calls)
+            #expect(failure == Failure(step: .stop, message: "\(given.message)\n\nWaiting for the end."))
+            return true
+        }
+    }
+
+    @Test("scenario: inflexa gui hangs — the app sends SIGTERM to inflexa gui after the open limit, and dialog 'Open'")
+    func guiHangs() throws {
+        try untilHangReached(from: 0.2) { limit in
+            let box = try Sandbox()
+            let printed = "\(box.records)/gui.printed"
+            try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", commands: [
+                "gui": "echo 'Waiting for the server.'\ntouch \(box.quote(printed))\nexec sleep 60",
+            ])
+            let limits = Limits(loginShell: 60, version: 60, upgrade: 60, stop: 60, open: limit, grace: sigtermGrace)
+
+            let begin = Date()
+            let failure = try #require(box.launcher(limits: limits).open(inflexa(box)))
+            let elapsed = Date().timeIntervalSince(begin)
+
+            #expect(failure.step == .open)
+            #expect(failure.message.hasPrefix("Inflexa could not open Inflexa Pro:"))
+            #expect(elapsed >= limits.open)
+            #expect(elapsed < 30)
+            #expect(try box.tempFiles() == [])
+            guard FileManager.default.fileExists(atPath: printed) else { return false }
+            #expect(box.calls() == ["gui"])
+            #expect(failure == Failure(step: .open, message: "Inflexa could not open Inflexa Pro:\n\nWaiting for the server."))
+            return true
+        }
+    }
+
+    @Test("the production limits are the ones of the spec — upgrade 900 s, stop 180 s, gui 300 s, grace 2 s, login shell 5 s, version 10 s")
+    func productionLimits() {
+        let limits = Limits.production
+        #expect([limits.upgrade, limits.stop, limits.open, limits.grace, limits.loginShell, limits.version] == [900, 180, 300, 2, 5, 10])
+    }
+
+    @Test("scenario: inflexa down fails — dialog 'Stop' with the output of inflexa down")
+    func downFails() throws {
+        let box = try Sandbox()
+        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", commands: [
+            "server stop --drain": "echo 'Stopped the Inflexa server (pid 42).'\nexit 0",
+            "down": "echo 'Cannot connect to the Docker daemon.' >&2\nexit 1",
+        ])
+
+        let failure = box.launcher().stop(inflexa(box))
+
+        #expect(failure == Failure(step: .stop, message: "Inflexa could not stop the containers:\n\nCannot connect to the Docker daemon."))
+        #expect(box.calls() == ["server stop --drain", "down"])
+    }
+
+    @Test("the stop and the open with no temporary file — the dialog names the step of the call, and no child runs")
+    func noTempFile() throws {
+        let box = try Sandbox()
+        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa")
+        let launcher = box.launcher(tempDir: "\(box.root)/missing")
+
+        #expect(launcher.stop(inflexa(box)) == Failure(step: .stop, message: "The app cannot make a temporary file."))
+        #expect(launcher.open(inflexa(box)) == Failure(step: .open, message: "The app cannot make a temporary file."))
+        #expect(box.calls() == nil)
+    }
+}
+
+/// The values that a callback of `Session` gets, from the thread of the queue.
+final class Received<T: Sendable>: @unchecked Sendable {
+    // The lock guards `items`, thus the class is safe to share across threads.
+    private let lock = NSLock()
+    private var items: [T] = []
+    private let arrived = DispatchSemaphore(value: 0)
+
+    func append(_ item: T) {
+        lock.lock()
+        items.append(item)
+        lock.unlock()
+        arrived.signal()
+    }
+
+    var values: [T] {
+        lock.lock()
+        defer { lock.unlock() }
+        return items
+    }
+
+    /// Waits for the next value. The limit only ends a test that hangs, and a run that passes never reaches it.
+    func next() -> Bool {
+        arrived.wait(timeout: .now() + 60) == .success
+    }
+}
+
+/// The failure that a `done` of `Session` got, and the calls of the fake inflexa at that time.
+struct Done: Equatable, Sendable {
+    let failure: Failure?
+    let calls: [String]?
+}
+
+@Suite("macos-launcher: the app owns the server while it runs, through Session")
+struct SessionTests {
+    func done(_ box: Sandbox, into received: Received<Done>) -> @Sendable (Failure?) -> Void {
+        { failure in received.append(Done(failure: failure, calls: box.calls())) }
+    }
+
+    /// A child body that waits for the file `release`, then runs `then`. It exits 9 after 60 s, thus a test that
+    /// never releases it ends.
+    func untilReleased(_ box: Sandbox, then: String) -> String {
+        """
+        for ((n = 0; n < 1200; n++)); do
+            if [ -e \(box.quote("\(box.records)/release")) ]; then
+                \(then)
+            fi
+            sleep 0.05
+        done
+        exit 9
+        """
+    }
+
+    /// An install.sh that records its start, waits for the file `release`, then copies the fake inflexa into
+    /// ~/.local/bin. With `fails`, it prints an error and exits 3 after the release, and copies nothing.
+    func blockingInstaller(_ box: Sandbox, fails: Bool = false) throws {
+        try box.fakeInflexa(at: "\(box.stash)/inflexa")
+        let then = fails
+            ? "echo 'curl: (6) Could not resolve host' >&2; exit 3"
+            : "cp \(box.quote("\(box.stash)/inflexa")) \(box.quote("\(box.searchDirs[0])/inflexa")); exit 0"
+        try box.fakeInstaller(untilReleased(box, then: then))
+    }
+
+    /// Waits until the file `name` of the records exists.
+    func waitFor(_ box: Sandbox, _ name: String) throws {
+        let deadline = Date().addingTimeInterval(60)
+        while box.recorded(name) == nil {
+            try #require(Date() < deadline, "\(name) never appeared")
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+    }
+
+    func release(_ box: Sandbox) {
+        FileManager.default.createFile(atPath: "\(box.records)/release", contents: nil)
+    }
+
+    /// Starts the session and waits for the `done` of the launch.
+    func launched(_ box: Sandbox, _ session: Session) throws -> Done {
+        let launch = Received<Done>()
+        session.launch(done: done(box, into: launch))
+        try #require(launch.next(), "the launch never called done")
+        return launch.values[0]
+    }
+
+    /// Quits the session and waits for its `done`.
+    func quit(_ box: Sandbox, _ session: Session) throws -> Done {
+        let quit = Received<Done>()
+        session.quit(done: done(box, into: quit))
+        try #require(quit.next(), "the quit never called done")
+        return quit.values[0]
+    }
+
+    @Test("scenario: a click opens a tab — a click after the first open runs inflexa gui again and returns true")
+    func clickOpensTab() throws {
+        let box = try Sandbox()
+        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa")
+        let session = Session(launcher: box.launcher())
+        let failed = Received<Failure>()
+
+        #expect(try launched(box, session) == Done(failure: nil, calls: ["gui"]))
+        #expect(session.reopen { failed.append($0) })
+        // The quit runs after the click on the serial queue, thus its done comes after the gui of the click.
+        #expect(try quit(box, session) == Done(failure: nil, calls: ["gui", "gui", "server stop --drain", "down"]))
+        #expect(failed.values == [])
+        #expect(box.lines("inflexa.notifier") == ["1", "1", "1", "1"])
+        #expect(box.recorded("inflexa.env-path") == (box.searchDirs + ["/usr/bin:/bin"]).joined(separator: ":"))
+    }
+
+    @Test("a click whose inflexa gui fails gives the failure of the open to failed, and the session stays open")
+    func clickFails() throws {
+        let box = try Sandbox()
+        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", commands: [
+            "gui": """
+            if [ -e \(box.quote("\(box.records)/gui.once")) ]; then echo 'Error: the server does not answer' >&2; exit 1; fi
+            touch \(box.quote("\(box.records)/gui.once"))
+            exit 0
+            """,
+        ])
+        let session = Session(launcher: box.launcher())
+        let failed = Received<Failure>()
+
+        #expect(try launched(box, session).failure == nil)
+        #expect(session.reopen { failed.append($0) })
+        #expect(failed.next())
+        #expect(failed.values == [Failure(step: .open, message: "Inflexa could not open Inflexa Pro:\n\nError: the server does not answer")])
+        #expect(session.reopen { failed.append($0) })
+        #expect(try quit(box, session) == Done(failure: nil, calls: ["gui", "gui", "gui", "server stop --drain", "down"]))
+    }
+
+    @Test("scenario: inflexa gui hangs — a click whose gui hangs gives the failure of the open, and a Quit after it still runs the stop")
+    func clickGuiHangs() throws {
+        try untilHangReached(from: 0.2) { limit in
+            let box = try Sandbox()
+            let printed = "\(box.records)/gui.printed"
+            try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", commands: [
+                "gui": """
+                if [ ! -e \(box.quote("\(box.records)/gui.once")) ]; then touch \(box.quote("\(box.records)/gui.once")); exit 0; fi
+                echo 'Waiting for the server.'
+                touch \(box.quote(printed))
+                exec sleep 60
+                """,
+            ])
+            let limits = Limits(loginShell: 60, version: 60, upgrade: 60, stop: 60, open: limit, grace: sigtermGrace)
+            let session = Session(launcher: box.launcher(limits: limits))
+            let failed = Received<Failure>()
+
+            // Under load the first gui can pass a short limit before its first line. That attempt does not count.
+            guard try launched(box, session).failure == nil else { return false }
+            let begin = Date()
+            #expect(session.reopen { failed.append($0) })
+            let gave = failed.next()
+            let elapsed = Date().timeIntervalSince(begin)
+            #expect(elapsed >= limits.open)
+            #expect(elapsed < 30)
+            try #require(gave, "the click never gave its failure")
+            let quitDone = try quit(box, session)
+
+            #expect(failed.values.map(\.step) == [.open])
+            #expect(quitDone.failure == nil)
+            #expect(quitDone.calls?.suffix(2) == ["server stop --drain", "down"])
+            guard FileManager.default.fileExists(atPath: printed) else { return false }
+            #expect(failed.values == [Failure(step: .open, message: "Inflexa could not open Inflexa Pro:\n\nWaiting for the server.")])
+            #expect(quitDone.calls == ["gui", "gui", "server stop --drain", "down"])
+            return true
+        }
+    }
+
+    @Test("scenario: a click fails after a Quit — no failure of the open, and the Quit runs the stop")
+    func clickFailsAfterQuit() throws {
+        let box = try Sandbox()
+        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", commands: [
+            "gui": """
+            if [ ! -e \(box.quote("\(box.records)/gui.once")) ]; then touch \(box.quote("\(box.records)/gui.once")); exit 0; fi
+            touch \(box.quote("\(box.records)/gui.ran"))
+            \(untilReleased(box, then: "echo 'Error: the server does not answer' >&2; exit 1"))
+            """,
+        ])
+        let session = Session(launcher: box.launcher())
+        let failed = Received<Failure>()
+        let quit = Received<Done>()
+
+        #expect(try launched(box, session).failure == nil)
+        #expect(session.reopen { failed.append($0) })
+        try waitFor(box, "gui.ran")
+        session.quit(done: done(box, into: quit))
+        release(box)
+        try #require(quit.next(), "the quit never called done")
+
+        #expect(quit.values == [Done(failure: nil, calls: ["gui", "gui", "server stop --drain", "down"])])
+        // The click ran before the quit on the serial queue, thus a failure of the click would be here already.
+        #expect(failed.values == [])
+    }
+
+    @Test("scenario: a click before the first open — reopen returns false and runs no inflexa gui")
+    func clickBeforeFirstOpen() throws {
+        let box = try Sandbox()
+        try blockingInstaller(box)
+        let session = Session(launcher: box.launcher())
+        let launch = Received<Done>()
+        let failed = Received<Failure>()
+
+        session.launch(done: done(box, into: launch))
+        try waitFor(box, "installer.ran")
+        #expect(!session.reopen { failed.append($0) })
+        release(box)
+        try #require(launch.next())
+
+        #expect(launch.values == [Done(failure: nil, calls: ["gui"])])
+        #expect(try quit(box, session) == Done(failure: nil, calls: ["gui", "server stop --drain", "down"]))
+        #expect(failed.values == [])
+    }
+
+    @Test("scenario: Quit stops the server and the containers — inflexa server stop --drain, then inflexa down")
+    func quitStops() throws {
+        let box = try Sandbox()
+        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa")
+        let session = Session(launcher: box.launcher())
+
+        #expect(try launched(box, session).failure == nil)
+        #expect(try quit(box, session) == Done(failure: nil, calls: ["gui", "server stop --drain", "down"]))
+        #expect(!session.reopen { _ in })
+        #expect(try box.tempFiles() == [])
+    }
+
+    @Test("scenario: Quit while the start runs — no inflexa gui, then the stop after the install, and no done of the launch")
+    func quitWhileStartRuns() throws {
+        let box = try Sandbox()
+        try blockingInstaller(box)
+        let session = Session(launcher: box.launcher())
+        let launch = Received<Done>()
+        let quit = Received<Done>()
+
+        session.launch(done: done(box, into: launch))
+        try waitFor(box, "installer.ran")
+        session.quit(done: done(box, into: quit))
+        #expect(!session.reopen { _ in })
+        release(box)
+        try #require(quit.next(), "the quit never called done")
+
+        #expect(quit.values == [Done(failure: nil, calls: ["server stop --drain", "down"])])
+        // The launch ran before the quit on the serial queue, thus a done of the launch would be here already.
+        #expect(launch.values == [])
+        #expect(box.recorded("inflexa.path") == String(repeating: "\(box.searchDirs[0])/inflexa\n", count: 2))
+    }
+
+    @Test("scenario: the start fails after a Quit — no done of the launch, and the Quit runs no stop")
+    func startFailsAfterQuit() throws {
+        let box = try Sandbox()
+        try blockingInstaller(box, fails: true)
+        let session = Session(launcher: box.launcher())
+        let launch = Received<Done>()
+        let quit = Received<Done>()
+
+        session.launch(done: done(box, into: launch))
+        try waitFor(box, "installer.ran")
+        session.quit(done: done(box, into: quit))
+        release(box)
+        try #require(quit.next(), "the quit never called done")
+
+        #expect(quit.values == [Done(failure: nil, calls: nil)])
+        // The launch ran before the quit on the serial queue, thus a done of the launch would be here already.
+        #expect(launch.values == [])
+    }
+
+    /// Starts the session with a first `inflexa gui` that waits for the release, quits while it runs, then releases it
+    /// to run `then`. Returns each `done` of the launch and the `done` of the Quit, after the Quit's `done` came.
+    func quitDuringFirstOpen(_ box: Sandbox, gui then: String, commands: [String: String] = [:]) throws -> (launch: [Done], quit: Done) {
+        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", commands: commands.merging([
+            "gui": "touch \(box.quote("\(box.records)/gui.ran"))\n" + untilReleased(box, then: then),
+        ]) { _, gui in gui })
+        let session = Session(launcher: box.launcher())
+        let launch = Received<Done>()
+        let quit = Received<Done>()
+
+        session.launch(done: done(box, into: launch))
+        try waitFor(box, "gui.ran")
+        session.quit(done: done(box, into: quit))
+        #expect(!session.reopen { _ in })
+        release(box)
+        try #require(quit.next(), "the quit never called done")
+        // The launch ran before the quit on the serial queue, thus a done of the launch would be here already.
+        return (launch.values, quit.values[0])
+    }
+
+    @Test("scenario: the first open fails after a Quit — no done of the launch, and the Quit runs the stop one time")
+    func firstOpenFailsAfterQuit() throws {
+        let box = try Sandbox()
+
+        let (launch, quit) = try quitDuringFirstOpen(box, gui: "echo 'Error: no container runtime (docker or podman)' >&2; exit 2")
+
+        #expect(launch == [])
+        #expect(quit == Done(failure: nil, calls: ["gui", "server stop --drain", "down"]))
+    }
+
+    @Test("scenario: the first open fails after a Quit — the stop fails, and the done of the Quit gets the failure of the stop")
+    func firstOpenFailsAfterQuitStopFails() throws {
+        let box = try Sandbox()
+
+        let (launch, quit) = try quitDuringFirstOpen(
+            box,
+            gui: "echo 'Error: no container runtime (docker or podman)' >&2; exit 2",
+            commands: ["server stop --drain": "echo 'The Inflexa server (pid 42) does not answer at port 8435.' >&2\nexit 1"]
+        )
+
+        #expect(launch == [])
+        #expect(quit == Done(
+            failure: Failure(step: .stop, message: "Inflexa could not stop the server:\n\nThe Inflexa server (pid 42) does not answer at port 8435."),
+            calls: ["gui", "server stop --drain"]
+        ))
+    }
+
+    /// Starts the session with a first `inflexa gui` that exits 2, quits while the `inflexa server stop --drain` of
+    /// the failed open runs, then releases that stop to run `then`. Returns each `done` of the launch and each `done`
+    /// of the Quit, after the first `done` of the Quit came.
+    func quitDuringStopOfFailedOpen(_ box: Sandbox, stop then: String) throws -> (launch: [Done], quit: [Done]) {
+        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", commands: [
+            "gui": "echo 'Error: no container runtime (docker or podman)' >&2\nexit 2",
+            "server stop --drain": "touch \(box.quote("\(box.records)/stop.ran"))\n" + untilReleased(box, then: then),
+        ])
+        let session = Session(launcher: box.launcher())
+        let launch = Received<Done>()
+        let quit = Received<Done>()
+
+        session.launch(done: done(box, into: launch))
+        try waitFor(box, "stop.ran")
+        session.quit(done: done(box, into: quit))
+        release(box)
+        try #require(quit.next(), "the quit never called done")
+        // The launch ran before the quit on the serial queue, thus a done of the launch would be here already.
+        return (launch.values, quit.values)
+    }
+
+    @Test("scenario: a Quit during the stop after a failed first open — the Quit gets the result of that stop, and no second stop runs")
+    func quitDuringStopOfFailedOpen() throws {
+        let box = try Sandbox()
+
+        let (launch, quit) = try quitDuringStopOfFailedOpen(box, stop: "exit 0")
+
+        #expect(launch == [])
+        #expect(quit == [Done(failure: nil, calls: ["gui", "server stop --drain", "down"])])
+    }
+
+    @Test("scenario: a Quit during the stop after a failed first open — that stop fails, and the done of the Quit gets the failure of the stop")
+    func quitDuringStopOfFailedOpenStopFails() throws {
+        let box = try Sandbox()
+
+        let (launch, quit) = try quitDuringStopOfFailedOpen(
+            box,
+            stop: "echo 'The Inflexa server (pid 42) does not answer at port 8435.' >&2; exit 1"
+        )
+
+        #expect(launch == [])
+        #expect(quit == [Done(
+            failure: Failure(step: .stop, message: "Inflexa could not stop the server:\n\nThe Inflexa server (pid 42) does not answer at port 8435."),
+            calls: ["gui", "server stop --drain"]
+        )])
+    }
+
+    @Test("a Quit while the first open succeeds — no done of the launch, and the Quit runs the stop after the open")
+    func firstOpenSucceedsAfterQuit() throws {
+        let box = try Sandbox()
+
+        let (launch, quit) = try quitDuringFirstOpen(box, gui: "exit 0")
+
+        #expect(launch == [])
+        #expect(quit == Done(failure: nil, calls: ["gui", "server stop --drain", "down"]))
+    }
+
+    @Test("scenario: the first open fails — the stop runs, then done gets the failure of the open")
+    func firstOpenFails() throws {
+        let box = try Sandbox()
+        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", commands: [
+            "gui": "echo 'Error: no container runtime (docker or podman)' >&2\nexit 2",
+        ])
+        let session = Session(launcher: box.launcher())
+
+        #expect(try launched(box, session) == Done(
+            failure: Failure(step: .open, message: "Inflexa could not open Inflexa Pro:\n\nError: no container runtime (docker or podman)"),
+            calls: ["gui", "server stop --drain", "down"]
+        ))
+        #expect(!session.reopen { _ in })
+        #expect(try box.tempFiles() == [])
+    }
+
+    @Test("scenario: the first open fails — the stop fails, the dialog of the open shows the output of gui, then the output of the stop, and no inflexa down")
+    func firstOpenFailsStopFails() throws {
+        let box = try Sandbox()
+        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", commands: [
+            "gui": "echo 'Error: no container runtime (docker or podman)' >&2\nexit 2",
+            "server stop --drain": "echo 'The Inflexa server (pid 42) does not answer at port 8435.' >&2\nexit 1",
+        ])
+        let session = Session(launcher: box.launcher())
+        let launch = Received<Done>()
+
+        session.launch(done: done(box, into: launch))
+        try #require(launch.next(), "the launch never called done")
+
+        #expect(launch.values == [Done(
+            failure: Failure(step: .open, message: """
+            Inflexa could not open Inflexa Pro:
+
+            Error: no container runtime (docker or podman)
+
+            Inflexa could not stop the server:
+
+            The Inflexa server (pid 42) does not answer at port 8435.
+            """),
+            calls: ["gui", "server stop --drain"]
+        )])
+        #expect(!session.reopen { _ in })
+        #expect(try box.tempFiles() == [])
+    }
+
+    @Test("scenario: the first open fails — the upgrade and the stop fail too, and the dialog shows gui, then the upgrade, then the stop")
+    func upgradeOpenAndStopFail() throws {
+        let box = try Sandbox()
+        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", version: "0.27.0\n", commands: [
+            "upgrade": "echo 'upgrade: could not reach github.com' >&2\nexit 1",
+            "gui": "echo 'Error: no container runtime (docker or podman)' >&2\nexit 2",
+            "server stop --drain": "echo 'The Inflexa server (pid 42) does not answer at port 8435.' >&2\nexit 1",
+        ])
+        let session = Session(launcher: box.launcher(appVersion: "0.28.0"))
+
+        #expect(try launched(box, session) == Done(
+            failure: Failure(step: .open, message: """
+            Inflexa could not open Inflexa Pro:
+
+            Error: no container runtime (docker or podman)
+
+            The upgrade of Inflexa 0.27.0 failed:
+
+            upgrade: could not reach github.com
+
+            Inflexa could not stop the server:
+
+            The Inflexa server (pid 42) does not answer at port 8435.
+            """),
+            calls: ["--version", "upgrade", "gui", "server stop --drain"]
+        ))
+    }
+
+    @Test("scenario: the upgrade fails and the open fails — the dialog shows the output of gui, then the output of the upgrade")
+    func upgradeAndOpenFail() throws {
+        let box = try Sandbox()
+        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", version: "0.27.0\n", commands: [
+            "upgrade": "echo 'upgrade: could not reach github.com' >&2\nexit 1",
+            "gui": "echo 'Error: no container runtime (docker or podman)' >&2\nexit 2",
+        ])
+        let session = Session(launcher: box.launcher(appVersion: "0.28.0"))
+
+        #expect(try launched(box, session) == Done(
+            failure: Failure(step: .open, message: """
+            Inflexa could not open Inflexa Pro:
+
+            Error: no container runtime (docker or podman)
+
+            The upgrade of Inflexa 0.27.0 failed:
+
+            upgrade: could not reach github.com
+            """),
+            calls: ["--version", "upgrade", "gui", "server stop --drain", "down"]
+        ))
+    }
+
+    @Test("an older npm inflexa, no npm in the PATH, and a failed open — the dialog holds the output of gui, then the reason of no upgrade")
+    func npmMissingAndOpenFails() throws {
+        let box = try Sandbox()
+        let prefix = try box.npmPrefix(version: "0.27.0\n")
+        try box.fakeInflexa(at: "\(prefix)/lib/node_modules/@inflexa-ai/inflexa/bin/inflexa.js", version: "0.27.0\n", commands: [
+            "gui": "echo 'Error: no container runtime (docker or podman)' >&2\nexit 2",
+        ])
+        let session = Session(launcher: box.launcher(inheritedPath: "\(prefix)/bin:/usr/bin:/bin", appVersion: "0.28.0"))
+        let searchPath = (box.searchDirs + ["\(prefix)/bin:/usr/bin:/bin"]).joined(separator: ":")
+
+        #expect(try launched(box, session) == Done(
+            failure: Failure(step: .open, message: """
+            Inflexa could not open Inflexa Pro:
+
+            Error: no container runtime (docker or podman)
+
+            The app did not upgrade Inflexa 0.27.0: it found no npm in \(searchPath).
+            """),
+            calls: ["--version", "gui", "server stop --drain", "down"]
+        ))
+    }
+
+    @Test("scenario: the upgrade fails — done gets nil after gui opens with the installed inflexa")
+    func upgradeFailsOpenSucceeds() throws {
+        let box = try Sandbox()
+        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", version: "0.27.0\n", commands: [
+            "upgrade": "echo 'upgrade: could not reach github.com' >&2\nexit 1",
+        ])
+        let session = Session(launcher: box.launcher(appVersion: "0.28.0"))
+
+        #expect(try launched(box, session) == Done(failure: nil, calls: ["--version", "upgrade", "gui"]))
+    }
+
+    @Test("a failed start gives its failure to done, and a later Quit runs no child")
+    func startFails() throws {
+        let box = try Sandbox()
+        try box.fakeInstaller("echo 'curl: (6) Could not resolve host' >&2\nexit 3")
+        let session = Session(launcher: box.launcher())
+
+        #expect(try launched(box, session) == Done(
+            failure: Failure(step: .install, message: "The install of Inflexa failed:\n\ncurl: (6) Could not resolve host"),
+            calls: nil
+        ))
+        #expect(!session.reopen { _ in })
+        #expect(try quit(box, session) == Done(failure: nil, calls: nil))
+    }
+
+    @Test("scenario: the stop fails — Quit gives the failure of the stop and runs no inflexa down")
+    func stopFails() throws {
+        let box = try Sandbox()
+        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", commands: [
+            "server stop --drain": "echo 'The Inflexa server (pid 42) does not answer at port 8435.' >&2\nexit 1",
+        ])
+        let session = Session(launcher: box.launcher())
+
+        #expect(try launched(box, session).failure == nil)
+        #expect(try quit(box, session) == Done(
+            failure: Failure(step: .stop, message: "Inflexa could not stop the server:\n\nThe Inflexa server (pid 42) does not answer at port 8435."),
+            calls: ["gui", "server stop --drain"]
+        ))
+    }
+
+    @Test("scenario: inflexa down fails — Quit gives the failure of inflexa down")
+    func downFails() throws {
+        let box = try Sandbox()
+        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", commands: [
+            "down": "echo 'Cannot connect to the Docker daemon.' >&2\nexit 1",
+        ])
+        let session = Session(launcher: box.launcher())
+
+        #expect(try launched(box, session).failure == nil)
+        #expect(try quit(box, session) == Done(
+            failure: Failure(step: .stop, message: "Inflexa could not stop the containers:\n\nCannot connect to the Docker daemon."),
+            calls: ["gui", "server stop --drain", "down"]
+        ))
     }
 }

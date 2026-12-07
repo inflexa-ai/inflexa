@@ -22,6 +22,7 @@ import { onShutdown, setSignalStop, shutdown } from "../lib/shutdown.ts";
 import { runEvery } from "../lib/timer.ts";
 import { watchAnalysisActivity } from "../modules/analysis/activity.ts";
 import { watchPendingFlush } from "../modules/libs/store.ts";
+import { ownInstall } from "../modules/update/channel.ts";
 import { buildApp } from "./app.ts";
 import { createServerBoot, DEFAULT_SERVER_BOOT_OPTS } from "./boot.ts";
 import type { ServerEnv } from "./http.ts";
@@ -113,6 +114,7 @@ export async function runServe(): Promise<void> {
         machine: ownProcessIdentity().machine,
         host: ownProcessIdentity().host,
         processStart: ownProcessIdentity().start,
+        install: ownInstall(),
     };
     const holder = readServerDiscovery().match(
         (record) => discoveryConflict(record, env.serverPort),

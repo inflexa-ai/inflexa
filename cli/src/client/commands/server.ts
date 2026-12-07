@@ -5,6 +5,7 @@ import { err, ok, type Result } from "neverthrow";
 import pkg from "../../../package.json";
 import {
     API_VERSION,
+    type BinaryInstall,
     type ServerActivity,
     type ServerBootError,
     type ServerConnection,
@@ -17,10 +18,12 @@ import { confirm, fail, stdinIsTTY } from "../../lib/cli.ts";
 import { env } from "../../lib/env.ts";
 import { errnoCode, statResult, type FsError } from "../../lib/fs.ts";
 import { isAsciiDigits } from "../../lib/text.ts";
+import { ownInstall } from "../../modules/update/channel.ts";
 import { describeClientError } from "../api.ts";
 import {
     DEFAULT_SERVER_LOOKUP_OPTS,
     describeActivity,
+    describeInstall,
     describeServerError,
     fetchServerActivity,
     hasActiveWork,
@@ -73,8 +76,8 @@ export const DEFAULT_SERVER_COMMAND_OPTS: ServerCommandOpts = {
     confirm,
 };
 
-/** A version of inflexa and of its HTTP API. */
-export type VersionView = { version: string; apiVersion: number };
+/** A version of inflexa and of its HTTP API, and its binary. `install` is `null` for a server whose discovery file does not say. */
+export type VersionView = { version: string; apiVersion: number; install: BinaryInstall | null };
 
 /** The `--json` output of `inflexa server status`. */
 export type ServerStatusView =
@@ -110,7 +113,7 @@ export async function serverStatus(flags: { json: boolean }, opts: ServerCommand
 }
 
 async function statusView(lookup: ServerLookup, opts: ServerCommandOpts): Promise<ServerStatusView> {
-    const client: VersionView = { version: pkg.version, apiVersion: API_VERSION };
+    const client: VersionView = { version: pkg.version, apiVersion: API_VERSION, install: ownInstall() };
     switch (lookup.kind) {
         case "none":
         case "stale":
@@ -127,7 +130,7 @@ async function statusView(lookup: ServerLookup, opts: ServerCommandOpts): Promis
                 pid: d.pid,
                 port: d.port,
                 startedAt: state.startedAt,
-                server: { version: state.version, apiVersion: state.apiVersion },
+                server: { version: state.version, apiVersion: state.apiVersion, install: d.install },
                 client,
                 phase: state.phase,
                 connection: state.phase === "ready" ? state.connection : null,
@@ -144,12 +147,12 @@ async function statusView(lookup: ServerLookup, opts: ServerCommandOpts): Promis
 }
 
 function versionOf(discovery: ServerDiscovery): VersionView {
-    return { version: discovery.version, apiVersion: discovery.apiVersion };
+    return { version: discovery.version, apiVersion: discovery.apiVersion, install: discovery.install };
 }
 
 function renderStatus(view: ServerStatusView, lookup: ServerLookup): string {
     const rows = (pairs: [string, string][]): string => pairs.map(([label, value]) => `  ${label.padEnd(8)}  ${value}\n`).join("");
-    const versions = (v: VersionView): string => `inflexa ${v.version}, API ${v.apiVersion}`;
+    const versions = (v: VersionView): string => `inflexa ${v.version}, API ${v.apiVersion}, ${describeInstall(v.install)}`;
     switch (view.state) {
         case "not_running": {
             const head =

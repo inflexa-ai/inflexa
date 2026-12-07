@@ -139,7 +139,7 @@ npm install -g @inflexa-ai/inflexa
 
 To install by hand, download a binary from the [latest release](https://github.com/inflexa-ai/inflexa/releases/latest).
 
-macOS app. Download `Inflexa-Pro-macOS.dmg` from the [latest release](https://github.com/inflexa-ai/inflexa/releases/latest). Open the DMG, and drag Inflexa Pro to Applications. If the Mac has no `inflexa`, the app installs it. Then the app opens Inflexa Pro.
+macOS app. Download `Inflexa-Pro-macOS.dmg` from the [latest release](https://github.com/inflexa-ai/inflexa/releases/latest). Open the DMG, and drag Inflexa Pro to Applications. If the Mac has no `inflexa`, the app installs it. If the version of the `inflexa` of the Mac is lower than the version of the app, the app upgrades it, also through Homebrew or npm. Then the app opens Inflexa Pro, and it stays in the Dock while the server runs. Quit stops the server and the containers, also the containers that a terminal command started.
 
 Inflexa does not sign or notarize the app. To make sure that the DMG comes from the release workflow, run `gh attestation verify Inflexa-Pro-macOS.dmg --repo inflexa-ai/inflexa`. Then at the first open, use System Settings > Privacy & Security > Open Anyway.
 
