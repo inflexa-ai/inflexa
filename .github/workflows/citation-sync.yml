@@ -9,13 +9,14 @@ name: Citation Sync
 # only writer.
 #
 # The push authorizes via the same org-owned GitHub App homebrew.yml uses.
-# The default GITHUB_TOKEN cannot update main: the main ruleset requires
-# status checks, a directly-pushed commit has none, and GitHub Actions cannot
+# The default GITHUB_TOKEN cannot update main: main requires status checks,
+# a directly-pushed commit has none, and GitHub Actions cannot
 # be a ruleset bypass actor without a dedicated app — so the app IS that
 # dedicated actor. Requires: the app installed on this repo with
-# contents:write, the app added as a bypass actor on the main ruleset, and
-# the TAP_APP_ID variable + TAP_APP_PRIVATE_KEY secret (already present for
-# the tap).
+# contents:write, the app added as a bypass actor for the pull request and
+# status check rules of main, the TAP_APP_ID variable, and the
+# TAP_APP_PRIVATE_KEY secret of the Environment release-app, which only main
+# can use.
 #
 # No recursion: the pushed commit carries [skip ci] (see the commit step for
 # why that marker is load-bearing for the release pipeline, beyond loop
@@ -43,6 +44,7 @@ concurrency:
 jobs:
   sync:
     runs-on: ubuntu-latest
+    environment: release-app
     steps:
       - name: Mint a repo-scoped token
         id: app-token

@@ -10,11 +10,12 @@ name: Homebrew tap
 # credentials, tap outage) is retried by dispatching this workflow again,
 # never by re-releasing.
 #
-# The push authorizes via an org-owned GitHub App (contents:write, installed
-# on homebrew-tap only) — the default GITHUB_TOKEN cannot write to another
-# repository, and a PAT would tie releases to one member's account and its
-# expiry. Requires the TAP_APP_ID repo variable and TAP_APP_PRIVATE_KEY
-# secret on this repo.
+# The push authorizes via an org-owned GitHub App (contents:write) — the
+# default GITHUB_TOKEN cannot write to another repository, and a PAT would tie
+# releases to one member's account and its expiry. Requires the TAP_APP_ID
+# repo variable and the TAP_APP_PRIVATE_KEY secret of the Environment
+# release-app. Only main can use that Environment, so a run from another
+# branch stops before it can read the key.
 on:
   workflow_dispatch:
     inputs:
@@ -29,6 +30,7 @@ permissions:
 jobs:
   update-formula:
     runs-on: ubuntu-latest
+    environment: release-app
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
 

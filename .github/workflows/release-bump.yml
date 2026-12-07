@@ -12,9 +12,10 @@ name: Release Bump
 # Why a bot commit instead of a pull request: release-prep.yml opens a bump PR
 # and a human merges it, which is correct but slow — the release waits on a
 # review round-trip before anything ships. This path pushes the same one-line
-# bump straight to main through the GitHub App that already bypasses the main
-# ruleset (citation-sync.yml pushes the same way, for the same reason), so a
-# release starts the moment the operator clicks Run workflow.
+# bump straight to main through the GitHub App that already bypasses the pull
+# request and status check rules of main (citation-sync.yml pushes the same
+# way, for the same reason), so a release starts the moment the operator
+# clicks Run workflow.
 #
 # Nothing here weakens the release gate. The bump commit runs main's test and
 # lint like any other commit, and release.yml, release-harness.yml, and
@@ -66,6 +67,9 @@ jobs:
     # so the skip decision lives here once instead of in each of them.
     if: inputs.bump != 'none'
     runs-on: ubuntu-latest
+    # Only main can use release-app, which holds the key of the app. A run
+    # from another branch fails before the job starts.
+    environment: release-app
     outputs:
       version: ${{ steps.plan.outputs.version }}
     permissions:
@@ -119,9 +123,9 @@ jobs:
               ;;
           esac
 
-      # The same org-owned app citation-sync.yml and homebrew.yml use. It is a
-      # bypass actor on the main ruleset, which the default GITHUB_TOKEN cannot
-      # be: main requires status checks, a directly-pushed commit has none, and
+      # The same org-owned app citation-sync.yml and homebrew.yml use. It
+      # bypasses the pull request and status check rules of main, which the
+      # default GITHUB_TOKEN cannot: a directly-pushed commit has no checks, and
       # GitHub Actions cannot be a bypass actor without a dedicated app.
       - name: Mint a repo-scoped token
         id: app-token
