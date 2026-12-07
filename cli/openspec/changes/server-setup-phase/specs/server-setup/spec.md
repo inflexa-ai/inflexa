@@ -11,7 +11,7 @@ The setup model of the local server. It gives the gate that tells a machine that
 Each boot attempt MUST read the setup gate before its first boot step, and the read MUST write nothing. The gate has the steps `engine`, `postgres`, `connection`, and `embedding`, in this order. When a step is missing, the attempt MUST end in the phase `setup_required`. Its `missing` gives the missing steps in order, and no boot step MUST run.
 
 - `engine` is missing when the config selects no runtime. The gate does not probe the engine: a selected engine that does not answer fails the boot with `infra_unready`.
-- `postgres` is missing when the compose file of the stack does not exist, while a Postgres job runs, or when the last Postgres job of the process failed.
+- `postgres` is missing when the compose file of the stack does not exist, or while a Postgres job runs.
 - `connection` is missing in `cliproxy` mode when no provider credential file exists. It is never missing in `direct` mode, or when the `models` block is not valid. The boot then fails with `model_connection_invalid`.
 - `embedding` is missing when the embedder does not resolve from the `embedding` config key. A fresh config has the mode `off`.
 
@@ -130,7 +130,7 @@ The route MUST answer 400 `validation_error` for a bad field and for a reserved 
 - **GIVEN** a Postgres job whose containers do not start
 - **WHEN** the job ends
 - **THEN** `postgres.job` is `failed` with `failedStep` set to `containers` and the message, and the phase stays `setup_required`
-- **AND** a `POST /api/v1/server/boot` ends its attempt in `setup_required` with `postgres` missing
+- **AND** the job starts no boot attempt, and a later `POST /api/v1/server/boot` runs the compose steps of the boot, which report their own fault
 
 #### Scenario: A second job
 
@@ -160,8 +160,9 @@ After `PATCH /api/v1/settings` saves its change, the server MUST start a boot at
 #### Scenario: The built-in local embedder finishes the setup
 
 - **GIVEN** a server in `setup_required` with only `embedding` missing
-- **WHEN** a client sends `PATCH /api/v1/settings` with `{"embedding": {"mode": "local"}}`
+- **WHEN** a client sends `PATCH /api/v1/settings` with the mode `local` and the `builtinModelPath` of the settings
 - **THEN** the server answers 200, and it starts a boot attempt that reads the gate again
+- **AND** the `embedder` step of the boot acquires the built-in model when it is not on disk
 
 #### Scenario: A settings change after ready
 

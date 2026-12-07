@@ -4,13 +4,25 @@
 
 ### Requirement: The server restarts into a new process
 
-`POST /api/v1/server/restart` MUST take the body of the shutdown route (`{mode}`), start a successor server process, then stop in that mode, and answer 202 with the accepted stop. The successor MUST wait for the exit of the old process, then bind the same port, write a new discovery file, and boot with the saved settings. The route works in each phase. A restart during a stop MUST start no second successor. A successor that cannot start MUST answer 500 `internal_error`, and the server MUST NOT stop.
+`POST /api/v1/server/restart` MUST take the body of the shutdown route (`{mode}`), start a successor server process, then stop in that mode, and answer 202 with the accepted stop. The successor MUST wait for the exit of the old process, then bind the same port, write a new discovery file, and boot with the saved settings. The route works in each phase. A restart during a stop MUST start no second successor. A successor that cannot start MUST answer 500 `internal_error`, and the server MUST NOT stop. The successor MUST take over the browser sessions of its predecessor through a 0600 file that holds only the session digests and the pid of the predecessor. It MUST delete the file at the read, and take the digests only from its own predecessor.
 
 #### Scenario: A settings change after ready applies
 
 - **GIVEN** a server in the phase `ready`, and a settings change that `PATCH /api/v1/settings` saved
 - **WHEN** a client sends `POST /api/v1/server/restart` with `{"mode": "drain"}`
 - **THEN** the server answers 202 and stops, and a new server process with a new `startedAt` answers on the same port and boots with the saved settings
+
+#### Scenario: A browser session survives the restart
+
+- **GIVEN** a server in the phase `ready`, and a browser that signed in with `inflexa gui`
+- **WHEN** a client sends `POST /api/v1/server/restart`
+- **THEN** the session cookie of the browser gets 200 from `GET /api/v1/server` of the successor, the handover file is gone, and it never held the cookie secret
+
+#### Scenario: A handover file of a different server
+
+- **GIVEN** a handover file that names a pid other than the predecessor
+- **WHEN** the successor starts
+- **THEN** it deletes the file and takes no session
 
 #### Scenario: A restart during a stop
 

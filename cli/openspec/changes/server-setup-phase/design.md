@@ -146,9 +146,18 @@ Each setup route needs the bearer token or a session cookie, the same as each `/
 | `PATCH /api/v1/settings` | `SettingsPatch`, as today | 200 `ServerSettings`, as today, and then the server starts a boot attempt |
 | `POST /api/v1/server/restart` | `{ mode: "now" \| "drain" }`, the body of the shutdown | 202 `ShutdownAccepted`, then the server starts its successor and stops |
 
-The `embedding` step has no route of its own. A client sets `embedding` with `PATCH /api/v1/settings`: the GUI pre-selects the built-in local model (`{"embedding": {"mode": "local"}}`) and shows `api-key` under the advanced part. The TUI offers the built-in local model. After a successful patch the server starts a boot attempt. The attempt does nothing in `starting` and in `ready`, thus a patch after `ready` still applies at the next server process.
+The `embedding` step has no route of its own. A client sets `embedding` with `PATCH /api/v1/settings`: the GUI pre-selects the built-in local model (`{"embedding": {"mode": "local", "modelPath": <embeddingDefaults.builtinModelPath of GET /api/v1/settings>}}`) and shows `api-key` under the advanced part. The `embedder` step of the boot acquires a missing built-in model, the same as `inflexa setup --embeddings local`: a compiled binary copies its embedded asset with no network. The TUI offers the built-in local model. After a successful patch the server starts a boot attempt. The attempt does nothing in `starting` and in `ready`, thus a patch after `ready` still applies at the next server process.
 
 `POST /api/v1/server/restart` applies the saved settings after `ready`. The server starts its successor process, then it stops in the `mode` of the body, the same as `POST /api/v1/server/shutdown`. The successor waits until the old process exits, then it binds the same port, writes a new discovery file with a new token, and boots. A client waits on `GET /api/v1/server`: it reads the discovery file again, and a new `startedAt` names the successor. The route works in each phase. A second restart or a shutdown during a stop gives the mode of the first stop, and it starts no second successor. A successor that cannot start answers 500 `internal_error`, and the server does not stop.
+
+The successor takes over the live browser sessions of its predecessor, thus a GUI tab keeps its cookie across the restart and waits on `GET /api/v1/server` (decision of Linus for C67, finding R1 of himmel#342). The handover:
+
+- It carries only the SHA-256 digest of each session secret, never a secret or a cookie. A browser session has no expiry: it lives as long as the store of its server. A nonce is not handed over.
+- The predecessor writes the file `<discovery file>.sessions` at the last step of a restart stop, after each chat turn ended: mode 0600, through a temporary file and a rename. The file holds the pid of the predecessor and the digests, at most the store limit.
+- The successor reads the file only when it is the successor of that pid (`--after-pid`), after the exit of the predecessor. It deletes the file at the read, also when the content is not valid. It takes the digests only when the pid in the file equals its predecessor. A file of a different pid, a file that does not parse, and an absent file give no session.
+- A plain stop and a crash write no file. A server that starts with no `--after-pid` deletes no file and reads none.
+- The predecessor ends its own sessions after it writes the file, and its process then exits.
+- A digest does not give access: the server compares the digest of the presented cookie secret. The file has the same owner and mode as the discovery file, which holds the bearer token.
 
 The errors:
 
@@ -164,7 +173,7 @@ The body of `POST /setup/postgres` uses the `postgres` block of the setup answer
 The setup gate runs before each boot attempt:
 
 - `engine`: the config selects a runtime. A fresh machine has no selection. Each machine that booted once has one, because the boot pins it. The gate does not probe the engine: a selected engine that does not answer fails the boot with `infra_unready`, as today. Thus an existing installation keeps its remedy, and the gate spawns no process.
-- `postgres`: the compose file of the stack exists, no Postgres job runs, and the last Postgres job of the process did not fail. Each machine that booted past its sign-in, or ran `inflexa setup`, has a compose file. No new marker file is necessary. A job that failed after its compose file step keeps `postgres` missing in this process. After a restart of the server the boot runs the same compose steps, and a fault fails the boot with its message.
+- `postgres`: the compose file of the stack exists, and no Postgres job runs. Each machine that booted past its sign-in, or ran `inflexa setup`, has a compose file. No new marker file is necessary. A job that failed starts no boot attempt, thus the phase stays `setup_required`, and the clients offer the step again. A later boot request, also from `inflexa up` or `inflexa setup` after a repair in a terminal, runs the same compose steps, and a fault fails the boot with its message.
 - `connection`: in `cliproxy` mode, a provider credential file exists. In `direct` mode the gate passes. A `models` block that is not valid also passes, because it resolves to the `cliproxy` default with a config error: the boot fails on it with `model_connection_invalid`, as today.
 - `embedding`: the embedder resolves from the `embedding` config key, the same resolution as the boot. A fresh config has `off`, thus the step is missing (user decision C68).
 
@@ -183,7 +192,7 @@ The phase stays `setup_required` while the job runs, and the gate counts `postgr
 Two functions move out of the body of `setup()` into `src/modules/infra/setup.ts`:
 
 - `engineExecutor(rt)`: the sandbox fact of a ready engine, and the refusal of an engine that cannot run the sandbox. `setup()` keeps its fallback over each engine and its save position. The route calls `selectEngine(rt)`: the probe of the named engine with no fallback, `engineExecutor`, and the save.
-- `provisionPostgresStack(rt, mode, conn, { force, start, onStep, onPullProgress })`: the Postgres steps after the settings. `force` pulls each image again, as `--force` does. `start: false` stops after the compose file, as `--no-start` does. Without `--force`, setup now pulls the missing images before compose up, in place of the implicit pull of compose up. The settings step stays in the caller: `setup()` can prompt, and the route saves the answers with no prompt.
+- `provisionPostgresStack(rt, mode, conn, { force, start, onStep, onPullProgress })`: the Postgres steps after the settings. `force` pulls each image again, as `--force` does. `start: false` skips the containers and the database, as `--no-start` does. `force` still pulls with `start: false`. Without `--force`, setup now pulls the missing images before compose up, in place of the implicit pull of compose up. The settings step stays in the caller: `setup()` can prompt, and the route saves the answers with no prompt.
 
 `setup()` calls them in its batch and interactive paths, with its spinner on `onStep`. The routes call them with the job progress. Thus the three front ends run one implementation.
 
@@ -195,7 +204,7 @@ The restart starts the successor first, as a detached `inflexa server start` chi
 
 ### The sign-out
 
-`logout()` of `src/modules/auth/logout.ts` gets a core that gives a `Result` and prints nothing. `inflexa auth logout` prints from it, and the route calls it. The license gate gets `signOut()`: it sets `signed_out` with no notice and ends each browser session. A device flow that started before the sign-out ends with no effect. An activation that runs goes again after its current question, thus it reads the deleted credentials and settles at `signed_out`. A daily question that runs leaves the new state alone. The browser of the request then gets 401 on its next request. Only the bearer token gets a new sign-in link: the macOS app (issue #974) or `inflexa gui` makes it. A failed delete answers 500 and changes no state and no session.
+`logout()` of `src/modules/auth/logout.ts` gets a core, `deleteStoredSignIn`, that gives a `Result` and prints nothing. `inflexa auth logout` prints from it. The license gate gets `signOut()`: it deletes the sign-in through its sign-in options, sets `signed_out` with no notice, and ends each browser session. A device flow that started before the sign-out ends with no effect: the flow stores its sign-in only when no sign-out came after its start. An activation that runs goes again after its current question, thus it reads the deleted credentials and settles at `signed_out`. A daily question that runs leaves the new state alone. The browser of the request then gets 401 on its next request. Only the bearer token gets a new sign-in link: the macOS app (issue #974) or `inflexa gui` makes it. A failed delete answers 500 and changes no state and no session.
 
 ### The TUI
 
@@ -204,7 +213,7 @@ The TUI boot store gets the phase `setup` with the missing steps and the Postgre
 - `engine`: a `SelectDialog` of the engines of `GET /api/v1/setup`, with the state of each. A choice sends `PUT /api/v1/setup/engine`.
 - `postgres`: a `ConfirmDialog` for the default settings. The confirm sends `POST /api/v1/setup/postgres` with `{}`. A failed job offers the step again with its message.
 - `connection`: the `sign_in` recovery that exists. `inflexa up` signs in, and it asks the server to boot.
-- `embedding`: a `ConfirmDialog` for the built-in local model. The confirm sends `PATCH /api/v1/settings` with `{"embedding": {"mode": "local"}}`.
+- `embedding`: a `ConfirmDialog` for the built-in local model. The confirm sends `PATCH /api/v1/settings` with the mode `local` and the path of the built-in model.
 
 The header shows `setup needed`.
 
