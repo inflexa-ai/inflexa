@@ -15,6 +15,7 @@ import { describeCause } from "../lib/cause.ts";
 import { CLIENT_START_FLAG } from "../lib/child_flags.ts";
 import { fail } from "../lib/cli.ts";
 import { selfInvocation } from "../lib/self_invocation.ts";
+import { withinDeadline } from "../lib/timer.ts";
 import { env } from "../lib/env.ts";
 import { rmResult, type FsError } from "../lib/fs.ts";
 import {
@@ -414,8 +415,10 @@ export async function startDetachedServer(stderr: "inherit" | "pipe" = "inherit"
     )();
     if (spawned.isErr()) return err(`the spawn of \`inflexa server start\` failed (${spawned.error})`);
     const child = spawned.value;
-    const code = await Promise.race([child.exited, Promise.sleep(START_COMMAND_WAIT_MS).then(() => null)]);
-    if (code === null) return err(`\`inflexa server start\` did not finish within ${START_COMMAND_WAIT_MS / 1000} s`);
+    // A pending timer holds the event loop, thus the deadline must clear when the child exits first.
+    const exited = await withinDeadline(child.exited, START_COMMAND_WAIT_MS);
+    if (exited.kind === "timeout") return err(`\`inflexa server start\` did not finish within ${START_COMMAND_WAIT_MS / 1000} s`);
+    const code = exited.value;
     if (code === 0) return ok(undefined);
     const said =
         child.stderr instanceof ReadableStream ? (await ResultAsync.fromPromise(new Response(child.stderr).text(), () => null)).unwrapOr("").trim() : "";
