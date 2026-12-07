@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, onTestFinished, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
@@ -25,23 +25,28 @@ import { inProcessChatTurns } from "@inflexa-ai/harness/testing";
 
 import { ContainerRuntimeError, runtimes, type DetectedExecutor } from "../../../lib/container.ts";
 import { env } from "../../../lib/env.ts";
-import { type Credential, type CredentialError, type CredentialScheme, type CredentialSource } from "../../../lib/credential.ts";
+import { readConfig, writeConfig } from "../../../lib/config.ts";
+import { errorOf } from "../../../lib/cause.ts";
+import { createCredentialSource, type Credential, type CredentialError, type CredentialScheme, type CredentialSource } from "../../../lib/credential.ts";
 import { instanceLockPath, processIdentity } from "../../../lib/lock.ts";
 import { addLogStream, flushLogs } from "../../../lib/log.ts";
 import { claimStoreFlight, deleteStoreFlight } from "../../../db/primary_mutation.ts";
 import { fakeFetch, respondWith, fetchInputUrl } from "../../../test_support/fake_fetch.ts";
+import { HELPER_SECRET_PARTS, helperSecretFile } from "../../../test_support/helper_secret.ts";
 import { assertTestSandbox } from "../../../test_support/sandbox.ts";
 import {
     bootHarnessRuntime,
     buildAuthInjectingFetch,
     describeBootError,
     makeReportPageAssetLookup,
+    resolveChatCredential,
     withPoolMissRemedy,
     __resetHarnessRuntimeForTest,
     type BootSeams,
 } from "../runtime.ts";
 import { agentProviderInner } from "../agent_switch.ts";
-import type { AgentEffort, AgentName, ResolvedHarnessConfig, ResolvedModelConnection } from "../config.ts";
+import { modelKeyValue } from "../../customization/credentials.ts";
+import { resolveModelConnection, type AgentEffort, type AgentName, type ResolvedHarnessConfig, type ResolvedModelConnection } from "../config.ts";
 import { present } from "../../../lib/present.ts";
 import { awaitOk } from "../../../test_support/result.ts";
 
@@ -57,6 +62,16 @@ const backfillLogRecordSchema = z.looseObject({
 /** A direct connection to a stubbed OpenAI-compatible endpoint — used by the direct-mode boot tests. */
 function directConnection(overrides: Partial<Extract<ResolvedModelConnection, { mode: "direct" }>> = {}): ResolvedModelConnection {
     return { mode: "direct", provider: "deepseek", baseURL: "https://api.deepseek.com/v1", protocol: "openai-compatible", agents: {}, ...overrides };
+}
+
+/**
+ * Save `connection` as the `models` block of the config.json of the sandbox, until the end of the test. A source of a
+ * stored key does not read it: the stored value names its own endpoint.
+ */
+function saveConnection(connection: Record<string, unknown>): void {
+    assertTestSandbox(env.configPath);
+    writeConfig({ ...readConfig(), models: { connection } })._unsafeUnwrap();
+    onTestFinished(() => rmSync(env.configPath, { force: true }));
 }
 
 /** One effort for each role, for a case about which roles share a model: the inner key then turns on the model only. */
@@ -122,6 +137,10 @@ function recordingSeams(calls: string[]): BootSeams {
         readModelApiKey: () => {
             calls.push("readModelApiKey");
             return "direct-model-key";
+        },
+        readStoredModelKey: () => {
+            calls.push("readStoredModelKey");
+            return Promise.resolve(undefined);
         },
         resolveModel: recorded(calls, "resolveModel", () => ok("claude-from-proxy")),
         probeContextWindow: () => Promise.resolve({ type: "not_probed" }),
@@ -742,6 +761,150 @@ describe("bootHarnessRuntime", () => {
         expect(calls).toContain("boot");
     });
 
+    test("scenario: a stored key needs no environment — the boot succeeds, reads no env key, and each request carries the stored key", async () => {
+        const calls: string[] = [];
+        const seams: BootSeams = {
+            ...recordingSeams(calls),
+            readModelApiKey: () => {
+                calls.push("readModelApiKey");
+                return undefined;
+            },
+            readStoredModelKey: () => Promise.resolve(modelKeyValue({ provider: "anthropic", baseURL: "https://api.anthropic.com/v1" }, "sk-stored-1")),
+        };
+        const connection = directConnection({
+            provider: "anthropic",
+            baseURL: "https://api.anthropic.com/v1",
+            protocol: "anthropic",
+            auth: { kind: "stored", scheme: "x-api-key" },
+        });
+        saveConnection({ mode: "direct", provider: "anthropic", baseURL: "https://api.anthropic.com/v1", auth: { kind: "stored", scheme: "x-api-key" } });
+
+        await awaitOk(bootHarnessRuntime({ seams, config: testConfig({ model: "claude-sonnet-5" }), connection }));
+        expect(calls).toContain("boot");
+        expect(calls).not.toContain("readModelApiKey");
+
+        const source = present((await awaitOk(resolveChatCredential(connection, seams))).source);
+        expect(await awaitOk(source.get())).toEqual({ token: "sk-stored-1", scheme: "x-api-key" });
+        const seen: Headers[] = [];
+        const injecting = buildAuthInjectingFetch(source, (_input, init) => {
+            seen.push(new Headers(init?.headers));
+            return Promise.resolve(new Response(null, { status: 200 }));
+        });
+        await injecting("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "x-api-key": "placeholder" } });
+        expect(present(seen[0]).get("x-api-key")).toBe("sk-stored-1");
+        expect(present(seen[0]).get("authorization")).toBeNull();
+        expect(calls).not.toContain("readModelApiKey");
+    });
+
+    /** The read of the one account of a store in memory: `value` is the text of the account. It counts its reads. */
+    function storeReads(store: { value: string | undefined; reads: number }): Pick<BootSeams, "readKey" | "readModelApiKey" | "readStoredModelKey"> {
+        return {
+            readKey: () => Promise.reject(new Error("the test did not expect a read of the proxy key")),
+            readModelApiKey: () => undefined,
+            readStoredModelKey: () => {
+                store.reads += 1;
+                return Promise.resolve(store.value);
+            },
+        };
+    }
+
+    test("scenario: a stored key is read from the credential store — a 401 reads the store again before the one retry", async () => {
+        const deepseek = { provider: "deepseek", baseURL: "https://api.deepseek.com/v1" } as const;
+        const store = { value: modelKeyValue(deepseek, "sk-old"), reads: 0 };
+        const connection = directConnection({ auth: { kind: "stored", scheme: "bearer" } });
+        const source = present((await awaitOk(resolveChatCredential(connection, storeReads(store)))).source);
+        const seen: Headers[] = [];
+        const statuses = [401, 200];
+        const injecting = buildAuthInjectingFetch(source, (_input, init) => {
+            seen.push(new Headers(init?.headers));
+            // A client replaces the key while the first request runs.
+            store.value = modelKeyValue(deepseek, "sk-new");
+            return Promise.resolve(new Response(null, { status: statuses[seen.length - 1] ?? 200 }));
+        });
+
+        expect((await injecting("https://api.deepseek.com/v1/chat/completions", { method: "POST" })).status).toBe(200);
+
+        expect(seen.map((headers) => headers.get("authorization"))).toEqual(["Bearer sk-old", "Bearer sk-new"]);
+        expect(store.reads).toBe(2);
+    });
+
+    /** Endpoint A of a runtime, with a stored key, in the form that a person writes: no protocol. */
+    const ENDPOINT_A = {
+        mode: "direct",
+        provider: "anthropic",
+        baseURL: "https://api.anthropic.com/v1",
+        auth: { kind: "stored", scheme: "x-api-key" },
+    } as const;
+    const ENDPOINT_B = { ...ENDPOINT_A, baseURL: "https://gw.corp/v1" } as const;
+
+    test("scenario: a runtime on the old endpoint reads no key of a new endpoint — a 401 of endpoint A while the write for endpoint B runs, and after it, reads no key, and no request to A carries key B", async () => {
+        saveConnection(ENDPOINT_A);
+        const store = { value: modelKeyValue(ENDPOINT_A, "sk-ant-key-of-endpoint-a"), reads: 0 };
+        const source = present((await awaitOk(resolveChatCredential(resolveModelConnection(), storeReads(store)))).source);
+        const sent: (string | null)[] = [];
+        const statuses = [200, 401];
+        const injecting = buildAuthInjectingFetch(source, (_input, init) => {
+            sent.push(new Headers(init?.headers).get("x-api-key"));
+            return Promise.resolve(new Response(null, { status: statuses[sent.length - 1] ?? 200 }));
+        });
+        expect((await injecting("https://api.anthropic.com/v1/messages", { method: "POST" })).status).toBe(200);
+
+        // The write for endpoint B stores key B in the one account. The config still names endpoint A until the write ends.
+        store.value = modelKeyValue(ENDPOINT_B, "sk-gw-key-of-endpoint-b");
+        const refused = await injecting("https://api.anthropic.com/v1/messages", { method: "POST" });
+
+        expect(sent).toEqual(["sk-ant-key-of-endpoint-a", "sk-ant-key-of-endpoint-a"]);
+        expect(refused.status).toBe(401);
+        expect(store.reads).toBe(2);
+
+        saveConnection(ENDPOINT_B);
+        expect((await source.forceRefresh())._unsafeUnwrapErr()).toEqual({ type: "stored_key_absent" });
+        expect(store.reads).toBe(3);
+    });
+
+    test.each([
+        [
+            "a value for a different provider at the same base URL and protocol",
+            modelKeyValue({ ...ENDPOINT_A, provider: "anthropic-gw", protocol: "anthropic" }, "sk-new"),
+        ],
+        ["a value for a different protocol at the same base URL", modelKeyValue({ ...ENDPOINT_A, protocol: "openai-compatible" }, "sk-new")],
+        ["a value that is the key alone, with no endpoint", "sk-new"],
+        ["a value whose JSON has no key", JSON.stringify({ provider: "anthropic", baseURL: "https://api.anthropic.com/v1" })],
+    ])("a refresh reads no key from a stored value that does not name the endpoint of the boot — %s", async (_name, value) => {
+        saveConnection(ENDPOINT_A);
+        const store = { value, reads: 0 };
+        const source = present((await awaitOk(resolveChatCredential(resolveModelConnection(), storeReads(store)))).source);
+
+        expect((await source.forceRefresh())._unsafeUnwrapErr()).toEqual({ type: "stored_key_absent" });
+        expect(store.reads).toBe(1);
+    });
+
+    test.each([
+        ["a base URL with a trailing slash", { ...ENDPOINT_A, baseURL: "https://api.anthropic.com/v1/" }],
+        ["the implied protocol written out", { ...ENDPOINT_A, protocol: "anthropic" }],
+        ["a host in capitals and the default port written out", { ...ENDPOINT_A, baseURL: "https://API.Anthropic.com:443/v1" }],
+    ] as const)(
+        "a stored value for the same endpoint in a different written form gives its key — %s: the 401 retry carries the new key",
+        async (_name, written) => {
+            saveConnection(ENDPOINT_A);
+            const store = { value: modelKeyValue(written, "sk-old"), reads: 0 };
+            const source = present((await awaitOk(resolveChatCredential(resolveModelConnection(), storeReads(store)))).source);
+            const sent: (string | null)[] = [];
+            const statuses = [401, 200];
+            const injecting = buildAuthInjectingFetch(source, (_input, init) => {
+                sent.push(new Headers(init?.headers).get("x-api-key"));
+                // A client replaces the key while the first request runs.
+                store.value = modelKeyValue(written, "sk-new");
+                return Promise.resolve(new Response(null, { status: statuses[sent.length - 1] ?? 200 }));
+            });
+
+            expect((await injecting("https://api.anthropic.com/v1/messages", { method: "POST" })).status).toBe(200);
+
+            expect(sent).toEqual(["sk-old", "sk-new"]);
+            expect(store.reads).toBe(2);
+        },
+    );
+
     // `imageToolResults` is a fact about the endpoint, not about the wire dialect the config names, and
     // the harness reads it as "absent means cannot carry". These tests pin what each arm states, so a
     // silent over-assertion (base64 the model never sees) cannot return through a default.
@@ -1228,6 +1391,38 @@ describe("buildAuthInjectingFetch", () => {
         };
         await expect(buildAuthInjectingFetch(source, underlying)("https://x/messages", {})).rejects.toThrow("MISSING");
     });
+
+    test.each([
+        [
+            "a helper command that prints its token on its stderr and exits 1",
+            (file: string) => ({ kind: "command", command: `cat '${file}' >&2; exit 1`, scheme: "bearer" }) as const,
+            (command: string) => `credential command exited 1 (${command})`,
+        ],
+        [
+            "an ExecCredential helper command that prints a raw token",
+            (file: string) => ({ kind: "command", command: `cat '${file}'`, scheme: "bearer", format: "exec-credential" }) as const,
+            (command: string) => `credential command output is not valid ExecCredential JSON (${command})`,
+        ],
+    ])(
+        "scenario: a failed helper command puts no output into a log — %s rejects the fetch with the exit code or the kind of the failure, and no text of the token",
+        async (_name, configOf, reason) => {
+            const config = configOf(helperSecretFile());
+            const { fetch: underlying, seen } = recordingFetch([200]);
+            const source = createCredentialSource(config, { readStored: () => Promise.resolve(undefined), forHeader: true });
+
+            const rejected = await buildAuthInjectingFetch(source, underlying)("https://x/messages", {}).then(
+                () => undefined,
+                (cause: unknown) => cause,
+            );
+
+            // The harness logs the error of a failed request as it is, thus its message is the text that reaches the log.
+            expect(rejected).toBeInstanceOf(Error);
+            const message = errorOf(rejected)?.message ?? "";
+            expect(message).toBe(`model credential unavailable: ${reason(config.command)}`);
+            for (const part of HELPER_SECRET_PARTS) expect(message).not.toContain(part);
+            expect(seen).toEqual([]);
+        },
+    );
 });
 
 // The page-asset lookup that a release boot binds over the materialized assets directory. A compiled

@@ -6,16 +6,16 @@ import type { HeldWork, PausedWork, PausedWorkList, ResumedWork, StoppedWork } f
 import type { DbError } from "../../db/errors.ts";
 import { listAnalysisNames } from "../../db/primary_query.ts";
 import { noteAnalysisActivity } from "../../modules/analysis/activity.ts";
-import { resolveModelConnection, type ModelConnectionIdentity } from "../../modules/harness/config.ts";
+import { resolveModelConnection } from "../../modules/harness/config.ts";
 import { buildChatSession } from "../../modules/harness/turn.ts";
 import type { ServerBoot } from "../boot.ts";
 import { apiError, internalError, listEnvelope, parsePage, requireRuntime, type ServerEnv } from "../http.ts";
-import { credentialRemedy } from "./conversation.ts";
+import { credentialRemedy, type RemedyConnection } from "./conversation.ts";
 
 /** What the paused-work routes are built from. Tests replace each one, because no cli test reaches Postgres. */
 export type PausedWorkRouteOpts = {
     /** The model connection, for the remedy of the cause `credential`. Real: `resolveModelConnection`. */
-    readonly connection: () => ModelConnectionIdentity;
+    readonly connection: () => RemedyConnection;
     /**
      * The session of a resume. For a turn, the harness puts its credential for the turn. Real: the session of a
      * chat turn of the analysis, with no thread.

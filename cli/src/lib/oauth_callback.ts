@@ -2,6 +2,7 @@ import { createInterface } from "node:readline";
 
 import { err, ok, ResultAsync, type Result } from "neverthrow";
 
+import { readPrefix } from "./bytes.ts";
 import { describeCause } from "./cause.ts";
 
 // An OAuth sign-in redirects the browser to a callback on a loopback port of the machine that waits for it. When
@@ -42,6 +43,9 @@ export function pastedCallbackUrl(pasted: string, callback: URL): Result<URL, st
     return ok(url);
 }
 
+/** The most of the answer of a listener that a delivery reads. */
+const CALLBACK_ANSWER_MAX_BYTES = 4096;
+
 /** Send the request of a pasted callback to the listener. A redirect counts as a delivery: a listener sends one to its own page of success. */
 export async function deliverCallback(url: URL, fetchFn: (url: URL, init: RequestInit) => Promise<Response> = fetch): Promise<Result<void, string>> {
     const sent = await ResultAsync.fromPromise(
@@ -51,7 +55,8 @@ export async function deliverCallback(url: URL, fetchFn: (url: URL, init: Reques
     if (sent.isErr()) return err(sent.error);
     const response = sent.value;
     if (response.status < 400) return ok(undefined);
-    const text = (await ResultAsync.fromPromise(response.text(), () => null)).unwrapOr("").trim();
+    // The answer goes into an answer of the server: a few KiB holds each message of a listener.
+    const text = (await readPrefix(response.body, CALLBACK_ANSWER_MAX_BYTES)).text.trim();
     return err(`the sign-in refused the callback (HTTP ${response.status})${text === "" ? "" : `: ${text}`}`);
 }
 

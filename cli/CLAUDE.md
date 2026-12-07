@@ -728,7 +728,10 @@ spec is the contract.
   missing login is the setup step `connection`. A dead login fails the boot with the
   reason `sign_in_required`. `inflexa up` in a terminal signs in. Then it asks the
   server to boot again (`POST /api/v1/server/boot`). The TUI offers the sign-in in a
-  dialog, and it runs `inflexa up` in its own terminal.
+  dialog, and it runs `inflexa up` in its own terminal. A GUI uses the routes under
+  `/api/v1/setup/connection`: the provider sign-in, and the write of a direct
+  connection with a stored key or a helper command. The routes, `inflexa setup`,
+  and `inflexa up` share one login core and one set of probes in `modules/infra/setup.ts`.
 - **The chat routes.** `POST {T}/chat` takes `{ messageId, message }` and answers
   202 with `{ messageId, turnId, disposition }`. It gives no frame. `GET {T}/stream`
   gives the events of the thread across its turns: `turn-started`, `frame`,

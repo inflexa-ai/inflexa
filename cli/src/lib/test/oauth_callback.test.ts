@@ -3,6 +3,7 @@ import { PassThrough } from "node:stream";
 
 import type { Result } from "neverthrow";
 
+import { COUNTED_BODY_CHUNK, countedBody } from "../../test_support/stream.ts";
 import { acceptPastedCallbacks, deliverCallback, pasteCallbackHint, pastedCallbackUrl } from "../oauth_callback.ts";
 
 /** The redirect of the Codex login of the vendor. */
@@ -65,6 +66,31 @@ describe("deliverCallback and acceptPastedCallbacks", () => {
         expect((await deliverCallback(new URL(`http://127.0.0.1:${port}/auth/callback?error=x`)))._unsafeUnwrapErr()).toBe(
             "the sign-in refused the callback (HTTP 400): No authorization code received",
         );
+    });
+
+    /** The start of the reason of a refusal with HTTP 400 and an answer. */
+    const REFUSED_400 = "the sign-in refused the callback (HTTP 400): ";
+
+    test("a refusal whose answer has no end gives the first 4 KiB of the answer, and the listener sees the read cancelled", async () => {
+        const body = countedBody(["state mismatch "], "endless");
+        const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(body.stream, { status: 400 }) });
+        servers.push({ stop: () => server.stop(true) });
+
+        const e = (await deliverCallback(new URL(`http://127.0.0.1:${String(server.port)}/auth/callback?code=c1`)))._unsafeUnwrapErr();
+
+        expect(e).toBe(`${REFUSED_400}state mismatch ${"x".repeat(4096 - "state mismatch ".length)}`);
+        await body.cancelled;
+    });
+
+    test("a refusal with an answer of 1 MiB reads the answer to its bound of 4 KiB and at most two chunks more", async () => {
+        const body = countedBody([], 1024 * 1024);
+
+        const e = (
+            await deliverCallback(new URL("http://127.0.0.1:1455/auth/callback?code=c1"), () => Promise.resolve(new Response(body.stream, { status: 400 })))
+        )._unsafeUnwrapErr();
+
+        expect(e).toBe(`${REFUSED_400}${"x".repeat(4096)}`);
+        expect(body.pulled()).toBeLessThanOrEqual(4096 + 2 * COUNTED_BODY_CHUNK);
     });
 
     test("a port with no listener names the port", async () => {
