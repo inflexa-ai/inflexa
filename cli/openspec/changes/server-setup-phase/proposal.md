@@ -6,11 +6,12 @@ On a fresh machine the server starts its boot at once, and the boot fails with `
 
 ## What Changes
 
-- **BREAKING** (wire): a new boot phase `setup_required`. Before each boot attempt, the server reads the setup gate: a selected container engine that answers, a provisioned Postgres stack, and an AI connection. If one is missing, the phase is `setup_required` with the missing steps, and no boot runs. `API_VERSION` goes from 3 to 4.
+- **BREAKING** (wire): a new boot phase `setup_required`. Before each boot attempt, the server reads the setup gate: a selected container engine, a provisioned Postgres stack, an AI connection, and an embedder. If one is missing, the phase is `setup_required` with the missing steps, and no boot runs. `API_VERSION` goes from 3 to 4.
 - A new route `GET /api/v1/setup` gives the setup status of each dependency: the container engine, Postgres, the AI connection, the sandbox images, and the license.
 - A new route `PUT /api/v1/setup/engine` probes and selects the container engine, with the hard-gate rule of the `--runtime` answer.
 - A new route `POST /api/v1/setup/postgres` saves the Postgres settings and runs the Postgres steps of setup in the background, with progress.
 - The boot starts again after a setup change: each setup route and `POST /api/v1/server/boot` start a new attempt from `setup_required` and from `failed`. `inflexa up` and `inflexa setup` ask a server in `setup_required` to boot again too.
+- A new route `POST /api/v1/server/restart` starts a successor server process and stops, thus a settings change after `ready` applies (user decision C67). A settings change in `setup_required` or `failed` starts a boot attempt, and the embedding step uses it (user decision C68).
 - A new route `POST /api/v1/license/sign-out` signs the user out: the logout of `inflexa auth logout`, the license gate back to `signed_out`, and the end of each browser session.
 - The TUI shows the missing setup step in place of a failed boot, and it does the step through the routes.
 - A contract test runs the setup command of a managed customer through the batch answers.
