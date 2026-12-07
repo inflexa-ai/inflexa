@@ -738,11 +738,15 @@ jobs:
     # fails. The locks still upload as artifacts, thus nothing is lost.
     if: needs.build-store.result == 'success' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    # Only main can use release-app, which holds the key of the app. A run
+    # from another branch fails before this job starts, and its locks stay in
+    # the artifacts.
+    environment: release-app
     permissions:
       # The push rides the app token below, never the workflow GITHUB_TOKEN:
-      # the main ruleset requires a pull request with its checks, and only a
-      # dedicated app can be a bypass actor. citation-sync.yml carries the
-      # same recipe, with the same app.
+      # main requires a pull request with its checks, and only a dedicated app
+      # can bypass those rules. citation-sync.yml carries the same recipe,
+      # with the same app.
       contents: read
     steps:
       - name: Mint a repo-scoped token
