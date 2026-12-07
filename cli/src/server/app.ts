@@ -22,7 +22,7 @@ import { browserSessionRoutes } from "./routes/browser_session.ts";
 import { conversationRoutes, DEFAULT_CONVERSATION_ROUTE_OPTS } from "./routes/conversation.ts";
 import { customizationRoutes } from "./routes/customization.ts";
 import { fsRoutes } from "./routes/fs.ts";
-import { guiRoutes } from "./routes/gui.ts";
+import { FAVICON_PNG, guiRoutes } from "./routes/gui.ts";
 import { DEFAULT_LICENSE_GATE_OPTS, licenseRoutes } from "./routes/license.ts";
 import { machineRoutes } from "./routes/machine.ts";
 import { pausedWorkCollectionRoutes, pausedWorkRoutes, workRoutes } from "./routes/paused_work.ts";
@@ -95,6 +95,9 @@ export function buildApp(deps: AppDeps, opts: AppOpts = DEFAULT_APP_OPTS): Hono<
     app.route("/report-sessions", reportPageRoutes(deps.pageGrants));
     app.get("/gui", (c) => c.redirect("/gui/", 301));
     app.route("/gui/", guiRoutes(license));
+    app.get("/favicon.ico", (c) =>
+        c.body(FAVICON_PNG, 200, { "Content-Type": "image/png", "Cache-Control": "public, max-age=86400", "X-Content-Type-Options": "nosniff" }),
+    );
     app.notFound((c) => apiError(c, "not_found", `No route for ${c.req.method} ${c.req.path}.`));
     // A handler gives its failures as error bodies. This is the net for a throw past that, for example from
     // a harness call, and it keeps the internal cause out of the response.

@@ -15,6 +15,7 @@ import type { HarnessRuntime } from "../modules/harness/runtime.ts";
 import type { ServerLifecycle } from "../server/lifecycle.ts";
 import { createPageGrantStore } from "../server/report_page_grants.ts";
 import { listen, writeServerDiscovery } from "../server/serve.ts";
+import { ownInstall } from "../modules/update/channel.ts";
 import { assertTestSandbox } from "./sandbox.ts";
 import { freshDb } from "./db.ts";
 import { present } from "../lib/present.ts";
@@ -105,6 +106,7 @@ export function startTestServer(opts: { boot?: ServerBoot } = {}): TestServer {
         machine: ownProcessIdentity().machine,
         host: ownProcessIdentity().host,
         processStart: ownProcessIdentity().start,
+        install: ownInstall(),
     };
     writeServerDiscovery(discoveryPath, discovery).match(
         () => undefined,

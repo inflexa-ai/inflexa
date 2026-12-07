@@ -276,10 +276,20 @@ const WORDMARK = `<svg class="wordmark" viewBox="100 60 1300 390" role="img" ari
 
 const ACTIVATION_PAGE = `<!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Inflexa Pro</title><style>${ACTIVATION_STYLE}</style></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Inflexa Pro</title><link rel="icon" href="/favicon.ico"><style>${ACTIVATION_STYLE}</style></head>
 <body><main>${WORDMARK}<div id="view"><h1>Inflexa Pro</h1><p>Inflexa checks your license.</p></div></main><script>${ACTIVATION_SCRIPT}</script></body>
 </html>
 `;
+
+/**
+ * The 64 px PNG of the icon of the macOS app: the `ic12` entry of `launcher/macos/Inflexa Pro.app/Contents/Resources/AppIcon.icns`.
+ * The server answers it at `/favicon.ico`. A browser asks for this path for each page of the origin that links no icon,
+ * thus a bundle of Inflexa Pro without its own icon shows it too, and a browser reads a PNG under this name.
+ */
+export const FAVICON_PNG = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAAXNSR0IArs4c6QAAAERlWElmTU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKACAAQAAAABAAAAQKADAAQAAAABAAAAQAAAAABGUUKwAAAEwklEQVR4Ae1ZXWgcVRT+Zndns7vNZhOTVptajCVVQikFRUHwj4JSRR+KpeCLUCv48yT0QUR8EfFV8K8PvmnER9FHRURUiFatVYvWmtifxMTY1jSbn92dmV3PN5tpZkOy2TuZpEznHlg6uXPm3Hu+851zz701aiKIsSRi7LvrugZAMyDmCOgUiDkBoBmgGRBzBHQKxJwAugjqFNApEHMEdArEnAB6F4h9CqSCpMCpEQtffluCaRp44O4sbrwhGcRM4G8mLzr4YqiEyQsOeKFpyM92gP6+FB7dm1OyqwzA6ISN1965jKnpKnidevxkBa8e6URH+8aQaeJfB6+8OYWxCQcJ35QVq4a5UpsyAD4TrQF3asR2nc9mDOSyBsb+cTA6LvBvkHz69bzrPOc3U/VfOm0gLWzk36qizICtm5NIyVe2DVSFAptyCXR3KeOous4r+uOTDpKScY5gvr03icMH82hLw2Vju6xFVZQBGOg3cehAHp9JJAjE/gdzuL5nY2sAnXSqNfRtS2HXTlPV5wZ9ZQAMYdkje7PYd18WCXn252GD5Q34QzBYsygDwBmrVXF8Id24CO/ZWw2LI3VYnqnmB8m2a/hPCmjFguQt0FWQlFqBQK6dJU5yzBM+O5zHJ1wLg9SqGEH+a+yt94r486zl5t29d2bw2L7Gree7E2V88PGs5KqB7k4DLzxdcHU/+Xwe33xfwsWpqmxbNXHcwObrErjrtgweEkaxqPrl9BkbRweLSPgAunDJwXypjgL1u7sWX1oC7pMH2rFnQIpCixKIAeOyFf01artR3rVzSQhk4pm5GkbO21IjDJQrCZQl2kcHp/HVsbLLBkaIv6TUrDNjDk6fncGxn8s48lSHALLoUKlcw/A5yy16nj+06TFuVua5XBTjC8KtkGMqEggALpy0rYoTfnp7E9M5vjfFOneLdz8sus5n2gz0bkmi0JFwo/i3bKFzpSqyMv77sIW33y/ipecKboNFW/y+RyLMqu8J9WmT0ibbX2dmsfITAI6pSCAAWp2AkWLDxK6NXdoT+9vBXYR7NmvEeWmqBj+axY8nyyA4J36rYOinMu65I+NO0d9n4vWXu65MR9fekPT74ZeyO3b77jSeeTzvdoOeEvsDFVmET+UrBV0WyW3SKr/4bKebm3SeQubc1JvC84c6hBUpt5iROUPH685Rhyxih+n98vJs+thAWxzz3vNf1WZo3QFg1X/4/pxQefmpNuUMMJLUSwpl2OjweSXxv/HvCCvprza+/KpW+6rF91wg83v3rc2blS3d9bCSAaVKDdZCjrc4zZrU1h8A2aoK+ebTNBRSAS2MyLaKSvOVtWqliV5CaN3gYBPdq/Fq3QG4Gk6pzKkBUEHrWtTVDLgWo6riU+wZEOgswE6NBw/287yaWioc53vu5zyiriYq+jxG0zaFN8FrlUD3Ab/+YWF6pn4rvFVOdzu2N+LIa2ue5XkY4tX5ngGzaY/Om97hc3V9nuZ4nvefAP1O8tR4Se4TKD1yl3DLzc27TP+3yz0HAmA5Q1Edi30N0ABElbphrVszICwko2pHMyCqkQtr3ZoBYSEZVTuaAVGNXFjr1gwIC8mo2tEMiGrkwlq3ZkBYSEbVjmZAVCMX1rr/BwzZgVpI1RTqAAAAAElFTkSuQmCC",
+    "base64",
+);
 
 /** The CSP source of an inline script or style: the SHA-256 of its exact text. */
 function hashSource(text: string): string {
@@ -288,7 +298,7 @@ function hashSource(text: string): string {
 
 /** The activation page runs its own inline script and style, and it connects only to the API of this origin. */
 const ACTIVATION_HEADERS: Readonly<Record<string, string>> = {
-    "Content-Security-Policy": `default-src 'none'; script-src ${hashSource(ACTIVATION_SCRIPT)}; style-src ${hashSource(ACTIVATION_STYLE)}; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+    "Content-Security-Policy": `default-src 'none'; script-src ${hashSource(ACTIVATION_SCRIPT)}; style-src ${hashSource(ACTIVATION_STYLE)}; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
 };

@@ -2,26 +2,8 @@ import { realpathSync } from "node:fs";
 
 import { Result } from "neverthrow";
 
+import type { BinaryInstall, InstallChannel } from "../../api/server.ts";
 import { isCompiledBinary } from "../../lib/install_context.ts";
-
-/**
- * How this binary reached the machine. The answer decides what an upgrade is permitted to do: only
- * `installer` owns the file it runs from, so only `installer` may replace that file.
- *
- * Derived from the path, not from a marker the installer writes. A marker would be correct only for an
- * install made after the marker shipped, and every machine that already has inflexa would report
- * `unknown` forever. The path is a fact about EVERY install, old ones included. `deno`, `bun`, and `uv`
- * read the path for the same reason.
- */
-export type InstallChannel =
-    /** `install.sh` or `install.ps1` put the binary in place, so nothing else tracks the file. */
-    | "installer"
-    /** Under a Homebrew Cellar. The formula owns the file, and `brew upgrade` is the only correct writer. */
-    | "homebrew"
-    /** Inside a `node_modules` tree, delivered by the `@inflexa-ai/inflexa` wrapper. npm owns the file. */
-    | "npm"
-    /** `bun run dev`, a test process, or any run that is not the compiled binary. There is no file to replace. */
-    | "source";
 
 /** The path segments of `path`, on either separator, with the empty ones dropped. */
 function segments(path: string): string[] {
@@ -43,6 +25,11 @@ function hasOrderedSegments(parts: string[], first: string, second: (part: strin
 
 /**
  * The install channel of the running binary, or of `execPath` when a test gives one.
+ *
+ * Derived from the path, not from a marker the installer writes. A marker would be correct only for an
+ * install made after the marker shipped, and every machine that already has inflexa would report
+ * `unknown` forever. The path is a fact about EVERY install, old ones included. `deno`, `bun`, and `uv`
+ * read the path for the same reason.
  *
  * The path is resolved through its symbolic links first, because Homebrew's own entry is a link: a user
  * runs `<prefix>/bin/inflexa`, and only the target under `<prefix>/Cellar/inflexa/<version>/bin/` names
@@ -93,4 +80,9 @@ export function upgradeInstruction(channel: InstallChannel): string | null {
             throw new Error(`unhandled install channel: ${String(unreachable)}`);
         }
     }
+}
+
+/** The binary of this process and its channel, for the discovery file and the messages that compare two binaries. */
+export function ownInstall(): BinaryInstall {
+    return { path: process.execPath, channel: installChannel() };
 }

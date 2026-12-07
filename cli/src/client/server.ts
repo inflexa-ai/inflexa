@@ -4,6 +4,7 @@ import pkg from "../../package.json";
 import {
     API_VERSION,
     SHUTDOWN_DRAIN_LIMIT_MS,
+    type BinaryInstall,
     type ServerActivity,
     type ServerDiscovery,
     type ServerState,
@@ -25,6 +26,7 @@ import {
     type LockOutcome,
     type ProcessIdentity,
 } from "../lib/lock.ts";
+import { ownInstall } from "../modules/update/channel.ts";
 import { DEFAULT_CLIENT_OPTS, describeClientError, readServerDiscovery, request, serverBaseUrl, type ClientError, type ClientOpts } from "./api.ts";
 
 /** The upper bound of one probe of a server. A local listener answers in milliseconds. */
@@ -420,6 +422,11 @@ export async function startDetachedServer(stderr: "inherit" | "pipe" = "inherit"
     return err(`\`inflexa server start\` exited with code ${code}${said === "" ? "" : `: ${said}`}`);
 }
 
+/** The path and the install channel of a binary, or the words for a discovery file of an older server that does not say. */
+export function describeInstall(install: BinaryInstall | null): string {
+    return install === null ? "a path that the server did not record" : `${install.path} (${install.channel})`;
+}
+
 /** One message for a person, for each {@link ServerError}. */
 export function describeServerError(e: ServerError): string {
     switch (e.type) {
@@ -437,7 +444,8 @@ export function describeServerError(e: ServerError): string {
         case "api_mismatch":
             return (
                 `The Inflexa server (pid ${e.discovery.pid}) is inflexa ${e.state.version} with API version ${e.state.apiVersion}, ` +
-                `and this command is inflexa ${pkg.version} with API version ${API_VERSION}. Run \`inflexa server stop\`, then try again.`
+                `from ${describeInstall(e.discovery.install)}. This command is inflexa ${pkg.version} with API version ${API_VERSION}, ` +
+                `from ${describeInstall(ownInstall())}. Run \`inflexa server stop\`, then try again.`
             );
         case "not_answering":
             return (

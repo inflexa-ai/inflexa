@@ -31,6 +31,7 @@ const DISCOVERY: ServerDiscovery = {
     machine: null,
     host: null,
     processStart: null,
+    install: { path: "/Users/someone/.inflexa/bin/inflexa", channel: "installer" },
 };
 
 /** A server whose file carries its start token: a silent port then means a busy server, not a reused pid. */
@@ -181,16 +182,28 @@ describe("ensureServer: connect", () => {
 });
 
 describe("ensureServer: version skew", () => {
-    test("a server of a different apiVersion stops the command with both versions and the stop instruction", async () => {
+    test("a server of a different apiVersion stops the command with both versions, the path and the install channel of each binary, and the stop instruction (scenario: A server of a different API version)", async () => {
         const { opts, world } = machine();
-        runServer(world, { ...DISCOVERY, apiVersion: API_VERSION + 1 }, { ...STARTING, version: "9.9.9", apiVersion: API_VERSION + 1 });
+        const install = { path: "/opt/homebrew/Cellar/inflexa/9.9.9/bin/inflexa", channel: "homebrew" } as const;
+        runServer(world, { ...DISCOVERY, apiVersion: API_VERSION + 1, install }, { ...STARTING, version: "9.9.9", apiVersion: API_VERSION + 1 });
         const e = (await ensureServer(opts))._unsafeUnwrapErr();
         expect(e.type).toBe("api_mismatch");
-        const message = describeServerError(e);
-        expect(message).toContain(`inflexa 9.9.9 with API version ${API_VERSION + 1}`);
-        expect(message).toContain(`inflexa ${pkg.version} with API version ${API_VERSION}`);
-        expect(message).toContain("`inflexa server stop`");
+        // A test process runs from source, thus the client binary is the runtime that runs the test.
+        expect(describeServerError(e)).toBe(
+            `The Inflexa server (pid ${DISCOVERY.pid}) is inflexa 9.9.9 with API version ${API_VERSION + 1}, from /opt/homebrew/Cellar/inflexa/9.9.9/bin/inflexa (homebrew). ` +
+                `This command is inflexa ${pkg.version} with API version ${API_VERSION}, from ${process.execPath} (source). Run \`inflexa server stop\`, then try again.`,
+        );
         expect(world.starts).toBe(0);
+    });
+
+    test("a server of a different apiVersion whose discovery file has no install says that the server did not record its path (scenario: A server of a different API version)", async () => {
+        const { opts, world } = machine();
+        runServer(world, { ...DISCOVERY, apiVersion: API_VERSION + 1, install: null }, { ...STARTING, version: "9.9.9", apiVersion: API_VERSION + 1 });
+        const e = (await ensureServer(opts))._unsafeUnwrapErr();
+        expect(describeServerError(e)).toBe(
+            `The Inflexa server (pid ${DISCOVERY.pid}) is inflexa 9.9.9 with API version ${API_VERSION + 1}, from a path that the server did not record. ` +
+                `This command is inflexa ${pkg.version} with API version ${API_VERSION}, from ${process.execPath} (source). Run \`inflexa server stop\`, then try again.`,
+        );
     });
 
     test("a server of API version 2 stops the command with both versions", async () => {

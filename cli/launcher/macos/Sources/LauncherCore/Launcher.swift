@@ -5,10 +5,11 @@ public enum Step: String, Sendable {
     case start = "Start"
     case install = "Install"
     case open = "Open"
+    case stop = "Stop"
 }
 
 /// A failed step and the text of its error dialog.
-public struct Failure: Equatable, Sendable {
+public struct Failure: Error, Equatable, Sendable {
     public let step: Step
     public let message: String
 
@@ -18,131 +19,449 @@ public struct Failure: Equatable, Sendable {
     }
 }
 
-/// The folders that the app searches before the PATH that macOS gives it: the default folder of
-/// install.sh, then Homebrew on Apple silicon, then Homebrew on Intel.
+/// What the window shows while a child runs: the name of the step and the last line of its output.
+public struct Status: Equatable, Sendable {
+    public let title: String
+    public let line: String
+
+    public init(title: String, line: String) {
+        self.title = title
+        self.line = line
+    }
+}
+
+/// The folders that the app searches after the PATH of the login shell and before the PATH that macOS gives
+/// it: the default folder of install.sh, then Homebrew on Apple silicon, then Homebrew on Intel.
 public func defaultSearchDirs(home: String) -> [String] {
     ["\(home)/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"]
 }
 
-/// Finds `inflexa` and runs `inflexa gui`. When no `inflexa` is found, it runs the bundled
-/// install.sh first, then searches again. When an old `inflexa` has no gui command, it runs
-/// `inflexa upgrade` once, then `inflexa gui` again.
+/// The `inflexa` that the start found, and the PATH of each of its children.
+public struct Inflexa: Equatable, Sendable {
+    public let executable: String
+    public let searchPath: String
+}
+
+/// The result of a start: the `inflexa` to open, and the dialog text of an upgrade that failed. A failed upgrade does
+/// not stop the open, because the installed `inflexa` can work.
+public struct Started: Equatable, Sendable {
+    public let inflexa: Inflexa
+    public let upgradeFailure: String?
+}
+
+/// The time limits of the children that can hang, in seconds.
+public struct Limits: Sendable {
+    /// The login shell. A shell that hangs costs this at each open.
+    public let loginShell: Double
+    /// `inflexa --version`.
+    public let version: Double
+    /// The upgrade through `brew`, npm, or `inflexa upgrade`, with its download.
+    public let upgrade: Double
+    /// Each command of the stop. `inflexa server stop --drain` itself waits up to 120 s for the exit of the server.
+    public let stop: Double
+    /// `inflexa gui`. Its longest normal run replaces an older idle server: the drain stop waits up to 120 s, the
+    /// start command up to 45 s, and the answer up to 30 s, thus 195 s.
+    public let open: Double
+    /// The time that a child past its limit gets after SIGTERM, before the app leaves it behind.
+    public let grace: Double
+
+    public init(loginShell: Double, version: Double, upgrade: Double, stop: Double, open: Double, grace: Double) {
+        self.loginShell = loginShell
+        self.version = version
+        self.upgrade = upgrade
+        self.stop = stop
+        self.open = open
+        self.grace = grace
+    }
+
+    public static let production = Limits(loginShell: 5, version: 10, upgrade: 900, stop: 180, open: 300, grace: 2)
+}
+
+/// Finds, installs, or upgrades `inflexa`, opens Inflexa Pro with `inflexa gui`, and stops the server and the
+/// containers. Each call blocks until its children end.
 public struct Launcher: Sendable {
-    /// The folders that go before the inherited PATH, in the order of the search.
+    /// The folders that go after the login PATH and before the inherited PATH, in the order of the search.
     public let searchDirs: [String]
     /// The PATH that macOS gives the app. Finder gives `/usr/bin:/bin:/usr/sbin:/sbin`.
     public let inheritedPath: String
-    /// The install.sh that the release copied into the app, so that the app never runs a script
-    /// that it downloads.
+    /// The install.sh that the release copied into the app, so that the app never runs a script that it
+    /// downloads.
     public let installer: String
     /// The folder of the temporary file that holds the output of a step.
     public let tempDir: String
+    /// The login shell of the user, or nil to search without the login PATH.
+    public let shell: String?
+    /// `CFBundleShortVersionString` of the app. The source Info.plist holds `1.0`, which is not SemVer, thus a
+    /// development build never upgrades.
+    public let appVersion: String
+    /// Gets the step and the last output line while a child runs, on the queue of the call.
+    public let progress: @Sendable (Status) -> Void
+    public let limits: Limits
 
-    public init(searchDirs: [String], inheritedPath: String, installer: String, tempDir: String) {
+    public init(
+        searchDirs: [String],
+        inheritedPath: String,
+        installer: String,
+        tempDir: String,
+        shell: String?,
+        appVersion: String,
+        progress: @escaping @Sendable (Status) -> Void = { _ in },
+        limits: Limits = .production
+    ) {
         self.searchDirs = searchDirs
         self.inheritedPath = inheritedPath
         self.installer = installer
         self.tempDir = tempDir
+        self.shell = shell
+        self.appVersion = appVersion
+        self.progress = progress
+        self.limits = limits
     }
 
-    /// The PATH of the search and of each child. The server that `inflexa gui` starts inherits it,
-    /// so it also finds a container runtime in these folders.
-    public var path: String {
-        (searchDirs + [inheritedPath]).filter { !$0.isEmpty }.joined(separator: ":")
-    }
-
-    /// Runs the steps and blocks until `inflexa gui` ends. Returns nil on success.
-    public func run() -> Failure? {
-        let logPath = (tempDir as NSString).appendingPathComponent("inflexa-pro.\(UUID().uuidString)")
-        guard FileManager.default.createFile(atPath: logPath, contents: nil, attributes: [.posixPermissions: 0o600]),
-              let log = FileHandle(forUpdatingAtPath: logPath)
-        else {
-            return Failure(step: .start, message: "The app cannot make a temporary file.")
-        }
-        defer {
-            try? log.close()
-            try? FileManager.default.removeItem(atPath: logPath)
-        }
-
-        let inflexa: String
-        if let found = findExecutable("inflexa", path: path) {
-            inflexa = found
-        } else {
-            if run("/bin/bash", [installer], log: log) != 0 {
-                return Failure(step: .install, message: withOutput("The install of Inflexa failed:", log))
-            }
+    /// Finds `inflexa` through the login PATH and the fixed folders. It installs a missing one, and upgrades one
+    /// whose version is lower than the app.
+    public func start() -> Result<Started, Failure> {
+        let path = searchPath(loginPath())
+        return withLog(.start) { log in
             guard let found = findExecutable("inflexa", path: path) else {
-                let dirs = searchDirs.joined(separator: ":")
-                return Failure(step: .install, message: withOutput("The install ended, but Inflexa is not in \(dirs).", log))
+                if run("Installing Inflexa", "/bin/bash", [installer], path: path, log: log, limit: limits.upgrade) != 0 {
+                    return .failure(Failure(step: .install, message: log.withOutput("The install of Inflexa failed:")))
+                }
+                guard let installed = findExecutable("inflexa", path: path) else {
+                    let dirs = searchDirs.joined(separator: ":")
+                    return .failure(Failure(step: .install, message: log.withOutput("The install ended, but Inflexa is not in \(dirs).")))
+                }
+                return .success(Started(inflexa: Inflexa(executable: installed, searchPath: path), upgradeFailure: nil))
             }
-            inflexa = found
+            let inflexa = Inflexa(executable: found, searchPath: path)
+            return .success(Started(inflexa: inflexa, upgradeFailure: upgradeIfLower(inflexa, log: log)))
         }
-
-        if run(inflexa, ["gui"], log: log) == 0 {
-            return nil
-        }
-        let guiFailure = withOutput("Inflexa could not open Inflexa Pro:", log)
-        guard !hasGuiCommand(inflexa, log: log) else {
-            return Failure(step: .open, message: guiFailure)
-        }
-
-        // An inflexa older than the gui command (0.24.2). `inflexa upgrade` decides by the channel
-        // of the install: it replaces an install.sh copy, and only names the command for Homebrew
-        // or npm. The app runs no package manager, thus the dialog shows that command.
-        _ = run(inflexa, ["upgrade"], log: log)
-        let upgradeOutput = logTail(readTail(log))
-        if run(inflexa, ["gui"], log: log) == 0 {
-            return nil
-        }
-        let message = withOutput("This Inflexa had no gui command. The app ran inflexa upgrade, but Inflexa could not open Inflexa Pro:", log)
-        return Failure(
-            step: .open,
-            message: upgradeOutput.isEmpty ? message : "\(message)\n\ninflexa upgrade:\n\n\(upgradeOutput)"
-        )
     }
 
-    /// True when `inflexa --help` lists a `gui` command, or when the help cannot be read whole, so that
-    /// only a readable help without `gui` leads to an upgrade. The command list is the contract of
-    /// the CLI, and the text of the error of an unknown command is not. The list puts each command
-    /// at the start of a line with an indent of two spaces, under "Commands:" in 0.24.0 and under
-    /// group headings in later versions, thus the app reads each line and no heading.
-    private func hasGuiCommand(_ inflexa: String, log: FileHandle) -> Bool {
-        guard run(inflexa, ["--help"], log: log) == 0,
-              (try? log.seek(toOffset: 0)) != nil,
-              let data = try? log.read(upToCount: helpBytes),
-              data.count < helpBytes
-        else { return true }
-        return String(decoding: data, as: UTF8.self)
-            .split(separator: "\n")
-            .contains { $0.hasPrefix("  gui ") || $0 == "  gui" }
+    /// Runs `inflexa gui`, which starts a server when none runs, and opens a signed-in tab.
+    public func open(_ inflexa: Inflexa) -> Failure? {
+        step(.open, "Opening Inflexa Pro", "Inflexa could not open Inflexa Pro:", inflexa, ["gui"], limit: limits.open)
     }
 
-    /// Runs a child with stdout and stderr in the log, which it empties first. Returns the exit
-    /// status, or nil when the child cannot start.
-    private func run(_ executable: String, _ arguments: [String], log: FileHandle) -> Int32? {
+    /// Stops the server, then the containers. `inflexa down` refuses while a server answers, thus the order is
+    /// fixed, and a failed stop runs no `down`.
+    public func stop(_ inflexa: Inflexa) -> Failure? {
+        step(.stop, "Stopping the server", "Inflexa could not stop the server:", inflexa, ["server", "stop", "--drain"], limit: limits.stop)
+            ?? step(.stop, "Stopping the containers", "Inflexa could not stop the containers:", inflexa, ["down"], limit: limits.stop)
+    }
+
+    private func step(_ step: Step, _ title: String, _ message: String, _ inflexa: Inflexa, _ arguments: [String], limit: Double? = nil) -> Failure? {
+        let result: Result<Void, Failure> = withLog(step) { log in
+            run(title, inflexa.executable, arguments, path: inflexa.searchPath, log: log, limit: limit) == 0
+                ? .success(())
+                : .failure(Failure(step: step, message: log.withOutput(message)))
+        }
+        if case let .failure(failure) = result { return failure }
+        return nil
+    }
+
+    /// The search PATH: the login PATH, the fixed folders, then the inherited PATH. Each child gets it, thus the
+    /// server that `inflexa gui` starts finds `docker` in the same folders.
+    func searchPath(_ loginPath: String?) -> String {
+        ([loginPath ?? ""] + searchDirs + [inheritedPath]).filter { !$0.isEmpty }.joined(separator: ":")
+    }
+
+    /// The PATH of the login shell. The login shell runs `/bin/sh`, which writes the PATH into a file of the app. The
+    /// output of a profile script goes to the log, not into that file, thus it cannot change the PATH. A profile script
+    /// can read the name of the file from the environment: the file is no boundary against a process of the same
+    /// user. The command has no positional parameter, thus it parses in zsh, bash, and fish alike, and `>|` writes
+    /// also under `noclobber`. A shell that fails, or that does not end within the limit, gives nil.
+    private func loginPath() -> String? {
+        guard let shell else { return nil }
+        let file = (tempDir as NSString).appendingPathComponent("inflexa-pro.path.\(UUID().uuidString)")
+        guard FileManager.default.createFile(atPath: file, contents: nil, attributes: [.posixPermissions: 0o600]) else { return nil }
+        defer { try? FileManager.default.removeItem(atPath: file) }
+        let ran: Result<Int32?, Failure> = withLog(.start) { log in
+            .success(run(
+                "Looking for Inflexa", shell, ["-l", "-c", loginPathCommand],
+                path: inheritedPath, environment: [loginPathFileVariable: file], log: log, limit: limits.loginShell
+            ))
+        }
+        guard case .success(0) = ran, let handle = FileHandle(forReadingAtPath: file) else { return nil }
+        defer { try? handle.close() }
+        let path = String(decoding: (try? handle.read(upToCount: loginPathBytes)) ?? Data(), as: UTF8.self)
+        guard !path.contains("\n") else { return nil }
+        // A relative entry, or an empty one, names the working folder of the app, which no profile means.
+        let absolute = path.split(separator: ":").filter { $0.hasPrefix("/") }.joined(separator: ":")
+        return absolute.isEmpty ? nil : absolute
+    }
+
+    /// Upgrades `inflexa` when `inflexa --version` gives a SemVer version that is lower than the app. Each value
+    /// is local, thus a normal open makes no network call.
+    private func upgradeIfLower(_ inflexa: Inflexa, log: Log) -> String? {
+        guard let app = SemanticVersion(appVersion),
+              run("Looking for Inflexa", inflexa.executable, ["--version"], path: inflexa.searchPath, log: log, limit: limits.version, stderr: false) == 0,
+              let installed = SemanticVersion(lastLine(log.tail(logTailBytes))),
+              installed < app
+        else { return nil }
+
+        let title = "Upgrading Inflexa \(installed)"
+        let failed = "The upgrade of Inflexa \(installed) failed:"
+        let status: Int32?
+        switch installChannel(inflexa.executable) {
+        case let .homebrew(prefix):
+            status = run(title, "\(prefix)/bin/brew", ["upgrade", homebrewFormula], path: inflexa.searchPath, log: log, limit: limits.upgrade)
+        case let .npm(prefix):
+            // `--prefix` keeps the upgrade in the folder of the found install, also when the npm of the login PATH
+            // belongs to a different Node.js, thus no second copy appears.
+            guard let prefix else {
+                return "The app did not upgrade Inflexa \(installed): \(inflexa.executable) is an npm install outside the global folder of npm."
+            }
+            guard let npm = findExecutable("npm", path: inflexa.searchPath) else {
+                return "The app did not upgrade Inflexa \(installed): it found no npm in \(inflexa.searchPath)."
+            }
+            status = run(title, npm, ["install", "--global", "--prefix", prefix, npmPackage], path: inflexa.searchPath, log: log, limit: limits.upgrade)
+        case .installer:
+            status = run(title, inflexa.executable, ["upgrade"], path: inflexa.searchPath, log: log, limit: limits.upgrade)
+        }
+        return status == 0 ? nil : log.withOutput(failed)
+    }
+
+    /// Runs a child with stdout in the log, which it empties first, and with stderr there too unless `stderr` is
+    /// false. While the child runs, it sends the last output line to `progress`. Returns the exit status, or nil when
+    /// the child cannot start, or runs past `limit` seconds and the app sends it SIGTERM.
+    private func run(
+        _ title: String, _ executable: String, _ arguments: [String], path: String, environment: [String: String] = [:], log: Log,
+        limit: Double? = nil, stderr: Bool = true
+    ) -> Int32? {
+        progress(Status(title: title, line: ""))
         do {
-            try log.truncate(atOffset: 0)
+            try log.writer.truncate(atOffset: 0)
             let process = Process()
             process.executableURL = URL(fileURLWithPath: executable)
             process.arguments = arguments
-            var env = ProcessInfo.processInfo.environment
+            var env = ProcessInfo.processInfo.environment.merging(environment) { _, given in given }
             env["PATH"] = path
+            // Each run of the compiled CLI reads the newest release from GitHub for its notice.
+            env["INFLEXA_NO_UPDATE_NOTIFIER"] = "1"
             process.environment = env
             process.standardInput = FileHandle.nullDevice
-            process.standardOutput = log
-            process.standardError = log
+            process.standardOutput = log.writer
+            process.standardError = stderr ? log.writer : FileHandle.nullDevice
+            let exited = DispatchSemaphore(value: 0)
+            process.terminationHandler = { _ in exited.signal() }
             try process.run()
-            process.waitUntilExit()
+            let deadline = limit.map { DispatchTime.now() + $0 }
+            while exited.wait(timeout: .now() + progressSeconds) == .timedOut {
+                if let deadline, DispatchTime.now() >= deadline {
+                    // Foundation reaps the child on its own thread, thus a signal by pid can reach a process that reused
+                    // the pid. The app sends no SIGKILL by pid: a child that ignores SIGTERM stays behind after the
+                    // grace, so that the queue continues.
+                    process.terminate()
+                    _ = exited.wait(timeout: .now() + limits.grace)
+                    return nil
+                }
+                progress(Status(title: title, line: lastLine(log.tail(logTailBytes))))
+            }
             return process.terminationStatus
         } catch {
-            try? log.write(contentsOf: Data("\(error.localizedDescription)\n".utf8))
+            try? log.writer.write(contentsOf: Data("\(error.localizedDescription)\n".utf8))
             return nil
         }
     }
 
-    private func withOutput(_ message: String, _ log: FileHandle) -> String {
-        let tail = logTail(readTail(log))
+    /// Makes the temporary output file, gives it to `body`, and deletes it. A file that the app cannot make fails
+    /// `step`.
+    private func withLog<T>(_ step: Step, _ body: (Log) -> Result<T, Failure>) -> Result<T, Failure> {
+        let path = (tempDir as NSString).appendingPathComponent("inflexa-pro.\(UUID().uuidString)")
+        guard FileManager.default.createFile(atPath: path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
+            return .failure(Failure(step: step, message: "The app cannot make a temporary file."))
+        }
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        guard let writer = FileHandle(forWritingAtPath: path), let reader = FileHandle(forReadingAtPath: path) else {
+            return .failure(Failure(step: step, message: "The app cannot make a temporary file."))
+        }
+        defer {
+            try? writer.close()
+            try? reader.close()
+        }
+        return body(Log(writer: writer, reader: reader))
+    }
+}
+
+/// The app as the owner of the server. The start, each click, and Quit run on one serial queue, one after the other,
+/// thus a Quit during the start stops what the start started.
+public final class Session: @unchecked Sendable {
+    private let launcher: Launcher
+    private let queue = DispatchQueue(label: "ai.inflexa.pro.session")
+    /// Guards `quitting` and `opened`, which the main thread and the queue read.
+    private let lock = NSLock()
+    private var quitting = false
+    private var opened = false
+    /// Read and written on `queue` only.
+    private var inflexa: Inflexa?
+    /// The result of the stop that a failed first open ran. Read and written on `queue` only.
+    private var stopFailure: Failure?
+
+    public init(launcher: Launcher) {
+        self.launcher = launcher
+    }
+
+    private var isQuitting: Bool { lock.withLock { quitting } }
+
+    /// Finds, installs, or upgrades `inflexa`, then runs `inflexa gui`. `done` gets nil after the open, or the failure.
+    /// A Quit before the last read of the Quit flag gets no `done`: the Quit ends the app, and its stop reports the
+    /// result. A Quit after that read can still get `done`, thus the caller reads its own Quit flag too. A Quit before
+    /// the open skips `inflexa gui`. A failed open with no Quit stops the server that `inflexa gui` can start, because the
+    /// app ends after the dialog and no Quit can stop it.
+    public func launch(done: @escaping @Sendable (Failure?) -> Void) {
+        queue.async { [self] in
+            let started: Started
+            switch launcher.start() {
+            case let .success(value): started = value
+            case let .failure(failure):
+                if !isQuitting { done(failure) }
+                return
+            }
+            inflexa = started.inflexa
+            // `quit` sets the flag under the lock before it queues its stop. Thus a Quit before this read skips the
+            // open, and a Quit after it waits on the queue and stops the server after the open.
+            guard !isQuitting else { return }
+            guard let failure = launcher.open(started.inflexa) else {
+                let quit = lock.withLock { opened = true; return quitting }
+                if !quit { done(nil) }
+                return
+            }
+            // A Quit that waits on the queue runs the one stop and reports its result.
+            guard !isQuitting else { return }
+            stopFailure = launcher.stop(started.inflexa)
+            inflexa = nil
+            // A Quit during this stop reports the result of this stop.
+            guard !isQuitting else { return }
+            let more = [started.upgradeFailure, stopFailure?.message].compactMap { $0 }
+            done(Failure(step: failure.step, message: ([failure.message] + more).joined(separator: "\n\n")))
+        }
+    }
+
+    /// Runs `inflexa gui` again after an open, and gives a failure to `failed` when no Quit came before the read of
+    /// the Quit flag. A later Quit can still get `failed`, thus the caller reads its own Quit flag too. Returns false,
+    /// and runs nothing, before the first open and after a Quit.
+    public func reopen(failed: @escaping @Sendable (Failure) -> Void) -> Bool {
+        guard lock.withLock({ opened && !quitting }) else { return false }
+        queue.async { [self] in
+            if let inflexa, let failure = launcher.open(inflexa), !isQuitting { failed(failure) }
+        }
+        return true
+    }
+
+    /// Stops the server and the containers after the work on the queue. `done` gets nil, or the failure of the stop.
+    /// When a failed first open ran the stop already, `done` gets the result of that stop.
+    public func quit(done: @escaping @Sendable (Failure?) -> Void) {
+        lock.withLock { quitting = true }
+        queue.async { [self] in
+            done(inflexa.map { launcher.stop($0) } ?? stopFailure)
+        }
+    }
+}
+
+/// The output file of a step. The child writes through `writer`, and the app reads only through `reader`. The two
+/// handles have separate offsets, thus a read never moves the place of the next write of the child.
+struct Log {
+    let writer: FileHandle
+    let reader: FileHandle
+
+    /// The last `bytes` bytes of the file.
+    func tail(_ bytes: Int) -> Data {
+        guard let end = try? reader.seekToEnd() else { return Data() }
+        let start = end > UInt64(bytes) ? end - UInt64(bytes) : 0
+        guard (try? reader.seek(toOffset: start)) != nil else { return Data() }
+        return (try? reader.read(upToCount: bytes)) ?? Data()
+    }
+
+    func withOutput(_ message: String) -> String {
+        let tail = logTail(tail(logTailBytes))
         return tail.isEmpty ? message : "\(message)\n\n\(tail)"
+    }
+}
+
+/// How the found `inflexa` reached the Mac, from its path with the links resolved. The rule is the one of
+/// `installChannel` in `cli/src/modules/update/channel.ts`.
+enum Channel: Equatable {
+    /// Under `<prefix>/Cellar/inflexa/`. Only the `brew` of that prefix may replace the file.
+    case homebrew(prefix: String)
+    /// Under `node_modules/@inflexa-ai/`. Only npm may replace the file. The prefix is the folder before
+    /// `lib/node_modules`, the global layout of npm, or nil for a different layout, which the app does not upgrade.
+    case npm(prefix: String?)
+    /// Each other path: install.sh put the binary there, and `inflexa upgrade` replaces it.
+    case installer
+}
+
+func installChannel(_ executable: String) -> Channel {
+    let resolved = realpath(executable, nil).map { pointer in
+        defer { free(pointer) }
+        return String(cString: pointer)
+    } ?? executable
+    let parts = resolved.split(separator: "/").map(String.init)
+    if let modules = parts.firstIndex(of: "node_modules"), parts[(modules + 1)...].contains("@inflexa-ai") {
+        let global = modules > 0 && parts[modules - 1] == "lib"
+        return .npm(prefix: global ? "/" + parts[..<(modules - 1)].joined(separator: "/") : nil)
+    }
+    if let cellar = parts.firstIndex(of: "Cellar"), parts[(cellar + 1)...].contains("inflexa") {
+        return .homebrew(prefix: "/" + parts[..<cellar].joined(separator: "/"))
+    }
+    return .installer
+}
+
+/// A SemVer 2.0.0 version (https://semver.org/spec/v2.0.0.html). The order is the precedence of section 11, and
+/// the build metadata does not count.
+struct SemanticVersion: Comparable, CustomStringConvertible {
+    let core: [UInt64]
+    let prerelease: [Substring]
+    let description: String
+
+    init?(_ text: String) {
+        let version = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let build = version.split(separator: "+", maxSplits: 1, omittingEmptySubsequences: false)
+        if build.count == 2, !Self.identifiers(build[1], numericRule: false) { return nil }
+        let parts = build[0].split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+        let numbers = parts[0].split(separator: ".", omittingEmptySubsequences: false)
+        guard numbers.count == 3, numbers.allSatisfy(Self.isNumber) else { return nil }
+        let core = numbers.compactMap { UInt64($0) }
+        guard core.count == 3 else { return nil }
+        if parts.count == 2, !Self.identifiers(parts[1], numericRule: true) { return nil }
+        self.core = core
+        prerelease = parts.count == 2 ? parts[1].split(separator: ".") : []
+        description = version
+    }
+
+    static func < (lhs: Self, rhs: Self) -> Bool {
+        if lhs.core != rhs.core { return lhs.core.lexicographicallyPrecedes(rhs.core) }
+        if lhs.prerelease.isEmpty || rhs.prerelease.isEmpty { return !lhs.prerelease.isEmpty && rhs.prerelease.isEmpty }
+        for (left, right) in zip(lhs.prerelease, rhs.prerelease) where left != right {
+            // A numeric identifier has ASCII digits only and no leading zero, thus the longer one is the larger.
+            switch (left.allSatisfy(\.isNumber), right.allSatisfy(\.isNumber)) {
+            case (true, true): return (left.count, left) < (right.count, right)
+            case (true, false): return true
+            case (false, true): return false
+            case (false, false): return left < right
+            }
+        }
+        return lhs.prerelease.count < rhs.prerelease.count
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.core == rhs.core && lhs.prerelease == rhs.prerelease
+    }
+
+    /// ASCII digits with no leading zero.
+    private static func isNumber(_ text: Substring) -> Bool {
+        !text.isEmpty && text.allSatisfy { $0.isASCII && $0.isNumber } && (text == "0" || text.first != "0")
+    }
+
+    /// Dot-separated identifiers of `[0-9A-Za-z-]`, none empty. With `numericRule`, an identifier of digits only
+    /// has no leading zero, as a pre-release identifier must.
+    private static func identifiers(_ text: Substring, numericRule: Bool) -> Bool {
+        text.split(separator: ".", omittingEmptySubsequences: false).allSatisfy { identifier in
+            guard !identifier.isEmpty, identifier.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }) else {
+                return false
+            }
+            return !numericRule || !identifier.allSatisfy(\.isNumber) || isNumber(identifier)
+        }
     }
 }
 
@@ -160,18 +479,28 @@ public func findExecutable(_ name: String, path: String) -> String? {
     return nil
 }
 
+/// The formula of the tap that `.github/workflows/homebrew.yml` publishes.
+let homebrewFormula = "inflexa-ai/tap/inflexa"
+/// The variable that names the file of the login PATH for `loginPathCommand`.
+let loginPathFileVariable = "INFLEXA_PRO_PATH_FILE"
+/// The login shell runs this to write its PATH. `exec` hands the PATH to a `/bin/sh` that reads no profile.
+let loginPathCommand = "exec /bin/sh -c 'printf %s \"$PATH\" >| \"$\(loginPathFileVariable)\"'"
+/// The package of the npm channel, at its newest version, as `upgradeInstruction` of `cli/src/modules/update/channel.ts`
+/// names it.
+let npmPackage = "@inflexa-ai/inflexa@latest"
+/// The bytes of the login PATH that the app reads. A PATH is some hundred bytes.
+let loginPathBytes = 65536
+/// The interval at which the window gets the last output line.
+let progressSeconds = 0.25
+
 /// The maximum of output bytes that the error dialog reads. A step can write a line of some MiB.
 public let logTailBytes = 4096
 /// The maximum of output lines that the error dialog shows.
 public let logTailLines = 20
-/// The maximum of bytes that the app reads of `inflexa --help`, which is some KiB.
-let helpBytes = 65536
 
-private func readTail(_ log: FileHandle) -> Data {
-    guard let end = try? log.seekToEnd() else { return Data() }
-    let start = end > UInt64(logTailBytes) ? end - UInt64(logTailBytes) : 0
-    guard (try? log.seek(toOffset: start)) != nil else { return Data() }
-    return (try? log.readToEnd()) ?? Data()
+/// The last line of the output, as the window shows it.
+func lastLine(_ data: Data) -> String {
+    logTail(data).split(separator: "\n").last.map(String.init) ?? ""
 }
 
 /// The text of the dialog from the last bytes of the output: the last 20 lines, without the

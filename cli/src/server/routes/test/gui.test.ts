@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -24,6 +24,7 @@ import {
 import { jsonBody } from "../../../test_support/response_body.ts";
 import { idleBoot, idleLifecycle } from "../../../test_support/server.ts";
 import { buildApp } from "../../app.ts";
+import { FAVICON_PNG } from "../gui.ts";
 import { createPageGrantStore } from "../../report_page_grants.ts";
 
 const TOKEN = "a".repeat(64);
@@ -203,6 +204,27 @@ function declarations(body: string): Map<string, string> {
     return found;
 }
 
+const APP_ICON = join(import.meta.dir, "..", "..", "..", "..", "launcher", "macos", "Inflexa Pro.app", "Contents", "Resources", "AppIcon.icns");
+
+/**
+ * The entries of an icns file by type. The file is the magic `icns` and a 4-byte big-endian length of the whole file,
+ * then entries of a 4-byte type and a 4-byte big-endian length that counts the 8 bytes of that header too.
+ */
+function icnsEntries(file: Buffer): Map<string, Buffer> {
+    expect(file.subarray(0, 4).toString("latin1")).toBe("icns");
+    expect(file.readUInt32BE(4)).toBe(file.length);
+    const entries = new Map<string, Buffer>();
+    let offset = 8;
+    while (offset < file.length) {
+        const length = file.readUInt32BE(offset + 4);
+        expect(length).toBeGreaterThanOrEqual(8);
+        expect(offset + length).toBeLessThanOrEqual(file.length);
+        entries.set(file.subarray(offset, offset + 4).toString("latin1"), file.subarray(offset + 8, offset + length));
+        offset += length;
+    }
+    return entries;
+}
+
 describe("the activation page", () => {
     test("a server with no credential: /gui/analyses/a1 answers 200 with the activation page and `Cache-Control: no-store`", async () => {
         const app = appWith({ http: nexus() });
@@ -217,7 +239,7 @@ describe("the activation page", () => {
         expect(page).not.toContain(TOKEN);
     });
 
-    test("the CSP permits only the inline script and style of the page, and connections to its own origin", async () => {
+    test("the CSP permits only the inline script and style of the page, images of its own origin, and connections to its own origin", async () => {
         const response = await appWith({ http: nexus() }).request("/gui/");
         const { scripts, styles } = await inlineBlocks(await response.text());
         expect(scripts).toHaveLength(1);
@@ -227,6 +249,7 @@ describe("the activation page", () => {
             "default-src 'none'",
             `script-src ${cspSource(scripts[0] ?? "")}`,
             `style-src ${cspSource(styles[0] ?? "")}`,
+            "img-src 'self'",
             "connect-src 'self'",
             "base-uri 'none'",
             "form-action 'none'",
@@ -302,9 +325,24 @@ describe("the activation page", () => {
         expect(withCookie).not.toContain(cookie.split("=")[1] ?? cookie);
     });
 
-    test("the page loads nothing outside itself: no element that loads a file, and no `url(`, `image-set(`, `@import`, or `@font-face` in its style", async () => {
+    test("the page loads nothing outside itself but its icon: one `<link href>`, and no `url(`, `image-set(`, `@import`, or `@font-face` in its style", async () => {
         const page = await (await appWith({ http: nexus() }).request("/gui/")).text();
-        expect(await externalLoads(page)).toEqual([]);
+        expect(await externalLoads(page)).toEqual(["<link href>"]);
+    });
+
+    test("the page links `/favicon.ico` as its icon, and its CSP has `img-src 'self'` (scenario: The activation page shows the icon)", async () => {
+        const response = await appWith({ http: nexus() }).request("/gui/");
+        const links: { rel: string | null; href: string | null }[] = [];
+        await new HTMLRewriter()
+            .on("link", {
+                element(element) {
+                    links.push({ rel: element.getAttribute("rel"), href: element.getAttribute("href") });
+                },
+            })
+            .transform(new Response(await response.text()))
+            .text();
+        expect(links).toEqual([{ rel: "icon", href: "/favicon.ico" }]);
+        expect((response.headers.get("Content-Security-Policy") ?? "").split("; ")).toContain("img-src 'self'");
     });
 
     test("the check of the loads reports each file that a page loads: a font, a style sheet, an import, an image, SVG, media, and an object, and a meta refresh, a navigation that the CSP does not govern", async () => {
@@ -371,6 +409,39 @@ describe("the activation page", () => {
         const { styles } = await inlineBlocks(page);
         expect(declarations(topLevelBlocks(styles[0] ?? "", ".wordmark .inf")[0] ?? "").get("fill")).toBe("var(--primary)");
         expect(page).toContain("<h1>Inflexa Pro</h1>");
+    });
+});
+
+describe("the icon at /favicon.ico", () => {
+    const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+    test("a request with no credential gets 200, `Content-Type: image/png`, and a body that starts with the PNG signature (scenario: A browser asks for the icon)", async () => {
+        const response = await appWith({ http: nexus() }).request("/favicon.ico");
+        expect(response.status).toBe(200);
+        expect(response.headers.get("Content-Type")).toBe("image/png");
+        expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        expect([...bytes.subarray(0, 8)]).toEqual(PNG_SIGNATURE);
+        // The IHDR chunk follows the signature: its width and height are the big-endian words at bytes 16 and 20.
+        const header = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        expect(new TextDecoder().decode(bytes.subarray(12, 16))).toBe("IHDR");
+        expect([header.getUint32(16), header.getUint32(20)]).toEqual([64, 64]);
+    });
+
+    test("a server with a licensed bundle serves the same icon, with no credential", async () => {
+        const app = await readyApp();
+        const idle = await appWith({ http: nexus() }).request("/favicon.ico");
+        const ready = await app.request("/favicon.ico");
+        expect(ready.status).toBe(200);
+        expect(ready.headers.get("Content-Type")).toBe("image/png");
+        expect(Buffer.from(await ready.arrayBuffer()).equals(Buffer.from(await idle.arrayBuffer()))).toBe(true);
+    });
+
+    test("the icon is the `ic12` entry of AppIcon.icns of the macOS app, byte for byte", () => {
+        const entries = icnsEntries(readFileSync(APP_ICON));
+        const ic12 = entries.get("ic12");
+        expect(ic12).toBeDefined();
+        expect(FAVICON_PNG.equals(ic12 ?? Buffer.alloc(0))).toBe(true);
     });
 });
 

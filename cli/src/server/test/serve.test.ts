@@ -39,6 +39,7 @@ const discovery: ServerDiscovery = {
     machine: null,
     host: null,
     processStart: null,
+    install: { path: "/Users/someone/.inflexa/bin/inflexa", channel: "installer" },
 };
 
 /** A discovery record of this host that names `pid` on `port`. */
@@ -48,15 +49,18 @@ function discoveryOf(pid: number, port: number, start: string | null): ServerDis
 }
 
 describe("the discovery file", () => {
-    test.skipIf(process.platform === "win32")("is written with mode 0600 in a folder that it makes, and reads back whole", () => {
-        const root = tempDir();
-        const path = join(root, "inflexa", "server.dev.json");
-        writeServerDiscovery(path, discovery)._unsafeUnwrap();
-        expect(statSync(path).mode & 0o777).toBe(0o600);
-        expect(readServerDiscovery(path)._unsafeUnwrap()).toEqual(discovery);
-        // The write goes through a temporary file and a rename, thus nothing else stays in the folder.
-        expect(readdirSync(join(root, "inflexa"))).toEqual(["server.dev.json"]);
-    });
+    test.skipIf(process.platform === "win32")(
+        "is written with mode 0600 in a folder that it makes, and reads back whole, with the token (scenario: The file holds the token with a narrow mode)",
+        () => {
+            const root = tempDir();
+            const path = join(root, "inflexa", "server.dev.json");
+            writeServerDiscovery(path, discovery)._unsafeUnwrap();
+            expect(statSync(path).mode & 0o777).toBe(0o600);
+            expect(readServerDiscovery(path)._unsafeUnwrap()).toEqual(discovery);
+            // The write goes through a temporary file and a rename, thus nothing else stays in the folder.
+            expect(readdirSync(join(root, "inflexa"))).toEqual(["server.dev.json"]);
+        },
+    );
 
     test.skipIf(process.platform === "win32")("replaces a file that a killed server left with a wider mode", () => {
         const path = join(tempDir(), "server.dev.json");
@@ -64,6 +68,19 @@ describe("the discovery file", () => {
         writeServerDiscovery(path, discovery)._unsafeUnwrap();
         expect(statSync(path).mode & 0o777).toBe(0o600);
         expect(readServerDiscovery(path)._unsafeUnwrap()?.pid).toBe(4242);
+    });
+
+    test("a file of an older server, with no `install` key, reads with an unknown path and channel (scenario: A file of an older server)", () => {
+        const path = join(tempDir(), "server.dev.json");
+        const { install: _, ...older } = discovery;
+        writeFileSync(path, JSON.stringify(older));
+        expect(readServerDiscovery(path)._unsafeUnwrap()).toEqual({ ...discovery, install: null });
+    });
+
+    test("a file of a later server, whose install channel this client does not know, reads as that server with an unknown install, not as no server", () => {
+        const path = join(tempDir(), "server.dev.json");
+        writeFileSync(path, JSON.stringify({ ...discovery, install: { path: "/opt/pkgx/bin/inflexa", channel: "pkgx" } }));
+        expect(readServerDiscovery(path)._unsafeUnwrap()).toEqual({ ...discovery, install: null });
     });
 
     test("an absent file, or a file that is not a discovery record, reads as no server", () => {
@@ -94,7 +111,7 @@ describe("the discovery file", () => {
 describe("a second server of one data root", () => {
     /** The pid of the child and the text of the discovery file after its write, from the line that the child prints. */
     const afterWriteSchema = z.object({ pid: z.number(), text: z.string() });
-    const writtenSchema = z.object({ pid: z.number(), port: z.number() });
+    const writtenSchema = z.object({ pid: z.number(), port: z.number(), install: z.object({ path: z.string(), channel: z.string() }).nullable() });
 
     /** A port that no process holds now: the OS gives a free one, and the probe lets it go. */
     async function freePort(): Promise<number> {
@@ -217,7 +234,7 @@ describe("a second server of one data root", () => {
 
     // The pid of a record with no start token can name a live process that is not a server. The bind on the port of the
     // record succeeded, thus no server holds that port, and the record is stale.
-    test("a discovery file of an older server on the port of this server, whose pid now names a live process, is stale: the server replaces it with its own pid and port (scenario: A stale record on the own port is replaced) (scenario: A dev server binds the port of the variable)", async () => {
+    test("a discovery file of an older server on the port of this server, whose pid now names a live process, is stale: the server replaces it with its own pid, port, and binary (scenario: A stale record on the own port is replaced) (scenario: A dev server binds the port of the variable)", async () => {
         const dataHome = tempDir();
         const serverFile = join(dataHome, "inflexa", "server.dev.json");
         const port = await freePort();
@@ -230,7 +247,12 @@ describe("a second server of one data root", () => {
         expect(out.stderr).toBe("");
         expect(out.exitCode).toBe(0);
         expect(out.afterWrite).not.toBeNull();
-        expect(parsedJson(out.afterWrite?.text ?? "null", writtenSchema)).toEqual({ pid: out.afterWrite?.pid ?? 0, port });
+        // The child runs from source under the runtime of this process, thus its binary is that runtime, of the channel `source`.
+        expect(parsedJson(out.afterWrite?.text ?? "null", writtenSchema)).toEqual({
+            pid: out.afterWrite?.pid ?? 0,
+            port,
+            install: { path: process.execPath, channel: "source" },
+        });
         expect(out.afterWrite?.pid).not.toBe(process.pid);
     });
 
