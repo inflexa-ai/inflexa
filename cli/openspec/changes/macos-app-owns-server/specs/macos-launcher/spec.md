@@ -1,0 +1,232 @@
+## MODIFIED Requirements
+
+### Requirement: The app finds inflexa without the PATH of the shell
+
+The app SHALL read the `PATH` of the login shell of the user, with a time limit of 5 s, and keep only its absolute entries. The app SHALL look for `inflexa` in that `PATH`, then in `~/.local/bin`, then in `/opt/homebrew/bin`, then in `/usr/local/bin`, then in the `PATH` that macOS gives the app. The app SHALL run each child with this search `PATH` and with `INFLEXA_NO_UPDATE_NOTIFIER=1`, so that a child makes no network call for the release notice, and so that the server that `inflexa gui` starts finds the tools in these folders, for example `docker`.
+
+#### Scenario: inflexa is in a Homebrew prefix that is not standard
+- **WHEN** the login shell puts `~/homebrew/bin` in its `PATH` and `~/homebrew/bin/inflexa` exists
+- **THEN** the app runs `~/homebrew/bin/inflexa gui`
+- **AND** the app does not run the installer
+
+#### Scenario: The output of a profile script
+- **WHEN** a profile script of the login shell prints text before the `PATH`
+- **THEN** the app reads the `PATH` without that text
+
+#### Scenario: A relative entry in the login PATH
+- **WHEN** the `PATH` of the login shell holds `bin`, an empty entry, and `/opt/tools/bin`
+- **THEN** the search `PATH` of the app holds `/opt/tools/bin` and not `bin` or the empty entry
+
+#### Scenario: A child reads no release
+- **WHEN** the app runs `inflexa --version`
+- **THEN** the environment of the child holds `INFLEXA_NO_UPDATE_NOTIFIER=1`
+
+#### Scenario: The login shell hangs
+- **WHEN** the login shell does not end within 5 s
+- **THEN** the app sends SIGTERM to the shell and searches the fixed folders and the inherited `PATH`
+
+#### Scenario: inflexa is in ~/.local/bin but not in the PATH
+- **WHEN** `~/.local/bin/inflexa` exists and no `PATH` contains `~/.local/bin`
+- **THEN** the app runs `~/.local/bin/inflexa gui`
+- **AND** the app does not run the installer
+
+#### Scenario: The first folder wins
+- **WHEN** `inflexa` exists in `~/.local/bin` and in `/opt/homebrew/bin`, and in no folder of the login `PATH`
+- **THEN** the app runs the one in `~/.local/bin`
+
+#### Scenario: The login PATH wins over the fixed folders
+- **WHEN** `inflexa` exists in a folder of the login `PATH` and in `~/.local/bin`
+- **THEN** the app runs the one of the login `PATH`
+
+### Requirement: The app shows a progress window until Inflexa Pro opens
+
+The app SHALL show a window from the start of the app until `inflexa gui` ends or a step fails, and again from a Quit until the app ends. While a step runs, the window SHALL show the name of the step and the last line of its output, without terminal escape sequences, at an interval of 250 ms or less. The window SHALL have one button, Hide, which closes only the window. The steps continue after Hide.
+
+#### Scenario: The window shows the current step
+- **WHEN** a step runs and its output ends with a progress line
+- **THEN** the window shows the name of the step and that progress line
+
+#### Scenario: A progress bar redraws its line
+- **WHEN** the output of a step redraws a line with a carriage return
+- **THEN** the window shows the last state of that line
+
+#### Scenario: The window closes when inflexa gui ends
+- **WHEN** `inflexa gui` exits 0
+- **THEN** the app closes the progress window and stays open
+
+#### Scenario: The window closes before an error dialog
+- **WHEN** a step fails
+- **THEN** the app closes the progress window before it shows the error dialog
+
+#### Scenario: The person pushes Hide
+- **WHEN** the person pushes Hide while the install runs
+- **THEN** the install continues, and the app runs `inflexa gui` after it
+
+### Requirement: A failed step shows its error output
+
+When a step fails, the app SHALL show a dialog with the name of the step and, when the step has output, the last 20 lines of that output, cut to the last 4 KiB. After a failed step of the start or of the first `inflexa gui`, it SHALL exit with a status that is not 0. After a failed `inflexa gui` of a click, the app SHALL stay open. After a failed stop, the app SHALL end. After a Quit, a failed start or a failed `inflexa gui` SHALL show no dialog, and the app SHALL end after the stop of the Quit. The steps are the start, the install, the second search for `inflexa` after the install, `inflexa gui`, and the stop. The app SHALL give the output to the dialog as data, never as script text.
+
+#### Scenario: The app cannot make a temporary file
+- **WHEN** the app cannot make the temporary file for the output
+- **THEN** the app shows a dialog for the start step that says that the app cannot make a temporary file, with no output
+- **AND** the app does not look for `inflexa`
+
+#### Scenario: The install fails
+- **WHEN** `install.sh` exits with a status that is not 0
+- **THEN** the app shows a dialog with the output of `install.sh`
+- **AND** the app does not run `inflexa gui`
+
+#### Scenario: The install succeeds but no inflexa is found
+- **WHEN** `install.sh` exits 0 and no folder holds `inflexa`
+- **THEN** the app shows a dialog that says that the install put no `inflexa` in the folders
+
+#### Scenario: The upgrade fails and the open fails
+- **WHEN** the upgrade exits with a status that is not 0, and then `inflexa gui` fails
+- **THEN** the app shows a dialog with the output of `inflexa gui`, then the output of the upgrade
+
+#### Scenario: inflexa gui fails
+- **WHEN** `inflexa gui` exits with a status that is not 0
+- **THEN** the app shows a dialog with the output of `inflexa gui`
+
+#### Scenario: The output is very long
+- **WHEN** the error output holds a line of some MiB
+- **THEN** the dialog shows the message of the step and the last 4 KiB of the output
+
+#### Scenario: The output holds bytes that are not UTF-8
+- **WHEN** the error output holds bytes that are not valid UTF-8
+- **THEN** the dialog shows the output without those bytes
+
+#### Scenario: The output holds quotes
+- **WHEN** the error output holds `"` and AppleScript text
+- **THEN** the dialog shows the text as it is, and no part of it runs as AppleScript
+
+### Requirement: The app and the DMG volume show the Inflexa icon
+
+The app SHALL name `AppIcon` in `CFBundleIconFile` and hold `Contents/Resources/AppIcon.icns`, made from the full square of the official Inflexa mark. The volume of `Inflexa-Pro-macOS.dmg` SHALL hold `.VolumeIcon.icns`, made from the mark on a rounded rectangle, and its root folder SHALL have the custom-icon flag in `com.apple.FinderInfo`. Each entry of the two `.icns` files SHALL be a PNG, and neither file SHALL hold the 1x 16 px entry `ic04` or the 1x 32 px entry `ic05`.
+
+#### Scenario: The app bundle names an icon that exists
+- **WHEN** a person reads `Info.plist` of the app
+- **THEN** `CFBundleIconFile` is `AppIcon`
+- **AND** `Contents/Resources/AppIcon.icns` exists in the app
+
+#### Scenario: Finder shows the icon of the mounted DMG
+- **WHEN** the person opens `Inflexa-Pro-macOS.dmg`
+- **THEN** the volume root holds `.VolumeIcon.icns`
+- **AND** the root folder has the custom-icon flag, thus Finder shows the Inflexa icon for the volume
+
+#### Scenario: The icons hold only PNG entries
+- **WHEN** a test reads the table of contents of `AppIcon.icns` and of `VolumeIcon.icns`
+- **THEN** each image entry starts with the PNG signature
+- **AND** no entry has the type `ic04` or `ic05`
+
+## ADDED Requirements
+
+### Requirement: The app upgrades an inflexa that is lower than the app
+
+After it finds `inflexa`, the app SHALL compare the stdout of `inflexa --version`, read within 10 s, with the version of the app by SemVer 2.0.0 precedence. Only when the found version is lower SHALL the app upgrade it. For a Homebrew install, the app SHALL run `brew upgrade inflexa-ai/tap/inflexa` with the `brew` of the prefix of that install. For an install of `install.sh`, it SHALL run `inflexa upgrade`. For an npm install in the global folder `<prefix>/lib/node_modules`, it SHALL run `npm install --global --prefix <prefix> @inflexa-ai/inflexa@latest` with the `npm` of the search PATH. The app SHALL wait at most 900 s for the upgrade, and for the install of a missing `inflexa`. A failed upgrade SHALL NOT stop the open of the installed `inflexa`.
+
+#### Scenario: An older Homebrew inflexa
+- **GIVEN** the app is 0.28.0, and `<prefix>/bin/inflexa` links to `<prefix>/Cellar/inflexa/0.24.0/bin/inflexa`
+- **WHEN** the app opens
+- **THEN** the app runs `<prefix>/bin/brew upgrade inflexa-ai/tap/inflexa`, then `inflexa gui`
+- **AND** the app does not run the installer
+
+#### Scenario: An older inflexa of install.sh
+- **GIVEN** the app is 0.28.0, and `~/.local/bin/inflexa --version` prints `0.27.0`
+- **WHEN** the app opens
+- **THEN** the app runs `inflexa upgrade`, then `inflexa gui`
+
+#### Scenario: A newer or equal inflexa
+- **WHEN** `inflexa --version` prints a version that is equal to or higher than the version of the app
+- **THEN** the app runs `inflexa gui` and no upgrade
+
+#### Scenario: A pre-release of the app version
+- **GIVEN** the app is 0.28.0, and `inflexa --version` prints `0.28.0-rc.1`
+- **WHEN** the app opens
+- **THEN** the app upgrades `inflexa`
+
+#### Scenario: A version that is not SemVer
+- **WHEN** the version of the app or the output of `inflexa --version` is not a valid SemVer 2.0.0 version, for example `1.0`
+- **THEN** the app runs `inflexa gui` and no upgrade
+
+#### Scenario: The version read fails
+- **WHEN** `inflexa --version` exits with a status that is not 0, or does not end within 10 s
+- **THEN** the app runs `inflexa gui` and no upgrade
+
+#### Scenario: The upgrade fails
+- **WHEN** the upgrade exits with a status that is not 0
+- **THEN** the app runs `inflexa gui` with the installed `inflexa`
+
+#### Scenario: An older npm inflexa
+- **GIVEN** the app is 0.28.0, and `<prefix>/bin/inflexa` resolves into `<prefix>/lib/node_modules/@inflexa-ai/inflexa/` with version `0.27.0`
+- **WHEN** the app opens
+- **THEN** the app runs `npm install --global --prefix <prefix> @inflexa-ai/inflexa@latest` with the `npm` of the search PATH, then `inflexa gui`
+
+#### Scenario: An npm inflexa outside the global folder
+- **WHEN** the found `inflexa` resolves into `node_modules/@inflexa-ai/` with no `lib` folder before `node_modules`, and its version is lower
+- **THEN** the app runs no upgrade and runs `inflexa gui`
+
+### Requirement: The app owns the server while it runs
+
+After `inflexa gui` exits 0, the app SHALL stay open. A click on the Dock icon of the app SHALL run `inflexa gui` again, which opens a new tab. Quit SHALL run `inflexa server stop --drain`, then `inflexa down`, then end the app. The app SHALL run the start, each click, and Quit one after the other, never at the same time. When a Quit comes before the open of the start, the app SHALL NOT run `inflexa gui`. When the first `inflexa gui` fails, the app SHALL run the stop before it ends. The app SHALL wait at most 180 s for each command of the stop, and at most 300 s for each `inflexa gui`. After the limit of each child (the login shell, `inflexa --version`, the install, the upgrade, `inflexa gui`, and each command of the stop), the app SHALL send SIGTERM to the child, and continue at most 2 s later, also when the child still runs.
+
+#### Scenario: A click opens a tab
+- **GIVEN** the app runs after `inflexa gui` exited 0
+- **WHEN** the person clicks the Dock icon of the app
+- **THEN** the app runs `inflexa gui` again
+
+#### Scenario: Quit stops the server and the containers
+- **WHEN** the person quits the app
+- **THEN** the app runs `inflexa server stop --drain`, then `inflexa down`, and then ends
+
+#### Scenario: Quit while the start runs
+- **WHEN** the person quits the app while the install runs
+- **THEN** the app runs no `inflexa gui`, and it ends after the install, `inflexa server stop --drain`, and `inflexa down`
+
+#### Scenario: The first open fails
+- **WHEN** the first `inflexa gui` exits with a status that is not 0
+- **THEN** the app runs `inflexa server stop --drain` and `inflexa down`, shows the dialog of the open step, and ends
+- **AND** when that stop fails, the dialog of the open step also shows the output of the stop
+
+#### Scenario: A click before the first open
+- **WHEN** the person clicks the Dock icon while the start runs
+- **THEN** the app shows its window and runs no `inflexa gui` for the click
+
+#### Scenario: inflexa gui hangs
+- **WHEN** `inflexa gui` does not end within 300 s
+- **THEN** the app sends SIGTERM to the command and shows a dialog for the open step
+
+#### Scenario: A click fails after a Quit
+- **WHEN** the person quits the app while the `inflexa gui` of a click runs, and it fails
+- **THEN** the app shows no dialog of the open, runs the stop, and ends
+
+#### Scenario: The start fails after a Quit
+- **WHEN** the person quits the app while the install runs, and the install fails
+- **THEN** the app shows no dialog of the install, runs no stop, and ends
+
+#### Scenario: The first open fails after a Quit
+- **WHEN** the person quits the app while the first `inflexa gui` runs, and it fails
+- **THEN** the app shows no dialog of the open, runs `inflexa server stop --drain` and `inflexa down` one time, and ends
+
+#### Scenario: A Quit during the stop after a failed first open
+- **WHEN** the first `inflexa gui` fails, and the person quits the app while the stop after it runs
+- **THEN** the app shows no dialog of the open, runs no second stop, and ends
+- **AND** the app shows the dialog of the stop when that stop fails
+
+#### Scenario: The stop hangs
+- **WHEN** `inflexa server stop --drain` does not end within 180 s
+- **THEN** the app sends SIGTERM to the command, shows a dialog for the stop step, and ends
+
+#### Scenario: The stop fails
+- **WHEN** `inflexa server stop --drain` exits with a status that is not 0
+- **THEN** the app shows a dialog for the stop step with its output, does not run `inflexa down`, and ends
+
+#### Scenario: inflexa down fails
+- **WHEN** `inflexa down` exits with a status that is not 0
+- **THEN** the app shows a dialog for the stop step with its output, and ends
+
+## REMOVED Requirements
+
+### Requirement: The app upgrades an inflexa that has no gui command
+**Reason**: Each `inflexa` without a `gui` command is 0.24.1 or older, and each release of the app is newer. The comparison of the versions upgrades such an `inflexa` of Homebrew, of `install.sh`, or of the global folder of npm before `inflexa gui`.
+**Migration**: None. The requirement "The app upgrades an inflexa that is lower than the app" covers the case.
