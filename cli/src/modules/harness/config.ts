@@ -6,6 +6,7 @@ import { err, type Result } from "neverthrow";
 import { AGENT_EFFORTS, modelsConfigSchema, readConfig, readConfigForWrite, writeConfig, type ConfigError, type ModelAuthConfig } from "../../lib/config.ts";
 import { env, resolveKnowledgeApiKey } from "../../lib/env.ts";
 import { recordOrEmpty } from "../../lib/json_record.ts";
+import { trimTrailing } from "../../lib/text.ts";
 import { SANDBOX_IMAGE } from "../libs/images.ts";
 
 /**
@@ -198,6 +199,27 @@ export function impliedWireProtocol(provider: string, baseURL: string): ModelWir
     if (provider === "anthropic") return "anthropic";
     if (provider === "openai" && URL.canParse(baseURL) && new URL(baseURL).hostname === OPENAI_API_HOST) return "openai";
     return "openai-compatible";
+}
+
+/** The facts of a direct connection that name its endpoint. */
+export type DirectEndpoint = { readonly provider: string; readonly baseURL: string; readonly protocol?: ModelWireProtocol };
+
+/**
+ * True when two direct connections name one endpoint: the same provider, the same base URL in the form of `URL` with no
+ * trailing slash (thus the case of the host and a default port do not count), and the same wire protocol, where an
+ * absent protocol is the implied one. A writer can save either form of each.
+ */
+export function sameDirectEndpoint(a: DirectEndpoint, b: DirectEndpoint): boolean {
+    return (
+        a.provider === b.provider &&
+        endpointRoot(a.baseURL) === endpointRoot(b.baseURL) &&
+        (a.protocol ?? impliedWireProtocol(a.provider, a.baseURL)) === (b.protocol ?? impliedWireProtocol(b.provider, b.baseURL))
+    );
+}
+
+/** The canonical text of a base URL: its `URL` form (ASCII, a lowercase host, no default port) with no trailing slash. */
+export function endpointRoot(baseURL: string): string {
+    return trimTrailing(URL.canParse(baseURL) ? new URL(baseURL).href : baseURL, "/");
 }
 
 /**

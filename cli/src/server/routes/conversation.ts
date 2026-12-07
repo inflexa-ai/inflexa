@@ -57,7 +57,8 @@ import { getLogger } from "../../lib/log.ts";
 import { isAsciiDigits } from "../../lib/text.ts";
 import { noteAnalysisActivity } from "../../modules/analysis/activity.ts";
 import { locateExistingOutputDir } from "../../modules/analysis/output.ts";
-import { resolveModelConnection, type ModelConnectionIdentity } from "../../modules/harness/config.ts";
+import type { ModelAuthConfig } from "../../lib/config.ts";
+import { resolveModelConnection } from "../../modules/harness/config.ts";
 import {
     buildChatSession,
     healTailOrphan,
@@ -136,7 +137,7 @@ export type ConversationRouteOpts<P = Pool> = {
     /** One chat turn. Real: `runChatTurn` of `modules/harness/turn.ts`. */
     readonly runTurn: (args: RunChatTurnArgs) => Promise<TurnOutcome>;
     /** The model connection, for the remedy of a failed turn. Real: `resolveModelConnection`. */
-    readonly connection: () => ModelConnectionIdentity;
+    readonly connection: () => RemedyConnection;
     /** The credential state of the proxy after a failed `cliproxy` turn. Real: `readCredentialVerdict`. */
     readonly readCredentialVerdict: () => Promise<Result<CredentialVerdict, CredentialStateError>>;
     /** The sweep of the queued package adds at the end of each turn. Real: `startPendingFlushChild`. */
@@ -798,19 +799,44 @@ async function failureOf(failed: { readonly reason: string; readonly code?: stri
     }
 }
 
+/** The facts of the saved connection that the remedy of a refused credential reads: the mode, the provider, and the credential source of a direct connection. */
+export type RemedyConnection =
+    { readonly mode: "cliproxy"; readonly provider: string } | { readonly mode: "direct"; readonly provider: string; readonly auth?: ModelAuthConfig };
+
 /**
  * The remedy of a credential that the model endpoint refused, or that a turn did not have: the line for a person,
  * and the provider. A failed turn and a paused turn with the cause `credential` give the same remedy.
  */
-export function credentialRemedy(connection: ModelConnectionIdentity): Pick<TurnFailure, "message" | "auth"> {
-    if (connection.mode === "direct") {
-        return {
-            // The server reads the key from its own environment at its boot, thus only a new server sees a new key.
-            message: `The ${connection.provider} endpoint rejected your API key — check ${MODEL_API_KEY_VAR}, then run \`inflexa server stop\`. The next \`inflexa\` command starts the server with the new key.`,
-            auth: { provider: connection.provider, envVar: MODEL_API_KEY_VAR },
-        };
+export function credentialRemedy(connection: RemedyConnection): Pick<TurnFailure, "message" | "auth"> {
+    if (connection.mode === "cliproxy") return { message: deadLoginMessage(connection.provider), auth: { provider: connection.provider } };
+    const provider = connection.provider;
+    const auth = connection.auth;
+    switch (auth?.kind) {
+        case undefined:
+            return {
+                // The server reads the key from its own environment at its boot, thus only a new server sees a new key.
+                message: `The ${provider} endpoint rejected your API key — check ${MODEL_API_KEY_VAR}, then run \`inflexa server stop\`. The next \`inflexa\` command starts the server with the new key.`,
+                auth: { provider, envVar: MODEL_API_KEY_VAR },
+            };
+        case "env":
+            return {
+                message: `The ${provider} endpoint rejected the token of ${auth.var} — check the variable, then run \`inflexa server stop\`. The next \`inflexa\` command starts the server with the new value.`,
+                auth: { provider, envVar: auth.var },
+            };
+        case "command":
+            // A refused token runs the command again, thus a fixed command applies at the next message.
+            return {
+                message: `The ${provider} endpoint rejected the token of the credential command — check that the command prints a valid token.`,
+                auth: { provider },
+            };
+        case "stored":
+            // A refused key reads the store again, thus a new key applies at the next message, with no restart.
+            return { message: `The ${provider} endpoint rejected the stored key — give a new key in the settings of the AI connection.`, auth: { provider } };
+        default: {
+            const exhaustive: never = auth;
+            throw new Error(`unhandled credential source: ${JSON.stringify(exhaustive)}`);
+        }
     }
-    return { message: deadLoginMessage(connection.provider), auth: { provider: connection.provider } };
 }
 
 /** The `cliproxy` remedy for a dead login: `inflexa up` signs in again and restarts the proxy, thus the server needs no restart. */

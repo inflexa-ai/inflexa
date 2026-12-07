@@ -261,7 +261,8 @@ export type Config = z.infer<typeof configSchema>;
  * the static env key. `env` names a variable holding a token (e.g. a short-lived `ANTHROPIC_AUTH_TOKEN`
  * bearer); `command` names a helper that mints one on demand (Claude Code `apiKeyHelper` parity), its stdout
  * a raw token (`format: "raw"`, default) or a Kubernetes `ExecCredential` JSON (`format: "exec-credential"`).
- * `scheme` is the wire header — `x-api-key` or `Authorization: Bearer`. Only the non-secret name/command/scheme
+ * `stored` reads the key that a client gave to the server from the credential store (the macOS Keychain, else a
+ * `0600` file). `scheme` is the wire header — `x-api-key` or `Authorization: Bearer`. Only the non-secret name/command/scheme
  * is persisted; the token is resolved at runtime by `createCredentialSource` (lib/credential.ts), never written
  * to config. Consumed as {@link ModelAuthConfig}.
  */
@@ -278,10 +279,17 @@ export const modelAuthSchema = z.discriminatedUnion("kind", [
         format: z.enum(["raw", "exec-credential"]).optional(),
         ttlMs: z.number().int().positive().optional(),
     }),
+    z.object({
+        kind: z.literal("stored"),
+        scheme: z.enum(["x-api-key", "bearer"]),
+    }),
 ]);
 
 /** The resolved shape of a {@link modelAuthSchema} block — the declarative credential source (a name/command + scheme, never a token). */
 export type ModelAuthConfig = z.infer<typeof modelAuthSchema>;
+
+/** The wire protocol of a direct endpoint. */
+export const wireProtocolSchema = z.enum(["anthropic", "openai", "openai-compatible"]);
 
 /**
  * The `models.connection` union — the user-owned chat backend, mirroring the `embedding` block's
@@ -311,7 +319,7 @@ export const modelConnectionSchema = z.discriminatedUnion("mode", [
         mode: z.literal("direct"),
         provider: z.string(),
         baseURL: z.string(),
-        protocol: z.enum(["anthropic", "openai", "openai-compatible"]).optional(),
+        protocol: wireProtocolSchema.optional(),
         // An optional refreshing credential source, in place of the static env key (see {@link modelAuthSchema}).
         auth: modelAuthSchema.optional(),
         // The context window of the models of this endpoint, in tokens. It wins over the window that a probe reads,

@@ -127,7 +127,8 @@ export const CAPTURE_TIMEOUT_CODE = 124;
 /**
  * Run a container command and capture its stdout/stderr/exit code. With `timeoutMs`, a command that has not ended
  * at the deadline is killed and gives {@link CAPTURE_TIMEOUT_CODE}, thus each caller reads it as a failed command.
- * A pull or a compose run takes as long as its bytes, thus only a query sets a deadline.
+ * A pull or a compose run takes as long as its bytes, thus only a query or a bounded step, for example the restart of
+ * one container, sets a deadline. The deadline kills the engine client, and the reads end when its pipes close.
  */
 export async function capture(rt: ContainerRuntime, args: string[], opts: { readonly timeoutMs?: number } = {}): Promise<CaptureResult> {
     const proc = Bun.spawn({ cmd: [rt.bin, ...args], stdin: "ignore", stdout: "pipe", stderr: "pipe" });

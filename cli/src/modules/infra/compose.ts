@@ -485,8 +485,8 @@ export async function composeUp(rt: ContainerRuntime, mode: ConnectionMode): Pro
  * an explicit restart removes the assumption. No mount guard: callers reach this only after a
  * successful `composeUp`, and a restart re-executes the same compose file without recreating sources.
  */
-export async function composeRestartProxy(rt: ContainerRuntime): Promise<Result<void, PostgresError>> {
-    const { code, stderr } = await capture(rt, composeArgs(["restart", PROXY_CONTAINER_NAME]));
+export async function composeRestartProxy(rt: ContainerRuntime, opts: { readonly timeoutMs?: number } = {}): Promise<Result<void, PostgresError>> {
+    const { code, stderr } = await capture(rt, composeArgs(["restart", PROXY_CONTAINER_NAME]), opts);
     if (code !== 0) {
         return err({
             type: "container_start_failed",
@@ -505,16 +505,12 @@ export async function composeRestartProxy(rt: ContainerRuntime): Promise<Result<
  * writes to the mounted auth dir never reach its file watcher), so a login that lands while one is
  * serving must know whether there is a container to bounce.
  */
-export async function composeProxyRunning(rt: ContainerRuntime): Promise<Result<boolean, PostgresError>> {
-    const { code, stdout, stderr } = await capture(rt, [
-        "ps",
-        "--filter",
-        `name=${PROXY_CONTAINER_NAME}`,
-        "--filter",
-        "status=running",
-        "--format",
-        "{{.Names}}",
-    ]);
+export async function composeProxyRunning(rt: ContainerRuntime, opts: { readonly timeoutMs?: number } = {}): Promise<Result<boolean, PostgresError>> {
+    const { code, stdout, stderr } = await capture(
+        rt,
+        ["ps", "--filter", `name=${PROXY_CONTAINER_NAME}`, "--filter", "status=running", "--format", "{{.Names}}"],
+        opts,
+    );
     if (code !== 0) {
         return err({
             type: "runtime_not_ready",

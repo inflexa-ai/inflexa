@@ -1,3 +1,5 @@
+import { ResultAsync } from "neverthrow";
+
 /**
  * Render a byte count with IEC labels, in the largest unit that keeps it readable: whole bytes and
  * `B` below 1024, then one decimal and `KiB`, `MiB`, `GiB`, or `TiB`. A count above the top unit stays
@@ -11,4 +13,60 @@ export function formatIecBytes(bytes: number): string {
         value /= 1024;
     }
     return `${value.toFixed(1)} TiB`;
+}
+
+/**
+ * The first bytes of a stream as text, and how the read ended: at the end of the stream, past the bound, or at a read
+ * fault. A caller tells an output that is too large from a pipe that failed.
+ */
+export type StreamPrefix =
+    { readonly text: string; readonly end: "whole" | "bound" } | { readonly text: string; readonly end: "fault"; readonly cause: unknown };
+
+/** Options of {@link readPrefix}. */
+export type ReadPrefixOpts = {
+    /** The bytes at the start of the stream that the text keeps. Absent: the bytes up to `maxBytes`. */
+    readonly keepBytes?: number;
+    /** An abort cancels the stream. A read that the abort stops ends with a fault whose cause is the reason of the abort, and a read past its bound ends at the bound. */
+    readonly signal?: AbortSignal;
+};
+
+/**
+ * Read at most `maxBytes` bytes of `stream`, and give the first `keepBytes` of them as text, with how the read ended. A
+ * stream that the code does not control, for example the answer of an endpoint or the output of a helper command, can
+ * be endless, thus the read stops past the bound and cancels the rest. A `keepBytes` below `maxBytes` reads the bytes
+ * after the kept ones and drops them, because a cancel closes a pipe that a running command still writes to.
+ */
+export async function readPrefix(stream: ReadableStream<Uint8Array> | null, maxBytes: number, opts: ReadPrefixOpts = {}): Promise<StreamPrefix> {
+    if (stream === null) return { text: "", end: "whole" };
+    const keepBytes = Math.min(opts.keepBytes ?? maxBytes, maxBytes);
+    const { signal } = opts;
+    const reader = stream.getReader();
+    const chunks: Uint8Array[] = [];
+    let kept = 0;
+    let bytes = 0;
+    const text = (): string => new TextDecoder().decode(Buffer.concat(chunks).subarray(0, keepBytes));
+    // A cancel that fails changes nothing: the read ends either way. A cancel settles the read that waits.
+    const cancel = (reason?: unknown): Promise<void> => reader.cancel(reason).catch(() => undefined);
+    const abort = (): void => void cancel(signal?.reason);
+    signal?.addEventListener("abort", abort, { once: true });
+    if (signal?.aborted) abort();
+    try {
+        for (;;) {
+            const read = await ResultAsync.fromPromise(reader.read(), (cause) => cause);
+            if (signal?.aborted) return { text: text(), end: "fault", cause: signal.reason };
+            if (read.isErr()) return { text: text(), end: "fault", cause: read.error };
+            if (read.value.done) return { text: text(), end: "whole" };
+            bytes += read.value.value.byteLength;
+            if (kept < keepBytes) {
+                chunks.push(read.value.value);
+                kept += read.value.value.byteLength;
+            }
+            if (bytes > maxBytes) {
+                await cancel();
+                return { text: text(), end: "bound" };
+            }
+        }
+    } finally {
+        signal?.removeEventListener("abort", abort);
+    }
 }

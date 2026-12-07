@@ -1,4 +1,6 @@
+import type { ApiError } from "./common.ts";
 import type { ContainerRuntimeId, EngineFault } from "../lib/container.ts";
+import type { CredentialScheme } from "../lib/credential.ts";
 import type { LicenseState } from "./license.ts";
 import type { MachineSandboxReadiness, PostgresSettings } from "./machine.ts";
 import type { BootPullProgress } from "./server.ts";
@@ -120,3 +122,55 @@ export type SetupPostgresRequest = {
     user?: string;
     password?: string;
 };
+
+/**
+ * The credential of a direct connection. A `key` goes into the credential store of the server, and no answer or log
+ * gives it back. An absent `scheme` of a key is `x-api-key` for the `anthropic` protocol, else `bearer`. A `command`
+ * prints a token each time the server needs one.
+ */
+export type DirectCredentialBody =
+    | { kind: "key"; key: string; scheme?: CredentialScheme }
+    | { kind: "command"; command: string; scheme: CredentialScheme; format?: "raw" | "exec-credential"; ttlMs?: number };
+
+/** The body of `PUT /api/v1/setup/connection`: a direct connection, written only after its probes pass. */
+export type DirectConnectionBody = {
+    /** The vendor slug (`anthropic`, `openai`, …). */
+    provider: string;
+    /** The `/v1`-terminated root of the endpoint. */
+    baseURL: string;
+    /** Absent: implied from the provider and the endpoint. */
+    protocol?: "anthropic" | "openai" | "openai-compatible";
+    /**
+     * The model that the server pings before the write. On a new endpoint it pins each agent. On the endpoint of the
+     * saved connection it pins only an agent with no pin, and `PUT /api/v1/agents/:role` changes the model of one agent.
+     */
+    model: string;
+    credential: DirectCredentialBody;
+};
+
+/** The body of `POST /api/v1/setup/connection/sign-in`: the account kind of CLIProxyAPI to sign in to. */
+export type ConnectionSignInBody = { provider: "claude" | "openai" };
+
+/**
+ * One frame of the SSE answer of `POST /api/v1/setup/connection/sign-in`: `authorize` first, the outcome last. The
+ * callback waits on a loopback port of the machine of the server. A browser on a different computer cannot reach it,
+ * thus the client sends the URL that the browser failed to load to `POST /api/v1/setup/connection/sign-in/callback`.
+ */
+export type ConnectionSignInFrame =
+    | { type: "authorize"; url: string; callbackUrl: string }
+    | {
+          type: "signed_in";
+          /** True when a `ready` server restarts to apply the change. The client then waits on `GET /api/v1/server`. */
+          restarting: boolean;
+      }
+    | { type: "failed"; error: ApiError };
+
+/** The answer of `PUT /api/v1/setup/connection`. */
+export type ConnectionWritten = {
+    connection: ConnectionSetup;
+    /** True when a `ready` server restarts to apply the change. The client then waits on `GET /api/v1/server`. */
+    restarting: boolean;
+};
+
+/** The body of `POST /api/v1/setup/connection/sign-in/callback`: the callback URL from the address bar of the browser. */
+export type ConnectionCallbackBody = { url: string };

@@ -4,6 +4,8 @@ import { err, ok, type Result } from "neverthrow";
 import "../../../extensions/index.ts"; // installs Response.prototype.jsonWith, which listConnectionModels uses
 import type { ChatSetupError, ModelAccess } from "../../proxy/models.ts";
 import { AGENT_EFFORTS } from "../../../lib/config.ts";
+import { createCredentialSource } from "../../../lib/credential.ts";
+import { modelKeySourceOpts, modelKeyValue } from "../../customization/credentials.ts";
 import type { ResolvedModelConnection } from "../config.ts";
 import {
     contextWarning,
@@ -823,6 +825,41 @@ describe("probeContextWindow — the window of the chat model", () => {
             type: "not_probed",
         });
         expect(await probeContextWindow("claude-opus-5-5", windowOptsFor(DIRECT_ANTHROPIC, fetch))).toEqual({ type: "not_probed" });
+    });
+
+    /** The options of a connection with a stored key, whose store holds `value`, and the headers of each request. */
+    function storedKeyWindowOpts(value: string): { opts: ContextWindowOpts; headers: Headers[] } {
+        const headers: Headers[] = [];
+        return {
+            headers,
+            opts: {
+                resolveConnection: () => ({ ...DIRECT_OLLAMA, auth: { kind: "stored", scheme: "bearer" } }),
+                readModelApiKey: () => undefined,
+                resolveAuthCredential: (auth, endpoint) =>
+                    createCredentialSource(
+                        auth,
+                        modelKeySourceOpts(endpoint, () => Promise.resolve(value)),
+                    ).get(),
+                fetch: (_url, init) => {
+                    headers.push(new Headers(init.headers));
+                    return Promise.resolve(new Response(JSON.stringify({ model_info: { "qwen3.context_length": 40960 } })));
+                },
+            },
+        };
+    }
+
+    test("a connection with a stored key sends the key that the store holds for the endpoint of the connection", async () => {
+        const window = storedKeyWindowOpts(modelKeyValue({ provider: "openai", baseURL: "http://gpu-box:11434/v1", protocol: "openai-compatible" }, "gw-key"));
+
+        expect(await probeContextWindow("qwen3:8b", window.opts)).toEqual({ type: "known", tokens: 40960 });
+        expect(window.headers.map((headers) => headers.get("authorization"))).toEqual(["Bearer gw-key"]);
+    });
+
+    test("a stored key of a different endpoint does not resolve, and the probe sends no auth header", async () => {
+        const window = storedKeyWindowOpts(modelKeyValue({ provider: "openai", baseURL: "https://api.openai.com/v1" }, "sk-openai"));
+
+        expect(await probeContextWindow("qwen3:8b", window.opts)).toEqual({ type: "known", tokens: 40960 });
+        expect(window.headers.map((headers) => headers.get("authorization"))).toEqual([null]);
     });
 });
 
