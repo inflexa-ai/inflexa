@@ -1,0 +1,133 @@
+# Spec Delta
+
+## MODIFIED Requirements
+
+### Requirement: The runtime boots behind the routes
+
+The server MUST start the boot of the harness runtime after it binds its port and writes the discovery file. The boot MUST make the containers, the proxy, and the embedder ready, and then boot the runtime with no analysis. The runtime MUST resolve the farm inventory of each analysis from the session of each call.
+
+`GET /api/v1/server` MUST give the phase (`setup_required`, `starting`, `ready`, or `failed`), the versions, and the start time. It MUST add the model connection in the phase `ready`, and the boot error in the phase `failed`. A route that needs the runtime MUST give 503 `unavailable`, with the phase in `details.phase`, until the phase is `ready`. A route that needs only SQLite or the disk MUST work in each phase. `POST /api/v1/server/boot` MUST start the boot again after `setup_required` or `failed`, and answer 202. It MUST do nothing while a boot runs or after a boot succeeded. A runtime that is `ready` never boots again in the same process.
+
+The message of the 503 `unavailable` MUST name the phase. In the phase `failed`, it MUST also give the cause and say that the server boots again after `inflexa up`.
+
+The boot MUST NOT ask for a provider login, also in a terminal. A missing or dead login MUST fail the boot with the reason `sign_in_required` and the remedy `inflexa up` in a terminal. Each other fault of the containers, the proxy, and the embedder MUST fail the boot with the reason `infra_unready`. A fault of the harness boot MUST keep the `type` of the harness error as its reason.
+
+#### Scenario: A SQLite route works while the runtime starts
+
+- **GIVEN** a server whose phase is `starting`
+- **WHEN** a client sends `GET /api/v1/analyses`
+- **THEN** the server answers 200 with the list
+
+#### Scenario: A runtime route waits for the boot
+
+- **GIVEN** a server whose phase is `failed`
+- **WHEN** a client sends `GET /api/v1/analyses/a1/runs`
+- **THEN** the server answers 503 `unavailable` with `details.phase` set to `failed`, and the message names the cause and `inflexa up`
+
+#### Scenario: A dead login fails the boot with the sign-in reason
+
+- **GIVEN** a provider login that the provider rejects
+- **WHEN** the server boots
+- **THEN** no prompt appears, the phase is `failed`, and the boot error has the reason `sign_in_required` and names `inflexa up`
+
+#### Scenario: A boot again after the setup
+
+- **GIVEN** a server in `setup_required` with only `connection` missing
+- **WHEN** a provider credential file appears and a client sends `POST /api/v1/server/boot`
+- **THEN** the server answers 202, the phase is `starting`, and the runtime boots with no restart of the process
+
+#### Scenario: No second boot after ready
+
+- **GIVEN** a server in the phase `ready`
+- **WHEN** a client sends `POST /api/v1/server/boot`
+- **THEN** the server answers 202 with the phase `ready`, and no boot attempt starts
+
+### Requirement: inflexa up signs in and boots a failed server again
+
+`inflexa up` MUST make the machine ready for the server: the containers, the proxy, the provider login, and the embedder. It runs the gate of the server boot, but on a terminal it MUST offer the provider sign-in that the boot cannot offer. When the gate fails, the command MUST print the reason, exit with code 1, and send no boot request.
+
+When the gate succeeds, the command MUST read the discovery file. A server whose phase is `setup_required` or `failed` MUST get `POST /api/v1/server/boot`, and the command MUST say that the server boots again. No server, or a server in a different phase, MUST get no request, because a later boot finds the machine ready. `inflexa up` stays a `machine` command, thus it starts no server.
+
+#### Scenario: A sign-in repairs a failed boot
+
+- **GIVEN** a server whose boot failed with the reason `sign_in_required`
+- **WHEN** the person runs `inflexa up` in a terminal and signs in
+- **THEN** the command sends `POST /api/v1/server/boot`, and the server boots again
+
+#### Scenario: No server runs
+
+- **GIVEN** no server runs
+- **WHEN** `inflexa up` succeeds
+- **THEN** the command starts no server and sends no boot request
+
+#### Scenario: A sign-in finishes the setup
+
+- **GIVEN** a server in `setup_required` with `connection` missing
+- **WHEN** the person runs `inflexa up` in a terminal and signs in
+- **THEN** the command sends `POST /api/v1/server/boot`, and the server boots
+
+### Requirement: The license routes give the state of the GUI and take a credential
+
+The routes under `/api/v1/license` MUST accept only the bearer token or a session cookie, the same as each other `/api/` route.
+
+- `GET /api/v1/license` MUST answer 200 with the state: `signed_out` with a `notice`, `signing_in` with `userCode`, `verificationUri`, and `expiresAt`, `checking`, `unlicensed`, `ready` with `version` and an optional `source`, or `failed` with a `message`. `source` is the source of the last licensed answer. It is absent when that answer had no source, and when an activation gets no answer from Nexus and serves the recorded bundle. A daily question with no answer keeps the current `source`.
+- `POST /api/v1/license/sign-in` MUST start the device flow, unless one runs, and answer 202 with the state.
+- `POST /api/v1/license/check` MUST start an activation when the state is `idle`, `signed_out`, `unlicensed`, or `failed`, and answer 202 with the state. The page sends it at each load. Thus a person who got a seat, or who signed in with `inflexa auth login`, loads the page again.
+- `POST /api/v1/license/sign-out` MUST sign the user out and answer 200 with the state `signed_out` and no notice. It MUST delete the license key, revoke the refresh token at Auth0 when it can, and delete the stored sign-in. It MUST end each browser session. A device flow that ends later MUST leave the state `signed_out`. A failed delete MUST answer 500 `internal_error`.
+- `POST /api/v1/license/key` MUST take `{key}`, keep the key, start an activation, and answer 202 with the state. The route trims the key. A key that is empty, longer than 256 characters, or not printable ASCII with no space gets 400 `validation_error`.
+
+#### Scenario: A load of the page asks again
+
+- **GIVEN** a server in the state `unlicensed`, and a person who got a seat
+- **WHEN** the signed-in browser sends `POST /api/v1/license/check`
+- **THEN** the server answers 202, and it asks Nexus for the license again
+
+#### Scenario: A sign-in in progress
+
+- **WHEN** a browser sends `POST /api/v1/license/sign-in` two times
+- **THEN** the server starts one device flow, and the two answers give the same code
+
+#### Scenario: A device flow that expires
+
+- **GIVEN** a device flow that the person does not confirm
+- **WHEN** the code expires
+- **THEN** the state is `signed_out`, with a notice that names the expired code
+
+#### Scenario: A key with a control character
+
+- **WHEN** a browser sends `POST /api/v1/license/key` with a key that holds a newline in its middle
+- **THEN** the server answers 400 `validation_error`, and it writes no key file
+
+#### Scenario: An empty key
+
+- **WHEN** a browser sends `POST /api/v1/license/key` with `{"key": ""}`
+- **THEN** the server answers 400 `validation_error`, and it writes no key file
+
+#### Scenario: No credential
+
+- **WHEN** a request to `GET /api/v1/license` sends no bearer token and no session cookie
+- **THEN** the server answers 401 `unauthorized`
+
+#### Scenario: Ready with the source of a key
+
+- **GIVEN** a stored license key, and Nexus that answers with the nickname `Lab PC 1` and the organization `Acme`
+- **WHEN** the activation ends
+- **THEN** `GET /api/v1/license` answers `{"state": "ready", "version": "v1.2.3", "source": {"kind": "key", "nickname": "Lab PC 1", "organization": {"id": "<uuid>", "name": "Acme"}}}`
+
+#### Scenario: Ready with no answer from Nexus
+
+- **GIVEN** a recorded bundle and a licensed answer 3 days ago
+- **WHEN** the activation gets no answer from Nexus
+- **THEN** `GET /api/v1/license` answers `ready` with no `source`
+
+#### Scenario: A sign-out
+
+- **GIVEN** a server in the state `ready` with a browser session, a stored sign-in, and a license key
+- **WHEN** a client sends `POST /api/v1/license/sign-out`
+- **THEN** the server answers 200 with `{"state": "signed_out", "notice": null}`, the key file and the sign-in file are gone, and the next request with the session cookie gets 401 `unauthorized`
+
+#### Scenario: A sign-out with no sign-in
+
+- **GIVEN** no stored sign-in and no license key
+- **WHEN** a client sends `POST /api/v1/license/sign-out`
+- **THEN** the server answers 200 with the state `signed_out`
