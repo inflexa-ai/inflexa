@@ -18,6 +18,7 @@ import {
     SERVER_SPAWN_LOCK_KEY,
 } from "../../lib/lock.ts";
 import { assertTestSandbox } from "../../test_support/sandbox.ts";
+import { runStackChild, srcPath } from "../../test_support/stack_child.ts";
 import { describeServerError, ensureServer, lookupServer, type EnsureServerOpts } from "../server.ts";
 
 const DISCOVERY: ServerDiscovery = {
@@ -457,4 +458,37 @@ describe("the server-spawn lock", () => {
         expect(heldDuringStart).toBe(true);
         expect(existsSync(instanceLockPath(SERVER_SPAWN_LOCK_KEY))).toBe(false);
     });
+});
+
+describe("startDetachedServer", () => {
+    // Far below the 45 s start wait of the command, and far above the start of a Bun child that imports the client.
+    const EXIT_LIMIT_MS = 5_000;
+
+    test("the process of the client exits at once when `inflexa server start` exits: the start wait keeps no timer", async () => {
+        const fastExit = Bun.which("true");
+        expect(fastExit).not.toBeNull();
+        // `selfInvocation` puts `process.execPath` first, thus the child spawns `true` and never the CLI: no
+        // `inflexa server start` runs, and no server starts. The guard stops the child if that does not hold.
+        const script = `
+            process.execPath = ${JSON.stringify(fastExit)};
+            await import(${JSON.stringify(srcPath("extensions/index.ts"))});
+            const { selfInvocation } = await import(${JSON.stringify(srcPath("lib/self_invocation.ts"))});
+            if (selfInvocation([])[0] !== ${JSON.stringify(fastExit)}) {
+                console.log("UNSAFE=" + JSON.stringify(selfInvocation([])));
+                process.exit(3);
+            }
+            const { startDetachedServer } = await import(${JSON.stringify(srcPath("client/server.ts"))});
+            const started = await startDetachedServer();
+            console.log("STARTED=" + JSON.stringify(started.isOk() ? "ok" : started.error));
+        `;
+        const begin = Date.now();
+        const child = await runStackChild(script, { vars: { INFLEXA_SERVER_FILE: "server.test.json" }, killAfterMs: EXIT_LIMIT_MS });
+        const elapsedMs = Date.now() - begin;
+        const started = child.stdout.split("\n").find((line) => line.startsWith("STARTED="));
+        expect({ started, exitCode: child.exitCode, exitedBeforeLimit: elapsedMs < EXIT_LIMIT_MS }).toEqual({
+            started: 'STARTED="ok"',
+            exitCode: 0,
+            exitedBeforeLimit: true,
+        });
+    }, 15_000);
 });
