@@ -1,7 +1,10 @@
-import { credentialSourceSchema, readConfig, type CredentialSourceConfig } from "../../lib/config.ts";
-import { createCredentialSource, credentialErrorMessage, type CredentialSource } from "../../lib/credential.ts";
+import { z } from "zod";
+
+import { credentialSourceSchema, readConfig, wireProtocolSchema, type CredentialSourceConfig } from "../../lib/config.ts";
+import { createCredentialSource, credentialErrorMessage, type CredentialSource, type CredentialSourceOpts } from "../../lib/credential.ts";
 import { env } from "../../lib/env.ts";
 import { getLogger } from "../../lib/log.ts";
+import { sameDirectEndpoint, type DirectEndpoint } from "../harness/config.ts";
 import { createSecretStore, type SecretStore, type SecretStoreOpts } from "./secret_store.ts";
 
 /** Reads the value of a named credential from its source in the config. */
@@ -22,6 +25,47 @@ const KEYCHAIN_SERVICE = "inflexa-credential";
 /** The store of the values that a user typed for a `stored` credential. */
 export function createCredentialStore(opts: Partial<Omit<SecretStoreOpts, "service">> = {}): SecretStore {
     return createSecretStore({ ...opts, service: KEYCHAIN_SERVICE, filePath: opts.filePath ?? env.credentialsPath });
+}
+
+/**
+ * The account of the key of a direct model connection in the credential store. A credential name has no dot, thus no
+ * named credential can take this account.
+ */
+export const MODEL_KEY_ACCOUNT = "models.connection";
+
+/** The value of {@link MODEL_KEY_ACCOUNT}: the key, and the endpoint that it is for. */
+const modelKeyValueSchema = z.object({
+    provider: z.string(),
+    baseURL: z.string(),
+    protocol: wireProtocolSchema.optional(),
+    key: z.string().min(1),
+});
+
+/** The value of {@link MODEL_KEY_ACCOUNT}, or `undefined` when the store holds none. */
+export function readModelKeyAccount(): Promise<string | undefined> {
+    return createCredentialStore().read(MODEL_KEY_ACCOUNT);
+}
+
+/** The text that the store keeps for the key of `endpoint`. */
+export function modelKeyValue(endpoint: DirectEndpoint, key: string): string {
+    return JSON.stringify({ provider: endpoint.provider, baseURL: endpoint.baseURL, protocol: endpoint.protocol, key });
+}
+
+/**
+ * The read of the stored key of the direct connection on `endpoint`, for the `stored` kind of `models.connection.auth`.
+ * The store has one account. A write for a new endpoint puts its key there before the restart of a `ready` runtime,
+ * and a runtime reads the store again at each refused request. Thus a read gives the key only when the value names
+ * `endpoint`: the key of a new endpoint never reaches the old one. `read` gives the value of the account.
+ */
+export function modelKeySourceOpts(endpoint: DirectEndpoint, read: () => Promise<string | undefined> = readModelKeyAccount): CredentialSourceOpts {
+    return {
+        forHeader: true,
+        readStored: async () => {
+            const value = await read();
+            const stored = value === undefined ? null : JSON.parseWith(value, modelKeyValueSchema); // the value of the account
+            return stored !== null && sameDirectEndpoint(stored, endpoint) ? stored.key : undefined;
+        },
+    };
 }
 
 const DEFAULT_CREDENTIAL_READER_OPTS: CredentialReaderOpts = {
@@ -52,14 +96,14 @@ export function createCredentialReader(opts: CredentialReaderOpts = DEFAULT_CRED
             const declaration = JSON.stringify(declared);
             let entry = sources.get(name);
             if (entry === undefined || entry.declaration !== declaration) {
-                entry = { declaration, source: createCredentialSource(asAuthConfig(declared)) };
+                entry = { declaration, source: createCredentialSource(asAuthConfig(declared), { readStored: () => opts.stored.read(name), forHeader: false }) };
                 sources.set(name, entry);
             }
             const credential = await entry.source.get();
             return credential.match(
                 (value) => value.token,
                 (error) => {
-                    log.warn({ credential: name, reason: credentialErrorMessage(error) }, "a credential gave no value");
+                    log.warn({ credential: name, reason: credentialErrorMessage(error, "hide") }, "a credential gave no value");
                     return undefined;
                 },
             );

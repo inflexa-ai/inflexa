@@ -6,7 +6,8 @@ import { trimTrailing, withoutSuffix } from "../../lib/text.ts";
 import { createCredentialSource, type Credential, type CredentialError } from "../../lib/credential.ts";
 import { readApiKey, checkModelAccess, byRecencyThenId, releaseTimeOf, type ChatSetupError, type ModelAccess } from "../proxy/models.ts";
 import { AGENT_EFFORTS, type ModelAuthConfig } from "../../lib/config.ts";
-import { resolveModelConnection, type AgentEffort, type ModelWireProtocol, type ResolvedModelConnection } from "./config.ts";
+import { modelKeySourceOpts } from "../customization/credentials.ts";
+import { resolveModelConnection, type AgentEffort, type DirectEndpoint, type ModelWireProtocol, type ResolvedModelConnection } from "./config.ts";
 import { messageOf } from "../../lib/cause.ts";
 
 // Live model listing for the agent-model picker. Deliberately DISTINCT from
@@ -143,8 +144,8 @@ export type ListModelsSeams = {
      * (INFLEXA_MODEL_API_KEY, else the provider-conventional variable). Real: {@link resolveModelApiKey}.
      */
     readonly readModelApiKey: (provider: string) => string | undefined;
-    /** Resolve the connection's configured `auth` block to a wire credential. Real: `createCredentialSource(auth).get()`. */
-    readonly resolveAuthCredential: (auth: ModelAuthConfig) => Promise<Result<Credential, CredentialError>>;
+    /** Resolve the configured `auth` block of the connection on `endpoint` to a wire credential. Real: `createCredentialSource(auth, modelKeySourceOpts(endpoint)).get()`. */
+    readonly resolveAuthCredential: (auth: ModelAuthConfig, endpoint: DirectEndpoint) => Promise<Result<Credential, CredentialError>>;
     /** Issue the GET request with the mode-specific headers, aborted by `signal`. Real: `fetch(url, { headers, signal })`. */
     readonly fetch: (url: string, headers: Record<string, string>, signal: AbortSignal) => Promise<Response>;
 };
@@ -153,7 +154,7 @@ const realSeams: ListModelsSeams = {
     resolveConnection: resolveModelConnection,
     readProxyKey: readApiKey,
     readModelApiKey: resolveModelApiKey,
-    resolveAuthCredential: (auth) => createCredentialSource(auth).get(),
+    resolveAuthCredential: (auth, endpoint) => createCredentialSource(auth, modelKeySourceOpts(endpoint)).get(),
     fetch: (url, headers, signal) => fetch(url, { headers, signal }),
 };
 
@@ -185,7 +186,7 @@ async function requestFor(
     // applies — and its scheme decides the wire header. A source that cannot resolve (helper failed,
     // var unset) is the same expected degradation as a missing key: the picker falls to free text.
     if (connection.auth !== undefined) {
-        const cred = await seams.resolveAuthCredential(connection.auth);
+        const cred = await seams.resolveAuthCredential(connection.auth, connection);
         if (cred.isErr()) return err({ type: "key_missing" });
         return ok({ url: `${connection.baseURL}/models`, headers: credentialHeaders(cred.value, connection.protocol) });
     }
@@ -326,8 +327,8 @@ export type ValidateSelectionSeams = {
     readonly readProxyKey: () => Promise<Result<string, ChatSetupError>>;
     /** The direct-mode secret for the connection's provider. Real: {@link resolveModelApiKey}. */
     readonly readModelApiKey: (provider: string) => string | undefined;
-    /** Resolve the connection's configured `auth` block to a wire credential. Real: `createCredentialSource(auth).get()`. */
-    readonly resolveAuthCredential: (auth: ModelAuthConfig) => Promise<Result<Credential, CredentialError>>;
+    /** Resolve the configured `auth` block of the connection on `endpoint` to a wire credential. Real: `createCredentialSource(auth, modelKeySourceOpts(endpoint)).get()`. */
+    readonly resolveAuthCredential: (auth: ModelAuthConfig, endpoint: DirectEndpoint) => Promise<Result<Credential, CredentialError>>;
     /** The cliproxy accessibility verdict — request + mapping owned by proxy/models.ts. Real: {@link checkModelAccess}. */
     readonly checkModelAccess: (apiKey: string, modelId: string, signal?: AbortSignal) => Promise<ModelAccess>;
     /** Issue the direct-anthropic `count_tokens` POST. Real: `fetch`. */
@@ -338,7 +339,7 @@ const realValidateSeams: ValidateSelectionSeams = {
     resolveConnection: resolveModelConnection,
     readProxyKey: readApiKey,
     readModelApiKey: resolveModelApiKey,
-    resolveAuthCredential: (auth) => createCredentialSource(auth).get(),
+    resolveAuthCredential: (auth, endpoint) => createCredentialSource(auth, modelKeySourceOpts(endpoint)).get(),
     checkModelAccess,
     fetch: (url, init) => fetch(url, init),
 };
@@ -378,7 +379,7 @@ export async function validateModelSelection(modelId: string, seams: ValidateSel
     // inconclusive, the same fail-open as a missing key (the picker must never lose its switch capability).
     let authHeaders: Record<string, string>;
     if (connection.auth !== undefined) {
-        const cred = await seams.resolveAuthCredential(connection.auth);
+        const cred = await seams.resolveAuthCredential(connection.auth, connection);
         if (cred.isErr()) return "inconclusive";
         authHeaders = credentialHeaders(cred.value, "anthropic");
     } else {
@@ -492,7 +493,7 @@ export async function probeContextWindow(modelId: string, opts: ContextWindowOpt
     if (connection.protocol === "anthropic") return { type: "not_probed" };
     let headers: Record<string, string> = {};
     if (connection.auth !== undefined) {
-        const cred = await opts.resolveAuthCredential(connection.auth);
+        const cred = await opts.resolveAuthCredential(connection.auth, connection);
         if (cred.isOk()) headers = credentialHeaders(cred.value, connection.protocol);
     } else {
         const key = opts.readModelApiKey(connection.provider);

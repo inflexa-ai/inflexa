@@ -13,11 +13,13 @@ import { assertTestSandbox } from "../../../test_support/sandbox.ts";
 import {
     clampPolicyToEngine,
     DEFAULT_AGENT_EFFORTS,
+    endpointRoot,
     pickRequestBounds,
     resolveAgentEfforts,
     resolveHarnessConfig,
     resolveKnowledgeConfig,
     resolveModelConnection,
+    sameDirectEndpoint,
     writeAgentModel,
     writeAgentSelection,
 } from "../config.ts";
@@ -826,5 +828,58 @@ describe("clampPolicyToEngine", () => {
     test("keeps the policy under an engine that is larger, and with no capacity", () => {
         expect(clampPolicyToEngine(policy, { cpu: 16, memoryGb: 64 })).toEqual(policy);
         expect(clampPolicyToEngine(policy, undefined)).toEqual(policy);
+    });
+});
+
+describe("sameDirectEndpoint", () => {
+    const GATEWAY = { provider: "anthropic", baseURL: "https://gw.example/v1" } as const;
+
+    test.each([
+        ["the same fields", GATEWAY],
+        ["a trailing slash", { ...GATEWAY, baseURL: "https://gw.example/v1/" }],
+        ["the implied protocol written out", { ...GATEWAY, protocol: "anthropic" }],
+        ["a host in capitals", { ...GATEWAY, baseURL: "https://GW.Example/v1" }],
+        ["the default port of https written out", { ...GATEWAY, baseURL: "https://gw.example:443/v1" }],
+        ["a host in capitals, the default port, and a trailing slash", { ...GATEWAY, baseURL: "HTTPS://GW.EXAMPLE:443/v1/" }],
+    ] as const)("%s names the same endpoint", (_name, other) => {
+        expect(sameDirectEndpoint(GATEWAY, other)).toBe(true);
+        expect(sameDirectEndpoint(other, GATEWAY)).toBe(true);
+    });
+
+    test("the default port of http written out names the same endpoint, and the port of https on http does not", () => {
+        expect(sameDirectEndpoint({ provider: "corp", baseURL: "http://gw.corp/v1" }, { provider: "corp", baseURL: "http://gw.corp:80/v1" })).toBe(true);
+        expect(sameDirectEndpoint({ provider: "corp", baseURL: "http://gw.corp/v1" }, { provider: "corp", baseURL: "http://gw.corp:443/v1" })).toBe(false);
+    });
+
+    test.each([
+        ["a different port", { ...GATEWAY, baseURL: "https://gw.example:8443/v1" }],
+        ["a different scheme", { ...GATEWAY, baseURL: "http://gw.example/v1" }],
+        ["a path in capitals: the path of a URL keeps its case", { ...GATEWAY, baseURL: "https://gw.example/V1" }],
+        ["a different path", { ...GATEWAY, baseURL: "https://gw.example/v2" }],
+        ["a different provider", { ...GATEWAY, provider: "anthropic-gw" }],
+        ["a protocol that is not the implied one", { ...GATEWAY, protocol: "openai-compatible" }],
+    ] as const)("%s names a different endpoint", (_name, other) => {
+        expect(sameDirectEndpoint(GATEWAY, other)).toBe(false);
+        expect(sameDirectEndpoint(other, GATEWAY)).toBe(false);
+    });
+
+    test("a base URL that does not parse compares as text with no trailing slash", () => {
+        expect(sameDirectEndpoint({ provider: "corp", baseURL: "gw.corp/v1" }, { provider: "corp", baseURL: "gw.corp/v1/" })).toBe(true);
+        expect(sameDirectEndpoint({ provider: "corp", baseURL: "gw.corp/v1" }, { provider: "corp", baseURL: "GW.corp/v1" })).toBe(false);
+    });
+});
+
+describe("endpointRoot — the form of a base URL that the setup route saves", () => {
+    test.each([
+        ["a host in capitals goes into lowercase", "https://GW.Example/v1", "https://gw.example/v1"],
+        ["a trailing slash goes", "https://gw.example/v1/", "https://gw.example/v1"],
+        ["each trailing slash goes", "https://gw.example/v1///", "https://gw.example/v1"],
+        ["the slash of a root with no path goes", "https://gw.example/", "https://gw.example"],
+        ["a text that is not a URL keeps its case, and its trailing slash goes", "GW.corp/v1//", "GW.corp/v1"],
+        ["an empty text stays empty", "", ""],
+    ])("%s", (_name, baseURL, root) => {
+        expect(endpointRoot(baseURL)).toBe(root);
+        // The route saves this form, and a reader compares it with endpointRoot again: a second pass changes nothing.
+        expect(endpointRoot(root)).toBe(root);
     });
 });

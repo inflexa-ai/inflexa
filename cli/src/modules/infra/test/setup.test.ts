@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, describe, expect, onTestFinished, spyOn, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, type StatsFs } from "node:fs";
+import { afterEach, beforeEach, describe, expect, jest, onTestFinished, spyOn, test } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, watch, writeFileSync, type StatsFs } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Writable } from "node:stream";
+import { randomUUIDv7 } from "bun";
 
 import type { SandboxExecutor } from "@inflexa-ai/harness";
 import pkg from "../../../../package.json";
@@ -50,6 +51,12 @@ import {
     setup,
     warnStalePins,
     writeDirectConnection,
+    writeProbedDirectConnection,
+    loginProvider,
+    MODEL_API_KEY_VAR,
+    signInProvider,
+    providerCallbackUrl,
+    type ConnectionChangeCall,
     type DirectModelDeps,
     type PostgresStackOpts,
     type ProbeAttempt,
@@ -61,7 +68,7 @@ import * as compose from "../compose.ts";
 import * as embeddingSetup from "../../embedding/setup.ts";
 import * as transfersModule from "../../libs/transfers.ts";
 import * as storeDownloadModule from "../../libs/store_download.ts";
-import { detectedMachine, writeAgentModel, type ResolvedModelConnection } from "../../harness/config.ts";
+import { detectedMachine, resolveModelConnection, writeAgentModel, type ResolvedModelConnection } from "../../harness/config.ts";
 import * as harnessConfig from "../../harness/config.ts";
 import { __resetModelCacheForTest, type ModelAccess } from "../../proxy/models.ts";
 import * as configModule from "../../../lib/config.ts";
@@ -78,13 +85,22 @@ import * as envModule from "../../../lib/env.ts";
 import { recordOrEmpty, unknownRecordSchema } from "../../../lib/json_record.ts";
 import { keysOf } from "../../../lib/types.ts";
 import { EMBEDDING_API_KEY_VAR, env, type DataRoot, type ProviderEnvSnapshot } from "../../../lib/env.ts";
-import { unsetEnvVar } from "../../../test_support/env_vars.ts";
+import { clearEnvVars, unsetEnvVar } from "../../../test_support/env_vars.ts";
 import { assertTestSandbox } from "../../../test_support/sandbox.ts";
 import { present } from "../../../lib/present.ts";
 import { parsedJson } from "../../../test_support/json.ts";
 import { awaitOk } from "../../../test_support/result.ts";
 import { runStackChild, srcPath } from "../../../test_support/stack_child.ts";
 import { describeCause } from "../../../lib/cause.ts";
+import { until } from "../../../test_support/until.ts";
+import { COUNTED_BODY_CHUNK, countedBody, faultyBody } from "../../../test_support/stream.ts";
+import { endlessLoop } from "../../../test_support/endless_loop.ts";
+import { HELPER_SECRET_PARTS, helperSecretFile } from "../../../test_support/helper_secret.ts";
+import { MODEL_KEY_ACCOUNT, modelKeySourceOpts } from "../../customization/credentials.ts";
+import { createCredentialSource } from "../../../lib/credential.ts";
+import type { DirectConnectionBody } from "../../../api/setup.ts";
+import type { SecretStore } from "../../customization/secret_store.ts";
+import type { ContainerRuntime } from "../../../lib/container.ts";
 
 /** Build a provider-env snapshot for the adoption helpers; every field defaults to "absent". */
 function snapshot(overrides: Partial<ProviderEnvSnapshot> = {}): ProviderEnvSnapshot {
@@ -95,6 +111,20 @@ function snapshot(overrides: Partial<ProviderEnvSnapshot> = {}): ProviderEnvSnap
 function seedConfig(value: Record<string, unknown>): void {
     mkdirSync(dirname(env.configPath), { recursive: true });
     writeFileSync(env.configPath, JSON.stringify(value));
+}
+
+/**
+ * Settles when `file` exists. A test with a fake clock cannot poll: `jest.useFakeTimers()` also stops `Bun.sleep`. Thus a
+ * watch of the folder of the file wakes the check, and the event of the file system needs no timer.
+ */
+function whenExists(file: string): Promise<void> {
+    const { promise, resolve } = Promise.withResolvers<undefined>();
+    const watcher = watch(dirname(file), () => {
+        if (existsSync(file)) resolve(undefined);
+    });
+    onTestFinished(() => watcher.close());
+    if (existsSync(file)) resolve(undefined);
+    return promise.finally(() => watcher.close());
 }
 
 // generateApiKey + proxyConfig live in proxy_config.ts alongside writeProxyConfig; their unit tests
@@ -283,7 +313,7 @@ describe("readClaudeSettings — a settings file of any shape reads, and never t
 });
 
 describe("pingMessagesEndpoint — only a recognizable not-found body names the model", () => {
-    const cred = { token: "t", scheme: "bearer" } as const;
+    const cred = { token: "sk-ping-0123456789abcdef", scheme: "bearer" } as const;
 
     function ping(body: string): ReturnType<typeof pingMessagesEndpoint> {
         return pingMessagesEndpoint("https://gw.corp/v1", "anthropic", cred, "m-1", respondWith(body, { status: 404 }));
@@ -307,6 +337,28 @@ describe("pingMessagesEndpoint — only a recognizable not-found body names the 
         ["a not_found_error whose message does not name the model", JSON.stringify({ error: { type: "not_found_error", message: "no such route" } })],
     ])("%s stays ambiguous", async (_name, body) => {
         expect(await ping(body)).toEqual({ kind: "ambiguous", status: 404, excerpt: body });
+    });
+
+    const KEY = "sk-ant-secret-0123456789abcdef";
+
+    /** The outcome of a ping with {@link KEY} that the endpoint answers with HTTP 500 and `body`. */
+    function pingKey(body: string): ReturnType<typeof pingMessagesEndpoint> {
+        return pingMessagesEndpoint("https://gw.corp/v1", "anthropic", { token: KEY, scheme: "x-api-key" }, "m-1", respondWith(body, { status: 500 }));
+    }
+
+    test("an error body that echoes the key across the cut of 300 characters gives an excerpt with no prefix of the key", async () => {
+        const outcome = await pingKey(`${"x".repeat(280)}${KEY}`);
+
+        expect(JSON.stringify(outcome)).not.toContain(KEY.slice(0, 20));
+        expect(outcome).toEqual({ kind: "ambiguous", status: 500, excerpt: `${"x".repeat(280)}<the credential>` });
+    });
+
+    test("an error body that echoes the key inside the first 300 characters shows <the credential> at each copy", async () => {
+        expect(await pingKey(`bad key ${KEY}, and again ${KEY}`)).toEqual({
+            kind: "ambiguous",
+            status: 500,
+            excerpt: "bad key <the credential>, and again <the credential>",
+        });
     });
 });
 
@@ -339,23 +391,23 @@ describe("detectedGatewayURL", () => {
 
 // The setup validation probe: run the source once, then a cheap authenticated GET {baseURL}/models.
 // A stubbed fetch drives the HTTP outcomes; the credential command is a real deterministic shell command.
-describe("probeCredentialSource", () => {
-    /** A recording fetch serving per-route responses; keys are URL path suffixes. Unmapped routes 404. */
-    function routeFetch(routes: Record<string, () => Response>): {
-        doFetch: (url: string, init: RequestInit) => Promise<Response>;
-        calls: { url: string; method: string; headers: Headers; body: string | null }[];
-    } {
-        const calls: { url: string; method: string; headers: Headers; body: string | null }[] = [];
-        return {
-            calls,
-            doFetch: (url, init) => {
-                calls.push({ url, method: init.method ?? "GET", headers: new Headers(init.headers), body: typeof init.body === "string" ? init.body : null });
-                const route = Object.keys(routes).find((suffix) => url.endsWith(suffix));
-                return Promise.resolve(route !== undefined ? present(routes[route])() : new Response(null, { status: 404 }));
-            },
-        };
-    }
+/** A recording fetch serving per-route responses; keys are URL path suffixes. Unmapped routes 404. */
+function routeFetch(routes: Record<string, () => Response>): {
+    doFetch: (url: string, init: RequestInit) => Promise<Response>;
+    calls: { url: string; method: string; headers: Headers; body: string | null }[];
+} {
+    const calls: { url: string; method: string; headers: Headers; body: string | null }[] = [];
+    return {
+        calls,
+        doFetch: (url, init) => {
+            calls.push({ url, method: init.method ?? "GET", headers: new Headers(init.headers), body: typeof init.body === "string" ? init.body : null });
+            const route = Object.keys(routes).find((suffix) => url.endsWith(suffix));
+            return Promise.resolve(route !== undefined ? present(routes[route])() : new Response(null, { status: 404 }));
+        },
+    };
+}
 
+describe("probeCredentialSource", () => {
     test("a 2xx /models carries the release time of each listed id, and a bad date costs that id's date only", async () => {
         const { doFetch } = routeFetch({
             "/models": () =>
@@ -369,8 +421,7 @@ describe("probeCredentialSource", () => {
                 }),
         });
         const result = await probeCredentialSource(
-            "https://api.anthropic.com/v1",
-            "anthropic",
+            { provider: "anthropic", baseURL: "https://api.anthropic.com/v1", protocol: "anthropic" },
             { kind: "command", command: "printf tok-123", scheme: "x-api-key" },
             "claude-sonnet-5",
             doFetch,
@@ -390,8 +441,7 @@ describe("probeCredentialSource", () => {
     test("a 2xx /models validates, sends the scheme + version headers, and returns the listed ids", async () => {
         const { doFetch, calls } = routeFetch({ "/models": () => Response.json({ data: [{ id: "claude-sonnet-5" }, { id: "claude-haiku-4-5" }] }) });
         const result = await probeCredentialSource(
-            "https://api.anthropic.com/v1",
-            "anthropic",
+            { provider: "anthropic", baseURL: "https://api.anthropic.com/v1", protocol: "anthropic" },
             { kind: "command", command: "printf tok-123", scheme: "x-api-key" },
             "claude-sonnet-5",
             doFetch,
@@ -411,8 +461,7 @@ describe("probeCredentialSource", () => {
     test("a 401 on /models fails the probe with a message naming the scheme (the bad-config gate)", async () => {
         const { doFetch } = routeFetch({ "/models": () => new Response(null, { status: 401 }) });
         const result = await probeCredentialSource(
-            "https://gw.corp/v1",
-            "openai-compatible",
+            { provider: "corp-gw", baseURL: "https://gw.corp/v1", protocol: "openai-compatible" },
             { kind: "command", command: "printf gw-tok", scheme: "bearer" },
             "gpt-5",
             doFetch,
@@ -426,8 +475,7 @@ describe("probeCredentialSource", () => {
             "/messages": () => Response.json({ type: "message" }),
         });
         const result = await probeCredentialSource(
-            "https://gw.corp/v1",
-            "anthropic",
+            { provider: "anthropic", baseURL: "https://gw.corp/v1", protocol: "anthropic" },
             { kind: "command", command: "printf gw-tok", scheme: "bearer" },
             "claude-sonnet-5",
             doFetch,
@@ -454,8 +502,7 @@ describe("probeCredentialSource", () => {
             "/chat/completions": () => Response.json({ choices: [] }),
         });
         const result = await probeCredentialSource(
-            "https://gw.corp/v1",
-            "openai-compatible",
+            { provider: "corp-gw", baseURL: "https://gw.corp/v1", protocol: "openai-compatible" },
             { kind: "command", command: "printf gw-tok", scheme: "bearer" },
             "gpt-5",
             doFetch,
@@ -471,8 +518,7 @@ describe("probeCredentialSource", () => {
             "/messages": () => Response.json({ error: { type: "not_found_error", message: "model: nope-1" } }, { status: 404 }),
         });
         const result = await probeCredentialSource(
-            "https://gw.corp/v1",
-            "anthropic",
+            { provider: "anthropic", baseURL: "https://gw.corp/v1", protocol: "anthropic" },
             { kind: "command", command: "printf gw-tok", scheme: "bearer" },
             "nope-1",
             doFetch,
@@ -485,14 +531,18 @@ describe("probeCredentialSource", () => {
     test("a 401 on the ping fails; a non-standard rejection (500 invalid token) is AMBIGUOUS with the excerpt", async () => {
         const auth = { kind: "command", command: "printf gw-tok", scheme: "bearer" } as const;
         const unauthorized = routeFetch({ "/models": () => new Response(null, { status: 404 }), "/messages": () => new Response(null, { status: 401 }) });
-        expect((await probeCredentialSource("https://gw.corp/v1", "anthropic", auth, "m", unauthorized.doFetch))._unsafeUnwrapErr().message).toContain(
-            "bearer",
-        );
+        expect(
+            (
+                await probeCredentialSource({ provider: "anthropic", baseURL: "https://gw.corp/v1", protocol: "anthropic" }, auth, "m", unauthorized.doFetch)
+            )._unsafeUnwrapErr().message,
+        ).toContain("bearer");
         const weird = routeFetch({
             "/models": () => new Response(null, { status: 404 }),
             "/messages": () => new Response("invalid token", { status: 500 }),
         });
-        const value = (await probeCredentialSource("https://gw.corp/v1", "anthropic", auth, "m", weird.doFetch))._unsafeUnwrap();
+        const value = (
+            await probeCredentialSource({ provider: "anthropic", baseURL: "https://gw.corp/v1", protocol: "anthropic" }, auth, "m", weird.doFetch)
+        )._unsafeUnwrap();
         expect(value.outcome).toBe("ambiguous");
         if (value.outcome === "ambiguous") {
             expect(value.status).toBe(500);
@@ -504,14 +554,258 @@ describe("probeCredentialSource", () => {
         const { doFetch, calls } = routeFetch({ "/models": () => new Response(null, { status: 200 }) });
         // `true` exits 0 with empty stdout → command_empty_output, so the endpoint is never contacted.
         const result = await probeCredentialSource(
-            "https://api.anthropic.com/v1",
-            "anthropic",
+            { provider: "anthropic", baseURL: "https://api.anthropic.com/v1", protocol: "anthropic" },
             { kind: "command", command: "true", scheme: "x-api-key" },
             "claude-sonnet-5",
             doFetch,
         );
-        expect(result.isErr()).toBe(true);
+        expect(result._unsafeUnwrapErr()).toEqual({
+            message: "The credential command did not produce a token: credential command produced no token (true).",
+        });
         expect(calls).toHaveLength(0);
+    });
+
+    test("a token that a header cannot carry fails before any fetch, and the message holds no text of it", async () => {
+        const { doFetch, calls } = routeFetch({ "/models": () => Response.json({ data: [] }) });
+        const result = await probeCredentialSource(
+            { provider: "anthropic", baseURL: "https://api.anthropic.com/v1" },
+            { kind: "command", command: "printf 'warning: cache %s\\ntok-%s' miss 123", scheme: "x-api-key" },
+            "claude-sonnet-5",
+            doFetch,
+        );
+        expect(result._unsafeUnwrapErr()).toEqual({
+            message:
+                "The credential command did not produce a token: the token is empty, or holds a character that is not visible ASCII, for example a space or a line break inside it.",
+        });
+        expect(calls).toHaveLength(0);
+    });
+
+    test.each([
+        ["anthropic", "https://gw.corp/v1/messages"],
+        ["corp-gw", "https://gw.corp/v1/chat/completions"],
+    ])("an endpoint with no protocol uses the protocol that its provider implies: %s pings %s", async (provider, ping) => {
+        const { doFetch, calls } = routeFetch({
+            "/models": () => new Response(null, { status: 404 }),
+            [ping.slice("https://gw.corp/v1".length)]: () => Response.json({}),
+        });
+        const result = await probeCredentialSource(
+            { provider, baseURL: "https://gw.corp/v1" },
+            { kind: "command", command: "printf gw-tok", scheme: "bearer" },
+            "gw-model",
+            doFetch,
+        );
+        expect(result._unsafeUnwrap().outcome).toBe("pass");
+        expect(calls.map((call) => call.url)).toEqual(["https://gw.corp/v1/models", ping]);
+    });
+});
+
+/** The most of an error answer that a probe reads. */
+const ERROR_BODY_BOUND = 64 * 1024;
+
+/** The most of a `/models` listing that a probe reads. */
+const LISTING_BOUND = 8 * 1024 * 1024;
+
+/** A `/models` listing of `gw-model-1` whose description makes the body exactly `bytes` long. */
+function listingOf(bytes: number): string {
+    const shell = (description: string): string => `{"data":[{"id":"gw-model-1","description":"${description}"}]}`;
+    return shell("x".repeat(bytes - shell("").length));
+}
+
+/**
+ * A key of 8000 visible ASCII characters: the setup route takes a key of at most 8192 of them. Nine copies back to back
+ * pass the bound of an error answer, and the bound cuts the ninth copy.
+ */
+const LONG_KEY = Array.from({ length: 8000 }, (_, i) => String.fromCharCode(0x21 + ((i * 37) % 94))).join("");
+
+/** The first part of `key` with `length` characters that `text` holds, or `undefined`. */
+function keyPartIn(text: string, key: string, length: number): string | undefined {
+    for (let start = 0; start + length <= key.length; start++) {
+        const part = key.slice(start, start + length);
+        if (text.includes(part)) return part;
+    }
+    return undefined;
+}
+
+// The endpoint is the choice of the client, thus a probe reads each body up to a bound and cancels the rest. A stream in
+// the test counts the bytes that a read pulls. A local server gives a body with no end over the real fetch.
+describe("the bound of an endpoint body that a probe reads", () => {
+    const KEY = "sk-ant-secret-0123456789abcdef";
+    const KEY_CRED = { token: KEY, scheme: "x-api-key" } as const;
+    const GATEWAY = { provider: "corp-gw", baseURL: "https://gw.corp/v1", protocol: "openai-compatible" } as const;
+    const COMMAND_AUTH = { kind: "command", command: "printf gw-tok", scheme: "bearer" } as const;
+    /** The excerpt of an answer that starts with `bad key <KEY> `, then `x` to its end. */
+    const ECHO_EXCERPT = `bad key <the credential> ${"x".repeat(300)}`.slice(0, 300);
+
+    /**
+     * A local endpoint that answers each request with `status`, then `head`, then an `"endless"` filler. Each request
+     * records its path and its body: `cancelled` of the body settles when the server sees the read cancelled.
+     */
+    function endlessEndpoint(status: number, head: string): { baseURL: string; requests: { path: string; body: ReturnType<typeof countedBody> }[] } {
+        const requests: { path: string; body: ReturnType<typeof countedBody> }[] = [];
+        const server = Bun.serve({
+            hostname: "127.0.0.1",
+            port: 0,
+            fetch: (request) => {
+                const body = countedBody([head], "endless");
+                requests.push({ path: new URL(request.url).pathname, body });
+                return new Response(body.stream, { status });
+            },
+        });
+        onTestFinished(() => server.stop(true));
+        return { baseURL: `http://127.0.0.1:${String(server.port)}/v1`, requests };
+    }
+
+    test("an error answer with no end gives the excerpt of its first bytes with the key replaced, and the endpoint sees the read cancelled", async () => {
+        const endpoint = endlessEndpoint(500, `bad key ${KEY} `);
+
+        const outcome = await pingMessagesEndpoint(endpoint.baseURL, "anthropic", KEY_CRED, "m-1", fetch);
+
+        expect(outcome).toEqual({ kind: "ambiguous", status: 500, excerpt: ECHO_EXCERPT });
+        expect(endpoint.requests.map((request) => request.path)).toEqual(["/v1/messages"]);
+        await present(endpoint.requests[0]).body.cancelled;
+    }, 5_000);
+
+    test("an error answer of 10 MiB is read to its bound of 64 KiB and at most two chunks more, then cancelled", async () => {
+        const body = countedBody([`bad key ${KEY} `], 10 * 1024 * 1024);
+
+        const outcome = await pingMessagesEndpoint("https://gw.corp/v1", "anthropic", KEY_CRED, "m-1", () =>
+            Promise.resolve(new Response(body.stream, { status: 500 })),
+        );
+
+        expect(outcome).toEqual({ kind: "ambiguous", status: 500, excerpt: ECHO_EXCERPT });
+        expect(body.pulled()).toBeLessThanOrEqual(ERROR_BODY_BOUND + 2 * COUNTED_BODY_CHUNK);
+        await body.cancelled;
+    });
+
+    test("an error answer past the bound whose cancel fails still gives the excerpt of its first bytes", async () => {
+        const body = countedBody([`bad key ${KEY} `], 2 * ERROR_BODY_BOUND, new Error("the socket is gone"));
+
+        const outcome = await pingMessagesEndpoint("https://gw.corp/v1", "anthropic", KEY_CRED, "m-1", () =>
+            Promise.resolve(new Response(body.stream, { status: 500 })),
+        );
+
+        expect(outcome).toEqual({ kind: "ambiguous", status: 500, excerpt: ECHO_EXCERPT });
+        await body.cancelled;
+    });
+
+    test("a key and a character that a chunk boundary cuts are whole in the excerpt", async () => {
+        const umlaut = new TextEncoder().encode("ü");
+        const body = countedBody([`bad key ${KEY.slice(0, 12)}`, `${KEY.slice(12)} at `, umlaut.subarray(0, 1), umlaut.subarray(1), "ber"], 0);
+
+        const outcome = await pingMessagesEndpoint("https://gw.corp/v1", "anthropic", KEY_CRED, "m-1", () =>
+            Promise.resolve(new Response(body.stream, { status: 500 })),
+        );
+
+        expect(outcome).toEqual({ kind: "ambiguous", status: 500, excerpt: "bad key <the credential> at über" });
+    });
+
+    test("an error answer whose read fails gives the bytes before the fault with the key replaced, less as many characters at its end as the key less one", async () => {
+        // A cut of one character more takes the `>` of the marker, and a cut of one character less keeps the `,` of the tail.
+        const tail = ", then the gateway closed it.";
+        expect(tail).toHaveLength(KEY.length - 1);
+
+        const outcome = await pingMessagesEndpoint("https://gw.corp/v1", "anthropic", KEY_CRED, "m-1", () =>
+            Promise.resolve(new Response(faultyBody(`upstream reset ${KEY}${tail}`, new Error("connection reset")), { status: 502 })),
+        );
+
+        expect(outcome).toEqual({ kind: "ambiguous", status: 502, excerpt: "upstream reset <the credential>" });
+    });
+
+    test("an error answer whose read fails inside an echo of the key gives an excerpt with no prefix of the key", async () => {
+        const outcome = await pingMessagesEndpoint("https://gw.corp/v1", "anthropic", KEY_CRED, "m-1", () =>
+            Promise.resolve(new Response(faultyBody(`invalid x-api-key: ${KEY.slice(0, -1)}`, new Error("connection reset")), { status: 500 })),
+        );
+
+        expect(JSON.stringify(outcome)).not.toContain(KEY.slice(0, 12));
+        expect(outcome).toEqual({ kind: "ambiguous", status: 500, excerpt: "invalid x-api-key: " });
+    });
+
+    test("an error answer whose read fails after fewer characters than the key less one gives an empty excerpt", async () => {
+        const outcome = await pingMessagesEndpoint("https://gw.corp/v1", "anthropic", KEY_CRED, "m-1", () =>
+            Promise.resolve(new Response(faultyBody(KEY.slice(0, 20), new Error("connection reset")), { status: 500 })),
+        );
+
+        expect(outcome).toEqual({ kind: "ambiguous", status: 500, excerpt: "" });
+    });
+
+    test("an error answer past the bound that echoes a long key back to back gives an excerpt with no part of the key of 12 characters", async () => {
+        const body = LONG_KEY.repeat(9);
+        expect(Buffer.byteLength(body)).toBeGreaterThan(ERROR_BODY_BOUND);
+
+        const outcome = await pingMessagesEndpoint(
+            "https://gw.corp/v1",
+            "anthropic",
+            { token: LONG_KEY, scheme: "x-api-key" },
+            "m-1",
+            respondWith(body, { status: 500 }),
+        );
+
+        expect(keyPartIn("excerpt" in outcome ? outcome.excerpt : "", LONG_KEY, 12)).toBeUndefined();
+        expect(outcome).toEqual({ kind: "ambiguous", status: 500, excerpt: "" });
+    });
+
+    test("a whole error answer keeps the characters at its end", async () => {
+        const body = JSON.stringify({ error: { type: "api_error", message: "the upstream model is overloaded" } });
+
+        expect(await pingMessagesEndpoint("https://gw.corp/v1", "anthropic", KEY_CRED, "m-1", respondWith(body, { status: 500 }))).toEqual({
+            kind: "ambiguous",
+            status: 500,
+            excerpt: body,
+        });
+    });
+
+    test("an error answer with no body gives an empty excerpt", async () => {
+        expect(await pingMessagesEndpoint("https://gw.corp/v1", "anthropic", KEY_CRED, "m-1", respondWith(null, { status: 500 }))).toEqual({
+            kind: "ambiguous",
+            status: 500,
+            excerpt: "",
+        });
+    });
+
+    test.each([
+        ["exactly 8 MiB, which is the bound, gives its ids", LISTING_BOUND, [{ id: "gw-model-1" }]],
+        ["8 MiB and one byte reads as no listing", LISTING_BOUND + 1, null],
+    ])("a listing of %s, and the probe passes with no ping", async (_name, bytes, listed) => {
+        const listing = listingOf(bytes);
+        expect(Buffer.byteLength(listing)).toBe(bytes);
+        const { doFetch, calls } = routeFetch({ "/models": () => new Response(listing) });
+
+        const value = (await probeCredentialSource(GATEWAY, COMMAND_AUTH, "gw-model", doFetch))._unsafeUnwrap();
+
+        expect(value.outcome).toBe("pass");
+        if (value.outcome === "pass") {
+            expect(value.listedModels).toEqual(listed);
+            expect(value.validatedModel).toBeNull();
+        }
+        expect(calls.map((call) => call.url)).toEqual(["https://gw.corp/v1/models"]);
+    });
+
+    test("a listing with no end reads as no listing, the probe passes with no ping, and the endpoint sees the read cancelled", async () => {
+        const endpoint = endlessEndpoint(200, '{"data":[{"id":"gw-model-1"}],"pad":"');
+
+        const value = (await probeCredentialSource({ ...GATEWAY, baseURL: endpoint.baseURL }, COMMAND_AUTH, "gw-model", fetch))._unsafeUnwrap();
+
+        expect(value.outcome).toBe("pass");
+        if (value.outcome === "pass") expect(value.listedModels).toBeNull();
+        expect(endpoint.requests.map((request) => request.path)).toEqual(["/v1/models"]);
+        await present(endpoint.requests[0]).body.cancelled;
+    }, 5_000);
+
+    test.each([
+        ["a listing that parses, whose read then fails", () => new Response(faultyBody('{"data":[{"id":"gw-model-1"}]}', new Error("connection reset")))],
+        ["a listing with no body", () => new Response(null, { status: 200 })],
+        [
+            "a listing past the bound whose cancel fails",
+            () => new Response(countedBody(['{"data":[{"id":"gw-model-1"}],"pad":"'], 2 * LISTING_BOUND, new Error("the socket is gone")).stream),
+        ],
+    ])("%s reads as no listing, and the probe passes with no ping", async (_name, answer) => {
+        const { doFetch, calls } = routeFetch({ "/models": answer });
+
+        const value = (await probeCredentialSource(GATEWAY, COMMAND_AUTH, "gw-model", doFetch))._unsafeUnwrap();
+
+        expect(value.outcome).toBe("pass");
+        if (value.outcome === "pass") expect(value.listedModels).toBeNull();
+        expect(calls).toHaveLength(1);
     });
 });
 
@@ -751,6 +1045,1591 @@ describe("connection config writes", () => {
         expect(connection.auth).toEqual({ kind: "env", var: "ANTHROPIC_AUTH_TOKEN", scheme: "bearer" });
         // Only the variable NAME is stored — never a resolved token value.
         expect(JSON.stringify(connection)).not.toContain("sk-ant");
+    });
+
+    /** The fields of a saved direct connection that describe its endpoint. No write of the setup sets one. */
+    const DIRECT_TUNING = { contextWindow: 200_000, supportsMultiPartToolContent: true, requestTimeoutMs: 120_000, maxRetries: 3, fallbacks: "off" } as const;
+    const SAME_ENDPOINT = { provider: "anthropic", baseURL: "https://api.anthropic.com/v1" } as const;
+    const SAVED_DIRECT = { mode: "direct", ...SAME_ENDPOINT, auth: { kind: "stored", scheme: "x-api-key" }, ...DIRECT_TUNING } as const;
+    const COMMAND_AUTH = { kind: "command", command: "/opt/mint-token", scheme: "bearer" } as const;
+
+    test("scenario: a write on the endpoint of the saved connection keeps its fields — the tuning fields and each pin stay, and the model pins only an agent with no pin", () => {
+        seedConfig({ telemetry: false, models: { connection: SAVED_DIRECT, agents: { sandbox: "claude-opus-5" } } });
+
+        writeDirectConnection({ ...SAME_ENDPOINT, auth: COMMAND_AUTH }, { model: "claude-sonnet-5", keepPins: true })._unsafeUnwrap();
+
+        expect(readModels()).toEqual({
+            connection: { ...SAVED_DIRECT, auth: COMMAND_AUTH },
+            agents: { sandbox: "claude-opus-5", conversation: "claude-sonnet-5", utility: "claude-sonnet-5" },
+        });
+    });
+
+    test("the answered model of the terminal setup (keepPins false) pins each agent on the same endpoint, and the tuning fields stay", () => {
+        seedConfig({ telemetry: false, models: { connection: SAVED_DIRECT, agents: { sandbox: "claude-opus-5" } } });
+
+        writeDirectConnection({ ...SAME_ENDPOINT, auth: COMMAND_AUTH }, { model: "claude-sonnet-5", keepPins: false })._unsafeUnwrap();
+
+        expect(readModels()).toEqual({
+            connection: { ...SAVED_DIRECT, auth: COMMAND_AUTH },
+            agents: { sandbox: "claude-sonnet-5", conversation: "claude-sonnet-5", utility: "claude-sonnet-5" },
+        });
+    });
+
+    test("a write with no model on the same endpoint keeps the tuning fields and the pins, and its absent credential source drops the saved one", () => {
+        seedConfig({ telemetry: false, models: { connection: SAVED_DIRECT, agents: { sandbox: "claude-opus-5" } } });
+
+        writeDirectConnection(SAME_ENDPOINT)._unsafeUnwrap();
+
+        // An absent `auth` is the env default, thus the stored source that setup removes after the write must go.
+        const { auth: _stored, ...withoutAuth } = SAVED_DIRECT;
+        expect(readModels()).toEqual({ connection: withoutAuth, agents: { sandbox: "claude-opus-5" } });
+    });
+
+    test.each([
+        ["a different base URL", SAVED_DIRECT, { provider: "anthropic", baseURL: "https://gw.corp/v1" }],
+        ["a different provider", SAVED_DIRECT, { provider: "deepseek", baseURL: "https://api.anthropic.com/v1" }],
+        ["a different protocol", SAVED_DIRECT, { ...SAME_ENDPOINT, protocol: "openai-compatible" }],
+        ["a saved cliproxy connection with the same fields", { ...SAVED_DIRECT, mode: "cliproxy" }, SAME_ENDPOINT],
+        [
+            "openai at the OpenAI API with openai-compatible written out, where the implied protocol is openai",
+            { ...SAVED_DIRECT, provider: "openai", baseURL: "https://api.openai.com/v1" },
+            { provider: "openai", baseURL: "https://api.openai.com/v1", protocol: "openai-compatible" },
+        ],
+    ] as const)("scenario: a write on a new endpoint pins each agent — %s gives only the new fields and the model for each agent", (_name, saved, input) => {
+        seedConfig({ telemetry: false, models: { connection: saved, agents: { sandbox: "claude-opus-5" } } });
+
+        writeDirectConnection({ ...input, auth: COMMAND_AUTH }, { model: "gw-model", keepPins: true })._unsafeUnwrap();
+
+        expect(readModels()).toEqual({
+            connection: { mode: "direct", ...input, auth: COMMAND_AUTH },
+            agents: { sandbox: "gw-model", conversation: "gw-model", utility: "gw-model" },
+        });
+    });
+
+    const STORED_AUTH = { kind: "stored", scheme: "x-api-key" } as const;
+    /** A direct connection at a gateway in the form that a person writes: no protocol, and a context window. */
+    const SAVED_GATEWAY = { mode: "direct", provider: "anthropic", baseURL: "https://gw.example/v1", auth: STORED_AUTH, contextWindow: 200_000 } as const;
+    const GATEWAY_PINS = { conversation: "claude-sonnet-5", sandbox: "claude-opus-5", utility: "claude-haiku-5" } as const;
+
+    test.each([
+        ["a base URL with a trailing slash", SAVED_GATEWAY, { provider: "anthropic", baseURL: "https://gw.example/v1/" }],
+        ["the implied protocol written out", SAVED_GATEWAY, { provider: "anthropic", baseURL: "https://gw.example/v1", protocol: "anthropic" }],
+        [
+            "a saved base URL with a trailing slash, written with none",
+            { ...SAVED_GATEWAY, baseURL: "https://gw.example/v1/" },
+            { provider: "anthropic", baseURL: "https://gw.example/v1" },
+        ],
+        [
+            "openai at a gateway with the implied openai-compatible protocol written out",
+            { ...SAVED_GATEWAY, provider: "openai" },
+            { provider: "openai", baseURL: "https://gw.example/v1", protocol: "openai-compatible" },
+        ],
+        [
+            "openai at a gateway saved with openai-compatible, written with no protocol",
+            { ...SAVED_GATEWAY, provider: "openai", protocol: "openai-compatible" },
+            { provider: "openai", baseURL: "https://gw.example/v1" },
+        ],
+    ] as const)(
+        "scenario: a write form of the same endpoint keeps the connection — %s keeps the saved form, the contextWindow, and each pin",
+        (_name, saved, input) => {
+            seedConfig({ telemetry: false, models: { connection: saved, agents: GATEWAY_PINS } });
+
+            writeDirectConnection({ ...input, auth: STORED_AUTH }, { model: "gw-model", keepPins: true })._unsafeUnwrap();
+
+            expect(readModels()).toEqual({ connection: saved, agents: GATEWAY_PINS });
+        },
+    );
+
+    test("a saved direct block on the same endpoint that does not parse is not kept: the write gives a block that resolves with no config error", () => {
+        seedConfig({ telemetry: false, models: { connection: { ...SAVED_GATEWAY, contextWindow: "big" }, agents: GATEWAY_PINS } });
+
+        writeDirectConnection(
+            { provider: "anthropic", baseURL: "https://gw.example/v1", auth: STORED_AUTH },
+            { model: "gw-model", keepPins: true },
+        )._unsafeUnwrap();
+
+        const pinned = { conversation: "gw-model", sandbox: "gw-model", utility: "gw-model" };
+        expect(readModels()).toEqual({
+            connection: { mode: "direct", provider: "anthropic", baseURL: "https://gw.example/v1", auth: STORED_AUTH },
+            agents: pinned,
+        });
+        expect(resolveModelConnection()).toEqual({
+            mode: "direct",
+            provider: "anthropic",
+            baseURL: "https://gw.example/v1",
+            protocol: "anthropic",
+            auth: STORED_AUTH,
+            agents: pinned,
+        });
+    });
+
+    test("a saved cliproxy block that does not parse is not kept: the record of a sign-in gives a block that resolves with no config error", () => {
+        seedConfig({
+            telemetry: false,
+            models: { connection: { mode: "cliproxy", provider: "anthropic", requestTimeoutMs: "slow" }, agents: { utility: "claude-haiku-5" } },
+        });
+
+        recordCliproxyProvider("claude")._unsafeUnwrap();
+
+        expect(readModels()).toEqual({ connection: { mode: "cliproxy", provider: "anthropic" }, agents: { utility: "claude-haiku-5" } });
+        expect(resolveModelConnection()).toEqual({ mode: "cliproxy", provider: "anthropic", agents: { utility: "claude-haiku-5" } });
+    });
+
+    test("a write on the same endpoint keeps a key of the saved direct block that the schema does not declare", () => {
+        seedConfig({ telemetry: false, models: { connection: { ...SAVED_GATEWAY, note: "kept by a person" }, agents: GATEWAY_PINS } });
+
+        writeDirectConnection(
+            { provider: "anthropic", baseURL: "https://gw.example/v1", auth: COMMAND_AUTH },
+            { model: "gw-model", keepPins: true },
+        )._unsafeUnwrap();
+
+        expect(readModels()).toEqual({ connection: { ...SAVED_GATEWAY, note: "kept by a person", auth: COMMAND_AUTH }, agents: GATEWAY_PINS });
+    });
+
+    test("the record of a sign-in keeps a key of the saved cliproxy block that the schema does not declare", () => {
+        const saved = { mode: "cliproxy", provider: "anthropic", requestTimeoutMs: 120_000, note: "kept by a person" };
+        seedConfig({ telemetry: false, models: { connection: saved, agents: { utility: "claude-haiku-5" } } });
+
+        recordCliproxyProvider("openai")._unsafeUnwrap();
+
+        expect(readModels()).toEqual({ connection: { ...saved, provider: "openai" }, agents: { utility: "claude-haiku-5" } });
+    });
+
+    /** The fields of a saved cliproxy connection: each one is about the local proxy, which each provider shares. */
+    const CLIPROXY_TUNING = { requestTimeoutMs: 120_000, maxRetries: 3, fallbacks: "off" } as const;
+
+    test.each([
+        ["the same provider", "claude", "anthropic"],
+        ["a different provider", "openai", "openai"],
+    ] as const)("scenario: a sign-in keeps the fields of a cliproxy connection — a sign-in to %s keeps the timeouts and the pins", (_name, kind, slug) => {
+        seedConfig({
+            telemetry: false,
+            models: { connection: { mode: "cliproxy", provider: "anthropic", ...CLIPROXY_TUNING }, agents: { utility: "claude-haiku-5" } },
+        });
+
+        recordCliproxyProvider(kind)._unsafeUnwrap();
+
+        expect(readModels()).toEqual({ connection: { mode: "cliproxy", provider: slug, ...CLIPROXY_TUNING }, agents: { utility: "claude-haiku-5" } });
+    });
+
+    test("scenario: a sign-in from a direct connection drops the direct model pins — the connection is only the mode and the provider", () => {
+        seedConfig({ telemetry: false, models: { connection: SAVED_DIRECT, agents: { sandbox: "claude-opus-5" }, efforts: { sandbox: "high" } } });
+
+        recordCliproxyProvider("claude")._unsafeUnwrap();
+
+        expect(readModels()).toEqual({ connection: { mode: "cliproxy", provider: "anthropic" }, efforts: { sandbox: "high" } });
+    });
+
+    const ALL_PINS = { conversation: "claude-sonnet-5", sandbox: "claude-opus-5", utility: "claude-sonnet-5" } as const;
+    const STORED_PIN = { model: "claude-sonnet-5", keepPins: true } as const;
+
+    // The route restarts a `ready` server only when the write changed the `models` block, thus each writer gives that fact.
+    test.each([
+        ["the same endpoint, the same source, and a pin for each agent", { connection: SAVED_DIRECT, agents: ALL_PINS }, STORED_AUTH, STORED_PIN],
+        [
+            "a saved block that a person wrote in a different key order",
+            {
+                agents: ALL_PINS,
+                connection: {
+                    auth: { scheme: "x-api-key", kind: "stored" },
+                    ...DIRECT_TUNING,
+                    baseURL: SAME_ENDPOINT.baseURL,
+                    provider: "anthropic",
+                    mode: "direct",
+                },
+            },
+            STORED_AUTH,
+            STORED_PIN,
+        ],
+        [
+            "a write with no source over a saved block with no source: the key `auth` with the value undefined",
+            { connection: { mode: "direct", ...SAME_ENDPOINT } },
+            undefined,
+            undefined,
+        ],
+    ] as const)("writeDirectConnection gives false when the models block keeps each value — %s", (_name, models, auth, pin) => {
+        seedConfig({ telemetry: false, models });
+
+        expect(writeDirectConnection({ ...SAME_ENDPOINT, auth }, pin)._unsafeUnwrap()).toBe(false);
+
+        expect(readModels()).toEqual(models);
+    });
+
+    test.each([
+        [
+            "a new endpoint",
+            { connection: SAVED_DIRECT, agents: ALL_PINS },
+            { provider: "anthropic", baseURL: "https://gw.corp/v1", auth: STORED_AUTH },
+            STORED_PIN,
+        ],
+        ["a different source on the same endpoint", { connection: SAVED_DIRECT, agents: ALL_PINS }, { ...SAME_ENDPOINT, auth: COMMAND_AUTH }, STORED_PIN],
+        [
+            "a pin for an agent with no pin",
+            { connection: SAVED_DIRECT, agents: { sandbox: "claude-opus-5" } },
+            { ...SAME_ENDPOINT, auth: STORED_AUTH },
+            STORED_PIN,
+        ],
+        ["a saved cliproxy connection", { connection: { mode: "cliproxy", provider: "anthropic" } }, { ...SAME_ENDPOINT, auth: STORED_AUTH }, undefined],
+    ] as const)("writeDirectConnection gives true when a value of the models block changes — %s", (_name, models, input, pin) => {
+        seedConfig({ telemetry: false, models });
+
+        expect(writeDirectConnection(input, pin)._unsafeUnwrap()).toBe(true);
+
+        expect(readModels()).not.toEqual(models);
+    });
+
+    test.each([
+        ["the same provider", { connection: { mode: "cliproxy", provider: "anthropic", ...CLIPROXY_TUNING }, agents: { utility: "claude-haiku-5" } }],
+        ["a saved block in a different key order", { connection: { ...CLIPROXY_TUNING, provider: "anthropic", mode: "cliproxy" } }],
+    ] as const)("recordCliproxyProvider gives false when the models block keeps each value — %s", (_name, models) => {
+        seedConfig({ telemetry: false, models });
+
+        expect(recordCliproxyProvider("claude")._unsafeUnwrap()).toBe(false);
+
+        expect(readModels()).toEqual(models);
+    });
+
+    test.each([
+        ["a different provider", { connection: { mode: "cliproxy", provider: "openai" } }],
+        ["a direct connection", { connection: SAVED_DIRECT, agents: ALL_PINS }],
+        ["no models block", undefined],
+    ] as const)("recordCliproxyProvider gives true when a value of the models block changes — %s", (_name, models) => {
+        seedConfig({ telemetry: false, models });
+
+        expect(recordCliproxyProvider("claude")._unsafeUnwrap()).toBe(true);
+
+        expect(readModels()).toEqual({ connection: { mode: "cliproxy", provider: "anthropic" } });
+    });
+});
+
+/**
+ * A credential store in memory: the accounts that a write leaves, and each account that a remove names. `refuseWrite`
+ * rejects each write and changes nothing. `refuseAfterWrite` rejects the first write after it changed the store, as the
+ * Keychain write whose cleanup of the file after it fails.
+ */
+function memoryStore(opts: { refuseWrite?: Error; refuseAfterWrite?: Error; refuseRemove?: Error } = {}): {
+    held: Map<string, string>;
+    removed: string[];
+    store: Pick<SecretStore, "read" | "write" | "remove">;
+} {
+    const held = new Map<string, string>();
+    const removed: string[] = [];
+    let writes = 0;
+    return {
+        held,
+        removed,
+        store: {
+            read: (account) => Promise.resolve(held.get(account)),
+            write: (account, value) => {
+                if (opts.refuseWrite !== undefined) return Promise.reject(opts.refuseWrite);
+                held.set(account, value);
+                writes += 1;
+                if (opts.refuseAfterWrite !== undefined && writes === 1) return Promise.reject(opts.refuseAfterWrite);
+                return Promise.resolve();
+            },
+            remove: (account) => {
+                removed.push(account);
+                if (opts.refuseRemove !== undefined) return Promise.reject(opts.refuseRemove);
+                held.delete(account);
+                return Promise.resolve();
+            },
+        },
+    };
+}
+
+// The write of the setup route of the server: the real probe ladder over a fake endpoint, a store in memory, and the
+// real config.json of the sandbox (data-loss guard first, as in "connection config writes").
+describe("writeProbedDirectConnection", () => {
+    const KEY = "sk-ant-secret-0123456789abcdef";
+    const SEEDED = { telemetry: false, models: { connection: { mode: "cliproxy", provider: "openai" }, agents: { utility: "gpt-5-mini" } } };
+    /** The call of a client that stays, in a server state that permits the change. */
+    const LIVE: ConnectionChangeCall = { signal: new AbortController().signal, refusal: () => null };
+    /** A direct connection whose key is in the store. */
+    const STORED = {
+        telemetry: false,
+        models: {
+            connection: { mode: "direct", provider: "anthropic", baseURL: "https://api.anthropic.com/v1", auth: { kind: "stored", scheme: "x-api-key" } },
+        },
+    };
+
+    beforeEach(() => {
+        assertTestSandbox(env.configPath);
+        rmSync(env.configPath, { force: true });
+    });
+    afterEach(() => {
+        assertTestSandbox(env.configPath);
+        rmSync(env.configPath, { force: true });
+    });
+
+    /** An anthropic key write of `model`, with the given credential. */
+    function keyWrite(over: Partial<DirectConnectionBody> = {}): DirectConnectionBody {
+        return {
+            provider: "anthropic",
+            baseURL: "https://api.anthropic.com/v1",
+            model: "claude-sonnet-5",
+            credential: { kind: "key", key: KEY },
+            ...over,
+        };
+    }
+
+    /** An endpoint whose /models lists the model and whose message ping passes. */
+    function passingEndpoint(): ReturnType<typeof routeFetch> {
+        return routeFetch({
+            "/models": () => Response.json({ data: [{ id: "claude-sonnet-5" }] }),
+            "/messages": () => Response.json({ type: "message" }),
+            "/chat/completions": () => Response.json({ choices: [] }),
+        });
+    }
+
+    /** Each account of the store, with its value parsed as JSON: the store keeps the endpoint with the key. */
+    function heldValues(held: ReadonlyMap<string, string>): [string, unknown][] {
+        return [...held].map(([account, value]) => [account, parsedJson(value, z.json())]);
+    }
+
+    /** The stored value of {@link KEY} on the Anthropic API, as {@link heldValues} gives it. */
+    const STORED_KEY_VALUE = { provider: "anthropic", baseURL: "https://api.anthropic.com/v1", key: KEY } as const;
+
+    test("scenario: a key is stored after the probes pass, and config.json gets the stored source and the pin of each agent, not the key", async () => {
+        seedConfig({ telemetry: false, models: { agents: { utility: "old-model" } } });
+        const endpoint = passingEndpoint();
+        const memory = memoryStore();
+
+        expect(await awaitOk(writeProbedDirectConnection(keyWrite(), LIVE, { doFetch: endpoint.doFetch, store: memory.store }))).toBe(true);
+
+        expect(heldValues(memory.held)).toEqual([[MODEL_KEY_ACCOUNT, STORED_KEY_VALUE]]);
+        expect(memory.removed).toEqual([]);
+        expect(recordOrEmpty(readConfig().models)).toEqual({
+            connection: { mode: "direct", provider: "anthropic", baseURL: "https://api.anthropic.com/v1", auth: { kind: "stored", scheme: "x-api-key" } },
+            agents: { conversation: "claude-sonnet-5", sandbox: "claude-sonnet-5", utility: "claude-sonnet-5" },
+        });
+        expect(readConfig().telemetry).toBe(false);
+        expect(readFileSync(env.configPath, "utf8")).not.toContain(KEY);
+        // The probe and the model ping carried the key that was not stored yet, under the scheme of the anthropic wire.
+        expect(endpoint.calls.map((call) => call.url)).toEqual(["https://api.anthropic.com/v1/models", "https://api.anthropic.com/v1/messages"]);
+        expect(endpoint.calls.map((call) => call.headers.get("x-api-key"))).toEqual([KEY, KEY]);
+    });
+
+    test.each([
+        ["no protocol", keyWrite(), STORED_KEY_VALUE],
+        ["an explicit protocol", keyWrite({ protocol: "openai-compatible" }), { ...STORED_KEY_VALUE, protocol: "openai-compatible" }],
+    ] as const)("the store keeps the endpoint of the write with the key — %s", async (_name, input, stored) => {
+        const memory = memoryStore();
+
+        await awaitOk(writeProbedDirectConnection(input, LIVE, { doFetch: passingEndpoint().doFetch, store: memory.store }));
+
+        expect(heldValues(memory.held)).toEqual([[MODEL_KEY_ACCOUNT, stored]]);
+    });
+
+    test("scenario: a runtime on the old endpoint reads no key of a new endpoint — the value that a write stores gives its key to a source on the endpoint of the write only", async () => {
+        seedConfig(STORED);
+        const memory = memoryStore();
+        const read = (): Promise<string | undefined> => memory.store.read(MODEL_KEY_ACCOUNT);
+
+        await awaitOk(
+            writeProbedDirectConnection(keyWrite({ baseURL: "https://gw.corp/v1" }), LIVE, { doFetch: passingEndpoint().doFetch, store: memory.store }),
+        );
+
+        const auth = { kind: "stored", scheme: "x-api-key" } as const;
+        const onNew = await createCredentialSource(auth, modelKeySourceOpts({ provider: "anthropic", baseURL: "https://gw.corp/v1/" }, read)).get();
+        expect(onNew._unsafeUnwrap()).toEqual({ token: KEY, scheme: "x-api-key" });
+        const onOld = await createCredentialSource(auth, modelKeySourceOpts({ provider: "anthropic", baseURL: "https://api.anthropic.com/v1" }, read)).get();
+        expect(onOld._unsafeUnwrapErr()).toEqual({ type: "stored_key_absent" });
+    });
+
+    test.each([
+        ["the anthropic protocol defaults to x-api-key", keyWrite(), "x-api-key"],
+        ["an openai-compatible endpoint defaults to bearer", keyWrite({ provider: "deepseek", baseURL: "https://api.deepseek.com/v1" }), "bearer"],
+        ["the openai protocol defaults to bearer", keyWrite({ provider: "openai", baseURL: "https://api.openai.com/v1" }), "bearer"],
+        ["an explicit protocol decides the default", keyWrite({ protocol: "openai-compatible" }), "bearer"],
+        ["an explicit scheme wins over the default", keyWrite({ credential: { kind: "key", key: KEY, scheme: "bearer" } }), "bearer"],
+    ] as const)("%s", async (_name, input, scheme) => {
+        const endpoint = passingEndpoint();
+        await awaitOk(writeProbedDirectConnection(input, LIVE, { doFetch: endpoint.doFetch, store: memoryStore().store }));
+
+        expect(recordOrEmpty(recordOrEmpty(readConfig().models).connection).auth).toEqual({ kind: "stored", scheme });
+        const sent = present(endpoint.calls[0]).headers;
+        if (scheme === "bearer") {
+            expect(sent.get("authorization")).toBe(`Bearer ${KEY}`);
+            expect(sent.get("x-api-key")).toBeNull();
+        } else {
+            expect(sent.get("x-api-key")).toBe(KEY);
+            expect(sent.get("authorization")).toBeNull();
+        }
+    });
+
+    test("a model that the credential probe validated is not pinged again", async () => {
+        const endpoint = routeFetch({ "/messages": () => Response.json({ type: "message" }) });
+        await awaitOk(writeProbedDirectConnection(keyWrite(), LIVE, { doFetch: endpoint.doFetch, store: memoryStore().store }));
+        // /models 404, then the ping of the model passes: the probe validated the same model.
+        expect(endpoint.calls.map((call) => call.url)).toEqual(["https://api.anthropic.com/v1/models", "https://api.anthropic.com/v1/messages"]);
+    });
+
+    test.each([
+        ["a 401 on /models", { "/models": () => new Response(null, { status: 401 }) }, "The endpoint rejected the credential (HTTP 401)."],
+        [
+            "a 403 on the ping after /models is absent",
+            { "/models": () => new Response(null, { status: 404 }), "/messages": () => new Response(null, { status: 403 }) },
+            "The endpoint rejected the credential (HTTP 403).",
+        ],
+        [
+            "an inconclusive status (500 on /models, then 500 on the ping)",
+            { "/models": () => new Response("upstream down", { status: 500 }), "/messages": () => new Response("upstream down", { status: 500 }) },
+            "The endpoint answered the credential test with HTTP 500: upstream down",
+        ],
+        [
+            "a model ping that answers model_not_found",
+            {
+                "/models": () => Response.json({ data: [{ id: "claude-sonnet-5" }] }),
+                "/messages": () => Response.json({ error: { code: "model_not_found" } }, { status: 404 }),
+            },
+            'The endpoint did not validate the model "claude-sonnet-5": the endpoint does not serve it',
+        ],
+    ] as const)("scenario: a rejected credential writes nothing — %s", async (_name, routes, reason) => {
+        seedConfig(SEEDED);
+        const before = readFileSync(env.configPath, "utf8");
+        const memory = memoryStore();
+
+        const e = (await writeProbedDirectConnection(keyWrite(), LIVE, { doFetch: routeFetch(routes).doFetch, store: memory.store }))._unsafeUnwrapErr();
+
+        expect(e.type).toBe("rejected");
+        expect(e.message).toContain(reason);
+        expect(e.message).not.toContain(KEY);
+        expect(memory.held.size).toBe(0);
+        expect(memory.removed).toEqual([]);
+        expect(readFileSync(env.configPath, "utf8")).toBe(before);
+    });
+
+    test("scenario: a rejected credential writes nothing — an endpoint that does not answer", async () => {
+        seedConfig(SEEDED);
+        const before = readFileSync(env.configPath, "utf8");
+        const memory = memoryStore();
+        const refused = (): Promise<Response> => Promise.reject(new Error("connect ECONNREFUSED 127.0.0.1:9"));
+
+        const e = (await writeProbedDirectConnection(keyWrite(), LIVE, { doFetch: refused, store: memory.store }))._unsafeUnwrapErr();
+
+        expect(e).toEqual({
+            type: "rejected",
+            message: "Could not reach the endpoint https://api.anthropic.com/v1/models: connect ECONNREFUSED 127.0.0.1:9. Check the endpoint URL.",
+        });
+        expect(memory.held.size).toBe(0);
+        expect(readFileSync(env.configPath, "utf8")).toBe(before);
+    });
+
+    test("scenario: a write that drops the stored key removes it — a helper command after a stored key", async () => {
+        seedConfig(STORED);
+        const endpoint = passingEndpoint();
+        const memory = memoryStore();
+        memory.held.set(MODEL_KEY_ACCOUNT, KEY);
+        // The command prints `tok-cmd`, but its text does not hold that token, thus config.json must not either.
+        const command = "printf 'tok-%s' cmd";
+
+        await awaitOk(
+            writeProbedDirectConnection(keyWrite({ credential: { kind: "command", command, scheme: "bearer" } }), LIVE, {
+                doFetch: endpoint.doFetch,
+                store: memory.store,
+            }),
+        );
+
+        expect(recordOrEmpty(readConfig().models)).toEqual({
+            connection: {
+                mode: "direct",
+                provider: "anthropic",
+                baseURL: "https://api.anthropic.com/v1",
+                auth: { kind: "command", command, scheme: "bearer" },
+            },
+            agents: { conversation: "claude-sonnet-5", sandbox: "claude-sonnet-5", utility: "claude-sonnet-5" },
+        });
+        expect(memory.removed).toEqual([MODEL_KEY_ACCOUNT]);
+        expect(memory.held.size).toBe(0);
+        expect(present(endpoint.calls[0]).headers.get("authorization")).toBe("Bearer tok-cmd");
+        expect(readFileSync(env.configPath, "utf8")).not.toContain("tok-cmd");
+    });
+
+    test("a helper command that gives no token is rejected before any request, and nothing changes", async () => {
+        seedConfig(SEEDED);
+        const before = readFileSync(env.configPath, "utf8");
+        const endpoint = passingEndpoint();
+        const memory = memoryStore();
+
+        const e = (
+            await writeProbedDirectConnection(keyWrite({ credential: { kind: "command", command: "echo boom >&2; exit 3", scheme: "bearer" } }), LIVE, {
+                doFetch: endpoint.doFetch,
+                store: memory.store,
+            })
+        )._unsafeUnwrapErr();
+
+        expect(e.type).toBe("rejected");
+        expect(e.message).toStartWith("The credential command did not produce a token: credential command exited 3");
+        expect(endpoint.calls).toEqual([]);
+        expect(memory.removed).toEqual([]);
+        expect(readFileSync(env.configPath, "utf8")).toBe(before);
+    });
+
+    test("a store that refuses the key gives write_failed, and config.json does not change", async () => {
+        seedConfig(SEEDED);
+        const before = readFileSync(env.configPath, "utf8");
+        const memory = memoryStore({ refuseWrite: new Error("the Keychain is locked") });
+
+        const e = (await writeProbedDirectConnection(keyWrite(), LIVE, { doFetch: passingEndpoint().doFetch, store: memory.store }))._unsafeUnwrapErr();
+
+        expect(e).toEqual({ type: "write_failed", message: "The credential store failed: the Keychain is locked." });
+        expect(readFileSync(env.configPath, "utf8")).toBe(before);
+    });
+
+    /** The stored value of a key of a different endpoint, which a write found in the store. */
+    const PREVIOUS_VALUE = JSON.stringify({ provider: "anthropic", baseURL: "https://gw.corp/v1", key: "sk-gw-old-key" });
+
+    test.each<[string, string | undefined, [string, string][], string[]]>([
+        ["the value of before goes back", PREVIOUS_VALUE, [[MODEL_KEY_ACCOUNT, PREVIOUS_VALUE]], []],
+        ["the store held no value, thus the new value goes", undefined, [], [MODEL_KEY_ACCOUNT]],
+    ])("a store write that rejects after it changed the store gives write_failed and puts the store back — %s", async (_name, previous, held, removed) => {
+        seedConfig(SEEDED);
+        const before = readFileSync(env.configPath, "utf8");
+        const memory = memoryStore({ refuseAfterWrite: new Error("the cleanup of the credentials file failed") });
+        if (previous !== undefined) memory.held.set(MODEL_KEY_ACCOUNT, previous);
+
+        const e = (await writeProbedDirectConnection(keyWrite(), LIVE, { doFetch: passingEndpoint().doFetch, store: memory.store }))._unsafeUnwrapErr();
+
+        expect(e).toEqual({ type: "write_failed", message: "The credential store failed: the cleanup of the credentials file failed." });
+        expect([...memory.held]).toEqual(held);
+        expect(memory.removed).toEqual(removed);
+        expect(readFileSync(env.configPath, "utf8")).toBe(before);
+    });
+
+    test("a store that refuses each write keeps the value of before, and the write gives the reason of the first refusal", async () => {
+        seedConfig(SEEDED);
+        const memory = memoryStore({ refuseWrite: new Error("the Keychain is locked") });
+        memory.held.set(MODEL_KEY_ACCOUNT, PREVIOUS_VALUE);
+
+        const e = (await writeProbedDirectConnection(keyWrite(), LIVE, { doFetch: passingEndpoint().doFetch, store: memory.store }))._unsafeUnwrapErr();
+
+        expect(e).toEqual({ type: "write_failed", message: "The credential store failed: the Keychain is locked." });
+        expect([...memory.held]).toEqual([[MODEL_KEY_ACCOUNT, PREVIOUS_VALUE]]);
+        expect(memory.removed).toEqual([]);
+    });
+
+    test("a config write that fails removes the new key when the store held none", async () => {
+        mkdirSync(dirname(env.configPath), { recursive: true });
+        writeFileSync(env.configPath, "{not json");
+        const memory = memoryStore();
+
+        const e = (await writeProbedDirectConnection(keyWrite(), LIVE, { doFetch: passingEndpoint().doFetch, store: memory.store }))._unsafeUnwrapErr();
+
+        expect(e).toEqual({ type: "write_failed", message: "The model connection could not be saved: config_write_failed." });
+        expect(readFileSync(env.configPath, "utf8")).toBe("{not json");
+        expect(memory.held.size).toBe(0);
+        expect(memory.removed).toEqual([MODEL_KEY_ACCOUNT]);
+    });
+
+    test("a config write that fails puts the old key back", async () => {
+        mkdirSync(dirname(env.configPath), { recursive: true });
+        writeFileSync(env.configPath, "{not json");
+        const memory = memoryStore();
+        memory.held.set(MODEL_KEY_ACCOUNT, "sk-old-key");
+
+        const e = (await writeProbedDirectConnection(keyWrite(), LIVE, { doFetch: passingEndpoint().doFetch, store: memory.store }))._unsafeUnwrapErr();
+
+        expect(e.type).toBe("write_failed");
+        expect([...memory.held]).toEqual([[MODEL_KEY_ACCOUNT, "sk-old-key"]]);
+        expect(memory.removed).toEqual([]);
+    });
+
+    test("a refusal that comes after the store write puts the old key back, and config.json does not change", async () => {
+        seedConfig(STORED);
+        const before = readFileSync(env.configPath, "utf8");
+        const memory = memoryStore();
+        memory.held.set(MODEL_KEY_ACCOUNT, "sk-old-key");
+        const reads = { count: 0 };
+        const call: ConnectionChangeCall = {
+            signal: new AbortController().signal,
+            refusal: () => (++reads.count === 1 ? null : "The model connection cannot change while the server boots. Try again when the boot ends."),
+        };
+
+        const e = (await writeProbedDirectConnection(keyWrite(), call, { doFetch: passingEndpoint().doFetch, store: memory.store }))._unsafeUnwrapErr();
+
+        expect(e).toEqual({ type: "refused", message: "The model connection cannot change while the server boots. Try again when the boot ends." });
+        expect(reads.count).toBe(2);
+        expect([...memory.held]).toEqual([[MODEL_KEY_ACCOUNT, "sk-old-key"]]);
+        expect(readFileSync(env.configPath, "utf8")).toBe(before);
+    });
+
+    test.each([
+        [
+            "an inconclusive body that echoes the key",
+            { "/models": () => new Response(`bad key ${KEY}`, { status: 500 }), "/messages": () => new Response(`bad key ${KEY}`, { status: 500 }) },
+        ],
+        [
+            "a model_not_found body that echoes the key",
+            {
+                "/models": () => Response.json({ data: [{ id: "claude-sonnet-5" }] }),
+                "/messages": () => Response.json({ error: { code: "model_not_found", key: KEY } }, { status: 404 }),
+            },
+        ],
+    ] as const)("a rejected message holds no key: %s", async (_name, routes) => {
+        const e = (await writeProbedDirectConnection(keyWrite(), LIVE, { doFetch: routeFetch(routes).doFetch, store: memoryStore().store }))._unsafeUnwrapErr();
+
+        expect(e.type).toBe("rejected");
+        expect(e.message).toContain("<the credential>");
+        expect(e.message).not.toContain(KEY);
+    });
+
+    test("a rejected message holds no token that a helper command minted", async () => {
+        const echo = routeFetch({
+            "/models": () => new Response("token tok-cmd is not valid", { status: 500 }),
+            "/messages": () => new Response("token tok-cmd is not valid", { status: 500 }),
+        });
+
+        const e = (
+            await writeProbedDirectConnection(keyWrite({ credential: { kind: "command", command: "printf 'tok-%s' cmd", scheme: "bearer" } }), LIVE, {
+                doFetch: echo.doFetch,
+                store: memoryStore().store,
+            })
+        )._unsafeUnwrapErr();
+
+        expect(e).toEqual({ type: "rejected", message: "The endpoint answered the credential test with HTTP 500: token <the credential> is not valid" });
+    });
+
+    const ECHO_PAST_CUT = `${"x".repeat(280)}${KEY}`;
+
+    test.each([
+        [
+            "the credential probe",
+            { "/models": () => new Response(ECHO_PAST_CUT, { status: 500 }), "/messages": () => new Response(ECHO_PAST_CUT, { status: 500 }) },
+            `The endpoint answered the credential test with HTTP 500: ${"x".repeat(280)}<the credential>`,
+        ],
+        [
+            "the model ping",
+            { "/models": () => Response.json({ data: [{ id: "claude-sonnet-5" }] }), "/messages": () => new Response(ECHO_PAST_CUT, { status: 500 }) },
+            `The endpoint did not validate the model "claude-sonnet-5": HTTP 500: ${"x".repeat(280)}<the credential>.`,
+        ],
+    ] as const)(
+        "a rejected message of %s holds no prefix of a key that the error body echoes across the cut of its excerpt",
+        async (_name, routes, message) => {
+            const e = (
+                await writeProbedDirectConnection(keyWrite(), LIVE, { doFetch: routeFetch(routes).doFetch, store: memoryStore().store })
+            )._unsafeUnwrapErr();
+
+            expect(e.message).not.toContain(KEY.slice(0, 20));
+            expect(e).toEqual({ type: "rejected", message });
+        },
+    );
+
+    test.each([
+        [
+            "a read fault inside an echo of the key",
+            KEY,
+            () => new Response(faultyBody(`invalid x-api-key: ${KEY.slice(0, -1)}`, new Error("connection reset")), { status: 500 }),
+            "The endpoint answered the credential test with HTTP 500: invalid x-api-key: ",
+        ],
+        [
+            "the bound of the read inside a key of 8000 characters that the body echoes back to back",
+            LONG_KEY,
+            () => new Response(LONG_KEY.repeat(9), { status: 500 }),
+            "The endpoint answered the credential test with HTTP 500.",
+        ],
+    ] as const)("a rejected message holds no part of the key of 12 characters when the error body ends at %s", async (_name, key, answer, message) => {
+        const endpoint = routeFetch({ "/messages": answer });
+
+        const e = (
+            await writeProbedDirectConnection(keyWrite({ credential: { kind: "key", key } }), LIVE, { doFetch: endpoint.doFetch, store: memoryStore().store })
+        )._unsafeUnwrapErr();
+
+        expect(keyPartIn(e.message, key, 12)).toBeUndefined();
+        expect(e).toEqual({ type: "rejected", message });
+        expect(endpoint.calls.map((call) => call.url)).toEqual(["https://api.anthropic.com/v1/models", "https://api.anthropic.com/v1/messages"]);
+    });
+
+    test("a refusal after the probes gives refused, with no store write and no config write", async () => {
+        seedConfig(SEEDED);
+        const before = readFileSync(env.configPath, "utf8");
+        const memory = memoryStore();
+        const endpoint = passingEndpoint();
+        const requestsAtRefusal: number[] = [];
+        const reason = "The model connection cannot change while the server boots. Try again when the boot ends.";
+        const call: ConnectionChangeCall = {
+            signal: new AbortController().signal,
+            refusal: () => {
+                requestsAtRefusal.push(endpoint.calls.length);
+                return reason;
+            },
+        };
+
+        const e = (await writeProbedDirectConnection(keyWrite(), call, { doFetch: endpoint.doFetch, store: memory.store }))._unsafeUnwrapErr();
+
+        expect(e).toEqual({ type: "refused", message: reason });
+        // The refusal is read one time, after the credential probe and the model ping.
+        expect(requestsAtRefusal).toEqual([2]);
+        expect(memory.held.size).toBe(0);
+        expect(memory.removed).toEqual([]);
+        expect(readFileSync(env.configPath, "utf8")).toBe(before);
+    });
+
+    test("a helper command after a config with no stored key calls no remove", async () => {
+        seedConfig(SEEDED);
+        const memory = memoryStore();
+
+        await awaitOk(
+            writeProbedDirectConnection(keyWrite({ credential: { kind: "command", command: "printf tok", scheme: "bearer" } }), LIVE, {
+                doFetch: passingEndpoint().doFetch,
+                store: memory.store,
+            }),
+        );
+
+        expect(memory.removed).toEqual([]);
+        expect(recordOrEmpty(recordOrEmpty(readConfig().models).connection).auth).toEqual({ kind: "command", command: "printf tok", scheme: "bearer" });
+    });
+
+    test("scenario: a write that drops the stored key removes it — a sibling of the connection that does not parse does not hide the stored key", async () => {
+        seedConfig({ telemetry: false, models: { ...STORED.models, efforts: { conversation: "bogus" } } });
+        const memory = memoryStore();
+        memory.held.set(MODEL_KEY_ACCOUNT, JSON.stringify(STORED_KEY_VALUE));
+
+        await awaitOk(
+            writeProbedDirectConnection(keyWrite({ credential: { kind: "command", command: "printf tok", scheme: "bearer" } }), LIVE, {
+                doFetch: passingEndpoint().doFetch,
+                store: memory.store,
+            }),
+        );
+
+        expect(memory.removed).toEqual([MODEL_KEY_ACCOUNT]);
+        expect(memory.held.size).toBe(0);
+        expect(recordOrEmpty(readConfig().models).efforts).toEqual({ conversation: "bogus" });
+    });
+
+    test.each([
+        ["a stored key is removed", { kind: "stored", scheme: "x-api-key" }, [MODEL_KEY_ACCOUNT], []],
+        [
+            "a command source names no stored key, thus nothing is removed",
+            { kind: "command", command: "old-helper", scheme: "bearer" },
+            [],
+            [MODEL_KEY_ACCOUNT],
+        ],
+    ] as const)(
+        "scenario: a write that drops the stored key removes it — a saved connection that does not parse (no baseURL) is repaired by a helper command write: %s",
+        async (_name, auth, removed, held) => {
+            seedConfig({ telemetry: false, models: { connection: { mode: "direct", auth } } });
+            const memory = memoryStore();
+            memory.held.set(MODEL_KEY_ACCOUNT, JSON.stringify(STORED_KEY_VALUE));
+
+            await awaitOk(
+                writeProbedDirectConnection(keyWrite({ credential: { kind: "command", command: "printf tok", scheme: "bearer" } }), LIVE, {
+                    doFetch: passingEndpoint().doFetch,
+                    store: memory.store,
+                }),
+            );
+
+            expect(memory.removed).toEqual([...removed]);
+            expect([...memory.held.keys()]).toEqual([...held]);
+            expect(recordOrEmpty(readConfig().models).connection).toEqual({
+                mode: "direct",
+                provider: "anthropic",
+                baseURL: "https://api.anthropic.com/v1",
+                auth: { kind: "command", command: "printf tok", scheme: "bearer" },
+            });
+        },
+    );
+
+    /** A fetch that obeys the signal of its request as `fetch` does, over an endpoint that never answers. */
+    function silentEndpoint(): { doFetch: (url: string, init: RequestInit) => Promise<Response>; signals: AbortSignal[] } {
+        const signals: AbortSignal[] = [];
+        return {
+            signals,
+            doFetch: (_url, init) => {
+                const signal = present(init.signal ?? undefined);
+                signals.push(signal);
+                const aborted = (): Error => new Error("The operation was aborted.", { cause: signal.reason });
+                if (signal.aborted) return Promise.reject(aborted());
+                const { promise, reject } = Promise.withResolvers<Response>();
+                signal.addEventListener("abort", () => reject(aborted()), { once: true });
+                return promise;
+            },
+        };
+    }
+
+    test("a signal that aborted before the write rejects it, with no store write and no config write", async () => {
+        seedConfig(SEEDED);
+        const before = readFileSync(env.configPath, "utf8");
+        const memory = memoryStore();
+        const controller = new AbortController();
+        controller.abort();
+
+        const e = (
+            await writeProbedDirectConnection(
+                keyWrite(),
+                { signal: controller.signal, refusal: () => null },
+                { doFetch: silentEndpoint().doFetch, store: memory.store },
+            )
+        )._unsafeUnwrapErr();
+
+        expect(e.type).toBe("rejected");
+        expect(e.message).toStartWith("Could not reach the endpoint https://api.anthropic.com/v1/models: ");
+        expect(e.message).not.toContain(KEY);
+        expect(memory.held.size).toBe(0);
+        expect(readFileSync(env.configPath, "utf8")).toBe(before);
+    });
+
+    test("an abort during a probe that does not answer ends the write as rejected, and writes nothing", async () => {
+        seedConfig(SEEDED);
+        const before = readFileSync(env.configPath, "utf8");
+        const memory = memoryStore();
+        const endpoint = silentEndpoint();
+        const controller = new AbortController();
+
+        const write = writeProbedDirectConnection(
+            keyWrite(),
+            { signal: controller.signal, refusal: () => null },
+            { doFetch: endpoint.doFetch, store: memory.store },
+        );
+        await until(() => endpoint.signals.length === 1);
+        expect(present(endpoint.signals[0]).aborted).toBe(false);
+        controller.abort();
+        const e = (await write)._unsafeUnwrapErr();
+
+        expect(e.type).toBe("rejected");
+        expect(e.message).toStartWith("Could not reach the endpoint https://api.anthropic.com/v1/models: ");
+        expect(memory.held.size).toBe(0);
+        expect(readFileSync(env.configPath, "utf8")).toBe(before);
+    });
+
+    test("the limit of the probes starts after the helper command: a mint of 59 s leaves the probes their whole limit of 90 s", async () => {
+        jest.useFakeTimers();
+        onTestFinished(() => jest.useRealTimers());
+        const folder = mkdtempSync(join(tmpdir(), "inflexa-slow-helper-"));
+        onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
+        // The command writes `started`, then waits for `go`, which the test writes after it moves the clock.
+        const command = `: > '${folder}/started'; while [ ! -e '${folder}/go' ]; do sleep 0.02; done; printf tok-slow`;
+        const endpoint = passingEndpoint();
+        const aborted: boolean[] = [];
+        const doFetch = (url: string, init: RequestInit): Promise<Response> => {
+            // The first probe takes 31.5 s of the clock. With the mint, that is past the 90 s of the probes.
+            if (aborted.length === 0) jest.advanceTimersByTime(31_500);
+            aborted.push(init.signal?.aborted === true);
+            return endpoint.doFetch(url, init);
+        };
+
+        const write = writeProbedDirectConnection(keyWrite({ credential: { kind: "command", command, scheme: "bearer" } }), LIVE, {
+            doFetch,
+            store: memoryStore().store,
+        });
+        await whenExists(join(folder, "started"));
+        // Below the limit of 60 s of the command.
+        jest.advanceTimersByTime(59_000);
+        writeFileSync(join(folder, "go"), "");
+        await awaitOk(write);
+
+        expect(aborted).toEqual([false, false]);
+        expect(present(endpoint.calls[0]).headers.get("authorization")).toBe("Bearer tok-slow");
+    });
+
+    test("a remove of the stored key that fails does not fail the command write", async () => {
+        seedConfig(STORED);
+        const memory = memoryStore({ refuseRemove: new Error("the Keychain is locked") });
+
+        await awaitOk(
+            writeProbedDirectConnection(keyWrite({ credential: { kind: "command", command: "printf tok", scheme: "bearer" } }), LIVE, {
+                doFetch: passingEndpoint().doFetch,
+                store: memory.store,
+            }),
+        );
+
+        expect(memory.removed).toEqual([MODEL_KEY_ACCOUNT]);
+        expect(recordOrEmpty(recordOrEmpty(readConfig().models).connection).auth).toEqual({ kind: "command", command: "printf tok", scheme: "bearer" });
+    });
+
+    /** A direct connection with a stored key and the tuning fields of its endpoint. */
+    const TUNED_CONNECTION = {
+        mode: "direct",
+        provider: "anthropic",
+        baseURL: "https://api.anthropic.com/v1",
+        auth: { kind: "stored", scheme: "x-api-key" },
+        contextWindow: 200_000,
+        requestTimeoutMs: 120_000,
+        maxRetries: 3,
+        fallbacks: "off",
+        supportsMultiPartToolContent: true,
+    } as const;
+
+    test("scenario: a new key for the same connection needs no restart — each value of the models block of config.json stays", async () => {
+        const models = { connection: TUNED_CONNECTION, agents: { conversation: "claude-sonnet-5", sandbox: "claude-opus-5", utility: "claude-sonnet-5" } };
+        seedConfig({ telemetry: false, models });
+        const memory = memoryStore();
+        memory.held.set(MODEL_KEY_ACCOUNT, JSON.stringify({ ...STORED_KEY_VALUE, key: "sk-ant-old-key-0123456789" }));
+
+        expect(await awaitOk(writeProbedDirectConnection(keyWrite(), LIVE, { doFetch: passingEndpoint().doFetch, store: memory.store }))).toBe(false);
+
+        expect(recordOrEmpty(readConfig().models)).toEqual(models);
+        expect(heldValues(memory.held)).toEqual([[MODEL_KEY_ACCOUNT, STORED_KEY_VALUE]]);
+    });
+
+    test("a write on the same endpoint keeps its fields and its pins and gives true for its new pins, and a second write of a new key gives false", async () => {
+        seedConfig({ telemetry: false, models: { connection: TUNED_CONNECTION, agents: { sandbox: "claude-opus-5" } } });
+        const memory = memoryStore();
+        const secondKey = "sk-ant-second-key-0123456789";
+
+        expect(await awaitOk(writeProbedDirectConnection(keyWrite(), LIVE, { doFetch: passingEndpoint().doFetch, store: memory.store }))).toBe(true);
+        expect(recordOrEmpty(readConfig().models)).toEqual({
+            connection: TUNED_CONNECTION,
+            agents: { sandbox: "claude-opus-5", conversation: "claude-sonnet-5", utility: "claude-sonnet-5" },
+        });
+        const first = recordOrEmpty(readConfig().models);
+
+        const second = await awaitOk(
+            writeProbedDirectConnection(keyWrite({ credential: { kind: "key", key: secondKey } }), LIVE, {
+                doFetch: passingEndpoint().doFetch,
+                store: memory.store,
+            }),
+        );
+
+        expect(second).toBe(false);
+        expect(recordOrEmpty(readConfig().models)).toEqual(first);
+        expect(heldValues(memory.held)).toEqual([[MODEL_KEY_ACCOUNT, { ...STORED_KEY_VALUE, key: secondKey }]]);
+    });
+
+    test("scenario: a key is stored after the probes pass — a new endpoint drops the fields of the old endpoint, pins each agent to the model, and gives true", async () => {
+        seedConfig({ telemetry: false, models: { connection: TUNED_CONNECTION, agents: { sandbox: "claude-opus-5" } } });
+
+        const changed = await awaitOk(
+            writeProbedDirectConnection(keyWrite({ baseURL: "https://gw.corp/v1" }), LIVE, { doFetch: passingEndpoint().doFetch, store: memoryStore().store }),
+        );
+
+        expect(changed).toBe(true);
+        expect(recordOrEmpty(readConfig().models)).toEqual({
+            connection: { mode: "direct", provider: "anthropic", baseURL: "https://gw.corp/v1", auth: { kind: "stored", scheme: "x-api-key" } },
+            agents: { sandbox: "claude-sonnet-5", conversation: "claude-sonnet-5", utility: "claude-sonnet-5" },
+        });
+    });
+
+    test("scenario: a failed helper command gives no output in the answer — a command that prints its token to stderr, then exits 3", async () => {
+        seedConfig(SEEDED);
+        const before = readFileSync(env.configPath, "utf8");
+        const endpoint = passingEndpoint();
+        const command = `cat '${helperSecretFile()}' >&2; exit 3`;
+
+        const e = (
+            await writeProbedDirectConnection(keyWrite({ credential: { kind: "command", command, scheme: "bearer" } }), LIVE, {
+                doFetch: endpoint.doFetch,
+                store: memoryStore().store,
+            })
+        )._unsafeUnwrapErr();
+
+        expect(e).toEqual({ type: "rejected", message: `The credential command did not produce a token: credential command exited 3 (${command}).` });
+        expect(e.message).not.toContain("ghs_");
+        expect(endpoint.calls).toEqual([]);
+        expect(readFileSync(env.configPath, "utf8")).toBe(before);
+    });
+
+    test("scenario: a failed helper command gives no output in the answer — an ExecCredential command that prints a raw token", async () => {
+        seedConfig(SEEDED);
+        const before = readFileSync(env.configPath, "utf8");
+        const endpoint = passingEndpoint();
+        const command = `cat '${helperSecretFile()}'`;
+
+        const e = (
+            await writeProbedDirectConnection(keyWrite({ credential: { kind: "command", command, scheme: "bearer", format: "exec-credential" } }), LIVE, {
+                doFetch: endpoint.doFetch,
+                store: memoryStore().store,
+            })
+        )._unsafeUnwrapErr();
+
+        expect(e).toEqual({
+            type: "rejected",
+            message: `The credential command did not produce a token: credential command output is not valid ExecCredential JSON (${command}).`,
+        });
+        for (const part of HELPER_SECRET_PARTS) expect(e.message).not.toContain(part);
+        expect(endpoint.calls).toEqual([]);
+        expect(readFileSync(env.configPath, "utf8")).toBe(before);
+    });
+
+    test("a helper command that prints nothing gives the reason of the credential source, and nothing changes", async () => {
+        seedConfig(SEEDED);
+        const before = readFileSync(env.configPath, "utf8");
+        const endpoint = passingEndpoint();
+
+        const e = (
+            await writeProbedDirectConnection(keyWrite({ credential: { kind: "command", command: "true", scheme: "bearer" } }), LIVE, {
+                doFetch: endpoint.doFetch,
+                store: memoryStore().store,
+            })
+        )._unsafeUnwrapErr();
+
+        expect(e).toEqual({ type: "rejected", message: "The credential command did not produce a token: credential command produced no token (true)." });
+        expect(endpoint.calls).toEqual([]);
+        expect(readFileSync(env.configPath, "utf8")).toBe(before);
+    });
+
+    test("scenario: a helper command that prints past the bound is refused — a helper command that prints on the stdout without end is rejected at the bound of its stdout, before the limit of the write and before any request, and nothing changes", async () => {
+        seedConfig(SEEDED);
+        const before = readFileSync(env.configPath, "utf8");
+        const endpoint = passingEndpoint();
+        const memory = memoryStore();
+        const { loop: command } = endlessLoop();
+
+        const e = (
+            await writeProbedDirectConnection(keyWrite({ credential: { kind: "command", command, scheme: "bearer" } }), LIVE, {
+                doFetch: endpoint.doFetch,
+                store: memory.store,
+            })
+        )._unsafeUnwrapErr();
+
+        expect(e).toEqual({
+            type: "rejected",
+            message: `The credential command did not produce a token: credential command printed more than 64 KiB to stdout (${command}).`,
+        });
+        expect(endpoint.calls).toEqual([]);
+        expect(memory.held.size).toBe(0);
+        expect(memory.removed).toEqual([]);
+        expect(readFileSync(env.configPath, "utf8")).toBe(before);
+    });
+});
+
+// The login core and the sign-in of the server, over a fake engine binary: a shell script that records each call,
+// answers `run` as the login container, `ps` as the engine, and `compose restart` as compose. The proxy config and the
+// auth dir are the real files of the sandbox.
+describe("loginProvider and signInProvider", () => {
+    const AUTH_URL = "https://claude.ai/oauth/authorize?code=true&client_id=9d1c250a&redirect_uri=http%3A%2F%2Flocalhost%3A54545%2Fcallback&state=s1";
+    let dir = "";
+
+    beforeEach(() => {
+        assertTestSandbox(env.configPath);
+        assertTestSandbox(env.cliproxyConfigPath);
+        rmSync(env.configPath, { force: true });
+        dir = mkdtempSync(join(tmpdir(), "inflexa-login-engine-"));
+    });
+    afterEach(() => {
+        jest.useRealTimers();
+        // A call that hangs keeps its process past the end of the test, thus the test ends it.
+        const hung = join(dir, "hang.pid");
+        if (existsSync(hung)) Bun.spawnSync(["kill", "-KILL", readFileSync(hung, "utf8").trim()]);
+        assertTestSandbox(env.configPath);
+        assertTestSandbox(env.cliproxyConfigPath);
+        rmSync(env.configPath, { force: true });
+        rmSync(dirname(env.cliproxyConfigPath), { recursive: true, force: true });
+        rmSync(dir, { recursive: true, force: true });
+    });
+
+    type EngineScript = {
+        /** The shell of the `run` call after the URL lines. */
+        readonly login: string;
+        /** True when `ps` names a running proxy. */
+        readonly proxyRunning?: boolean;
+        /** The exit code of `compose ... restart`. */
+        readonly restartCode?: number;
+        /** True when `ps` fails, as an engine that does not answer. */
+        readonly psFails?: boolean;
+        /** The call that never ends, as an engine that hangs: `ps`, or `compose ... restart`. */
+        readonly hangs?: "ps" | "compose";
+        /** True when the script ignores SIGTERM, thus the kill of an abort cannot end it before its own exit. */
+        readonly ignoreTerm?: boolean;
+        /** True when `rm` fails and removes nothing, as an engine that does not answer. */
+        readonly removeFails?: boolean;
+    };
+
+    /**
+     * A fake engine whose `run` prints the authorization URL two times, then runs `login`. The `run` keeps its pid under
+     * the `--name` of the container, and `rm -f <name>` ends that process with SIGKILL, as the engine removes a running
+     * container. An `rm` with no `-f` refuses, as the engine refuses to remove a running container. Each `rm` first
+     * writes to `removals.txt` whether the process of the container still runs.
+     */
+    function engine(script: EngineScript): ContainerRuntime {
+        const bin = join(dir, "docker");
+        // The call that hangs writes its pid, then the file that `whenExists` waits for.
+        const hang = `echo $$ > '${dir}/hang.pid'; : > '${dir}/hang.started'; exec sleep 60`;
+        writeFileSync(
+            bin,
+            `#!/bin/sh
+${script.ignoreTerm === true ? "trap '' TERM" : ""}
+printf '%s\\n' "$*" >> '${join(dir, "calls.txt")}'
+case "$1" in
+  run)
+    echo $$ > '${dir}/'"$4"'.pid'
+    echo 'CLIProxyAPI Version: 6.1.0, Commit: abc, BuiltAt: 2026-01-01T00:00:00Z'
+    echo 'Visit the following URL to continue authentication:'
+    echo '${AUTH_URL}'
+    echo 'Waiting for the callback at http://localhost:54545/'
+    echo '${AUTH_URL}' >&2
+    ${script.login}
+    ;;
+  rm)
+    if kill -0 "$(cat '${dir}/'"$3"'.pid')" 2>/dev/null; then echo running; else echo exited; fi >> '${join(dir, "removals.txt")}'
+    ${script.removeFails === true ? "echo 'Cannot connect to the Docker daemon' >&2; exit 1" : `[ "$2" = -f ] || { echo 'Error: the container is running' >&2; exit 1; }; kill -KILL "$(cat '${dir}/'"$3"'.pid')"`} ;;
+  ps) ${script.hangs === "ps" ? hang : script.psFails === true ? "echo 'Cannot connect to the Docker daemon' >&2; exit 1" : script.proxyRunning === true ? `echo '${compose.PROXY_CONTAINER_NAME}'` : ":"} ;;
+  compose) ${script.hangs === "compose" ? hang : `[ ${script.restartCode ?? 0} -eq 0 ] || echo 'Error: the restart of the proxy failed' >&2; exit ${script.restartCode ?? 0}`} ;;
+esac
+`,
+        );
+        chmodSync(bin, 0o755);
+        return { ...container.runtimes.docker, bin };
+    }
+
+    /** The state of the process of the container at each `rm`: `running` or `exited`. */
+    function removals(): string[] {
+        const path = join(dir, "removals.txt");
+        return existsSync(path) ? readFileSync(path, "utf8").trimEnd().split("\n") : [];
+    }
+
+    /** The `--name` of the container in one recorded `run` call. */
+    function containerName(call: string): string {
+        const args = call.split(" ");
+        return present(args[args.indexOf("--name") + 1]);
+    }
+
+    /** Each call of the fake engine, as its argument text. */
+    function engineCalls(): string[] {
+        const path = join(dir, "calls.txt");
+        return existsSync(path) ? readFileSync(path, "utf8").trimEnd().split("\n") : [];
+    }
+
+    const CLAUDE_CREDENTIAL = join(env.cliproxyAuthDir, "claude-user@example.com.json");
+    /** A direct connection whose key is in the store, with the pins of a direct endpoint. */
+    const STORED_KEY_CONFIG = {
+        telemetry: false,
+        models: {
+            connection: { mode: "direct", provider: "anthropic", baseURL: "https://api.anthropic.com/v1", auth: { kind: "stored", scheme: "x-api-key" } },
+            agents: { conversation: "claude-direct-1", sandbox: "claude-direct-1", utility: "claude-direct-1" },
+        },
+    };
+    const WRITE_CREDENTIAL = `printf '{"type":"claude","email":"user@example.com"}' > '${CLAUDE_CREDENTIAL}'; exit 0`;
+
+    test("loginProvider calls onAuthorize one time with the URL and the loopback callback, and publishes the port on 127.0.0.1 only", async () => {
+        const authorized: [string, string][] = [];
+
+        await awaitOk(loginProvider(engine({ login: "exit 0" }), "claude", { onAuthorize: (url, callback) => void authorized.push([url, callback.href]) }));
+
+        expect(authorized).toEqual([[AUTH_URL, "http://localhost:54545/"]]);
+        const run = present(engineCalls()[0]);
+        expect(run).toStartWith("run --rm ");
+        expect(run).toContain(" -p 127.0.0.1:54545:54545 ");
+        expect(run).toEndWith(" --claude-login --no-browser");
+    });
+
+    test.each([
+        ["claude", "http://localhost:54545/"],
+        ["openai", "http://localhost:1455/"],
+    ] as const)("the callback of %s is %s", (provider, href) => {
+        expect(providerCallbackUrl(provider).href).toBe(href);
+    });
+
+    test("scenario: a failed login reports its reason — exit code 1 gives an err with the tail of the output", async () => {
+        const e = (
+            await loginProvider(engine({ login: "echo 'error: token exchange failed: invalid_grant' >&2; exit 1" }), "claude", { onAuthorize: () => undefined })
+        )._unsafeUnwrapErr();
+
+        expect(e.message).toStartWith("Claude (Anthropic) login failed (exit code 1).");
+        expect(e.message).toContain("error: token exchange failed: invalid_grant");
+    });
+
+    test("scenario: a client that goes away stops the login — an abort kills the login process and gives an err", async () => {
+        const controller = new AbortController();
+        const started = Date.now();
+
+        const e = (
+            await loginProvider(engine({ login: "exec sleep 30" }), "claude", { onAuthorize: () => controller.abort(), signal: controller.signal })
+        )._unsafeUnwrapErr();
+
+        expect(e).toEqual({ message: "The Claude (Anthropic) login stopped." });
+        // The sleep of 30 s ran in the process that the abort killed.
+        expect(Date.now() - started).toBeLessThan(10_000);
+    });
+
+    test("an abort removes the container by the name of its run, thus a login that ignores SIGTERM still ends", async () => {
+        const controller = new AbortController();
+        const started = Date.now();
+
+        const e = (
+            await loginProvider(engine({ login: "exec sleep 30", ignoreTerm: true }), "claude", {
+                onAuthorize: () => controller.abort(),
+                signal: controller.signal,
+            })
+        )._unsafeUnwrapErr();
+
+        expect(e).toEqual({ message: "The Claude (Anthropic) login stopped." });
+        expect(Date.now() - started).toBeLessThan(10_000);
+        const run = present(engineCalls().find((call) => call.startsWith("run ")));
+        const name = containerName(run);
+        expect(name).toStartWith("inflexa-login-claude-");
+        expect(name.slice("inflexa-login-claude-".length)).toHaveLength(36);
+        // The removal of the abort ends the container, and a second removal follows the exit of the client.
+        expect(engineCalls().filter((call) => call.startsWith("rm "))).toEqual([`rm -f ${name}`, `rm -f ${name}`]);
+        expect(removals()).toEqual(["running", "exited"]);
+    });
+
+    test("an aborted login whose client exited gets `rm -f <name>` again: a removal that failed while the client ran leaves no container", async () => {
+        const controller = new AbortController();
+        const started = Date.now();
+
+        const e = (
+            await loginProvider(engine({ login: "exec sleep 30", ignoreTerm: true, removeFails: true }), "claude", {
+                onAuthorize: () => controller.abort(),
+                signal: controller.signal,
+            })
+        )._unsafeUnwrapErr();
+
+        expect(e).toEqual({ message: "The Claude (Anthropic) login stopped." });
+        // The sleep of 30 s ignores SIGTERM, and the engine removed nothing: only the SIGKILL of the client ends it.
+        expect(Date.now() - started).toBeLessThan(10_000);
+        const name = containerName(present(engineCalls().find((call) => call.startsWith("run "))));
+        expect(engineCalls().filter((call) => call.startsWith("rm "))).toEqual([`rm -f ${name}`, `rm -f ${name}`]);
+        expect(removals()).toEqual(["running", "exited"]);
+    });
+
+    test("a login that fails with no abort calls no removal", async () => {
+        const e = (await loginProvider(engine({ login: "exit 1" }), "claude", { onAuthorize: () => undefined }))._unsafeUnwrapErr();
+
+        expect(e.message).toStartWith("Claude (Anthropic) login failed (exit code 1).");
+        expect(engineCalls().filter((call) => call.startsWith("rm "))).toEqual([]);
+    });
+
+    test("each login names its container anew", async () => {
+        const rt = engine({ login: "exit 0" });
+        await awaitOk(loginProvider(rt, "openai", { onAuthorize: () => undefined }));
+        await awaitOk(loginProvider(rt, "openai", { onAuthorize: () => undefined }));
+
+        const names = engineCalls().map(containerName);
+        expect(names).toHaveLength(2);
+        expect(names.every((name) => name.startsWith("inflexa-login-openai-"))).toBe(true);
+        expect(new Set(names).size).toBe(2);
+    });
+
+    test("a signal that aborted before the start gives an err and runs no login", async () => {
+        const controller = new AbortController();
+        controller.abort();
+
+        const e = (await loginProvider(engine({ login: "exit 0" }), "claude", { onAuthorize: () => undefined, signal: controller.signal }))._unsafeUnwrapErr();
+
+        expect(e).toEqual({ message: "The Claude (Anthropic) login stopped before it started." });
+        expect(engineCalls()).toEqual([]);
+    });
+
+    test("an exit code 0 wins over an abort in the same moment: the login gives ok", async () => {
+        const controller = new AbortController();
+
+        await awaitOk(
+            loginProvider(engine({ login: "exit 0", ignoreTerm: true }), "claude", { onAuthorize: () => controller.abort(), signal: controller.signal }),
+        );
+
+        expect(controller.signal.aborted).toBe(true);
+    });
+
+    test("an exit code 0 with an abort in the same moment still records the cliproxy connection through signInProvider", async () => {
+        seedConfig(STORED_KEY_CONFIG);
+        const controller = new AbortController();
+        const memory = memoryStore();
+        memory.held.set(MODEL_KEY_ACCOUNT, "sk-old");
+
+        await awaitOk(
+            signInProvider(
+                engine({ login: WRITE_CREDENTIAL, ignoreTerm: true }),
+                "claude",
+                { onAuthorize: () => controller.abort(), signal: controller.signal, refusal: () => null },
+                memory.store,
+            ),
+        );
+
+        expect(controller.signal.aborted).toBe(true);
+        expect(recordOrEmpty(readConfig().models).connection).toEqual({ mode: "cliproxy", provider: "anthropic" });
+        expect(memory.removed).toEqual([MODEL_KEY_ACCOUNT]);
+    });
+
+    test("an engine binary that does not exist gives an err that names it, not a throw", async () => {
+        const bin = join(dir, "no-such-docker");
+
+        const e = (await loginProvider({ ...container.runtimes.docker, bin }, "claude", { onAuthorize: () => undefined }))._unsafeUnwrapErr();
+
+        expect(e.message).toStartWith(`The Claude (Anthropic) login could not start ${bin}: `);
+        expect(e.message.length).toBeGreaterThan(`The Claude (Anthropic) login could not start ${bin}: `.length);
+    });
+
+    test("scenario: a sign-in through the server reaches the running proxy — the proxy restarts, and the connection and the cloak are recorded", async () => {
+        seedConfig(STORED_KEY_CONFIG);
+        const memory = memoryStore();
+        memory.held.set(MODEL_KEY_ACCOUNT, "sk-old");
+
+        const changed = await awaitOk(
+            signInProvider(
+                engine({ login: WRITE_CREDENTIAL, proxyRunning: true }),
+                "claude",
+                { onAuthorize: () => undefined, refusal: () => null },
+                memory.store,
+            ),
+        );
+
+        expect(changed).toBe(true);
+        expect(recordOrEmpty(readConfig().models).connection).toEqual({ mode: "cliproxy", provider: "anthropic" });
+        expect(memory.removed).toEqual([MODEL_KEY_ACCOUNT]);
+        expect(memory.held.size).toBe(0);
+        expect(parsedJson(readFileSync(CLAUDE_CREDENTIAL, "utf8"), z.looseObject({ cloak_mode: z.string() })).cloak_mode).toBe("always");
+        expect(engineCalls().filter((call) => call.startsWith("compose "))).toEqual([
+            `compose -f ${env.composeFilePath} restart ${compose.PROXY_CONTAINER_NAME}`,
+        ]);
+    });
+
+    test("a refusal after the login records nothing, keeps the stored key, and restarts no proxy", async () => {
+        seedConfig(STORED_KEY_CONFIG);
+        const before = readFileSync(env.configPath, "utf8");
+        const memory = memoryStore();
+        memory.held.set(MODEL_KEY_ACCOUNT, "sk-old");
+        const reason = "The model connection cannot change while the server boots. Try again when the boot ends.";
+
+        const e = (
+            await signInProvider(
+                engine({ login: WRITE_CREDENTIAL, proxyRunning: true }),
+                "claude",
+                { onAuthorize: () => undefined, refusal: () => reason },
+                memory.store,
+            )
+        )._unsafeUnwrapErr();
+
+        expect(e).toEqual({
+            message: `The Claude (Anthropic) login succeeded, and its credential is saved, but the connection is not recorded: ${reason} Then sign in again.`,
+            changed: false,
+        });
+        expect(readFileSync(env.configPath, "utf8")).toBe(before);
+        expect(memory.removed).toEqual([]);
+        expect(engineCalls().filter((call) => !call.startsWith("run "))).toEqual([]);
+    });
+
+    test("a sign-in records the cliproxy connection before the cloak write, thus a boot that starts while the cloak write waits reads the new connection", async () => {
+        seedConfig(STORED_KEY_CONFIG);
+        const memory = memoryStore();
+        memory.held.set(MODEL_KEY_ACCOUNT, "sk-old");
+        // The login leaves its credential as a FIFO, and a writer opens it. The open waits for the read of the cloak write.
+        // Then the writer copies config.json and gives the credential, thus the copy is the config at the cloak write. A
+        // writer that no read reaches waits forever, thus the test ends it.
+        const atCloak = join(dir, "config-at-cloak.json");
+        const writer = join(dir, `cloak-observer-${randomUUIDv7()}.sh`);
+        writeFileSync(
+            writer,
+            `exec 3>'${CLAUDE_CREDENTIAL}'\ncp '${env.configPath}' '${atCloak}'\nprintf '{"type":"claude","email":"user@example.com"}' >&3\n`,
+        );
+        onTestFinished(() => void Bun.spawnSync(["pkill", "-KILL", "-f", writer]));
+        const login = `mkfifo '${CLAUDE_CREDENTIAL}'; sh '${writer}' </dev/null >/dev/null 2>&1 & exit 0`;
+        // The refusal of a boot that starts during the cloak write.
+        const boot = "The model connection cannot change while the server boots.";
+
+        const changed = await awaitOk(
+            signInProvider(engine({ login }), "claude", { onAuthorize: () => undefined, refusal: () => (existsSync(atCloak) ? boot : null) }, memory.store),
+        );
+
+        expect(recordOrEmpty(parsedJson(readFileSync(atCloak, "utf8"), unknownRecordSchema).models).connection).toEqual({
+            mode: "cliproxy",
+            provider: "anthropic",
+        });
+        expect(changed).toBe(true);
+        expect(recordOrEmpty(readConfig().models)).toEqual({ connection: { mode: "cliproxy", provider: "anthropic" } });
+        expect(parsedJson(readFileSync(CLAUDE_CREDENTIAL, "utf8"), z.looseObject({ cloak_mode: z.string() })).cloak_mode).toBe("always");
+        expect(memory.removed).toEqual([MODEL_KEY_ACCOUNT]);
+    });
+
+    test("a record that fails still sets the cloak of the new credential, keeps the stored key, and gives the reason with changed false and no restart", async () => {
+        seedConfig(STORED_KEY_CONFIG);
+        const before = readFileSync(env.configPath, "utf8");
+        const memory = memoryStore();
+        memory.held.set(MODEL_KEY_ACCOUNT, "sk-old");
+
+        // A folder that takes no new file fails the config write, and the config still reads.
+        const folderMode = statSync(dirname(env.configPath)).mode & 0o777;
+        chmodSync(dirname(env.configPath), 0o500);
+        const signedIn = await signInProvider(
+            engine({ login: WRITE_CREDENTIAL, proxyRunning: true }),
+            "claude",
+            { onAuthorize: () => undefined, refusal: () => null },
+            memory.store,
+        ).finally(() => chmodSync(dirname(env.configPath), folderMode));
+        const e = signedIn._unsafeUnwrapErr();
+
+        expect(parsedJson(readFileSync(CLAUDE_CREDENTIAL, "utf8"), z.looseObject({ cloak_mode: z.string().optional() })).cloak_mode).toBe("always");
+        expect(e).toEqual({
+            message: "The Claude (Anthropic) login succeeded, but the model connection could not be saved: config_write_failed.",
+            changed: false,
+        });
+        expect(readFileSync(env.configPath, "utf8")).toBe(before);
+        expect(memory.removed).toEqual([]);
+        expect(engineCalls().filter((call) => !call.startsWith("run "))).toEqual([]);
+    });
+
+    test("scenario: a write that drops the stored key removes it — a sign-in records the cliproxy connection over a saved connection that does not parse (no baseURL), and removes its stored key", async () => {
+        seedConfig({ telemetry: false, models: { connection: { mode: "direct", auth: { kind: "stored", scheme: "x-api-key" } } } });
+        const memory = memoryStore();
+        memory.held.set(MODEL_KEY_ACCOUNT, "sk-old");
+
+        expect(
+            await awaitOk(signInProvider(engine({ login: WRITE_CREDENTIAL }), "claude", { onAuthorize: () => undefined, refusal: () => null }, memory.store)),
+        ).toBe(true);
+
+        expect(recordOrEmpty(readConfig().models).connection).toEqual({ mode: "cliproxy", provider: "anthropic" });
+        expect(memory.removed).toEqual([MODEL_KEY_ACCOUNT]);
+        expect(memory.held.size).toBe(0);
+    });
+
+    test("a sign-in from a direct connection drops the pins of the direct endpoint", async () => {
+        seedConfig(STORED_KEY_CONFIG);
+
+        await awaitOk(
+            signInProvider(engine({ login: WRITE_CREDENTIAL }), "claude", { onAuthorize: () => undefined, refusal: () => null }, memoryStore().store),
+        );
+
+        expect(recordOrEmpty(readConfig().models)).toEqual({ connection: { mode: "cliproxy", provider: "anthropic" } });
+    });
+
+    test("a sign-in from a cliproxy connection keeps the pins, gives true for the new provider, and calls no remove", async () => {
+        seedConfig({ telemetry: false, models: { connection: { mode: "cliproxy", provider: "openai" }, agents: { utility: "gpt-5-mini" } } });
+        const memory = memoryStore();
+
+        const changed = await awaitOk(
+            signInProvider(engine({ login: WRITE_CREDENTIAL }), "claude", { onAuthorize: () => undefined, refusal: () => null }, memory.store),
+        );
+
+        expect(changed).toBe(true);
+        expect(recordOrEmpty(readConfig().models)).toEqual({ connection: { mode: "cliproxy", provider: "anthropic" }, agents: { utility: "gpt-5-mini" } });
+        expect(memory.removed).toEqual([]);
+    });
+
+    test("a sign-in that records the cliproxy connection of before gives false", async () => {
+        const models = { connection: { mode: "cliproxy", provider: "anthropic", requestTimeoutMs: 120_000 }, agents: { utility: "claude-haiku-5" } };
+        seedConfig({ telemetry: false, models });
+
+        const changed = await awaitOk(
+            signInProvider(engine({ login: WRITE_CREDENTIAL }), "claude", { onAuthorize: () => undefined, refusal: () => null }, memoryStore().store),
+        );
+
+        expect(changed).toBe(false);
+        expect(recordOrEmpty(readConfig().models)).toEqual(models);
+    });
+
+    /** The remedy at the end of each sign-in that saved its login, but whose proxy may still serve the old credential. */
+    const RESTART_REMEDY = "Sign in again to restart the proxy.";
+
+    test("an engine that does not say if the proxy runs gives an err that ends with the remedy, and the connection stays recorded", async () => {
+        const e = (
+            await signInProvider(
+                engine({ login: WRITE_CREDENTIAL, psFails: true }),
+                "claude",
+                { onAuthorize: () => undefined, refusal: () => null },
+                memoryStore().store,
+            )
+        )._unsafeUnwrapErr();
+
+        expect(e.message).toStartWith(
+            "The Claude (Anthropic) login succeeded, but the engine did not say if the proxy runs: Could not read the proxy container state.",
+        );
+        expect(e.message).toContain("Cannot connect to the Docker daemon");
+        expect(e.message).toEndWith(` ${RESTART_REMEDY}`);
+        expect(e.changed).toBe(true);
+        expect(recordOrEmpty(readConfig().models).connection).toEqual({ mode: "cliproxy", provider: "anthropic" });
+        expect(engineCalls().some((call) => call.startsWith("compose "))).toBe(false);
+    });
+
+    /** Each pending microtask, and each microtask that they queue. A clock that the test stops runs no macrotask. */
+    async function drainMicrotasks(): Promise<void> {
+        for (let i = 0; i < 50; i++) await Promise.resolve();
+    }
+
+    /** The pid of the engine call that hangs. */
+    function hungPid(): string {
+        return readFileSync(join(dir, "hang.pid"), "utf8").trim();
+    }
+
+    /** True when a process with `pid` exists. The signal 0 sends nothing. */
+    function processExists(pid: string): boolean {
+        return Bun.spawnSync(["kill", "-0", pid], { stderr: "ignore" }).exitCode === 0;
+    }
+
+    test("scenario: a login that the proxy restart fails — an engine that does not answer if the proxy runs: the limit of an engine query kills its command, and the err ends with the remedy", async () => {
+        jest.useFakeTimers();
+        const settled = { value: false };
+        const rt = engine({ login: WRITE_CREDENTIAL, hangs: "ps" });
+        const signingIn = signInProvider(rt, "claude", { onAuthorize: () => undefined, refusal: () => null }, memoryStore().store).finally(() => {
+            settled.value = true;
+        });
+
+        await whenExists(join(dir, "hang.started"));
+        jest.advanceTimersByTime(container.ENGINE_QUERY_TIMEOUT_MS - 1);
+        await drainMicrotasks();
+        expect(settled.value).toBe(false);
+        expect(processExists(hungPid())).toBe(true);
+        jest.advanceTimersByTime(1);
+        const e = (await signingIn)._unsafeUnwrapErr();
+
+        expect(processExists(hungPid())).toBe(false);
+        expect(e).toEqual({
+            message:
+                "The Claude (Anthropic) login succeeded, but the engine did not say if the proxy runs: Could not read the proxy container state.\n" +
+                `  ${rt.bin} ps --filter name=${compose.PROXY_CONTAINER_NAME} --filter status=running --format {{.Names}} did not end within ${String(container.ENGINE_QUERY_TIMEOUT_MS)} ms. ${RESTART_REMEDY}`,
+            changed: true,
+        });
+        expect(recordOrEmpty(readConfig().models).connection).toEqual({ mode: "cliproxy", provider: "anthropic" });
+        expect(engineCalls().some((call) => call.startsWith("compose "))).toBe(false);
+    });
+
+    test("scenario: a login that the proxy restart fails — a restart that does not end: the limit of 60 s kills its command, and the err ends with the remedy", async () => {
+        jest.useFakeTimers();
+        const settled = { value: false };
+        const rt = engine({ login: WRITE_CREDENTIAL, proxyRunning: true, hangs: "compose" });
+        const signingIn = signInProvider(rt, "claude", { onAuthorize: () => undefined, refusal: () => null }, memoryStore().store).finally(() => {
+            settled.value = true;
+        });
+
+        await whenExists(join(dir, "hang.started"));
+        jest.advanceTimersByTime(59_999);
+        await drainMicrotasks();
+        expect(settled.value).toBe(false);
+        expect(processExists(hungPid())).toBe(true);
+        jest.advanceTimersByTime(1);
+        const e = (await signingIn)._unsafeUnwrapErr();
+
+        expect(processExists(hungPid())).toBe(false);
+        expect(e).toEqual({
+            message:
+                "The Claude (Anthropic) login succeeded, but the proxy did not restart to load it: Failed to restart the proxy container.\n" +
+                `  ${rt.bin} compose -f ${env.composeFilePath} restart ${compose.PROXY_CONTAINER_NAME} did not end within 60000 ms. ${RESTART_REMEDY}`,
+            changed: true,
+        });
+        expect(recordOrEmpty(readConfig().models).connection).toEqual({ mode: "cliproxy", provider: "anthropic" });
+    });
+
+    test("scenario: no running proxy, no restart", async () => {
+        await awaitOk(
+            signInProvider(engine({ login: WRITE_CREDENTIAL }), "claude", { onAuthorize: () => undefined, refusal: () => null }, memoryStore().store),
+        );
+
+        expect(recordOrEmpty(readConfig().models).connection).toEqual({ mode: "cliproxy", provider: "anthropic" });
+        expect(engineCalls().some((call) => call.startsWith("ps "))).toBe(true);
+        expect(engineCalls().some((call) => call.startsWith("compose "))).toBe(false);
+    });
+
+    test("scenario: a login that the proxy restart fails — an err with the reason that ends with the remedy, and the connection stays recorded", async () => {
+        const e = (
+            await signInProvider(
+                engine({ login: WRITE_CREDENTIAL, proxyRunning: true, restartCode: 1 }),
+                "claude",
+                { onAuthorize: () => undefined, refusal: () => null },
+                memoryStore().store,
+            )
+        )._unsafeUnwrapErr();
+
+        expect(e.message).toStartWith(
+            "The Claude (Anthropic) login succeeded, but the proxy did not restart to load it: Failed to restart the proxy container.",
+        );
+        expect(e.message).toContain("Error: the restart of the proxy failed");
+        expect(e.message).toEndWith(` ${RESTART_REMEDY}`);
+        expect(e.changed).toBe(true);
+        expect(recordOrEmpty(readConfig().models).connection).toEqual({ mode: "cliproxy", provider: "anthropic" });
+    });
+
+    test("a failed login changes no connection and keeps the stored key", async () => {
+        seedConfig({ models: { connection: { mode: "direct", provider: "anthropic", baseURL: "https://api.anthropic.com/v1" } } });
+        const before = readFileSync(env.configPath, "utf8");
+        const memory = memoryStore();
+
+        const e = (
+            await signInProvider(engine({ login: "exit 1" }), "openai", { onAuthorize: () => undefined, refusal: () => null }, memory.store)
+        )._unsafeUnwrapErr();
+
+        expect(e.message).toStartWith("OpenAI (Codex/GPT) login failed (exit code 1).");
+        expect(e.changed).toBe(false);
+        expect(readFileSync(env.configPath, "utf8")).toBe(before);
+        expect(memory.removed).toEqual([]);
+        expect(engineCalls().filter((call) => !call.startsWith("run "))).toEqual([]);
     });
 });
 
@@ -1929,6 +3808,59 @@ describe("setup() — batch orchestration", () => {
         expect(JSON.stringify(readConfig())).not.toContain("tok_123");
     });
 
+    test("batch direct writes the connection and the pin of each role in one config write, and keeps its success line", async () => {
+        routeFetch({
+            "/models": () => Response.json({ data: [{ id: "m-1" }] }),
+            "/messages": () => Response.json({ type: "message" }),
+        });
+        const writes = spyOn(configModule, "writeConfig");
+        onTestFinished(() => writes.mockRestore());
+
+        const output = await runSetup(batch({ ...directFlags }));
+
+        expect(process.exitCode).toBe(0);
+        // The first write that holds the direct connection holds the pins too, thus no write leaves the one without the other.
+        const firstDirect = writes.mock.calls
+            .map(([written]) => recordOrEmpty(written.models))
+            .find((written) => recordOrEmpty(written.connection).mode === "direct");
+        expect(present(firstDirect).agents).toEqual({ conversation: "m-1", sandbox: "m-1", utility: "m-1" });
+        expect(output).toContain('Model "m-1" set for all model roles.');
+    });
+
+    /** The text of the setup output with the clack box borders and the line wraps of a note removed. */
+    function boxText(output: string): string {
+        return output
+            .replaceAll("│", " ")
+            .split("\n")
+            .flatMap((line) => line.split(" "))
+            .filter((word) => word !== "")
+            .join(" ");
+    }
+
+    test("the next steps of a direct connection with a command source say that the source supplies the token", async () => {
+        routeFetch({
+            "/models": () => Response.json({ data: [{ id: "m-1" }] }),
+            "/messages": () => Response.json({ type: "message" }),
+        });
+
+        const output = await runSetup(batch({ ...directFlags }));
+
+        expect(process.exitCode).toBe(0);
+        const text = boxText(output);
+        expect(text).toContain("Model connection: direct — the command credential source supplies the token.");
+        expect(text).not.toContain("export INFLEXA_MODEL_API_KEY with your provider key");
+    });
+
+    test("the next steps of a direct connection with no credential source say to export INFLEXA_MODEL_API_KEY", async () => {
+        const { authCommand: _command, authScheme: _scheme, ...keyFlags } = directFlags;
+
+        const output = await runSetup(batch({ ...keyFlags }, { validate: false }));
+
+        expect(process.exitCode).toBe(0);
+        expect(models()?.connection).toEqual({ mode: "direct", provider: "anthropic", baseURL: "https://gw.corp/v1" });
+        expect(boxText(output)).toContain("Model connection: direct — export INFLEXA_MODEL_API_KEY with your provider key.");
+    });
+
     test("a resolver error fails BEFORE any mutation — no config, no proxy config, no step ran", async () => {
         // `--connection direct` under batch without baseURL/provider/model: three upfront errors.
         await runSetup(batch({ connection: "direct" }));
@@ -2538,6 +4470,57 @@ describe("setup() — batch orchestration", () => {
             expect(connection).toBeDefined();
             expect(connection).toHaveProperty("baseURL", "https://gw.corp/v1");
         });
+    });
+
+    // With a key in the environment and no credential source, an interactive direct run has no probe. It lists the models
+    // of the endpoint one time for the pre-fill of the model prompt, through the bound of the probe. The prompt stubs take
+    // the pre-fill, or type `openai` when there is none, thus the pin of the agents shows the pre-fill.
+    describe("the listing that pre-fills the model of an interactive direct run with a key in the environment", () => {
+        let restoreEnv: () => void = () => undefined;
+
+        beforeEach(() => {
+            replaceProperty(process.stdin, "isTTY", true);
+            spies.push(...stubRecordedPrompts([], []));
+            restoreEnv = clearEnvVars(Bun.env, [MODEL_API_KEY_VAR]);
+            Bun.env[MODEL_API_KEY_VAR] = "sk-env-key-0123456789";
+        });
+        afterEach(() => {
+            restoreEnv();
+        });
+
+        /** Run an interactive setup of a direct connection to an openai-compatible gateway, with no model answered. */
+        async function runDirectWithListing(listing: () => Response): Promise<void> {
+            routeFetch({ "/models": listing, "/chat/completions": () => Response.json({ choices: [] }) });
+            await runSetup({
+                auth: false,
+                start: false,
+                force: false,
+                postgres: false,
+                flags: { connection: "direct", baseUrl: "https://gw.corp/v1", provider: "corp-gw", protocol: "openai-compatible" },
+            });
+            expect(process.exitCode).toBe(0);
+            expect(models()?.connection).toEqual({ mode: "direct", provider: "corp-gw", baseURL: "https://gw.corp/v1", protocol: "openai-compatible" });
+        }
+
+        test.each([
+            ["a listing under the bound pre-fills its id", () => Response.json({ data: [{ id: "gw-model-1" }] }), "gw-model-1"],
+            ["a listing of 8 MiB and one byte reads as no listing, thus no pre-fill", () => new Response(listingOf(LISTING_BOUND + 1)), "openai"],
+            ["a listing that does not parse reads as no listing, thus no pre-fill", () => new Response('{"data":[{"name":"gw-model-1"}]}'), "openai"],
+        ])("%s", async (_name, listing, pinned) => {
+            await runDirectWithListing(listing);
+
+            expect(models()?.agents).toEqual({ conversation: pinned, sandbox: pinned, utility: pinned });
+        });
+
+        test("a listing with no end reads as no listing, thus no pre-fill, and the read stops at its bound of 8 MiB", async () => {
+            const body = countedBody(['{"data":[{"id":"gw-model-1"}],"pad":"'], "endless");
+
+            await runDirectWithListing(() => new Response(body.stream));
+
+            expect(models()?.agents).toEqual({ conversation: "openai", sandbox: "openai", utility: "openai" });
+            expect(body.pulled()).toBeLessThanOrEqual(LISTING_BOUND + 2 * COUNTED_BODY_CHUNK);
+            await body.cancelled;
+        }, 10_000);
     });
 
     // THE INVARIANT: every answer this CLI accepts reaches a destination the run can be observed at.

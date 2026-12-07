@@ -39,7 +39,13 @@ import { conversationThread, FIXTURE_ANALYSIS_ID, reportThread } from "../../../
 import { idleBoot } from "../../../test_support/server.ts";
 import type { ServerBoot } from "../../boot.ts";
 import { __resetTurnsForTest, findTurn, hasRunningTurn, refuseNewTurns, startTurn } from "../../turns.ts";
-import { conversationRoutes, DEFAULT_CONVERSATION_ROUTE_OPTS, type ConversationRouteOpts, type ConversationRuntime } from "../conversation.ts";
+import {
+    conversationRoutes,
+    credentialRemedy,
+    DEFAULT_CONVERSATION_ROUTE_OPTS,
+    type ConversationRouteOpts,
+    type ConversationRuntime,
+} from "../conversation.ts";
 import { anyOf } from "../../../test_support/matchers.ts";
 import { present } from "../../../lib/present.ts";
 
@@ -1718,5 +1724,47 @@ describe("the activity time of the analysis", () => {
         expect(foreign.status).toBe(404);
 
         expect(activityAt()).toBe(SEEDED);
+    });
+});
+
+// One case for each credential source of a direct connection, and the cliproxy login. A source that the server reads
+// again on a refused request needs no restart, thus only the environment sources name `inflexa server stop`.
+describe("credentialRemedy", () => {
+    test("a direct connection with no auth names INFLEXA_MODEL_API_KEY and the restart of the server", () => {
+        expect(credentialRemedy({ provider: "anthropic", mode: "direct" })).toEqual({
+            message:
+                "The anthropic endpoint rejected your API key — check INFLEXA_MODEL_API_KEY, then run `inflexa server stop`. The next `inflexa` command starts the server with the new key.",
+            auth: { provider: "anthropic", envVar: "INFLEXA_MODEL_API_KEY" },
+        });
+    });
+
+    test("an env source names its variable as the envVar and in the message", () => {
+        const remedy = credentialRemedy({ provider: "anthropic", mode: "direct", auth: { kind: "env", var: "ANTHROPIC_AUTH_TOKEN", scheme: "bearer" } });
+        expect(remedy.auth).toEqual({ provider: "anthropic", envVar: "ANTHROPIC_AUTH_TOKEN" });
+        expect(remedy.message).toBe(
+            "The anthropic endpoint rejected the token of ANTHROPIC_AUTH_TOKEN — check the variable, then run `inflexa server stop`. The next `inflexa` command starts the server with the new value.",
+        );
+    });
+
+    test("a command source says to check the command, with no restart and no envVar", () => {
+        expect(credentialRemedy({ provider: "openai", mode: "direct", auth: { kind: "command", command: "my-helper", scheme: "bearer" } })).toEqual({
+            message: "The openai endpoint rejected the token of the credential command — check that the command prints a valid token.",
+            auth: { provider: "openai" },
+        });
+    });
+
+    test("scenario: a refused stored key names the write as its remedy — the remedy points at the settings of the AI connection, with no terminal command", () => {
+        const remedy = credentialRemedy({ provider: "anthropic", mode: "direct", auth: { kind: "stored", scheme: "x-api-key" } });
+        expect(remedy).toEqual({
+            message: "The anthropic endpoint rejected the stored key — give a new key in the settings of the AI connection.",
+            auth: { provider: "anthropic" },
+        });
+        expect(remedy.message).not.toContain("`");
+    });
+
+    test("a cliproxy connection names `inflexa up`", () => {
+        const remedy = credentialRemedy({ provider: "anthropic", mode: "cliproxy" });
+        expect(remedy.auth).toEqual({ provider: "anthropic" });
+        expect(remedy.message).toContain("run `inflexa up` in a terminal to sign in again");
     });
 });

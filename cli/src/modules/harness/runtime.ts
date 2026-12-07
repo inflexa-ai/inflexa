@@ -104,7 +104,7 @@ import type { ScriptRuntime } from "@inflexa-ai/harness/tools/script/run-script.
 import { clearAgentSwitch, createSwappableProvider, currentAgentModels, installAgentSwitch, type AgentSelection } from "./agent_switch.ts";
 import { messageOf } from "../../lib/cause.ts";
 import { createFileCatalog } from "../customization/catalog.ts";
-import { createCredentialReader } from "../customization/credentials.ts";
+import { createCredentialReader, modelKeySourceOpts, readModelKeyAccount } from "../customization/credentials.ts";
 import { createMcpOAuthProvider, createMcpTokenStore } from "../customization/mcp_tokens.ts";
 
 // The embedded-harness composition root. Boots lazily on the first profile
@@ -451,6 +451,8 @@ export type BootSeams = {
      * whole chain resolves nothing. Real: {@link resolveModelApiKey}.
      */
     readonly readModelApiKey: (provider: string) => string | undefined;
+    /** The value of the model key account of the credential store ({@link modelKeySourceOpts}). Real: the read of the store. */
+    readonly readStoredModelKey: () => Promise<string | undefined>;
     readonly resolveModel: (apiKey: string) => Promise<Result<string, ChatSetupError>>;
     /** Read the context window of a model, for the provider build to read through {@link probedContextWindow}. Real: {@link probeContextWindow}. */
     readonly probeContextWindow: (model: string) => Promise<ContextWindow>;
@@ -496,6 +498,7 @@ const realSeams: BootSeams = {
     createSandbox: createSandboxClient,
     readKey: readApiKey,
     readModelApiKey: resolveModelApiKey,
+    readStoredModelKey: readModelKeyAccount,
     resolveModel: resolveModelId,
     probeContextWindow: (model) => probeContextWindow(model),
     resolveEmbedding: () => resolveEmbedder(readConfig()),
@@ -586,7 +589,7 @@ export type ChatCredential = { readonly apiKey: string; readonly source?: Creden
  */
 export async function resolveChatCredential(
     connection: ResolvedModelConnection,
-    seams: Pick<BootSeams, "readKey" | "readModelApiKey">,
+    seams: Pick<BootSeams, "readKey" | "readModelApiKey" | "readStoredModelKey">,
 ): Promise<Result<ChatCredential, HarnessBootError>> {
     if (connection.mode === "cliproxy") {
         const keyResult = await seams.readKey();
@@ -595,7 +598,7 @@ export async function resolveChatCredential(
     if (connection.auth !== undefined)
         return ok({
             apiKey: CREDENTIAL_PLACEHOLDER_API_KEY,
-            source: createCredentialSource(connection.auth),
+            source: createCredentialSource(connection.auth, modelKeySourceOpts(connection, seams.readStoredModelKey)),
         });
     const key = seams.readModelApiKey(connection.provider);
     // Name the provider-conventional variable tried alongside the override, so the failure names both env vars.
@@ -755,8 +758,8 @@ function applyCredential(headers: Headers, cred: Credential): void {
  * Build the `fetch` the CLI passes as the harness provider's `config.fetch` when a credential source is
  * configured. Per request it resolves the (cached) credential, rewrites the auth header per scheme, and
  * calls `underlying`. On an HTTP 401 it force-refreshes and retries EXACTLY once; a second 401 or a refresh
- * failure surfaces unchanged. A resolution failure REJECTS the fetch (its throwing contract), which the
- * harness maps to a provider error with the actionable message. `underlying` is injectable for tests.
+ * failure surfaces unchanged. A resolution failure REJECTS the fetch (its throwing contract). The harness logs
+ * the rejection, and the turn gets only the kind of the failure. `underlying` is injectable for tests.
  */
 export function buildAuthInjectingFetch(source: CredentialSource, underlying: InjectingFetch = fetch): InjectingFetch & Pick<typeof fetch, "preconnect"> {
     const attempt = (input: string | URL | Request, init: RequestInit | undefined, cred: Credential): Promise<Response> => {
@@ -768,9 +771,9 @@ export function buildAuthInjectingFetch(source: CredentialSource, underlying: In
     };
     const inject = async (input: string | URL | Request, init: RequestInit | undefined): Promise<Response> => {
         const first = await source.get();
-        // A failed credential resolution can only surface through fetch's throwing contract; the harness's
-        // provider-error mapping wraps it into the chat error path with this actionable message.
-        if (first.isErr()) throw new Error(`model credential unavailable: ${credentialErrorMessage(first.error)}`);
+        // A failed credential resolution can only surface through fetch's throwing contract. The harness logs this
+        // message, thus it holds no output of a helper command.
+        if (first.isErr()) throw new Error(`model credential unavailable: ${credentialErrorMessage(first.error, "hide")}`);
         const response = await attempt(input, init, first.value);
         if (response.status !== 401) return response;
         const refreshed = await source.forceRefresh();

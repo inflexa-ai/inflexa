@@ -7,12 +7,14 @@ import type { Writable } from "node:stream";
 import pkg from "../../../package.json";
 
 import { intro, outro, log, note, spinner as clackSpinner } from "@clack/prompts";
+import { randomUUIDv7 } from "bun";
 import { Result, ResultAsync, ok, err } from "neverthrow";
 import { z } from "zod";
 import type { BootPullProgress, BootStepId } from "../../api/server.ts";
 import type { EngineConflict, PostgresStepId } from "../../api/setup.ts";
 import {
     ensureRuntime,
+    modelConnectionSchema,
     readConfig,
     readConfigForWrite,
     resolveConnectionMode,
@@ -20,6 +22,7 @@ import {
     selectedRuntime,
     writeConfig,
     type BrowserMode,
+    type Config,
     type ConfigError,
     type ModelAuthConfig,
 } from "../../lib/config.ts";
@@ -34,7 +37,10 @@ import {
     type ContainerRuntime,
     type EngineCapacity,
     type DetectedExecutor,
+    capture,
+    ENGINE_QUERY_TIMEOUT_MS,
 } from "../../lib/container.ts";
+import { readPrefix } from "../../lib/bytes.ts";
 import {
     anthropicAuthTokenSet,
     browserEnvValue,
@@ -54,6 +60,10 @@ import { select, promptText, promptTextOptional, confirm, stdinIsTTY } from "../
 import { recordOrEmpty, unknownRecordSchema } from "../../lib/json_record.ts";
 import { isAsciiDigits, trimTrailing, withoutSuffix } from "../../lib/text.ts";
 import { isMember } from "../../lib/types.ts";
+import type { DirectConnectionBody } from "../../api/setup.ts";
+import { createCredentialStore, MODEL_KEY_ACCOUNT, modelKeySourceOpts, modelKeyValue } from "../customization/credentials.ts";
+import type { SecretStore } from "../customization/secret_store.ts";
+import { getLogger } from "../../lib/log.ts";
 import { acceptPastedCallbacks, deliverCallback, pasteCallbackHint } from "../../lib/oauth_callback.ts";
 import { isWsl, noDisplayReason, sshForwardCommand, type DisplayFacts } from "../../lib/open_external.ts";
 import {
@@ -63,6 +73,7 @@ import {
     ENGINE_MEMORY_RESERVE_GB,
     resolveHarnessConfig,
     resolveModelConnection,
+    sameDirectEndpoint,
     writeAgentModel,
     type AgentName,
     type ResolvedModelConnection,
@@ -1007,7 +1018,7 @@ export async function setup(options: SetupOptions): Promise<void> {
             // minted token or the static env key) is already in hand, so there is no reason for a rejected
             // id to cost the operator a written connection. Validating after the write would strand a
             // connection-without-model on a failed run, booting into exactly the `model_required` state the
-            // batch model requirement exists to prevent. The persist follows the write below.
+            // batch model requirement exists to prevent. The pin lands in the same write as the connection below.
             const modelAnswer = answerOf(answered.model);
             if (modelAnswer.answered) {
                 const validated = await validateAnsweredDirectModel(direct, modelAnswer.value, credentialProbe, validate);
@@ -1018,7 +1029,9 @@ export async function setup(options: SetupOptions): Promise<void> {
                 }
             }
 
-            const writeErr = writeDirectConnection(direct).match(
+            const replacesStoredKey = configuredStoredKey();
+            // The validated model answer lands in the same write as its connection, thus a failed write strands neither.
+            const writeErr = writeDirectConnection(direct, modelAnswer.answered ? { model: modelAnswer.value, keepPins: false } : undefined).match(
                 () => null,
                 (e) => e,
             );
@@ -1028,17 +1041,12 @@ export async function setup(options: SetupOptions): Promise<void> {
                 return;
             }
             log.success("Saved the direct model connection.");
+            // Setup never writes the `stored` kind, thus a key that a client stored has no reader after this write.
+            if (replacesStoredKey) await removeStoredModelKey(createCredentialStore());
             if (direct.auth !== undefined) {
                 // A configured credential source supersedes the static key entirely: tell the user what is
                 // stored (name/command + scheme, never the token).
-                note(
-                    direct.auth.kind === "command"
-                        ? `Minting the model token with a credential command, sent as ${direct.auth.scheme}.\n` +
-                              "Only the command and scheme are stored — the token value is never written to config."
-                        : `Reading the model token from ${direct.auth.var}, sent as ${direct.auth.scheme}.\n` +
-                              "Only the variable name and scheme are stored — the token value is never written to config.",
-                    "Model credential source",
-                );
+                note(credentialSourceNote(direct.auth), "Model credential source");
             } else {
                 // Tailor the key guidance to what is actually resolvable now: an adopted ecosystem env already
                 // carries the key (ANTHROPIC_API_KEY/OPENAI_API_KEY), so tell the user it is being read rather
@@ -1059,19 +1067,10 @@ export async function setup(options: SetupOptions): Promise<void> {
                 );
             }
 
-            // The validated answer lands only now, after the connection it belongs to. An unanswered id on
-            // a run that may prompt takes the wizard's collect-and-re-prompt loop instead, which keeps its
+            // An unanswered id on a run that may prompt takes the wizard's collect-and-re-prompt loop, which keeps its
             // own ordering: a prompt can re-ask, so nothing there is stranded by a rejection.
             if (modelAnswer.answered) {
-                const persisted = persistAnsweredDirectModel(modelAnswer.value).match(
-                    () => null,
-                    (e) => e,
-                );
-                if (persisted) {
-                    log.error(persisted.message);
-                    process.exitCode = 1;
-                    return;
-                }
+                log.success(`Model "${modelAnswer.value}" set for all model roles.`);
             } else if (canPrompt) {
                 await collectDirectModelAtSetup(direct, credentialProbe);
             }
@@ -1599,7 +1598,7 @@ function answeredFields(block: Readonly<Record<string, unknown>> | undefined): [
  * generate THIS run's compose file, independent of what was persisted.
  *
  * A failed WRITE is fatal once any field was ANSWERED, and a warning otherwise. The asymmetry is the same
- * one {@link persistAnsweredDirectModel} draws: an answer that did not land leaves the client holding
+ * one the answered direct model draws: an answer that did not land leaves the client holding
  * something other than what was declared, with nothing in a scripted run to read the warning — while an
  * unanswered run's values are the prompted or already-resolved defaults, which this run's compose file
  * uses either way, so aborting would cost a working provision to report nothing new.
@@ -1830,7 +1829,13 @@ function printNextSteps(options: SetupOptions, conn: PostgresConnection, mode: C
     if (mode === "cliproxy") {
         lines.push(`Proxy: ${env.cliproxyBaseUrl}`);
     } else {
-        lines.push(`Model connection: direct — export ${MODEL_API_KEY_VAR} with your provider key.`);
+        // A configured credential source supplies the token, thus the key export is advice only for a connection without one.
+        const connection = resolveModelConnection();
+        lines.push(
+            connection.mode === "direct" && connection.auth !== undefined
+                ? `Model connection: direct — the ${connection.auth.kind} credential source supplies the token.`
+                : `Model connection: direct — export ${MODEL_API_KEY_VAR} with your provider key.`,
+        );
     }
     if (options.postgres && options.start) {
         lines.push(`Postgres: postgres://${conn.user}:***@${conn.host}:${conn.port}/${conn.database}`);
@@ -2154,28 +2159,61 @@ type DirectConnectionInput = {
 };
 
 /**
+ * The model of a direct write. It pins each agent to `model`. With `keepPins`, an agent that has a pin on the same
+ * endpoint keeps it, and only an agent with no pin gets `model`: the server write takes one model, and a new key must not
+ * replace the model that a person chose for one agent.
+ */
+export type DirectModelPin = { readonly model: string; readonly keepPins: boolean };
+
+/**
  * Persist a direct-mode model connection. Spread-preserving: keeps every other config key and every
  * other key inside the `models` block (e.g. the `agents` overrides), rewriting only `connection`. No token
  * is EVER written here — the static key comes from {@link MODEL_API_KEY_VAR} at provider construction, and a
- * configured `auth` block persists only the non-secret variable name / command string / scheme.
+ * configured `auth` block persists only the non-secret variable name / command string / scheme. A `pin` lands in the
+ * same write, thus a failed write leaves neither half.
+ *
+ * On the endpoint of a saved connection that parses ({@link sameDirectEndpoint}), the write changes only the credential
+ * source: the saved form of the endpoint and each other field, for example the context window and the timeouts,
+ * describe that endpoint. A saved block that does not parse is not kept, thus the write repairs it. A pin of a
+ * different endpoint names a model of that endpoint, thus a new endpoint gets the pin of each agent. Gives whether the
+ * write changed a value of the `models` block.
  */
-export function writeDirectConnection(input: DirectConnectionInput): Result<void, ConfigError> {
+export function writeDirectConnection(input: DirectConnectionInput, pin?: DirectModelPin): Result<boolean, ConfigError> {
     const read = readConfigForWrite();
     if (read.isErr()) return err(read.error);
     const config = read.value;
     // `config.models` is `unknown` in lib/config.ts (validated downstream by resolveModelConnection),
     // so spread it as a plain record to preserve sibling keys this write does not manage.
     const models = recordOrEmpty(config.models);
-    const connection = {
-        mode: "direct",
-        provider: input.provider,
-        baseURL: input.baseURL,
-        // An absent `protocol` has no JSON form, thus the file omits it and the resolver implies it from the provider.
-        protocol: input.protocol,
-        // The credential source is token-free by construction (setup only ever attaches a {kind, var|command, scheme}).
-        auth: input.auth,
-    };
-    return writeConfig({ ...config, models: { ...models, connection } });
+    const saved = modelConnectionSchema.safeParse(models.connection);
+    // The parse decides; the raw block is kept, because the parse drops a key that the schema does not declare.
+    const kept = saved.success && saved.data.mode === "direct" && sameDirectEndpoint(saved.data, input) ? recordOrEmpty(models.connection) : null;
+    // The credential source is token-free by construction (setup only ever attaches a {kind, var|command, scheme}).
+    const connection =
+        kept !== null
+            ? { ...kept, auth: input.auth }
+            : {
+                  mode: "direct",
+                  provider: input.provider,
+                  baseURL: input.baseURL,
+                  // An absent `protocol` has no JSON form, thus the file omits it and the resolver implies it from the provider.
+                  protocol: input.protocol,
+                  auth: input.auth,
+              };
+    if (pin === undefined) return writeModels(config, models, { ...models, connection });
+    const pins = recordOrEmpty(models.agents);
+    const pinned = AGENT_NAMES.filter((agent) => !(pin.keepPins && kept !== null && typeof pins[agent] === "string"));
+    const agents = { ...pins, ...Object.fromEntries(pinned.map((agent) => [agent, pin.model])) };
+    return writeModels(config, models, { ...models, connection, agents });
+}
+
+/**
+ * Write `next` as the `models` block of `config`, and give whether a value changed. The compare runs in the same
+ * synchronous step as the write, thus a change of a different writer before it does not count.
+ */
+function writeModels(config: Config, saved: Record<string, unknown>, next: Record<string, unknown>): Result<boolean, ConfigError> {
+    // Not strict: the order of the keys and a key whose value is `undefined` have no JSON meaning.
+    return writeConfig({ ...config, models: next }).map(() => !Bun.deepEquals(saved, next));
 }
 
 // --- credential-source auth (direct mode) ----------------------------------
@@ -2379,6 +2417,12 @@ function isModelNotFoundBody(text: string): boolean {
     return type === "not_found_error" && typeof message === "string" && message.toLowerCase().includes("model");
 }
 
+/** The most of an error answer that a probe reads: the excerpt shows 300 characters. */
+const ERROR_BODY_MAX_BYTES = 64 * 1024;
+
+/** The most of a `/models` listing that a probe reads. A listing with descriptions of some hundred models is about 1 MiB. */
+const LISTING_BODY_MAX_BYTES = 8 * 1024 * 1024;
+
 /**
  * The authoritative probe rung: a `max_tokens: 1` message POST shaped by the connection's protocol —
  * the one request that tests a NECESSARY condition of the connection (an endpoint that cannot serve it
@@ -2408,7 +2452,12 @@ export async function pingMessagesEndpoint(
     }
     if (response.ok) return { kind: "pass" };
     if (response.status === 401 || response.status === 403) return { kind: "auth_rejected", status: response.status };
-    const excerpt = (await response.text().catch(() => "")).slice(0, 300);
+    // An endpoint can echo the token that it refused, and the excerpt goes into an answer of the server. The 300-character
+    // cut comes after the replace, because a cut copy no longer matches the token. A body that the bound or a read fault
+    // cut can end inside a copy of the token, thus such a body also loses the characters at its end that can hold one.
+    const body = await readPrefix(response.body, ERROR_BODY_MAX_BYTES);
+    const replaced = body.text.replaceAll(cred.token, "<the credential>");
+    const excerpt = (body.end === "whole" ? replaced : replaced.slice(0, Math.max(0, replaced.length - (cred.token.length - 1)))).slice(0, 300);
     if (isModelNotFoundBody(excerpt)) return { kind: "model_not_found", excerpt };
     return { kind: "ambiguous", status: response.status, excerpt };
 }
@@ -2429,54 +2478,81 @@ export async function pingMessagesEndpoint(
  * `doFetch` is injectable for tests; production uses global `fetch`.
  */
 export async function probeCredentialSource(
-    baseURL: string,
-    protocol: ModelWireProtocol,
+    direct: DirectConnectionInput,
     auth: ModelAuthConfig,
     pingModel: string,
     doFetch: (url: string, init: RequestInit) => Promise<Response> = fetch,
 ): Promise<Result<CredentialProbeResult, CredentialProbeError>> {
-    const cred = await createCredentialSource(auth).get();
+    const cred = await createCredentialSource(auth, modelKeySourceOpts(direct)).get();
     if (cred.isErr()) {
         return err({
-            message: `The credential ${auth.kind === "command" ? "command" : "source"} did not produce a token: ${credentialErrorMessage(cred.error)}.`,
+            message: `The credential ${auth.kind === "command" ? "command" : "source"} did not produce a token: ${credentialErrorMessage(cred.error, "show")}.`,
         });
     }
+    return probeCredential(direct.baseURL, effectiveProtocol(direct), cred.value, pingModel, doFetch);
+}
+
+/** The probe ladder of {@link probeCredentialSource} for a credential that is already resolved, for example a key that is not stored yet. */
+async function probeCredential(
+    baseURL: string,
+    protocol: ModelWireProtocol,
+    credential: Credential,
+    pingModel: string,
+    doFetch: (url: string, init: RequestInit) => Promise<Response>,
+): Promise<Result<CredentialProbeResult, CredentialProbeError>> {
     const rejected = (status: number): CredentialProbeError => ({
-        message: `The endpoint rejected the credential (HTTP ${status}). Check the ${cred.value.scheme} scheme and that the source mints a valid token for ${baseURL}.`,
+        message: `The endpoint rejected the credential (HTTP ${status}). Check the ${credential.scheme} scheme and that the source mints a valid token for ${baseURL}.`,
     });
 
     const url = `${trimTrailing(baseURL, "/")}/models`;
     let response: Response;
     try {
-        response = await doFetch(url, { method: "GET", headers: wireHeaders(cred.value, protocol) });
+        response = await doFetch(url, { method: "GET", headers: wireHeaders(credential, protocol) });
     } catch (cause) {
         return err({ message: `Could not reach the endpoint ${url}: ${messageOf(cause)}. Check the endpoint URL.` });
     }
     if (response.status === 401 || response.status === 403) return err(rejected(response.status));
     if (response.ok) {
-        // A listing that answers but does not parse still validated the credential — the ids are a bonus.
-        let listedModels: ModelCandidate[] | null;
-        try {
-            const parsed = probeModelsSchema.safeParse(await response.json());
-            listedModels = parsed.success ? listedCandidates(parsed.data.data) : null;
-        } catch {
-            listedModels = null;
-        }
-        return ok({ outcome: "pass", listedModels, validatedModel: null, cred: cred.value });
+        // A listing that answers but does not parse, or passes the bound, still validated the credential — the ids are a bonus.
+        const body = await readPrefix(response.body, LISTING_BODY_MAX_BYTES);
+        const parsed = body.end === "whole" ? JSON.parseWith(body.text, probeModelsSchema) : null; // endpoint listing
+        return ok({ outcome: "pass", listedModels: parsed === null ? null : listedCandidates(parsed.data), validatedModel: null, cred: credential });
     }
 
-    const ping = await pingMessagesEndpoint(baseURL, protocol, cred.value, pingModel, doFetch);
+    const ping = await pingMessagesEndpoint(baseURL, protocol, credential, pingModel, doFetch);
     switch (ping.kind) {
         case "pass":
-            return ok({ outcome: "pass", listedModels: null, validatedModel: pingModel, cred: cred.value });
+            return ok({ outcome: "pass", listedModels: null, validatedModel: pingModel, cred: credential });
         case "model_not_found":
-            return ok({ outcome: "pass", listedModels: null, validatedModel: null, cred: cred.value });
+            return ok({ outcome: "pass", listedModels: null, validatedModel: null, cred: credential });
         case "auth_rejected":
             return err(rejected(ping.status));
         case "unreachable":
             return err({ message: `Could not reach the endpoint ${ping.url}: ${ping.detail}. Check the endpoint URL.` });
         case "ambiguous":
-            return ok({ outcome: "ambiguous", status: ping.status, excerpt: ping.excerpt, cred: cred.value });
+            return ok({ outcome: "ambiguous", status: ping.status, excerpt: ping.excerpt, cred: credential });
+    }
+}
+
+/** What setup tells the user about a saved credential source: where the token comes from, and that no token is in the config. */
+function credentialSourceNote(auth: ModelAuthConfig): string {
+    switch (auth.kind) {
+        case "command":
+            return (
+                `Minting the model token with a credential command, sent as ${auth.scheme}.\n` +
+                "Only the command and scheme are stored — the token value is never written to config."
+            );
+        case "env":
+            return (
+                `Reading the model token from ${auth.var}, sent as ${auth.scheme}.\n` +
+                "Only the variable name and scheme are stored — the token value is never written to config."
+            );
+        case "stored":
+            return `Reading the model key from the credential store, sent as ${auth.scheme}.\nThe key is never written to config.`;
+        default: {
+            const exhaustive: never = auth;
+            throw new Error(`unhandled credential source: ${JSON.stringify(exhaustive)}`);
+        }
     }
 }
 
@@ -2520,19 +2596,14 @@ async function validateAnsweredCredentialSource(
     // provider-conventional guess the interactive offer falls back to — and when it passes, the model
     // step below inherits the verdict instead of spending a second token on the same fact.
     const pingModel = answeredModel ?? conventionalDefaultModel(direct.provider) ?? conventionalDefaultModel("anthropic") ?? "unknown";
-    const probe = await probeCredentialSource(direct.baseURL, effectiveProtocol(direct), auth, pingModel);
+    const probe = await probeCredentialSource(direct, auth, pingModel);
     if (probe.isErr()) {
         s.error("Credential source validation failed");
         return err(new ProxyError(`${probe.error.message}\n  ${VALIDATION_ESCAPE}`));
     }
     if (probe.value.outcome === "ambiguous") {
         s.error("Credential source validation was inconclusive");
-        return err(
-            new ProxyError(
-                `The endpoint answered the credential test with HTTP ${probe.value.status}${probe.value.excerpt !== "" ? `:\n  ${probe.value.excerpt}` : "."}\n` +
-                    `  ${VALIDATION_ESCAPE}`,
-            ),
-        );
+        return err(new ProxyError(`${ambiguousCredentialMessage(probe.value.status, probe.value.excerpt, ":\n  ")}\n  ${VALIDATION_ESCAPE}`));
     }
     s.stop("Credential source validated");
     return ok(probe.value);
@@ -2614,7 +2685,7 @@ async function offerCredentialSource(
     // entry — the table stays the single home of conventional ids; the literal is an unreachable
     // backstop for the type system, not a real guess.
     const pingModel = conventionalDefaultModel(direct.provider) ?? conventionalDefaultModel("anthropic") ?? "unknown";
-    const probe = await probeCredentialSource(direct.baseURL, effectiveProtocol(direct), auth, pingModel);
+    const probe = await probeCredentialSource(direct, auth, pingModel);
     if (probe.isErr()) {
         s.error("Credential source validation failed");
         log.error(probe.error.message);
@@ -2711,8 +2782,9 @@ async function fetchDirectListing(baseURL: string, protocol: ModelWireProtocol, 
     try {
         const response = await fetch(`${trimTrailing(baseURL, "/")}/models`, { method: "GET", headers: wireHeaders(cred, protocol) });
         if (!response.ok) return null;
-        const parsed = probeModelsSchema.safeParse(await response.json());
-        return parsed.success ? listedCandidates(parsed.data.data) : null;
+        const body = await readPrefix(response.body, LISTING_BODY_MAX_BYTES);
+        const parsed = body.end === "whole" ? JSON.parseWith(body.text, probeModelsSchema) : null; // endpoint listing
+        return parsed === null ? null : listedCandidates(parsed.data);
     } catch {
         return null;
     }
@@ -2845,7 +2917,7 @@ async function validateAnsweredDirectModel(
         const outcome = await pingMessagesEndpoint(direct.baseURL, protocol, cred, model);
         if (outcome.kind !== "pass") {
             s.error(`Could not validate "${model}"`);
-            return err(new ProxyError(`The endpoint did not validate the model "${model}": ${directModelValidationDetail(outcome)}.\n  ${VALIDATION_ESCAPE}`));
+            return err(new ProxyError(`${modelRejectedMessage(model, outcome)}\n  ${VALIDATION_ESCAPE}`));
         }
         s.stop(`Model "${model}" validated`);
     }
@@ -2853,19 +2925,151 @@ async function validateAnsweredDirectModel(
 }
 
 /**
- * Pin a VALIDATED direct model answer to BOTH agents — the write half of the answered-model path, run
- * only after {@link validateAnsweredDirectModel} passed and the connection it belongs to was persisted.
- *
- * A failed write fails the run rather than warning (as the interactive loop does): an answer that did not
- * land leaves the client pinned to something other than what was declared, and a scripted run has no
- * reader to notice a warning.
+ * The answer of an endpoint to a credential test that is neither a pass nor a rejection: an answer has nobody to ask,
+ * thus it fails. `excerptLead` goes before a body excerpt: the terminal puts the excerpt on its own indented line.
  */
-function persistAnsweredDirectModel(model: string): Result<void, ProxyError> {
-    return writeBothAgents(model)
-        .map(() => {
-            log.success(`Model "${model}" set for all model roles.`);
-        })
-        .mapErr((e) => new ProxyError(`Could not save the model selection: ${e.type}.`));
+function ambiguousCredentialMessage(status: number, excerpt: string, excerptLead: string): string {
+    return `The endpoint answered the credential test with HTTP ${status}${excerpt !== "" ? `${excerptLead}${excerpt}` : "."}`;
+}
+
+/** Why an answered model did not pass its message ping. */
+function modelRejectedMessage(model: string, outcome: Exclude<MessagePingOutcome, { kind: "pass" }>): string {
+    return `The endpoint did not validate the model "${model}": ${directModelValidationDetail(outcome)}.`;
+}
+
+/**
+ * Why a direct write changed nothing: a probe did not pass, the server state refused the change before the first
+ * write, or the store or the config refused the write.
+ */
+export type DirectWriteError =
+    | { readonly type: "rejected"; readonly message: string }
+    | { readonly type: "refused"; readonly message: string }
+    | { readonly type: "write_failed"; readonly message: string };
+
+/** The network and the credential store of {@link writeProbedDirectConnection}. Tests replace each one. */
+export type DirectWriteOpts = {
+    readonly doFetch: (url: string, init: RequestInit) => Promise<Response>;
+    readonly store: Pick<SecretStore, "read" | "write" | "remove">;
+};
+
+const DEFAULT_DIRECT_WRITE_OPTS: DirectWriteOpts = { doFetch: fetch, store: createCredentialStore() };
+
+/** What one change of the connection reads from its caller: when to stop, and if the state still permits the first write. */
+export type ConnectionChangeCall = {
+    /** Aborts when the client goes away. */
+    readonly signal: AbortSignal;
+    /** Why the change must not write now, or `null`. A boot can start while the probes run. */
+    readonly refusal: () => string | null;
+};
+
+/**
+ * The limit of the requests of one direct write: the listing and the message pings. A cold model can take tens of
+ * seconds to answer its first message, and an endpoint that never answers must not hold the write past this limit.
+ */
+const DIRECT_WRITE_PROBE_TIMEOUT_MS = 90_000;
+
+/** The limit of the helper command of one direct write. The write holds the one connection change of the server. */
+const DIRECT_WRITE_COMMAND_TIMEOUT_MS = 60_000;
+
+/**
+ * Write a direct connection after its probes pass, with no terminal output: the write of the setup route of the
+ * server. It runs the probe ladder of {@link probeCredentialSource} on the credential, then the message ping on the
+ * model, under the answers contract: an ambiguous answer fails. A key goes into the credential store only after the
+ * probes pass, then one config write saves the connection and pins each agent. A failed config write puts the old
+ * stored key back, because the old connection can read it. A helper command removes a stored key, because no source
+ * reads it after the write. The key is in no message: the message ping takes it out of the excerpt of an error body, and
+ * the message of a failed helper command holds no output of the command.
+ */
+export async function writeProbedDirectConnection(
+    input: DirectConnectionBody,
+    call: ConnectionChangeCall,
+    opts: DirectWriteOpts = DEFAULT_DIRECT_WRITE_OPTS,
+): Promise<Result<boolean, DirectWriteError>> {
+    const direct: DirectConnectionInput = { provider: input.provider, baseURL: input.baseURL, protocol: input.protocol };
+    const protocol = effectiveProtocol(direct);
+    const rejected = (message: string): Result<never, DirectWriteError> => err({ type: "rejected", message });
+
+    let auth: ModelAuthConfig;
+    let credential: Credential;
+    if (input.credential.kind === "key") {
+        const scheme = input.credential.scheme ?? (protocol === "anthropic" ? "x-api-key" : "bearer");
+        auth = { kind: "stored", scheme };
+        credential = { token: input.credential.key, scheme };
+    } else {
+        const { command, scheme, format, ttlMs } = input.credential;
+        auth = { kind: "command", command, scheme, format, ttlMs };
+        const minted = await createCredentialSource(auth, { ...modelKeySourceOpts(direct), commandTimeoutMs: DIRECT_WRITE_COMMAND_TIMEOUT_MS }).get();
+        if (minted.isErr()) return rejected(`The credential command did not produce a token: ${credentialErrorMessage(minted.error, "hide")}.`);
+        credential = minted.value;
+    }
+
+    // The limit of the requests starts after the helper command, which has a limit of its own. An abort reads as an
+    // endpoint that did not answer, and nothing is written.
+    const deadline = AbortSignal.any([call.signal, AbortSignal.timeout(DIRECT_WRITE_PROBE_TIMEOUT_MS)]);
+    const doFetch = (url: string, init: RequestInit): Promise<Response> => opts.doFetch(url, { ...init, signal: deadline });
+    const probe = await probeCredential(input.baseURL, protocol, credential, input.model, doFetch);
+    if (probe.isErr()) return rejected(probe.error.message);
+    if (probe.value.outcome === "ambiguous") return rejected(ambiguousCredentialMessage(probe.value.status, probe.value.excerpt, ": "));
+    if (probe.value.validatedModel !== input.model) {
+        const ping = await pingMessagesEndpoint(input.baseURL, protocol, credential, input.model, doFetch);
+        if (ping.kind !== "pass") return rejected(modelRejectedMessage(input.model, ping));
+    }
+
+    const refused = call.refusal();
+    if (refused !== null) return err({ type: "refused", message: refused });
+    const replacesStoredKey = configuredStoredKey();
+    const storeFailed = (cause: unknown): DirectWriteError => ({ type: "write_failed", message: `The credential store failed: ${messageOf(cause)}.` });
+    let previousKey: string | undefined;
+    if (input.credential.kind === "key") {
+        const previous = await ResultAsync.fromPromise(opts.store.read(MODEL_KEY_ACCOUNT), storeFailed);
+        if (previous.isErr()) return err(previous.error);
+        previousKey = previous.value;
+        const stored = await ResultAsync.fromPromise(opts.store.write(MODEL_KEY_ACCOUNT, modelKeyValue(direct, input.credential.key)), storeFailed);
+        if (stored.isErr()) {
+            // The Keychain can hold the new value when the cleanup of the file after it fails.
+            await restoreStoredModelKey(opts.store, previousKey);
+            return err(stored.error);
+        }
+    }
+    // The store write awaits, and a boot can start in that time. The config write that follows has no await.
+    const refusedLate = call.refusal();
+    if (refusedLate !== null) {
+        if (input.credential.kind === "key") await restoreStoredModelKey(opts.store, previousKey);
+        return err({ type: "refused", message: refusedLate });
+    }
+    const written = writeDirectConnection({ ...direct, auth }, { model: input.model, keepPins: true });
+    if (written.isErr()) {
+        if (input.credential.kind === "key") await restoreStoredModelKey(opts.store, previousKey);
+        return err({ type: "write_failed", message: `The model connection could not be saved: ${written.error.type}.` });
+    }
+    if (auth.kind !== "stored" && replacesStoredKey) await removeStoredModelKey(opts.store);
+    return ok(written.value);
+}
+
+/** Put back the stored key of before a write that failed. A failure only logs: the write already failed with its own reason. */
+async function restoreStoredModelKey(store: Pick<SecretStore, "write" | "remove">, previous: string | undefined): Promise<void> {
+    const restored = await ResultAsync.fromPromise(
+        previous === undefined ? store.remove(MODEL_KEY_ACCOUNT) : store.write(MODEL_KEY_ACCOUNT, previous),
+        (cause) => cause,
+    );
+    if (restored.isErr()) getLogger("setup").warn({ err: restored.error }, "the stored model key of before the write could not be put back");
+}
+
+/**
+ * True when the config names a stored key as the credential of its connection. Only a write that replaces such a
+ * connection removes the key, thus a write on a machine with no stored key never touches the store.
+ */
+function configuredStoredKey(): boolean {
+    // The raw `auth` kind, with no parse: a write repairs a block that does not parse, and the key of that block must
+    // go with it. A sibling of the connection does not count either.
+    const connection = recordOrEmpty(recordOrEmpty(readConfig().models).connection);
+    return recordOrEmpty(connection.auth).kind === "stored";
+}
+
+/** Remove the stored key of the model connection. A failure only logs: the key stays unread, and the next write replaces it. */
+async function removeStoredModelKey(store: Pick<SecretStore, "remove">): Promise<void> {
+    const removed = await ResultAsync.fromPromise(store.remove(MODEL_KEY_ACCOUNT), (cause) => cause);
+    if (removed.isErr()) getLogger("setup").warn({ err: removed.error }, "the stored model key could not be removed");
 }
 
 /**
@@ -2884,15 +3088,26 @@ const PROVIDER_SLUG: Record<Provider, string> = {
  * Record the cliproxy connection's provider slug from the account kind just authenticated (see
  * {@link PROVIDER_SLUG}). Re-authenticating a different account kind rewrites the slug. Spread-preserving
  * like {@link writeDirectConnection}. Returns the write Result so the caller consumes it (a failure here
- * is a warning, not a setup-aborting error — the login itself succeeded).
+ * is a warning, not a setup-aborting error — the login itself succeeded). A saved cliproxy connection keeps its other
+ * fields, for example the timeouts: each cliproxy connection reaches the same local proxy. Gives whether the record
+ * changed a value of the `models` block.
  */
-export function recordCliproxyProvider(kind: Provider): Result<void, ConfigError> {
+export function recordCliproxyProvider(kind: Provider): Result<boolean, ConfigError> {
     const read = readConfigForWrite();
     if (read.isErr()) return err(read.error);
     const config = read.value;
     // See writeDirectConnection: `config.models` is `unknown`, spread as a record to keep siblings.
     const models = recordOrEmpty(config.models);
-    return writeConfig({ ...config, models: { ...models, connection: { mode: "cliproxy", provider: PROVIDER_SLUG[kind] } } });
+    const saved = modelConnectionSchema.safeParse(models.connection);
+    // A saved block that does not parse is not kept, thus the record repairs it. The raw block is kept, because the
+    // parse drops a key that the schema does not declare.
+    const kept = saved.success && saved.data.mode === "cliproxy" ? recordOrEmpty(models.connection) : {};
+    const connection = { ...kept, mode: "cliproxy", provider: PROVIDER_SLUG[kind] };
+    // A pin of a direct connection names a model of a different endpoint, and the boot trusts an explicit pin. Thus a
+    // change from `direct` drops the pins, and the proxy elects its default model.
+    if (recordOrEmpty(models.connection).mode !== "direct") return writeModels(config, models, { ...models, connection });
+    const { agents: _directPins, ...rest } = models;
+    return writeModels(config, models, { ...rest, connection });
 }
 
 // --- proxy runtime ---------------------------------------------------------
@@ -3036,23 +3251,35 @@ export function describeLoginFailure(label: string, code: number, output: readon
     return lines.join("\n");
 }
 
+/** Why a provider login gave no credential: one message for a person, with the tail of the output of the container. */
+export type ProviderLoginError = { readonly message: string };
+
+/** What the login core reports, and what stops it. */
+export type ProviderLoginOpts = {
+    /** Called one time, when the login container prints the authorization URL. `callback` is the redirect of the vendor. */
+    readonly onAuthorize: (authUrl: string, callback: URL) => void | Promise<void>;
+    /** Stops the login container. */
+    readonly signal?: AbortSignal;
+};
+
 /**
- * Run the proxy's OAuth flow in a throwaway container. Pipes stdout/stderr to
- * extract the auth URL (no `-t` — the `--no-browser` mode doesn't need a
- * PTY, it just prints a URL and waits for the HTTP callback on the published
- * port). The extracted URL is copied to the clipboard and shown as a plain line.
- * Returns whether the login succeeded (exit 0) so the caller records the provider fact only on a real
- * success, never when the flow errored out.
- *
- * Over SSH the browser runs on a different computer, and its redirect to `localhost:<port>` reaches that
- * computer, not this one. Two paths serve that person: the `ssh -L` command for the callback port, printed
- * before the URL, and a paste of the URL that the browser failed to load. The paste goes to the published port
- * of this machine, where the callback server of the container listens on each interface.
- *
- * The container gets no stdin. The vendor reads a pasted URL from its own stdin after 15 s, but its prompt
- * has no line end, and two readers of one terminal take turns at random. This process reads the paste.
+ * The redirect of the OAuth flow of a provider: `http://localhost:<port>/`, the RedirectURI constants of the Codex and
+ * Claude flows of the vendor. The login publishes the port on 127.0.0.1 of this machine only.
  */
-async function runProviderLogin(rt: ContainerRuntime, provider: Provider): Promise<boolean> {
+export function providerCallbackUrl(provider: Provider): URL {
+    return new URL(`http://localhost:${PROVIDER_CALLBACK_PORT[provider]}/`);
+}
+
+/**
+ * Run the proxy's OAuth flow in a throwaway container, with no terminal output: the login core of `inflexa setup`,
+ * `inflexa up`, and the sign-in route of the server. Pipes stdout/stderr to extract the auth URL (no `-t` — the
+ * `--no-browser` mode doesn't need a PTY, it just prints a URL and waits for the HTTP callback on the published
+ * port). Gives ok only for exit code 0, thus a caller records the provider fact only on a real success.
+ *
+ * The container gets no stdin. The vendor reads a pasted URL from its own stdin after 15 s, but its prompt has no
+ * line end, and two readers of one terminal take turns at random. The caller delivers a paste to the published port.
+ */
+export async function loginProvider(rt: ContainerRuntime, provider: Provider, opts: ProviderLoginOpts): Promise<Result<void, ProviderLoginError>> {
     // The login container bind-mounts the proxy config file (file-typed) and the auth dir
     // (directory-typed) via volumeArgs. Provision those sources through the shared seam BEFORE the engine
     // runs, structurally here rather than trusting each caller to have done it: an absent config path
@@ -3062,38 +3289,44 @@ async function runProviderLogin(rt: ContainerRuntime, provider: Provider): Promi
     // container needs, and no more (it does not touch the Postgres data dir). Idempotent, so a caller that
     // already provisioned pays only a re-stat.
     const provisioned = await writeProxyConfig();
-    if (provisioned.isErr()) {
-        // Known filesystem-state fault (e.g. a directory manufactured at the config path): surface the
-        // diagnosis + remediation, not a raw errno. No spinner has started yet, so this is the only output.
-        log.error(formatInfraStateError(provisioned.error));
-        return false;
-    }
+    if (provisioned.isErr()) return err({ message: formatInfraStateError(provisioned.error) });
 
     const port = PROVIDER_CALLBACK_PORT[provider];
     // Loopback-only: publish the OAuth callback port where only this host can reach it, never the LAN. A remote/SSH
-    // login still works — the SSH local-forward printed below targets 127.0.0.1 on this host, which is the loopback bind.
+    // login still works — the SSH local-forward targets 127.0.0.1 on this host, which is the loopback bind.
     const publish = ["-p", `127.0.0.1:${port}:${port}`];
-    // No `-t`: the `--no-browser` flow doesn't need a PTY. Dropping it lets us
-    // pipe stdout/stderr to capture the auth URL without hanging.
     // The login container runs the same pinned image as the compose proxy service (PROXY_IMAGE).
-    const args = ["run", "--rm", ...volumeArgs(rt), ...publish, PROXY_IMAGE, CONTAINER_BINARY, PROVIDER_LOGIN_FLAG[provider], "--no-browser"];
+    // A name, thus a stop can reach the container through the engine and not only the engine client.
+    const name = `inflexa-login-${provider}-${randomUUIDv7()}`;
+    const args = ["run", "--rm", "--name", name, ...volumeArgs(rt), ...publish, PROXY_IMAGE, CONTAINER_BINARY, PROVIDER_LOGIN_FLAG[provider], "--no-browser"];
 
-    const s = clackSpinner();
-    s.start(`Authenticating ${PROVIDER_LABEL[provider]}`);
-
-    const proc = Bun.spawn({
-        cmd: [rt.bin, ...args],
-        stdin: "ignore",
-        stdout: "pipe",
-        stderr: "pipe",
-    });
+    // A function, not a read of the field: the compiler keeps the narrowing of a read across an `await`.
+    const aborted = (): boolean => opts.signal?.aborted === true;
+    if (aborted()) return err({ message: `The ${PROVIDER_LABEL[provider]} login stopped before it started.` });
+    const spawned = Result.fromThrowable(
+        () => Bun.spawn({ cmd: [rt.bin, ...args], stdin: "ignore", stdout: "pipe", stderr: "pipe" }),
+        (cause): ProviderLoginError => ({ message: `The ${PROVIDER_LABEL[provider]} login could not start ${rt.bin}: ${messageOf(cause)}` }),
+    )();
+    if (spawned.isErr()) return err(spawned.error);
+    const proc = spawned.value;
+    // A SIGTERM to the engine client does not always reach the process of the container, and a container that outlives
+    // it keeps the fixed callback port. Thus the stop removes the container through the engine first: `rm -f` also
+    // removes a container that the client made but did not start, which `--rm` never removes. A SIGKILL of the client
+    // follows, thus `proc.exited` settles also when the engine cannot answer: a client can ignore SIGTERM, and the
+    // client has nothing to end in order after the engine removal.
+    const stop = (): void => {
+        // A failed engine removal changes nothing here: the kill of the client below is the fallback.
+        void capture(rt, ["rm", "-f", name], { timeoutMs: ENGINE_QUERY_TIMEOUT_MS })
+            .catch(() => undefined)
+            .finally(() => proc.kill("SIGKILL"));
+    };
+    opts.signal?.addEventListener("abort", stop, { once: true });
 
     // oxlint-disable-next-line eslint-js/no-restricted-syntax -- Finds each http or https URL in a line that the login container prints. A URL runs to the first white space, quote, or angle bracket. A string form (find each `http://` or `https://`, then take characters up to one of those) needs a scan loop with a stop set, which is longer than the pattern.
     const urlPattern = /https?:\/\/[^\s"'<>]+/g;
-    let authUrl: string | null = null;
-    // An object, not two `let`s: `scanStream` sets them across awaits, and control-flow analysis would narrow
-    // a bare `let` back to its first value at the reads below.
-    const shown: { url: boolean; stopPaste: (() => void) | null } = { url: false, stopPaste: null };
+    // An object, not a `let`: `scanStream` sets it across awaits, and control-flow analysis would narrow a bare
+    // `let` back to its first value at the reads below.
+    const shown = { url: false };
     const output: string[] = [];
 
     async function scanStream(stream: ReadableStream<Uint8Array>): Promise<void> {
@@ -3109,50 +3342,11 @@ async function runProviderLogin(rt: ContainerRuntime, provider: Provider): Promi
             for (const line of lines) {
                 output.push(line);
                 if (output.length > LOGIN_OUTPUT_TAIL_LINES) output.shift();
-
-                const urls = line.match(urlPattern);
-                if (!urls) continue;
-                for (const url of urls) {
-                    if (url.length > 40 && !url.includes("BuiltAt")) {
-                        authUrl = url;
-                    }
-                }
-
-                // Show the URL once, as soon as it's found, so the user can act
-                // while the container waits for the OAuth callback.
-                if (authUrl && !shown.url) {
-                    shown.url = true;
-                    s.stop(`${PROVIDER_LABEL[provider]} — open this URL in your browser`);
-                    // The vendor prints its own tunnel command, but it names `root@` and the address of the
-                    // container. This one names the user and the address of this session.
-                    if (terminalEnv.sshConnection !== null) {
-                        note(sshForwardCommand(port), "Over SSH: run this on your computer first, to forward the callback port");
-                    }
-                    const { writeClipboard } = await import("../../lib/clipboard.ts");
-                    const copied = await writeClipboard(authUrl);
-                    // Print the URL as a plain line outside any box so it's
-                    // selectable with a triple-click (note() wraps long URLs
-                    // at the box border, breaking copy-paste).
-                    console.log();
-                    console.log(`  ${authUrl}`);
-                    console.log();
-                    if (copied.isOk()) log.info("Copied to clipboard.");
-                    if (process.stdin.isTTY) {
-                        // The vendor redirects to `http://localhost:<port>/…` (the RedirectURI constants of its
-                        // Codex and Claude flows), thus the hint names that address.
-                        const callback = new URL(`http://localhost:${port}/`);
-                        // No spinner while the person can paste: its frames would draw over the pasted text.
-                        log.info(pasteCallbackHint(callback));
-                        log.info(`Waiting for the ${PROVIDER_LABEL[provider]} callback.`);
-                        shown.stopPaste = acceptPastedCallbacks(callback, {
-                            input: process.stdin,
-                            say: (said) => log.info(said),
-                            deliver: (url) => deliverCallback(url),
-                        });
-                    } else {
-                        s.start(`Waiting for ${PROVIDER_LABEL[provider]} callback`);
-                    }
-                }
+                if (shown.url) continue;
+                const authUrl = line.match(urlPattern)?.findLast((url) => url.length > 40 && !url.includes("BuiltAt"));
+                if (authUrl === undefined) continue;
+                shown.url = true;
+                await opts.onAuthorize(authUrl, providerCallbackUrl(provider));
             }
         }
         if (buffer !== "") output.push(buffer);
@@ -3161,14 +3355,70 @@ async function runProviderLogin(rt: ContainerRuntime, provider: Provider): Promi
     const scanPromise = Promise.all([scanStream(proc.stdout), scanStream(proc.stderr)]);
     const code = await proc.exited;
     await scanPromise;
+    opts.signal?.removeEventListener("abort", stop);
+    // An abort in the first moments can remove the container before the engine makes it. The client is gone now, thus
+    // a removal after it reaches each container that the client made. A failed removal changes nothing here.
+    if (code !== 0 && aborted()) await capture(rt, ["rm", "-f", name], { timeoutMs: ENGINE_QUERY_TIMEOUT_MS }).catch(() => undefined);
+
+    // Exit code 0 wins over an abort in the same moment: the credential file exists, and the caller must record it.
+    if (code === 0) return ok(undefined);
+    if (aborted()) return err({ message: `The ${PROVIDER_LABEL[provider]} login stopped.` });
+    return err({ message: describeLoginFailure(PROVIDER_LABEL[provider], code, output, port) });
+}
+
+/**
+ * The terminal flow of {@link loginProvider}: a spinner, the URL on a plain line and on the clipboard, the SSH
+ * forward command, and the paste of a callback URL. Returns whether the login succeeded.
+ *
+ * Over SSH the browser runs on a different computer, and its redirect to `localhost:<port>` reaches that
+ * computer, not this one. Two paths serve that person: the `ssh -L` command for the callback port, printed
+ * before the URL, and a paste of the URL that the browser failed to load. The paste goes to the published port
+ * of this machine, where the callback server of the container listens on each interface.
+ */
+async function runProviderLogin(rt: ContainerRuntime, provider: Provider): Promise<boolean> {
+    const s = clackSpinner();
+    s.start(`Authenticating ${PROVIDER_LABEL[provider]}`);
+    // An object, not a `let`: the callback sets it, and control-flow analysis would narrow a bare `let` back to its
+    // first value at the reads below.
+    const shown: { stopPaste: (() => void) | null } = { stopPaste: null };
+
+    const login = await loginProvider(rt, provider, {
+        onAuthorize: async (authUrl, callback) => {
+            s.stop(`${PROVIDER_LABEL[provider]} — open this URL in your browser`);
+            // The vendor prints its own tunnel command, but it names `root@` and the address of the
+            // container. This one names the user and the address of this session.
+            if (terminalEnv.sshConnection !== null) {
+                note(sshForwardCommand(PROVIDER_CALLBACK_PORT[provider]), "Over SSH: run this on your computer first, to forward the callback port");
+            }
+            // Print the URL as a plain line outside any box so it's selectable with a triple-click (note() wraps
+            // long URLs at the box border, breaking copy-paste).
+            const { writeClipboard } = await import("../../lib/clipboard.ts");
+            const copied = await writeClipboard(authUrl);
+            console.log();
+            console.log(`  ${authUrl}`);
+            console.log();
+            if (copied.isOk()) log.info("Copied to clipboard.");
+            if (process.stdin.isTTY) {
+                // No spinner while the person can paste: its frames would draw over the pasted text.
+                log.info(pasteCallbackHint(callback));
+                log.info(`Waiting for the ${PROVIDER_LABEL[provider]} callback.`);
+                shown.stopPaste = acceptPastedCallbacks(callback, {
+                    input: process.stdin,
+                    say: (said) => log.info(said),
+                    deliver: (url) => deliverCallback(url),
+                });
+            } else {
+                s.start(`Waiting for ${PROVIDER_LABEL[provider]} callback`);
+            }
+        },
+    });
     shown.stopPaste?.();
     // With the paste open, no spinner runs, thus the outcome is a plain line.
     const spinning = shown.stopPaste === null;
 
-    if (code !== 0) {
-        const failed = describeLoginFailure(PROVIDER_LABEL[provider], code, output, port);
-        if (spinning) s.error(failed);
-        else log.error(failed);
+    if (login.isErr()) {
+        if (spinning) s.error(login.error.message);
+        else log.error(login.error.message);
         log.warn("You can retry with `inflexa setup`.");
         return false;
     }
@@ -3176,6 +3426,74 @@ async function runProviderLogin(rt: ContainerRuntime, provider: Provider): Promi
     else log.success(`${PROVIDER_LABEL[provider]} authenticated`);
     return true;
 }
+
+/**
+ * The provider sign-in of the server, with no terminal output: the login core, then the record of the cliproxy
+ * connection, the cloak of Claude, the removal of a stored direct key, and a restart of a running proxy. The proxy
+ * loads credentials only at the start of its container, thus a login that a running proxy does not see changes
+ * nothing for the next boot. A failed restart fails the sign-in, but the connection stays recorded.
+ */
+export async function signInProvider(
+    rt: ContainerRuntime,
+    provider: OAuthAccountKind,
+    opts: ProviderLoginOpts & Pick<ConnectionChangeCall, "refusal">,
+    store: Pick<SecretStore, "remove"> = createCredentialStore(),
+): Promise<Result<boolean, SignInError>> {
+    const login = await loginProvider(rt, provider, opts);
+    if (login.isErr()) return err({ ...login.error, changed: false });
+    const label = PROVIDER_LABEL[provider];
+    // The login can wait minutes for the person, and a boot can start in that time.
+    const refused = opts.refusal();
+    if (refused !== null)
+        return err({
+            message: `The ${label} login succeeded, and its credential is saved, but the connection is not recorded: ${refused} Then sign in again.`,
+            changed: false,
+        });
+    const finished = await finishProviderLogin(provider, store);
+    if (finished.cloakProblem !== null) getLogger("setup").warn({ reason: finished.cloakProblem }, "could not set the Claude cloak mode");
+    if (finished.recorded.isErr())
+        return err({ message: `The ${label} login succeeded, but the model connection could not be saved: ${finished.recorded.error.type}.`, changed: false });
+    const changed = finished.recorded.value;
+    // The sign-in holds the one connection change of the server, thus an engine that hangs must not hold it. An engine
+    // that cannot answer must not read as "no proxy" either: a running proxy would keep its old credential.
+    const remedy = "Sign in again to restart the proxy.";
+    // A command that passes its limit is killed and reads as a failed command.
+    const running = await composeProxyRunning(rt, { timeoutMs: ENGINE_QUERY_TIMEOUT_MS });
+    if (running.isErr())
+        return err({ message: `The ${label} login succeeded, but the engine did not say if the proxy runs: ${running.error.message} ${remedy}`, changed });
+    if (!running.value) return ok(changed);
+    const restarted = await composeRestartProxy(rt, { timeoutMs: PROXY_RESTART_TIMEOUT_MS });
+    if (restarted.isErr())
+        return err({ message: `The ${label} login succeeded, but the proxy did not restart to load it: ${restarted.error.message} ${remedy}`, changed });
+    return ok(changed);
+}
+
+/** Why a sign-in of the server ended with no proxy that serves the new login, and whether it changed the `models` block before that. */
+export type SignInError = ProviderLoginError & { readonly changed: boolean };
+
+/** The limit of the restart of the proxy after a sign-in. A restart stops and starts one container, which takes seconds. */
+const PROXY_RESTART_TIMEOUT_MS = 60_000;
+
+/**
+ * The steps after each provider login that succeeded, in the terminal and in the server: record the cliproxy
+ * connection, set the cloak of Claude, and remove a stored direct key, which no source reads after the change. A
+ * fresh login writes a new credential file without the cloak field. The callers restart a running proxy after a
+ * login, so the field takes effect with the new credential. Gives the reason of a cloak write that failed, or `null`:
+ * a caller only reports it, because the login and the record succeeded.
+ */
+async function finishProviderLogin(provider: Provider, store: Pick<SecretStore, "remove">): Promise<LoginFinish> {
+    // The record goes first, with no await after the refusal read of the caller: a boot that starts during an await would
+    // read the old connection. The cloak write runs also when the record fails: the credential file is new and needs it.
+    const replacesStoredKey = configuredStoredKey();
+    const recorded = recordCliproxyProvider(provider);
+    const cloaked = await enforceClaudeCloak(env.cliproxyAuthDir);
+    const cloakProblem = cloaked.isErr() ? formatInfraStateError(cloaked.error) : null;
+    if (recorded.isOk() && replacesStoredKey) await removeStoredModelKey(store);
+    return { recorded, cloakProblem };
+}
+
+/** What the steps after a login did: the record, with whether it changed the `models` block, and the reason of a cloak write that failed, or `null`. */
+type LoginFinish = { readonly recorded: Result<boolean, ConfigError>; readonly cloakProblem: string | null };
 
 /**
  * Provider chooser using @clack/prompts select. Returns the chosen provider,
@@ -3199,16 +3517,9 @@ async function authenticate(rt: ContainerRuntime, preselected: Provider | undefi
         // for both the setup flow and the login of `inflexa up` (ensureProxyReady) — every login
         // rewrites the slug. A write failure is non-fatal: the OAuth login already succeeded.
         if (loggedIn) {
-            recordCliproxyProvider(chosen).match(
-                () => {},
-                (e) => log.warn(`Could not record the model connection provider: ${e.type}`),
-            );
-            // A fresh login writes a new credential file without the cloak field. The callers restart a
-            // running proxy after a login, so the field takes effect with the new credential.
-            (await enforceClaudeCloak(env.cliproxyAuthDir)).match(
-                () => {},
-                (e) => log.warn(`Could not set the Claude cloak mode: ${formatInfraStateError(e)}`),
-            );
+            const finished = await finishProviderLogin(chosen, createCredentialStore());
+            if (finished.cloakProblem !== null) log.warn(`Could not set the Claude cloak mode: ${finished.cloakProblem}`);
+            if (finished.recorded.isErr()) log.warn(`Could not record the model connection provider: ${finished.recorded.error.type}`);
         }
     }
     return isAuthenticated();
