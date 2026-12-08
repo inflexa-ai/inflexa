@@ -467,9 +467,7 @@ struct FailureTests {
 
         let failure = try #require(box.launcher().launch())
 
-        #expect(failure.step == .open)
-        #expect(failure.message.hasPrefix("Inflexa could not open Inflexa Pro:\n\n"))
-        #expect(failure.message.contains("Exec format error"))
+        #expect(failure == Failure(step: .open, message: "Inflexa could not open Inflexa Pro:\n\n\(box.searchDirs[0])/inflexa: Exec format error"))
         #expect(try box.tempFiles() == [])
     }
 
@@ -706,6 +704,23 @@ func untilHangReached(from first: Double, _ attempt: (Double) throws -> Bool) re
 /// and the fake child sleeps 60 s with no trap. Thus the `elapsed < 30` check passes only when the SIGTERM ends it.
 let sigtermGrace: Double = 60
 
+/// Expects that no process has `pid`: `kill(pid, 0)` fails with ESRCH. A child that ended and that no one reaped is a
+/// zombie, and `kill` on it succeeds, thus the check also proves the reap. A failed check sends no signal: after a reap
+/// that the test did not see, the pid can belong to a different process of the user. A fake child that a failed check
+/// leaves ends by itself, or gets SIGHUP when the test process ends and the process group of the child is orphaned.
+func expectGone(_ pid: pid_t, sourceLocation: SourceLocation = #_sourceLocation) {
+    #expect(kill(pid, 0) == -1 && errno == ESRCH, "pid \(pid) still exists after the app returned", sourceLocation: sourceLocation)
+}
+
+/// Runs `body` on a thread of its own and gives its result, or nil when `body` does not return within `seconds`. Thus a
+/// call that hangs fails the test and does not stop the run. The thread of a call that hangs stays blocked until the
+/// test process ends.
+func bounded<T: Sendable>(_ seconds: Double, _ body: @escaping @Sendable () -> T) -> T? {
+    let received = Received<T>()
+    Thread { received.append(body()) }.start()
+    return received.next(within: seconds) ? received.values.first : nil
+}
+
 @Suite("macos-launcher: the app reads the PATH of the login shell")
 struct LoginPathTests {
     @Test("scenario: inflexa is in a Homebrew prefix that is not standard — the app runs ~/homebrew/bin/inflexa gui and no installer")
@@ -874,8 +889,8 @@ struct LoginPathTests {
         #expect(try box.tempFiles() == [])
     }
 
-    @Test("the login shell hangs and ignores SIGTERM — the app leaves it behind after the grace and searches the fixed folders")
-    func shellIgnoresTermLeftBehind() throws {
+    @Test("the login shell hangs and ignores SIGTERM — the app sends SIGKILL after the grace, the shell is gone, and the app searches the fixed folders")
+    func shellIgnoresTermKilled() throws {
         try untilHangReached(from: 0.2) { limit in
             let box = try Sandbox()
             let trapped = "\(box.records)/shell.trapped"
@@ -896,9 +911,7 @@ struct LoginPathTests {
                 return false
             }
             #expect(elapsed >= limits.loginShell + limits.grace)
-            // The app sent only SIGTERM, thus the child that ignores it still runs. The test ends it.
-            #expect(kill(pid, 0) == 0)
-            kill(pid, SIGKILL)
+            expectGone(pid)
             return true
         }
     }
@@ -1227,8 +1240,7 @@ struct UpgradeTests {
         let started = try launcher.start().get()
         let failure = try #require(started.upgradeFailure)
 
-        #expect(failure.hasPrefix("The upgrade of Inflexa 0.24.0 failed:\n\n"))
-        #expect(failure.contains("brew"))
+        #expect(failure == "The upgrade of Inflexa 0.24.0 failed:\n\n\(resolved(prefix))/bin/brew: No such file or directory")
         #expect(launcher.open(started.inflexa) == nil)
         #expect(box.calls() == ["--version", "gui"])
     }
@@ -1587,6 +1599,67 @@ struct ServerTests {
         }
     }
 
+    @Test("scenario: a child ignores SIGTERM — the app sends SIGTERM to inflexa gui, then SIGKILL after the grace, and the command ended before the dialog 'Open' shows")
+    func guiIgnoresTerm() throws {
+        try untilHangReached(from: 0.2) { limit in
+            let box = try Sandbox()
+            let trapped = "\(box.records)/gui.trapped"
+            // A signal set to SIG_IGN stays ignored across exec, thus the sleep ignores SIGTERM and keeps the pid of the child.
+            try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", commands: [
+                "gui": "trap '' TERM\necho $$ >\(box.quote(trapped))\nexec sleep 60",
+            ])
+            let limits = Limits(loginShell: 60, version: 60, upgrade: 60, stop: 60, open: limit, grace: 0.3)
+
+            let begin = Date()
+            let failure = try #require(box.launcher(limits: limits).launch())
+            let elapsed = Date().timeIntervalSince(begin)
+
+            #expect(failure.step == .open)
+            #expect(failure.message.hasPrefix("Inflexa could not open Inflexa Pro:"))
+            #expect(elapsed < 30)
+            #expect(try box.tempFiles() == [])
+            // A SIGTERM before the trap ends the child before the grace.
+            guard let pid = box.recorded("gui.trapped").flatMap({ pid_t($0.trimmingCharacters(in: .whitespacesAndNewlines)) }) else {
+                return false
+            }
+            #expect(box.calls() == ["gui"])
+            #expect(elapsed >= limits.open + limits.grace)
+            expectGone(pid)
+            return true
+        }
+    }
+
+    @Test("scenario: A child stops — inflexa gui stops itself, the app sends SIGKILL after the grace, the dialog 'Open' comes within the limit and two graces, and the command ended")
+    func guiStopsItself() throws {
+        try untilHangReached(from: 0.2) { limit in
+            let box = try Sandbox()
+            let stopping = "\(box.records)/gui.stopping"
+            // The trap drops a SIGTERM that comes between the record and the stop. A stopped child holds each later
+            // SIGTERM until a SIGCONT, thus only SIGKILL ends it.
+            try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", commands: [
+                "gui": "trap '' TERM\necho $$ >\(box.quote(stopping))\nkill -STOP $$",
+            ])
+            let limits = Limits(loginShell: 60, version: 60, upgrade: 60, stop: 60, open: limit, grace: 0.3)
+            let launcher = box.launcher(limits: limits)
+            let bound = limits.open + 2 * limits.grace + childExitLimit
+
+            let begin = Date()
+            let returned = try #require(bounded(bound) { launcher.launch() }, "launch() did not return within \(bound) s")
+            let elapsed = Date().timeIntervalSince(begin)
+
+            #expect(returned == Failure(step: .open, message: "Inflexa could not open Inflexa Pro:"))
+            #expect(try box.tempFiles() == [])
+            // A SIGTERM before the trap ends the child before the grace.
+            guard let pid = box.recorded("gui.stopping").flatMap({ pid_t($0.trimmingCharacters(in: .whitespacesAndNewlines)) }) else {
+                return false
+            }
+            #expect(box.calls() == ["gui"])
+            #expect(elapsed >= limits.open + limits.grace)
+            expectGone(pid)
+            return true
+        }
+    }
+
     @Test("the production limits are the ones of the spec — upgrade 900 s, stop 180 s, gui 300 s, grace 2 s, login shell 5 s, version 10 s")
     func productionLimits() {
         let limits = Limits.production
@@ -1640,8 +1713,8 @@ final class Received<T: Sendable>: @unchecked Sendable {
     }
 
     /// Waits for the next value. The limit only ends a test that hangs, and a run that passes never reaches it.
-    func next() -> Bool {
-        arrived.wait(timeout: .now() + 60) == .success
+    func next(within seconds: Double = 60) -> Bool {
+        arrived.wait(timeout: .now() + seconds) == .success
     }
 }
 
@@ -2157,5 +2230,337 @@ struct SessionTests {
             failure: Failure(step: .stop, message: "Inflexa could not stop the containers:\n\nCannot connect to the Docker daemon."),
             calls: ["gui", "server stop --drain", "down"]
         ))
+    }
+}
+
+/// The output file of one child: the child writes to `fd`, and the test reads `text`. The file goes at deinit.
+final class ChildOutput {
+    let path: String
+    let fd: Int32
+
+    init() throws {
+        path = FileManager.default.temporaryDirectory.appendingPathComponent("inflexa-pro-child-\(UUID().uuidString)").path
+        fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0o600)
+        let error = errno
+        try #require(fd >= 0, "open \(path): \(String(cString: strerror(error)))")
+    }
+
+    deinit {
+        close(fd)
+        unlink(path)
+    }
+
+    var text: String { (try? String(contentsOfFile: path, encoding: .utf8)) ?? "" }
+}
+
+/// Far above the exit of a short child under load. A child that a signal must end and that does not end makes the
+/// test wait this long, then fail.
+let childExitLimit: Double = 10
+
+@Suite("macos-launcher: a child that the app spawns and reaps itself")
+struct ChildTests {
+    /// Spawns `/bin/sh -c script` with stdout and stderr to `output`.
+    func shell(_ script: String, _ output: ChildOutput, stderr: Bool = true) throws -> Child {
+        try Child("/bin/sh", ["-c", script], environment: ["PATH": "/usr/bin:/bin"], stdout: output.fd, stderr: stderr ? output.fd : nil)
+    }
+
+    @Test("scenario: A child ends at its limit — after the reap, signal(SIGTERM) returns false and calls no kill")
+    func noSignalAfterReap() throws {
+        let output = try ChildOutput()
+        let child = try Child("/usr/bin/true", [], environment: [:], stdout: output.fd, stderr: nil)
+
+        #expect(child.wait(until: .now() + childExitLimit))
+        #expect(child.status == 0)
+        // A kill on the freed pid sets errno to ESRCH, thus an errno that stays 0 shows that signal called no kill.
+        errno = 0
+        let sent = child.signal(SIGTERM)
+        let error = errno
+        #expect(!sent)
+        #expect(error == 0)
+        // The reap freed the pid: no zombie keeps it.
+        expectGone(child.pid)
+    }
+
+    @Test("scenario: A child ends at its limit — before the exit, signal(SIGTERM) returns true, the child ends, and the status is nil")
+    func signalBeforeReap() throws {
+        let output = try ChildOutput()
+        let child = try Child("/bin/sleep", ["60"], environment: [:], stdout: output.fd, stderr: nil)
+        defer {
+            child.signal(SIGKILL)
+            _ = child.wait(until: .now() + childExitLimit)
+        }
+
+        #expect(!child.wait(until: .now() + 0.05))
+        #expect(child.status == nil)
+        #expect(child.signal(SIGTERM))
+        #expect(child.wait(until: .now() + childExitLimit))
+        #expect(child.status == nil)
+        #expect(!child.signal(SIGTERM))
+        expectGone(child.pid)
+    }
+
+    @Test("wait stays true after the reap — each later call returns true at once")
+    func waitAfterReap() throws {
+        let output = try ChildOutput()
+        let child = try Child("/usr/bin/true", [], environment: [:], stdout: output.fd, stderr: nil)
+
+        #expect(child.wait(until: .now() + childExitLimit))
+        #expect(child.wait(until: .now()))
+        #expect(child.wait(until: .now()))
+    }
+
+    @Test("the status is the exit status of the child, 0 to 255", arguments: [0, 1, 7, 255])
+    func exitStatus(_ code: Int32) throws {
+        let output = try ChildOutput()
+        let child = try shell("exit \(code)", output)
+
+        #expect(child.wait(until: .now() + childExitLimit))
+        #expect(child.status == code)
+    }
+
+    @Test("a spawn of a missing executable throws SpawnError with the executable and the text of ENOENT")
+    func missingExecutable() throws {
+        let output = try ChildOutput()
+        let missing = FileManager.default.temporaryDirectory.appendingPathComponent("inflexa-pro-missing-\(UUID().uuidString)").path
+
+        let error = try #require(throws: SpawnError.self) {
+            try Child(missing, [], environment: [:], stdout: output.fd, stderr: nil)
+        }
+        #expect(error.executable == missing)
+        #expect(error.code == ENOENT)
+        #expect(error.localizedDescription == "\(missing): No such file or directory")
+    }
+
+    @Test("a stdout that is not a descriptor throws SpawnError with the executable and the text of EBADF before the spawn")
+    func badStdout() throws {
+        let error = try #require(throws: SpawnError.self) {
+            try Child("/usr/bin/true", [], environment: [:], stdout: -1, stderr: nil)
+        }
+        #expect(error.executable == "/usr/bin/true")
+        #expect(error.code == EBADF)
+        #expect(error.localizedDescription == "/usr/bin/true: Bad file descriptor")
+    }
+
+    @Test("the child gets stdin from /dev/null, stdout and stderr to the given descriptor, and its environment")
+    func standardDescriptors() throws {
+        let output = try ChildOutput()
+        let child = try Child(
+            "/bin/sh", ["-c", "[ /dev/fd/0 -ef /dev/null ] && echo stdin-null; echo out; echo err >&2; echo \"$MARK\""],
+            environment: ["MARK": "given"], stdout: output.fd, stderr: output.fd
+        )
+
+        #expect(child.wait(until: .now() + childExitLimit))
+        #expect(child.status == 0)
+        #expect(output.text == "stdin-null\nout\nerr\ngiven\n")
+    }
+
+    @Test("with no stderr descriptor, stderr goes to /dev/null and not to stdout")
+    func stderrToDevNull() throws {
+        let output = try ChildOutput()
+        let child = try shell("[ /dev/fd/2 -ef /dev/null ] && echo stderr-null; echo out; echo err >&2", output, stderr: false)
+
+        #expect(child.wait(until: .now() + childExitLimit))
+        #expect(output.text == "stderr-null\nout\n")
+    }
+
+    @Test("the child gets no descriptor of the app except 0, 1, and 2 — also one without O_CLOEXEC")
+    func noInheritedDescriptor() throws {
+        let output = try ChildOutput()
+        let leak = open("/dev/null", O_RDONLY)
+        try #require(leak > 2)
+        defer { close(leak) }
+        try #require(fcntl(leak, F_GETFD) & FD_CLOEXEC == 0)
+
+        let child = try shell("for n in 0 1 2 \(leak); do if [ -e /dev/fd/$n ]; then echo \"$n open\"; else echo \"$n closed\"; fi; done", output)
+
+        #expect(child.wait(until: .now() + childExitLimit))
+        #expect(output.text == "0 open\n1 open\n2 open\n\(leak) closed\n")
+    }
+
+    @Test("the child leads a process group of its own")
+    func ownProcessGroup() throws {
+        let output = try ChildOutput()
+        let child = try Child("/bin/sleep", ["60"], environment: [:], stdout: output.fd, stderr: nil)
+        defer {
+            child.signal(SIGKILL)
+            _ = child.wait(until: .now() + childExitLimit)
+        }
+
+        #expect(getpgid(child.pid) == child.pid)
+        #expect(getpgrp() != child.pid)
+    }
+
+    @Test("the child blocks no signal — a SIGTERM that the spawning thread blocks still ends the child")
+    func emptySignalMask() throws {
+        let output = try ChildOutput()
+        // The signal mask is a state of the thread, thus this block changes no other test. posix_spawn copies the mask
+        // of this thread unless the app sets the mask of the child.
+        var term = sigset_t()
+        var previous = sigset_t()
+        sigemptyset(&term)
+        sigaddset(&term, SIGTERM)
+        try #require(pthread_sigmask(SIG_BLOCK, &term, &previous) == 0)
+        let child: Child
+        do {
+            defer { pthread_sigmask(SIG_SETMASK, &previous, nil) }
+            child = try Child("/bin/sleep", ["60"], environment: [:], stdout: output.fd, stderr: nil)
+        }
+        defer {
+            child.signal(SIGKILL)
+            _ = child.wait(until: .now() + childExitLimit)
+        }
+
+        #expect(child.signal(SIGTERM))
+        #expect(child.wait(until: .now() + childExitLimit))
+        #expect(child.status == nil)
+    }
+
+    @Test("the child gets the default action for each signal — a SIGUSR2 that the app ignores still ends the child")
+    func defaultSignalActions() throws {
+        let output = try ChildOutput()
+        // An ignored signal stays ignored across exec, thus posix_spawn copies SIG_IGN of the app unless the app sets the
+        // default action of the child. No other test uses SIGUSR2, thus the short change of the action of the process
+        // changes no other test.
+        var ignore = sigaction()
+        ignore.__sigaction_u.__sa_handler = SIG_IGN
+        var previous = sigaction()
+        try #require(sigaction(SIGUSR2, &ignore, &previous) == 0)
+        let child: Child
+        do {
+            defer { sigaction(SIGUSR2, &previous, nil) }
+            child = try Child("/bin/sleep", ["60"], environment: [:], stdout: output.fd, stderr: nil)
+        }
+        defer {
+            child.signal(SIGKILL)
+            _ = child.wait(until: .now() + childExitLimit)
+        }
+
+        #expect(child.signal(SIGUSR2))
+        #expect(child.wait(until: .now() + childExitLimit))
+        #expect(child.status == nil)
+    }
+
+    @Test("scenario: A child stops — a child that stops itself gives no exit, signal(SIGKILL) returns at once and ends it, and the status is nil")
+    func stoppedChild() throws {
+        let output = try ChildOutput()
+        let child = try shell("kill -STOP $$; sleep 60", output)
+        let pid = child.pid
+
+        // WNOWAIT leaves the stop to the child type, and the call returns at the stop.
+        let stop = try #require(bounded(childExitLimit) {
+            var info = siginfo_t()
+            while waitid(P_PID, id_t(pid), &info, WSTOPPED | WEXITED | WNOWAIT) == -1, errno == EINTR {}
+            return info.si_code
+        }, "the child did not stop itself within \(childExitLimit) s")
+        try #require(stop == CLD_STOPPED)
+
+        let early = try #require(bounded(childExitLimit) { child.wait(until: .now() + 0.05) } as Bool?, "wait(until:) did not return at its deadline")
+        #expect(!early)
+        let sent = try #require(bounded(childExitLimit) { child.signal(SIGKILL) } as Bool?, "signal(SIGKILL) did not return within \(childExitLimit) s")
+        #expect(sent)
+        let ended = try #require(bounded(childExitLimit) { child.wait(until: .now() + childExitLimit) } as Bool?, "wait(until:) did not return at its deadline")
+        #expect(ended)
+        #expect(child.status == nil)
+        expectGone(pid)
+    }
+
+    /// Spawns `executable` with posix_spawn and not with `Child`, thus the test owns the reap and no registration of
+    /// the exit occurs before the test makes one. The child gets no descriptor of the test process, thus it holds no
+    /// pipe of a different test open.
+    func spawnUnregistered(_ executable: String, _ arguments: [String] = []) throws -> pid_t {
+        var attributes: posix_spawnattr_t?
+        posix_spawnattr_init(&attributes)
+        defer { posix_spawnattr_destroy(&attributes) }
+        try #require(posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT)) == 0)
+        let argv = ([executable] + arguments).map { strdup($0) }
+        defer { argv.forEach { free($0) } }
+        var pid: pid_t = 0
+        let code = posix_spawn(&pid, executable, nil, &attributes, argv + [nil], [nil])
+        try #require(code == 0, "posix_spawn \(executable): \(String(cString: strerror(code)))")
+        return pid
+    }
+
+    @Test("registerExit on a live child returns 0, and the queue reports the exit after a SIGKILL")
+    func registerExitLive() throws {
+        let queue = kqueue()
+        try #require(queue >= 0)
+        defer { close(queue) }
+        let pid = try spawnUnregistered("/bin/sleep", ["60"])
+        var raw: Int32 = 0
+        defer {
+            kill(pid, SIGKILL)
+            while waitpid(pid, &raw, 0) == -1, errno == EINTR {}
+        }
+
+        #expect(Child.registerExit(queue, pid) == 0)
+        var event = kevent()
+        var now = timespec(tv_sec: 0, tv_nsec: 0)
+        #expect(kevent(queue, nil, 0, &event, 1, &now) == 0, "the queue reported an exit of a live child")
+        try #require(kill(pid, SIGKILL) == 0)
+        var limit = timespec(tv_sec: Int(childExitLimit), tv_nsec: 0)
+        #expect(kevent(queue, nil, 0, &event, 1, &limit) == 1, "the queue did not report the exit within \(childExitLimit) s")
+        #expect(event.ident == UInt(pid))
+        #expect(event.filter == Int16(EVFILT_PROC))
+        #expect(event.fflags & NOTE_EXIT != 0)
+    }
+
+    @Test("registerExit on a child that exited and that no one reaped returns ESRCH, and the queue reports nothing")
+    func registerExitZombie() throws {
+        let queue = kqueue()
+        try #require(queue >= 0)
+        defer { close(queue) }
+        let pid = try spawnUnregistered("/usr/bin/true")
+        var raw: Int32 = 0
+        defer {
+            while waitpid(pid, &raw, 0) == -1, errno == EINTR {}
+        }
+
+        // WNOWAIT returns at the exit and leaves the child a zombie, thus its pid stays until the reap above.
+        let exit = try #require(bounded(childExitLimit) {
+            var info = siginfo_t()
+            while waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT) == -1, errno == EINTR {}
+            return info.si_code
+        }, "the child did not exit within \(childExitLimit) s")
+        try #require(exit == CLD_EXITED)
+
+        #expect(Child.registerExit(queue, pid) == ESRCH)
+        var event = kevent()
+        var now = timespec(tv_sec: 0, tv_nsec: 0)
+        #expect(kevent(queue, nil, 0, &event, 1, &now) == 0)
+    }
+
+    @Test("a child that goes away before the reap — a thread of its own reaps the child, and no zombie keeps the pid")
+    func reapAfterDeinit() throws {
+        let output = try ChildOutput()
+        var child: Child? = try Child("/usr/bin/true", [], environment: [:], stdout: output.fd, stderr: nil)
+        let pid = try #require(child?.pid)
+        child = nil
+
+        // The reap occurs on a thread of the child type, which gives no event. The poll ends at the first ESRCH, thus
+        // only a new process with the same pid within one poll interval can hide the end.
+        let deadline = Date() + childExitLimit
+        while kill(pid, 0) == 0, Date() < deadline {
+            usleep(10_000)
+        }
+        expectGone(pid)
+    }
+
+    @Test("reapLater returns at once for a child that still runs, thus a failed registration does not hold the queue of the caller, and the reap occurs after the SIGKILL")
+    func reapLaterReturnsAtOnce() throws {
+        let pid = try spawnUnregistered("/bin/sleep", ["60"])
+
+        let returned = bounded(childExitLimit) { Child.reapLater(pid); return true }
+        // The SIGKILL comes before each expectation, thus a reap on the calling thread also ends, and no child stays.
+        let running = kill(pid, 0) == 0
+        let killed = kill(pid, SIGKILL) == 0
+        #expect(returned == true, "reapLater did not return at once for a child that still runs")
+        #expect(running, "the child ended before the SIGKILL")
+        #expect(killed)
+
+        let deadline = Date() + childExitLimit
+        while kill(pid, 0) == 0, Date() < deadline {
+            usleep(10_000)
+        }
+        expectGone(pid)
     }
 }

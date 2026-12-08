@@ -62,7 +62,7 @@ public struct Limits: Sendable {
     /// `inflexa gui`. Its longest normal run replaces an older idle server: the drain stop waits up to 120 s, the
     /// start command up to 45 s, and the answer up to 30 s, thus 195 s.
     public let open: Double
-    /// The time that a child past its limit gets after SIGTERM, before the app leaves it behind.
+    /// The time that a child past its limit gets after SIGTERM, before SIGKILL, and again after SIGKILL.
     public let grace: Double
 
     public init(loginShell: Double, version: Double, upgrade: Double, stop: Double, open: Double, grace: Double) {
@@ -224,45 +224,39 @@ public struct Launcher: Sendable {
 
     /// Runs a child with stdout in the log, which it empties first, and with stderr there too unless `stderr` is
     /// false. While the child runs, it sends the last output line to `progress`. Returns the exit status, or nil when
-    /// the child cannot start, or runs past `limit` seconds and the app sends it SIGTERM.
+    /// the child cannot start, when a signal ends it, or when it runs past `limit` seconds. Past the limit, the app
+    /// sends SIGTERM, then SIGKILL after the grace, and returns at most one more grace later.
     private func run(
         _ title: String, _ executable: String, _ arguments: [String], path: String, environment: [String: String] = [:], log: Log,
         limit: Double? = nil, stderr: Bool = true
     ) -> Int32? {
         progress(Status(title: title, line: ""))
+        let child: Child
         do {
             try log.writer.truncate(atOffset: 0)
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: executable)
-            process.arguments = arguments
             var env = ProcessInfo.processInfo.environment.merging(environment) { _, given in given }
             env["PATH"] = path
             // Each run of the compiled CLI reads the newest release from GitHub for its notice.
             env["INFLEXA_NO_UPDATE_NOTIFIER"] = "1"
-            process.environment = env
-            process.standardInput = FileHandle.nullDevice
-            process.standardOutput = log.writer
-            process.standardError = stderr ? log.writer : FileHandle.nullDevice
-            let exited = DispatchSemaphore(value: 0)
-            process.terminationHandler = { _ in exited.signal() }
-            try process.run()
-            let deadline = limit.map { DispatchTime.now() + $0 }
-            while exited.wait(timeout: .now() + progressSeconds) == .timedOut {
-                if let deadline, DispatchTime.now() >= deadline {
-                    // Foundation reaps the child on its own thread, thus a signal by pid can reach a process that reused
-                    // the pid. The app sends no SIGKILL by pid: a child that ignores SIGTERM stays behind after the
-                    // grace, so that the queue continues.
-                    process.terminate()
-                    _ = exited.wait(timeout: .now() + limits.grace)
-                    return nil
-                }
-                progress(Status(title: title, line: lastLine(log.tail(logTailBytes))))
-            }
-            return process.terminationStatus
+            let output = log.writer.fileDescriptor
+            child = try Child(executable, arguments, environment: env, stdout: output, stderr: stderr ? output : nil)
         } catch {
             try? log.writer.write(contentsOf: Data("\(error.localizedDescription)\n".utf8))
             return nil
         }
+        let deadline = limit.map { DispatchTime.now() + $0 }
+        while !child.wait(until: .now() + progressSeconds) {
+            if let deadline, DispatchTime.now() >= deadline {
+                child.signal(SIGTERM)
+                if !child.wait(until: .now() + limits.grace) {
+                    child.signal(SIGKILL)
+                    _ = child.wait(until: .now() + limits.grace)
+                }
+                return nil
+            }
+            progress(Status(title: title, line: lastLine(log.tail(logTailBytes))))
+        }
+        return child.status
     }
 
     /// Makes the temporary output file, gives it to `body`, and deletes it. A file that the app cannot make fails
@@ -357,6 +351,136 @@ public final class Session: @unchecked Sendable {
             done(inflexa.map { launcher.stop($0) } ?? stopFailure)
         }
     }
+}
+
+/// A child that the app starts with `posix_spawn` and reaps itself. The thread that owns the child waits, reaps, and
+/// signals it, thus each `signal` occurs before the reap or sees it. A pid stays reserved until the reap, so a signal
+/// never reaches a different process that got the pid of an ended child. This holds only while no other code of the
+/// app reaps a child and SIGCHLD keeps its default action: with SIG_IGN, the kernel frees the pid at the exit.
+final class Child {
+    let pid: pid_t
+    /// A kqueue that reports the exit of the child. A stop of the child gives no event, but `waitid` returns for a
+    /// stop on Darwin, also with `WEXITED` only.
+    private let exits: Int32
+    private var exited = false
+    private var reaped = false
+    /// The exit status, or nil before the reap and for a child that a signal ended.
+    private(set) var status: Int32?
+
+    /// Starts `executable` with stdin from /dev/null, stdout to `stdout`, and stderr to `stderr` or to /dev/null. The
+    /// child gets no other descriptor of the app, the default action for each signal, and a process group of its own,
+    /// thus a signal of a terminal to the group of the app does not reach it.
+    init(_ executable: String, _ arguments: [String], environment: [String: String], stdout: Int32, stderr: Int32?) throws {
+        let queue = kqueue()
+        guard queue >= 0 else { throw SpawnError(executable: executable, code: errno) }
+        var spawned = false
+        defer { if !spawned { close(queue) } }
+        var actions: posix_spawn_file_actions_t?
+        var attributes: posix_spawnattr_t?
+        posix_spawn_file_actions_init(&actions)
+        posix_spawnattr_init(&attributes)
+        defer {
+            posix_spawn_file_actions_destroy(&actions)
+            posix_spawnattr_destroy(&attributes)
+        }
+        var noSignals = sigset_t()
+        var allSignals = sigset_t()
+        sigemptyset(&noSignals)
+        sigfillset(&allSignals)
+        let flags = POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETPGROUP
+        let setup = [
+            posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0),
+            posix_spawn_file_actions_adddup2(&actions, stdout, STDOUT_FILENO),
+            stderr.map { posix_spawn_file_actions_adddup2(&actions, $0, STDERR_FILENO) }
+                ?? posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0),
+            posix_spawnattr_setflags(&attributes, Int16(flags)),
+            posix_spawnattr_setsigmask(&attributes, &noSignals),
+            posix_spawnattr_setsigdefault(&attributes, &allSignals),
+            posix_spawnattr_setpgroup(&attributes, 0),
+        ]
+        if let code = setup.first(where: { $0 != 0 }) { throw SpawnError(executable: executable, code: code) }
+        let argv = ([executable] + arguments).map { strdup($0) }
+        let envp = environment.map { strdup("\($0.key)=\($0.value)") }
+        defer { (argv + envp).forEach { free($0) } }
+        // A nil from strdup would end the list early, and the child would start with fewer arguments.
+        guard !(argv + envp).contains(nil) else { throw SpawnError(executable: executable, code: ENOMEM) }
+        var pid: pid_t = 0
+        let code = posix_spawn(&pid, executable, &actions, &attributes, argv + [nil], envp + [nil])
+        guard code == 0 else { throw SpawnError(executable: executable, code: code) }
+        let registered = Child.registerExit(queue, pid)
+        guard registered == 0 || registered == ESRCH else {
+            // With no report of the exit, the app cannot wait for the child, thus it ends the child. A child that
+            // SIGKILL does not end at once must not hold the queue of the caller.
+            kill(pid, SIGKILL)
+            Child.reapLater(pid)
+            throw SpawnError(executable: executable, code: registered)
+        }
+        spawned = true
+        self.pid = pid
+        exits = queue
+        exited = registered == ESRCH
+    }
+
+    /// Adds the exit of `pid` to `queue`, and returns 0 or the error code. The pid of a child that the app did not
+    /// reap exists until the reap, thus ESRCH means that the child exited before the registration.
+    static func registerExit(_ queue: Int32, _ pid: pid_t) -> Int32 {
+        var change = kevent(ident: UInt(pid), filter: Int16(EVFILT_PROC), flags: UInt16(EV_ADD | EV_ONESHOT), fflags: NOTE_EXIT, data: 0, udata: nil)
+        return kevent(queue, &change, 1, nil, 0, nil) == -1 ? errno : 0
+    }
+
+    deinit {
+        close(exits)
+        if !reaped { Child.reapLater(pid) }
+    }
+
+    /// Reaps `pid` on a thread of its own, when the child ends. The app sends that child no more signals, thus the reap
+    /// there needs no guard.
+    static func reapLater(_ pid: pid_t) {
+        Thread {
+            var raw: Int32 = 0
+            while waitpid(pid, &raw, 0) == -1, errno == EINTR {}
+        }.start()
+    }
+
+    /// True when the child ended before `deadline`. The call that sees the exit reaps the child.
+    func wait(until deadline: DispatchTime) -> Bool {
+        while !exited {
+            let now = DispatchTime.now()
+            guard now < deadline else { return false }
+            let left = deadline.uptimeNanoseconds - now.uptimeNanoseconds
+            var timeout = timespec(tv_sec: Int(left / 1_000_000_000), tv_nsec: Int(left % 1_000_000_000))
+            var event = kevent()
+            exited = kevent(exits, nil, 0, &event, 1, &timeout) > 0
+        }
+        if !reaped { reap() }
+        return true
+    }
+
+    /// Sends `number` to the child, and returns false with no `kill` after the reap.
+    @discardableResult
+    func signal(_ number: Int32) -> Bool {
+        !reaped && kill(pid, number) == 0
+    }
+
+    /// After the exit event the child is a zombie, thus `waitpid` returns at once.
+    private func reap() {
+        var raw: Int32 = 0
+        var result: pid_t
+        repeat { result = waitpid(pid, &raw, 0) } while result == -1 && errno == EINTR
+        // `WIFEXITED` and `WEXITSTATUS` are C macros, which Swift does not import.
+        status = result == pid && raw & 0x7F == 0 ? (raw >> 8) & 0xFF : nil
+        reaped = true
+    }
+}
+
+/// An error code of the start of `executable`: from `kqueue`, the spawn setup, `strdup`, `posix_spawn`, or the
+/// registration of the exit. Its text names the executable and gives the text of `strerror`, for example
+/// "/opt/homebrew/bin/brew: No such file or directory".
+struct SpawnError: LocalizedError {
+    let executable: String
+    let code: Int32
+
+    var errorDescription: String? { "\(executable): \(String(cString: strerror(code)))" }
 }
 
 /// The output file of a step. The child writes through `writer`, and the app reads only through `reader`. The two
