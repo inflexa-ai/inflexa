@@ -9,7 +9,27 @@
  * this interface keeps one description of a field that has one meaning.
  */
 
+import type { AgentSession } from "../auth/types.js";
 import type { Track } from "../sandbox/package-identity.js";
+
+/** One reference store mount exposed read-only to sandboxes at `/mnt/refs` (when `mountName` is `""`) or `/mnt/refs/<mountName>`. */
+export type RefStoreMount = {
+    readonly mountName: string;
+    readonly hostPath: string;
+    readonly pvc?: string;
+    readonly subPath?: string;
+    readonly maxFileBytes?: number;
+    readonly maxStoreBytes?: number;
+};
+
+/** The reference stores resolved for one session: an optional writable target alongside read-only pre-staged stores. */
+export type ResolvedRefStores = {
+    readonly writable?: RefStoreMount;
+    readonly readOnly: readonly RefStoreMount[];
+};
+
+/** Per-session resolver for reference store mounts. */
+export type ResolveRefStores = (session: AgentSession) => Promise<ResolvedRefStores>;
 
 /**
  * Host paths of the environment's two read-only stores.
@@ -39,6 +59,11 @@ export type EnvironmentStorePaths = {
      * directory into Docker does.
      */
     readonly refStorePath?: string;
+    /**
+     * Per-session reference store resolver returning `{ writable?, readOnly[] }`.
+     * When set, supersedes `refStorePath` for discovery and downloads.
+     */
+    readonly resolveRefStores?: ResolveRefStores;
     /**
      * Host path of the `inflexa.lock` of the farm — the inventory of what is
      * importable inside a sandbox. Omit when the host mounts the farm at the
@@ -87,11 +112,15 @@ export type EnvironmentStorePaths = {
 /** Where `download_ref` writes, and which hosts it downloads from with no question. */
 export type ReferenceDownloadOptions = {
     /**
-     * The host path of the reference store, writable by the host process. It
-     * must hold the same bytes that `refStorePath` reads and that a sandbox
-     * mounts at `/mnt/refs`, or a downloaded file stays invisible.
+     * Static host path of the reference store, writable by the host process.
+     * Used for single-store local embedders when `resolveRefStores` is absent.
      */
-    readonly storePath: string;
+    readonly storePath?: string;
+    /**
+     * Per-session reference store resolver. When set, `download_ref` resolves
+     * the session's `writable` mount per call and refuses when none is configured.
+     */
+    readonly resolveRefStores?: ResolveRefStores;
     /** Hosts added to the default auto-approve list. A host matches an entry when it is the entry or a subdomain of it. */
     readonly autoApproveHosts?: readonly string[];
 };

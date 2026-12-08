@@ -43,6 +43,7 @@ import Docker from "dockerode";
 import { ResultAsync, err, ok, type Result } from "neverthrow";
 
 import type { SpawnSession } from "../auth/types.js";
+import type { ResolveRefStores } from "../config/environment-stores.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { Logger } from "../lib/logger.js";
 import { tailWritePrefix, type ResolveWorkspaceRoot } from "../workspace/paths.js";
@@ -50,7 +51,7 @@ import { type SandboxError, trySandbox } from "./sandbox-error.js";
 import { readFarmLock, resolveFarmSource } from "./farm.js";
 import { EXEC_TOKEN_ENV, mintExecToken, withoutHarnessEnv } from "./identity.js";
 import { harnessLabels, MANAGED_BY_LABEL, MANAGED_BY_VALUE, mergeLabels, OWNER_WORKFLOW_KEY, SANDBOX_ID_LABEL } from "./labels.js";
-import { buildMountPlan, mountCoordsOf, sandboxWriteTail } from "./mount-plan.js";
+import { buildMountPlan, mountCoordsOf, refMountContainerPath, REFS_CONTAINER_PATH, sandboxWriteTail } from "./mount-plan.js";
 import { CPU_ONLINE_PATH, CPUINFO_PATH, cpuFiles, readHostCpuinfoOnce } from "./cpu-files.js";
 import { threadLimitEnv } from "./thread-env.js";
 import { workloadIdentityOf, type SandboxExecutor } from "./workload-identity.js";
@@ -171,6 +172,8 @@ export type DockerClientConfig = {
      * sandboxes without a runtime restart.
      */
     refStorePath?: string;
+    /** Per-session resolver for reference store mounts. Supersedes `refStorePath` when set. */
+    resolveRefStores?: ResolveRefStores;
     /**
      * Force the container platform (e.g. `linux/amd64`). Set by hosts that mount
      * a lib store so the container's arch always matches the store's native
@@ -458,11 +461,33 @@ export function createDockerSandboxOps(config: DockerClientConfig): {
                     // whereas a missing ref store is the normal cold state — the user simply has
                     // not installed reference data yet — and warning on every create would be
                     // noise. A store that appears mid-session is picked up by the next create.
-                    const refsMounted = !!config.refStorePath && refStoreUsable(config.refStorePath);
+                    const refBinds: string[] = [];
+                    const resolveRefStores = config.resolveRefStores;
+                    if (resolveRefStores !== undefined) {
+                        const resolvedRefs = await trySandbox(
+                            () => resolveRefStores(session),
+                            (status, cause) => ({
+                                type: "container_create_failed",
+                                op: "docker.resolveRefStores",
+                                sandboxId,
+                                status,
+                                cause,
+                            }),
+                        );
+                        if (resolvedRefs.isErr()) return err(resolvedRefs.error);
+                        const { writable, readOnly } = resolvedRefs.value;
+                        for (const mount of [...(writable !== undefined ? [writable] : []), ...readOnly]) {
+                            if (refStoreUsable(mount.hostPath)) {
+                                refBinds.push(`${mount.hostPath}:${refMountContainerPath(mount.mountName)}:ro`);
+                            }
+                        }
+                    } else if (config.refStorePath && refStoreUsable(config.refStorePath)) {
+                        refBinds.push(`${config.refStorePath}:${REFS_CONTAINER_PATH}:ro`);
+                    }
 
                     const plan = buildMountPlan(coords, {
                         libs: libsMounted,
-                        refs: refsMounted,
+                        refs: refBinds.length > 0,
                         toolchainSource: config.toolchainSource,
                         cache: cacheBindable,
                     });
@@ -494,7 +519,7 @@ export function createDockerSandboxOps(config: DockerClientConfig): {
                         ...(libsMounted && config.libStorePath ? [`${config.libStorePath}:${String(plan.libsPath)}:ro`] : []),
                         ...(libsMounted && farm && plan.farmPath ? [`${farm.farmPath}:${plan.farmPath}:ro`] : []),
                         ...(libsMounted && cacheBindable && farm?.cachePath && plan.cachePath ? [`${farm.cachePath}:${plan.cachePath}:rw`] : []),
-                        ...(refsMounted && config.refStorePath ? [`${config.refStorePath}:${String(plan.refsPath)}:ro`] : []),
+                        ...refBinds,
                         `${tailWritePrefix({ workspaceRoot: hostTreePath, tail: plan.recordTail })}:${plan.recordsPath}:rw`,
                         ...cpuBinds,
                     ];

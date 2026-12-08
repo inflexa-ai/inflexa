@@ -17,9 +17,17 @@ may enrich that inventory, but neither metadata source defines what files are
 available. No environment variables are injected for the ref store; the tool
 is the sole discovery surface.
 
-The store is supplied by the embedder: the Docker backend bind-mounts a host
-directory (`refStorePath`), the Kubernetes backend mounts a read-only PVC
-(`refStorePvc`). How the reference data is *built, versioned, and published* is
+The store is supplied by the embedder in one of two ways:
+- **Single flat store** (local mode): the Docker backend bind-mounts a host
+  directory (`refStorePath`), and the Kubernetes backend mounts a read-only PVC
+  (`refStorePvc`) at `/mnt/refs`.
+- **Per-session multi-store resolver** (`resolveRefStores(session)`): resolves
+  `{ writable?, readOnly[] }` per session. Each mount carries a `mountName`
+  (`""` for flat `/mnt/refs`, or a single path segment for a sibling mount at
+  `/mnt/refs/<mountName>`), a `hostPath`, and optional Kubernetes `pvc` /
+  `subPath` and byte caps (`maxFileBytes`, `maxStoreBytes`).
+
+How the reference data is *built, versioned, and published* is
 owned by a separate reference-store build pipeline in another repository and is
 out of scope here — this spec describes only the runtime mount contract,
 filesystem-driven discovery, and optional metadata enrichment.
@@ -28,19 +36,33 @@ filesystem-driven discovery, and optional metadata enrichment.
 
 ### Requirement: The reference store is a read-only mount at /mnt/refs
 
-When a reference store is configured, the sandbox container SHALL receive it as a
-**read-only** mount at `/mnt/refs`. The Docker backend SHALL evaluate the host
-directory named by `refStorePath` at **each sandbox creation** — never from a
-snapshot taken at embedder boot — and SHALL bind-mount it iff the path is, at
-that moment, a real directory (symlinks rejected: the bind authority must itself
-be the store, not an indirection). The Docker backend SHALL NOT create a bind
-whose host source is missing, since the engine would auto-create a root-owned
-directory at that path. A `refStorePath` that does not name a real directory at
+When a reference store is configured, the sandbox container SHALL receive each
+configured store as a **read-only** mount at `/mnt/refs` (when `mountName` is
+`""`) or at `/mnt/refs/<mountName>` (when `mountName` is non-empty).
+
+The Docker backend SHALL evaluate each host directory (`refStorePath`, or each
+mount's `hostPath` returned by `resolveRefStores(session)`) at **each sandbox
+creation** — never from a snapshot taken at embedder boot — and SHALL bind-mount
+it iff the path is, at that moment, a real directory (symlinks rejected: the
+bind authority must itself be the store, not an indirection). The Docker backend
+SHALL NOT create a bind whose host source is missing, since the engine would
+auto-create a root-owned directory at that path. A missing host directory at
 creation time SHALL be treated as "no store yet" — a normal cold state, skipped
 without a warning (deliberately unlike the lib store's missing-store path, which
-is a degradation and warns). The Kubernetes backend SHALL mount the PVC named by
-`refStorePvc`. When neither is configured, the container SHALL receive no
-`/mnt/refs` mount.
+is a degradation and warns).
+
+The Kubernetes backend SHALL mount `refStorePvc` at `/mnt/refs` when
+`resolveRefStores` is absent. When `resolveRefStores` is set, the Kubernetes
+backend SHALL resolve the session's mounts before creating the Job, SHALL
+pre-create `writable.hostPath` (`mkdir(..., { recursive: true })`) before Job
+creation so the PVC `subPath` exists at pod start and mid-step downloads appear
+immediately over shared storage, and SHALL emit a read-only `volumeMount` at
+`/mnt/refs` (when `mountName` is `""`) or `/mnt/refs/<mountName>` for every
+resolved store that carries a `pvc` (with its `subPath` when set). Multiple
+mounts backed by the same PVC claim name SHALL share one `volume` entry.
+
+When neither `refStorePath`, `refStorePvc`, nor `resolveRefStores` yields a
+mount, the container SHALL receive no `/mnt/refs` mount.
 
 #### Scenario: Docker bind-mounts the host ref store read-only
 
@@ -72,19 +94,32 @@ is a degradation and warns). The Kubernetes backend SHALL mount the PVC named by
 - **WHEN** a sandbox pod spec is built
 - **THEN** the pod mounts that PVC read-only at `/mnt/refs`
 
+#### Scenario: Kubernetes mounts multiple resolved stores and pre-creates the writable path
+
+- **GIVEN** `resolveRefStores` resolves a writable store (`mountName: "project"`, `pvc: "project-refs"`, `subPath: "proj-1"`, `hostPath: "/mnt/project-refs/proj-1"`) and a read-only store (`mountName: "shared"`, `pvc: "shared-refs"`)
+- **WHEN** a Kubernetes sandbox is created
+- **THEN** `/mnt/project-refs/proj-1` is created before the Job is submitted
+- **AND** the pod mounts `project-refs` (subPath `proj-1`) read-only at `/mnt/refs/project` and `shared-refs` read-only at `/mnt/refs/shared`
+
+#### Scenario: Kubernetes deduplicates volumes sharing one PVC claim
+
+- **GIVEN** `resolveRefStores` resolves two mounts backed by the same PVC claim name with different `subPath`s
+- **WHEN** a sandbox pod spec is built
+- **THEN** the pod declares one `volume` for that PVC and both `volumeMounts` reference it
+
 #### Scenario: No ref store configured
 
-- **GIVEN** neither `refStorePath` nor `refStorePvc` is set
+- **GIVEN** neither `refStorePath`, `refStorePvc`, nor `resolveRefStores` yields a mount
 - **WHEN** a sandbox is created
 - **THEN** the container has no `/mnt/refs` mount
 
 ### Requirement: References are discoverable via the list_available_refs tool
 
-The harness MUST give a `list_available_refs` tool. The tool reads the reference store on the host file system, and it gives each path at `/mnt/refs`, where a sandbox mounts the store. Thus the conversation agent and the planner can read the store before a sandbox exists. A step agent reads the same bytes as its mount.
+The harness MUST give a `list_available_refs` tool. The tool reads the reference store on the host file system, and it gives each path at `/mnt/refs` (when `mountName` is `""`) or `/mnt/refs/<mountName>`, where a sandbox mounts the store. Thus the conversation agent and the planner can read the store before a sandbox exists. A step agent reads the same bytes as its mount.
 
-The read root MUST be the `refStorePath` of the embedder when the embedder gives one, and `/mnt/refs` otherwise. A host process that mounts the store at `/mnt/refs`, for example a Kubernetes pod, thus sets nothing. The tool MUST do a check of the root before it reports. A root that does not exist MUST give an unavailable store.
+When `resolveRefStores` is bound, the tool MUST resolve the session's stores per call via `resolveRefStores(ctx.session)`. Otherwise it MUST fall back to a single flat root (`refStorePath` when given, `/mnt/refs` otherwise) with `mountName: ""`. When browsing `/mnt/refs` with named mounts, the tool MUST list each mounted store root as a directory entry at `/mnt/refs/<mountName>`. Drilling into `/mnt/refs/<mountName>/...` MUST scan that mount's `hostPath`. Searching with `query` at `/mnt/refs` MUST search across all mounted stores. When `resolveRefStores` is bound, whether download guidance is included (`canDownload`) MUST be determined dynamically per call from whether `resolved.writable` is present. The tool MUST do a check of each root before it reports. When no root exists, the tool MUST give an unavailable store.
 
-The tool MUST accept an optional path below the root. With no path, the tool MUST give a bounded summary of the root. With a path, it MUST give that subtree. Each result MUST use an absolute `/mnt/refs/...` path. The tool MUST NOT resolve a symlink, and it MUST NOT list the `.inflexa/` directory of the store. A result that a limit cut MUST say so.
+The tool MUST accept an optional path below `/mnt/refs`. With no path, the tool MUST give a bounded summary of the root. With a path, it MUST give that subtree. Each result MUST use an absolute `/mnt/refs/...` path. The tool MUST NOT resolve a symlink, and it MUST NOT list the `.inflexa/` directory of any store. A result that a limit cut MUST say so.
 
 The tool MUST give an unavailable store, an empty store, and a populated store as data, with no error. The tool reads no manifest, no receipt, and no catalog. The files on disk are the whole inventory.
 

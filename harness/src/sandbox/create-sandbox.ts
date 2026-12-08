@@ -14,6 +14,7 @@ import type { V1Toleration } from "@kubernetes/client-node";
 import { ResultAsync, err, okAsync, type Result } from "neverthrow";
 
 import type { SpawnSession } from "../auth/types.js";
+import type { ResolveRefStores } from "../config/environment-stores.js";
 import { passGate } from "../lib/hooks.js";
 import type { Logger } from "../lib/logger.js";
 import { recordSandboxExec } from "../lib/metrics.js";
@@ -133,6 +134,8 @@ export type CreateSandboxClientConfig = {
     libStorePvcRoot?: string;
     /** K8s: PVC claim mounted read-only at `/mnt/refs`. */
     refStorePvc?: string;
+    /** Per-session resolver for reference store mounts on either backend. Supersedes `refStorePath` and `refStorePvc`. */
+    resolveRefStores?: ResolveRefStores;
     /** K8s: node selector pinning sandbox pods to the dedicated agent pool. */
     nodeSelector?: Record<string, string>;
     /** K8s: tolerations letting sandbox pods land on the tainted agent nodes. */
@@ -259,6 +262,7 @@ export function createSandboxClient(config: CreateSandboxClientConfig): SandboxC
                   toolchainSource,
                   packageStore: config.packageStore,
                   refStorePvc: config.refStorePvc,
+                  resolveRefStores: config.resolveRefStores,
                   nodeSelector: config.nodeSelector,
                   tolerations: config.tolerations,
                   runtimeClassName: config.runtimeClassName,
@@ -272,6 +276,7 @@ export function createSandboxClient(config: CreateSandboxClientConfig): SandboxC
                   toolchainSource,
                   packageStore: config.packageStore,
                   refStorePath: config.refStorePath,
+                  resolveRefStores: config.resolveRefStores,
                   platform: config.platform,
                   engineSocketPath: config.engineSocketPath,
                   executor: config.executor,

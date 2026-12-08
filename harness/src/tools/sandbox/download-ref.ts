@@ -13,8 +13,9 @@
  * present, gives the existing path and no transfer.
  */
 
+import { randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { appendFile, mkdir, rename, rm, stat } from "node:fs/promises";
+import { appendFile, lstat, mkdir, readdir, rename, rm, stat } from "node:fs/promises";
 import { lookup as dnsLookup } from "node:dns/promises";
 import type { IncomingHttpHeaders } from "node:http";
 import { request as httpsRequest } from "node:https";
@@ -30,12 +31,12 @@ import { parseHTML } from "linkedom";
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
-import type { ReferenceDownloadOptions } from "../../config/environment-stores.js";
+import type { RefStoreMount, ReferenceDownloadOptions } from "../../config/environment-stores.js";
 import { formatBytes } from "../../input-scan/scan.js";
 import { isAbsent } from "../../lib/fs-result.js";
 import { safeParseJsonAs } from "../../lib/parse-json.js";
 import { errorMessageOf } from "../../lib/thrown.js";
-import { REFS_CONTAINER_PATH } from "../../sandbox/mount-plan.js";
+import { refMountContainerPath } from "../../sandbox/mount-plan.js";
 import type { AskRequest } from "../approval/contract.js";
 import { defineTool, type Tool, type ToolContext, type ToolError } from "../define-tool.js";
 import { HARNESS_USER_AGENT } from "../lib/api-utils.js";
@@ -363,20 +364,63 @@ async function requestFirstReachable(
     throw failure;
 }
 
+type TransferLimits = {
+    readonly maxFileBytes?: number;
+    readonly maxStoreBytes?: number;
+    readonly remainingStoreBytes?: number;
+};
+
+class ByteCapError extends Error {
+    constructor(message: string) {
+        super(message);
+        this.name = "ByteCapError";
+    }
+}
+
+/** Total regular-file bytes currently stored under `storePath`. Missing store returns 0. */
+async function measureStoreBytes(storePath: string): Promise<number> {
+    let total = 0;
+    const stack = [storePath];
+    while (stack.length > 0) {
+        const current = stack.pop();
+        if (current === undefined) break;
+        let names: string[];
+        try {
+            names = await readdir(current);
+        } catch (cause) {
+            if (isAbsent(cause)) continue;
+            throw cause;
+        }
+        for (const name of names) {
+            const full = join(current, name);
+            try {
+                const stats = await lstat(full);
+                if (stats.isSymbolicLink()) continue;
+                if (stats.isDirectory()) stack.push(full);
+                else if (stats.isFile()) total += stats.size;
+            } catch (cause) {
+                if (isAbsent(cause)) continue;
+                throw cause;
+            }
+        }
+    }
+    return total;
+}
+
 /**
- * Transfer one URL into `part`, and follow the redirects. A `.part` file that exists continues with a `Range`
- * request. A server that sends the whole file again, or that refuses the range, starts the file again one time.
+ * Transfer one URL into a unique `part` file, following redirects and enforcing
+ * optional per-file and per-store byte caps. Deletes `part` on any failure.
  */
 async function transfer(
     start: URL,
     part: string,
     opts: DownloadRefOpts,
     signal: AbortSignal,
+    limits: TransferLimits,
     onBytes: (written: number, total: number | undefined) => void,
 ): Promise<Transfer> {
     let current = start;
     let redirects = 0;
-    let restarted = false;
     for (;;) {
         if (current.protocol !== "https:") return { kind: "failed", reason: `a redirect goes to ${current.toString()}, which does not use HTTPS` };
         let addresses: readonly ResolvedAddress[];
@@ -390,9 +434,7 @@ async function transfer(
             return { kind: "failed", reason: `the host ${hostOf(current)} has an internal address (loopback, private, link-local, or reserved)` };
         }
 
-        const offset = await sizeOf(part);
         const headers: Record<string, string> = { "user-agent": HARNESS_USER_AGENT, "accept-encoding": "identity" };
-        if (offset > 0) headers.range = `bytes=${offset}-`;
         const response = await requestFirstReachable(current, addresses, { headers, signal }, opts);
         const { status } = response;
         const location = firstHeader(response.headers, "location");
@@ -409,15 +451,7 @@ async function transfer(
             continue;
         }
 
-        const resumes = status === 206 && offset > 0 && (firstHeader(response.headers, "content-range") ?? "").startsWith(`bytes ${offset}-`);
-        if ((status === 416 || status === 206) && offset > 0 && !resumes) {
-            response.body.destroy();
-            if (restarted) return { kind: "failed", reason: `the server answered HTTP ${status} to a range request` };
-            restarted = true;
-            await rm(part, { force: true });
-            continue;
-        }
-        if (status !== 200 && !resumes) {
+        if (status !== 200) {
             response.body.destroy();
             return status === 404
                 ? { kind: "failed", reason: "the server answered HTTP 404", missing: current }
@@ -425,25 +459,51 @@ async function transfer(
         }
 
         const length = Number.parseInt(firstHeader(response.headers, "content-length") ?? "", 10);
-        const expected = Number.isFinite(length) ? length + (resumes ? offset : 0) : undefined;
-        let received = resumes ? offset : 0;
+        const expected = Number.isFinite(length) && length >= 0 ? length : undefined;
+        if (expected !== undefined) {
+            if (limits.maxFileBytes !== undefined && expected > limits.maxFileBytes) {
+                response.body.destroy();
+                return {
+                    kind: "failed",
+                    reason: `the file size (${formatBytes(expected)}) exceeds the per-file limit of ${formatBytes(limits.maxFileBytes)}`,
+                };
+            }
+            if (limits.remainingStoreBytes !== undefined && limits.maxStoreBytes !== undefined && expected > limits.remainingStoreBytes) {
+                response.body.destroy();
+                return {
+                    kind: "failed",
+                    reason: `the file size (${formatBytes(expected)}) exceeds the remaining store capacity of ${formatBytes(limits.remainingStoreBytes)} (store limit ${formatBytes(limits.maxStoreBytes)})`,
+                };
+            }
+        }
+
+        let received = 0;
         onBytes(received, expected);
         const counted = async function* (source: AsyncIterable<Buffer>): AsyncGenerator<Buffer> {
             for await (const chunk of source) {
                 received += chunk.length;
+                if (limits.maxFileBytes !== undefined && received > limits.maxFileBytes) {
+                    throw new ByteCapError(`the download exceeded the per-file limit of ${formatBytes(limits.maxFileBytes)}`);
+                }
+                if (limits.remainingStoreBytes !== undefined && limits.maxStoreBytes !== undefined && received > limits.remainingStoreBytes) {
+                    throw new ByteCapError(`the download exceeded the store limit of ${formatBytes(limits.maxStoreBytes)}`);
+                }
                 onBytes(received, expected);
                 yield chunk;
             }
         };
         try {
-            await pipeline(response.body, counted, createWriteStream(part, { flags: resumes ? "a" : "w" }), { signal });
+            await pipeline(response.body, counted, createWriteStream(part, { flags: "w" }), { signal });
         } catch (cause) {
+            await rm(part, { force: true }).catch(() => undefined);
+            if (cause instanceof ByteCapError) return { kind: "failed", reason: cause.message };
             if (signal.aborted) throw cause;
-            return { kind: "failed", reason: `the transfer broke: ${errorMessageOf(cause) ?? "unknown error"}. A new call continues it.` };
+            return { kind: "failed", reason: `the transfer broke: ${errorMessageOf(cause) ?? "unknown error"}` };
         }
         const written = await sizeOf(part);
         if (expected !== undefined && written !== expected) {
-            return { kind: "failed", reason: `the transfer ended after ${written} of ${expected} bytes. A new call continues it.` };
+            await rm(part, { force: true }).catch(() => undefined);
+            return { kind: "failed", reason: `the transfer ended after ${written} of ${expected} bytes` };
         }
         return { kind: "done", headers: response.headers };
     }
@@ -551,7 +611,7 @@ type Extraction = { readonly kind: "extracted"; readonly dir: string; readonly s
  */
 async function extractBeside(archive: string, kind: "zip" | "tar" | "tar-gzip", name: string, dir: string): Promise<Extraction> {
     const target = join(dir, withoutArchiveSuffix(name));
-    const staging = `${target}.part`;
+    const staging = `${target}.${randomUUID()}.part`;
     await rm(staging, { recursive: true, force: true });
     await mkdir(staging, { recursive: true });
     let result: Result<ExtractSummary, ExtractRefusal>;
@@ -578,13 +638,18 @@ async function extractBeside(archive: string, kind: "zip" | "tar" | "tar-gzip", 
     return { kind: "extracted", dir: target, summary: result.value };
 }
 
-function containerPath(storePath: string, hostPath: string): string {
-    return posix.join(REFS_CONTAINER_PATH, ...relative(storePath, hostPath).split(sep));
+function containerPath(storePath: string, mountName: string, hostPath: string): string {
+    return posix.join(refMountContainerPath(mountName), ...relative(storePath, hostPath).split(sep));
 }
 
 /** The result fields of an extraction: the directory, and the first files in it. */
-function extractedFields(storePath: string, dir: string, summary: ExtractSummary): Pick<DownloadRefFile, "path" | "extracted" | "files" | "moreFiles"> {
-    const path = containerPath(storePath, dir);
+function extractedFields(
+    storePath: string,
+    mountName: string,
+    dir: string,
+    summary: ExtractSummary,
+): Pick<DownloadRefFile, "path" | "extracted" | "files" | "moreFiles"> {
+    const path = containerPath(storePath, mountName, dir);
     const more = summary.files - summary.paths.length;
     return { path, extracted: true, files: summary.paths.map((file) => posix.join(path, file)), moreFiles: more > 0 ? more : undefined };
 }
@@ -621,38 +686,61 @@ const inFlight = new Map<string, Promise<DownloadRefFile>>();
 async function downloadOne(
     target: CheckedUrl,
     extract: boolean,
-    storePath: string,
+    mount: RefStoreMount,
     sources: ReadonlyMap<string, string>,
     opts: DownloadRefOpts,
     signal: AbortSignal,
     progress: ReportProgress,
 ): Promise<DownloadRefFile> {
+    const storePath = mount.hostPath;
+    const { mountName } = mount;
     const recorded = sources.get(target.key);
     if (recorded !== undefined && (await exists(join(storePath, recorded)))) {
         const recordedPath = join(storePath, recorded);
         const kind = archiveKindOf(basename(recordedPath));
         // An earlier call kept the archive. An extraction asked for now uses the archive on disk, with no transfer.
         if (!extract || !isExtractable(kind) || !(await stat(recordedPath)).isFile()) {
-            return { url: target.key, status: "reused", path: containerPath(storePath, recordedPath) };
+            return { url: target.key, status: "reused", path: containerPath(storePath, mountName, recordedPath) };
         }
         progress(`Extracting ${basename(recordedPath)}`, true);
         const extraction = await extractBeside(recordedPath, kind, basename(recordedPath), dirname(recordedPath));
         if (extraction.kind === "failed") return { url: target.key, status: "failed", error: extraction.reason };
         await recordSource(storePath, extraction.dir, target.key);
-        return { url: target.key, status: "reused", ...extractedFields(storePath, extraction.dir, extraction.summary) };
+        return { url: target.key, status: "reused", ...extractedFields(storePath, mountName, extraction.dir, extraction.summary) };
+    }
+
+    let remainingStoreBytes: number | undefined;
+    if (mount.maxStoreBytes !== undefined) {
+        const currentStoreBytes = await measureStoreBytes(storePath);
+        if (currentStoreBytes >= mount.maxStoreBytes) {
+            return {
+                url: target.key,
+                status: "failed",
+                error: `the store limit of ${formatBytes(mount.maxStoreBytes)} is already reached (${formatBytes(currentStoreBytes)} used)`,
+            };
+        }
+        remainingStoreBytes = mount.maxStoreBytes - currentStoreBytes;
     }
 
     const dir = join(storePath, target.host, ...target.segments.slice(0, -1));
     const urlName = target.segments.at(-1) ?? "";
     await mkdir(dir, { recursive: true });
-    const part = join(dir, `${urlName}.part`);
+    const part = join(dir, `${urlName}.${randomUUID()}.part`);
     const label = urlName === "" ? target.host : urlName;
     // A request can take seconds before its first byte, and a missing file gives no byte, thus the request has its own line.
     progress(`Requesting ${label}`, true);
-    const done = await transfer(target.url, part, opts, signal, (written, total) => {
-        progress(total === undefined ? `${label}: ${formatBytes(written)}` : `${label}: ${formatBytes(written)} of ${formatBytes(total)}`, written === 0);
-    });
+    const done = await transfer(
+        target.url,
+        part,
+        opts,
+        signal,
+        { maxFileBytes: mount.maxFileBytes, maxStoreBytes: mount.maxStoreBytes, remainingStoreBytes },
+        (written, total) => {
+            progress(total === undefined ? `${label}: ${formatBytes(written)}` : `${label}: ${formatBytes(written)} of ${formatBytes(total)}`, written === 0);
+        },
+    );
     if (done.kind === "failed") {
+        await rm(part, { force: true }).catch(() => undefined);
         if (done.missing !== undefined) progress(`${label} is missing: reading its folder`, true);
         const error = done.missing === undefined ? done.reason : await withParentListing(done.reason, done.missing, opts, signal);
         return { url: target.key, status: "failed", error };
@@ -664,19 +752,19 @@ async function downloadOne(
 
     if (!extract) {
         await recordSource(storePath, file, target.key);
-        return { url: target.key, status: "downloaded", path: containerPath(storePath, file) };
+        return { url: target.key, status: "downloaded", path: containerPath(storePath, mountName, file) };
     }
     const kind = archiveKindOf(name);
     if (!isExtractable(kind)) {
         await recordSource(storePath, file, target.key);
         const note = kind === "gzip" ? "a gzip file of one file stays compressed" : "the file is not a tar or zip archive";
-        return { url: target.key, status: "downloaded", path: containerPath(storePath, file), extracted: false, note };
+        return { url: target.key, status: "downloaded", path: containerPath(storePath, mountName, file), extracted: false, note };
     }
     progress(`Extracting ${name}`, true);
     const extraction = await extractBeside(file, kind, name, dir);
     if (extraction.kind === "failed") return { url: target.key, status: "failed", error: extraction.reason };
     await recordSource(storePath, extraction.dir, target.key);
-    return { url: target.key, status: "downloaded", ...extractedFields(storePath, extraction.dir, extraction.summary) };
+    return { url: target.key, status: "downloaded", ...extractedFields(storePath, mountName, extraction.dir, extraction.summary) };
 }
 
 const DownloadRefInputSchema = z.object({
@@ -732,12 +820,24 @@ export function createDownloadRefTool(
         execute: async ({ urls, extract }, ctx): Promise<Result<DownloadRefOutput, ToolError>> => {
             const call = checkCall(urls);
             if (call.isErr()) return err({ error: call.error, retryable: false });
-            const sources = await readSources(options.storePath);
+            const writable: RefStoreMount | undefined =
+                options.resolveRefStores !== undefined
+                    ? (await options.resolveRefStores(ctx.session)).writable
+                    : options.storePath !== undefined
+                      ? { mountName: "", hostPath: options.storePath }
+                      : undefined;
+            if (writable === undefined) {
+                return err({
+                    error: "No writable reference store is configured for this analysis. Enable a writable reference store in project settings to download references.",
+                    retryable: false,
+                });
+            }
+            const sources = await readSources(writable.hostPath);
             const report = progressReporter(ctx, opts);
             const files: DownloadRefFile[] = [];
             for (const [index, target] of call.value.urls.entries()) {
                 const position = call.value.urls.length > 1 ? `, file ${index + 1} of ${call.value.urls.length}` : "";
-                const key = `${options.storePath}\0${target.key}`;
+                const key = `${writable.hostPath}\0${target.key}`;
                 const running = inFlight.get(key);
                 if (running !== undefined) {
                     const earlier = await running;
@@ -745,7 +845,7 @@ export function createDownloadRefTool(
                     continue;
                 }
                 const progress: ReportProgress = (text, force) => report(`${text}${position}`, force);
-                const download = downloadOne(target, extract === true, options.storePath, sources, opts, ctx.signal, progress).catch(
+                const download = downloadOne(target, extract === true, writable, sources, opts, ctx.signal, progress).catch(
                     (cause: unknown): DownloadRefFile => {
                         if (ctx.signal.aborted) throw cause;
                         return { url: target.key, status: "failed", error: errorMessageOf(cause) ?? "the download failed" };

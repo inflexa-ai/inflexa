@@ -362,4 +362,75 @@ describe("list_available_refs", () => {
         expect(first.entries.map((entry) => entry.path)).toEqual(second.entries.map((entry) => entry.path));
         expect(presentAt(first.entries, 0).path).toBe("/mnt/refs/shards/0000.parquet");
     });
+
+    describe("multi-mount resolveRefStores", () => {
+        it("lists each named mount root at /mnt/refs, drills into one mount, and searches across all mounts", async () => {
+            const projectRoot = await makeStore("multi-project");
+            const sharedRoot = await makeStore("multi-shared");
+            await put(projectRoot, "custom/markers.gmt", "CUSTOM_SIG\turl\tTP53\tEGFR\n");
+            await put(sharedRoot, "msigdb/hallmark.gmt", "HALLMARK_APOPTOSIS\turl\tCASP3\n");
+            await put(projectRoot, ".inflexa/sources.jsonl", '{"path":"custom/markers.gmt","url":"https://example.org/a","at":"2026-01-01T00:00:00Z"}\n');
+
+            const tool = createListAvailableRefsTool({
+                resolveRefStores: () =>
+                    Promise.resolve({
+                        writable: { mountName: "project", hostPath: projectRoot },
+                        readOnly: [{ mountName: "shared", hostPath: sharedRoot }],
+                    }),
+            });
+
+            const rootBrowse = (await tool.execute({}, makeToolContext().ctx))._unsafeUnwrap();
+            expect(rootBrowse.available).toBe(true);
+            expect(rootBrowse.state).toBe("populated");
+            expect(rootBrowse.categories).toEqual(["project", "shared"]);
+            expect(rootBrowse.entries.map((entry) => [entry.path, entry.kind])).toEqual([
+                ["/mnt/refs/project", "directory"],
+                ["/mnt/refs/shared", "directory"],
+            ]);
+            // .inflexa metadata is excluded from the mount root summary.
+            expect(presentAt(rootBrowse.entries, 0)).toMatchObject({ path: "/mnt/refs/project", kind: "directory", fileCount: 1 });
+
+            const drilled = (await tool.execute({ path: "/mnt/refs/project" }, makeToolContext().ctx))._unsafeUnwrap();
+            expect(drilled.entries).toHaveLength(1);
+            expect(presentAt(drilled.entries, 0)).toMatchObject({
+                path: "/mnt/refs/project/custom/markers.gmt",
+                kind: "file",
+                look: { format: "gmt" },
+            });
+
+            const metadataAttempt = (await tool.execute({ path: "/mnt/refs/project/.inflexa" }, makeToolContext().ctx))._unsafeUnwrap();
+            expect(metadataAttempt.state).toBe("out_of_scope");
+
+            const crossSearch = (await tool.execute({ query: "gmt" }, makeToolContext().ctx))._unsafeUnwrap();
+            expect(crossSearch.entries.map((entry) => entry.path).sort()).toEqual([
+                "/mnt/refs/project/custom/markers.gmt",
+                "/mnt/refs/shared/msigdb/hallmark.gmt",
+            ]);
+
+            const contentSearch = (await tool.execute({ query: "hallmark_apoptosis" }, makeToolContext().ctx))._unsafeUnwrap();
+            expect(contentSearch.entries.map((entry) => entry.path)).toEqual(["/mnt/refs/shared/msigdb/hallmark.gmt"]);
+        });
+
+        it("derives canDownload dynamically per call from resolved.writable", async () => {
+            const sharedRoot = await makeStore("multi-ro-only");
+            await put(sharedRoot, "msigdb/hallmark.gmt", "HALLMARK_APOPTOSIS\turl\tCASP3\n");
+
+            let hasWritable = true;
+            const tool = createListAvailableRefsTool({
+                resolveRefStores: () =>
+                    Promise.resolve({
+                        writable: hasWritable ? { mountName: "project", hostPath: sharedRoot } : undefined,
+                        readOnly: [{ mountName: "shared", hostPath: sharedRoot }],
+                    }),
+            });
+
+            const withWritable = (await tool.execute({ query: "nonexistent_xyz" }, makeToolContext().ctx))._unsafeUnwrap();
+            expect(withWritable.content).toContain("download_ref");
+
+            hasWritable = false;
+            const withoutWritable = (await tool.execute({ query: "nonexistent_xyz" }, makeToolContext().ctx))._unsafeUnwrap();
+            expect(withoutWritable.content).not.toContain("download_ref");
+            expect(withoutWritable.content).toContain("absent");
+        });
+    });
 });

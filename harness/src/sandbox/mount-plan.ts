@@ -41,6 +41,15 @@ export const LIBS_CONTAINER_PATH = "/mnt/libs";
 export const EXEC_RECORDS_CONTAINER_PATH = "/mnt/exec-records";
 export const REFS_CONTAINER_PATH = "/mnt/refs";
 
+/** Container mountpath for a ref store: `/mnt/refs` when `mountName` is `""`, else `/mnt/refs/<mountName>`. */
+export function refMountContainerPath(mountName: string): string {
+    if (mountName === "") return REFS_CONTAINER_PATH;
+    if (mountName.includes("/") || mountName.includes("\\") || mountName === "." || mountName === ".." || mountName.includes("\0")) {
+        throw new Error(`ref store mountName must be a single path segment (got ${JSON.stringify(mountName)})`);
+    }
+    return `${REFS_CONTAINER_PATH}/${mountName}`;
+}
+
 /** Container path of the per-analysis read-write cache, when a farm resolution carries a cache location. */
 export const FARM_CACHE_CONTAINER_PATH = "/mnt/libs/cache";
 

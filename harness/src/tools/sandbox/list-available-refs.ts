@@ -39,7 +39,7 @@ import { errnoOf } from "../../lib/fs-result.js";
 import { runHostTask, transferable } from "../../lib/host-workers.js";
 import { safeParseJsonAs } from "../../lib/parse-json.js";
 import { capCodePoints, DETAIL_MAX_LENGTH, DETAIL_NEEDLE_MAX_LENGTH } from "../../loop/tool-detail.js";
-import { REFS_CONTAINER_PATH } from "../../sandbox/mount-plan.js";
+import { refMountContainerPath, REFS_CONTAINER_PATH } from "../../sandbox/mount-plan.js";
 import { defineTool, type Tool } from "../define-tool.js";
 
 /**
@@ -90,7 +90,7 @@ const ListAvailableRefsInputSchema = z.object({
         ),
 });
 
-export type ListAvailableRefsDeps = Pick<EnvironmentStorePaths, "refStorePath"> & {
+export type ListAvailableRefsDeps = Pick<EnvironmentStorePaths, "refStorePath" | "resolveRefStores"> & {
     /** Whether the agent holds `download_ref`. It selects what a query that matches nothing tells the agent to do. */
     readonly canDownload?: boolean;
 };
@@ -149,8 +149,14 @@ export type ReferenceInventoryResult = {
     readonly content: string;
 };
 
-/** A regular file of a scan, with the key of its look. */
-type ScannedFile = { readonly relative: string; readonly bytes: number; readonly mtimeMs: number };
+/** A regular file of a scan, with its host store root, mount-relative path, rendered container path, and look key. */
+type ScannedFile = {
+    readonly hostRoot: string;
+    readonly relative: string;
+    readonly containerPath: string;
+    readonly bytes: number;
+    readonly mtimeMs: number;
+};
 
 type RawScan = {
     readonly state: "unavailable" | "empty" | "populated" | "not_found" | "not_a_directory" | "symlink";
@@ -241,6 +247,7 @@ async function crossesSymlink(root: string, relative: string): Promise<boolean> 
 async function summarizeDirectory(
     directory: string,
     scanned: number,
+    skipRootMetadata = false,
 ): Promise<{ bytes: number; fileCount: number; fileTypes: string[]; truncated: boolean; scanned: number }> {
     let totalBytes = 0;
     let fileCount = 0;
@@ -255,6 +262,7 @@ async function summarizeDirectory(
         truncated = truncated || cut;
         const childDirectories: string[] = [];
         for (const child of values) {
+            if (skipRootMetadata && current === directory && child.name === STORE_METADATA_DIRECTORY) continue;
             scanned += 1;
             if (child.kind === "directory") childDirectories.push(hostJoin(current, child.name));
             else if (child.kind === "file") {
@@ -279,8 +287,10 @@ async function summarizeDirectory(
  * thus a search from the store root walks to the leaves.
  */
 async function collectFiles(
+    hostRoot: string,
     directory: string,
     relative: string,
+    containerRoot: string,
     budget: { scanned: number },
 ): Promise<{ entries: ReferenceInventoryEntry[]; files: ScannedFile[]; truncated: boolean }> {
     const entries: ReferenceInventoryEntry[] = [];
@@ -297,13 +307,14 @@ async function collectFiles(
             budget.scanned += 1;
             const childRelative = current.relative === "." ? child.name : `${current.relative}/${child.name}`;
             if (isStoreMetadata(childRelative)) continue;
+            const rendered = `${containerRoot}/${childRelative}`;
             if (child.kind === "directory") {
                 stack.push({ path: hostJoin(current.path, child.name), relative: childRelative });
             } else if (child.kind === "symlink") {
-                entries.push({ path: `${REFS_ROOT}/${childRelative}`, kind: "symlink", bytes: 0 });
+                entries.push({ path: rendered, kind: "symlink", bytes: 0 });
             } else if (child.kind === "file") {
-                entries.push({ path: `${REFS_ROOT}/${childRelative}`, kind: "file", bytes: child.bytes });
-                files.push({ relative: childRelative, bytes: child.bytes, mtimeMs: child.mtimeMs });
+                entries.push({ path: rendered, kind: "file", bytes: child.bytes });
+                files.push({ hostRoot, relative: childRelative, containerPath: rendered, bytes: child.bytes, mtimeMs: child.mtimeMs });
             }
             if (budget.scanned >= MAX_SCANNED_ENTRIES) {
                 truncated = true;
@@ -320,7 +331,7 @@ async function collectFiles(
  * `recursive` selects the two modes: a browse lists immediate children (directories
  * summarized), a search walks to the files.
  */
-async function scanStore(root: string, relative: string, recursive = false): Promise<RawScan> {
+async function scanStore(root: string, relative: string, recursive = false, containerRoot: string = REFS_ROOT): Promise<RawScan> {
     const empty = (): Omit<RawScan, "state"> => ({ entries: [], files: [], scannedEntries: 0, truncated: false });
     try {
         if (!(await lstat(root)).isDirectory()) return { state: "unavailable", ...empty() };
@@ -341,7 +352,7 @@ async function scanStore(root: string, relative: string, recursive = false): Pro
 
     if (recursive) {
         const budget = { scanned: 0 };
-        const walked = await collectFiles(target, relative, budget);
+        const walked = await collectFiles(root, target, relative, containerRoot, budget);
         return {
             state: walked.entries.length === 0 ? "empty" : "populated",
             entries: walked.entries,
@@ -362,7 +373,7 @@ async function scanStore(root: string, relative: string, recursive = false): Pro
         const childRelative = relative === "." ? child.name : `${relative}/${child.name}`;
         if (isStoreMetadata(childRelative)) continue;
         scanned += 1;
-        const rendered = `${REFS_ROOT}/${childRelative}`;
+        const rendered = `${containerRoot}/${childRelative}`;
 
         let entry: ReferenceInventoryEntry | undefined;
         if (child.kind === "symlink") entry = { path: rendered, kind: "symlink", bytes: 0 };
@@ -384,7 +395,9 @@ async function scanStore(root: string, relative: string, recursive = false): Pro
         if (entry) {
             if (entries.length < MAX_ENTRIES && pathBytes + Buffer.byteLength(rendered, "utf8") <= MAX_PATH_BYTES) {
                 entries.push(entry);
-                if (entry.kind === "file") files.push({ relative: childRelative, bytes: child.bytes, mtimeMs: child.mtimeMs });
+                if (entry.kind === "file") {
+                    files.push({ hostRoot: root, relative: childRelative, containerPath: rendered, bytes: child.bytes, mtimeMs: child.mtimeMs });
+                }
                 pathBytes += Buffer.byteLength(rendered, "utf8");
             } else {
                 truncated = true;
@@ -616,58 +629,77 @@ async function inflateStarts(starts: readonly Uint8Array[], signal: AbortSignal 
 }
 
 /**
- * The look of each file, keyed by its store-relative path. A cached look serves
- * a file of the same size and modification time with no read. At most
- * {@link MAX_NEW_LOOKS} files get a new look, and `unlooked` counts the others.
+ * The look of each file, keyed by its rendered container path. A cached look
+ * serves a file of the same size and modification time with no read. At most
+ * {@link MAX_NEW_LOOKS} files get a new look across all mounts in one call,
+ * and `unlooked` counts the others.
  */
 async function lookAtFiles(
-    root: string,
     files: readonly ScannedFile[],
     signal: AbortSignal | undefined,
 ): Promise<{ readonly looks: ReadonlyMap<string, ReferenceLook>; readonly unlooked: number }> {
     const looks = new Map<string, ReferenceLook>();
     if (files.length === 0) return { looks, unlooked: 0 };
-    const cache = await peekCacheOf(root);
-    const pending: ScannedFile[] = [];
+
+    const byRoot = new Map<string, ScannedFile[]>();
     for (const file of files) {
-        const cached = cache.looks.get(file.relative);
-        if (cached !== undefined && cached.bytes === file.bytes && cached.mtimeMs === file.mtimeMs) looks.set(file.relative, cached.look);
-        else pending.push(file);
+        const list = byRoot.get(file.hostRoot);
+        if (list === undefined) byRoot.set(file.hostRoot, [file]);
+        else list.push(file);
     }
-    const taken = pending.slice(0, MAX_NEW_LOOKS);
-    if (taken.length === 0) return { looks, unlooked: 0 };
 
-    const starts = await allWithConcurrency(
-        taken.map((file) => () => readStart(root, file.relative)),
-        LOOK_READ_WIDTH,
-    );
-    const gzipIndexes = starts.flatMap((read, index) => (read !== undefined && isGzip(read.start) ? [index] : []));
-    // A copy goes to the worker, because the transfer detaches the bytes that the look reads below.
-    const inflated = await inflateStarts(
-        gzipIndexes.map((index) => Buffer.from(starts[index]?.start ?? [])),
-        signal,
-    );
-    const inflatedAt = new Map(gzipIndexes.map((index, position) => [index, inflated?.[position]]));
+    let remainingBudget = MAX_NEW_LOOKS;
+    let unlooked = 0;
 
-    let added = false;
-    for (const [index, file] of taken.entries()) {
-        const read = starts[index];
-        if (read === undefined) continue;
-        const look = lookOf(posixPath.basename(file.relative), read.start, inflatedAt.get(index));
-        looks.set(file.relative, look);
-        // A look that a failed worker cut short is not the look of the file, thus the next call looks again.
-        if (inflated === undefined && inflatedAt.has(index)) continue;
-        cache.looks.set(file.relative, { bytes: read.bytes, mtimeMs: read.mtimeMs, look });
-        added = true;
+    for (const [root, rootFiles] of byRoot) {
+        const cache = await peekCacheOf(root);
+        const pending: ScannedFile[] = [];
+        for (const file of rootFiles) {
+            const cached = cache.looks.get(file.relative);
+            if (cached !== undefined && cached.bytes === file.bytes && cached.mtimeMs === file.mtimeMs) {
+                looks.set(file.containerPath, cached.look);
+            } else {
+                pending.push(file);
+            }
+        }
+        const taken = pending.slice(0, remainingBudget);
+        unlooked += pending.length - taken.length;
+        remainingBudget -= taken.length;
+        if (taken.length === 0) continue;
+
+        const starts = await allWithConcurrency(
+            taken.map((file) => () => readStart(root, file.relative)),
+            LOOK_READ_WIDTH,
+        );
+        const gzipIndexes = starts.flatMap((read, index) => (read !== undefined && isGzip(read.start) ? [index] : []));
+        // A copy goes to the worker, because the transfer detaches the bytes that the look reads below.
+        const inflated = await inflateStarts(
+            gzipIndexes.map((index) => Buffer.from(starts[index]?.start ?? [])),
+            signal,
+        );
+        const inflatedAt = new Map(gzipIndexes.map((index, position) => [index, inflated?.[position]]));
+
+        let added = false;
+        for (const [index, file] of taken.entries()) {
+            const read = starts[index];
+            if (read === undefined) continue;
+            const look = lookOf(posixPath.basename(file.relative), read.start, inflatedAt.get(index));
+            looks.set(file.containerPath, look);
+            // A look that a failed worker cut short is not the look of the file, thus the next call looks again.
+            if (inflated === undefined && inflatedAt.has(index)) continue;
+            cache.looks.set(file.relative, { bytes: read.bytes, mtimeMs: read.mtimeMs, look });
+            added = true;
+        }
+        if (added) await savePeekCache(root, cache);
     }
-    if (added) await savePeekCache(root, cache);
-    return { looks, unlooked: pending.length - taken.length };
+
+    return { looks, unlooked };
 }
 
 function withLooks(entries: readonly ReferenceInventoryEntry[], looks: ReadonlyMap<string, ReferenceLook>): ReferenceInventoryEntry[] {
     return entries.map((entry) => {
         if (entry.kind !== "file") return entry;
-        const look = looks.get(entry.path.slice(REFS_ROOT.length + 1));
+        const look = looks.get(entry.path);
         return look === undefined ? entry : { ...entry, look };
     });
 }
@@ -748,14 +780,84 @@ export async function readReferenceInventory(
     storeRoot: string,
 ): Promise<{ readonly available: boolean; readonly entries: readonly ReferenceInventoryEntry[] }> {
     const raw = await scanStore(storeRoot, ".", true);
-    const { looks } = await lookAtFiles(storeRoot, raw.files, undefined);
+    const { looks } = await lookAtFiles(raw.files, undefined);
     return { available: raw.state !== "unavailable", entries: withLooks(raw.entries, looks) };
+}
+
+type ActiveRefMount = {
+    readonly mountName: string;
+    readonly hostPath: string;
+    readonly containerRoot: string;
+};
+
+/** Scan across named mounts mounted at `/mnt/refs/<mountName>`. */
+async function scanNamedMounts(
+    mounts: readonly ActiveRefMount[],
+    requestedPath: string,
+    needleGiven: boolean,
+): Promise<RawScan | { readonly outOfScope: string }> {
+    const sorted = [...mounts].sort((a, b) => a.mountName.localeCompare(b.mountName));
+    if (requestedPath === REFS_ROOT) {
+        if (needleGiven) {
+            const entries: ReferenceInventoryEntry[] = [];
+            const files: ScannedFile[] = [];
+            let scannedEntries = 0;
+            let truncated = false;
+            let anyAvailable = false;
+            for (const mount of sorted) {
+                const scan = await scanStore(mount.hostPath, ".", true, mount.containerRoot);
+                if (scan.state === "unavailable") continue;
+                anyAvailable = true;
+                entries.push(...scan.entries);
+                files.push(...scan.files);
+                scannedEntries += scan.scannedEntries;
+                truncated = truncated || scan.truncated;
+            }
+            if (!anyAvailable) return { state: "unavailable", entries: [], files: [], scannedEntries: 0, truncated: false };
+            return { state: entries.length === 0 ? "empty" : "populated", entries, files, scannedEntries, truncated };
+        }
+        const entries: ReferenceInventoryEntry[] = [];
+        let scanned = 0;
+        let truncated = false;
+        let anyAvailable = false;
+        for (const mount of sorted) {
+            try {
+                if (!(await lstat(mount.hostPath)).isDirectory()) continue;
+            } catch {
+                continue;
+            }
+            anyAvailable = true;
+            const summary = await summarizeDirectory(mount.hostPath, scanned, true);
+            scanned = summary.scanned;
+            truncated = truncated || summary.truncated;
+            entries.push({
+                path: mount.containerRoot,
+                kind: "directory",
+                bytes: summary.bytes,
+                fileCount: summary.fileCount,
+                fileTypes: summary.fileTypes,
+                truncated: summary.truncated,
+            });
+        }
+        if (!anyAvailable) return { state: "unavailable", entries: [], files: [], scannedEntries: 0, truncated: false };
+        return { state: "populated", entries, files: [], scannedEntries: scanned, truncated };
+    }
+
+    const rel = posixPath.relative(REFS_ROOT, requestedPath);
+    const [mountName, ...rest] = rel.split("/");
+    const mount = sorted.find((candidate) => candidate.mountName === mountName);
+    if (mount === undefined) return { state: "not_found", entries: [], files: [], scannedEntries: 0, truncated: false };
+    if (rest[0] === STORE_METADATA_DIRECTORY) return { outOfScope: "Store metadata is not reference data." };
+    const subRelative = rest.length === 0 ? "." : rest.join("/");
+    const leaves = await scanStore(mount.hostPath, subRelative, true, mount.containerRoot);
+    return needleGiven || (!leaves.truncated && leaves.files.length <= SMALL_TREE_FILES)
+        ? leaves
+        : await scanStore(mount.hostPath, subRelative, false, mount.containerRoot);
 }
 
 /** Create reference discovery over the host-visible reference store. */
 export function createListAvailableRefsTool(deps: ListAvailableRefsDeps): Tool<z.infer<typeof ListAvailableRefsInputSchema>, ReferenceInventoryResult> {
-    const storeRoot = deps.refStorePath ?? REFS_ROOT;
-    const canDownload = deps.canDownload ?? false;
+    const fallbackStoreRoot = deps.refStorePath ?? REFS_ROOT;
     return defineTool({
         id: "list_available_refs",
         concurrent: true,
@@ -830,10 +932,53 @@ export function createListAvailableRefsTool(deps: ListAvailableRefsDeps): Tool<z
             // download nests each file under its host and the path of its URL, and the names of those folders tell
             // nothing. A larger subtree browses this level.
             const needleGiven = (query?.trim() ?? "") !== "";
-            const relative = posixPath.relative(REFS_ROOT, requested.path) || ".";
-            const leaves = await scanStore(storeRoot, relative, true);
-            const raw = needleGiven || (!leaves.truncated && leaves.files.length <= SMALL_TREE_FILES) ? leaves : await scanStore(storeRoot, relative, false);
-            const { looks, unlooked } = await lookAtFiles(storeRoot, raw.files, ctx.signal);
+            let canDownload: boolean;
+            let mounts: ActiveRefMount[];
+            if (deps.resolveRefStores !== undefined) {
+                const resolved = await deps.resolveRefStores(ctx.session);
+                canDownload = (deps.canDownload ?? true) && resolved.writable !== undefined;
+                const seen = new Set<string>();
+                mounts = [];
+                for (const mount of [...(resolved.writable ? [resolved.writable] : []), ...resolved.readOnly]) {
+                    if (seen.has(mount.mountName)) continue;
+                    seen.add(mount.mountName);
+                    mounts.push({ mountName: mount.mountName, hostPath: mount.hostPath, containerRoot: refMountContainerPath(mount.mountName) });
+                }
+            } else {
+                canDownload = deps.canDownload ?? false;
+                mounts = [{ mountName: "", hostPath: fallbackStoreRoot, containerRoot: REFS_ROOT }];
+            }
+
+            let raw: RawScan;
+            if (mounts.length === 0) {
+                raw = { state: "unavailable", entries: [], files: [], scannedEntries: 0, truncated: false };
+            } else if (mounts.length === 1 && mounts[0]?.mountName === "") {
+                const storeRoot = mounts[0].hostPath;
+                const relative = posixPath.relative(REFS_ROOT, requested.path) || ".";
+                const leaves = await scanStore(storeRoot, relative, true);
+                raw = needleGiven || (!leaves.truncated && leaves.files.length <= SMALL_TREE_FILES) ? leaves : await scanStore(storeRoot, relative, false);
+            } else {
+                const scanned = await scanNamedMounts(mounts, requested.path, needleGiven);
+                if ("outOfScope" in scanned) {
+                    const outOfScope: ReferenceInventoryResult = {
+                        available: false,
+                        state: "out_of_scope",
+                        path: requested.path,
+                        entries: [],
+                        scannedEntries: 0,
+                        returned: 0,
+                        total: 0,
+                        truncated: false,
+                        hasMore: false,
+                        unlooked: 0,
+                        categories: [],
+                        content: scanned.outOfScope,
+                    };
+                    return ok(outOfScope);
+                }
+                raw = scanned;
+            }
+            const { looks, unlooked } = await lookAtFiles(raw.files, ctx.signal);
             const looked = withLooks(raw.entries, looks);
             const categories = collectCategories(looked);
             const needle = query?.trim().toLowerCase();
