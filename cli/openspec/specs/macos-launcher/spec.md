@@ -232,7 +232,7 @@ After it finds `inflexa`, the app SHALL compare the stdout of `inflexa --version
 
 ### Requirement: The app owns the server while it runs
 
-After `inflexa gui` exits 0, the app SHALL stay open. A click on the Dock icon of the app SHALL run `inflexa gui` again, which opens a new tab. Quit SHALL run `inflexa server stop --drain`, then `inflexa down`, then end the app. The app SHALL run the start, each click, and Quit one after the other, never at the same time. When a Quit comes before the open of the start, the app SHALL NOT run `inflexa gui`. When the first `inflexa gui` fails, the app SHALL run the stop before it ends. The app SHALL wait at most 180 s for each command of the stop, and at most 300 s for each `inflexa gui`. After the limit of each child (the login shell, `inflexa --version`, the install, the upgrade, `inflexa gui`, and each command of the stop), the app SHALL send SIGTERM to the child, and continue at most 2 s later, also when the child still runs.
+After `inflexa gui` exits 0, the app SHALL stay open. A click on the Dock icon of the app SHALL run `inflexa gui` again, which opens a new tab. Quit SHALL run `inflexa server stop --drain`, then `inflexa down`, then end the app. The app SHALL run the start, each click, and Quit one after the other, never at the same time. When a Quit comes before the open of the start, the app SHALL NOT run `inflexa gui`. When the first `inflexa gui` fails, the app SHALL run the stop before it ends. The app SHALL wait at most 180 s for each command of the stop, and at most 300 s for each `inflexa gui`. After the limit of each child (the login shell, `inflexa --version`, the install, the upgrade, `inflexa gui`, and each command of the stop), the app SHALL send SIGTERM to the child. When the child still runs 2 s later, the app SHALL send SIGKILL to it, and continue at most 2 s after the SIGKILL. The app SHALL send a signal only to a child whose exit status it did not collect yet, so that no signal reaches a different process that got the pid of an ended child.
 
 #### Scenario: A click opens a tab
 - **GIVEN** the app runs after `inflexa gui` exited 0
@@ -276,6 +276,24 @@ After `inflexa gui` exits 0, the app SHALL stay open. A click on the Dock icon o
 - **WHEN** the first `inflexa gui` fails, and the person quits the app while the stop after it runs
 - **THEN** the app shows no dialog of the open, runs no second stop, and ends
 - **AND** the app shows the dialog of the stop when that stop fails
+
+#### Scenario: A child ignores SIGTERM
+- **WHEN** `inflexa gui` does not end within 300 s, and it ignores SIGTERM
+- **THEN** the app sends SIGTERM to the command, then SIGKILL 2 s later, and shows a dialog for the open step
+- **AND** the command ended before the dialog shows
+
+#### Scenario: A child stops
+- **WHEN** `inflexa gui` stops itself, ignores SIGTERM, and does not end within 300 s
+- **THEN** the app sends SIGTERM to the command, then SIGKILL 2 s later, and shows a dialog for the open step
+- **AND** the command ended before the dialog shows
+
+#### Scenario: A child ends at its limit
+- **WHEN** a child ends at the moment of its limit
+- **THEN** the app sends no signal to the pid of that child after it collects the exit status of the child
+
+#### Scenario: A second Quit during the stop
+- **WHEN** the person quits the app, and quits it again while `inflexa server stop --drain` runs
+- **THEN** the app runs no second stop, and it ends after the first stop
 
 #### Scenario: The stop hangs
 - **WHEN** `inflexa server stop --drain` does not end within 180 s
