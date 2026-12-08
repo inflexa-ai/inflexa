@@ -16,7 +16,7 @@ import { CLIENT_START_FLAG } from "../lib/child_flags.ts";
 import { fail } from "../lib/cli.ts";
 import { selfInvocation } from "../lib/self_invocation.ts";
 import { withinDeadline } from "../lib/timer.ts";
-import { env } from "../lib/env.ts";
+import { env, printable } from "../lib/env.ts";
 import { rmResult, type FsError } from "../lib/fs.ts";
 import {
     acquireInstanceLock,
@@ -427,7 +427,7 @@ export async function startDetachedServer(stderr: "inherit" | "pipe" = "inherit"
 
 /** The path and the install channel of a binary, or the words for a discovery file of an older server that does not say. */
 export function describeInstall(install: BinaryInstall | null): string {
-    return install === null ? "a path that the server did not record" : `${install.path} (${install.channel})`;
+    return install === null ? "a path that the server did not record" : `${printable(install.path)} (${install.channel})`;
 }
 
 /** One message for a person, for each {@link ServerError}. */

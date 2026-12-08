@@ -182,9 +182,9 @@ describe("inflexa server status", () => {
             String(DISCOVERY.pid),
             String(DISCOVERY.port),
             "ready (anthropic · cliproxy · claude-test)",
-            `  server    inflexa ${pkg.version}, API ${API_VERSION}, /Users/someone/.inflexa/bin/inflexa (installer)\n`,
+            `  server    inflexa ${pkg.version}, API ${API_VERSION}, "/Users/someone/.inflexa/bin/inflexa" (installer)\n`,
             // A test process runs from source, thus the client binary is the runtime that runs the test.
-            `  client    inflexa ${pkg.version}, API ${API_VERSION}, ${process.execPath} (source)\n`,
+            `  client    inflexa ${pkg.version}, API ${API_VERSION}, "${process.execPath}" (source)\n`,
             new Date(DISCOVERY.startedAt).toLocaleString(),
             "2 chat turns, 1 run",
             opts.logPath,
@@ -241,7 +241,7 @@ describe("inflexa server status", () => {
         text.world.live = true;
         await serverStatus({ json: false }, text.opts);
         expect(text.out()).toContain(`  server    inflexa ${pkg.version}, API ${API_VERSION}, a path that the server did not record\n`);
-        expect(text.out()).toContain(`  client    inflexa ${pkg.version}, API ${API_VERSION}, ${process.execPath} (source)\n`);
+        expect(text.out()).toContain(`  client    inflexa ${pkg.version}, API ${API_VERSION}, "${process.execPath}" (source)\n`);
     });
 
     test("with no server, --json still gives the path and the install channel of the client binary", async () => {
