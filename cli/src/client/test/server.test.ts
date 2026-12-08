@@ -19,7 +19,7 @@ import {
 } from "../../lib/lock.ts";
 import { assertTestSandbox } from "../../test_support/sandbox.ts";
 import { runStackChild, srcPath } from "../../test_support/stack_child.ts";
-import { describeServerError, ensureServer, lookupServer, type EnsureServerOpts } from "../server.ts";
+import { describeInstall, describeServerError, ensureServer, lookupServer, type EnsureServerOpts } from "../server.ts";
 
 const DISCOVERY: ServerDiscovery = {
     pid: 7001,
@@ -191,8 +191,8 @@ describe("ensureServer: version skew", () => {
         expect(e.type).toBe("api_mismatch");
         // A test process runs from source, thus the client binary is the runtime that runs the test.
         expect(describeServerError(e)).toBe(
-            `The Inflexa server (pid ${DISCOVERY.pid}) is inflexa 9.9.9 with API version ${API_VERSION + 1}, from /opt/homebrew/Cellar/inflexa/9.9.9/bin/inflexa (homebrew). ` +
-                `This command is inflexa ${pkg.version} with API version ${API_VERSION}, from ${process.execPath} (source). Run \`inflexa server stop\`, then try again.`,
+            `The Inflexa server (pid ${DISCOVERY.pid}) is inflexa 9.9.9 with API version ${API_VERSION + 1}, from "/opt/homebrew/Cellar/inflexa/9.9.9/bin/inflexa" (homebrew). ` +
+                `This command is inflexa ${pkg.version} with API version ${API_VERSION}, from "${process.execPath}" (source). Run \`inflexa server stop\`, then try again.`,
         );
         expect(world.starts).toBe(0);
     });
@@ -203,7 +203,7 @@ describe("ensureServer: version skew", () => {
         const e = (await ensureServer(opts))._unsafeUnwrapErr();
         expect(describeServerError(e)).toBe(
             `The Inflexa server (pid ${DISCOVERY.pid}) is inflexa 9.9.9 with API version ${API_VERSION + 1}, from a path that the server did not record. ` +
-                `This command is inflexa ${pkg.version} with API version ${API_VERSION}, from ${process.execPath} (source). Run \`inflexa server stop\`, then try again.`,
+                `This command is inflexa ${pkg.version} with API version ${API_VERSION}, from "${process.execPath}" (source). Run \`inflexa server stop\`, then try again.`,
         );
     });
 
@@ -249,6 +249,14 @@ describe("ensureServer: version skew", () => {
         runServer(world, { ...DISCOVERY, version: "0.0.1" }, { ...STARTING, version: "0.0.1" });
         expect((await ensureServer({ ...opts, autoStart: false })).isOk()).toBe(true);
         expect(world.stops).toEqual([]);
+    });
+});
+
+describe("describeInstall", () => {
+    test("a path with an escape character and a newline prints as a JSON string with no raw control character (scenario: A path with a control character)", () => {
+        const described = describeInstall({ path: "/opt/x\u001b[31m\nbin/inflexa", channel: "homebrew" });
+        expect(described).toBe('"/opt/x\\u001b[31m\\nbin/inflexa" (homebrew)');
+        expect(Array.from(described, (char) => char.charCodeAt(0)).filter((code) => code < 0x20)).toEqual([]);
     });
 });
 
