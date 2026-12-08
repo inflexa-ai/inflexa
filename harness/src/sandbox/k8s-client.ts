@@ -14,6 +14,7 @@
  * the step tree under, so both sides address one directory by construction.
  */
 
+import { mkdir } from "node:fs/promises";
 import { join, relative as relativePath, sep } from "node:path";
 import { setTimeout as timerSleep } from "node:timers/promises";
 
@@ -34,11 +35,12 @@ import {
 } from "@kubernetes/client-node";
 import { ResultAsync, err, ok, type Result } from "neverthrow";
 
+import type { RefStoreMount, ResolveRefStores } from "../config/environment-stores.js";
 import type { ResolveWorkspaceRoot } from "../workspace/paths.js";
 import { type SandboxError, trySandbox } from "./sandbox-error.js";
 import { readFarmLock, resolveFarmSource } from "./farm.js";
 import { harnessLabels, MANAGED_BY_LABEL, MANAGED_BY_VALUE, mergeLabels, OWNER_WORKFLOW_KEY, SANDBOX_ID_LABEL } from "./labels.js";
-import { buildMountPlan, buildSessionSubPaths, mountCoordsOf } from "./mount-plan.js";
+import { buildMountPlan, buildSessionSubPaths, mountCoordsOf, refMountContainerPath } from "./mount-plan.js";
 import { EXEC_TOKEN_ENV, mintExecToken, withoutHarnessEnv } from "./identity.js";
 import { threadLimitEnv } from "./thread-env.js";
 import type { SpawnSession } from "../auth/types.js";
@@ -150,8 +152,10 @@ export type K8sClientConfig = {
      * without a breaking change.
      */
     packageStore?: "required";
-    /** PVC claim mounted read-only at `/mnt/refs` when set. */
+    /** PVC claim mounted read-only at `/mnt/refs` when set (used when `resolveRefStores` is absent). */
     refStorePvc?: string;
+    /** Per-session resolver for reference store mounts. Supersedes `refStorePvc` when set. */
+    resolveRefStores?: ResolveRefStores;
     /** Node selector pinning sandbox pods to the dedicated agent pool. Omit for default scheduling. */
     nodeSelector?: Record<string, string>;
     /** Tolerations letting sandbox pods land on tainted agent nodes (e.g. `platform.io/agent-only:NoSchedule`). Omit for none. */
@@ -238,6 +242,7 @@ async function buildJobSpec(
     identity: SandboxIdentity,
     farm: FarmLocation | undefined,
     libsMounted: boolean,
+    refMounts: readonly RefStoreMount[],
     execToken: string,
 ): Promise<V1Job> {
     const { sandboxId } = identity;
@@ -249,7 +254,7 @@ async function buildJobSpec(
     const coords = mountCoordsOf(session, sandboxSpec);
     const plan = buildMountPlan(coords, {
         libs: libsMounted,
-        refs: !!config.refStorePvc,
+        refs: refMounts.length > 0,
         toolchainSource: config.toolchainSource,
         cache: libsMounted && farm?.cachePath !== undefined,
     });
@@ -344,16 +349,30 @@ async function buildJobSpec(
         }
     }
 
-    if (config.refStorePvc && plan.refsPath) {
-        volumes.push({
-            name: REFS_VOLUME_NAME,
-            persistentVolumeClaim: { claimName: config.refStorePvc, readOnly: true },
-        });
-        volumeMounts.push({
-            name: REFS_VOLUME_NAME,
-            mountPath: plan.refsPath,
+    let refVolumeCount = 0;
+    for (const mount of refMounts) {
+        if (mount.pvc === undefined || mount.pvc === "") continue;
+        const existingVolume = volumes.find((v) => v.persistentVolumeClaim?.claimName === mount.pvc);
+        let volumeName: string;
+        if (existingVolume !== undefined) {
+            volumeName = existingVolume.name;
+        } else {
+            volumeName = refVolumeCount === 0 ? REFS_VOLUME_NAME : `${REFS_VOLUME_NAME}-${refVolumeCount}`;
+            refVolumeCount += 1;
+            volumes.push({
+                name: volumeName,
+                persistentVolumeClaim: { claimName: mount.pvc, readOnly: true },
+            });
+        }
+        const volumeMount: V1VolumeMount = {
+            name: volumeName,
+            mountPath: refMountContainerPath(mount.mountName),
             readOnly: true,
-        });
+        };
+        if (mount.subPath !== undefined && mount.subPath !== "") {
+            volumeMount.subPath = pvcSubPath(mount.subPath, `ref store ${mount.mountName || "root"}`);
+        }
+        volumeMounts.push(volumeMount);
     }
 
     const podSpec: V1PodSpec = {
@@ -694,8 +713,41 @@ export function createK8sSandboxOps(config: K8sClientConfig): {
                         }
                     }
 
+                    let refMounts: RefStoreMount[] = [];
+                    const resolveRefStores = config.resolveRefStores;
+                    if (resolveRefStores !== undefined) {
+                        const resolvedRefs = await trySandbox(
+                            () => resolveRefStores(session),
+                            (status, cause) => ({
+                                type: "container_create_failed",
+                                op: "k8s.resolveRefStores",
+                                sandboxId,
+                                status,
+                                cause,
+                            }),
+                        );
+                        if (resolvedRefs.isErr()) return err(resolvedRefs.error);
+                        const { writable, readOnly } = resolvedRefs.value;
+                        if (writable !== undefined) {
+                            const precreatedWritable = await trySandbox(
+                                () => mkdir(writable.hostPath, { recursive: true }),
+                                (status, cause) => ({
+                                    type: "container_create_failed",
+                                    op: "k8s.precreateWritableRefStore",
+                                    sandboxId,
+                                    status,
+                                    cause,
+                                }),
+                            );
+                            if (precreatedWritable.isErr()) return err(precreatedWritable.error);
+                        }
+                        refMounts = [...(writable !== undefined ? [writable] : []), ...readOnly].filter((mount) => mount.pvc !== undefined && mount.pvc !== "");
+                    } else if (config.refStorePvc) {
+                        refMounts = [{ mountName: "", hostPath: "", pvc: config.refStorePvc }];
+                    }
+
                     const mintedToken = mintExecToken();
-                    const job = await buildJobSpec(session, spec, hostLabels, config, identity, farm, libsMounted, mintedToken);
+                    const job = await buildJobSpec(session, spec, hostLabels, config, identity, farm, libsMounted, refMounts, mintedToken);
 
                     const adopted = await createOrAdoptJob(batchApi, coreApi, config.namespace, sandboxId, spec.ownerWorkflowId, job);
                     if (adopted.isErr()) return err(adopted.error);

@@ -242,6 +242,7 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
         chrome,
         hostTools,
         refStorePath,
+        resolveRefStores,
         farmLockFile,
         imagePackagesFile,
         readPoolInventory,
@@ -287,6 +288,7 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
             knowledge: deps.knowledge,
             instances: deps.instances,
             refStorePath,
+            resolveRefStores,
             farmLockFile,
             imagePackagesFile,
             readPoolInventory,
@@ -354,8 +356,15 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
             // and a host that does asks the user to approve the download. Deciding that
             // blind is how a user gets asked to download something already installed, or
             // told nothing is missing when it is; this is the only tool that can tell.
-            createListAvailableRefsTool({ refStorePath, canDownload: referenceDownloads !== undefined }),
-            ...(referenceDownloads ? [createDownloadRefTool(referenceDownloads)] : []),
+            createListAvailableRefsTool({ refStorePath, resolveRefStores, canDownload: referenceDownloads !== undefined }),
+            ...(referenceDownloads
+                ? [
+                      createDownloadRefTool({
+                          ...referenceDownloads,
+                          resolveRefStores: referenceDownloads.resolveRefStores ?? (referenceDownloads.storePath === undefined ? resolveRefStores : undefined),
+                      }),
+                  ]
+                : []),
             // What the STORE holds, pool-scope where the embedder binds the reader:
             // the ask flow of this agent marks the packages the pool does not hold,
             // and the farm of a new analysis is empty — a farm view here would read

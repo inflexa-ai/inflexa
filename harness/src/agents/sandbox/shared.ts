@@ -282,8 +282,16 @@ export function createSandboxAgent(deps: SandboxAgentDeps, spec: SandboxAgentSpe
             // the listing must then stop at "absent", not at "missing".
             linkToolPresent: deps.extendAnalysisFarm !== undefined,
         }),
-        createListAvailableRefsTool({ refStorePath: deps.refStorePath, canDownload: downloads }),
-        ...(deps.referenceDownloads && downloads ? [createDownloadRefTool(deps.referenceDownloads)] : []),
+        createListAvailableRefsTool({ refStorePath: deps.refStorePath, resolveRefStores: deps.resolveRefStores, canDownload: downloads }),
+        ...(deps.referenceDownloads && downloads
+            ? [
+                  createDownloadRefTool({
+                      ...deps.referenceDownloads,
+                      resolveRefStores:
+                          deps.referenceDownloads.resolveRefStores ?? (deps.referenceDownloads.storePath === undefined ? deps.resolveRefStores : undefined),
+                  }),
+              ]
+            : []),
         ...(spec.role === "profiler"
             ? [createScanInputsTool({ workspaceFs: deps.workspaceFs, analysisId: deps.step.analysisId, lease: deps.step.lease })]
             : []),

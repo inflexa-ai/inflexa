@@ -1019,3 +1019,108 @@ describe("k8s waitForPodReady — the slow pod", () => {
         expect(logger.records).toEqual([]);
     });
 });
+
+describe("k8s resolveRefStores", () => {
+    test("pre-creates writable.hostPath before Job creation and mounts multiple PVCs/subPaths read-only", async () => {
+        const tmpRoot = mkdtempSync(join(tmpdir(), "k8s-refs-"));
+        const writableHostPath = join(tmpRoot, "project-1", "refs");
+        try {
+            let existedAtJobCreate = false;
+            const baseStub = stubApis([{ status: { phase: "Running", podIP: "10.0.0.2" }, metadata: { name: "sbx-refs" } }]);
+            const batchApi: BatchJobApi = {
+                ...baseStub.batchApi,
+                createNamespacedJob: async (req) => {
+                    const { existsSync } = await import("node:fs");
+                    existedAtJobCreate = existsSync(writableHostPath);
+                    return baseStub.batchApi.createNamespacedJob(req);
+                },
+            };
+            const ops = createK8sSandboxOps({
+                image: "sandbox-base:latest",
+                namespace: "sandbox",
+                farmSource: FIXED_FARM,
+                sessionPvcRoot: SESSION_PVC_ROOT,
+                resolveWorkspaceRoot,
+                sessionPvc: "cortex-sessions",
+                batchApi,
+                coreApi: baseStub.coreApi,
+                resolveRefStores: () =>
+                    Promise.resolve({
+                        writable: {
+                            mountName: "project",
+                            hostPath: writableHostPath,
+                            pvc: "project-refs-pvc",
+                            subPath: "proj-1/refs",
+                        },
+                        readOnly: [
+                            {
+                                mountName: "shared",
+                                hostPath: "/mnt/shared-refs",
+                                pvc: "shared-refs-pvc",
+                            },
+                        ],
+                    }),
+            });
+
+            const result = await ops.createSandbox(...splitSpawn(DEFAULT_SPAWN), keyedSandboxIdentity(DEFAULT_SPAWN.runId, "lease#refs"), {});
+            expect(result.isOk()).toBe(true);
+            expect(existedAtJobCreate).toBe(true);
+
+            const podSpec = presentAt(baseStub.createdJobs, 0).spec?.template.spec;
+            const volumes = podSpec?.volumes ?? [];
+            const mounts = podSpec?.containers[0]?.volumeMounts ?? [];
+
+            expect(volumes.map((v) => ({ name: v.name, claim: v.persistentVolumeClaim?.claimName, ro: v.persistentVolumeClaim?.readOnly }))).toEqual([
+                { name: "session", claim: "cortex-sessions", ro: undefined },
+                { name: "refs", claim: "project-refs-pvc", ro: true },
+                { name: "refs-1", claim: "shared-refs-pvc", ro: true },
+            ]);
+            expect(mounts.filter((m) => m.mountPath.startsWith("/mnt/refs"))).toEqual([
+                { name: "refs", mountPath: "/mnt/refs/project", subPath: "proj-1/refs", readOnly: true },
+                { name: "refs-1", mountPath: "/mnt/refs/shared", readOnly: true },
+            ]);
+        } finally {
+            rmSync(tmpRoot, { recursive: true, force: true });
+        }
+    });
+
+    test("deduplicates volumes when two ref mounts share the same PVC claim name", async () => {
+        const tmpRoot = mkdtempSync(join(tmpdir(), "k8s-refs-dedup-"));
+        const writableHostPath = join(tmpRoot, "org-1", "proj-1");
+        try {
+            const { stub, result } = await spawnSandbox([{ status: { phase: "Running", podIP: "10.0.0.3" }, metadata: { name: "sbx-refs-dedup" } }], {
+                ops: {
+                    resolveRefStores: () =>
+                        Promise.resolve({
+                            writable: {
+                                mountName: "project",
+                                hostPath: writableHostPath,
+                                pvc: "shared-efs-refs",
+                                subPath: "org-1/proj-1",
+                            },
+                            readOnly: [
+                                {
+                                    mountName: "global",
+                                    hostPath: "/mnt/efs/global",
+                                    pvc: "shared-efs-refs",
+                                    subPath: "global",
+                                },
+                            ],
+                        }),
+                },
+            });
+
+            expect(result.isOk()).toBe(true);
+            const podSpec = presentAt(stub.createdJobs, 0).spec?.template.spec;
+            const refVolumes = (podSpec?.volumes ?? []).filter((v) => v.persistentVolumeClaim?.claimName === "shared-efs-refs");
+            expect(refVolumes).toHaveLength(1);
+            const refMounts = (podSpec?.containers[0]?.volumeMounts ?? []).filter((m) => m.mountPath.startsWith("/mnt/refs"));
+            expect(refMounts).toEqual([
+                { name: "refs", mountPath: "/mnt/refs/project", subPath: "org-1/proj-1", readOnly: true },
+                { name: "refs", mountPath: "/mnt/refs/global", subPath: "global", readOnly: true },
+            ]);
+        } finally {
+            rmSync(tmpRoot, { recursive: true, force: true });
+        }
+    });
+});

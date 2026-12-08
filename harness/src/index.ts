@@ -818,7 +818,10 @@ export type {
     PoolInventoryPackage,
     PoolInventoryRead,
     PoolInventorySection,
+    RefStoreMount,
     ReferenceDownloadOptions,
+    ResolvedRefStores,
+    ResolveRefStores,
 } from "./config/environment-stores.js";
 export { MachineBudgetSchema, ResourceLimitsSchema, ResourcePolicySchema, ResourceSpecSchema, parseResourcePolicy } from "./config/resource-limits.js";
 export type { MachineBudget, ResourceLimits, ResourcePolicy, ResourceSpec } from "./config/resource-limits.js";

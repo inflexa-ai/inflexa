@@ -23,12 +23,25 @@ The harness MUST give the `download_ref` tool to the conversation agent and to e
 
 ### Requirement: The URL gives the store path of a download
 
-The tool MUST write each file to `<store>/<host>/<path of the URL>`, with no query string. When the response gives a file name in `Content-Disposition`, that name MUST replace the last segment of the path. The tool MUST refuse a path segment that is empty, `.`, or `..`.
+When `resolveRefStores` is bound, the tool MUST resolve the session's writable store per call via `resolveRefStores(ctx.session)`. When no writable store is resolved for the session, the tool MUST refuse the call with a non-retryable tool error stating that no writable reference store is configured for this analysis and can be enabled in project settings. When `resolveRefStores` is absent, the tool MUST use the static `storePath` with `mountName: ""`.
+
+The tool MUST write each file to `<writable.hostPath>/<host>/<path of the URL>`, with no query string. When the response gives a file name in `Content-Disposition`, that name MUST replace the last segment of the path. The tool MUST refuse a path segment that is empty, `.`, or `..`. Returned container paths MUST be rendered as `/mnt/refs/<writable.mountName>/<rel>` when `mountName` is non-empty, and `/mnt/refs/<rel>` when `mountName` is `""`.
 
 #### Scenario: A plain file URL
 
-- **WHEN** an agent downloads `https://ftp.ensembl.org/pub/release-116/fasta/x.fa.gz`
+- **WHEN** an agent downloads `https://ftp.ensembl.org/pub/release-116/fasta/x.fa.gz` into a flat store (`mountName: ""`)
 - **THEN** the file is at `/mnt/refs/ftp.ensembl.org/pub/release-116/fasta/x.fa.gz`
+
+#### Scenario: A named writable mount
+
+- **WHEN** `resolveRefStores` resolves `writable` with `mountName: "project"` and an agent downloads `https://ftp.ensembl.org/pub/x.fa.gz`
+- **THEN** the returned path is `/mnt/refs/project/ftp.ensembl.org/pub/x.fa.gz`
+
+#### Scenario: No writable store configured for the session
+
+- **GIVEN** `resolveRefStores` returns `{ readOnly: [...] }` with no `writable` store
+- **WHEN** an agent calls `download_ref`
+- **THEN** the call returns a non-retryable tool error explaining that no writable reference store is configured for this analysis and can be enabled in project settings
 
 #### Scenario: A query string and a header name
 
@@ -67,12 +80,28 @@ A download from a host on the auto-approve list MUST run with no ask. A host mat
 
 ### Requirement: A completed download is visible in full or not at all
 
-The tool MUST write each file to a `.part` file beside its target. It MUST rename the file to its target only after a complete transfer. A download that starts again MUST continue a `.part` file with a range request when the server accepts it. A failed file MUST NOT leave a file at its target path.
+The tool MUST write each file to a unique temporary file `<urlName>.<uuid>.part` beside its target so concurrent downloads across replicas never corrupt each other. It MUST rename the temporary file to its target only after a complete transfer. A failed download MUST delete its temporary file and MUST NOT leave a file at its target path.
 
 #### Scenario: A transfer that breaks
 
 - **WHEN** the connection breaks during a download
-- **THEN** no file is at the target path, and the result names the failed URL
+- **THEN** no file and no `.part` file remain at the target directory, and the result names the failed URL
+
+### Requirement: Downloads respect per-file and per-store byte caps
+
+When `writable.maxFileBytes` is set, the tool MUST refuse a file whose `Content-Length` header or streamed byte count exceeds `maxFileBytes`, aborting the transfer and deleting the temporary file. When `writable.maxStoreBytes` is set, the tool MUST measure existing bytes in the writable store and refuse a download whose size plus existing store bytes exceeds `maxStoreBytes`, aborting the transfer and deleting the temporary file.
+
+#### Scenario: File exceeds maxFileBytes
+
+- **GIVEN** `writable.maxFileBytes` is 100
+- **WHEN** an agent downloads a 200-byte file
+- **THEN** the file fails with a per-file limit error, and neither the target nor the temporary file remains
+
+#### Scenario: Store exceeds maxStoreBytes
+
+- **GIVEN** `writable.maxStoreBytes` is 100 and the store already holds 80 bytes
+- **WHEN** an agent downloads a 30-byte file
+- **THEN** the file fails with a store limit error, and neither the target nor the temporary file remains
 
 ### Requirement: The tool extracts an archive on request
 

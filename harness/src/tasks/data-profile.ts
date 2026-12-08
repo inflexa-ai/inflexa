@@ -523,6 +523,7 @@ export function profilerSandboxAgentDeps(deps: DataProfileDeps, step: SandboxAge
         farmLockFile: deps.farmLockFile,
         imagePackagesFile: deps.imagePackagesFile,
         refStorePath: deps.refStorePath,
+        resolveRefStores: deps.resolveRefStores,
         extendAnalysisFarm: deps.extendAnalysisFarm,
         toolOutputStore: deps.toolOutputStore,
         scriptRuntime: deps.scriptRuntime,

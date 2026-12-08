@@ -34,7 +34,7 @@ import { createRunCanceler, type RunCanceler } from "../execution/run-canceler.j
 import { createReportSessionRuntime, type ReportSessionRuntime } from "../app/report-session-runtime.js";
 import { createNoopUsageRecorder } from "../billing/noop-usage-recorder.js";
 import type { UsageRecorder } from "../billing/usage-recorder.js";
-import type { ReferenceDownloadOptions } from "../config/environment-stores.js";
+import type { ReferenceDownloadOptions, ResolveRefStores } from "../config/environment-stores.js";
 import type { ResourcePolicy } from "../config/resource-limits.js";
 import { registerSubAgent, type SubAgentPauses, type SubAgentRegistrar } from "../loop/sub-agent.js";
 import { workPause } from "../workflows/pause.js";
@@ -288,6 +288,11 @@ export type CoreRuntimeDeps = {
      * agent, thus a planner never tells a step that it can download when the step cannot. Absent, no agent can download.
      */
     readonly referenceDownloads?: ReferenceDownloadOptions;
+    /**
+     * Per-session reference store resolver. When set here, the assembly threads it to the conversation agent,
+     * step agents, data profiler, and `referenceDownloads` (unless overridden there).
+     */
+    readonly resolveRefStores?: ResolveRefStores;
     /** The wait of an ask of a run agent with a fallback before the fallback applies, in seconds. Absent: 24 hours. */
     readonly runAskFallbackSeconds?: number;
 };
@@ -493,13 +498,25 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
     const signals = (): SignalListener => (signalListener ??= createSignalListener(conversation.pool, { logger: conversation.logger }));
     const threadWatches = createThreadWatches(signals);
     const instances = createAgentInstances({ pool: conversation.pool, kinds: inboxKinds, watches: threadWatches, wake, logger: conversation.logger });
+    const referenceDownloads: ReferenceDownloadOptions | undefined =
+        deps.referenceDownloads === undefined
+            ? undefined
+            : {
+                  ...deps.referenceDownloads,
+                  resolveRefStores: deps.referenceDownloads.resolveRefStores ?? deps.resolveRefStores,
+              };
     const sandboxTemplateSource =
         deps.catalog.templates === undefined
             ? wf.sandboxStep.agentDeps.templateSource
             : createTemplateRouter({ knowledge: wf.sandboxStep.agentDeps.templateSource, custom: deps.catalog.templates });
     const sandboxStep = registerSandboxStep({
         ...wf.sandboxStep,
-        agentDeps: { ...wf.sandboxStep.agentDeps, templateSource: sandboxTemplateSource, referenceDownloads: deps.referenceDownloads },
+        agentDeps: {
+            ...wf.sandboxStep.agentDeps,
+            resolveRefStores: deps.resolveRefStores ?? wf.sandboxStep.agentDeps.resolveRefStores,
+            templateSource: sandboxTemplateSource,
+            referenceDownloads,
+        },
         askGateway,
         leases,
         services,
@@ -556,6 +573,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
     const runAgentTurns = registerRunAgentTurns(runAgentDeps);
     const dataProfile = registerDataProfileWorkflow({
         ...wf.dataProfile,
+        resolveRefStores: deps.resolveRefStores ?? wf.dataProfile.resolveRefStores,
         leases,
         services,
         usageRecorder,
@@ -593,7 +611,8 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         provenance: deps.provenance,
         syncSessionFile: deps.syncSessionFile,
         registerSubAgent: registerPausingSubAgent,
-        referenceDownloads: deps.referenceDownloads,
+        resolveRefStores: deps.resolveRefStores ?? conversation.resolveRefStores,
+        referenceDownloads,
         inbox: { kinds: inboxKinds, watches: threadWatches },
         instances,
         runAgent: runAgentDeps,

@@ -239,34 +239,8 @@ describe("the redirects", () => {
     });
 });
 
-describe("the resume", () => {
-    test("a .part file continues with a range request", async () => {
-        const body = "0123456789abcdef";
-        routes.set("ftp.ebi.ac.uk/big.txt", (req, res) => {
-            const start = Number((req.headers.range ?? "bytes=0-").slice("bytes=".length, -1));
-            const rest = body.slice(start);
-            const headers: Record<string, string> = { "content-length": String(rest.length) };
-            if (start > 0) headers["content-range"] = `bytes ${start}-${body.length - 1}/${body.length}`;
-            res.writeHead(start > 0 ? 206 : 200, headers).end(rest);
-        });
-        await mkdir(join(store, "ftp.ebi.ac.uk"), { recursive: true });
-        await writeFile(join(store, "ftp.ebi.ac.uk/big.txt.part"), body.slice(0, 6));
-        const out = await download(["https://ftp.ebi.ac.uk/big.txt"]);
-        expect(out.files[0]?.status).toBe("downloaded");
-        expect(ranges).toEqual(["bytes=6-"]);
-        expect(await readFile(join(store, "ftp.ebi.ac.uk/big.txt"), "utf8")).toBe(body);
-        expect(await readdir(join(store, "ftp.ebi.ac.uk"))).toEqual(["big.txt"]);
-    });
-
-    test("a server that ignores the range sends the whole file again", async () => {
-        serve("ftp.ebi.ac.uk/big.txt", "whole");
-        await mkdir(join(store, "ftp.ebi.ac.uk"), { recursive: true });
-        await writeFile(join(store, "ftp.ebi.ac.uk/big.txt.part"), "stale");
-        await download(["https://ftp.ebi.ac.uk/big.txt"]);
-        expect(await readFile(join(store, "ftp.ebi.ac.uk/big.txt"), "utf8")).toBe("whole");
-    });
-
-    test("a transfer that breaks leaves no file at the target, and the result names the URL", async () => {
+describe("unique temp files and atomic visibility", () => {
+    test("a transfer that breaks deletes its temp file and leaves no file at the target", async () => {
         routes.set("ftp.ebi.ac.uk/big.txt", (_req, res) => {
             res.writeHead(200, { "content-length": "1000" });
             res.write("partial");
@@ -274,7 +248,32 @@ describe("the resume", () => {
         });
         const out = await download(["https://ftp.ebi.ac.uk/big.txt"]);
         expect(out.files[0]).toMatchObject({ url: "https://ftp.ebi.ac.uk/big.txt", status: "failed" });
-        expect(await readdir(join(store, "ftp.ebi.ac.uk"))).toEqual(["big.txt.part"]);
+        expect(await readdir(join(store, "ftp.ebi.ac.uk"))).toEqual([]);
+    });
+
+    test("concurrent downloads use unique .part.<uuid> files and complete without corrupting each other", async () => {
+        let seenPartFiles: string[] = [];
+        routes.set("ftp.ebi.ac.uk/a.txt", (_req, res) => {
+            res.writeHead(200, { "content-length": "5" });
+            res.write("hel");
+            const checkPart = (attemptsLeft: number): void => {
+                setImmediate(() => {
+                    void readdir(join(store, "ftp.ebi.ac.uk")).then((names) => {
+                        if (names.length > 0 || attemptsLeft <= 0) {
+                            seenPartFiles = names;
+                            res.end("lo");
+                        } else {
+                            checkPart(attemptsLeft - 1);
+                        }
+                    });
+                });
+            };
+            checkPart(50);
+        });
+        const out = await download(["https://ftp.ebi.ac.uk/a.txt"]);
+        expect(out.files[0]).toMatchObject({ status: "downloaded", path: "/mnt/refs/ftp.ebi.ac.uk/a.txt" });
+        expect(seenPartFiles.some((name) => name.startsWith("a.txt.") && name.endsWith(".part") && name !== "a.txt.part")).toBe(true);
+        expect(await readdir(join(store, "ftp.ebi.ac.uk"))).toEqual(["a.txt"]);
     });
 });
 
@@ -432,5 +431,95 @@ describe("the progress", () => {
         serve("unite.ut.ee/sh/unite.tgz", gzipSync(tarOf({ "unite/its.fasta": ">a\nACGT\n" })));
         const lines = await progressOf(["https://unite.ut.ee/sh/unite.tgz"], true, () => 0);
         expect(lines.at(-1)?.text).toBe("Extracting unite.tgz");
+    });
+});
+
+describe("resolveRefStores and byte caps", () => {
+    test("refuses with a non-retryable error when the session has no writable store", async () => {
+        serve("ftp.ebi.ac.uk/a.txt", "data");
+        const tool = createDownloadRefTool(
+            {
+                resolveRefStores: () => Promise.resolve({ readOnly: [{ mountName: "shared", hostPath: store }] }),
+            },
+            optsWith(),
+        );
+        const result = await tool.execute({ urls: ["https://ftp.ebi.ac.uk/a.txt"] }, makeToolContext().ctx);
+        expect(result.isErr()).toBe(true);
+        const toolErr = result._unsafeUnwrapErr();
+        expect(toolErr.retryable).toBe(false);
+        expect(toolErr.error).toContain("No writable reference store");
+        expect(toolErr.error).toContain("project settings");
+    });
+
+    test("renders container paths under /mnt/refs/<mountName> when writable.mountName is non-empty", async () => {
+        serve("ftp.ensembl.org/pub/x.fa.gz", "ACGT");
+        const tool = createDownloadRefTool(
+            {
+                resolveRefStores: () => Promise.resolve({ writable: { mountName: "project", hostPath: store }, readOnly: [] }),
+            },
+            optsWith(),
+        );
+        const out = (await tool.execute({ urls: ["https://ftp.ensembl.org/pub/x.fa.gz"] }, makeToolContext().ctx))._unsafeUnwrap();
+        expect(out.files).toEqual([
+            {
+                url: "https://ftp.ensembl.org/pub/x.fa.gz",
+                status: "downloaded",
+                path: "/mnt/refs/project/ftp.ensembl.org/pub/x.fa.gz",
+            },
+        ]);
+        expect(await readFile(join(store, "ftp.ensembl.org/pub/x.fa.gz"), "utf8")).toBe("ACGT");
+    });
+
+    test("enforces writable.maxFileBytes via Content-Length and via streamed bytes", async () => {
+        serve("ftp.ebi.ac.uk/too-big-header.txt", "x".repeat(200));
+        routes.set("ftp.ebi.ac.uk/too-big-stream.txt", (_req, res) => {
+            res.writeHead(200);
+            res.write("x".repeat(60));
+            res.write("y".repeat(60));
+            res.end();
+        });
+        const tool = createDownloadRefTool(
+            {
+                resolveRefStores: () =>
+                    Promise.resolve({
+                        writable: { mountName: "project", hostPath: store, maxFileBytes: 100 },
+                        readOnly: [],
+                    }),
+            },
+            optsWith(),
+        );
+        const out = (
+            await tool.execute({ urls: ["https://ftp.ebi.ac.uk/too-big-header.txt", "https://ftp.ebi.ac.uk/too-big-stream.txt"] }, makeToolContext().ctx)
+        )._unsafeUnwrap();
+        expect(out.files[0]).toMatchObject({ status: "failed" });
+        expect(out.files[0]?.error).toContain("per-file limit");
+        expect(out.files[1]).toMatchObject({ status: "failed" });
+        expect(out.files[1]?.error).toContain("per-file limit");
+        expect(await readdir(join(store, "ftp.ebi.ac.uk"))).toEqual([]);
+    });
+
+    test("enforces writable.maxStoreBytes against existing store size plus incoming bytes", async () => {
+        await mkdir(join(store, "existing"), { recursive: true });
+        await writeFile(join(store, "existing/prev.bin"), "x".repeat(80));
+        serve("ftp.ebi.ac.uk/overflow.txt", "y".repeat(30));
+        serve("ftp.ebi.ac.uk/fits.txt", "z".repeat(15));
+
+        const tool = createDownloadRefTool(
+            {
+                resolveRefStores: () =>
+                    Promise.resolve({
+                        writable: { mountName: "project", hostPath: store, maxStoreBytes: 100 },
+                        readOnly: [],
+                    }),
+            },
+            optsWith(),
+        );
+        const failOut = (await tool.execute({ urls: ["https://ftp.ebi.ac.uk/overflow.txt"] }, makeToolContext().ctx))._unsafeUnwrap();
+        expect(failOut.files[0]).toMatchObject({ status: "failed" });
+        expect(failOut.files[0]?.error).toContain("store");
+        expect(await readdir(join(store, "ftp.ebi.ac.uk"))).toEqual([]);
+
+        const okOut = (await tool.execute({ urls: ["https://ftp.ebi.ac.uk/fits.txt"] }, makeToolContext().ctx))._unsafeUnwrap();
+        expect(okOut.files[0]).toMatchObject({ status: "downloaded", path: "/mnt/refs/project/ftp.ebi.ac.uk/fits.txt" });
     });
 });
