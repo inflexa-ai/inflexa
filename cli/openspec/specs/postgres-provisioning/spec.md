@@ -260,7 +260,7 @@ The ENTIRE stack identity SHALL be environment-aware, determined by `env.isDevel
 - **WHEN** a production local server runs and a dev local server starts
 - **THEN** the two bind different ports, and each client reads the discovery file of its own channel only
 
-#### Scenario: Production paths and ports are unchanged
+#### Scenario: Production paths are unchanged and the ports are the 2843x block
 
 - **WHEN** the CLI runs as a compiled binary after this change
 - **THEN** every pre-change stack path and published port is byte-identical to its pre-change value, the new SearXNG port excepted, and existing containers, credentials, and data are picked up as-is
