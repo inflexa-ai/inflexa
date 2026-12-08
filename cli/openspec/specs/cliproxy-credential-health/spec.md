@@ -13,7 +13,7 @@ The authenticated-state check of cliproxy MUST read only the `*.json` entries in
 
 - **WHEN** the credential dir contains only a `logs/` subdirectory (the credential JSON was deleted)
 - **THEN** the check reports not authenticated, and `inflexa setup` and `inflexa up` offer the interactive login on a terminal
-- **AND** the boot of the local server fails with the reason `sign_in_required` and the `inflexa up` remedy
+- **AND** a boot attempt of the local server in cliproxy mode ends in the phase `setup_required` with the step `connection` missing, and no boot step runs
 
 #### Scenario: An operator-disabled credential is unauthenticated
 
@@ -122,7 +122,7 @@ Each other failure of the probe MUST log a warning with the observed status and 
 
 The proxy loads credentials only at the start of its container. A write of the host to the mounted auth folder does not reach the file watcher of the running binary. Compose-up leaves a running container as it is. Thus an interactive provider login that completes while a proxy container runs MUST restart the proxy service. These logins are the authentication step of setup and the login of `inflexa up`. When no proxy container runs, no restart MUST occur: the next start of the container reads the auth folder. A restart that fails after a successful login MUST give an error that names the remedy.
 
-The boot of the local server drives no login. With no credential on disk, it MUST fail with the reason `sign_in_required` and the `inflexa up` remedy.
+The boot of the local server drives no login. With no credential on disk, a boot attempt MUST end in the phase `setup_required` with the step `connection` missing, and no boot step runs. A credential that the provider rejects MUST fail the boot with the reason `sign_in_required` and the `inflexa up` remedy.
 
 #### Scenario: Forced re-login reaches the running proxy
 
@@ -133,6 +133,12 @@ The boot of the local server drives no login. With no credential on disk, it MUS
 #### Scenario: A boot with no credential refuses instead of a login
 
 - **GIVEN** a proxy auth dir with no usable credential
+- **WHEN** the local server boots in cliproxy mode
+- **THEN** the phase is `setup_required` with `connection` in `missing`, no boot step runs, and no login runs
+
+#### Scenario: A boot with a dead credential refuses instead of a login
+
+- **GIVEN** a proxy auth dir whose credential the provider rejects
 - **WHEN** the local server boots in cliproxy mode
 - **THEN** the boot fails with the reason `sign_in_required` and an error that names `inflexa up`, and no login runs
 
