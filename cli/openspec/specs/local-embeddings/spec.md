@@ -178,7 +178,7 @@ For api-key or off, no model SHALL be acquired. An embedding-mode answer (`--emb
 
 ### Requirement: Embedder readiness gate for the hot path
 
-`ensureEmbedderReady()` in `src/modules/embedding/setup.ts` SHALL mirror `ensureProxyReady()`: for `mode === "local"`, it SHALL check that the CONFIGURED GGUF model file exists and that the pinned sidecar runtime is materialized — and when the runtime is not yet materialized, the gate SHALL materialize it right there (self-healing, like the launch gate's container provisioning), so an offline failure surfaces at launch with an actionable error rather than mid-chat. The model file it checks SHALL be `embedding.modelPath` (falling back to `env.embeddingModelPath` only when none is recorded), so a custom GGUF at the user's own path passes the gate — checking the built-in location would spuriously fail it. It SHALL NOT spawn the sidecar or re-verify the model — beyond the one-time materialization, existence checks are all the hot path pays. A missing model file SHALL direct the user to `inflexa setup` (which succeeds in every install context) or to point `embedding.modelPath` at their GGUF.
+`ensureEmbedderReady()` in `src/modules/embedding/setup.ts` SHALL mirror `ensureProxyReady()`: for `mode === "local"`, it SHALL check that the CONFIGURED GGUF model file exists and that the pinned sidecar runtime is materialized — and when the runtime is not yet materialized, the gate SHALL materialize it right there (self-healing, like the launch gate's container provisioning), so an offline failure surfaces at launch with an actionable error rather than mid-chat. The model file it checks SHALL be `embedding.modelPath` (falling back to `env.embeddingModelPath` only when none is recorded), so a custom GGUF at the user's own path passes the gate — checking the built-in location would spuriously fail it. When the configured path is the built-in location and no model file is there, the gate SHALL prepare the built-in model, the same as `inflexa setup --embeddings local`: a compiled binary copies its embedded asset with no network, and one spawn of the sidecar verifies the model. Thus a client that selects the built-in model through `PATCH /api/v1/settings` writes only the config, and the next boot attempt prepares the model. Beyond these one-time preparations, it SHALL NOT spawn the sidecar or re-verify the model — existence checks are all the hot path pays. A missing custom model file SHALL direct the user to `inflexa setup` (which succeeds in every install context) or to point `embedding.modelPath` at their GGUF.
 
 #### Scenario: Model present and runtime materialized
 
@@ -196,9 +196,15 @@ For api-key or off, no model SHALL be acquired. An embedding-mode answer (`--emb
 - **THEN** the gate materializes the runtime (embedded asset or pinned download) and returns `ok(undefined)`
 - **AND** a materialization failure (e.g. offline source checkout) returns `err` with actionable remediation instead of deferring the failure to mid-chat
 
+#### Scenario: A missing built-in model is prepared at the gate
+
+- **WHEN** `ensureEmbedderReady()` is called, the configured model path is the built-in location, and no model file is there
+- **THEN** the gate prepares the built-in model, verifies it with one spawn of the sidecar, and returns `ok(undefined)`
+- **AND** a preparation that fails returns `err` with its message
+
 #### Scenario: Model missing
 
-- **WHEN** `ensureEmbedderReady()` is called and the configured model path does not exist
+- **WHEN** `ensureEmbedderReady()` is called and the configured custom model path does not exist
 - **THEN** it SHALL return `err` naming that path and directing the user to run `inflexa setup` or point `embedding.modelPath` at their GGUF
 
 ### Requirement: Embedding setup is wired into the interactive setup flow
@@ -238,7 +244,7 @@ Data collection per backend:
 - **The user's own GGUF** SHALL collect the model file path (a file picker) and then its vector width. The width is ENTERED, not measured: this screen SHALL NOT spawn the sidecar — only `inflexa setup` probes a model — so a mistyped width is possible and is deliberately not guarded here.
 - **api-key** SHALL collect the key and the base URL, then FETCH the endpoint's model listing (`{baseURL}/models`, narrowed to embedding-capable ids) through the local server (`GET /api/v1/embedding-models`, with the key in a request header and never in the URL), and present the result as a SELECTION rather than free text. A failed, empty, or unusable fetch SHALL fall back to free-text model entry so the flow never dead-ends. An empty key entry SHALL keep the key that the config holds: the server never gives that key to a client, thus the listing cannot run with it, and the flow SHALL go to free-text model entry. The vector width SHALL be collected separately, because the model listing does not carry it.
 
-The screen SHALL read and save the embedding settings through the local server (`GET` and `PATCH /api/v1/settings`), and the server SHALL write `config.json` only — it SHALL NOT acquire, download, or verify a model (that remains `inflexa setup`'s job). The server reads the setting at its boot, thus a change takes effect at the next boot of the local server, where the readiness gate and the profile dimension probe enforce correctness, exactly as for a hand-edited config. The server SHALL give only whether an api key is set, never the key itself. The api key SHALL NOT be printed on the summary row (a remote secret), and its edit prompt SHALL show only a key that the user entered in this screen.
+The screen SHALL read and save the embedding settings through the local server (`GET` and `PATCH /api/v1/settings`), and the patch SHALL write `config.json` only — it SHALL NOT acquire, download, or verify a model. The server reads the setting at its boot, thus a change takes effect at the next boot attempt of the local server (the patch starts one in `setup_required` and in `failed`), where the readiness gate prepares a missing built-in model, and the gate and the profile dimension probe enforce correctness, exactly as for a hand-edited config. The server SHALL give only whether an api key is set, never the key itself. The api key SHALL NOT be printed on the summary row (a remote secret), and its edit prompt SHALL show only a key that the user entered in this screen.
 
 #### Scenario: The screen shows one embedding row, not per-field rows
 
@@ -276,7 +282,7 @@ The screen SHALL read and save the embedding settings through the local server (
 #### Scenario: Config edits do not acquire or verify a model
 
 - **WHEN** the user completes a backend change in `inflexa config`
-- **THEN** only `config.json` SHALL be written — no model is downloaded, copied, or probed; the readiness gate and profile probe enforce correctness at the next boot of the local server
+- **THEN** the patch writes only `config.json` — the patch downloads, copies, and probes no model; at the next boot attempt of the local server the readiness gate prepares a missing built-in model, and the gate and the profile probe enforce correctness
 
 #### Scenario: The api key is not shown on the summary row
 
