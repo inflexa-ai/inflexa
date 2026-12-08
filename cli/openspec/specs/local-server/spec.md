@@ -504,6 +504,7 @@ The routes MUST be under `/api/v1`, in these groups:
 
 - the server: its state, a new boot, the activity, and the stop
 - the machine: the account, the agents and their models, the models of the connection, the settings, and the embedding models
+- the setup of the model connection (`/api/v1/setup/connection`): the write of a direct connection, the provider sign-in, and the delivery of a pasted callback
 - the desktop of the machine (`/api/v1/sandbox` and `/api/v1/open-directory`): the sandbox readiness of the machine, and the folder open
 - the projects, the anchors (repair, relocate, prune), and the analyses (resolve, list, make)
 - the attention read (`/api/v1/attention`): the work that waits for the person, over each analysis
@@ -562,6 +563,11 @@ A client can call a route with no request body. If such a route can work for lon
 
 - **WHEN** a client reads the pins, the recent files, or the places of the picker
 - **THEN** the paths are `/api/v1/fs/pins`, `/api/v1/fs/recents`, and `/api/v1/fs/places`
+
+#### Scenario: The model connection routes are under the setup path
+
+- **WHEN** a client writes a direct connection, starts a provider sign-in, or delivers a pasted callback
+- **THEN** the paths are `PUT /api/v1/setup/connection`, `POST /api/v1/setup/connection/sign-in`, and `POST /api/v1/setup/connection/sign-in/callback`
 
 ### Requirement: An analysis route checks the analysis and its instance lock
 
