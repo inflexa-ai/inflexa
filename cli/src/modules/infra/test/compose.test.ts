@@ -1007,6 +1007,7 @@ describe("the stack of a dev build with no variable", () => {
 describe("the stack of a build with variables", () => {
     const composeSchema = z.object({
         linux: z.string(),
+        linuxDirect: z.string(),
         windows: z.string(),
         names: z.object({ proxy: z.string(), postgres: z.string(), searxng: z.string(), volume: z.string() }),
         ports: z.object({ cliproxy: z.number(), cliproxyContainer: z.number(), postgres: z.number(), searxng: z.number() }),
@@ -1028,6 +1029,7 @@ describe("the stack of a build with variables", () => {
             const conn = resolvePostgresConfig();
             console.log(JSON.stringify({
                 linux: compose.generateComposeFile(conn, "cliproxy", { ...windowsHost, platform: "linux" }),
+                linuxDirect: compose.generateComposeFile(conn, "direct", { ...windowsHost, platform: "linux" }),
                 windows: compose.generateComposeFile(conn, "cliproxy", windowsHost),
                 names: { proxy: compose.PROXY_CONTAINER_NAME, postgres: compose.POSTGRES_CONTAINER_NAME, searxng: compose.SEARXNG_CONTAINER_NAME, volume: compose.POSTGRES_VOLUME_NAME },
                 ports: { cliproxy: env.cliproxyPort, cliproxyContainer: env.cliproxyContainerPort, postgres: conn.port, searxng: env.searxngPort },
@@ -1119,19 +1121,28 @@ describe("the stack of a build with variables", () => {
         expect(out.windows).not.toContain("inflexa-dev");
     });
 
-    test("a production build ignores the variables, and does not check a bad one (scenario: A production build ignores the variables)", async () => {
+    test("a production build ignores the variables, does not check a bad one, and publishes the 2843x block over the container ports (scenario: A production build ignores the variables) (scenario: The production host port moves over the same container port)", async () => {
         const production = { INFLEXA_BUILD_CHANNEL: "production" };
         const valid = await composeInChild({ ...production, ...STACK_B });
         const bad = await composeInChild({ ...production, ...STACK_B, INFLEXA_STACK_NAME: "Bad Name", INFLEXA_POSTGRES_PORT: "70000" });
         for (const out of [valid, bad]) {
             expect(out.names).toEqual({ proxy: "inflexa-cliproxy", postgres: "inflexa-postgres", searxng: "inflexa-searxng", volume: "inflexa-postgres-data" });
-            expect(out.ports).toEqual({ cliproxy: 8317, cliproxyContainer: 8317, postgres: 8432, searxng: 28437 });
+            expect(out.ports).toEqual({ cliproxy: 28433, cliproxyContainer: 8317, postgres: 28432, searxng: 28437 });
             expect(out.linux).toContain('\nname: "inflexa"\nservices:\n');
             expect(out.linux).toContain('\nnetworks:\n  "inflexa":\n    driver: bridge\n');
-            expect(out.linux).toContain('      - "127.0.0.1:8317:8317"\n');
-            expect(out.linux).toContain('      - "127.0.0.1:8432:5432"\n');
+            expect(out.linux).toContain('      - "127.0.0.1:28433:8317"\n');
+            expect(out.linux).toContain('      - "127.0.0.1:28432:5432"\n');
             expect(out.linux).toContain('      - "127.0.0.1:28437:8080"\n');
+            for (const former of ["127.0.0.1:8317:", "127.0.0.1:8432:", "28433:28433"]) expect(out.linux).not.toContain(former);
         }
+    });
+
+    test("a production build in direct mode publishes Postgres on 28432 and defines no proxy (scenario: A direct connection moves Postgres only)", async () => {
+        const out = await composeInChild({ INFLEXA_BUILD_CHANNEL: "production" });
+        expect(out.linuxDirect).toContain('      - "127.0.0.1:28432:5432"\n');
+        expect(out.linuxDirect).toContain('      - "127.0.0.1:28437:8080"\n');
+        expect(out.linuxDirect).toContain("\nservices:\n  inflexa-postgres:\n");
+        for (const absent of ["inflexa-cliproxy", ":8317", "127.0.0.1:8432:"]) expect(out.linuxDirect).not.toContain(absent);
     });
 });
 

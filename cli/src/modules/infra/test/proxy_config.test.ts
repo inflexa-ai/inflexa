@@ -2,9 +2,12 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
+import { z } from "zod";
+
 import { generateApiKey, managementKeyPath, proxyConfig, writeProxyConfig } from "../proxy_config.ts";
 import { formatInfraStateError } from "../mount_source.ts";
 import { env } from "../../../lib/env.ts";
+import { parsedJson } from "../../../test_support/json.ts";
 import { assertTestSandbox } from "../../../test_support/sandbox.ts";
 import { runStackChild, srcPath } from "../../../test_support/stack_child.ts";
 import { present } from "../../../lib/present.ts";
@@ -44,6 +47,47 @@ describe("proxyConfig", () => {
         expect(run.exitCode).toBe(0);
         expect(run.stdout).toContain("\nport: 8318\n");
         expect(run.stdout).not.toContain("9418");
+    });
+
+    test("a production build keeps the config that a former production build wrote, and publishes the new host port over its port (scenario: The production host port moves over the same container port)", async () => {
+        const formerConfig = 'host: ""\nport: 8317\napi-keys:\n  - "sk-old"\nremote-management:\n  secret-key: "$2a$hash"\n';
+        const script = `
+            await import(${JSON.stringify(srcPath("extensions/index.ts"))});
+            const { mkdirSync, readFileSync, writeFileSync } = await import("node:fs");
+            const { dirname } = await import("node:path");
+            const { env } = await import(${JSON.stringify(srcPath("lib/env.ts"))});
+            const { resolvePostgresConfig } = await import(${JSON.stringify(srcPath("lib/config.ts"))});
+            const { managementKeyPath, proxyConfig, writeProxyConfig } = await import(${JSON.stringify(srcPath("modules/infra/proxy_config.ts"))});
+            const { writeComposeFile } = await import(${JSON.stringify(srcPath("modules/infra/compose.ts"))});
+            mkdirSync(dirname(env.cliproxyConfigPath), { recursive: true });
+            writeFileSync(env.cliproxyConfigPath, ${JSON.stringify(formerConfig)});
+            writeFileSync(managementKeyPath(), "held-key");
+            const written = await writeProxyConfig();
+            const composed = writeComposeFile(resolvePostgresConfig(), "cliproxy");
+            console.log(JSON.stringify({
+                outcome: written.isOk() ? written.value : written.error,
+                composeError: composed.isErr() ? composed.error : null,
+                config: readFileSync(env.cliproxyConfigPath, "utf8"),
+                key: readFileSync(managementKeyPath(), "utf8"),
+                compose: readFileSync(env.composeFilePath, "utf8"),
+                fresh: proxyConfig("sk-new", "sk-management"),
+            }));
+        `;
+        const run = await runStackChild(script, { vars: { INFLEXA_BUILD_CHANNEL: "production" } });
+        expect(run.stderr).toBe("");
+        expect(run.exitCode).toBe(0);
+        const out = parsedJson(
+            run.stdout,
+            z.object({ outcome: z.json(), composeError: z.json(), config: z.string(), key: z.string(), compose: z.string(), fresh: z.string() }),
+        );
+        expect(out.outcome).toEqual({ created: false, managementAdded: false });
+        expect(out.composeError).toBeNull();
+        expect(out.config).toBe(formerConfig);
+        expect(out.key).toBe("held-key");
+        expect(out.compose).toContain('      - "127.0.0.1:28433:8317"\n');
+        expect(out.compose).not.toContain("127.0.0.1:8317:");
+        // A fresh install writes the same container port, thus a former and a new install agree on it.
+        expect(out.fresh).toContain("\nport: 8317\n");
     });
 });
 

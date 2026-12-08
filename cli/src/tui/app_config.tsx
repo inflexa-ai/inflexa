@@ -10,7 +10,7 @@ import { DEFAULT_CLIENT_OPTS, describeClientError, type ClientOpts } from "../cl
 import { fetchEmbeddingModels, fetchSettings, updateSettings } from "../client/machine.ts";
 import { fail, requireInteractiveTerminal } from "../lib/cli.ts";
 import { readConfig, readConfigForWrite, writeConfig } from "../lib/config.ts";
-import { env, isReservedPostgresPort } from "../lib/env.ts";
+import { env, isReservedPostgresPort, reservedPostgresPorts } from "../lib/env.ts";
 import { GLYPHS, themes, themeIds, type ThemeId } from "../lib/design_system.ts";
 import { shutdown } from "../lib/shutdown.ts";
 import { runAfter } from "../lib/timer.ts";
@@ -303,11 +303,11 @@ export function ConfigApp(props: { settings: ServerSettings; onClose?: () => voi
         if (field === "port") {
             const n = Number(trimmed);
             if (!Number.isInteger(n) || n <= 0 || n > 65535) return `"${trimmed}" is not a valid port number (1-65535).`;
-            // 8432 (prod) / 8434 (dev) are the build channels' reserved default ports. config.json is shared
-            // across channels, so resolvePostgresConfig ignores a reserved port at read time — accepting one
-            // here would silently discard it. Reject it up front and say why.
+            // A reserved default port (each channel's default, or a former default) is ignored by
+            // resolvePostgresConfig at read time — accepting one here would silently discard it. Reject it up
+            // front and say why.
             if (isReservedPostgresPort(n))
-                return `${n} is a reserved default port (prod 8432 / dev 8434) that cannot be pinned in config.json — each channel resolves its own default automatically.`;
+                return `${n} is a reserved default port (${reservedPostgresPorts.join(", ")}) that cannot be pinned in config.json — each channel resolves its own default automatically.`;
             return undefined;
         }
         return trimmed === "" ? "Value cannot be empty." : undefined;

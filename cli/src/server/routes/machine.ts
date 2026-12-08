@@ -31,7 +31,7 @@ import {
 } from "../../lib/config.ts";
 import { runtimeIds } from "../../lib/container.ts";
 import { listAnalysisInputs } from "../../db/primary_query.ts";
-import { env, isReservedPostgresPort } from "../../lib/env.ts";
+import { env, isReservedPostgresPort, reservedPostgresPorts } from "../../lib/env.ts";
 import { errnoCode, mkdirResultAsync, pathExistsAsync, statResultAsync } from "../../lib/fs.ts";
 import { getLogger } from "../../lib/log.ts";
 import { openExternal, type OpenExternalError } from "../../lib/open_external.ts";
@@ -110,7 +110,7 @@ const patchSettingsBody = z
                 // sends the resolved connection back, and the write drops that port (`explicitPostgresFields`).
                 .refine(
                     (port) => port === env.postgresPort || !isReservedPostgresPort(port),
-                    "A reserved default port (prod 8432, dev 8434) cannot be pinned in config.json.",
+                    `A reserved default port (${reservedPostgresPorts.join(", ")}) cannot be pinned in config.json.`,
                 ),
             database: z.string().trim().min(1).refine(isContainerEnvValue, CONTAINER_ENV_VALUE_ERROR),
             user: z.string().trim().min(1).refine(isContainerEnvValue, CONTAINER_ENV_VALUE_ERROR),

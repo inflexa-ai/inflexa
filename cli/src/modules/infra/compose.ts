@@ -453,7 +453,9 @@ export async function postgresRootConflict(rt: ContainerRuntime, host: ComposeHo
 }
 
 /**
- * Start all services in the compose file (idempotent — already-running services are untouched). Requires
+ * Start all services in the compose file. A running service whose configuration is unchanged stays as it is; compose
+ * recreates a service whose configuration changed, for example a published port, and the data mount stays. The move of
+ * an installation to new stack ports depends on that recreate. Requires
  * the connection `mode` so the mount-source integrity guard runs first: `compose up -d` is the ONE step
  * that manufactures a missing bind-mount source, and the engine always creates it as a DIRECTORY —
  * fatal for the file-typed proxy config. Threading `mode` through this seam (rather than a per-caller

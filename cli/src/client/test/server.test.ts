@@ -7,6 +7,7 @@ import { err, ok, type Result } from "neverthrow";
 
 import pkg from "../../../package.json";
 import { API_VERSION, type ServerActivity, type ServerDiscovery, type ServerState } from "../../api/server.ts";
+import { describeCause } from "../../lib/cause.ts";
 import { env } from "../../lib/env.ts";
 import {
     acquireInstanceLock,
@@ -17,9 +18,18 @@ import {
     releaseInstanceLock,
     SERVER_SPAWN_LOCK_KEY,
 } from "../../lib/lock.ts";
+import { replaceProperty } from "../../test_support/replace_property.ts";
 import { assertTestSandbox } from "../../test_support/sandbox.ts";
 import { runStackChild, srcPath } from "../../test_support/stack_child.ts";
-import { describeInstall, describeServerError, ensureServer, lookupServer, type EnsureServerOpts } from "../server.ts";
+import {
+    describeInstall,
+    describeServerError,
+    ensureServer,
+    lookupServer,
+    refuseWhileServerAnswers,
+    serverOnOtherPortProblem,
+    type EnsureServerOpts,
+} from "../server.ts";
 
 const DISCOVERY: ServerDiscovery = {
     pid: 7001,
@@ -237,6 +247,15 @@ describe("ensureServer: version skew", () => {
         expect(world.notices.join("\n")).toContain("It has active work (1 chat turn), thus it keeps running.");
     });
 
+    test("an older production server on the former port 8431 with active work stays, and the client uses it on 8431 through its discovery file (scenario: A server of the former version keeps its port until it stops)", async () => {
+        const { opts, world } = machine();
+        const former: ServerDiscovery = { ...DISCOVERY, port: 8431, channel: "production", version: "0.0.1" };
+        runServer(world, former, { ...STARTING, version: "0.0.1" });
+        world.activity = BUSY;
+        expect((await ensureServer(opts))._unsafeUnwrap()).toEqual({ discovery: former, state: { ...STARTING, version: "0.0.1" } });
+        expect([world.stops, world.starts, world.removed, world.file]).toEqual([[], 0, [], former]);
+    });
+
     test("a newer server is used, and nothing stops", async () => {
         const { opts, world } = machine();
         runServer(world, { ...DISCOVERY, version: "999.0.0" }, { ...STARTING, version: "999.0.0" });
@@ -420,6 +439,164 @@ describe("lookupServer", () => {
         const { opts } = machine();
         const e = (await lookupServer({ ...opts, readDiscovery: () => err({ type: "io_failed", op: "read", cause: new Error("EACCES") }) }))._unsafeUnwrapErr();
         expect(e).toMatchObject({ type: "discovery_unreadable", path: opts.discoveryPath });
+    });
+});
+
+/** What `process.exit` throws in a test, so that a `fail` of `lib/cli.ts` ends the call and not the test process. */
+class ExitCalled extends Error {
+    constructor(readonly code: string | number | null | undefined) {
+        super(`process.exit(${String(code)})`);
+    }
+}
+
+/**
+ * The message of the `fail` that `run` reached, or `null` when `run` returned. `fail` prints the message to stderr,
+ * then calls `process.exit(1)`. The two are replaced until the end of the test.
+ */
+async function failureOf(run: () => Promise<void>): Promise<string | null> {
+    const printed: string[] = [];
+    replaceProperty(console, "error", (message?: unknown) => {
+        printed.push(describeCause(message));
+    });
+    replaceProperty(process, "exit", (code?: string | number | null) => {
+        throw new ExitCalled(code);
+    });
+    try {
+        await run();
+        return null;
+    } catch (cause) {
+        if (!(cause instanceof ExitCalled)) throw cause;
+        expect(cause.code).toBe(1);
+        return printed.join("\n");
+    }
+}
+
+// `inflexa up` and `inflexa setup` move the containers of the stack. A server of the former production ports (8431)
+// still uses the containers on the former ports, thus the two commands refuse while it lives. The production server
+// port of this build is 28431.
+describe("serverOnOtherPortProblem", () => {
+    const FORMER: ServerDiscovery = { ...DISCOVERY, port: 8431, channel: "production" };
+    const OWN_PORT = 28431;
+
+    function refusal(command: string): string {
+        return (
+            `An Inflexa server runs on port 8431 (pid ${FORMER.pid}), and this inflexa uses port ${OWN_PORT}. ` +
+            `\`${command}\` would move the containers that server uses. Stop it with \`inflexa server stop\`, then run \`${command}\` again.`
+        );
+    }
+
+    test("a live server on the former port stops `inflexa up` and `inflexa setup` with its pid, its port, and `inflexa server stop` (scenario: A server on the former port stops the command)", async () => {
+        for (const command of ["inflexa up", "inflexa setup"]) {
+            const { opts, world } = machine();
+            runServer(world, FORMER);
+            expect(await serverOnOtherPortProblem(command, opts, OWN_PORT)).toBe(refusal(command));
+            expect([world.stops, world.removed, world.starts]).toEqual([[], [], 0]);
+            expect(world.file).toEqual(FORMER);
+        }
+    });
+
+    test("a server on the former port that does not answer, or that refuses the probe with a live pid, lives, and stops the command too", async () => {
+        const silent = machine();
+        silent.world.file = FORMER;
+        silent.world.live.add(FORMER.pid);
+        expect(await serverOnOtherPortProblem("inflexa up", silent.opts, OWN_PORT)).toBe(refusal("inflexa up"));
+
+        const refusing = machine();
+        refusing.world.file = FORMER;
+        refusing.world.live.add(FORMER.pid);
+        refusing.world.listening.set(FORMER.port, { state: STARTING, status: 401 });
+        expect(await serverOnOtherPortProblem("inflexa up", refusing.opts, OWN_PORT)).toBe(refusal("inflexa up"));
+    });
+
+    test("a file of a dead server on 8431, where a different program answers the probe with an error, is stale and does not stop the command (scenario: A stale discovery file does not stop the command)", async () => {
+        const { opts, world } = machine();
+        world.file = FORMER;
+        world.listening.set(FORMER.port, { state: STARTING, status: 401 });
+        expect(await serverOnOtherPortProblem("inflexa up", opts, OWN_PORT)).toBeNull();
+        expect([world.file, world.removed, world.stops]).toEqual([FORMER, [], []]);
+    });
+
+    test("a live server on the own port passes: it uses the same stack ports", async () => {
+        const { opts, world } = machine();
+        runServer(world, { ...FORMER, port: OWN_PORT });
+        expect(await serverOnOtherPortProblem("inflexa up", opts, OWN_PORT)).toBeNull();
+    });
+
+    test("no discovery file, and a file of a gone server, pass, and the stale file stays", async () => {
+        const none = machine();
+        expect(await serverOnOtherPortProblem("inflexa up", none.opts, OWN_PORT)).toBeNull();
+
+        const stale = machine();
+        stale.world.file = FORMER;
+        expect(await serverOnOtherPortProblem("inflexa up", stale.opts, OWN_PORT)).toBeNull();
+        expect([stale.world.file, stale.world.removed]).toEqual([FORMER, []]);
+    });
+
+    test("with no own port (a dev build, or INFLEXA_SERVER_FILE names the server) a live server on another port does not stop the command (scenario: A dev build does not check the port of the server)", async () => {
+        const { opts, world } = machine();
+        runServer(world, FORMER);
+        expect(await serverOnOtherPortProblem("inflexa up", opts, null)).toBeNull();
+    });
+
+    test("a discovery file that cannot be read stops the command with an error that names the file", async () => {
+        const { opts } = machine();
+        const unreadable = { ...opts, readDiscovery: () => err({ type: "io_failed" as const, op: "read" as const, cause: new Error("EACCES") }) };
+        expect(await serverOnOtherPortProblem("inflexa up", unreadable, OWN_PORT)).toBe(
+            `Could not read the server discovery file ${opts.discoveryPath} (Error: EACCES).`,
+        );
+    });
+
+    test("a discovery file of a different host stops the command with an error that names the file and the host (scenario: A discovery file of a different host stops the command)", async () => {
+        for (const command of ["inflexa up", "inflexa setup"]) {
+            const { opts, world } = machine();
+            world.file = { ...FORMER, machine: "0123456789abcdef0123456789abcdef", host: "node-b" };
+            expect(await serverOnOtherPortProblem(command, opts, OWN_PORT)).toBe(
+                `The Inflexa server of this data folder runs on the host node-b (pid ${FORMER.pid}), which shares the folder. ` +
+                    `Stop Inflexa on node-b (\`inflexa server stop\` there). If that host is gone, remove ${opts.discoveryPath}.`,
+            );
+            expect([world.removed, world.starts]).toEqual([[], 0]);
+        }
+    });
+});
+
+// `inflexa down` stops the containers under any server, thus it refuses for a server on each port.
+describe("refuseWhileServerAnswers", () => {
+    test("a live server stops the command with its pid and its port", async () => {
+        const { opts, world } = machine();
+        runServer(world);
+        expect(await failureOf(() => refuseWhileServerAnswers("inflexa down", opts))).toBe(
+            `An Inflexa server runs (pid ${DISCOVERY.pid}, port ${DISCOVERY.port}). Stop it with \`inflexa server stop\`, then run \`inflexa down\` again.`,
+        );
+    });
+
+    test("with no discovery file, a listener on the server port of this channel stops the command", async () => {
+        const { opts, world } = machine();
+        world.listening.set(env.serverPort, { state: STARTING });
+        expect(await failureOf(() => refuseWhileServerAnswers("inflexa down", opts))).toBe(
+            `A server answers at http://127.0.0.1:${env.serverPort}, the port of the Inflexa server. Stop it first, then run \`inflexa down\` again.`,
+        );
+    });
+
+    test("with no server and no listener the command passes", async () => {
+        const { opts } = machine();
+        expect(await failureOf(() => refuseWhileServerAnswers("inflexa down", opts))).toBeNull();
+    });
+
+    test("a file of a dead server whose port a different program holds, and that answers with an error, does not stop the command", async () => {
+        const { opts, world } = machine();
+        const stale: ServerDiscovery = { ...DISCOVERY, port: 8431 };
+        expect(env.serverPort).not.toBe(stale.port);
+        world.file = stale;
+        world.listening.set(stale.port, { state: STARTING, status: 401 });
+        expect(await failureOf(() => refuseWhileServerAnswers("inflexa down", opts))).toBeNull();
+    });
+
+    test("a discovery file that cannot be read stops the command with an error that names the file", async () => {
+        const { opts } = machine();
+        const unreadable = { ...opts, readDiscovery: () => err({ type: "io_failed" as const, op: "read" as const, cause: new Error("EACCES") }) };
+        expect(await failureOf(() => refuseWhileServerAnswers("inflexa down", unreadable))).toBe(
+            `Could not read the server discovery file ${opts.discoveryPath} (Error: EACCES).`,
+        );
     });
 });
 

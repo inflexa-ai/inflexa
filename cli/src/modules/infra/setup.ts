@@ -48,6 +48,7 @@ import {
     detectProviderEnv,
     env,
     isReservedPostgresPort,
+    reservedPostgresPorts,
     providerApiKeyVar,
     resolveModelApiKey,
     terminalEnv,
@@ -1544,7 +1545,7 @@ async function pinCliproxyModel(model: string, apiKey: string | null, validate: 
 /**
  * The persist-only-explicit filter: keep ONLY the prompted fields that differ from their default (host
  * {@link DEFAULT_HOST}, database/user/password constants, port = any {@link isReservedPostgresPort reserved
- * channel default}), building the block FRESH from `conn` — never spread over the previous config block.
+ * default}), building the block FRESH from `conn` — never spread over the previous config block.
  *
  * WHY rebuild-fresh: `config.json` is shared by BOTH build channels, so persisting a value the user merely
  * ACCEPTED freezes it and overrides the OTHER channel's sibling default — re-creating exactly the port
@@ -1554,16 +1555,16 @@ async function pinCliproxyModel(model: string, apiKey: string | null, validate: 
  * `postgres.port` simply isn't carried forward. An all-defaults result is an empty object, so the caller
  * drops the `postgres` key entirely.
  *
- * WHY the port test is `isReservedPostgresPort`, not "equals THIS channel's default": both 8432 (prod) and
- * 8434 (dev) are reserved, so a value equal to EITHER is dropped regardless of which channel runs setup.
- * Dropping only the running channel's default would let setup on one channel re-persist the other channel's
- * default as if it were a real choice — the exact freeze this filter exists to prevent. Reserved-ness is a
- * pure function of the two channel defaults, so no default-port parameter is threaded here.
+ * WHY the port test is `isReservedPostgresPort`, not "equals THIS channel's default": the default of each
+ * channel and the former production default 8432 are reserved, so a value equal to ANY is dropped regardless
+ * of which channel runs setup. Dropping only the running channel's default would let setup on one channel
+ * re-persist the other channel's default as if it were a real choice — the exact freeze this filter exists to
+ * prevent. Reserved-ness is a fixed list, so no default-port parameter is threaded here.
  *
  * A port that equals `INFLEXA_POSTGRES_PORT` is dropped too: the variable already wins at each resolve, and a copy in
  * the file would move the stack of this config home when the variable is unset later. This is the one `env` read here.
  *
- * Trade-off accepted: a user who explicitly TYPES a value equal to a channel default loses the pin — a
+ * Trade-off accepted: a user who explicitly TYPES a reserved value loses the pin — a
  * no-op on their own channel (it resolves to that default anyway), and never a value we'd let the other
  * channel adopt, since that is the collision case.
  */
@@ -1628,7 +1629,7 @@ async function promptPostgresConfig(answered: SetupAnswers["postgres"], canPromp
 
     const port = Number(portStr) || existing.port;
 
-    // A reserved port that is NOT this channel's own default is the OTHER build channel's reserved default
+    // A reserved port that is NOT this channel's own default is the other channel's default or a former default
     // (pressing Enter on the placeholder yields THIS channel's default, which resolves silently). The spec
     // says a prompted value is used in THIS run's generated compose file regardless of what is persisted, so
     // we honor it here — but explicitPostgresFields never persists a reserved port, so the next run resolves
@@ -1636,7 +1637,7 @@ async function promptPostgresConfig(answered: SetupAnswers["postgres"], canPromp
     // choice, which would contradict the spec.
     if (isReservedPostgresPort(port) && port !== env.postgresPort) {
         log.warn(
-            `Port ${port} is the other build channel's reserved default. It will be used for this run's generated compose file, but is never persisted — the next run resolves back to this channel's default (${env.postgresPort}).`,
+            `Port ${port} is a reserved default port (${reservedPostgresPorts.join(", ")}). It will be used for this run's generated compose file, but is never persisted — the next run resolves back to this channel's default (${env.postgresPort}).`,
         );
     }
 
@@ -4151,7 +4152,7 @@ export async function ensureProxyReady(
         }
     }
 
-    // Compose up is idempotent — starts only containers that aren't running. Always regenerate the
+    // Compose up starts what is not running, and recreates a container whose configuration changed. Always regenerate the
     // compose file for the resolved mode (authoritative regeneration point): a mode switch since the
     // last launch rewrites it coherently — proxy service dropped for direct, present for cliproxy.
     opts.onStep("images");

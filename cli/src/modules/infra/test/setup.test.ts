@@ -2729,7 +2729,7 @@ esac
 // The persist-only-explicit rule for the Postgres prompt: config.json is shared by both build channels,
 // so only a value that DIFFERS from its default is persisted, and the block is rebuilt fresh each run — an
 // accepted default writes nothing, and a re-accept heals a default an earlier run froze. The port test is
-// reserved-ness (8432 AND 8434), not "equals this channel's default", so setup on either channel drops
+// reserved-ness (28432, 8434, AND the former production 8432), not "equals this channel's default", so setup on either channel drops
 // either channel's default. Tested via the pure helper (the prompt itself is a clack TTY flow).
 describe("explicitPostgresFields — persist-only-explicit", () => {
     // The all-defaults connection for a given default port — what a fully-accepted prompt yields.
@@ -2759,11 +2759,17 @@ describe("explicitPostgresFields — persist-only-explicit", () => {
     });
 
     test("the OTHER channel's default port also drops — a reserved value is never persisted from either channel", () => {
-        // 8432 (prod default) and 8434 (dev default) are BOTH reserved. Persisting either from any channel
+        // 28432 (prod default) and 8434 (dev default) are BOTH reserved. Persisting either from any channel
         // would pin one channel's default into the shared config.json and override the other's — the freeze
         // this filter prevents. So each is dropped regardless of which channel's process runs the filter.
-        expect(explicitPostgresFields({ ...defaults(env.postgresPort), port: 8432 }).port).toBeUndefined();
+        expect(explicitPostgresFields({ ...defaults(env.postgresPort), port: 28432 }).port).toBeUndefined();
         expect(explicitPostgresFields({ ...defaults(env.postgresPort), port: 8434 }).port).toBeUndefined();
+    });
+
+    test("the former production default 8432 drops too, and a port next to it persists", () => {
+        expect(explicitPostgresFields({ ...defaults(env.postgresPort), port: 8432 }).port).toBeUndefined();
+        expect(explicitPostgresFields({ ...defaults(env.postgresPort), port: 8431 }).port).toBe(8431);
+        expect(explicitPostgresFields({ ...defaults(env.postgresPort), port: 8433 }).port).toBe(8433);
     });
 });
 
@@ -2795,8 +2801,13 @@ describe("explicitPostgresFields — the port of INFLEXA_POSTGRES_PORT", () => {
     });
 
     test("the reserved ports are dropped with the variable set too", async () => {
-        const kept = await keptPorts({ INFLEXA_POSTGRES_PORT: "9534" }, [8432, 8434]);
-        expect(kept).toEqual({ "8432": null, "8434": null });
+        const kept = await keptPorts({ INFLEXA_POSTGRES_PORT: "9534" }, [28432, 8434, 8432]);
+        expect(kept).toEqual({ "28432": null, "8434": null, "8432": null });
+    });
+
+    test("a production build never persists 8432 or a default of a channel, and persists a custom port (scenario: A frozen former production default moves to the new default)", async () => {
+        const kept = await keptPorts({ INFLEXA_BUILD_CHANNEL: "production" }, [8432, 28432, 8434, 9600]);
+        expect(kept).toEqual({ "8432": null, "28432": null, "8434": null, "9600": 9600 });
     });
 
     test("without the variable, the same port is a real choice and persists", async () => {

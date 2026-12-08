@@ -450,7 +450,7 @@ describe("POST /api/v1/setup/postgres", () => {
             const body = await errorBody(response);
             expect(body.error).toBe("validation_error");
             const reason = present(reservedPortProblem(port));
-            expect(reason).toStartWith(`${port} is a reserved channel default`);
+            expect(reason).toStartWith(`${port} is a reserved default port (${reservedPostgresPorts.join(", ")})`);
             // The field of the request names the port: the route has no flag, thus the message names none.
             expect(body.details).toMatchObject({ fieldErrors: { port: [`The port ${reason}`] } });
             expect(JSON.stringify(body)).not.toContain("--postgres-port");

@@ -300,7 +300,7 @@ describe("readConfig — embedding block", () => {
 });
 
 // A pure rule over three inputs, so each row of its truth table is a call. The ports differ per role: the channel port
-// 8434 (the dev default), the port of the variable 9534, a custom persisted port 5433, and the reserved production port 8432.
+// 8434 (the dev default), the port of the variable 9534, a custom persisted port 5433, and the reserved former production port 8432.
 describe("postgresPortOf", () => {
     const CHANNEL_PORT = 8434;
     const VARIABLE_PORT = 9534;
@@ -325,6 +325,19 @@ describe("postgresPortOf", () => {
     test("without the variable, a persisted reserved port gives the channel port (scenario: A frozen default self-heals at resolve time from either channel)", () => {
         expect(postgresPortOf(8432, CHANNEL_PORT, false)).toBe(CHANNEL_PORT);
         expect(postgresPortOf(8434, CHANNEL_PORT, false)).toBe(CHANNEL_PORT);
+    });
+
+    test("without the variable, a persisted former production default gives the production port in production (scenario: A frozen former production default moves to the new default)", () => {
+        expect(postgresPortOf(8432, 28432, false)).toBe(28432);
+    });
+
+    test("without the variable, a persisted production default gives the dev port in dev, and the dev default gives the production port in production", () => {
+        expect(postgresPortOf(28432, CHANNEL_PORT, false)).toBe(CHANNEL_PORT);
+        expect(postgresPortOf(8434, 28432, false)).toBe(28432);
+    });
+
+    test("without the variable, a persisted port next to a reserved port is a custom port", () => {
+        for (const port of [8431, 8433, 28431, 28433]) expect(postgresPortOf(port, CHANNEL_PORT, false), String(port)).toBe(port);
     });
 
     test("without the variable and without a persisted port, the channel port is the port", () => {

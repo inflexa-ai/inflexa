@@ -377,24 +377,20 @@ export function sandboxIdlePeriodMs(channel: string | undefined, raw: string | u
  *     launch gate was built to remove). Dev therefore signs in once into its OWN credential dir and never
  *     reads or writes the production one.
  *
- * Production values are byte-identical to their historical form, so an installed binary is untouched; dev
- * gets fixed sibling ports (proxy 8318, postgres 8434, server 8436) and sibling paths (`cliproxy-dev/`,
+ * Production takes one block, 2843x (server 28431, Postgres 28432, proxy 28433, SearXNG 28437): the IANA
+ * registry assigns nothing in 28400-28499, no common development tool listens there, and the block is below
+ * each ephemeral range (Linux 32768, macOS and Windows 49152), so an outbound socket never takes a port. An
+ * installed binary must not fight the 8xxx development servers of the person who runs it. Dev keeps fixed
+ * sibling ports (proxy 8318, postgres 8434, server 8436, SearXNG 28438) and sibling paths (`cliproxy-dev/`,
  * `postgres-dev/`, `docker-compose.dev.yml`). Dev Postgres deliberately avoids 5432 (system PG) and 5433
- * (the harness testcontainer). The production server takes 8431, so the production 84xx ports stay one
- * block (8431-8433) below the dev block (8434-8436). The SearXNG ports are new, with no historical value to
- * preserve: the pair takes a fresh block (28437/28438) clear of the 831x/84xx families and below the
- * ephemeral ranges. No two listeners of the two channels share a port.
+ * (the harness testcontainer). No two listeners of the two channels share a port.
  */
 export type StackPorts = {
     /** Host port the CLIProxyAPI container publishes (also the URL the chat backend connects to). */
     readonly cliproxy: number;
     /** Default host port the Postgres container publishes — the channel-aware default for `postgres.port`. */
     readonly postgres: number;
-    /**
-     * Host port the SearXNG metasearch container publishes over its container port 8080. The pair
-     * (28437/28438) takes a fresh block outside the historical 831x/84xx families: the service is new,
-     * so it has no historical value to preserve, and both values stay below the ephemeral ranges.
-     */
+    /** Host port the SearXNG metasearch container publishes over its container port 8080. */
     readonly searxng: number;
     /**
      * Host port the local Inflexa server (`inflexa server start`, src/server/) binds on `127.0.0.1`. The server also
@@ -403,11 +399,11 @@ export type StackPorts = {
     readonly server: number;
 };
 
-/** Channel-aware host ports for the stack — dev siblings (8318/8434/8436/28438) off the production set (8317/8432/8431/28437). See {@link StackPorts}. */
+/** Channel-aware host ports for the stack — dev siblings (8318/8434/8436/28438) off the production block (28433/28432/28431/28437). See {@link StackPorts}. */
 export function stackPorts(channel: string | undefined): StackPorts {
     return isDevelopmentBuild(channel)
         ? { cliproxy: 8318, postgres: 8434, searxng: 28438, server: 8436 }
-        : { cliproxy: 8317, postgres: 8432, searxng: 28437, server: 8431 };
+        : { cliproxy: 28433, postgres: 28432, searxng: 28437, server: 28431 };
 }
 
 /** The variables that move a dev stack. A production build never reads them. */
@@ -511,20 +507,21 @@ export function stackSettings(channel: string | undefined, vars: Record<string, 
 }
 
 /**
- * The Postgres host ports RESERVED as channel defaults — production 8432 and dev 8434, the two values
- * {@link stackPorts} hands out. NEITHER may ever live in `config.json` as an explicit choice: the file is
- * shared by both build channels, so pinning either channel's sibling default there overrides the OTHER
- * channel's default and re-creates the very stack collision the channel-aware defaults remove — and a pin
- * cannot be healed from the channel whose default it does not equal (that channel reads it back as a real
- * choice). So a port equal to a reserved value is treated as "no choice" on BOTH sides of the boundary:
- * `explicitPostgresFields` (setup.ts) never persists it, and `resolvePostgresConfig` (config.ts) never
- * honors it — falling back to THIS channel's sibling default, which self-heals a pin an older build froze,
- * on the first resolve, from either channel. Any OTHER value is a genuine user choice that deliberately
- * applies to both channels per the per-field override contract.
+ * The Postgres host ports RESERVED as defaults — the two values {@link stackPorts} hands out (production 28432,
+ * dev 8434), and 8432, the production default before the move to the 2843x block. NONE may ever live in
+ * `config.json` as an explicit choice. The file is shared by both build channels, so pinning either channel's
+ * sibling default there overrides the OTHER channel's default and re-creates the very stack collision the
+ * channel-aware defaults remove — and a pin cannot be healed from the channel whose default it does not equal
+ * (that channel reads it back as a real choice). Older builds froze 8432 there; as a choice it would keep that
+ * installation on the port it moves away from. So a port equal to a reserved value is treated as "no choice" on
+ * BOTH sides of the boundary: `explicitPostgresFields` (setup.ts) never persists it, and `resolvePostgresConfig`
+ * (config.ts) never honors it — falling back to THIS channel's sibling default, which self-heals a pin an older
+ * build froze, on the first resolve, from either channel. Any OTHER value is a genuine user choice that
+ * deliberately applies to both channels per the per-field override contract.
  */
-export const reservedPostgresPorts: readonly number[] = [stackPorts("production").postgres, stackPorts("development").postgres];
+export const reservedPostgresPorts: readonly number[] = [stackPorts("production").postgres, stackPorts("development").postgres, 8432];
 
-/** True when `port` is one of the {@link reservedPostgresPorts} channel defaults — never persisted or honored as an explicit choice. */
+/** True when `port` is one of the {@link reservedPostgresPorts} defaults — never persisted or honored as an explicit choice. */
 export function isReservedPostgresPort(port: number): boolean {
     return reservedPostgresPorts.includes(port);
 }
@@ -762,10 +759,11 @@ export const env = Object.freeze({
      */
     cliproxyPort: stack.cliproxy,
     /**
-     * The port that the proxy listens on inside its container: the channel default, whatever the host port is. The
-     * config file of the proxy is written one time, thus it must not hold a port that a variable moves.
+     * The port that the proxy listens on inside its container, whatever the host port is. The config file of the
+     * proxy is written one time and holds this port, thus a move of the host port, by a variable or by a new
+     * production default, must not move it. The values are the historical host ports of the channels.
      */
-    cliproxyContainerPort: stackPorts(bakedEnv.buildChannel).cliproxy,
+    cliproxyContainerPort: isDevelopmentBuild(bakedEnv.buildChannel) ? 8318 : 8317,
     cliproxyBaseUrl: `http://localhost:${stack.cliproxy}`, // human-facing, no /v1
     cliproxyApiUrl: `http://localhost:${stack.cliproxy}/v1`, // chat backend endpoint
     postgresPort: stack.postgres,

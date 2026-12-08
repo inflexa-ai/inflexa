@@ -517,19 +517,64 @@ export function describeActivity(activity: ServerActivity): string {
 }
 
 /**
+ * The discovery record of a live server, or `null`. A server that refuses the probe lives only when its process lives:
+ * a different listener can hold the port that a stale file names.
+ */
+async function liveServer(opts: ServerLookupOpts): Promise<Result<ServerDiscovery | null, ServerError>> {
+    const found = await lookupServer(opts);
+    if (found.isErr()) {
+        const e = found.error;
+        if (e.type !== "refused") return err(e);
+        return ok(opts.isProcessAlive(discoveryProcess(e.discovery)) ? e.discovery : null);
+    }
+    const lookup = found.value;
+    return ok(lookup.kind === "answering" || lookup.kind === "silent" ? lookup.discovery : null);
+}
+
+/**
+ * Why `command` must not run, or `null`: a live server holds a port other than `ownPort`, the server port of this
+ * build. In a production build the server port fixes each port of the stack, thus that server is of a version with
+ * other stack ports, for example a version before the move of the production ports. The compose up of `command` would
+ * move the containers that its pool and its proxy URL name. A discovery file that cannot be read, or that names a
+ * server of a different host, is a problem too, because the owner of the stack is then not known.
+ *
+ * `ownPort` is `null` in a dev build, where the variables move the server port and the stack ports apart, thus the
+ * server port proves nothing. It is `null` under `INFLEXA_SERVER_FILE` too, because that file names a server of a
+ * different owner on any port. A `null` port reads no file.
+ */
+export async function serverOnOtherPortProblem(
+    command: string,
+    opts: ServerLookupOpts = DEFAULT_SERVER_LOOKUP_OPTS,
+    ownPort: number | null = env.isDevelopment || !env.serverAutoStart ? null : env.serverPort,
+): Promise<string | null> {
+    if (ownPort === null) return null;
+    const live = await liveServer(opts);
+    if (live.isErr()) return describeServerError(live.error);
+    if (live.value === null || live.value.port === ownPort) return null;
+    return (
+        `An Inflexa server runs on port ${live.value.port} (pid ${live.value.pid}), and this inflexa uses port ${ownPort}. ` +
+        `\`${command}\` would move the containers that server uses. Stop it with \`inflexa server stop\`, then run \`${command}\` again.`
+    );
+}
+
+/** Stop `command` with the {@link serverOnOtherPortProblem} of this build, when it has one. */
+export async function refuseServerOnOtherPort(command: string): Promise<void> {
+    const problem = await serverOnOtherPortProblem(command);
+    if (problem !== null) fail(problem);
+}
+
+/**
  * Stop `command` with an instruction when a server runs. For a `machine` command that must not run under a
  * live server. With no live discovery file, the port of this channel is probed with no token: a server whose
  * file is gone still holds the Postgres and the runtime.
  */
 export async function refuseWhileServerAnswers(command: string, opts: ServerLookupOpts = DEFAULT_SERVER_LOOKUP_OPTS): Promise<void> {
-    const found = (await lookupServer(opts)).match(
-        (lookup): ServerLookup => lookup,
-        (e): ServerLookup => (e.type === "refused" ? { kind: "silent", discovery: e.discovery } : fail(describeServerError(e))),
+    const live = (await liveServer(opts)).match(
+        (server) => server,
+        (e) => fail(describeServerError(e)),
     );
-    if (found.kind === "answering" || found.kind === "silent") {
-        fail(
-            `An Inflexa server runs (pid ${found.discovery.pid}, port ${found.discovery.port}). Stop it with \`inflexa server stop\`, then run \`${command}\` again.`,
-        );
+    if (live !== null) {
+        fail(`An Inflexa server runs (pid ${live.pid}, port ${live.port}). Stop it with \`inflexa server stop\`, then run \`${command}\` again.`);
     }
     const baseUrl = serverBaseUrl(env.serverPort);
     const probe = await ResultAsync.fromPromise(opts.fetch(`${baseUrl}/api/v1/server`, { signal: AbortSignal.timeout(opts.probeTimeoutMs) }), () => null);

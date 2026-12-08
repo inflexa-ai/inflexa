@@ -1451,6 +1451,8 @@ export function buildProgram(): Command {
         },
         // A module does not import the client side, thus the registry asks the server to boot again after `up`.
         async () => {
+            const { refuseServerOnOtherPort } = await import("../client/server.ts");
+            await refuseServerOnOtherPort("inflexa up");
             const { up } = await import("../modules/infra/lifecycle.ts");
             if (!(await up())) {
                 process.exitCode = 1;
@@ -1566,6 +1568,8 @@ export function buildProgram(): Command {
                 yes?: boolean;
             },
         ) => {
+            const { refuseServerOnOtherPort } = await import("../client/server.ts");
+            await refuseServerOnOtherPort("inflexa setup");
             const { setup } = await import("../modules/infra/setup.ts");
             await setup({
                 auth: options.auth,
