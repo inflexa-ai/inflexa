@@ -218,13 +218,13 @@ export const setupAnswersSchema = z.strictObject({
 export type SetupAnswers = z.infer<typeof setupAnswersSchema>;
 
 /**
- * Why a Postgres port that no prompt asks cannot be an answer, or `null`: a reserved channel default is never persisted,
+ * Why a Postgres port that no prompt asks cannot be an answer, or `null`: a reserved default is never persisted,
  * thus an unattended answer of it would be silently dropped. Batch setup and the Postgres route of the server refuse it,
  * and each one names the port in its own words: the flags, or the field of the request.
  */
 export function reservedPortProblem(port: number): string | null {
     if (!isReservedPostgresPort(port)) return null;
-    return `${port} is a reserved channel default (${reservedPostgresPorts.join(", ")}) that setup never persists — one channel's stack would collide with the other's. Pick another port.`;
+    return `${port} is a reserved default port (${reservedPostgresPorts.join(", ")}) that setup never persists — the default of a build channel or a former default, never a choice. Pick another port.`;
 }
 
 // --- errors ----------------------------------------------------------------

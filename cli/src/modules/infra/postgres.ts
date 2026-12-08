@@ -257,7 +257,7 @@ export async function ensurePostgresReady(): Promise<Result<PostgresConnection, 
     }
     const rt = rtResult.value;
 
-    // Compose up is idempotent — starts only containers that aren't running. Regenerate the compose file
+    // Compose up starts what is not running, and recreates a container whose configuration changed. Regenerate the compose file
     // from current config first: the file the engine executes and the mount-source guard composeUp runs
     // then derive from the same connection mode in the same invocation, so a file left on disk under an
     // earlier mode cannot out-drift the guard.

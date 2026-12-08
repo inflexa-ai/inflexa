@@ -435,6 +435,21 @@ describe("the settings", () => {
         expect(response.status).toBe(400);
         expect(await jsonBody(response)).toMatchObject({ error: "validation_error" });
     });
+
+    test("PATCH refuses the default of the other channel and the former production default with a message that lists each reserved port, and writes no config", async () => {
+        const before = readFileSync(env.configPath, "utf8");
+        for (const port of [28432, 8432]) {
+            const response = await routesWith().request(
+                "/settings",
+                json("PATCH", { postgres: { host: "localhost", port, database: "inflexa", user: "inflexa", password: "inflexa" } }),
+            );
+            expect(response.status, String(port)).toBe(400);
+            const body = await errorBody(response);
+            expect(body.error).toBe("validation_error");
+            expect(JSON.stringify(body.details)).toContain("A reserved default port (28432, 8434, 8432) cannot be pinned in config.json.");
+        }
+        expect(readFileSync(env.configPath, "utf8")).toBe(before);
+    });
 });
 
 describe("a settings change starts a boot attempt", () => {

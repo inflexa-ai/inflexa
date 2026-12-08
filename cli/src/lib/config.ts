@@ -7,7 +7,7 @@ import { z } from "zod";
 import { DEFAULT_THEME_ID, themeIds } from "./design_system.ts";
 import { ContainerRuntimeError, ensureReady, firstReadyRuntime, runtimeIds, runtimes, type ContainerRuntime } from "./container.ts";
 import { messageOf } from "./cause.ts";
-import { browserEnvValue, env, isReservedPostgresPort } from "./env.ts";
+import { browserEnvValue, env, isReservedPostgresPort, reservedPostgresPorts } from "./env.ts";
 import { errnoCode, rmResult } from "./fs.ts";
 import { getLogger } from "./log.ts";
 import { unknownRecordSchema } from "./json_record.ts";
@@ -726,7 +726,7 @@ export function resolveRefsDir(config: Config = readConfig()): Result<string, Re
 let warnedDiscardedReservedPort = false;
 
 /**
- * Log (once) that a persisted `postgres.port` was ignored because it equals a reserved channel default.
+ * Log (once) that a persisted `postgres.port` was ignored because it equals a reserved default.
  * Routed through the pino sink ({@link getLogger}) — NEVER raw stdout/stderr — because the TUI owns the
  * terminal in alternate-screen mode and a stray write would corrupt the opentui frame.
  */
@@ -734,7 +734,7 @@ function warnDiscardedReservedPort(persisted: number, resolved: number): void {
     if (warnedDiscardedReservedPort) return;
     warnedDiscardedReservedPort = true;
     getLogger("config").warn(
-        `Ignoring postgres.port ${persisted} in config.json — it is a reserved channel default, so honoring it would let one build channel's stack collide with the other's. Using ${resolved} instead. To apply a custom port, remove postgres.port from config.json or set it to a non-reserved value.`,
+        `Ignoring postgres.port ${persisted} in config.json — it is a reserved default port (${reservedPostgresPorts.join(", ")}), the default of a build channel or a former default, never a choice. Using ${resolved} instead. To apply a custom port, remove postgres.port from config.json or set it to a non-reserved value.`,
     );
 }
 
@@ -742,7 +742,7 @@ function warnDiscardedReservedPort(persisted: number, resolved: number): void {
  * The Postgres host port from the port of the config file and the port of the stack. `fromEnv` is true when
  * `INFLEXA_POSTGRES_PORT` set `stackPort`, and false when `stackPort` is the channel default. The variable wins over the file, as `INFLEXA_DATA_DIR` does: it is an explicit choice of the shell
  * that runs the command, and the file can hold an older choice. Without the variable, a persisted port wins, except a
- * RESERVED channel default (see {@link isReservedPostgresPort}), which gives way to the port of the stack.
+ * RESERVED default (see {@link isReservedPostgresPort}), which gives way to the port of the stack.
  */
 export function postgresPortOf(persisted: number | undefined, stackPort: number, fromEnv: boolean): number {
     if (fromEnv) return stackPort;
@@ -760,10 +760,10 @@ export function postgresPortOf(persisted: number | undefined, stackPort: number,
  * only the DEFAULT it falls back to is now channel-aware, so each build channel resolves
  * its own sibling port when nothing is persisted.
  *
- * The one exception: a persisted port equal to a RESERVED channel default (prod 8432 / dev 8434) is NOT
+ * The one exception: a persisted port equal to a RESERVED default (see {@link reservedPostgresPorts}) is NOT
  * honored — it is the freeze bug (older builds pinned the accepted default into the channel-shared
  * config.json), and honoring it would let one channel's default override the other's and re-open the stack
- * collision. Ignoring it falls back to THIS channel's sibling default, which self-heals an already-frozen
+ * collision, or keep an installation on a former default. Ignoring it falls back to THIS channel's sibling default, which self-heals an already-frozen
  * pin on the first resolve, from EITHER channel (a dev developer no longer needs the prod binary to heal).
  * See {@link isReservedPostgresPort}.
  */

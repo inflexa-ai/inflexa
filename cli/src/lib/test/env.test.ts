@@ -15,6 +15,7 @@ import {
     envDoc,
     fsPoolVar,
     isDevelopmentBuild,
+    isReservedPostgresPort,
     isUnsandboxedTestRun,
     modelConnectionEnvDoc,
     providerApiKeyVar,
@@ -105,13 +106,11 @@ describe("devCommandsActive", () => {
 
 // The channel-aware stack identity. We test the pure helpers (not `env.*`) because `env` freezes its
 // bakedEnv.buildChannel read at import and cannot be re-driven in a test process — the same reason
-// isDevelopmentBuild is split out. Production values are pinned to their historical literals so a prod
-// install is provably untouched; dev gets fixed siblings that must never collide with them.
+// isDevelopmentBuild is split out. Production values are pinned to their literals, the 2843x block; dev gets fixed
+// siblings that must never collide with them.
 describe("stackPorts", () => {
-    test("production → the historical proxy 8317 / postgres 8432 pair, plus the server 8431 and searxng 28437", () => {
-        // A prod install sees no change to the host ports it binds. The searxng port is new, so it takes a
-        // fresh block with no historical value to preserve.
-        expect(stackPorts("production")).toEqual({ cliproxy: 8317, postgres: 8432, searxng: 28437, server: 8431 });
+    test("production → the 2843x block: server 28431, postgres 28432, proxy 28433, searxng 28437 (scenario: Production paths are unchanged and the ports are the 2843x block)", () => {
+        expect(stackPorts("production")).toEqual({ cliproxy: 28433, postgres: 28432, searxng: 28437, server: 28431 });
     });
 
     test("dev (unset or any non-production channel) → siblings proxy 8318 / postgres 8434 / searxng 28438 / server 8436", () => {
@@ -154,7 +153,7 @@ describe("stackSettings", () => {
         error: null,
     };
     const PRODUCTION_SETTINGS: StackSettings = {
-        ports: { cliproxy: 8317, postgres: 8432, searxng: 28437, server: 8431 },
+        ports: { cliproxy: 28433, postgres: 28432, searxng: 28437, server: 28431 },
         name: "inflexa",
         postgresPortFromEnv: false,
         error: null,
@@ -370,16 +369,25 @@ describe("stackSettings", () => {
     }
 
     test("a port next to a production port is a dev port, and a production port with leading zeros is still refused", () => {
-        for (const port of [8316, 8318, 8430, 8433, 28436, 28438]) {
+        for (const port of [28430, 28434, 28436, 28438]) {
             expect(stackSettings("development", { INFLEXA_CLIPROXY_PORT: String(port) }).ports.cliproxy, String(port)).toBe(port);
         }
-        expect(stackSettings("development", { INFLEXA_POSTGRES_PORT: "08432" }).error).toBe(
-            'INFLEXA_POSTGRES_PORT is "08432", which is a port of the production stack. Set it to a valid value, or unset it.',
+        expect(stackSettings("development", { INFLEXA_POSTGRES_PORT: "028432" }).error).toBe(
+            'INFLEXA_POSTGRES_PORT is "028432", which is a port of the production stack. Set it to a valid value, or unset it.',
         );
     });
 
+    test("a former production port is not a port of the production stack, thus a dev variable can take it", () => {
+        for (const port of [8317, 8431, 8432]) {
+            expect(stackSettings("development", { INFLEXA_CLIPROXY_PORT: String(port) }), String(port)).toEqual({
+                ...DEV_DEFAULTS,
+                ports: { ...DEV_DEFAULTS.ports, cliproxy: port },
+            });
+        }
+    });
+
     test("a production build accepts nothing from the variables, and gives no error for a production value", () => {
-        expect(stackSettings("production", { INFLEXA_STACK_NAME: "inflexa", INFLEXA_POSTGRES_PORT: "8432" })).toEqual(PRODUCTION_SETTINGS);
+        expect(stackSettings("production", { INFLEXA_STACK_NAME: "inflexa", INFLEXA_POSTGRES_PORT: "28432" })).toEqual(PRODUCTION_SETTINGS);
     });
 
     test("with more than one bad variable, the error names the first of them in the order of the ports, then the name", () => {
@@ -395,10 +403,12 @@ describe("stackSettings", () => {
         expect(settings.postgresPortFromEnv).toBe(false);
     });
 
-    test("stackPorts stays the pure defaults of the channel, and the reserved Postgres ports stay 8432 and 8434", () => {
+    test("stackPorts stays the pure defaults of the channel, and the reserved Postgres ports are the default of each channel and the former production default 8432", () => {
         expect(stackPorts("development")).toEqual(DEV_DEFAULTS.ports);
         expect(stackPorts("production")).toEqual(PRODUCTION_SETTINGS.ports);
-        expect([...reservedPostgresPorts].sort((a, b) => a - b)).toEqual([8432, 8434]);
+        expect(reservedPostgresPorts).toEqual([28432, 8434, 8432]);
+        for (const port of [28432, 8434, 8432]) expect(isReservedPostgresPort(port), String(port)).toBe(true);
+        for (const port of [28431, 28433, 8433, 8431, 5432]) expect(isReservedPostgresPort(port), String(port)).toBe(false);
     });
 });
 

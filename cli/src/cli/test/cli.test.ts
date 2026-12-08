@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -11,6 +11,7 @@ import { asStr256 } from "../../lib/types.ts";
 import { freshDb } from "../../test_support/db.ts";
 import { assertTestSandbox } from "../../test_support/sandbox.ts";
 import { startTestServer } from "../../test_support/server.ts";
+import { runStackChild, srcPath } from "../../test_support/stack_child.ts";
 import { isAsciiDigits } from "../../lib/text.ts";
 import { parsedJson } from "../../test_support/json.ts";
 import { z } from "zod";
@@ -327,7 +328,7 @@ describe("the variables of a dev stack at the entry point (e2e)", () => {
     test("a production value stops each command of a dev build, and the error names the variable and the production stack (scenario: A production value is refused)", async () => {
         for (const [variable, value, rule] of [
             ["INFLEXA_STACK_NAME", "inflexa", "the name of the production stack"],
-            ["INFLEXA_POSTGRES_PORT", "8432", "a port of the production stack"],
+            ["INFLEXA_POSTGRES_PORT", "28432", "a port of the production stack"],
         ] as const) {
             const result = await runCliAsync(["help", "env"], { env: { [variable]: value } });
             expect(result.exitCode, variable).toBe(1);
@@ -387,4 +388,81 @@ describe("a terminal UI launch with no TTY (e2e)", () => {
             expect(result.stderr).not.toContain("No Inflexa server runs");
         }
     });
+});
+
+// A build of this version runs `up` or `setup` while a server of the former version lives on another port. The build
+// channel and the server port are baked at import, thus a child process with a bare environment parses the command
+// through the registry. The child holds the live server: a listener on a free port that answers the probe, named by the
+// discovery file of the channel of the child. Each container engine is a fake binary that records each call.
+describe("inflexa up and inflexa setup under a server on another port (e2e)", () => {
+    const outcomeSchema = z.object({ serverPid: z.number(), serverPort: z.number(), ownPort: z.number() });
+
+    async function runUnderOtherServer(
+        command: "up" | "setup",
+        vars: Record<string, string>,
+    ): Promise<{ exitCode: number; stderr: string; engineCalls: string; ports: z.infer<typeof outcomeSchema> }> {
+        const engineDir = mkdtempSync(join(tmpdir(), "inflexa-refuse-engine-"));
+        try {
+            const engine = join(engineDir, "engine");
+            writeFileSync(engine, `#!/bin/sh\nprintf '%s\\n' "$*" >> '${join(engineDir, "calls.txt")}'\nexit 1\n`, { mode: 0o755 });
+            writeFileSync(join(engineDir, "calls.txt"), "");
+            const script = `
+                await import(${JSON.stringify(srcPath("extensions/index.ts"))});
+                const { mkdirSync, writeFileSync } = await import("node:fs");
+                const { dirname } = await import("node:path");
+                const { env } = await import(${JSON.stringify(srcPath("lib/env.ts"))});
+                const { runtimes } = await import(${JSON.stringify(srcPath("lib/container.ts"))});
+                for (const runtime of Object.values(runtimes)) runtime.bin = ${JSON.stringify(engine)};
+                const startedAt = new Date().toISOString();
+                const state = { version: "0.0.1", apiVersion: 4, startedAt, phase: "starting", boot: { attemptStartedAt: startedAt, step: null, done: [] }, stopping: null };
+                const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json(state) });
+                mkdirSync(dirname(env.serverFilePath), { recursive: true });
+                writeFileSync(env.serverFilePath, JSON.stringify({ pid: process.pid, port: server.port, token: "t".repeat(64), version: "0.0.1", apiVersion: 4, startedAt, channel: env.isDevelopment ? "development" : "production" }));
+                console.log(JSON.stringify({ serverPid: process.pid, serverPort: server.port, ownPort: env.serverPort }));
+                const { buildProgram } = await import(${JSON.stringify(srcPath("cli/index.ts"))});
+                await buildProgram().parseAsync([${JSON.stringify(command)}], { from: "user" });
+                server.stop(true);
+            `;
+            const child = await runStackChild(script, { vars, killAfterMs: 20_000 });
+            const firstLine = child.stdout.split("\n")[0] ?? "";
+            return {
+                exitCode: child.exitCode,
+                stderr: child.stderr,
+                engineCalls: readFileSync(join(engineDir, "calls.txt"), "utf8"),
+                ports: parsedJson(firstLine, outcomeSchema),
+            };
+        } finally {
+            rmSync(engineDir, { recursive: true, force: true });
+        }
+    }
+
+    for (const command of ["up", "setup"] as const) {
+        test(`inflexa ${command} stops with the pid and the port of the server and \`inflexa server stop\`, and calls no container engine (scenario: A server on the former port stops the command)`, async () => {
+            const out = await runUnderOtherServer(command, { INFLEXA_BUILD_CHANNEL: "production" });
+            expect(out.stderr).toContain(
+                `An Inflexa server runs on port ${out.ports.serverPort} (pid ${out.ports.serverPid}), and this inflexa uses port ${out.ports.ownPort}. ` +
+                    `\`inflexa ${command}\` would move the containers that server uses. Stop it with \`inflexa server stop\`, then run \`inflexa ${command}\` again.`,
+            );
+            expect(out.engineCalls).toBe("");
+            expect(out.exitCode).toBe(1);
+            expect(out.ports.ownPort).toBe(28431);
+        }, 30_000);
+    }
+
+    test("a dev build runs `inflexa up` past the check to the container engine (scenario: A dev build does not check the port of the server)", async () => {
+        const out = await runUnderOtherServer("up", {});
+        expect(out.ports.ownPort).toBe(8436);
+        expect(out.ports.serverPort).not.toBe(out.ports.ownPort);
+        expect(out.stderr).not.toContain("An Inflexa server runs on port");
+        expect(out.engineCalls).toContain("info");
+        expect(out.exitCode).toBe(1);
+    }, 30_000);
+
+    test("a production build under INFLEXA_SERVER_FILE runs `inflexa up` past the check to the container engine: that file names a server of a different owner", async () => {
+        const out = await runUnderOtherServer("up", { INFLEXA_BUILD_CHANNEL: "production", INFLEXA_SERVER_FILE: "server.other-owner.json" });
+        expect(out.ports.ownPort).toBe(28431);
+        expect(out.stderr).not.toContain("An Inflexa server runs on port");
+        expect(out.engineCalls).toContain("info");
+        expect(out.exitCode).toBe(1);
+    }, 30_000);
 });

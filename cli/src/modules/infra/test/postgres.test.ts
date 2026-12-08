@@ -92,7 +92,7 @@ describe("resolvePostgresConfig", () => {
     });
 });
 
-// A persisted port equal to a RESERVED channel default (prod 8432 / dev 8434) is the freeze bug older
+// A persisted port equal to a RESERVED default (prod 28432 / dev 8434 / the former prod 8432) is the freeze bug older
 // builds wrote into the channel-shared config.json — resolve must IGNORE it and fall back to this channel's
 // sibling default, so an existing frozen pin self-heals from EITHER channel (the dev developer no longer
 // needs to run the prod binary). A genuinely custom port is still honored. Writes land in the sandboxed
@@ -172,6 +172,50 @@ describe("resolvePostgresConfig — INFLEXA_POSTGRES_PORT", () => {
 
     test("without the variable, a persisted custom port still wins, and an empty variable counts as not set (control)", async () => {
         expect(await resolveInChild({ INFLEXA_POSTGRES_PORT: "" }, 5433)).toEqual({ port: 5433, warned: false });
+    });
+});
+
+// Older production builds froze their default 8432 into the shared config.json. The build channel is baked at import,
+// thus a child process resolves the config for each channel, and reads the warning that names the reserved ports.
+describe("resolvePostgresConfig — the former production default", () => {
+    const resolvedSchema = z.object({ port: z.number(), warning: z.string().nullable() });
+
+    async function resolveFrozenInChild(channel: "production" | "development", persistedPort: number): Promise<z.infer<typeof resolvedSchema>> {
+        const script = `
+            await import(${JSON.stringify(srcPath("extensions/index.ts"))});
+            const { addLogStream, flushLogs } = await import(${JSON.stringify(srcPath("lib/log.ts"))});
+            const records = [];
+            addLogStream({ write(chunk) { records.push(String(chunk)); } });
+            const { resolvePostgresConfig } = await import(${JSON.stringify(srcPath("lib/config.ts"))});
+            const port = resolvePostgresConfig().port;
+            await flushLogs();
+            const record = records.find((text) => text.includes("Ignoring postgres.port"));
+            console.log(JSON.stringify({ port, warning: record === undefined ? null : JSON.parse(record).msg }));
+        `;
+        const run = await runStackChild(script, {
+            vars: { INFLEXA_BUILD_CHANNEL: channel },
+            configText: JSON.stringify({ telemetry: false, postgres: { port: persistedPort } }),
+        });
+        expect(run.stderr).toBe("");
+        expect(run.exitCode).toBe(0);
+        return parsedJson(run.stdout, resolvedSchema);
+    }
+
+    test("a production build resolves a persisted 8432 to 28432, and the warning names each reserved port (scenario: A frozen former production default moves to the new default)", async () => {
+        const out = await resolveFrozenInChild("production", 8432);
+        expect(out.port).toBe(28432);
+        expect(out.warning).toStartWith("Ignoring postgres.port 8432 in config.json — it is a reserved default port (28432, 8434, 8432)");
+        expect(out.warning).toContain("Using 28432 instead.");
+    });
+
+    test("a dev build resolves a persisted 8432 to 8434 (scenario: A frozen default self-heals at resolve time from either channel)", async () => {
+        const out = await resolveFrozenInChild("development", 8432);
+        expect(out.port).toBe(8434);
+        expect(out.warning).toContain("Using 8434 instead.");
+    });
+
+    test("a dev build resolves a persisted new production default 28432 to 8434, not to the production port", async () => {
+        expect((await resolveFrozenInChild("development", 28432)).port).toBe(8434);
     });
 });
 

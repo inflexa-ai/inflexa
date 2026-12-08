@@ -969,11 +969,18 @@ describe("resolveSetupAnswers — reserved Postgres ports", () => {
     test("the shared reserved-port rule gives the reason with no subject, and no problem for a port that is not reserved", () => {
         for (const port of reservedPostgresPorts) {
             const reason = present(reservedPortProblem(port));
-            expect(reason).toStartWith(`${port} is a reserved channel default (${reservedPostgresPorts.join(", ")})`);
+            expect(reason).toStartWith(`${port} is a reserved default port (${reservedPostgresPorts.join(", ")})`);
             expect(reason).not.toContain("--postgres-port");
             expect(reason).not.toContain("postgres.port");
         }
         expect(reservedPortProblem(5555)).toBeNull();
+    });
+
+    test("a batch answer of the former production default 8432 fails, and the problem lists each reserved port (scenario: A reserved-port answer fails batch validation)", () => {
+        const problems = problemsOf(resolveSetupAnswers({ postgres: { port: 8432 } }, undefined, batch())._unsafeUnwrapErr());
+        expect(problems).toEqual([
+            "`--postgres-port` / `postgres.port` 8432 is a reserved default port (28432, 8434, 8432) that setup never persists — the default of a build channel or a former default, never a choice. Pick another port.",
+        ]);
     });
 
     test("interactive behavior is unchanged — the wizard keeps its warn-and-use-once", () => {
