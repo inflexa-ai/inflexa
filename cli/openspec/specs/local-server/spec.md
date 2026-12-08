@@ -74,6 +74,8 @@ After the bind, the server MUST write the discovery file `<default data root>/se
 
 A client MUST read the file again at each request. Thus a client that outlives a restart of the server sends the new token.
 
+When `inflexa server status` or the error of a different API version prints the path of a binary, the client MUST write the path as a quoted string with an escape for each character outside printable ASCII. A different process of the same user can write the file, and a terminal acts on a control character.
+
 `INFLEXA_SERVER_FILE` MUST replace the path of the file. A client under this variable MUST NOT start a server, because a different owner starts and stops that server, for example a test.
 
 #### Scenario: The file holds the token with a narrow mode
@@ -98,6 +100,12 @@ A client MUST read the file again at each request. Thus a client that outlives a
 - **GIVEN** a discovery file with no install of the binary
 - **WHEN** a client reads the file
 - **THEN** the client reads the server with an unknown path and channel
+
+#### Scenario: A path with a control character
+
+- **GIVEN** a discovery file whose install path holds an escape character and a newline
+- **WHEN** a client prints the path and the install channel of the server binary
+- **THEN** the output holds the path as a quoted string with `\u001b` and `\n`, and no raw control character
 
 ### Requirement: Each API request carries the bearer token or a session cookie
 
