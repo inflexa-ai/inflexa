@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { API_VERSION } from "../../api/server.ts";
 import { env } from "../../lib/env.ts";
 import { buildProgram } from "../index.ts";
 import { runCli, runCliAsync } from "../../test_support/cli.ts";
@@ -414,10 +415,10 @@ describe("inflexa up and inflexa setup under a server on another port (e2e)", ()
                 const { runtimes } = await import(${JSON.stringify(srcPath("lib/container.ts"))});
                 for (const runtime of Object.values(runtimes)) runtime.bin = ${JSON.stringify(engine)};
                 const startedAt = new Date().toISOString();
-                const state = { version: "0.0.1", apiVersion: 4, startedAt, phase: "starting", boot: { attemptStartedAt: startedAt, step: null, done: [] }, stopping: null };
+                const state = { version: "0.0.1", apiVersion: ${API_VERSION}, startedAt, phase: "starting", boot: { attemptStartedAt: startedAt, step: null, done: [] }, stopping: null };
                 const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json(state) });
                 mkdirSync(dirname(env.serverFilePath), { recursive: true });
-                writeFileSync(env.serverFilePath, JSON.stringify({ pid: process.pid, port: server.port, token: "t".repeat(64), version: "0.0.1", apiVersion: 4, startedAt, channel: env.isDevelopment ? "development" : "production" }));
+                writeFileSync(env.serverFilePath, JSON.stringify({ pid: process.pid, port: server.port, token: "t".repeat(64), version: "0.0.1", apiVersion: ${API_VERSION}, startedAt, channel: env.isDevelopment ? "development" : "production" }));
                 console.log(JSON.stringify({ serverPid: process.pid, serverPort: server.port, ownPort: env.serverPort }));
                 const { buildProgram } = await import(${JSON.stringify(srcPath("cli/index.ts"))});
                 await buildProgram().parseAsync([${JSON.stringify(command)}], { from: "user" });

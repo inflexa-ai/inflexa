@@ -21,9 +21,13 @@ import {
     resolveSandboxExecutor,
     runtimes,
     splitImageRef,
+    readyEngine,
     type CaptureResult,
     type ContainerRuntime,
+    type EngineApp,
     type EnginePullProgress,
+    type EngineStartOpts,
+    type EngineStartRequest,
     type EngineSocketProbes,
     type SandboxExecutorProbes,
 } from "../container.ts";
@@ -715,5 +719,332 @@ describe("engineCapacity", () => {
     test("gives no capacity for a failed or an unreadable answer", async () => {
         expect(await engineCapacity(runtimes.docker, answering({ code: 1, stdout: "", stderr: "daemon down" }))).toBeUndefined();
         expect(await engineCapacity(runtimes.docker, answering({ code: 0, stdout: "<no value>\n", stderr: "" }))).toBeUndefined();
+    });
+});
+
+describe("readyEngine", () => {
+    type FakeEngine = {
+        running: boolean;
+        probes: number;
+        /** Each command that the runner got, in order. */
+        commands: string[];
+        started: string[];
+        apps: EngineApp[];
+        startEnded: Promise<void>;
+        startOpts: EngineStartOpts;
+    };
+
+    /** The answer of a start request, and of a probe with no start. */
+    const START: EngineStartRequest = { start: true, onStart: () => undefined };
+    const PROBE_ONLY: EngineStartRequest = { start: false, onStart: () => undefined };
+
+    /**
+     * A fake engine of `rt`: it answers once `running` is true, or gives `fault`. A start command that exits 0 makes it
+     * answer after `answersAfter` more probes, or makes the probe give `faultAfterStart`. `endpoint` and `contextExit`
+     * are the answer of `docker context inspect`, and `desktopInstalled` says if the bundle of Docker Desktop exists. A
+     * start command that `hangs` ends only when its runner kills it, and `startEnded` settles then. The clock moves 3 s for
+     * the start command and 2 s for each pause. `versionExit` is the exit code of the version reads.
+     */
+    function fakeEngine(opts: {
+        running: boolean;
+        fault?: "not_installed" | "denied";
+        faultAfterStart?: "not_installed" | "denied";
+        platform?: NodeJS.Platform;
+        vars?: Partial<EngineStartOpts["vars"]>;
+        endpoint?: string;
+        contextExit?: number;
+        desktopInstalled?: boolean;
+        startExit?: number;
+        startOutput?: string;
+        hangs?: boolean;
+        answersAfter?: number;
+        versionExit?: number;
+        machineList?: { code: number; stdout: string };
+        startMs?: number;
+        limitMs?: number;
+    }): FakeEngine {
+        let waits = 0;
+        let starting = false;
+        let clock = 0;
+        const startEnded = Promise.withResolvers<undefined>();
+        const faultOf = (rt: ContainerRuntime, fault: "not_installed" | "denied"): EngineNotReadyError =>
+            fault === "not_installed" ? new EngineNotReadyError(rt.notFoundHint, "not_installed") : new EngineNotReadyError(rt.deniedHint, "denied");
+        const engine: FakeEngine = {
+            running: opts.running,
+            probes: 0,
+            commands: [],
+            started: [],
+            apps: [],
+            startEnded: startEnded.promise,
+            startOpts: {
+                platform: opts.platform ?? "darwin",
+                vars: { dockerHost: undefined, containerHost: undefined, containerConnection: undefined, ...opts.vars },
+                homeDir: "/Users/u",
+                exists: (path) => path === "/Applications/Docker.app" && (opts.desktopInstalled ?? true),
+                run: (cmd, timeoutMs): Promise<CaptureResult> => {
+                    engine.commands.push(cmd.join(" "));
+                    if (cmd[1] === "context") {
+                        return Promise.resolve({
+                            code: opts.contextExit ?? 0,
+                            stdout: `${opts.endpoint ?? "unix:///Users/u/.docker/run/docker.sock"}\n`,
+                            stderr: "",
+                        });
+                    }
+                    if (cmd[1] === "machine" && cmd[2] === "list") {
+                        const list = opts.machineList ?? { code: 0, stdout: JSON.stringify([{ Name: "podman-machine-default", Default: true }]) };
+                        return Promise.resolve({ ...list, stderr: "" });
+                    }
+                    if (cmd[0] === "/usr/bin/plutil" || cmd[1] === "--version") {
+                        const stdout = cmd[0] === "/usr/bin/plutil" ? "4.48.0\n" : "podman version 5.2.1\n";
+                        return Promise.resolve({ code: opts.versionExit ?? 0, stdout: opts.versionExit === undefined ? stdout : "", stderr: "" });
+                    }
+                    engine.started.push(cmd.join(" "));
+                    if (opts.hangs === true) {
+                        return new Promise((resolve) =>
+                            runAfter(timeoutMs, () => {
+                                resolve({ code: CAPTURE_TIMEOUT_CODE, stdout: "", stderr: "" });
+                                startEnded.resolve(undefined);
+                            }),
+                        );
+                    }
+                    clock += opts.startMs ?? 3_000;
+                    const code = opts.startExit ?? 0;
+                    starting = code === 0;
+                    return Promise.resolve({
+                        code,
+                        stdout: "",
+                        stderr: code === 0 ? "" : (opts.startOutput ?? "Error: no machine named podman-machine-default\n"),
+                    });
+                },
+                probe: (rt) => {
+                    engine.probes += 1;
+                    if (starting && opts.faultAfterStart !== undefined) return Promise.resolve(err(faultOf(rt, opts.faultAfterStart)));
+                    if (starting && waits >= (opts.answersAfter ?? 0)) engine.running = true;
+                    if (starting) waits += 1;
+                    if (engine.running) return Promise.resolve(ok(undefined));
+                    if (opts.fault !== undefined) return Promise.resolve(err(faultOf(rt, opts.fault)));
+                    return Promise.resolve(err(new EngineNotReadyError(rt.notReadyHint, "not_running")));
+                },
+                pause: () => {
+                    clock += 2_000;
+                    return Promise.sleep(1);
+                },
+                now: () => clock,
+                limitMs: opts.limitMs ?? 5_000,
+            },
+        };
+        return engine;
+    }
+
+    /** A start request that records each app that starts in `engine.apps`. */
+    function startRequest(engine: FakeEngine): EngineStartRequest {
+        return { start: true, onStart: (app) => engine.apps.push(app) };
+    }
+
+    test("an engine that runs starts nothing", async () => {
+        const engine = fakeEngine({ running: true });
+        await awaitOk(readyEngine(runtimes.docker, startRequest(engine), engine.startOpts));
+        expect(engine).toMatchObject({ started: [], apps: [] });
+    });
+
+    test("Docker Desktop starts on a start request (scenario: Docker Desktop starts), and the start waits until the engine answers", async () => {
+        const engine = fakeEngine({ running: false, answersAfter: 3 });
+        await awaitOk(readyEngine(runtimes.docker, startRequest(engine), engine.startOpts));
+        expect(engine).toMatchObject({ running: true, started: ["/usr/bin/open -g /Applications/Docker.app"], apps: ["docker_desktop"] });
+    });
+
+    test("the Podman machine starts on a start request (scenario: The Podman machine starts)", async () => {
+        const engine = fakeEngine({ running: false });
+        await awaitOk(readyEngine(runtimes.podman, startRequest(engine), engine.startOpts));
+        expect(engine).toMatchObject({ running: true, started: ["podman machine start -- podman-machine-default"], apps: ["podman_machine"] });
+    });
+
+    test.each([
+        ["Docker", runtimes.docker, { app: "docker_desktop", version: "4.48.0" }],
+        ["Podman", runtimes.podman, { app: "podman_machine", version: "5.2.1" }],
+    ] as const)(
+        "%s with no start request starts nothing, and gives `not_running` with the app that a start request starts (scenario: No start request)",
+        async (_name, rt, started) => {
+            const engine = fakeEngine({ running: false });
+            expect((await readyEngine(rt, PROBE_ONLY, engine.startOpts))._unsafeUnwrapErr()).toEqual({
+                type: "not_running",
+                message: rt.notReadyHint,
+                ...started,
+                waitedMs: null,
+            });
+            expect(engine.started).toEqual([]);
+        },
+    );
+
+    test("a version that does not read gives `null`", async () => {
+        const engine = fakeEngine({ running: false, versionExit: 1 });
+        expect((await readyEngine(runtimes.docker, PROBE_ONLY, engine.startOpts))._unsafeUnwrapErr()).toMatchObject({ app: "docker_desktop", version: null });
+    });
+
+    test.each([
+        ["a DOCKER_HOST", { vars: { dockerHost: "unix:///Users/u/.colima/default/docker.sock" } }],
+        ["the endpoint of the `default` context", { endpoint: "unix:///var/run/docker.sock" }],
+        ["the endpoint of OrbStack", { endpoint: "unix:///Users/u/.orbstack/run/docker.sock" }],
+        ["a context named `desktop-linux` that points at a remote engine", { endpoint: "ssh://u@build-host" }],
+        ["a context lookup that fails", { contextExit: 1 }],
+        ["no Docker Desktop bundle in /Applications", { desktopInstalled: false }],
+        ["Linux", { platform: "linux" as const }],
+    ])(
+        "Docker with %s starts nothing on a start request, and gives `not_running` with no app (scenario: A Docker endpoint that is not Docker Desktop)",
+        async (_name, given) => {
+            const engine = fakeEngine({ running: false, ...given });
+            expect((await readyEngine(runtimes.docker, startRequest(engine), engine.startOpts))._unsafeUnwrapErr()).toEqual({
+                type: "not_running",
+                message: runtimes.docker.notReadyHint,
+                app: null,
+                version: null,
+                waitedMs: null,
+            });
+            expect(engine).toMatchObject({ started: [], apps: [] });
+        },
+    );
+
+    test.each([
+        ["a CONTAINER_HOST", { containerHost: "ssh://core@build-host/run/podman/podman.sock" }],
+        ["a CONTAINER_CONNECTION", { containerConnection: "build-host" }],
+        ["a DOCKER_HOST", { dockerHost: "unix:///Users/u/.colima/default/docker.sock" }],
+    ])(
+        "Podman with %s starts no machine on a start request, and gives `not_running` with no app (scenario: A Podman service that is not the machine)",
+        async (_name, vars) => {
+            const engine = fakeEngine({ running: false, vars });
+            expect((await readyEngine(runtimes.podman, startRequest(engine), engine.startOpts))._unsafeUnwrapErr()).toEqual({
+                type: "not_running",
+                message: runtimes.podman.notReadyHint,
+                app: null,
+                version: null,
+                waitedMs: null,
+            });
+            expect(engine.started).toEqual([]);
+        },
+    );
+
+    test.each([
+        ["a default connection to a different service", { code: 0, stdout: JSON.stringify([{ Name: "podman-machine-default", Default: false }]) }],
+        ["no machine", { code: 0, stdout: "[]" }],
+        ["a machine list that fails", { code: 125, stdout: "" }],
+        ["a machine list that is not JSON", { code: 0, stdout: "NAME VM TYPE" }],
+    ])(
+        "Podman with %s starts no machine, and gives `not_running` with no app (scenario: A Podman service that is not the machine)",
+        async (_name, machineList) => {
+            const engine = fakeEngine({ running: false, machineList });
+            expect((await readyEngine(runtimes.podman, START, engine.startOpts))._unsafeUnwrapErr()).toMatchObject({ type: "not_running", app: null });
+            expect(engine.started).toEqual([]);
+        },
+    );
+
+    test("Podman starts the machine of the default connection, not the default machine", async () => {
+        const machines = [
+            { Name: "podman-machine-default", Default: false },
+            { Name: "lab", Default: true },
+        ];
+        const engine = fakeEngine({ running: false, machineList: { code: 0, stdout: JSON.stringify(machines) } });
+        await awaitOk(readyEngine(runtimes.podman, START, engine.startOpts));
+        expect(engine.started).toEqual(["podman machine start -- lab"]);
+    });
+
+    test("an empty DOCKER_HOST is no DOCKER_HOST: Docker Desktop starts", async () => {
+        const engine = fakeEngine({ running: false, vars: { dockerHost: "" } });
+        await awaitOk(readyEngine(runtimes.docker, START, engine.startOpts));
+        expect(engine.started).toEqual(["/usr/bin/open -g /Applications/Docker.app"]);
+    });
+
+    test("the Podman machine on Linux starts nothing (scenario: Linux)", async () => {
+        const engine = fakeEngine({ running: false, platform: "linux" });
+        expect((await readyEngine(runtimes.podman, START, engine.startOpts))._unsafeUnwrapErr()).toMatchObject({
+            type: "not_running",
+            message: runtimes.podman.notReadyHint,
+            app: null,
+        });
+        expect(engine.started).toEqual([]);
+    });
+
+    test.each([["not_installed" as const], ["denied" as const]])(
+        "an engine with the fault `%s` starts nothing and gives the fault with no app",
+        async (fault) => {
+            const engine = fakeEngine({ running: false, fault });
+            expect((await readyEngine(runtimes.docker, START, engine.startOpts))._unsafeUnwrapErr()).toMatchObject({ type: fault, app: null, waitedMs: null });
+            expect(engine.started).toEqual([]);
+        },
+    );
+
+    test("a started engine whose probe gives `denied` ends the wait at once with that fault, the app, and the time that it waited", async () => {
+        const engine = fakeEngine({ running: false, faultAfterStart: "denied" });
+        expect((await readyEngine(runtimes.docker, START, engine.startOpts))._unsafeUnwrapErr()).toEqual({
+            type: "denied",
+            message: runtimes.docker.deniedHint,
+            app: "docker_desktop",
+            version: "4.48.0",
+            waitedMs: 3_000,
+        });
+        expect(engine.probes).toBe(2);
+    });
+
+    test("a start command that fails gives `start_failed` with the command, its output, the app, and the time that it waited (scenario: The start command fails)", async () => {
+        const engine = fakeEngine({ running: false, startExit: 125 });
+        const failure = (await readyEngine(runtimes.podman, START, engine.startOpts))._unsafeUnwrapErr();
+        expect(failure).toEqual({
+            type: "start_failed",
+            message:
+                "Could not start Podman: `podman machine start -- podman-machine-default` exited with 125.\n  Error: no machine named podman-machine-default",
+            app: "podman_machine",
+            version: "5.2.1",
+            waitedMs: 3_000,
+        });
+        expect(engine.running).toBe(false);
+    });
+
+    test("the version reads before the start command, thus a failed start reads nothing after it", async () => {
+        const engine = fakeEngine({ running: false, startExit: 1 });
+        expect((await readyEngine(runtimes.docker, START, engine.startOpts))._unsafeUnwrapErr().type).toBe("start_failed");
+        expect(engine.commands).toEqual([
+            "docker context inspect --format {{.Endpoints.docker.Host}}",
+            "/usr/bin/plutil -extract CFBundleShortVersionString raw -o - /Applications/Docker.app/Contents/Info.plist",
+            "/usr/bin/open -g /Applications/Docker.app",
+        ]);
+    });
+
+    test("the wait is a whole number of milliseconds", async () => {
+        const engine = fakeEngine({ running: false, startExit: 1, startMs: 2_999.6 });
+        expect((await readyEngine(runtimes.podman, START, engine.startOpts))._unsafeUnwrapErr().waitedMs).toBe(3_000);
+    });
+
+    test("a start command that fails with no output gives only the exit line", async () => {
+        const engine = fakeEngine({ running: false, startExit: 1, startOutput: "" });
+        const failure = (await readyEngine(runtimes.podman, START, engine.startOpts))._unsafeUnwrapErr();
+        expect(failure.message).toBe("Could not start Podman: `podman machine start -- podman-machine-default` exited with 1.");
+    });
+
+    test("an engine that does not answer within the limit gives `start_timeout` with the limit, and its probes stop (scenario: The engine does not answer in time)", async () => {
+        const engine = fakeEngine({ running: false, answersAfter: Number.POSITIVE_INFINITY, limitMs: 50 });
+        const started = Date.now();
+        const failure = (await readyEngine(runtimes.docker, START, engine.startOpts))._unsafeUnwrapErr();
+        expect(failure).toEqual({
+            type: "start_timeout",
+            message: "Docker did not answer within 0.05 s of its start.\n  Start Docker and try again.",
+            app: "docker_desktop",
+            version: "4.48.0",
+            waitedMs: 50,
+        });
+        expect(Date.now() - started).toBeLessThan(2_000);
+
+        // The loop that lost the race must end, or the server probes the engine for the rest of its life.
+        await Promise.sleep(20);
+        const probes = engine.probes;
+        await Promise.sleep(50);
+        expect(engine.probes).toBe(probes);
+    });
+
+    test("a start command that hangs past the limit gives `start_timeout` at the limit, and no probe runs after its kill", async () => {
+        const engine = fakeEngine({ running: false, hangs: true, limitMs: 50 });
+        const failure = (await readyEngine(runtimes.podman, START, engine.startOpts))._unsafeUnwrapErr();
+        expect(failure).toMatchObject({ type: "start_timeout", message: "Podman did not answer within 0.05 s of its start.\n  Start Podman and try again." });
+        await engine.startEnded;
+        await Promise.sleep(0);
+        expect(engine.probes).toBe(1);
     });
 });

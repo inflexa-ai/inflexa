@@ -1,13 +1,23 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { randomUUIDv7 } from "bun";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { err, ok, type Result } from "neverthrow";
 
 import { API_VERSION, type ServerBootError, type ServerBootState } from "../../api/server.ts";
 import type { PostgresJob, SetupStepId } from "../../api/setup.ts";
 import * as harnessConfig from "../../modules/harness/config.ts";
 import * as harnessRuntime from "../../modules/harness/runtime.ts";
+import * as configModule from "../../lib/config.ts";
+import * as container from "../../lib/container.ts";
+import { EngineNotReadyError, type ContainerRuntime, type EngineFault, type EngineStartOpts } from "../../lib/container.ts";
+import { env } from "../../lib/env.ts";
 import * as setup from "../../modules/infra/setup.ts";
-import { createServerBoot, DEFAULT_SERVER_BOOT_OPTS, type BootedRuntime, type BootProgressOpts, type ServerBootOpts } from "../boot.ts";
+import { createServerBoot, DEFAULT_SERVER_BOOT_OPTS, type BootedRuntime, type BootProgressOpts, type ServerBoot, type ServerBootOpts } from "../boot.ts";
+import { createSetupService } from "../setup.ts";
 import { anyOf } from "../../test_support/matchers.ts";
+import { assertTestSandbox } from "../../test_support/sandbox.ts";
+import { fakeSetupOpts } from "../../test_support/setup.ts";
 import { present } from "../../lib/present.ts";
 
 const STARTED_AT = new Date("2026-10-02T08:00:00.000Z");
@@ -40,6 +50,8 @@ type Gate = { missing: SetupStepId[] } | { throws: Error } | { held: Promise<Set
 type Controlled = {
     opts: ServerBootOpts<BootedRuntime>;
     attempts: BootProgressOpts[];
+    /** The `startEngine` that the holder gave to each attempt, in order. */
+    startRequests: boolean[];
     advance: (seconds: number) => void;
     settle: (outcome: Outcome) => void;
     reject: (cause: unknown) => void;
@@ -58,6 +70,7 @@ function controlled(): Controlled {
     let gateReads = 0;
     let clock = STARTED_AT.getTime();
     const attempts: BootProgressOpts[] = [];
+    const startRequests: boolean[] = [];
     let pending: PromiseWithResolvers<Outcome> | null = null;
     let early: { outcome: Outcome } | { cause: unknown } | null = null;
     const bootWaiters: { count: number; resolve: () => void }[] = [];
@@ -72,9 +85,10 @@ function controlled(): Controlled {
                 return "held" in gate ? gate.held : Promise.resolve([...gate.missing]);
             },
             postgresJob: () => world.job,
-            boot: (progress) => {
+            boot: (progress, startEngine) => {
                 boots += 1;
                 attempts.push(progress);
+                startRequests.push(startEngine);
                 const deferred = Promise.withResolvers<Outcome>();
                 if (early === null) pending = deferred;
                 else if ("outcome" in early) deferred.resolve(early.outcome);
@@ -94,6 +108,7 @@ function controlled(): Controlled {
             onSettle: (state) => settled.push(state),
         },
         attempts,
+        startRequests,
         advance: (seconds) => {
             clock += seconds * 1000;
         },
@@ -155,7 +170,7 @@ describe("createServerBoot", () => {
         const c = controlled();
         const boot = createServerBoot(STARTED_AT, c.opts);
         const first = boot.start();
-        const bootError: ServerBootError = { reason: "postgres_unavailable", message: "start Postgres", detailLines: ["ECONNREFUSED"] };
+        const bootError: ServerBootError = { code: "postgres_unavailable", message: "start Postgres", detailLines: ["ECONNREFUSED"] };
         c.settle({ bootError });
         await first;
         expect(boot.state()).toMatchObject({ phase: "failed", bootError });
@@ -192,7 +207,7 @@ describe("createServerBoot", () => {
         const state = boot.state();
         expect(state.phase).toBe("failed");
         if (state.phase === "failed") {
-            expect(state.bootError.reason).toBe("runtime_boot_failed");
+            expect(state.bootError.code).toBe("runtime_boot_failed");
             expect(state.bootError.message).toContain("the proxy gate threw");
         }
     });
@@ -253,6 +268,57 @@ describe("createServerBoot", () => {
         expect(boot.state()).toMatchObject({ boot: { done: [{ id: "proxy" }, { id: "images" }] } });
     });
 
+    test("the step `container_engine` shows the app that starts, and the app goes with the step", async () => {
+        const c = controlled();
+        const boot = createServerBoot(STARTED_AT, c.opts);
+        void boot.start({ startEngine: true });
+        await c.untilBoot(1);
+        const progress = present(c.attempts[0]);
+
+        progress.onEngineStart("docker_desktop");
+        expect(boot.state()).toMatchObject({ boot: { step: null } });
+
+        progress.onStep("container_engine");
+        expect(boot.state()).not.toHaveProperty("boot.step.app");
+        progress.onEngineStart("docker_desktop");
+        expect(boot.state()).toMatchObject({ boot: { step: { id: "container_engine", app: "docker_desktop" } } });
+
+        progress.onStep("proxy");
+        progress.onEngineStart("podman_machine");
+        expect(boot.state()).not.toHaveProperty("boot.step.app");
+        expect(boot.state()).toMatchObject({ boot: { step: { id: "proxy" }, done: [{ id: "container_engine" }] } });
+    });
+
+    test("a start request reaches the boot of its attempt, and a start with no request does not start the engine", async () => {
+        const c = controlled();
+        const boot = createServerBoot(STARTED_AT, c.opts);
+        const first = boot.start();
+        c.settle({ bootError: { code: "infra_unready", message: "start Postgres", detailLines: [] } });
+        await first;
+
+        const second = boot.start({ startEngine: true });
+        c.settle({ bootError: { code: "infra_unready", message: "start Postgres", detailLines: [] } });
+        await second;
+
+        const third = boot.start({});
+        c.settle({ runtime: fakeRuntime("claude-test") });
+        await third;
+
+        expect(c.startRequests).toEqual([false, true, false]);
+    });
+
+    test("a start request while an attempt runs joins it, and the attempt does not start the engine", async () => {
+        const c = controlled();
+        const boot = createServerBoot(STARTED_AT, c.opts);
+        const first = boot.start();
+        const joined = boot.start({ startEngine: true });
+        expect(joined).toBe(first);
+        c.settle({ runtime: fakeRuntime("claude-test") });
+        await first;
+
+        expect(c.startRequests).toEqual([false]);
+    });
+
     test("a boot error gives the times of the attempt and the step that ran", async () => {
         const c = controlled();
         const boot = createServerBoot(STARTED_AT, c.opts);
@@ -262,7 +328,7 @@ describe("createServerBoot", () => {
         c.advance(1);
         progress.onStep("containers");
         c.advance(5);
-        const bootError: ServerBootError = { reason: "infra_unready", message: "start Postgres", detailLines: [] };
+        const bootError: ServerBootError = { code: "infra_unready", message: "start Postgres", detailLines: [] };
         c.settle({ bootError });
         await attempt;
 
@@ -288,7 +354,7 @@ describe("createServerBoot", () => {
         const c = controlled();
         const boot = createServerBoot(STARTED_AT, c.opts);
         const attempt = boot.start();
-        c.settle({ bootError: { reason: "model_connection_invalid", message: "the model connection is not valid", detailLines: [] } });
+        c.settle({ bootError: { code: "model_connection_invalid", message: "the model connection is not valid", detailLines: [] } });
         await attempt;
 
         expect(boot.state()).toMatchObject({ phase: "failed", failedStep: null });
@@ -301,7 +367,7 @@ describe("createServerBoot", () => {
         await c.untilBoot(1);
         present(c.attempts[0]).onStep("container_engine");
         present(c.attempts[0]).onStep("images");
-        c.settle({ bootError: { reason: "infra_unready", message: "pull", detailLines: [] } });
+        c.settle({ bootError: { code: "infra_unready", message: "pull", detailLines: [] } });
         await first;
 
         c.advance(30);
@@ -316,7 +382,7 @@ describe("createServerBoot", () => {
         const first = boot.start();
         await c.untilBoot(1);
         present(c.attempts[0]).onStep("images");
-        c.settle({ bootError: { reason: "infra_unready", message: "pull", detailLines: [] } });
+        c.settle({ bootError: { code: "infra_unready", message: "pull", detailLines: [] } });
         await first;
         const failed = boot.state();
 
@@ -418,7 +484,7 @@ describe("the setup gate of each boot attempt", () => {
         const c = controlled();
         const boot = createServerBoot(STARTED_AT, c.opts);
         const first = boot.start();
-        c.settle({ bootError: { reason: "infra_unready", message: "start the containers", detailLines: [] } });
+        c.settle({ bootError: { code: "infra_unready", message: "start the containers", detailLines: [] } });
         await first;
         expect(boot.state().phase).toBe("failed");
 
@@ -462,7 +528,7 @@ describe("the setup gate of each boot attempt", () => {
         expect(boot.state()).toMatchObject({ phase: "setup_required", missing: ["engine"] });
     });
 
-    test("a gate that throws ends the attempt in `failed` with the reason `runtime_boot_failed`, and runs no boot step", async () => {
+    test("a gate that throws ends the attempt in `failed` with the code `runtime_boot_failed`, and runs no boot step", async () => {
         const c = controlled();
         c.gate = { throws: new Error("the compose file stat threw") };
         const boot = createServerBoot(STARTED_AT, c.opts);
@@ -473,12 +539,18 @@ describe("the setup gate of each boot attempt", () => {
         const state = boot.state();
         expect(state).toMatchObject({ phase: "failed", attemptStartedAt: at(3), failedAt: at(3), failedStep: null });
         if (state.phase !== "failed") return;
-        expect(state.bootError.reason).toBe("runtime_boot_failed");
+        expect(state.bootError.code).toBe("runtime_boot_failed");
         expect(state.bootError.message).toContain("the compose file stat threw");
         expect(c.boots()).toBe(0);
         expect(c.settled.map((s) => s.phase)).toEqual(["failed"]);
     });
 });
+
+/** The state of a fake engine, and the effects that start it. `onStart` runs in the start command. */
+type FakeEngine = { running: boolean; starts: number; onStart: () => void; readonly startOpts: EngineStartOpts };
+
+/** The start request of Inflexa Pro. */
+const START_ENGINE = { startEngine: true } as const;
 
 describe("the production boot", () => {
     const spies: Array<{ mockRestore: () => void }> = [];
@@ -486,17 +558,73 @@ describe("the production boot", () => {
         for (const spy of spies.splice(0)) spy.mockRestore();
     });
 
-    test("gives its callbacks to the proxy gate, and starts the `runtime` step after the gate and before the harness config", async () => {
-        const calls: string[] = [];
-        const given: Array<Parameters<typeof setup.ensureProxyReady>[1]> = [];
+    /**
+     * A Docker Desktop on macOS (or on `platform`) that runs or not. Its start command (`open`) exits with `startExit`, and a start
+     * that exits 0 makes the engine answer, unless `answers` is false. The start command takes 3 s of the clock. The production
+     * boot starts the engine through these effects.
+     */
+    function fakeDockerDesktop(opts: {
+        running: boolean;
+        startExit: number;
+        answers?: boolean;
+        platform?: NodeJS.Platform;
+        fault?: EngineFault;
+        selected?: ContainerRuntime | null;
+        limitMs?: number;
+    }): FakeEngine {
+        let clock = 0;
+        const engine: FakeEngine = {
+            running: opts.running,
+            starts: 0,
+            onStart: () => undefined,
+            startOpts: {
+                platform: opts.platform ?? "darwin",
+                vars: { dockerHost: undefined, containerHost: undefined, containerConnection: undefined },
+                homeDir: "/Users/u",
+                exists: () => true,
+                run: (cmd) => {
+                    if (cmd[1] === "context") return Promise.resolve({ code: 0, stdout: "unix:///Users/u/.docker/run/docker.sock\n", stderr: "" });
+                    if (cmd[0] === "/usr/bin/plutil") return Promise.resolve({ code: 0, stdout: "4.48.0\n", stderr: "" });
+                    engine.starts += 1;
+                    engine.onStart();
+                    clock += 3_000;
+                    if (opts.startExit !== 0)
+                        return Promise.resolve({
+                            code: opts.startExit,
+                            stdout: "",
+                            stderr: "LSOpenURLsWithRole() failed with error -600 for the file /Applications/Docker.app.",
+                        });
+                    engine.running = opts.answers ?? true;
+                    return Promise.resolve({ code: 0, stdout: "", stderr: "" });
+                },
+                probe: () => {
+                    if (engine.running) return Promise.resolve(ok(undefined));
+                    const fault = opts.fault ?? "not_running";
+                    return Promise.resolve(err(new EngineNotReadyError(HINTS[fault], fault)));
+                },
+                pause: () => Promise.sleep(1),
+                now: () => clock,
+                limitMs: opts.limitMs ?? 5_000,
+            },
+        };
+        const realReady = container.readyEngine;
+        spies.push(
+            spyOn(configModule, "selectedRuntime").mockImplementation(() => (opts.selected === undefined ? container.runtimes.docker : opts.selected)),
+            spyOn(container, "readyEngine").mockImplementation((rt, request) => realReady(rt, request, engine.startOpts)),
+        );
+        return engine;
+    }
+
+    /** Stub the steps after the engine: the proxy gate passes, and the harness boot fails before a runtime exists. */
+    function stubAfterEngine(calls: string[], given: Array<Parameters<typeof setup.ensureProxyReady>>): void {
         // Taken before the spy, so the stub can call through and the config stays the real, valid one.
         const realConnection = harnessConfig.resolveModelConnection;
         const realConfig = harnessConfig.resolveHarnessConfig;
         spies.push(
             spyOn(harnessConfig, "resolveModelConnection").mockImplementation(() => ({ ...realConnection(), mode: "cliproxy", configError: undefined })),
-            spyOn(setup, "ensureProxyReady").mockImplementation((_mode, opts) => {
+            spyOn(setup, "ensureProxyReady").mockImplementation((...args) => {
                 calls.push("ensureProxyReady");
-                given.push(opts);
+                given.push(args);
                 return Promise.resolve(ok(undefined));
             }),
             spyOn(harnessConfig, "resolveHarnessConfig").mockImplementation(() => {
@@ -508,17 +636,224 @@ describe("the production boot", () => {
                 return Promise.resolve(err({ type: "harness_config_invalid", issues: "stub: stop the boot before a runtime exists" }));
             }),
         );
+    }
+
+    /** The production boot behind the holder, with a setup gate that gives `missing`. */
+    function productionBoot(missing: () => Promise<SetupStepId[]>): ServerBoot {
+        return createServerBoot(STARTED_AT, { ...DEFAULT_SERVER_BOOT_OPTS, missingSetup: missing, postgresJob: () => null });
+    }
+
+    const complete = (): Promise<SetupStepId[]> => Promise.resolve([]);
+
+    test("gives the engine and its callbacks to the proxy gate, and starts the `runtime` step after the gate and before the harness config", async () => {
+        fakeDockerDesktop({ running: true, startExit: 0 });
+        const calls: string[] = [];
+        const given: Array<Parameters<typeof setup.ensureProxyReady>> = [];
+        stubAfterEngine(calls, given);
         const progress: BootProgressOpts = {
             onStep: (id) => calls.push(`step:${id}`),
             onPullProgress: () => undefined,
+            onEngineStart: () => undefined,
         };
 
-        const result = await DEFAULT_SERVER_BOOT_OPTS.boot(progress);
+        const result = await DEFAULT_SERVER_BOOT_OPTS.boot(progress, false);
 
         expect(result.isErr()).toBe(true);
-        expect(given[0]?.onStep).toBe(progress.onStep);
-        expect(given[0]?.onPullProgress).toBe(progress.onPullProgress);
-        expect(given[0]?.interactiveLogin).toBe(false);
-        expect(calls).toEqual(["ensureProxyReady", "step:runtime", "resolveHarnessConfig", "bootHarnessRuntime"]);
+        const [rt, mode, opts] = present(given[0]);
+        expect(rt).toBe(container.runtimes.docker);
+        expect(mode).toBe("cliproxy");
+        expect(opts?.onStep).toBe(progress.onStep);
+        expect(opts?.onPullProgress).toBe(progress.onPullProgress);
+        expect(opts?.interactiveLogin).toBe(false);
+        expect(calls).toEqual(["step:container_engine", "ensureProxyReady", "step:runtime", "resolveHarnessConfig", "bootHarnessRuntime"]);
+    });
+
+    test("a setup that is not complete, with the engine stopped and a start request: `setup_required`, and the engine does not start", async () => {
+        const engine = fakeDockerDesktop({ running: false, startExit: 0 });
+        stubAfterEngine([], []);
+        const boot = productionBoot(() => Promise.resolve(["postgres"]));
+
+        await boot.start(START_ENGINE);
+
+        expect(boot.state()).toMatchObject({ phase: "setup_required", missing: ["postgres"] });
+        expect(engine).toMatchObject({ running: false, starts: 0 });
+    });
+
+    test("a Postgres job that did not finish, with the engine stopped and a start request: `setup_required` at the next start of the server, and the engine does not start (scenario: A Postgres job that did not finish starts no engine)", async () => {
+        assertTestSandbox(env.composeFilePath);
+        mkdirSync(dirname(env.composeFilePath), { recursive: true });
+        writeFileSync(env.composeFilePath, `name: ${env.stackName}\nservices: {}\n`);
+        mkdirSync(env.postgresPendingDir, { recursive: true });
+        writeFileSync(join(env.postgresPendingDir, randomUUIDv7()), "");
+        try {
+            const engine = fakeDockerDesktop({ running: false, startExit: 0 });
+            stubAfterEngine([], []);
+            const gate = createSetupService(fakeSetupOpts({ postgresFinished: setup.postgresSetupFinished }));
+            const boot = productionBoot(() => gate.missing());
+
+            await boot.start(START_ENGINE);
+
+            expect(boot.state()).toMatchObject({ phase: "setup_required", missing: ["postgres"] });
+            expect(engine).toMatchObject({ running: false, starts: 0 });
+        } finally {
+            rmSync(env.composeFilePath, { force: true });
+            rmSync(env.postgresPendingDir, { force: true, recursive: true });
+        }
+    });
+
+    test("a complete setup, with the engine stopped, and the start request of Inflexa Pro: the boot starts the selected engine, the step shows the app, and the boot continues to the proxy gate", async () => {
+        const engine = fakeDockerDesktop({ running: false, startExit: 0 });
+        const calls: string[] = [];
+        stubAfterEngine(calls, []);
+        const boot = productionBoot(complete);
+        const atStart: ServerBootState[] = [];
+        engine.onStart = () => atStart.push(boot.state());
+
+        await boot.start(START_ENGINE);
+
+        expect(atStart).toHaveLength(1);
+        expect(present(atStart[0])).toMatchObject({ phase: "starting", boot: { step: { id: "container_engine", app: "docker_desktop" } } });
+        expect(engine).toMatchObject({ running: true, starts: 1 });
+        expect(calls).toEqual(["ensureProxyReady", "resolveHarnessConfig", "bootHarnessRuntime"]);
+        expect(boot.state()).toMatchObject({ phase: "failed", bootError: { code: "harness_config_invalid" }, failedStep: "runtime" });
+    });
+
+    test("a complete setup, with the engine stopped, and no start request (the TUI or a command): `failed` with `engine_not_running`, the app, and the terminal hint, and the engine does not start", async () => {
+        const engine = fakeDockerDesktop({ running: false, startExit: 0 });
+        const calls: string[] = [];
+        stubAfterEngine(calls, []);
+        const boot = productionBoot(complete);
+
+        await boot.start();
+
+        expect(boot.state()).toMatchObject({
+            phase: "failed",
+            failedStep: "container_engine",
+            bootError: {
+                code: "engine_not_running",
+                engine: "docker",
+                app: "docker_desktop",
+                version: "4.48.0",
+                waitedMs: null,
+                message: `${HINTS.not_running}\n  To switch container runtimes, run \`inflexa setup\`.`,
+                detailLines: [],
+            },
+        });
+        expect(engine).toMatchObject({ running: false, starts: 0 });
+        expect(calls).toEqual([]);
+    });
+
+    test("a start that fails: `failed` at the step `container_engine`, with the code `engine_start_failed`, the engine, the app, its version, and the wait", async () => {
+        const engine = fakeDockerDesktop({ running: false, startExit: 1 });
+        const calls: string[] = [];
+        stubAfterEngine(calls, []);
+        const boot = productionBoot(complete);
+
+        await boot.start(START_ENGINE);
+
+        expect(boot.state()).toMatchObject({
+            phase: "failed",
+            failedStep: "container_engine",
+            bootError: {
+                code: "engine_start_failed",
+                engine: "docker",
+                app: "docker_desktop",
+                version: "4.48.0",
+                waitedMs: 3_000,
+                message:
+                    "Could not start Docker: `/usr/bin/open -g /Applications/Docker.app` exited with 1.\n  LSOpenURLsWithRole() failed with error -600 for the file /Applications/Docker.app.",
+            },
+        });
+        expect(engine).toMatchObject({ running: false, starts: 1 });
+        expect(calls).toEqual([]);
+    });
+
+    test("a started engine that does not answer in time: `failed` with the code `engine_start_timeout` and the limit as the wait", async () => {
+        const engine = fakeDockerDesktop({ running: false, startExit: 0, answers: false, limitMs: 50 });
+        const calls: string[] = [];
+        stubAfterEngine(calls, []);
+        const boot = productionBoot(complete);
+
+        await boot.start(START_ENGINE);
+
+        expect(boot.state()).toMatchObject({
+            phase: "failed",
+            failedStep: "container_engine",
+            bootError: {
+                code: "engine_start_timeout",
+                engine: "docker",
+                app: "docker_desktop",
+                waitedMs: 50,
+                message: "Docker did not answer within 0.05 s of its start.\n  Start Docker and try again.",
+            },
+        });
+        expect(engine.starts).toBe(1);
+        expect(calls).toEqual([]);
+    });
+
+    test("an engine that runs: the boot starts nothing and continues to the proxy gate", async () => {
+        const engine = fakeDockerDesktop({ running: true, startExit: 0 });
+        const calls: string[] = [];
+        stubAfterEngine(calls, []);
+        const boot = productionBoot(complete);
+
+        await boot.start(START_ENGINE);
+
+        expect(engine).toMatchObject({ running: true, starts: 0 });
+        expect(calls).toEqual(["ensureProxyReady", "resolveHarnessConfig", "bootHarnessRuntime"]);
+    });
+
+    const HINTS: Record<EngineFault, string> = {
+        not_installed: container.runtimes.docker.notFoundHint,
+        denied: container.runtimes.docker.deniedHint,
+        not_running: container.runtimes.docker.notReadyHint,
+    };
+
+    test.each([
+        ["not_installed", "darwin", "engine_not_found"],
+        ["denied", "darwin", "engine_denied"],
+        ["not_running", "linux", "engine_not_running"],
+    ] as const)(
+        "an engine with the fault `%s` on %s that a start request does not start: `failed` with the code `%s`, the engine, no app, and the remedy",
+        async (fault, platform, code) => {
+            const engine = fakeDockerDesktop({ running: false, startExit: 0, platform, fault });
+            const calls: string[] = [];
+            stubAfterEngine(calls, []);
+            const boot = productionBoot(complete);
+
+            await boot.start(START_ENGINE);
+
+            expect(boot.state()).toMatchObject({
+                phase: "failed",
+                failedStep: "container_engine",
+                bootError: {
+                    code,
+                    engine: "docker",
+                    app: null,
+                    version: null,
+                    waitedMs: null,
+                    message: `${HINTS[fault]}\n  To switch container runtimes, run \`inflexa setup\`.`,
+                    detailLines: [],
+                },
+            });
+            expect(engine.starts).toBe(0);
+            expect(calls).toEqual([]);
+        },
+    );
+
+    test("a selection that is gone at the step: `failed` with the code `infra_unready` and no engine, and nothing starts", async () => {
+        const engine = fakeDockerDesktop({ running: false, startExit: 0, selected: null });
+        const calls: string[] = [];
+        stubAfterEngine(calls, []);
+        const boot = productionBoot(complete);
+
+        await boot.start(START_ENGINE);
+
+        const state = boot.state();
+        expect(state).toMatchObject({ phase: "failed", failedStep: "container_engine", bootError: { code: "infra_unready" } });
+        if (state.phase !== "failed") return;
+        expect(state.bootError).not.toHaveProperty("engine");
+        expect(engine.starts).toBe(0);
+        expect(calls).toEqual([]);
     });
 });

@@ -40,7 +40,7 @@ describe("the setup gate", () => {
         const { world, service } = setupMachine();
         world.embedding = EMBEDDING_LOCAL;
         world.selected = runtimes.docker;
-        world.composeFile = true;
+        world.postgresFinished = true;
         world.credential = true;
         expect(await service.missing()).toEqual([]);
     });
@@ -50,13 +50,13 @@ describe("the setup gate", () => {
         world.embedding = EMBEDDING_LOCAL;
         world.selected = runtimes.podman;
         world.answering.clear();
-        world.composeFile = true;
+        world.postgresFinished = true;
         world.credential = true;
         expect(await service.missing()).toEqual([]);
         expect(world.probes).toEqual([]);
     });
 
-    test("no compose file misses only `postgres`", async () => {
+    test("Postgres steps that did not finish miss only `postgres`", async () => {
         const { world, service } = setupMachine();
         world.embedding = EMBEDDING_LOCAL;
         world.selected = runtimes.docker;
@@ -68,7 +68,7 @@ describe("the setup gate", () => {
         const { world, service } = setupMachine();
         world.embedding = EMBEDDING_LOCAL;
         world.selected = runtimes.docker;
-        world.composeFile = true;
+        world.postgresFinished = true;
         world.connection = { ...CLIPROXY_CONNECTION, invalid: true };
         expect(await service.missing()).toEqual([]);
     });
@@ -77,7 +77,7 @@ describe("the setup gate", () => {
         const { world, service } = setupMachine();
         world.embedding = EMBEDDING_LOCAL;
         world.selected = runtimes.docker;
-        world.composeFile = true;
+        world.postgresFinished = true;
         world.connection = { mode: "direct", provider: "anthropic", invalid: false };
         expect(await service.missing()).toEqual([]);
     });
@@ -86,14 +86,14 @@ describe("the setup gate", () => {
         const { world, service } = setupMachine();
         world.embedding = EMBEDDING_LOCAL;
         world.selected = runtimes.docker;
-        world.composeFile = true;
+        world.postgresFinished = true;
         expect(await service.missing()).toEqual(["connection"]);
     });
 
     test("an embedder that does not resolve misses only `embedding`, with each other step done", async () => {
         const { world, service } = setupMachine();
         world.selected = runtimes.docker;
-        world.composeFile = true;
+        world.postgresFinished = true;
         world.credential = true;
         expect(await service.missing()).toEqual(["embedding"]);
         world.embedding = { mode: "api-key", ready: false, reason: "not_configured", message: "The api-key embedder has no key." };
@@ -142,10 +142,10 @@ describe("the status reads", () => {
         expect(await service.engine()).toMatchObject({ selected: "podman", ready: false });
     });
 
-    test("the Postgres status gives the compose file, the settings, and no job before the first job", () => {
+    test("the Postgres status gives whether the Postgres steps finished, the settings, and no job before the first job", () => {
         const { world, service } = setupMachine();
         expect(service.postgres()).toEqual({ provisioned: false, settings: TEST_POSTGRES_SETTINGS, job: null });
-        world.composeFile = true;
+        world.postgresFinished = true;
         expect(service.postgres().provisioned).toBe(true);
         expect(service.postgresJob()).toBeNull();
     });
@@ -221,7 +221,7 @@ describe("the Postgres job", () => {
         world.embedding = EMBEDDING_LOCAL;
         world.stack = (stackOpts) => {
             stackOpts.onStep("compose_file");
-            world.composeFile = true;
+            world.postgresFinished = true;
             return Promise.resolve(ok(undefined));
         };
         const job = (await service.startPostgres({}))._unsafeUnwrap();
@@ -296,9 +296,6 @@ describe("the Postgres job", () => {
     test("a failed step ends the job `failed` with the step and the message, and `done` holds only the steps that ended", async () => {
         const { world, service } = setupMachine();
         world.selected = runtimes.docker;
-        world.composeFile = true;
-        world.credential = true;
-        world.embedding = EMBEDDING_LOCAL;
         world.stack = (stackOpts) => {
             for (const id of ["compose_file", "images", "containers"] as const) stackOpts.onStep(id);
             return Promise.resolve(err({ step: "containers", message: "the proxy container exited with code 1", reason: null }));
@@ -320,8 +317,6 @@ describe("the Postgres job", () => {
                 { id: "images", startedAt: at(3), endedAt: at(4) },
             ],
         });
-        // The compose file exists: the failed job leaves it to the boot, whose compose steps report their own fault.
-        expect(await service.missing()).toEqual([]);
     });
 
     test("scenario: a port that a different program holds — the failed job gives the reason of its step", async () => {
@@ -335,22 +330,6 @@ describe("the Postgres job", () => {
         expect(await (await service.startPostgres({}))._unsafeUnwrap()).toBe(false);
 
         expect(service.postgresJob()).toMatchObject({ state: "failed", failedStep: "containers", reason: { type: "port_in_use", port: 28432 } });
-    });
-
-    test("a job that fails before its compose file keeps `postgres` missing", async () => {
-        const { world, service } = setupMachine();
-        world.selected = runtimes.docker;
-        world.credential = true;
-        world.embedding = EMBEDDING_LOCAL;
-        world.stack = (stackOpts) => {
-            stackOpts.onStep("compose_file");
-            return Promise.resolve(err({ step: "compose_file", message: "docker compose is not installed", reason: null }));
-        };
-
-        expect(await (await service.startPostgres({}))._unsafeUnwrap()).toBe(false);
-
-        expect(service.postgresJob()).toMatchObject({ state: "failed", failedStep: "compose_file" });
-        expect(await service.missing()).toEqual(["postgres"]);
     });
 
     test("a settings save that fails ends the job at the step `settings`, and runs no stack step", async () => {
@@ -440,7 +419,7 @@ describe("the Postgres job", () => {
     test("a selected engine that does not answer refuses the job, and the gate keeps the reason it had", async () => {
         const { world, service } = setupMachine();
         world.selected = runtimes.podman;
-        world.composeFile = true;
+        world.postgresFinished = true;
         world.credential = true;
         world.embedding = EMBEDDING_LOCAL;
 
@@ -544,7 +523,7 @@ describe("the engine choice", () => {
             },
         });
         world.selected = runtimes.docker;
-        world.composeFile = true;
+        world.postgresFinished = true;
         world.credential = true;
         world.embedding = EMBEDDING_LOCAL;
 
@@ -633,7 +612,7 @@ describe("the busy state of the setup service", () => {
             },
         });
         world.selected = runtimes.docker;
-        world.composeFile = true;
+        world.postgresFinished = true;
         world.credential = true;
         world.embedding = EMBEDDING_LOCAL;
 

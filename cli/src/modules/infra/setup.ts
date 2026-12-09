@@ -1,5 +1,5 @@
 import { access, constants as fsConstants, lstat, opendir, readdir, readFile, realpath, stat, statfs } from "node:fs/promises";
-import { mkdirSync, readFileSync, rmSync, writeFileSync, type StatsFs } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, type StatsFs } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { dirname, isAbsolute, join, posix, resolve } from "node:path";
 import type { Writable } from "node:stream";
@@ -13,7 +13,6 @@ import { z } from "zod";
 import type { BootPullProgress, BootStepId } from "../../api/server.ts";
 import type { EngineConflict, PostgresJobReason, PostgresStepId } from "../../api/setup.ts";
 import {
-    ensureRuntime,
     modelConnectionSchema,
     readConfig,
     readConfigForWrite,
@@ -33,7 +32,6 @@ import {
     resolveSandboxExecutor,
     runtimeIds,
     runtimes,
-    ContainerRuntimeError,
     type ContainerRuntime,
     type EngineCapacity,
     type DetectedExecutor,
@@ -4182,9 +4180,29 @@ export type PostgresStackStep = Exclude<PostgresStepId, "settings">;
 /** The step of the Postgres stack that failed, and why: the message, and the reason code of a known cause, or `null`. */
 export type PostgresStepFault = { readonly step: PostgresStackStep; readonly message: string; readonly reason: PostgresJobReason | null };
 
+/** The name of the marker of a run is the UUIDv7 of the run. Each other entry of the folder, for example `.DS_Store`, is not a marker. */
+const runMarkerName = z.uuid({ version: "v7" });
+
+/**
+ * True when the Postgres steps of the setup finished: the compose file exists, and no run of the steps left its
+ * marker. A run that failed, or a process that stopped during a run, keeps the setup not complete. A marker folder that
+ * does not read also keeps it not complete.
+ */
+export function postgresSetupFinished(): boolean {
+    if (!existsSync(env.composeFilePath)) return false;
+    return Result.fromThrowable(
+        () => readdirSync(env.postgresPendingDir),
+        (cause) => cause,
+    )().match(
+        (names) => !names.some((name) => runMarkerName.safeParse(name).success),
+        (cause) => errnoCode(cause) === "ENOENT",
+    );
+}
+
 /**
  * The Postgres steps after the settings: the compose file of `conn` and `mode`, the images, the containers, and the
- * database with pgvector. The error names the step that failed.
+ * database with pgvector. The error names the step that failed. Each run keeps its own marker until it succeeds
+ * ({@link postgresSetupFinished}).
  */
 export async function provisionPostgresStack(
     rt: ContainerRuntime,
@@ -4194,8 +4212,32 @@ export async function provisionPostgresStack(
 ): Promise<Result<void, PostgresStepFault>> {
     const fault = (step: PostgresStackStep, message: string, reason: PostgresJobReason | null = null): Result<never, PostgresStepFault> =>
         err({ step, message, reason });
+    const run = randomUUIDv7();
+    const marker = join(env.postgresPendingDir, run);
+    // The newest run decides: a run that succeeds removes its marker and each marker of an earlier run, because its
+    // steps repair what an earlier run left. A later run keeps its marker. A UUIDv7 name sorts by its start time.
+    const finish = (step: PostgresStackStep): Result<void, PostgresStepFault> =>
+        Result.fromThrowable(
+            () => {
+                for (const name of readdirSync(env.postgresPendingDir)) {
+                    if (runMarkerName.safeParse(name).success && name <= run) rmSync(join(env.postgresPendingDir, name), { force: true });
+                }
+            },
+            (cause): PostgresStepFault => ({ step, message: `Could not remove the markers in ${env.postgresPendingDir}: ${messageOf(cause)}`, reason: null }),
+        )();
     opts.onStep("compose_file");
     if (!(await composeAvailable(rt))) return fault("compose_file", composeMissingMessage(rt));
+    // The marker of a refused run would make the setup of the stack that owns this data root not complete.
+    const conflict = composeFileConflict();
+    if (conflict !== null) return fault("compose_file", conflict);
+    const marked = Result.fromThrowable(
+        () => {
+            mkdirSync(env.postgresPendingDir, { recursive: true });
+            writeFileSync(marker, "");
+        },
+        (cause): PostgresStepFault => ({ step: "compose_file", message: `Could not write ${marker}: ${messageOf(cause)}`, reason: null }),
+    )();
+    if (marked.isErr()) return err(marked.error);
     const written = writeComposeFile(conn, mode);
     if (written.isErr()) return fault("compose_file", written.error.message);
 
@@ -4205,7 +4247,7 @@ export async function provisionPostgresStack(
         const pulled = opts.force ? await composePull(rt) : await composePullIfMissing(rt, mode, opts.onPullProgress);
         if (pulled.isErr()) return fault("images", pulled.error.message);
     }
-    if (!opts.start) return ok(undefined);
+    if (!opts.start) return finish(opts.force ? "images" : "compose_file");
 
     opts.onStep("containers");
     const up = await composeUp(rt, mode);
@@ -4215,7 +4257,7 @@ export async function provisionPostgresStack(
     const { provisionPostgres } = await import("./postgres.ts");
     const database = await provisionPostgres({ start: true, force: opts.force, postgres: true });
     if (database.isErr()) return fault("database", database.error.message);
-    return ok(undefined);
+    return finish("database");
 }
 
 /**
@@ -4250,25 +4292,20 @@ export const DEFAULT_PROXY_READY_OPTS: ProxyReadyOpts = { interactiveLogin: true
 
 /**
  * Make the chat backend's local prerequisites ready: for the server boot, and for
- * `inflexa up`. The mode-INDEPENDENT phases always run — the container runtime, the
+ * `inflexa up`. The mode-INDEPENDENT phases always run — the
  * Postgres compose stack, and the embedder readiness gate — because they are the
  * harness runtime's prerequisites regardless of where chat traffic goes. The
  * proxy-SPECIFIC phases (writing the proxy config, provider OAuth) run only in
  * `cliproxy` mode: a `direct` connection reaches its own endpoint with
  * `INFLEXA_MODEL_API_KEY`, so the proxy is neither configured, authenticated, nor
- * required for chat. Returns a
- * {@link ProxyError} or {@link ContainerRuntimeError} on the error channel with
- * actionable guidance when it can't proceed.
+ * required for chat. `rt` is the engine that the caller made ready. Returns a
+ * {@link ProxyError} on the error channel with actionable guidance when it can't proceed.
  */
 export async function ensureProxyReady(
+    rt: ContainerRuntime,
     mode: "cliproxy" | "direct",
     opts: ProxyReadyOpts = DEFAULT_PROXY_READY_OPTS,
-): Promise<Result<void, ProxyError | ContainerRuntimeError>> {
-    opts.onStep("container_engine");
-    const rtResult = await ensureRuntime();
-    if (rtResult.isErr()) return err(rtResult.error);
-    const rt = rtResult.value;
-
+): Promise<Result<void, ProxyError>> {
     const conflict = await postgresRootConflict(rt);
     if (conflict !== null) return err(new ProxyError(conflict));
 

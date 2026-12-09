@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 
 import { ok } from "neverthrow";
 
-import { API_VERSION, type ServerBootState, type ServerDiscovery } from "../api/server.ts";
+import { API_VERSION, type BootRequest, type ServerBootState, type ServerDiscovery } from "../api/server.ts";
 import type { ClientOpts } from "../client/api.ts";
 import { env } from "../lib/env.ts";
 import { ownProcessIdentity } from "../lib/lock.ts";
@@ -55,19 +55,22 @@ export function idleBoot<R = HarnessRuntime>(): ServerBoot<R> {
     }).boot;
 }
 
-/** A boot that holds `state` and counts the calls of `start`. A test of a route that reads the phase gives the phase it wants. */
-export function heldBoot<R = HarnessRuntime>(state: ServerBootState): { boot: ServerBoot<R>; starts: () => number } {
-    let starts = 0;
+/** A boot that holds `state` and records the request of each call of `start`. A test of a route that reads the phase gives the phase it wants. */
+export function heldBoot<R = HarnessRuntime>(
+    state: ServerBootState,
+): { boot: ServerBoot<R>; starts: () => number; requests: () => (BootRequest | undefined)[] } {
+    const requests: (BootRequest | undefined)[] = [];
     return {
         boot: {
             state: () => state,
             runtime: () => null,
-            start: () => {
-                starts += 1;
+            start: (request) => {
+                requests.push(request);
                 return Promise.resolve();
             },
         },
-        starts: () => starts,
+        starts: () => requests.length,
+        requests: () => [...requests],
     };
 }
 

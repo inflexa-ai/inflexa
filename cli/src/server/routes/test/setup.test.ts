@@ -36,7 +36,7 @@ const READY: ServerBootState = { ...identity, phase: "ready", connection: { prov
 const FAILED: ServerBootState = {
     ...identity,
     phase: "failed",
-    bootError: { reason: "infra_unready", message: "start Postgres", detailLines: [] },
+    bootError: { code: "infra_unready", message: "start Postgres", detailLines: [] },
     attemptStartedAt: identity.startedAt,
     failedAt: identity.startedAt,
     failedStep: null,
@@ -76,7 +76,7 @@ function post(body?: unknown): RequestInit {
     return body === undefined ? { method: "POST" } : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
 }
 
-/** A machine with Docker selected and answering, and no compose file: the Postgres step can run. */
+/** A machine with Docker selected and answering, and no finished Postgres steps: the Postgres step can run. */
 function engineSelected(): { world: SetupWorld; service: SetupService } {
     const machine = setupMachine();
     machine.world.selected = runtimes.docker;
@@ -95,7 +95,7 @@ afterEach(() => {
 });
 
 describe("GET /api/v1/setup", () => {
-    test("the status of a fresh machine: no engine selected, each engine probed, no compose file, no connection, and no license (scenario: The status of a fresh machine)", async () => {
+    test("the status of a fresh machine: no engine selected, each engine probed, no finished Postgres steps, no connection, and no license (scenario: The status of a fresh machine)", async () => {
         const { world, service } = setupMachine({
             probeEngine: (rt) => Promise.resolve(rt.id === "docker" ? ok(undefined) : err(new EngineNotReadyError(rt.notFoundHint, "not_installed"))),
         });
@@ -556,7 +556,7 @@ describe("the boot holder and the setup service together", () => {
 
     test("a configured machine boots, and the phase is never `setup_required`", async () => {
         const { world, service } = engineSelected();
-        world.composeFile = true;
+        world.postgresFinished = true;
         world.credential = true;
         world.embedding = EMBEDDING_LOCAL;
         const { boot, boots } = holder(service);
@@ -571,10 +571,20 @@ describe("the boot holder and the setup service together", () => {
         const { world, service } = setupMachine();
         world.selected = runtimes.podman;
         world.answering.clear();
-        world.composeFile = true;
+        world.postgresFinished = true;
         world.credential = true;
         world.embedding = EMBEDDING_LOCAL;
-        const { boot, boots } = holder(service, () => err({ reason: "infra_unready", message: "Podman is installed but not running.", detailLines: [] }));
+        const { boot, boots } = holder(service, () =>
+            err({
+                code: "engine_not_running",
+                engine: "podman",
+                app: null,
+                version: null,
+                waitedMs: null,
+                message: "Podman is installed but not running.",
+                detailLines: [],
+            }),
+        );
 
         await boot.start();
 
@@ -585,10 +595,10 @@ describe("the boot holder and the setup service together", () => {
 
     test("a models block that is not valid in cliproxy mode with no credential passes the gate, and the boot runs", async () => {
         const { world, service } = engineSelected();
-        world.composeFile = true;
+        world.postgresFinished = true;
         world.connection = { mode: "cliproxy", provider: "claude", invalid: true };
         world.embedding = EMBEDDING_LOCAL;
-        const { boot, boots } = holder(service, () => err({ reason: "model_connection_invalid", message: "models: not valid", detailLines: [] }));
+        const { boot, boots } = holder(service, () => err({ code: "model_connection_invalid", message: "models: not valid", detailLines: [] }));
 
         await boot.start();
 
@@ -607,13 +617,12 @@ describe("the boot holder and the setup service together", () => {
         expect(boot.state()).toMatchObject({ phase: "setup_required", missing: ["engine", "postgres"] });
     });
 
-    test("a failed job keeps the phase `setup_required`, and a later boot request runs the boot", async () => {
+    test("a failed job keeps `postgres` missing, and a later boot request ends in `setup_required` and runs no boot (scenario: A failed job)", async () => {
         const { world, service } = engineSelected();
         world.credential = true;
         world.embedding = EMBEDDING_LOCAL;
         world.stack = (stackOpts) => {
             stackOpts.onStep("compose_file");
-            world.composeFile = true;
             stackOpts.onStep("images");
             stackOpts.onStep("containers");
             return Promise.resolve(err({ step: "containers", message: "the postgres container exited with code 1", reason: null }));
@@ -626,19 +635,22 @@ describe("the boot holder and the setup service together", () => {
         expect((await routes.request("/postgres", post({}))).status).toBe(202);
         await settled(service);
         expect(boot.state()).toMatchObject({ phase: "setup_required", postgresJob: { state: "failed", failedStep: "containers" } });
-
-        expect(boots()).toBe(0);
+        expect(service.postgres().provisioned).toBe(false);
 
         await boot.start();
 
-        expect(boots()).toBe(1);
-        expect(boot.state().phase).toBe("ready");
+        expect(boot.state()).toMatchObject({ phase: "setup_required", missing: ["postgres"] });
+        expect(boots()).toBe(0);
     });
 
     test("a boot request during an engine selection ends in `setup_required` with `engine` missing, and runs no boot", async () => {
         const held = heldEngineSelection();
         let outcome: Result<BootedRuntime, ServerBootError> = err({
-            reason: "infra_unready",
+            code: "engine_not_running",
+            engine: "docker",
+            app: null,
+            version: null,
+            waitedMs: null,
             message: "Docker is installed but not running.",
             detailLines: [],
         });
@@ -665,7 +677,7 @@ describe("the boot holder and the setup service together", () => {
         const { world, service } = setupMachine();
         world.stack = (stackOpts) => {
             stackOpts.onStep("compose_file");
-            world.composeFile = true;
+            world.postgresFinished = true;
             return Promise.resolve(ok(undefined));
         };
         const { boot, boots } = holder(service);

@@ -118,7 +118,7 @@ describe("requireRuntime", () => {
         const failedState: ServerBootState = {
             ...identity,
             phase: "failed",
-            bootError: { reason: "x", message: "y", detailLines: [] },
+            bootError: { code: "infra_unready", message: "y", detailLines: [] },
             attemptStartedAt: identity.startedAt,
             failedAt: identity.startedAt,
             failedStep: null,
@@ -141,7 +141,7 @@ describe("requireRuntime", () => {
         const failedAtContainers: ServerBootState = {
             ...identity,
             phase: "failed",
-            bootError: { reason: "infra_unready", message: "y", detailLines: [] },
+            bootError: { code: "infra_unready", message: "y", detailLines: [] },
             attemptStartedAt: identity.startedAt,
             failedAt: identity.startedAt,
             failedStep: "containers",
@@ -160,7 +160,7 @@ describe("requireRuntime", () => {
         const signIn: ServerBootState = {
             ...identity,
             phase: "failed",
-            bootError: { reason: "sign_in_required", message: "No provider login.", detailLines: [] },
+            bootError: { code: "sign_in_required", message: "No provider login.", detailLines: [] },
             attemptStartedAt: identity.startedAt,
             failedAt: identity.startedAt,
             failedStep: null,
@@ -173,7 +173,7 @@ describe("requireRuntime", () => {
         const other: ServerBootState = {
             ...identity,
             phase: "failed",
-            bootError: { reason: "infra_unready", message: "Docker is not running.", detailLines: [] },
+            bootError: { code: "infra_unready", message: "Docker is not running.", detailLines: [] },
             attemptStartedAt: identity.startedAt,
             failedAt: identity.startedAt,
             failedStep: null,

@@ -468,7 +468,7 @@ describe("the boot after `inflexa up`", () => {
         apiVersion: API_VERSION,
         startedAt: DISCOVERY.startedAt,
         phase: "failed",
-        bootError: { reason: "sign_in_required", message: "no provider login", detailLines: [] },
+        bootError: { code: "sign_in_required", message: "no provider login", detailLines: [] },
         attemptStartedAt: DISCOVERY.startedAt,
         failedAt: DISCOVERY.startedAt,
         failedStep: null,

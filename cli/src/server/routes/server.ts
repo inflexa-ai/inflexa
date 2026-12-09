@@ -3,7 +3,7 @@ import { Hono } from "hono";
 import type { ResultAsync } from "neverthrow";
 import { z } from "zod";
 
-import type { DurableWork, ServerActivity, ServerState, ShutdownAccepted } from "../../api/server.ts";
+import type { BootRequest, DurableWork, ServerActivity, ServerState, ShutdownAccepted } from "../../api/server.ts";
 import { getLogger } from "../../lib/log.ts";
 import type { HarnessRuntime } from "../../modules/harness/runtime.ts";
 import type { ServerBoot } from "../boot.ts";
@@ -29,6 +29,7 @@ export const DEFAULT_SERVER_ROUTE_OPTS: ServerRouteOpts = {
 };
 
 const shutdownBody = z.object({ mode: z.enum(["now", "drain"]) });
+const bootBody: z.ZodType<BootRequest> = z.object({ startEngine: z.boolean().optional() });
 
 /**
  * The routes under `/api/v1/server`: the boot state, a new boot after a failure, the work that a stop
@@ -44,8 +45,10 @@ export function serverRoutes<R extends PoolRuntime = HarnessRuntime>(
     // The stop is a field apart from the phase: a server can stop in each boot phase.
     routes.get("/", (c) => c.json<ServerState>({ ...boot.state(), stopping: lifecycle.stopping() }));
     // 202: the boot runs after the response. The client reads `GET /api/v1/server` until the phase settles.
-    routes.post("/boot", (c) => {
-        void boot.start();
+    routes.post("/boot", async (c) => {
+        const body = await readBody(c, bootBody, { optional: true });
+        if (body.isErr()) return body.error;
+        void boot.start(body.value);
         return c.json<ServerState>({ ...boot.state(), stopping: lifecycle.stopping() }, 202);
     });
     routes.get("/activity", async (c) => {

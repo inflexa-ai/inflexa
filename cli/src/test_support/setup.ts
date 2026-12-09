@@ -21,15 +21,15 @@ export const TEST_POSTGRES_SETTINGS: PostgresSettings = { host: "localhost", por
 export const TEST_POSTGRES_CONNECTION: PostgresConnection = { host: "localhost", port: 8434, database: "inflexa", user: "inflexa", password: "inflexa" };
 
 /**
- * The {@link SetupServiceOpts} of a machine that needs no setup: Docker is selected and answers, the compose file
- * exists, the model connection is direct, and the local embedder resolves. Each step succeeds and touches no engine, no file, and no network.
+ * The {@link SetupServiceOpts} of a machine that needs no setup: Docker is selected and answers, the Postgres steps
+ * finished, the model connection is direct, and the local embedder resolves. Each step succeeds and touches no engine, no file, and no network.
  * `over` replaces the reads and the steps that a test steers.
  */
 export function fakeSetupOpts(over: Partial<SetupServiceOpts> = {}): SetupServiceOpts {
     return {
         selectedRuntime: () => runtimes.docker,
         probeEngine: () => Promise.resolve(ok(undefined)),
-        composeFileExists: () => true,
+        postgresFinished: () => true,
         connection: () => ({ mode: "direct", provider: "anthropic", invalid: false }),
         providerCredentials: () => Promise.resolve({ present: false, email: null }),
         embedding: () => EMBEDDING_LOCAL,
@@ -68,7 +68,7 @@ export type StackCall = { rt: ContainerRuntime; mode: ConnectionMode; conn: Post
 export type SetupWorld = {
     selected: ContainerRuntime | null;
     answering: Set<ContainerRuntime["id"]>;
-    composeFile: boolean;
+    postgresFinished: boolean;
     connection: SetupConnection;
     credential: boolean;
     /** The email of each account kind in the credential files of the proxy. */
@@ -92,7 +92,7 @@ export function setupMachine(over: Partial<SetupServiceOpts> = {}): { world: Set
     const world: SetupWorld = {
         selected: null,
         answering: new Set(["docker"]),
-        composeFile: false,
+        postgresFinished: false,
         connection: CLIPROXY_CONNECTION,
         credential: false,
         emails: {},
@@ -111,7 +111,7 @@ export function setupMachine(over: Partial<SetupServiceOpts> = {}): { world: Set
                 world.answering.has(rt.id) ? ok(undefined) : err(new EngineNotReadyError(`${rt.label} is installed but not running.`, "not_running")),
             );
         },
-        composeFileExists: () => world.composeFile,
+        postgresFinished: () => world.postgresFinished,
         connection: () => world.connection,
         providerCredentials: (kind) => Promise.resolve({ present: world.credential, email: kind === undefined ? null : (world.emails[kind] ?? null) }),
         embedding: () => world.embedding,
@@ -184,7 +184,7 @@ export function heldEngineSelection(): { world: SetupWorld; service: SetupServic
         },
     });
     machine.world.selected = runtimes.docker;
-    machine.world.composeFile = true;
+    machine.world.postgresFinished = true;
     machine.world.credential = true;
     machine.world.embedding = EMBEDDING_LOCAL;
     return { ...machine, called: called.promise, end: () => release.resolve(undefined) };

@@ -64,7 +64,7 @@ const FAILED: ServerState = {
     apiVersion: API_VERSION,
     startedAt: DISCOVERY.startedAt,
     phase: "failed",
-    bootError: { reason: "x", message: "y", detailLines: [] },
+    bootError: { code: "infra_unready", message: "y", detailLines: [] },
     attemptStartedAt: DISCOVERY.startedAt,
     failedAt: DISCOVERY.startedAt,
     failedStep: null,
