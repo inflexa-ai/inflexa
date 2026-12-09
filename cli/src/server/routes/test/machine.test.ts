@@ -3,13 +3,14 @@ import { randomUUIDv7 } from "bun";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
-import { err, ok } from "neverthrow";
+import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
 import { EMBEDDING_API_KEY_HEADER, type MachineSandboxReadiness } from "../../../api/machine.ts";
 import { API_VERSION, type ServerBootState } from "../../../api/server.ts";
 import { insertAnalysis, insertAnalysisInput, insertAnchor } from "../../../db/primary_mutation.ts";
 import { env } from "../../../lib/env.ts";
+import { checkEndpointHost, type HostRefusal, type ResolveHost } from "../../../lib/model_endpoint.ts";
 import { unknownRecordSchema } from "../../../lib/json_record.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { defaultOutputSubdir } from "../../../modules/analysis/output.ts";
@@ -54,8 +55,11 @@ function routesWith(
     boot: Pick<ServerBoot<unknown>, "start"> = heldBoot<unknown>(WAITING).boot,
     setup: Pick<SetupService, "busy"> = idleSetup(),
 ): ReturnType<typeof machineRoutes> {
-    return machineRoutes(boot, setup, { ...DEFAULT_MACHINE_ROUTE_OPTS, ...over });
+    return machineRoutes(boot, setup, { ...DEFAULT_MACHINE_ROUTE_OPTS, checkHost: (baseURL) => checkEndpointHost(baseURL, PUBLIC_NAMES), ...over });
 }
+
+/** A resolver of the host check that gives a public address for each name, thus a test does no DNS lookup. */
+const PUBLIC_NAMES: ResolveHost = () => Promise.resolve(["93.184.215.14"]);
 
 function json(method: string, body: unknown): RequestInit {
     return { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
@@ -432,6 +436,58 @@ describe("the settings", () => {
         expect(persistedConfig()["embedding"]).toBeUndefined();
     });
 
+    test("scenario: the settings refuse a refused embedding host — PATCH answers 400 on the field, writes no config, and starts no boot", async () => {
+        const held = heldBoot<unknown>(WAITING);
+        const response = await routesWith({}, held.boot).request(
+            "/settings",
+            json("PATCH", { embedding: { mode: "api-key", apiKey: "sk-1", baseURL: "http://169.254.169.254/v1" } }),
+        );
+        expect(await jsonBody(response)).toMatchObject({
+            error: "validation_error",
+            details: { fieldErrors: { embedding: [expect.stringContaining("link-local")] } },
+        });
+        expect(persistedConfig()["embedding"]).toBeUndefined();
+        expect(held.starts()).toBe(0);
+    });
+
+    test("PATCH refuses an `api-key` base URL with no host, also when no name resolves, and writes no config", async () => {
+        const unresolved = routesWith({ checkHost: (baseURL) => checkEndpointHost(baseURL, () => Promise.reject(new Error("getaddrinfo ENOTFOUND"))) });
+        const response = await unresolved.request(
+            "/settings",
+            json("PATCH", { embedding: { mode: "api-key", apiKey: "sk-1", baseURL: "localhost:11434/v1" } }),
+        );
+        expect(await jsonBody(response)).toMatchObject({
+            error: "validation_error",
+            details: { fieldErrors: { embedding: ["The base URL is not a URL with a host."] } },
+        });
+        expect(persistedConfig()["embedding"]).toBeUndefined();
+    });
+
+    test("PATCH saves an `api-key` base URL whose name does not resolve now, because the save sends no request", async () => {
+        const unresolved = routesWith({ checkHost: (baseURL) => checkEndpointHost(baseURL, () => Promise.reject(new Error("getaddrinfo ENOTFOUND"))) });
+        const response = await unresolved.request(
+            "/settings",
+            json("PATCH", { embedding: { mode: "api-key", apiKey: "sk-1", baseURL: "https://embeddings.example.com/v1" } }),
+        );
+        expect(response.status).toBe(200);
+        expect(persistedConfig()["embedding"]).toMatchObject({ mode: "api-key", baseURL: "https://embeddings.example.com/v1" });
+    });
+
+    test("PATCH reads the busy state after the lookup: a setup step that starts during it refuses the engine change with 409", async () => {
+        let busy = false;
+        const setup: Pick<SetupService, "busy"> = { busy: () => busy };
+        const checkHost = (): Promise<Result<void, HostRefusal>> => {
+            busy = true;
+            return Promise.resolve(ok(undefined));
+        };
+        const response = await routesWith({ checkHost }, heldBoot<unknown>(WAITING).boot, setup).request(
+            "/settings",
+            json("PATCH", { runtime: "podman", embedding: { mode: "api-key", apiKey: "sk-1", baseURL: "https://embeddings.example.com/v1" } }),
+        );
+        expect(response.status).toBe(409);
+        expect(persistedConfig()["runtime"]).toBeUndefined();
+    });
+
     test("PATCH accepts the default port of this channel, which the GET gives, and pins no port", async () => {
         const response = await routesWith().request(
             "/settings",
@@ -668,6 +724,11 @@ describe("a settings change during a setup step", () => {
 });
 
 describe("GET /api/v1/embedding-models", () => {
+    test("the production routes check the host with the policy", async () => {
+        expect((await DEFAULT_MACHINE_ROUTE_OPTS.checkHost("http://169.254.169.254/v1"))._unsafeUnwrapErr().reason).toContain("link-local");
+        expect((await DEFAULT_MACHINE_ROUTE_OPTS.checkHost("http://127.0.0.1:11434/v1")).isOk()).toBe(true);
+    });
+
     test("lists the models of the endpoint with the key of the header", async () => {
         const seen: string[] = [];
         const routes = routesWith({
@@ -688,6 +749,57 @@ describe("GET /api/v1/embedding-models", () => {
         const failed = await routes.request("/embedding-models", { headers: { [EMBEDDING_API_KEY_HEADER]: "sk-1" } });
         expect(await jsonBody(failed)).toEqual({ models: null, reason: "http_error" });
         expect((await routes.request("/embedding-models")).status).toBe(400);
+    });
+
+    test("scenario: the embedding listing refuses a refused address — 400 validation_error, and no listing", async () => {
+        const routes = routesWith({
+            listEmbeddingModels: () => Promise.reject(new Error("the listing must not run")),
+            checkHost: (baseURL) => checkEndpointHost(baseURL, () => Promise.resolve(["169.254.169.254"])),
+        });
+        const response = await routes.request(`/embedding-models?baseUrl=${encodeURIComponent("https://embeddings.example.com/v1")}`, {
+            headers: { [EMBEDDING_API_KEY_HEADER]: "sk-1" },
+        });
+        expect(await errorBody(response)).toEqual({
+            error: "validation_error",
+            message:
+                "The host embeddings.example.com resolves to 169.254.169.254, which is a link-local address. " +
+                "The server sends no request to a link-local, unspecified, multicast, broadcast, reserved, or cloud metadata address.",
+            details: {
+                formErrors: [],
+                fieldErrors: {
+                    baseUrl: [
+                        "The host embeddings.example.com resolves to 169.254.169.254, which is a link-local address. " +
+                            "The server sends no request to a link-local, unspecified, multicast, broadcast, reserved, or cloud metadata address.",
+                    ],
+                },
+            },
+        });
+    });
+
+    test("scenario: a redirect of the embedding listing is not followed — the real listing sends no request to the target of the redirect, and answers models: null", async () => {
+        const target: string[] = [];
+        const other = Bun.serve({
+            hostname: "127.0.0.1",
+            port: 0,
+            fetch: (request) => {
+                target.push(request.url);
+                return Response.json({ data: [{ id: "embed-1" }] });
+            },
+        });
+        const endpoint = Bun.serve({
+            hostname: "127.0.0.1",
+            port: 0,
+            fetch: () => new Response(null, { status: 302, headers: { Location: `http://127.0.0.1:${String(other.port)}/v1/models` } }),
+        });
+        onTestFinished(async () => {
+            await endpoint.stop(true);
+            await other.stop(true);
+        });
+        const response = await routesWith().request(`/embedding-models?baseUrl=${encodeURIComponent(`http://127.0.0.1:${String(endpoint.port)}/v1`)}`, {
+            headers: { [EMBEDDING_API_KEY_HEADER]: "sk-1" },
+        });
+        expect(await jsonBody(response)).toEqual({ models: null, reason: "http_error" });
+        expect(target).toEqual([]);
     });
 });
 

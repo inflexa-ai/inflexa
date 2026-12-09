@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { err, ok, ResultAsync, type Result } from "neverthrow";
 import { z } from "zod";
 
@@ -16,11 +16,18 @@ import { isHeaderToken } from "../../lib/credential.ts";
 import { selectedRuntime, wireProtocolSchema } from "../../lib/config.ts";
 import type { FsError } from "../../lib/fs.ts";
 import { getLogger } from "../../lib/log.ts";
+import { checkEndpointHost, type HostRefusal } from "../../lib/model_endpoint.ts";
 import { onShutdown } from "../../lib/shutdown.ts";
 import { isWhitespace } from "../../lib/text.ts";
 import { endpointRoot } from "../../modules/harness/config.ts";
 import { deliverCallback, pastedCallbackUrl } from "../../lib/oauth_callback.ts";
-import { listDirectConnectionModels, providerCallbackUrl, signInProvider, writeProbedDirectConnection } from "../../modules/infra/setup.ts";
+import {
+    listDirectConnectionModels,
+    providerCallbackUrl,
+    signInProvider,
+    writeProbedDirectConnection,
+    type DirectWriteError,
+} from "../../modules/infra/setup.ts";
 import { isVendorSlug } from "../../modules/infra/setup_answers.ts";
 import { OAUTH_ACCOUNT_KINDS, type OAuthAccountKind } from "../../modules/infra/oauth_accounts.ts";
 import type { ServerBoot } from "../boot.ts";
@@ -35,6 +42,8 @@ export type SetupConnectionRouteOpts = {
     readonly signIn: typeof signInProvider;
     readonly write: typeof writeProbedDirectConnection;
     readonly listModels: typeof listDirectConnectionModels;
+    /** Why the host of a base URL of the client is refused, or ok. Real: {@link checkEndpointHost}. */
+    readonly checkHost: (baseURL: string) => Promise<Result<void, HostRefusal>>;
     readonly deliver: typeof deliverCallback;
     /** Run `hook` at the stop of the server. Real: `onShutdown`. */
     readonly onShutdown: (hook: () => Promise<void>) => void;
@@ -46,6 +55,7 @@ export const DEFAULT_SETUP_CONNECTION_ROUTE_OPTS: SetupConnectionRouteOpts = {
     signIn: signInProvider,
     write: writeProbedDirectConnection,
     listModels: listDirectConnectionModels,
+    checkHost: (baseURL) => checkEndpointHost(baseURL),
     deliver: (url) => deliverCallback(url),
     onShutdown,
 };
@@ -105,6 +115,11 @@ async function selectedEngine(): Promise<Result<ContainerRuntime, string>> {
     if (rt === null) return err("No container engine is selected. Select an engine first.");
     const ready = await ensureReady(rt);
     return ready.isErr() ? err(ready.error.message) : ok(rt);
+}
+
+/** The answer to a base URL whose host the policy refuses: the reason, also on the field, as the body check gives it. */
+function refusedHost(c: Context, reason: string): Response {
+    return apiError(c, "validation_error", reason, { formErrors: [], fieldErrors: { baseURL: [reason] } });
 }
 
 /** The lock of a sign-in. `callbackOpen` is true while the login container waits for its callback. */
@@ -184,11 +199,20 @@ export function setupConnectionRoutes<R>(
         const refused = refusal();
         if (refused !== null) return apiError(c, "conflict", refused);
         running = { kind: "write" };
-        // The signal of the request aborts the requests of the probes when the client goes away. A helper command does
-        // not read it, thus the lock can stay until the limit of the command.
-        const written = await opts.write(body.value, { signal: c.req.raw.signal, refusal: stateRefusal }).finally(() => {
+        // The lock covers the lookup of the host, which comes before the helper command and the first request. The
+        // signal of the request aborts the requests of the probes when the client goes away. A helper command does not
+        // read it, thus the lock can stay until the limit of the command.
+        let written: Result<boolean, DirectWriteError>;
+        try {
+            const host = await opts.checkHost(body.value.baseURL);
+            if (host.isErr()) return refusedHost(c, host.error.reason);
+            // A boot or a stop can start during the lookup, and the helper command of the write runs before its refusal.
+            const late = stateRefusal();
+            if (late !== null) return apiError(c, "conflict", late);
+            written = await opts.write(body.value, { signal: c.req.raw.signal, refusal: stateRefusal });
+        } finally {
             running = null;
-        });
+        }
         if (written.isErr()) {
             const e = written.error;
             switch (e.type) {
@@ -217,16 +241,23 @@ export function setupConnectionRoutes<R>(
         holdConnection(c);
         const body = await readBody(c, connectionModelsBody);
         if (body.isErr()) return body.error;
-        if (lifecycle.stopping() !== null) return apiError(c, "conflict", "The server stops. List the models after its next start.");
+        const stopping = "The server stops. List the models after its next start.";
+        if (lifecycle.stopping() !== null) return apiError(c, "conflict", stopping);
         if (listing) return apiError(c, "conflict", "A different listing of the models runs now. Wait for it to end.");
         listing = true;
-        const listed = await opts.listModels(body.value, AbortSignal.any([c.req.raw.signal, listingStop.signal])).finally(() => {
+        try {
+            const host = await opts.checkHost(body.value.baseURL);
+            if (host.isErr()) return refusedHost(c, host.error.reason);
+            // A stop can start during the lookup, and a command that starts in a stop outlives the server.
+            if (lifecycle.stopping() !== null) return apiError(c, "conflict", stopping);
+            const listed = await opts.listModels(body.value, AbortSignal.any([c.req.raw.signal, listingStop.signal]));
+            return listed.match(
+                (models) => c.json<ModelList>(models),
+                (refused) => apiError(c, "validation_error", refused),
+            );
+        } finally {
             listing = false;
-        });
-        return listed.match(
-            (models) => c.json<ModelList>(models),
-            (refused) => apiError(c, "validation_error", refused),
-        );
+        }
     });
 
     // The response waits for the person at the browser. It streams, because the client must show the authorization

@@ -15,6 +15,7 @@ import { err, ok, type Result } from "neverthrow";
 
 import { trimTrailing } from "../../lib/text.ts";
 import { messageOf } from "../../lib/cause.ts";
+import { fetchModelEndpoint, isLoopbackHost } from "../../lib/model_endpoint.ts";
 import { isListableModelId } from "../proxy/models.ts";
 
 /** The OpenAI-compatible `/models` payload; only `id` is load-bearing for the picker. */
@@ -26,14 +27,6 @@ export type EmbeddingModelListError =
     | { readonly type: "unreachable"; readonly detail: string }
     | { readonly type: "http_error"; readonly status: number }
     | { readonly type: "no_models" };
-
-/**
- * Loopback hosts the api key may travel to over cleartext http. `new URL` normalizes an IPv6 literal
- * with its brackets kept, so the v6 loopback presents as `[::1]`, not `::1`.
- */
-function isLoopbackHost(hostname: string): boolean {
-    return hostname === "localhost" || hostname.endsWith(".localhost") || hostname === "127.0.0.1" || hostname === "[::1]";
-}
 
 /**
  * An OpenAI-compatible `/models` listing carries no "this is an embedding model" flag — the payload is
@@ -80,11 +73,14 @@ export async function listEmbeddingModels(baseURL: string, apiKey: string, signa
     let res: Response;
     // fetch throws on a dead endpoint (or an aborted signal); bridge that throw into the Result channel.
     try {
-        res = await fetch(url, { headers: { Authorization: `Bearer ${apiKey}` }, signal });
+        res = await fetchModelEndpoint(url, { headers: { Authorization: `Bearer ${apiKey}` }, signal });
     } catch (cause) {
         return err({ type: "unreachable", detail: messageOf(cause) });
     }
-    if (!res.ok) return err({ type: "http_error", status: res.status });
+    if (!res.ok) {
+        await res.body?.cancel().catch(() => undefined);
+        return err({ type: "http_error", status: res.status });
+    }
     // jsonWith yields null (never throws) on an unparseable or schema-mismatched body.
     const parsed = await res.jsonWith(modelsSchema);
     if (!parsed) return err({ type: "no_models" });
