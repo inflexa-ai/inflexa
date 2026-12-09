@@ -3174,6 +3174,34 @@ function volumeArgs(rt: ContainerRuntime): string[] {
  */
 const credentialFileSchema = z.object({ disabled: z.boolean().optional() });
 
+/** The fields of a credential file of the proxy that name its account. A field of an unknown shape reads as absent. */
+const credentialAccountSchema = z.object({
+    type: z.string().optional().catch(undefined),
+    email: z.string().optional().catch(undefined),
+    disabled: z.boolean().optional().catch(undefined),
+});
+
+/**
+ * The email of the account of `kind` in the credential directory `dir` of the proxy: the `email` of the first enabled
+ * credential file whose `type` is the credential type of `kind`, in name order. `null` when no such file names one,
+ * because a vendor can leave the email out.
+ */
+export async function providerAccountEmail(dir: string, kind: OAuthAccountKind): Promise<string | null> {
+    const entries = await readdir(dir).then(
+        (names) => names.filter((name) => !name.startsWith(".") && name.endsWith(".json")).sort(),
+        () => [],
+    );
+    for (const name of entries) {
+        const parsed = await readFile(join(dir, name), "utf8").then(
+            (text) => JSON.parseWith(text, credentialAccountSchema),
+            () => null,
+        );
+        if (parsed === null || parsed.disabled === true || parsed.type !== OAUTH_ACCOUNTS[kind].credentialType) continue;
+        if (parsed.email !== undefined && parsed.email !== "") return parsed.email;
+    }
+    return null;
+}
+
 /**
  * Whether a usable provider credential is present in `dir`. Structural only: the vendor also writes a
  * `logs/` subdirectory into the auth dir, so "any non-dot entry" overcounts — only `*.json` entries
@@ -3495,7 +3523,10 @@ async function chooseProvider(preselected: OAuthAccountKind | undefined): Promis
     if (preselected) return preselected;
     if (!process.stdin.isTTY) return null;
 
-    const options = [...OAUTH_ACCOUNT_KINDS.map((p) => ({ value: p, label: OAUTH_ACCOUNTS[p].label })), { value: "_skip", label: "Skip for now" }];
+    const options = [
+        ...OAUTH_ACCOUNT_KINDS.map((p) => ({ value: p, label: OAUTH_ACCOUNTS[p].label, hint: OAUTH_ACCOUNTS[p].account })),
+        { value: "_skip", label: "Skip for now" },
+    ];
 
     const chosen = await select("Authenticate a provider (opens a browser)", options);
     return isOAuthAccountKind(chosen) ? chosen : null;

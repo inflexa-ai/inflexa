@@ -2,6 +2,7 @@ import { err, ok, type Result } from "neverthrow";
 
 import type { PostgresSettings } from "../api/machine.ts";
 import type { EmbeddingSetup, SetupPostgresRequest } from "../api/setup.ts";
+import type { OAuthAccountKind } from "../modules/infra/oauth_accounts.ts";
 import { EngineNotReadyError, runtimes, type ContainerRuntime } from "../lib/container.ts";
 import { present } from "../lib/present.ts";
 import type { ConnectionMode } from "../modules/infra/compose.ts";
@@ -31,6 +32,7 @@ export function fakeSetupOpts(over: Partial<SetupServiceOpts> = {}): SetupServic
         composeFileExists: () => true,
         connection: () => ({ mode: "direct", provider: "anthropic", invalid: false }),
         hasProviderCredential: () => Promise.resolve(false),
+        providerAccountEmail: () => Promise.resolve(null),
         embedding: () => EMBEDDING_LOCAL,
         postgresSettings: () => TEST_POSTGRES_SETTINGS,
         selectEngine: () => Promise.resolve(ok(undefined)),
@@ -70,6 +72,8 @@ export type SetupWorld = {
     composeFile: boolean;
     connection: SetupConnection;
     credential: boolean;
+    /** The email of each account kind in the credential files of the proxy. */
+    emails: Partial<Record<OAuthAccountKind, string>>;
     embedding: EmbeddingSetup;
     probes: ContainerRuntime["id"][];
     selections: ContainerRuntime["id"][];
@@ -92,6 +96,7 @@ export function setupMachine(over: Partial<SetupServiceOpts> = {}): { world: Set
         composeFile: false,
         connection: CLIPROXY_CONNECTION,
         credential: false,
+        emails: {},
         embedding: EMBEDDING_OFF,
         probes: [],
         selections: [],
@@ -110,6 +115,7 @@ export function setupMachine(over: Partial<SetupServiceOpts> = {}): { world: Set
         composeFileExists: () => world.composeFile,
         connection: () => world.connection,
         hasProviderCredential: () => Promise.resolve(world.credential),
+        providerAccountEmail: (kind) => Promise.resolve(world.emails[kind] ?? null),
         embedding: () => world.embedding,
         selectEngine: (rt) => {
             if (!world.answering.has(rt.id)) {

@@ -159,12 +159,27 @@ describe("the status reads", () => {
 
     test("the connection status: cliproxy is ready with a credential file, and direct is always ready", async () => {
         const { world, service } = setupMachine();
-        expect(await service.connection()).toEqual({ mode: "cliproxy", provider: "claude", ready: false });
+        expect(await service.connection()).toEqual({ mode: "cliproxy", provider: "claude", ready: false, email: null });
         world.credential = true;
-        expect(await service.connection()).toEqual({ mode: "cliproxy", provider: "claude", ready: true });
+        expect(await service.connection()).toEqual({ mode: "cliproxy", provider: "claude", ready: true, email: null });
         world.credential = false;
         world.connection = { mode: "direct", provider: "openai", invalid: false };
-        expect(await service.connection()).toEqual({ mode: "direct", provider: "openai", ready: true });
+        expect(await service.connection()).toEqual({ mode: "direct", provider: "openai", ready: true, email: null });
+    });
+
+    test("scenario: the status names the account of a sign-in — the email of the credential of the account kind, and null for a direct connection", async () => {
+        const { world, service } = setupMachine();
+        world.credential = true;
+        world.emails = { claude: "dana@lab.org", openai: "lee@lab.org" };
+        world.connection = { mode: "cliproxy", provider: "anthropic", invalid: false };
+        expect(await service.connection()).toMatchObject({ provider: "anthropic", email: "dana@lab.org" });
+        world.connection = { mode: "cliproxy", provider: "openai", invalid: false };
+        expect(await service.connection()).toMatchObject({ provider: "openai", email: "lee@lab.org" });
+        world.emails = {};
+        expect(await service.connection()).toMatchObject({ email: null });
+        world.emails = { openai: "lee@lab.org" };
+        world.connection = { mode: "direct", provider: "openai", invalid: false };
+        expect(await service.connection()).toMatchObject({ mode: "direct", email: null });
     });
 });
 

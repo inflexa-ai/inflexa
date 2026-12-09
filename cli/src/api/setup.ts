@@ -83,6 +83,8 @@ export type ConnectionSetup = {
     provider: string;
     /** `cliproxy`: a provider credential file exists. `direct`: always true, because the boot reports a bad direct connection. */
     ready: boolean;
+    /** The email of the account of a sign-in, when the credential of the provider names one, else `null`. */
+    email: string | null;
 };
 
 /** One account kind of `POST /api/v1/setup/connection/sign-in`. */
@@ -91,6 +93,8 @@ export type SignInProvider = {
     id: ConnectionSignInBody["provider"];
     /** The display name of the account kind. */
     label: string;
+    /** The kind of account at the vendor, for example "Anthropic account". */
+    account: string;
 };
 
 /** The embedder of the setup. A client sets it with `PATCH /api/v1/settings`. */

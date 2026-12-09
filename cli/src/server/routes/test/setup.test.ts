@@ -58,8 +58,8 @@ function idleGate(): { gate: LicenseGate; http: FakeHttp; signIn: FakeSignIn } {
 
 /** The sign-in providers of the setup status, in the order of the setup choice. */
 const SIGN_IN_PROVIDERS = [
-    { id: "openai", label: "OpenAI (Codex/GPT)" },
-    { id: "claude", label: "Claude (Anthropic)" },
+    { id: "openai", label: "OpenAI", account: "ChatGPT account" },
+    { id: "claude", label: "Claude", account: "Anthropic account" },
 ];
 
 /** The setup routes over `boot` and `service`, with an idle license gate. */
@@ -117,7 +117,7 @@ describe("GET /api/v1/setup", () => {
                 ],
             },
             postgres: { provisioned: false, settings: TEST_POSTGRES_SETTINGS, job: null },
-            connection: { mode: "cliproxy", provider: "claude", ready: false },
+            connection: { mode: "cliproxy", provider: "claude", ready: false, email: null },
             embedding: EMBEDDING_OFF,
             signInProviders: SIGN_IN_PROVIDERS,
             images: IMAGES,
@@ -132,7 +132,7 @@ describe("GET /api/v1/setup", () => {
     test("scenario: the status names the sign-in providers — each id in the order of the setup choice, and the sign-in route accepts each id", async () => {
         const { service } = setupMachine();
         const status = z
-            .object({ signInProviders: z.array(z.object({ id: z.string(), label: z.string() })) })
+            .object({ signInProviders: z.array(z.object({ id: z.string(), label: z.string(), account: z.string() })) })
             .parse(await jsonBody(routesWith(heldBoot<unknown>(SETUP_REQUIRED).boot, service).request("/")));
         const signIn = setupConnectionRoutes(heldBoot<unknown>(SETUP_REQUIRED).boot, service, idleLifecycle(), {
             ...DEFAULT_SETUP_CONNECTION_ROUTE_OPTS,
