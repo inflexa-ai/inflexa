@@ -18,7 +18,7 @@ import type { ResolveRefStores } from "../config/environment-stores.js";
 import { passGate } from "../lib/hooks.js";
 import type { Logger } from "../lib/logger.js";
 import { recordSandboxExec } from "../lib/metrics.js";
-import { ATTR_INFLEXA_EXEC_ID, stableSpan } from "../lib/otel-spans.js";
+import { ATTR_INFLEXA_EXEC_ID, ATTR_INFLEXA_SANDBOX_ID, recordSpanFailure, stableSpan } from "../lib/otel-spans.js";
 import { clampResources, type ResourceLimits } from "../config/resource-limits.js";
 import { tailWritePrefix, type ResolveWorkspaceRoot } from "../workspace/paths.js";
 import { unwrapOrThrow } from "../lib/result.js";
@@ -356,6 +356,7 @@ export function createSandboxClient(config: CreateSandboxClientConfig): SandboxC
                     const execId = givenExecId ?? stepExecId();
                     stableSpan("sandbox.exec", "sandbox.exec", { [ATTR_INFLEXA_EXEC_ID]: execId });
                     const result = capExecStreams(await runExec(ref, execId, request, emit, deadline, execDeps), streamCap);
+                    if (result.syntheticFailure !== undefined) recordSpanFailure(result.syntheticFailure.reason, { [ATTR_INFLEXA_SANDBOX_ID]: ref.sandboxId });
                     recordSandboxExec({
                         execId,
                         outcome: sandboxExecOutcomeOf(result),

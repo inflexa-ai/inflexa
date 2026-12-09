@@ -7,7 +7,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { context, propagation, ROOT_CONTEXT, trace, TraceFlags, type Span as ApiSpan } from "@opentelemetry/api";
+import { context, propagation, ROOT_CONTEXT, SpanStatusCode, trace, TraceFlags, type Span as ApiSpan } from "@opentelemetry/api";
 import { isTracingSuppressed } from "@opentelemetry/core";
 import { InMemorySpanExporter, SimpleSpanProcessor, type ReadableSpan } from "@opentelemetry/sdk-trace-base";
 
@@ -17,11 +17,14 @@ function fetchDouble(run: (input: string | URL | Request, init?: RequestInit) =>
 }
 
 import {
+    ATTR_ERROR_TYPE,
     ATTR_INFLEXA_EXEC_ID,
+    ATTR_INFLEXA_SANDBOX_ID,
     ATTR_INFLEXA_STEP_ID,
     createHarnessSampler,
     DbosSpanProcessor,
     HarnessTracerProvider,
+    recordSpanFailure,
     stableSpan,
     untracedFetch,
     untracedWorkflow,
@@ -180,6 +183,27 @@ describe("stableSpan", () => {
         request.end();
         expect(exportedNames()).toEqual(["POST /chat"]);
         expect(exportedByName("POST /chat").attributes).not.toHaveProperty(ATTR_INFLEXA_EXEC_ID);
+    });
+});
+
+describe("recordSpanFailure", () => {
+    it("keeps the failure on a step span that DBOS then ends with OK", () => {
+        const step = tracer().startSpan("sandbox.exec");
+        under(step, () => recordSpanFailure("sandbox-dead", { [ATTR_INFLEXA_SANDBOX_ID]: "sb-1" }));
+        // DBOS sets OK when the body returns, as it does for a step that returns a synthetic failure.
+        step.setStatus({ code: SpanStatusCode.OK });
+        step.end();
+
+        const exported = exportedByName("sandbox.exec");
+        expect(exported.attributes).toMatchObject({ [ATTR_ERROR_TYPE]: "sandbox-dead", [ATTR_INFLEXA_SANDBOX_ID]: "sb-1" });
+        expect(exported.events.map((event) => [event.name, event.attributes])).toEqual([
+            ["failure", { [ATTR_ERROR_TYPE]: "sandbox-dead", [ATTR_INFLEXA_SANDBOX_ID]: "sb-1" }],
+        ]);
+    });
+
+    it("is a no-op with no active span", () => {
+        expect(() => recordSpanFailure("sandbox-dead")).not.toThrow();
+        expect(exportedNames()).toEqual([]);
     });
 });
 

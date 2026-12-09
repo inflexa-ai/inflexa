@@ -106,6 +106,23 @@ export function createHarnessSampler(): Sampler {
 export const ATTR_INFLEXA_STEP_ID = "inflexa.step_id";
 /** The exec id (`${workflowId}:${functionId}`) of a sandbox exec step. */
 export const ATTR_INFLEXA_EXEC_ID = "inflexa.exec_id";
+/** The machine of a sandbox exec step. */
+export const ATTR_INFLEXA_SANDBOX_ID = "inflexa.sandbox_id";
+/** The OpenTelemetry attribute that names the class of the error of an operation that failed. */
+export const ATTR_ERROR_TYPE = "error.type";
+
+/**
+ * Record on the active span that its operation failed with `errorType`, as the attribute `error.type` and as an event
+ * `failure`. Use it in a step body that returns a failure as its value. DBOS sets the status of a step span to `OK`
+ * when the body returns, and the SDK lets `OK` replace `ERROR`, thus the status of such a step cannot show the failure.
+ */
+export function recordSpanFailure(errorType: string, attributes: Attributes = {}): void {
+    const span = trace.getActiveSpan();
+    if (span === undefined || !span.isRecording()) return;
+    const recorded = { ...attributes, [ATTR_ERROR_TYPE]: errorType };
+    span.setAttributes(recorded);
+    span.addEvent("failure", recorded);
+}
 
 /**
  * Rename the DBOS span of the step that is running to `name` and put its id

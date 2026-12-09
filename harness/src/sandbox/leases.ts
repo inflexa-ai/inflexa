@@ -771,6 +771,14 @@ export function createSandboxLeases(config: SandboxLeasesConfig): SandboxLeases 
                 // The row forgets the dead or untokened machine before the exec returns, thus the next exec asks for a
                 // new one.
                 const lost = unwrapOrThrow(await clearMachine(pool, lease.leaseWorkflowId, machineGeneration));
+                logger.warn("the machine of a lease was lost during an exec", {
+                    leaseKey,
+                    leaseWorkflowId: lease.leaseWorkflowId,
+                    sandboxId: machine.sandboxId,
+                    machineGeneration,
+                    execId: result.execId,
+                    cause: failure.reason,
+                });
                 if (lost !== undefined) {
                     const dbos = await engine();
                     await dbos.send(
