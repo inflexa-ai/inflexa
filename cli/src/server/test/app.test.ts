@@ -620,7 +620,12 @@ describe("the client against the app (no port)", () => {
 // The fetchers of the setup routes, against the app: a path or a method that the client and the server spell
 // differently fails here.
 describe("the setup client against the app (no port)", () => {
-    const IMAGES: MachineSandboxReadiness = { image: { state: "present", image: "sandbox:test" }, store: "installed", catalogFarmPresent: true };
+    const IMAGES: MachineSandboxReadiness = {
+        image: { state: "present", image: "sandbox:test" },
+        store: "installed",
+        catalogFarmPresent: true,
+        downloadBytes: { image: null, store: null },
+    };
 
     function clientOf(service: SetupService): { opts: ClientOpts; starts: () => number } {
         const fake = heldBoot({ ...identity, phase: "setup_required", missing: ["engine", "postgres"], postgresJob: null });

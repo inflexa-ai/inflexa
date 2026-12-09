@@ -697,6 +697,7 @@ describe("GET /api/v1/sandbox", () => {
             image: { state: "absent", image: "ghcr.io/inflexa-ai/sandbox-base:latest" },
             store: "installed",
             catalogFarmPresent: false,
+            downloadBytes: { image: null, store: null },
         };
         const response = await routesWith({ sandboxReadiness: () => Promise.resolve(machine) }).request("/sandbox");
         expect(response.status).toBe(200);
@@ -708,6 +709,7 @@ describe("GET /api/v1/sandbox", () => {
             image: { state: "engine_error", image: "sandbox:dev", message: "The container engine is not reachable (boom)." },
             store: "missing",
             catalogFarmPresent: false,
+            downloadBytes: { image: null, store: null },
         };
         const response = await routesWith({ sandboxReadiness: () => Promise.resolve(machine) }).request("/sandbox");
         expect(response.status).toBe(200);

@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,7 +7,7 @@ import { randomUUIDv7 } from "bun";
 import { FARM_LOCK_FILE } from "@inflexa-ai/harness";
 import { ok } from "neverthrow";
 
-import type { SandboxReadiness } from "../../api/runs.ts";
+import type { SandboxImageReadiness, SandboxReadiness, StoreContentState } from "../../api/runs.ts";
 import { env } from "../../lib/env.ts";
 import { catalogFarmPath, composeFullFarm, takeFarmCompositionFailure } from "../../modules/libs/composition.ts";
 import { assertTestSandbox } from "../../test_support/sandbox.ts";
@@ -15,7 +15,10 @@ import type { TransferReport } from "../../modules/libs/transfers.ts";
 import type { TransferKind, TransferPhase, TransferStatus } from "../../types/store.ts";
 import {
     INPUT_DRIFT_SANDBOX_GATE_OPTS,
+    downloadSizes,
     readMachineSandboxReadiness,
+    type DownloadSizeReaders,
+    type MachineSandboxReadinessOpts,
     readSandboxReadiness,
     sandboxRefusal,
     transfersHoldingSandbox,
@@ -231,19 +234,134 @@ describe("a readiness read leaves the farm failure for the gate", () => {
     });
 });
 
+describe("downloadSizes", () => {
+    /** Readers whose reads wait for the test, and that count each read. */
+    function readers(): {
+        readers: DownloadSizeReaders;
+        answer: (image: number | null, store: number | null) => void;
+        reads: () => number;
+        tick: (ms: number) => void;
+    } {
+        let now = 0;
+        let pending: ((answer: { image: number | null; store: number | null }) => void)[] = [];
+        let reads = 0;
+        const wait = (): Promise<{ image: number | null; store: number | null }> => {
+            reads += 1;
+            const { promise, resolve } = Promise.withResolvers<{ image: number | null; store: number | null }>();
+            pending.push(resolve);
+            return promise;
+        };
+        return {
+            readers: {
+                image: () => wait().then((answer) => answer.image),
+                store: () => wait().then((answer) => answer.store),
+                now: () => now,
+            },
+            answer: (image, store) => {
+                const resolving = pending;
+                pending = [];
+                for (const resolve of resolving) resolve({ image, store });
+            },
+            reads: () => reads,
+            tick: (ms) => {
+                now += ms;
+            },
+        };
+    }
+
+    /** The readiness of an image that the engine does not hold. */
+    const absent = (image: string): SandboxImageReadiness => ({ state: "absent", image });
+
+    test("scenario: the sizes before a download — the first read gives null with no wait, and a later read gives the sizes", async () => {
+        const r = readers();
+        const sizes = downloadSizes(r.readers);
+
+        expect(sizes(absent("sandbox:1"), "missing")).toEqual({ image: null, store: null });
+        expect(sizes(absent("sandbox:1"), "missing")).toEqual({ image: null, store: null });
+        expect(r.reads()).toBe(2);
+        r.answer(488_000_000, 5_600_000_000);
+        await Promise.sleep(0);
+
+        expect(sizes(absent("sandbox:1"), "incomplete")).toEqual({ image: 488_000_000, store: 5_600_000_000 });
+        r.tick(10 * 60_000);
+        expect(sizes(absent("sandbox:1"), "incomplete")).toEqual({ image: 488_000_000, store: 5_600_000_000 });
+        expect(r.reads()).toBe(2);
+    });
+
+    test("a size that the registry did not give is read again only after one minute, and a different image is its own size", async () => {
+        const r = readers();
+        const sizes = downloadSizes(r.readers);
+
+        sizes(absent("sandbox:1"), "missing");
+        r.answer(null, null);
+        await Promise.sleep(0);
+        expect(sizes(absent("sandbox:1"), "missing")).toEqual({ image: null, store: null });
+        expect(r.reads()).toBe(2);
+
+        r.tick(60_000);
+        sizes(absent("sandbox:1"), "missing");
+        expect(r.reads()).toBe(4);
+        sizes(absent("sandbox:2"), "missing");
+        expect(r.reads()).toBe(5);
+    });
+
+    test("a read that rejects gives null, and it is read again after one minute", async () => {
+        let now = 0;
+        let reads = 0;
+        const sizes = downloadSizes({
+            image: () => {
+                reads += 1;
+                return Promise.reject(new Error("the engine went away"));
+            },
+            store: () => Promise.resolve(5_600_000_000),
+            now: () => now,
+        });
+
+        expect(sizes(absent("sandbox:1"), "missing")).toEqual({ image: null, store: null });
+        await Promise.sleep(0);
+        expect(sizes(absent("sandbox:1"), "missing")).toEqual({ image: null, store: 5_600_000_000 });
+        expect(reads).toBe(1);
+
+        now += 60_000;
+        sizes(absent("sandbox:1"), "missing");
+        expect(reads).toBe(2);
+    });
+
+    test.each<[string, SandboxImageReadiness, StoreContentState]>([
+        ["a present image and an installed store", { state: "present", image: "sandbox:1" }, "installed"],
+        ["a custom image and a local store", { state: "custom", image: "lab/sandbox:dev" }, "local"],
+        ["an engine that fails and an installed store", { state: "engine_error", image: "sandbox:1", message: "down" }, "installed"],
+    ])("%s read no size and give null", (_, image, store) => {
+        const r = readers();
+        expect(downloadSizes(r.readers)(image, store)).toEqual({ image: null, store: null });
+        expect(r.reads()).toBe(0);
+    });
+});
+
 describe("readMachineSandboxReadiness", () => {
-    const readOpts: SandboxReadinessOpts = {
+    let asked: [SandboxImageReadiness, StoreContentState][] = [];
+    beforeEach(() => {
+        asked = [];
+    });
+    const readOpts: MachineSandboxReadinessOpts = {
         imageReadiness: (image) => Promise.resolve({ state: "absent", image }),
         inspectStoreContent: () => Promise.resolve("incomplete"),
+        downloadBytes: (image, store) => {
+            asked.push([image, store]);
+            return { image: 488_000_000, store: 5_600_000_000 };
+        },
     };
 
-    test("gives the image, the store, and the catalog farm of the machine from the replaced reads", async () => {
+    test("gives the image, the store, the catalog farm, and the download sizes of the parts that it read", async () => {
         const machineRead: unknown = await readMachineSandboxReadiness(readOpts);
         expect(machineRead).toEqual({
             image: { state: "absent", image: anyOf(String) },
             store: "incomplete",
             catalogFarmPresent: false,
+            downloadBytes: { image: 488_000_000, store: 5_600_000_000 },
         });
+        const seen: unknown = asked;
+        expect(seen).toEqual([[{ state: "absent", image: anyOf(String) }, "incomplete"]]);
     });
 
     test("reports a catalog farm that holds its lock file", async () => {
