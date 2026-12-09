@@ -2,6 +2,7 @@ import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { randomUUIDv7 } from "bun";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { Hono } from "hono";
 import { err, ok, type Result } from "neverthrow";
 
 import { API_VERSION, type ServerBootError, type ServerBootState } from "../../api/server.ts";
@@ -14,7 +15,9 @@ import { EngineNotReadyError, type ContainerRuntime, type EngineFault, type Engi
 import { env } from "../../lib/env.ts";
 import * as setup from "../../modules/infra/setup.ts";
 import { createServerBoot, DEFAULT_SERVER_BOOT_OPTS, type BootedRuntime, type BootProgressOpts, type ServerBoot, type ServerBootOpts } from "../boot.ts";
+import { requireRuntime, type ServerEnv } from "../http.ts";
 import { createSetupService } from "../setup.ts";
+import { errorBody } from "../../test_support/response_body.ts";
 import { anyOf } from "../../test_support/matchers.ts";
 import { assertTestSandbox } from "../../test_support/sandbox.ts";
 import { fakeSetupOpts } from "../../test_support/setup.ts";
@@ -209,6 +212,20 @@ describe("createServerBoot", () => {
         if (state.phase === "failed") {
             expect(state.bootError.code).toBe("runtime_boot_failed");
             expect(state.bootError.message).toContain("the proxy gate threw");
+        }
+    });
+
+    test("a boot that rejects with the text of an endpoint is `failed` with no escape sequence and no bidi mark", async () => {
+        const c = controlled();
+        const boot = createServerBoot(STARTED_AT, c.opts);
+        const attempt = boot.start();
+        c.reject(new Error("the endpoint answered \u001b[2Jgone\u202eevil"));
+        await attempt;
+        const state = boot.state();
+        if (state.phase !== "failed") throw new Error(`expected the phase failed, got ${state.phase}`);
+        expect(state.bootError.message).toContain("the endpoint answered [2Jgoneevil");
+        for (const text of [state.bootError.message, ...state.bootError.detailLines]) {
+            for (const invisible of ["\u001b", "\u202e"]) expect(text).not.toContain(invisible);
         }
     });
 
@@ -571,6 +588,7 @@ describe("the production boot", () => {
         fault?: EngineFault;
         selected?: ContainerRuntime | null;
         limitMs?: number;
+        startStderr?: string;
     }): FakeEngine {
         let clock = 0;
         const engine: FakeEngine = {
@@ -592,7 +610,7 @@ describe("the production boot", () => {
                         return Promise.resolve({
                             code: opts.startExit,
                             stdout: "",
-                            stderr: "LSOpenURLsWithRole() failed with error -600 for the file /Applications/Docker.app.",
+                            stderr: opts.startStderr ?? "LSOpenURLsWithRole() failed with error -600 for the file /Applications/Docker.app.",
                         });
                     engine.running = opts.answers ?? true;
                     return Promise.resolve({ code: 0, stdout: "", stderr: "" });
@@ -855,5 +873,57 @@ describe("the production boot", () => {
         expect(state.bootError).not.toHaveProperty("engine");
         expect(engine.starts).toBe(0);
         expect(calls).toEqual([]);
+    });
+
+    /** The 503 message of a route behind `requireRuntime`, and the boot error of the state, after a production boot that fails at the gate that the test gives. */
+    async function failedBoot(
+        failure: { engineStderr: string } | { proxy: setup.ProxyError } | { harness: harnessRuntime.HarnessBootError },
+    ): Promise<{ message: string; bootError: ServerBootError }> {
+        // A spy of the previous call would be the "real" function of this one, and its stub calls itself.
+        for (const spy of spies.splice(0)) spy.mockRestore();
+        fakeDockerDesktop("engineStderr" in failure ? { running: false, startExit: 1, startStderr: failure.engineStderr } : { running: true, startExit: 0 });
+        const realConnection = harnessConfig.resolveModelConnection;
+        const realConfig = harnessConfig.resolveHarnessConfig;
+        spies.push(
+            spyOn(harnessConfig, "resolveModelConnection").mockImplementation(() => ({ ...realConnection(), mode: "cliproxy", configError: undefined })),
+            spyOn(setup, "ensureProxyReady").mockImplementation(() => Promise.resolve("proxy" in failure ? err(failure.proxy) : ok(undefined))),
+            spyOn(harnessConfig, "resolveHarnessConfig").mockImplementation(() => realConfig()),
+            spyOn(harnessRuntime, "bootHarnessRuntime").mockImplementation(() =>
+                Promise.resolve(err("harness" in failure ? failure.harness : { type: "harness_config_invalid", issues: "stub: the proxy gate failed first" })),
+            ),
+        );
+        const boot = productionBoot(complete);
+        await boot.start(START_ENGINE);
+        const app = new Hono<ServerEnv>();
+        app.get("/needs", requireRuntime(boot), (c) => c.json({}));
+        const { message } = await errorBody(app.request("/needs"));
+        const state = boot.state();
+        if (state.phase !== "failed") throw new Error(`expected the phase failed, got ${state.phase}`);
+        return { message, bootError: state.bootError };
+    }
+
+    // Scenario: A failed boot that quotes an endpoint answer. The harness appends the body of an endpoint answer to a
+    // provider error, and the 503 body, the state answer, and the server log carry the boot error to a terminal.
+    test("a boot error that quotes an endpoint answer reaches the 503 of `requireRuntime` with no escape sequence and no bidi mark", async () => {
+        const probe = await failedBoot({ harness: { type: "embedding_probe_failed", detail: "HTTP 500 — response body: \u001b[2Jgone\u202eevil" } });
+        expect(probe.message).toContain("response body: [2Jgoneevil");
+        expect(probe.message).toContain("— profiling would otherwise fail");
+        expect(probe.message.split("\n").length).toBeGreaterThan(2);
+
+        const cause = await failedBoot({
+            harness: { type: "embedding_unresolved", cause: { type: "api_key_missing", message: "key\u001b]8;;x\u0007 \u202emissing" } },
+        });
+        const proxy = await failedBoot({ proxy: new setup.ProxyError("The proxy answered: \u009b2J\u202eevil") });
+        expect(proxy.message).toContain("The proxy answered: 2Jevil");
+        const engine = await failedBoot({ engineStderr: "LSOpenURLsWithRole() failed\u001b[2J\nwith \u202eerror -600" });
+        expect(engine.bootError).toMatchObject({ code: "engine_start_failed", engine: "docker", app: "docker_desktop" });
+        expect(engine.message).toContain("exited with 1.\n  LSOpenURLsWithRole() failed[2J\n  with error -600");
+
+        for (const failed of [probe, cause, proxy, engine]) {
+            for (const text of [failed.message, failed.bootError.message, ...failed.bootError.detailLines]) {
+                for (const invisible of ["\u001b", "\u009b", "\u0007", "\u202e"]) expect(text).not.toContain(invisible);
+            }
+        }
+        expect(cause.bootError.detailLines.join("\n")).toContain("missing");
     });
 });

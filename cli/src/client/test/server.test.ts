@@ -1,14 +1,14 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { hostname } from "node:os";
-import { dirname } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { hostname, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 
 import { err, ok, type Result } from "neverthrow";
 
 import pkg from "../../../package.json";
 import { API_VERSION, type ServerActivity, type ServerDiscovery, type ServerState } from "../../api/server.ts";
 import { describeCause } from "../../lib/cause.ts";
-import { env } from "../../lib/env.ts";
+import { env, printable } from "../../lib/env.ts";
 import {
     acquireInstanceLock,
     instanceLockPath,
@@ -21,12 +21,15 @@ import {
 import { replaceProperty } from "../../test_support/replace_property.ts";
 import { assertTestSandbox } from "../../test_support/sandbox.ts";
 import { runStackChild, srcPath } from "../../test_support/stack_child.ts";
+import { readServerDiscovery } from "../api.ts";
 import {
     describeInstall,
     describeServerError,
     ensureServer,
+    fetchServerState,
     lookupServer,
     refuseWhileServerAnswers,
+    requestServerBoot,
     serverOnOtherPortProblem,
     type EnsureServerOpts,
 } from "../server.ts";
@@ -369,7 +372,7 @@ describe("ensureServer: start", () => {
         world.onStart = () => err("`inflexa server start` exited with code 1");
         const e = (await ensureServer(opts))._unsafeUnwrapErr();
         expect(e).toEqual({ type: "start_failed", detail: "`inflexa server start` exited with code 1", logPath: opts.logPath });
-        expect(describeServerError(e)).toContain(`See its log: ${opts.logPath}`);
+        expect(describeServerError(e)).toContain(`See its log: ${printable(opts.logPath)}`);
         expect(world.lockReleased).toBe(1);
     });
 
@@ -415,7 +418,7 @@ describe("lookupServer", () => {
         world.file = { ...DISCOVERY, machine: "0123456789abcdef0123456789abcdef", host: "node-b" };
         const e = (await lookupServer(opts))._unsafeUnwrapErr();
         expect(e).toMatchObject({ type: "other_host", host: "node-b", path: opts.discoveryPath });
-        expect(describeServerError(e)).toContain(`If that host is gone, remove ${opts.discoveryPath}.`);
+        expect(describeServerError(e)).toContain(`If that host is gone, remove ${printable(opts.discoveryPath)}.`);
         expect((await ensureServer(opts))._unsafeUnwrapErr().type).toBe("other_host");
         expect([world.removed, world.lockTaken, world.starts]).toEqual([[], 0, 0]);
     });
@@ -542,7 +545,7 @@ describe("serverOnOtherPortProblem", () => {
         const { opts } = machine();
         const unreadable = { ...opts, readDiscovery: () => err({ type: "io_failed" as const, op: "read" as const, cause: new Error("EACCES") }) };
         expect(await serverOnOtherPortProblem("inflexa up", unreadable, OWN_PORT)).toBe(
-            `Could not read the server discovery file ${opts.discoveryPath} (Error: EACCES).`,
+            `Could not read the server discovery file ${printable(opts.discoveryPath)} (Error: EACCES).`,
         );
     });
 
@@ -552,7 +555,7 @@ describe("serverOnOtherPortProblem", () => {
             world.file = { ...FORMER, machine: "0123456789abcdef0123456789abcdef", host: "node-b" };
             expect(await serverOnOtherPortProblem(command, opts, OWN_PORT)).toBe(
                 `The Inflexa server of this data folder runs on the host node-b (pid ${FORMER.pid}), which shares the folder. ` +
-                    `Stop Inflexa on node-b (\`inflexa server stop\` there). If that host is gone, remove ${opts.discoveryPath}.`,
+                    `Stop Inflexa on node-b (\`inflexa server stop\` there). If that host is gone, remove ${printable(opts.discoveryPath)}.`,
             );
             expect([world.removed, world.starts]).toEqual([[], 0]);
         }
@@ -595,7 +598,7 @@ describe("refuseWhileServerAnswers", () => {
         const { opts } = machine();
         const unreadable = { ...opts, readDiscovery: () => err({ type: "io_failed" as const, op: "read" as const, cause: new Error("EACCES") }) };
         expect(await failureOf(() => refuseWhileServerAnswers("inflexa down", unreadable))).toBe(
-            `Could not read the server discovery file ${opts.discoveryPath} (Error: EACCES).`,
+            `Could not read the server discovery file ${printable(opts.discoveryPath)} (Error: EACCES).`,
         );
     });
 });
@@ -676,4 +679,82 @@ describe("startDetachedServer", () => {
             exitedBeforeLimit: true,
         });
     }, 15_000);
+});
+
+/** True when `text` holds a character that a terminal acts on or does not show. */
+function holdsInvisible(text: string): boolean {
+    return text.split("").some((char) => char < " " || (char >= "\u007f" && char <= "\u009f") || char === "\u202e");
+}
+
+describe("the text of the server that a client prints (scenario: A discovery file with an escape sequence)", () => {
+    test("the version and the host of a discovery file are clean after the read, thus the message of a different host holds no escape", async () => {
+        const dir = mkdtempSync(join(tmpdir(), "inflexa-discovery-"));
+        try {
+            const path = join(dir, "server.dev.json");
+            const hostile = { ...DISCOVERY, machine: "0123456789abcdef0123456789abcdef", host: "node-b\u001b[2J\u202e", version: "1.0.0\u009b31m" };
+            writeFileSync(path, JSON.stringify(hostile));
+            const read = readServerDiscovery(path)._unsafeUnwrap();
+            expect([read?.host, read?.version]).toEqual(["node-b[2J", "1.0.031m"]);
+            const { opts } = machine();
+            const e = (await lookupServer({ ...opts, discoveryPath: path, readDiscovery: readServerDiscovery }))._unsafeUnwrapErr();
+            expect(e.type).toBe("other_host");
+            expect(holdsInvisible(describeServerError(e))).toBe(false);
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    test("the version of the server state is clean after the read (scenario: A server state with an escape sequence)", async () => {
+        const opts = {
+            discover: () => ok({ baseUrl: "http://127.0.0.1:8436", token: "tok" }),
+            fetch: () => Promise.resolve(Response.json({ ...STARTING, version: "0.1.0\u009b2J" })),
+        };
+        expect((await fetchServerState(opts))._unsafeUnwrap().version).toBe("0.1.02J");
+    });
+
+    test("the boot error of a failed server state is clean after the read, and keeps its em dash", async () => {
+        const failed: ServerState = {
+            ...FAILED,
+            bootError: { code: "embedding_probe_failed", message: "probe failed — response body: \u001b[2Jok\u202e", detailLines: ["at \u009b31mendpoint"] },
+        };
+        const opts = { discover: () => ok({ baseUrl: "http://127.0.0.1:8436", token: "tok" }), fetch: () => Promise.resolve(Response.json(failed)) };
+        const state = (await fetchServerState(opts))._unsafeUnwrap();
+        expect(state.phase === "failed" ? state.bootError : null).toEqual({
+            code: "embedding_probe_failed",
+            message: "probe failed — response body: [2Jok",
+            detailLines: ["at 31mendpoint"],
+        });
+    });
+
+    test("the state of a boot request is clean after the read", async () => {
+        const opts = {
+            discover: () => ok({ baseUrl: "http://127.0.0.1:8436", token: "tok" }),
+            fetch: () => Promise.resolve(Response.json({ ...STARTING, version: "0.1.0\u009b2J\u202e" }, { status: 202 })),
+        };
+        expect((await requestServerBoot(opts))._unsafeUnwrap().version).toBe("0.1.02J");
+    });
+
+    test("the message of a boot error keeps the break between its lines", async () => {
+        const failed: ServerState = {
+            ...FAILED,
+            bootError: { code: "embedding_probe_failed", message: "The embedder did not answer.\r\nRun \u001b[2Jinflexa setup.", detailLines: [] },
+        };
+        const opts = { discover: () => ok({ baseUrl: "http://127.0.0.1:8436", token: "tok" }), fetch: () => Promise.resolve(Response.json(failed)) };
+        const state = (await fetchServerState(opts))._unsafeUnwrap();
+        expect(state.phase === "failed" ? state.bootError.message : null).toBe("The embedder did not answer.\nRun [2Jinflexa setup.");
+    });
+
+    test("the model of a ready server state is clean after the read", async () => {
+        const ready: ServerState = {
+            version: pkg.version,
+            apiVersion: API_VERSION,
+            startedAt: DISCOVERY.startedAt,
+            phase: "ready",
+            connection: { provider: "open\u202eai", mode: "direct", model: "gpt-\u001b[2J\u202e5" },
+            stopping: null,
+        };
+        const opts = { discover: () => ok({ baseUrl: "http://127.0.0.1:8436", token: "tok" }), fetch: () => Promise.resolve(Response.json(ready)) };
+        const state = (await fetchServerState(opts))._unsafeUnwrap();
+        expect(state.phase === "ready" ? [state.connection.provider, state.connection.model] : null).toEqual(["openai", "gpt-[2J5"]);
+    });
 });

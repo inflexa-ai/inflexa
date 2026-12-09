@@ -4,7 +4,7 @@ import { z } from "zod";
 import { apiErrorSchema, type ApiError } from "../api/common.ts";
 import { INSTALL_CHANNELS, type ServerDiscovery } from "../api/server.ts";
 import type { JsonParseError } from "../extensions/json.ext.ts";
-import { env } from "../lib/env.ts";
+import { env, visibleText } from "../lib/env.ts";
 import { errnoCode, readFileResult, type FsError } from "../lib/fs.ts";
 import { withoutPrefix, withoutSuffix } from "../lib/text.ts";
 
@@ -58,14 +58,15 @@ const discoverySchema = z.object({
     pid: z.number().int().positive(),
     port: z.number().int().min(1).max(65535),
     token: z.string().min(1),
-    version: z.string(),
+    // A message prints the version and the host, and a different process wrote the file.
+    version: z.string().transform(visibleText),
     apiVersion: z.number().int(),
     startedAt: z.string(),
     channel: z.enum(["development", "production"]),
     // A server of an older version writes no identity. Its file must still read, so that a client after an
     // update can find that server and stop it: the pid probe then decides alone.
     machine: z.string().nullable().default(null),
-    host: z.string().nullable().default(null),
+    host: z.string().transform(visibleText).nullable().default(null),
     processStart: z.string().nullable().default(null),
     // A message reads the install, and nothing decides by it. A channel that a later server adds must not turn
     // the whole file into "no server", thus a value that this client cannot read becomes null.

@@ -5,6 +5,7 @@ import { isAbsolute, join } from "node:path";
 import { Result } from "neverthrow";
 import { z } from "zod";
 
+import type { ServerBootError } from "../api/server.ts";
 import { ASCII_DIGITS, ASCII_LOWERCASE, consistsOf, isAsciiDigits, isPrintableAscii } from "./text.ts";
 
 /**
@@ -441,6 +442,28 @@ export function printable(value: string): string {
         out += isPrintableAscii(char) ? char : `\\u{${(char.codePointAt(0) ?? 0).toString(16)}}`;
     }
     return out;
+}
+
+// oxlint-disable-next-line eslint-js/no-restricted-syntax -- The Unicode categories Cf, Zl, and Zp have no string API: a property escape is the only test of a category.
+const INVISIBLE_CHARS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+
+/**
+ * `text` from outside this process, for example the answer of a model endpoint, with each character removed that a
+ * terminal acts on or does not show: each control character (an escape sequence starts with one), format character (a
+ * bidi mark, a zero-width character), and line or paragraph separator. Each other character stays, thus a server
+ * message keeps its em dash. A redaction of a token that other characters can divide must match across them.
+ */
+export function visibleText(text: string): string {
+    return text.replace(INVISIBLE_CHARS, "");
+}
+
+/**
+ * `bootError` with its message and each detail line made visible by {@link visibleText}. A boot error can quote the body
+ * of an endpoint answer. The message keeps its line breaks, because `describeBootError` writes a message of more than one line.
+ */
+export function visibleBootError(bootError: ServerBootError): ServerBootError {
+    const message = bootError.message.split("\n").map(visibleText).join("\n");
+    return { ...bootError, message, detailLines: bootError.detailLines.map(visibleText) };
 }
 
 /** The resolved stack of this process. See {@link stackSettings}. */
