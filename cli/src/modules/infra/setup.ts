@@ -50,14 +50,15 @@ import {
     providerApiKeyVar,
     resolveModelApiKey,
     terminalEnv,
+    visibleText,
     type DataRoot,
     type ProviderEnvSnapshot,
 } from "../../lib/env.ts";
 import { formatIecBytes } from "../../lib/bytes.ts";
-import { createCredentialSource, credentialErrorMessage, type Credential, type CredentialScheme } from "../../lib/credential.ts";
+import { createCredentialSource, credentialErrorMessage, isHeaderToken, type Credential, type CredentialScheme } from "../../lib/credential.ts";
 import { select, promptText, promptTextOptional, confirm, stdinIsTTY } from "../../lib/cli.ts";
 import { recordOrEmpty, unknownRecordSchema } from "../../lib/json_record.ts";
-import { isAsciiDigits, trimTrailing, withoutSuffix } from "../../lib/text.ts";
+import { isAsciiDigits, isPrintableAscii, trimTrailing, withoutSuffix } from "../../lib/text.ts";
 import { isMember } from "../../lib/types.ts";
 import type { ModelList } from "../../api/machine.ts";
 import type { ConnectionModelsBody, DirectConnectionBody, DirectCredentialBody } from "../../api/setup.ts";
@@ -89,7 +90,7 @@ import {
     modelMatchesProvider,
     rankModelCandidates,
     readApiKey,
-    releaseTimeOf,
+    listedCandidates,
     resolveModelId,
     type ChatSetupError,
     type ModelAccess,
@@ -2376,10 +2377,6 @@ const probeModelsSchema = z.object({
     data: z.array(z.object({ id: z.string(), created: z.number().nullish().catch(null), created_at: z.string().nullish().catch(null) })),
 });
 
-function listedCandidates(data: z.infer<typeof probeModelsSchema>["data"]): ModelCandidate[] {
-    return data.map((m) => ({ id: m.id, created: releaseTimeOf(m) }));
-}
-
 /**
  * How the authoritative message ping concluded. `model_not_found` is a PASS for a credential probe (the
  * request cleared auth and routing — everything a credential probe asserts) but a rejection for a model
@@ -2409,8 +2406,41 @@ function isModelNotFoundBody(text: string): boolean {
     return type === "not_found_error" && typeof message === "string" && message.toLowerCase().includes("model");
 }
 
-/** The most of an error answer that a probe reads: the excerpt shows 300 characters. */
+/** The most of an error answer that a probe reads: the excerpt shows {@link ERROR_EXCERPT_MAX_CHARS} characters. */
 const ERROR_BODY_MAX_BYTES = 64 * 1024;
+
+/** The longest excerpt of an error answer, in characters. */
+const ERROR_EXCERPT_MAX_CHARS = 300;
+
+/**
+ * The excerpt of an error answer for an answer of the server and the terminal: its visible text, with each copy of
+ * `token` replaced. An endpoint can echo the token that it refused. A credential is a header token ({@link isHeaderToken})
+ * where it enters, thus a character outside the visible ASCII of a token, a space included, can only divide a copy, and
+ * the match skips each such character. Each other token gives no excerpt: a copy of it can have no match, and an empty
+ * token never moves the match forward. The cut to {@link ERROR_EXCERPT_MAX_CHARS} comes after the replace, because a cut
+ * copy no longer matches. A body that is not `whole` (the bound or a read fault cut it) can end inside a copy, thus it
+ * also loses its last `token.length - 1` characters of the token alphabet and each character after them.
+ */
+function errorExcerpt(text: string, token: string, whole: boolean): string {
+    if (!isHeaderToken(token)) return "";
+    const chars = Array.from(visibleText(text));
+    // The index in `chars` of each character that a token can hold, and those characters as one string.
+    const at = chars.flatMap((char, i) => (isHeaderToken(char) ? [i] : []));
+    const ascii = at.map((i) => chars[i]).join("");
+    const out: string[] = [];
+    let next = 0;
+    for (let found = ascii.indexOf(token); found !== -1; found = ascii.indexOf(token, found + token.length)) {
+        const first = at[found] ?? next;
+        const last = at[found + token.length - 1] ?? first;
+        out.push(...chars.slice(next, first), ...Array.from("<the credential>"));
+        next = last + 1;
+    }
+    out.push(...chars.slice(next));
+    for (let cut = whole ? 0 : token.length - 1; cut > 0 && out.length > 0;) {
+        if (isHeaderToken(out.pop() ?? "")) cut -= 1;
+    }
+    return out.slice(0, ERROR_EXCERPT_MAX_CHARS).join("");
+}
 
 /**
  * The authoritative probe rung: a `max_tokens: 1` message POST shaped by the connection's protocol —
@@ -2441,13 +2471,9 @@ export async function pingMessagesEndpoint(
     }
     if (response.ok) return { kind: "pass" };
     if (response.status === 401 || response.status === 403) return { kind: "auth_rejected", status: response.status };
-    // An endpoint can echo the token that it refused, and the excerpt goes into an answer of the server. The 300-character
-    // cut comes after the replace, because a cut copy no longer matches the token. A body that the bound or a read fault
-    // cut can end inside a copy of the token, thus such a body also loses the characters at its end that can hold one.
     const body = await readPrefix(response.body, ERROR_BODY_MAX_BYTES);
-    const replaced = body.text.replaceAll(cred.token, "<the credential>");
-    const excerpt = (body.end === "whole" ? replaced : replaced.slice(0, Math.max(0, replaced.length - (cred.token.length - 1)))).slice(0, 300);
-    if (isModelNotFoundBody(excerpt)) return { kind: "model_not_found", excerpt };
+    const excerpt = errorExcerpt(body.text, cred.token, body.end === "whole");
+    if (isModelNotFoundBody(body.text)) return { kind: "model_not_found", excerpt };
     return { kind: "ambiguous", status: response.status, excerpt };
 }
 
