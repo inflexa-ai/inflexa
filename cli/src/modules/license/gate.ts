@@ -2,6 +2,7 @@ import { ok, type Result } from "neverthrow";
 
 import type { LicenseSource, LicenseState } from "../../api/license.ts";
 import { describeCause } from "../../lib/cause.ts";
+import type { DownloadProgress } from "../../lib/download.ts";
 import type { FsError } from "../../lib/fs.ts";
 import { getLogger } from "../../lib/log.ts";
 import { withoutSuffix } from "../../lib/text.ts";
@@ -219,6 +220,27 @@ export function createLicenseGate(sessions: SessionControl, opts: LicenseGateOpt
         };
     }
 
+    /** A sign-out or a sign-in during the download replaces `checking`, and a late chunk must not bring it back. */
+    function showProgress(event: DownloadProgress): void {
+        if (state.state !== "checking") return;
+        switch (event.type) {
+            case "started":
+                state = { state: "checking", download: { bytes: 0, totalBytes: event.declaredBytes ?? null } };
+                return;
+            case "bytes":
+                if (state.download !== undefined) state = { state: "checking", download: { ...state.download, bytes: state.download.bytes + event.bytes } };
+                return;
+            case "completed":
+                // The extract and the move still run, and the page must not show a download that ended.
+                state = { state: "checking" };
+                return;
+            default: {
+                const exhaustive: never = event;
+                throw new Error(`unhandled download progress: ${JSON.stringify(exhaustive)}`);
+            }
+        }
+    }
+
     async function bundleFor(credential: LicenseCredential): Promise<GateState> {
         const record = readLicenseRecord();
         if (record.isErr()) return { state: "failed", message: `The server cannot read the license record: ${describeCause(record.error.cause)}` };
@@ -243,7 +265,7 @@ export function createLicenseGate(sessions: SessionControl, opts: LicenseGateOpt
             case "offer": {
                 const offer = answer.value.offer;
                 const present = installedBundle(offer.version, opts.bundle);
-                const root: Result<string, BundleError> = present === null ? await installBundle(offer, opts.bundle) : ok(present);
+                const root: Result<string, BundleError> = present === null ? await installBundle(offer, opts.bundle, showProgress) : ok(present);
                 if (root.isErr()) {
                     log.warn({ reason: root.error.type }, root.error.message);
                     return fallback(root.error.message);

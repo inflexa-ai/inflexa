@@ -138,8 +138,9 @@ button:hover, a.button:hover { background: var(--inflexa-primary-hover); }
 button:active, a.button:active { transform: translateY(1px); }
 #view > button, #view > a.button { display: flex; width: 100%; }
 form { display: flex; flex-wrap: wrap; gap: 0.5rem; }
-#view > button + form,
-#view > a.button + p { margin-top: 1.25rem; padding-top: 1.25rem; border-top: 1px solid var(--border); }
+#view > .or { display: flex; align-items: center; gap: 0.75rem; margin-block: 1.25rem; color: var(--muted-foreground); }
+#view > .or::before, #view > .or::after { content: ""; flex: 1; border-top: 1px solid var(--border); }
+progress { display: block; width: 100%; height: 0.5rem; accent-color: var(--primary); }
 #view:has(> button, > a.button) form button { background: var(--secondary); color: var(--secondary-foreground); }
 #view:has(> button, > a.button) form button:hover { background: var(--inflexa-secondary-hover); }
 input {
@@ -196,7 +197,7 @@ async function call(method, path, body) {
     if (!response.ok) return { state: "error", message: (answer && answer.message) || "The server answered HTTP " + response.status + "." };
     return answer;
   } catch {
-    return { state: "error", message: "The Inflexa server does not answer. Run \\"inflexa gui\\" in a terminal." };
+    return { state: "error", message: "The Inflexa server does not answer. Start Inflexa Pro again." };
   }
 }
 function keyForm(parent) {
@@ -209,6 +210,22 @@ function keyForm(parent) {
     event.preventDefault();
     render(await call("POST", "/api/v1/license/key", { key: field.value }));
   });
+}
+function orLine(parent) {
+  add(parent, "p", "or").className = "or";
+}
+function megabytes(bytes) {
+  return (bytes / 1000000).toFixed(1) + " MB";
+}
+function downloadView(parent, download) {
+  add(parent, "p", "Inflexa downloads Inflexa Pro.");
+  const bar = add(parent, "progress");
+  bar.setAttribute("aria-label", "Download of Inflexa Pro");
+  if (download.totalBytes !== null) {
+    bar.max = download.totalBytes;
+    bar.value = download.bytes;
+  }
+  add(parent, "p", download.totalBytes === null ? megabytes(download.bytes) : megabytes(download.bytes) + " of " + megabytes(download.totalBytes));
 }
 function signInButton(parent) {
   const button = add(parent, "button", "Sign in");
@@ -226,15 +243,17 @@ function render(state) {
   add(view, "h1", "Inflexa Pro");
   switch (state.state) {
     case "no_session":
-      add(view, "p", "This browser is not signed in to the Inflexa server. Run \\"inflexa gui\\" in a terminal.");
+      add(view, "p", "This browser is not signed in to the Inflexa server. Start Inflexa Pro again.");
       break;
     case "checking":
-      add(view, "p", "Inflexa checks your license, and it gets Inflexa Pro when necessary.");
+      if (state.download) downloadView(view, state.download);
+      else add(view, "p", "Inflexa checks your license, and it gets Inflexa Pro when necessary.");
       break;
     case "signed_out":
       if (state.notice) add(view, "p", state.notice).className = "notice";
       add(view, "p", "Sign in with an account that has a license seat, or enter a license key.");
       signInButton(view);
+      orLine(view);
       keyForm(view);
       break;
     case "signing_in": {
@@ -246,6 +265,7 @@ function render(state) {
         link.href = state.verificationUri;
         link.target = "_blank";
         link.rel = "noopener noreferrer";
+        orLine(view);
       }
       add(view, "p", "You can also enter a license key.");
       keyForm(view);

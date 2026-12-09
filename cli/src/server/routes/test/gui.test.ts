@@ -246,9 +246,11 @@ describe("the activation page", () => {
         ]);
     });
 
-    test("the user text says Inflexa Pro, the instruction to run `inflexa gui`, and the address for a seat", async () => {
+    test("the user text says Inflexa Pro and the address for a seat, and names no terminal command", async () => {
         const page = await (await appWith({ http: bundleNexus(archive) }).request("/gui/")).text();
-        expect(page).toContain("inflexa gui");
+        expect(page).not.toContain("inflexa ");
+        expect(page).not.toContain("terminal");
+        expect(page).toContain("This browser is not signed in to the Inflexa server. Start Inflexa Pro again.");
         expect(page).toContain("sales@inflexa.ai");
         expect(page).toContain("organization admin");
     });
@@ -287,15 +289,35 @@ describe("the activation page", () => {
         expect(page).toContain(`call("GET", "/api/v1/license")`);
     });
 
-    test("the signing_in view also shows the key form, after the link to the sign-in page", async () => {
+    /** The page, and the script text of one `case` of it, up to the next `case`. */
+    async function viewOf(state: string, next: string): Promise<{ readonly page: string; readonly view: string }> {
         const page = await (await appWith({ http: bundleNexus(archive) }).request("/gui/")).text();
-        const start = page.indexOf(`case "signing_in"`);
-        const end = page.indexOf(`case "unlicensed"`);
+        const start = page.indexOf(`case "${state}"`);
+        const end = page.indexOf(`case "${next}"`);
         expect(start).toBeGreaterThan(-1);
         expect(end).toBeGreaterThan(start);
-        const view = page.slice(start, end);
+        return { page, view: page.slice(start, end) };
+    }
+
+    test("scenario: two choices: the signed_out view puts the or line between the sign-in and the key form", async () => {
+        const { view } = await viewOf("signed_out", "signing_in");
+        expect(view.indexOf("signInButton(view)")).toBeGreaterThan(-1);
+        expect(view.indexOf("orLine(view)")).toBeGreaterThan(view.indexOf("signInButton(view)"));
+        expect(view.indexOf("keyForm(view)")).toBeGreaterThan(view.indexOf("orLine(view)"));
+    });
+
+    test("scenario: a download of the bundle: the checking view shows the download when the state gives one", async () => {
+        const { page, view } = await viewOf("checking", "signed_out");
+        expect(view).toContain("if (state.download) downloadView(view, state.download);");
+        expect(page).toContain(`add(parent, "p", "Inflexa downloads Inflexa Pro.");`);
+        expect(page).toContain(`add(parent, "progress")`);
+    });
+
+    test("the signing_in view also shows the key form, after the link to the sign-in page", async () => {
+        const { view } = await viewOf("signing_in", "unlicensed");
         expect(view).toContain("keyForm(view)");
-        expect(view.indexOf("keyForm(view)")).toBeGreaterThan(view.indexOf("link.rel"));
+        expect(view.indexOf("orLine(view)")).toBeGreaterThan(view.indexOf("link.rel"));
+        expect(view.indexOf("keyForm(view)")).toBeGreaterThan(view.indexOf("orLine(view)"));
     });
 
     test("the path with no trailing slash: /gui answers 301 to /gui/", async () => {
