@@ -17,7 +17,7 @@
 
 import { err, ok, type Result, type ResultAsync } from "neverthrow";
 
-import { createConversationAgent, type ConversationAgentDeps, type CustomizationDeps } from "../agents/conversation-agent.js";
+import { createConversationAgent, type ConversationAgentDeps } from "../agents/conversation-agent.js";
 import { createReportSessionAgent } from "../agents/report-session-agent.js";
 import { approvePlan, type ApprovePlanInput, type ApprovePlanRefusal, type PlanApproval } from "../app/approve-plan.js";
 import { registerChatTurns, type ChatTurns, type OnTurnStarted } from "../app/chat-turn-workflow.js";
@@ -190,11 +190,6 @@ export type CoreRuntimeDeps = {
      * no tenant code runs in the process of the host. `maxConnections` bounds the idle connections of the pool.
      */
     readonly mcp: McpRuntimeOptions;
-    /**
-     * The customization of the host. With an editor, the chat agent gets the customization tools, and they write
-     * through it. Absent, the chat agent has no customization tool.
-     */
-    readonly customization?: CustomizationDeps;
     /** Lower limits of the GitHub clone than the defaults of the harness. */
     readonly githubClone?: Partial<GithubCloneLimits>;
     readonly conversation: ConversationAssemblyDeps;
@@ -635,7 +630,6 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         usageRecorder,
         toolOutputStore,
         services,
-        customization: deps.customization,
         runModels,
         eyes,
         // The start tool passes it to the spawn, which emits the creation of a

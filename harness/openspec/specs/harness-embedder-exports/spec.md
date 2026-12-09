@@ -78,12 +78,12 @@ The root barrel MUST carry the opening and the run of a chat turn, and the wire 
 
 ### Requirement: The catalog types are importable from the root
 
-The harness MUST export these names from `src/index.ts`: `AgentCatalogs`, `CatalogOwner`, `UserOwner`, `AnalysisOwner`, `ownerOf`, `AgentCatalog`, `AgentEntry`, `CustomAgent`, `AgentAttachments`, `BuiltinAgentId`, `SkillStore`, `SkillInfo`, `McpServerConfig` and `ConnectorSettings`. It MUST also export the editor types: `CatalogEditor`, `CatalogTarget`, `CatalogPolicy`, `McpServerAuth`, `CustomizationDeps`, and `HostItemReader`. It MUST also export `AgentBuild` and the snapshot types: `AgentSetup`, `RunSetupSnapshot`, `StepSetupSnapshot`, and `RunModels`. It MUST also export the shared import pipeline, and the errors of a credential: `SignInRequired` and `CredentialRefused`. It MUST also export the list of the connector ids and the release defaults of each built-in agent. Thus a host can build its catalogs and its editor, and show the defaults, without a deep import.
+The harness MUST export these names from `src/index.ts`: `AgentCatalogs`, `CatalogOwner`, `UserOwner`, `AnalysisOwner`, `ownerOf`, `ownersOf`, `AgentCatalog`, `AgentEntry`, `CustomAgent`, `AgentAttachments`, `BuiltinAgentId`, `SkillStore`, `SkillInfo`, `McpServerConfig` and `ConnectorSettings`. It MUST also export `HostToolTurn`. It MUST also export `AgentBuild` and the snapshot types: `AgentSetup`, `RunSetupSnapshot`, `StepSetupSnapshot`, and `RunModels`. It MUST also export the shared import pipeline, and the errors of a credential: `SignInRequired` and `CredentialRefused`. It MUST also export the list of the connector ids and the release defaults of each built-in agent. Thus a host can build its catalogs and its host tools, and show the defaults, without a deep import.
 
 #### Scenario: An embedder builds a catalog from the root
 
-- **GIVEN** an embedder that implements `AgentCatalogs` and `CatalogEditor`
-- **WHEN** it names each type of the catalog and of the editor
+- **GIVEN** an embedder that implements `AgentCatalogs` and gives host tools
+- **WHEN** it names each type of the catalog and `HostToolTurn`
 - **THEN** it imports each name from `@inflexa-ai/harness`
 
 #### Scenario: A host lists the connectors

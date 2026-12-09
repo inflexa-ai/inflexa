@@ -114,12 +114,6 @@ export type SkillStore = {
     readonly size: (skill: string, path: string, at?: VersionRef) => Promise<number | undefined>;
 };
 
-/** The org policy that the catalog of an owner carries. */
-export type CatalogPolicy = {
-    /** The chat agent can change the setup of its owner through the customization tools. */
-    readonly selfCustomization: boolean;
-};
-
 export type AgentCatalog = {
     readonly agents: () => Promise<readonly AgentEntry[]>;
     readonly skills: SkillStore;
@@ -129,7 +123,6 @@ export type AgentCatalog = {
     readonly roles: () => Promise<RoleAssignments>;
     /** The value of a credential, or `undefined` when the host has none. */
     readonly credential: (name: string) => Promise<string | undefined>;
-    readonly policy: () => Promise<CatalogPolicy>;
 };
 
 /** The catalog of the person of the session. `analysisId` names the analysis that the person works in. */

@@ -15,7 +15,6 @@ import type {
     AgentCatalog,
     AgentEntry,
     CatalogOwner,
-    CatalogPolicy,
     CatalogSession,
     ConnectorSettings,
     McpServerConfig,
@@ -96,8 +95,6 @@ export type InMemoryCatalogContent = {
     readonly connectors?: readonly ConnectorSettings[];
     readonly credentials?: Readonly<Record<string, string>>;
     readonly roles?: RoleAssignments;
-    /** Absent: the policy of a host with no org, which permits self-customization. */
-    readonly policy?: CatalogPolicy;
 };
 
 export function createInMemoryCatalog(content: InMemoryCatalogContent = {}): AgentCatalog {
@@ -109,7 +106,6 @@ export function createInMemoryCatalog(content: InMemoryCatalogContent = {}): Age
         connectors: () => Promise.resolve(content.connectors ?? []),
         roles: () => Promise.resolve(content.roles ?? {}),
         credential: (name) => Promise.resolve(content.credentials?.[name]),
-        policy: () => Promise.resolve(content.policy ?? { selfCustomization: true }),
     };
 }
 

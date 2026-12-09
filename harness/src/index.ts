@@ -78,8 +78,7 @@ export { bootHarness } from "./runtime/boot.js";
 export type { BootHarnessDeps, BootedHarness } from "./runtime/boot.js";
 
 export { createConversationAgent } from "./agents/conversation-agent.js";
-export type { ConversationAgent, ConversationAgentDeps, CustomizationDeps } from "./agents/conversation-agent.js";
-export type { HostItemReader } from "./tools/customization.js";
+export type { ConversationAgent, ConversationAgentDeps, HostToolTurn } from "./agents/conversation-agent.js";
 export { fixedTurnAgent } from "./agents/turn-agent.js";
 export type { TurnAgent } from "./agents/turn-agent.js";
 
@@ -95,7 +94,6 @@ export type {
     AnalysisOwner,
     BuiltinAgentId,
     CatalogOwner,
-    CatalogPolicy,
     CatalogSession,
     ConnectorSettings,
     CustomAgent,
@@ -109,25 +107,9 @@ export type {
     UserOwner,
     VersionRef,
 } from "./catalog/types.js";
-export { ownerOf, singleCatalog } from "./catalog/owner.js";
+export { ownerOf, ownersOf, singleCatalog } from "./catalog/owner.js";
 export { CredentialRefused, SignInRequired } from "./catalog/sign-in.js";
 export type { AgentBuild, SignInNeed } from "./catalog/sign-in.js";
-// The write interface of the customization: the host realizes it, and the chat agent writes through it.
-export type {
-    CatalogEditor,
-    CatalogItemKind,
-    CatalogItemSummary,
-    CatalogTarget,
-    EditorDraft,
-    EditorRefusal,
-    EditorRefusalReason,
-    ItemRef,
-    ItemView,
-    McpServerAuth,
-    McpServerDraft,
-    SetupChange,
-    SetupView,
-} from "./catalog/editor.js";
 // The shared import pipeline. `@inflexa-ai/harness/contracts/customization-import` gives the same module to a browser.
 export {
     MAX_ITEM_FILE_BYTES,
@@ -138,6 +120,7 @@ export {
     parseCustomizationItem,
 } from "./contracts/customization-import.js";
 export type { ImportDraft, ImportFiles, ImportGap, ImportInput, ImportItemKind, ImportRefusal, ItemMetadata } from "./contracts/customization-import.js";
+export { knownReferencesOf } from "./catalog/known-references.js";
 export {
     agentIdOf,
     checkAgentFile,
@@ -277,6 +260,10 @@ export type { RunCanceler, RunCancelerDeps, CancelRunResult } from "./execution/
 
 // Tool primitive.
 export { defineTool, isToolError } from "./tools/define-tool.js";
+// The parts of a host tool that changes stored content: an ask that shows the exact change, and the read of an item
+// that the agent wrote into the workspace.
+export { contentAsk, fileListOf, unifiedDiff } from "./tools/lib/content-ask.js";
+export { readWorkspaceItem } from "./tools/lib/workspace-item.js";
 // The knowledge plane: an embedder binds a client at its composition root
 // (or none), and it can hand `knowledge_recommend` to the conversation agent
 // through `hostTools`.

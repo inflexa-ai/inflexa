@@ -1,0 +1,54 @@
+import { afterEach, describe, expect, it } from "bun:test";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { makeSession } from "../../../providers/__fixtures__/session.js";
+import { createWorkspaceFilesystem } from "../../../workspace/filesystem.js";
+import { readWorkspaceItem } from "../workspace-item.js";
+
+const session = makeSession({ user: "u1", scope: { kind: "analysis", analysisId: "a1", threadId: "t1" } });
+const SKILL_MD = "---\nname: qc\ndescription: Read before you check a count table.\n---\n# QC\n";
+
+const roots: string[] = [];
+afterEach(async () => {
+    await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+});
+
+async function workspace() {
+    const root = await mkdtemp(join(tmpdir(), "workspace-item-"));
+    roots.push(root);
+    return { root, fs: createWorkspaceFilesystem({ resolveWorkspaceRoot: () => Promise.resolve(root) }) };
+}
+
+const text = (files: Readonly<Record<string, string | Uint8Array>>) =>
+    Object.fromEntries(Object.entries(files).map(([path, content]) => [path, typeof content === "string" ? content : new TextDecoder().decode(content)]));
+
+describe("readWorkspaceItem", () => {
+    it("reads each file of a skill directory, by its path in the directory", async () => {
+        const { root, fs } = await workspace();
+        await mkdir(join(root, "notes", "qc", "references"), { recursive: true });
+        await writeFile(join(root, "notes", "qc", "SKILL.md"), SKILL_MD);
+        await writeFile(join(root, "notes", "qc", "references", "a.md"), "A");
+
+        const files = await readWorkspaceItem(fs, session, "skill", "notes/qc/");
+
+        expect(text(files._unsafeUnwrap())).toEqual({ "SKILL.md": SKILL_MD, "references/a.md": "A" });
+    });
+
+    it("reads an agent file by its own name", async () => {
+        const { root, fs } = await workspace();
+        await mkdir(join(root, "notes"), { recursive: true });
+        await writeFile(join(root, "notes", "qc-agent.md"), "agent");
+
+        const files = await readWorkspaceItem(fs, session, "agent", "notes/qc-agent.md");
+
+        expect(text(files._unsafeUnwrap())).toEqual({ "qc-agent.md": "agent" });
+    });
+
+    it("refuses a path outside the analysis", async () => {
+        const { fs } = await workspace();
+        const files = await readWorkspaceItem(fs, session, "skill", "../other/skill");
+        expect(files._unsafeUnwrapErr()).toEqual({ error: "The path ../other/skill is not a directory of this analysis.", retryable: false });
+    });
+});

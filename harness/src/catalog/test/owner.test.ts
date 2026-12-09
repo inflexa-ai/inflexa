@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
-import { credentialOwnerKey, credentialOwnerLevel, ownerOf } from "../owner.js";
+import { credentialOwnerKey, credentialOwnerLevel, ownerOf, ownersOf } from "../owner.js";
 import { AGENT_ROLES, type AgentRole, type CatalogOwner, type CatalogSession } from "../types.js";
 
 const session: CatalogSession = { identity: { user: "u1" }, scope: { kind: "analysis", analysisId: "a1" }, auth: {} };
@@ -23,6 +23,10 @@ describe("ownerOf", () => {
         const inRun: CatalogSession = { ...session, runFrame: { runId: "r1", stepId: "s1" } };
         expect(ownerOf("executor", inRun)).toEqual({ kind: "analysis", analysisId: "a1", runId: "r1" });
         expect(ownerOf("analogy", inRun)).toEqual({ kind: "user", userId: "u1", analysisId: "a1" });
+    });
+
+    it("gives the owner of each level, the same as ownerOf", () => {
+        expect(ownersOf(session)).toEqual({ user: { kind: "user", userId: "u1", analysisId: "a1" }, analysis: { kind: "analysis", analysisId: "a1" } });
     });
 
     it("keys the credentials on the person, or on the analysis, and names the level of each", () => {

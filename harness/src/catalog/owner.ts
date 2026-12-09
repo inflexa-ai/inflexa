@@ -19,13 +19,23 @@ export function isUserRole(role: AgentRole): boolean {
     return USER_ROLES.has(role);
 }
 
+function userOwnerOf(session: CatalogSession): UserOwner {
+    return { kind: "user", userId: session.identity.user, analysisId: session.scope.analysisId };
+}
+
+function analysisOwnerOf(session: CatalogSession): AnalysisOwner {
+    const runId = session.runFrame?.runId;
+    return runId === undefined ? { kind: "analysis", analysisId: session.scope.analysisId } : { kind: "analysis", analysisId: session.scope.analysisId, runId };
+}
+
 /** The owner of the catalog of `role` for the work of `session`. */
 export function ownerOf(role: AgentRole, session: CatalogSession): CatalogOwner {
-    if (isUserRole(role)) return { kind: "user", userId: session.identity.user, analysisId: session.scope.analysisId } satisfies UserOwner;
-    const runId = session.runFrame?.runId;
-    return (
-        runId === undefined ? { kind: "analysis", analysisId: session.scope.analysisId } : { kind: "analysis", analysisId: session.scope.analysisId, runId }
-    ) satisfies AnalysisOwner;
+    return isUserRole(role) ? userOwnerOf(session) : analysisOwnerOf(session);
+}
+
+/** The owner of each level for the work of `session`. */
+export function ownersOf(session: CatalogSession): { readonly user: UserOwner; readonly analysis: AnalysisOwner } {
+    return { user: userOwnerOf(session), analysis: analysisOwnerOf(session) };
 }
 
 /** The key of the credentials of an owner: the person, or the analysis. A connection of one key never serves another. */

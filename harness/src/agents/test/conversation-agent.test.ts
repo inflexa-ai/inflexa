@@ -8,7 +8,7 @@ import { z } from "zod";
 import { Pool } from "pg";
 
 import type { ToolOutputStore } from "../../loop/tool-output.js";
-import { createConversationAgent, CONVERSATION_AGENT_ID, type ConversationAgentDeps } from "../conversation-agent.js";
+import { createConversationAgent, CONVERSATION_AGENT_ID, type ConversationAgentDeps, type HostToolTurn } from "../conversation-agent.js";
 import { defaultKindRegistry } from "../../inbox/kinds.js";
 import { conversationPrompt } from "../../prompts/conversation.js";
 import { createRegistry } from "../../tools/registry.js";
@@ -24,7 +24,6 @@ import type { ExecuteAnalysisResult } from "../../workflows/execute-analysis.js"
 import type { EnsureSessionStateResult } from "../../app/report-session-runtime.js";
 import type { WebSearchEngine } from "../../tools/research/web-search.js";
 import { presentFind } from "../../lib/present.js";
-import type { CatalogEditor } from "../../catalog/editor.js";
 import type { AgentCatalog, AgentEntry, CatalogOwner } from "../../catalog/types.js";
 
 // Composition never calls the engine — a bare stub shapes the deps bag.
@@ -85,7 +84,7 @@ function makeAgentDeps(
         chrome: {},
         runModels: TEST_RUN_MODELS,
         services: testCatalogServices(catalog, { citationResolver: unusedCitationResolver, toolOutputStore, webSearch }),
-        hostTools,
+        hostTools: hostTools === undefined ? undefined : () => hostTools,
         toolOutputStore,
     };
 }
@@ -418,31 +417,23 @@ describe("the catalogs of a chat turn", () => {
     });
 });
 
-describe("the customization tools of the chat agent", () => {
-    // The build of the tools calls no member of the editor.
-    const unused = (): never => {
-        throw new Error("the build called the editor");
-    };
-    const editor: CatalogEditor = {
-        targets: unused,
-        list: unused,
-        read: unused,
-        writeDraft: unused,
-        publish: unused,
-        copy: unused,
-        remove: unused,
-        editSetup: unused,
-        setupLink: unused,
-    };
-    const idsOf = async (deps: ConversationAgentDeps) => (await createConversationAgent(deps).forTurn(testTurnScope())).tools.map((tool) => tool.id);
-
-    test("come with an editor and a policy that permits self-customization", async () => {
-        expect(await idsOf({ ...makeAgentDeps(), customization: { editor } })).toContain("write_customization");
-    });
-
-    test("are absent with no editor, and with a policy that turns self-customization off", async () => {
-        expect(await idsOf(makeAgentDeps())).not.toContain("write_customization");
-        const closed = makeAgentDeps(undefined, undefined, undefined, createInMemoryCatalog({ policy: { selfCustomization: false } }));
-        expect(await idsOf({ ...closed, customization: { editor } })).not.toContain("write_customization");
+describe("the host tools of a turn", () => {
+    test("the factory gets the session of the turn and the owner of each level", async () => {
+        const turns: HostToolTurn[] = [];
+        const scope = testTurnScope("analysis-7", "user-7");
+        const agent = createConversationAgent({
+            ...makeAgentDeps(),
+            hostTools: (turn) => {
+                turns.push(turn);
+                return [];
+            },
+        });
+        await agent.forTurn(scope);
+        expect(turns).toEqual([
+            {
+                session: scope.session,
+                owners: { user: { kind: "user", userId: "user-7", analysisId: "analysis-7" }, analysis: { kind: "analysis", analysisId: "analysis-7" } },
+            },
+        ]);
     });
 });
