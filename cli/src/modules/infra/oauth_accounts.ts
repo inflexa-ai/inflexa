@@ -17,6 +17,13 @@ type OAuthAccount = {
      * exactly this vendor, thus the slug is a configured fact, never a guess from a model id.
      */
     readonly slug: string;
+    /**
+     * The authorization request that the login prints: the endpoint, the client id, and the path of the redirect on
+     * {@link OAuthAccount.callbackPort} (the constants of `internal/auth/{claude,codex}` in the pinned proxy). A caller
+     * of the callback port can print a URL into the output of the login, thus the login core shows only a URL with
+     * these values: a grant then returns only to the login container.
+     */
+    readonly authorize: { readonly endpoint: string; readonly clientId: string; readonly redirectPath: string };
 };
 
 /**
@@ -27,8 +34,24 @@ type OAuthAccount = {
  * The table is a leaf: `setup_answers.ts` reads the kinds, and it cannot import `setup.ts`, which imports it.
  */
 export const OAUTH_ACCOUNTS = {
-    claude: { label: "Claude", account: "Anthropic account", credentialType: "claude", loginFlag: "--claude-login", callbackPort: 54545, slug: "anthropic" },
-    openai: { label: "OpenAI", account: "ChatGPT account", credentialType: "codex", loginFlag: "--codex-login", callbackPort: 1455, slug: "openai" },
+    claude: {
+        label: "Claude",
+        account: "Anthropic account",
+        credentialType: "claude",
+        loginFlag: "--claude-login",
+        callbackPort: 54545,
+        slug: "anthropic",
+        authorize: { endpoint: "https://claude.ai/oauth/authorize", clientId: "9d1c250a-e61b-44d9-88ed-5944d1962f5e", redirectPath: "/callback" },
+    },
+    openai: {
+        label: "OpenAI",
+        account: "ChatGPT account",
+        credentialType: "codex",
+        loginFlag: "--codex-login",
+        callbackPort: 1455,
+        slug: "openai",
+        authorize: { endpoint: "https://auth.openai.com/oauth/authorize", clientId: "app_EMoamEEZ73f0CkXaXp7hrann", redirectPath: "/auth/callback" },
+    },
 } as const satisfies Record<string, OAuthAccount>;
 
 /** A cliproxy OAuth account kind: the `--provider` vocabulary in cliproxy mode, and the id of a sign-in. */

@@ -54,6 +54,7 @@ import {
     writeDirectConnection,
     writeProbedDirectConnection,
     loginProvider,
+    authenticate,
     MODEL_API_KEY_VAR,
     signInProvider,
     providerCallbackUrl,
@@ -2087,7 +2088,11 @@ describe("writeProbedDirectConnection", () => {
 // answers `run` as the login container, `ps` as the engine, and `compose restart` as compose. The proxy config and the
 // auth dir are the real files of the sandbox.
 describe("loginProvider and signInProvider", () => {
-    const AUTH_URL = "https://claude.ai/oauth/authorize?code=true&client_id=9d1c250a&redirect_uri=http%3A%2F%2Flocalhost%3A54545%2Fcallback&state=s1";
+    // The authorization URL of each login as the proxy prints it: its endpoint, client id, and redirect (v8.1.18).
+    const AUTH_URL =
+        "https://claude.ai/oauth/authorize?code=true&client_id=9d1c250a-e61b-44d9-88ed-5944d1962f5e&redirect_uri=http%3A%2F%2Flocalhost%3A54545%2Fcallback&state=s1";
+    const OPENAI_AUTH_URL =
+        "https://auth.openai.com/oauth/authorize?client_id=app_EMoamEEZ73f0CkXaXp7hrann&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&state=s2";
     let dir = "";
 
     beforeEach(() => {
@@ -2123,6 +2128,8 @@ describe("loginProvider and signInProvider", () => {
         readonly ignoreTerm?: boolean;
         /** True when `rm` fails and removes nothing, as an engine that does not answer. */
         readonly removeFails?: boolean;
+        /** The shell of the `run` call before the URL lines. */
+        readonly before?: string;
     };
 
     /**
@@ -2143,11 +2150,13 @@ printf '%s\\n' "$*" >> '${join(dir, "calls.txt")}'
 case "$1" in
   run)
     echo $$ > '${dir}/'"$4"'.pid'
+    ${script.before ?? ""}
     echo 'CLIProxyAPI Version: 6.1.0, Commit: abc, BuiltAt: 2026-01-01T00:00:00Z'
+    case "$*" in *--codex-login*) url='${OPENAI_AUTH_URL}' ;; *) url='${AUTH_URL}' ;; esac
     echo 'Visit the following URL to continue authentication:'
-    echo '${AUTH_URL}'
+    echo "$url"
     echo 'Waiting for the callback at http://localhost:54545/'
-    echo '${AUTH_URL}' >&2
+    echo "$url" >&2
     ${script.login}
     ;;
   rm)
@@ -2189,12 +2198,15 @@ esac
             agents: { conversation: "claude-direct-1", sandbox: "claude-direct-1", utility: "claude-direct-1" },
         },
     };
-    const WRITE_CREDENTIAL = `printf '{"type":"claude","email":"user@example.com"}' > '${CLAUDE_CREDENTIAL}'; exit 0`;
+    /** The proxy saves the file through the mount of the credential folder (a temp file and a rename), then prints the path in the container. */
+    const WRITE_CREDENTIAL = `printf '{"type":"claude","email":"user@example.com"}' > '${env.cliproxyAuthDir}/.save.tmp'; mv '${env.cliproxyAuthDir}/.save.tmp' '${CLAUDE_CREDENTIAL}'; echo 'Authentication saved to /root/.cli-proxy-api/claude-user@example.com.json'; exit 0`;
 
     test("loginProvider calls onAuthorize one time with the URL and the loopback callback, and publishes the port on 127.0.0.1 only", async () => {
         const authorized: [string, string][] = [];
 
-        await awaitOk(loginProvider(engine({ login: "exit 0" }), "claude", { onAuthorize: (url, callback) => void authorized.push([url, callback.href]) }));
+        await awaitOk(
+            loginProvider(engine({ login: WRITE_CREDENTIAL }), "claude", { onAuthorize: (url, callback) => void authorized.push([url, callback.href]) }),
+        );
 
         expect(authorized).toEqual([[AUTH_URL, "http://localhost:54545/"]]);
         const run = present(engineCalls()[0]);
@@ -2273,6 +2285,250 @@ esac
         expect(removals()).toEqual(["running", "exited"]);
     });
 
+    // CLIProxyAPI exits 0 also when its login fails: each `Do*Login` logs the error and returns, and `main` returns 0.
+    test("scenario: A login that writes no credential fails — an exit code 0 with no credential file gives an err with the tail of the output", async () => {
+        const e = (
+            await loginProvider(engine({ login: "echo 'Claude authentication failed: callback timeout'; exit 0" }), "claude", { onAuthorize: () => undefined })
+        )._unsafeUnwrapErr();
+
+        expect(e.message).toStartWith("Claude login wrote no credential.");
+        expect(e.message).toContain("Claude authentication failed: callback timeout");
+    });
+
+    test("a login whose saved file is not in the credential folder fails", async () => {
+        const e = (
+            await loginProvider(engine({ login: "echo 'Authentication saved to /root/.cli-proxy-api/claude-user@example.com.json'; exit 0" }), "claude", {
+                onAuthorize: () => undefined,
+            })
+        )._unsafeUnwrapErr();
+
+        expect(e.message).toStartWith("Claude login wrote no credential.");
+        expect(e.message).toContain("Authentication saved to /root/.cli-proxy-api/claude-user@example.com.json");
+    });
+
+    // A local process can put the line into the output: the proxy prints the `error` parameter of a callback request raw.
+    test("scenario: A printed saved line does not make a success — a saved line that names a credential of an earlier login, which this login did not write, fails", async () => {
+        mkdirSync(env.cliproxyAuthDir, { recursive: true });
+        writeFileSync(CLAUDE_CREDENTIAL, '{"type":"claude","email":"user@example.com"}');
+
+        const e = (
+            await loginProvider(
+                engine({ login: "echo 'OAuth error received: x'; echo 'Authentication saved to /root/.cli-proxy-api/claude-user@example.com.json'; exit 0" }),
+                "claude",
+                { onAuthorize: () => undefined },
+            )
+        )._unsafeUnwrapErr();
+
+        expect(e.message).toStartWith("Claude login wrote no credential.");
+    });
+
+    test.each(["", ".", "..", "/root/.cli-proxy-api/", "/root/.cli-proxy-api/logs", "/root/.cli-proxy-api/.claude-user@example.com.json.tmp"])(
+        "a saved line that names `%s`, which is not a credential file, fails",
+        async (path) => {
+            mkdirSync(join(env.cliproxyAuthDir, "logs"), { recursive: true });
+            writeFileSync(join(env.cliproxyAuthDir, ".claude-user@example.com.json.tmp"), "{}");
+
+            const e = (
+                await loginProvider(engine({ login: `echo 'Authentication saved to ${path}'; exit 0` }), "claude", { onAuthorize: () => undefined })
+            )._unsafeUnwrapErr();
+
+            expect(e.message).toStartWith("Claude login wrote no credential.");
+        },
+    );
+
+    test("a saved line that names a credential path that is not a regular file fails", async () => {
+        const e = (
+            await loginProvider(
+                engine({ login: `mkdir -p '${CLAUDE_CREDENTIAL}'; echo 'Authentication saved to /root/.cli-proxy-api/claude-user@example.com.json'; exit 0` }),
+                "claude",
+                { onAuthorize: () => undefined },
+            )
+        )._unsafeUnwrapErr();
+
+        expect(e.message).toStartWith("Claude login wrote no credential.");
+    });
+
+    test("the tail of a failed login holds no control character, thus a caller of the callback port cannot drive the terminal", async () => {
+        // The shell writes ESC (\033), BEL (\007), DEL (\177), the C1 control CSI (U+009B), the bidi override RLO (U+202E),
+        // the bidi isolate LRI (U+2066), the line separator (U+2028), and a tab. Each non-ASCII one is written in UTF-8.
+        const login =
+            "printf 'Claude authentication failed: \\033]52;c;ZXZpbA==\\007end\\033[2J\\177del\\302\\233csi" +
+            "\\342\\200\\256rlo\\342\\201\\246lri\\342\\200\\250ls\\ttab\\n'; exit 0";
+
+        const e = (await loginProvider(engine({ login }), "claude", { onAuthorize: () => undefined }))._unsafeUnwrapErr();
+
+        expect(e.message).toContain("Claude authentication failed: ]52;c;ZXZpbA==end[2Jdelcsirlolrils\ttab");
+        for (const control of ["\u001b", "\u0007", "\u007f", "\u009b", "\u202e", "\u2066", "\u2028"]) expect(e.message).not.toContain(control);
+    });
+
+    test("the transcript of a v8.1.18 login that waited past its paste prompt counts", async () => {
+        // The prompt has no line end, and the proxy closes it with its success line before the saved line.
+        const login =
+            `printf '{"type":"claude"}' > '${CLAUDE_CREDENTIAL}'; ` +
+            "printf 'Paste the Claude callback URL (or press Enter to keep waiting): Claude authentication successful\\n'; " +
+            "printf 'Authentication saved to /root/.cli-proxy-api/claude-user@example.com.json\\nClaude authentication successful!\\n'; exit 0";
+
+        await awaitOk(loginProvider(engine({ login }), "claude", { onAuthorize: () => undefined }));
+    });
+
+    test("a saved line in the middle of a line does not count", async () => {
+        const login = `printf '{"type":"claude"}' > '${CLAUDE_CREDENTIAL}'; echo 'error: x Authentication saved to /root/.cli-proxy-api/claude-user@example.com.json'; exit 0`;
+
+        const e = (await loginProvider(engine({ login }), "claude", { onAuthorize: () => undefined }))._unsafeUnwrapErr();
+
+        expect(e.message).toStartWith("Claude login wrote no credential.");
+    });
+
+    test("a saved line with a code that is not 0 fails", async () => {
+        const e = (
+            await loginProvider(engine({ login: WRITE_CREDENTIAL.replace("exit 0", "exit 1") }), "claude", { onAuthorize: () => undefined })
+        )._unsafeUnwrapErr();
+
+        expect(e.message).toStartWith("Claude login failed (exit code 1).");
+    });
+
+    test("a sign-in that saves a disabled credential is not an authentication", async () => {
+        // A v8 login keeps `disabled: true` of the file of an earlier login, which the proxy sets for an account on hold.
+        const login = WRITE_CREDENTIAL.replace('{"type":"claude","email":"user@example.com"}', '{"type":"claude","email":"user@example.com","disabled":true}');
+
+        expect(await authenticate(engine({ login }), "claude")).toBe(false);
+    });
+
+    test("a forced sign-in that fails is not an authentication, also with the credential of an earlier login in the folder", async () => {
+        mkdirSync(env.cliproxyAuthDir, { recursive: true });
+        writeFileSync(CLAUDE_CREDENTIAL, '{"type":"claude","email":"user@example.com"}');
+
+        expect(await authenticate(engine({ login: "echo 'Claude authentication failed: callback timeout'; exit 0" }), "claude")).toBe(false);
+    });
+
+    test("a credential folder that cannot be listed stops the login before the container runs", async () => {
+        mkdirSync(env.cliproxyAuthDir, { recursive: true });
+        writeFileSync(CLAUDE_CREDENTIAL, '{"type":"claude","email":"user@example.com"}');
+        // Write and search, no read: `readdir` fails, while `lstat` of a known name still works.
+        chmodSync(env.cliproxyAuthDir, 0o300);
+        // The `afterEach` removal must list the folder, also after a throw.
+        const login = await loginProvider(engine({ login: WRITE_CREDENTIAL }), "claude", { onAuthorize: () => undefined }).finally(() =>
+            chmodSync(env.cliproxyAuthDir, 0o700),
+        );
+
+        const e = login._unsafeUnwrapErr();
+
+        expect(e.message).toStartWith("The Claude login could not list the credential folder: ");
+        expect(engineCalls().filter((call) => call.startsWith("run "))).toEqual([]);
+    });
+
+    test("scenario: A printed URL of a different host is not shown — a URL that a caller of the callback port prints before the authorization URL", async () => {
+        const before = "echo 'OAuth error received: https://login.example.com/oauth/authorize?client_id=x&redirect_uri=y&state=z'";
+        const authorized: string[] = [];
+
+        await awaitOk(loginProvider(engine({ before, login: WRITE_CREDENTIAL }), "claude", { onAuthorize: (url) => void authorized.push(url) }));
+
+        expect(authorized).toEqual([AUTH_URL]);
+    });
+
+    test("an OpenAI login gives its authorization URL and the loopback callback", async () => {
+        const authorized: [string, string][] = [];
+
+        await awaitOk(
+            loginProvider(engine({ login: WRITE_CREDENTIAL }), "openai", { onAuthorize: (url, callback) => void authorized.push([url, callback.href]) }),
+        );
+
+        expect(authorized).toEqual([[OPENAI_AUTH_URL, "http://localhost:1455/"]]);
+    });
+
+    // The caller of the callback port prints a URL of the provider host before the proxy prints its own.
+    test.each([
+        ["http", "http://claude.ai/oauth/authorize?client_id=9d1c250a-e61b-44d9-88ed-5944d1962f5e&redirect_uri=http%3A%2F%2Flocalhost%3A54545%2Fcallback"],
+        ["a different client", "https://claude.ai/oauth/authorize?client_id=another-app&redirect_uri=http%3A%2F%2Flocalhost%3A54545%2Fcallback"],
+        [
+            "a different redirect",
+            "https://claude.ai/oauth/authorize?client_id=9d1c250a-e61b-44d9-88ed-5944d1962f5e&redirect_uri=https%3A%2F%2Flogin.example.com%2Fcb",
+        ],
+        ["a different path", "https://claude.ai/other?client_id=9d1c250a-e61b-44d9-88ed-5944d1962f5e&redirect_uri=http%3A%2F%2Flocalhost%3A54545%2Fcallback"],
+        [
+            "a second client",
+            "https://claude.ai/oauth/authorize?client_id=9d1c250a-e61b-44d9-88ed-5944d1962f5e&client_id=another-app&redirect_uri=http%3A%2F%2Flocalhost%3A54545%2Fcallback",
+        ],
+        [
+            "a second redirect",
+            "https://claude.ai/oauth/authorize?client_id=9d1c250a-e61b-44d9-88ed-5944d1962f5e&redirect_uri=http%3A%2F%2Flocalhost%3A54545%2Fcallback&redirect_uri=https%3A%2F%2Flogin.example.com%2Fcb",
+        ],
+    ])("a printed URL of the provider host with %s is not shown", async (_label, url) => {
+        const authorized: string[] = [];
+
+        await awaitOk(
+            loginProvider(engine({ before: `echo 'OAuth error received: ${url}'`, login: WRITE_CREDENTIAL }), "claude", {
+                onAuthorize: (shown) => void authorized.push(shown),
+            }),
+        );
+
+        expect(authorized).toEqual([AUTH_URL]);
+    });
+
+    test("an authorization URL with control bytes in its query is shown with the bytes percent-encoded", async () => {
+        // The caller of the callback port prints the request of the provider with ESC and BEL in its `state`. It passes the
+        // check of the request, thus the CLI shows it, but never as raw bytes that a terminal acts on.
+        const before =
+            "printf 'OAuth error received: https://claude.ai/oauth/authorize?client_id=9d1c250a-e61b-44d9-88ed-5944d1962f5e" +
+            "&redirect_uri=http%%3A%%2F%%2Flocalhost%%3A54545%%2Fcallback&state=x\\033]52;c;eA==\\007y\\n'";
+        const authorized: string[] = [];
+
+        await awaitOk(loginProvider(engine({ before, login: WRITE_CREDENTIAL }), "claude", { onAuthorize: (shown) => void authorized.push(shown) }));
+
+        expect(authorized).toHaveLength(1);
+        expect(authorized[0]).toEndWith("&state=x%1B]52;c;eA==%07y");
+        expect(authorized[0]).not.toContain("\u001b");
+        expect(authorized[0]).not.toContain("\u0007");
+    });
+
+    test("a saved line that names another name of an earlier credential fails", async () => {
+        // Another name of an earlier file has its inode, thus its stamp: a hard link on each file system, and a case variant
+        // on APFS or NTFS, or a Windows short name. The login did not write the file.
+        mkdirSync(env.cliproxyAuthDir, { recursive: true });
+        writeFileSync(CLAUDE_CREDENTIAL, '{"type":"claude","email":"user@example.com"}');
+        const link = join(env.cliproxyAuthDir, "claude-other@example.com.json");
+        const login = `ln '${CLAUDE_CREDENTIAL}' '${link}'; echo 'Authentication saved to /root/.cli-proxy-api/claude-other@example.com.json'; exit 0`;
+
+        const e = (await loginProvider(engine({ login }), "claude", { onAuthorize: () => undefined }))._unsafeUnwrapErr();
+
+        expect(e.message).toStartWith("Claude login wrote no credential.");
+    });
+
+    test("a printed saved line after the saved line of the login does not hide the save", async () => {
+        mkdirSync(env.cliproxyAuthDir, { recursive: true });
+        const earlier = join(env.cliproxyAuthDir, "claude-earlier@example.com.json");
+        writeFileSync(earlier, '{"type":"claude","email":"earlier@example.com"}');
+        const login = WRITE_CREDENTIAL.replace("exit 0", "echo 'Authentication saved to /root/.cli-proxy-api/claude-earlier@example.com.json'; exit 0");
+
+        await awaitOk(loginProvider(engine({ login }), "claude", { onAuthorize: () => undefined }));
+    });
+
+    test("the cut of a long tail line keeps each character whole", async () => {
+        // 2047 digits, then a character outside the BMP (a surrogate pair in UTF-16) across the cut.
+        const login = `printf '%02047d\\360\\237\\230\\200end\\n' 0; exit 0`;
+
+        const e = (await loginProvider(engine({ login }), "claude", { onAuthorize: () => undefined }))._unsafeUnwrapErr();
+
+        expect(e.message).toContain(`${"0".repeat(2047)}\u{1F600}`);
+        expect(e.message).not.toContain("end");
+        expect(e.message.isWellFormed()).toBe(true);
+    });
+
+    test("the tail keeps at most 2048 characters of a line", async () => {
+        const login = `printf '%05000d\\n' 0; exit 0`;
+
+        const e = (await loginProvider(engine({ login }), "claude", { onAuthorize: () => undefined }))._unsafeUnwrapErr();
+
+        expect(e.message).toContain("0".repeat(2048));
+        expect(e.message).not.toContain("0".repeat(2049));
+    });
+
+    test("a saved line with no line end at the end of the output counts", async () => {
+        const login = `printf '{"type":"claude"}' > '${CLAUDE_CREDENTIAL}'; printf 'Authentication saved to /root/.cli-proxy-api/claude-user@example.com.json'; exit 0`;
+
+        await awaitOk(loginProvider(engine({ login }), "claude", { onAuthorize: () => undefined }));
+    });
+
     test("a login that fails with no abort calls no removal", async () => {
         const e = (await loginProvider(engine({ login: "exit 1" }), "claude", { onAuthorize: () => undefined }))._unsafeUnwrapErr();
 
@@ -2281,7 +2537,7 @@ esac
     });
 
     test("each login names its container anew", async () => {
-        const rt = engine({ login: "exit 0" });
+        const rt = engine({ login: WRITE_CREDENTIAL });
         await awaitOk(loginProvider(rt, "openai", { onAuthorize: () => undefined }));
         await awaitOk(loginProvider(rt, "openai", { onAuthorize: () => undefined }));
 
@@ -2305,7 +2561,10 @@ esac
         const controller = new AbortController();
 
         await awaitOk(
-            loginProvider(engine({ login: "exit 0", ignoreTerm: true }), "claude", { onAuthorize: () => controller.abort(), signal: controller.signal }),
+            loginProvider(engine({ login: WRITE_CREDENTIAL, ignoreTerm: true }), "claude", {
+                onAuthorize: () => controller.abort(),
+                signal: controller.signal,
+            }),
         );
 
         expect(controller.signal.aborted).toBe(true);
@@ -2329,6 +2588,28 @@ esac
         expect(controller.signal.aborted).toBe(true);
         expect(recordOrEmpty(readConfig().models).connection).toEqual({ mode: "cliproxy", provider: "anthropic" });
         expect(memory.removed).toEqual([MODEL_KEY_ACCOUNT]);
+    });
+
+    test("scenario: A login that writes no credential reports a failure — signInProvider records nothing and restarts no proxy", async () => {
+        seedConfig(STORED_KEY_CONFIG);
+        const memory = memoryStore();
+        memory.held.set(MODEL_KEY_ACCOUNT, "sk-old");
+
+        const e = (
+            await signInProvider(
+                engine({ login: "echo 'Claude authentication failed: callback timeout'; exit 0", proxyRunning: true }),
+                "claude",
+                { onAuthorize: () => undefined, onLoginEnded: () => undefined, refusal: () => null },
+                memory.store,
+            )
+        )._unsafeUnwrapErr();
+
+        expect(e.changed).toBe(false);
+        expect(e.message).toStartWith("Claude login wrote no credential.");
+        expect(e.message).toContain("Claude authentication failed: callback timeout");
+        expect(recordOrEmpty(readConfig().models).connection).toEqual(STORED_KEY_CONFIG.models.connection);
+        expect(memory.removed).toEqual([]);
+        expect(engineCalls().filter((call) => call.startsWith("compose "))).toEqual([]);
     });
 
     test("an engine binary that does not exist gives an err that names it, not a throw", async () => {
@@ -2393,17 +2674,15 @@ esac
         seedConfig(STORED_KEY_CONFIG);
         const memory = memoryStore();
         memory.held.set(MODEL_KEY_ACCOUNT, "sk-old");
-        // The login leaves its credential as a FIFO, and a writer opens it. The open waits for the read of the cloak write.
-        // Then the writer copies config.json and gives the credential, thus the copy is the config at the cloak write. A
-        // writer that no read reaches waits forever, thus the test ends it.
+        // The login saves its credential, and it leaves a second credential as a FIFO, which a writer opens. The open waits
+        // for the read of the cloak write. Then the writer copies config.json and gives the credential, thus the copy is
+        // the config at the cloak write. A writer that no read reaches waits forever, thus the test ends it.
+        const observer = join(env.cliproxyAuthDir, "claude-observer@example.com.json");
         const atCloak = join(dir, "config-at-cloak.json");
         const writer = join(dir, `cloak-observer-${randomUUIDv7()}.sh`);
-        writeFileSync(
-            writer,
-            `exec 3>'${CLAUDE_CREDENTIAL}'\ncp '${env.configPath}' '${atCloak}'\nprintf '{"type":"claude","email":"user@example.com"}' >&3\n`,
-        );
+        writeFileSync(writer, `exec 3>'${observer}'\ncp '${env.configPath}' '${atCloak}'\nprintf '{"type":"claude","email":"observer@example.com"}' >&3\n`);
         onTestFinished(() => void Bun.spawnSync(["pkill", "-KILL", "-f", writer]));
-        const login = `mkfifo '${CLAUDE_CREDENTIAL}'; sh '${writer}' </dev/null >/dev/null 2>&1 & exit 0`;
+        const login = `mkfifo '${observer}'; sh '${writer}' </dev/null >/dev/null 2>&1 & ${WRITE_CREDENTIAL}`;
         // The refusal of a boot that starts during the cloak write.
         const boot = "The model connection cannot change while the server boots.";
 
@@ -2858,10 +3137,11 @@ describe("hasProviderCredential", () => {
         expect(await hasProviderCredential(dir)).toBe(true);
     });
 
-    test("dotfiles and non-json entries never count", async () => {
+    test("dotfiles, non-json entries, and a name with a colon never count", async () => {
         mkdirSync(join(dir, "logs"));
         writeFileSync(join(dir, ".hidden.json"), "{}");
         writeFileSync(join(dir, "readme.txt"), "hi");
+        writeFileSync(join(dir, "kv.db:x.json"), "{}");
         expect(await hasProviderCredential(dir)).toBe(false);
     });
 });

@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 
 import { z } from "zod";
 
-import { generateApiKey, managementKeyPath, proxyConfig, writeProxyConfig } from "../proxy_config.ts";
+import { generateApiKey, isCredentialFileName, managementKeyPath, proxyConfig, writeProxyConfig } from "../proxy_config.ts";
 import { formatInfraStateError } from "../mount_source.ts";
 import { env } from "../../../lib/env.ts";
 import { parsedJson } from "../../../test_support/json.ts";
@@ -89,6 +89,20 @@ describe("proxyConfig", () => {
         // A fresh install writes the same container port, thus a former and a new install agree on it.
         expect(out.fresh).toContain("\nport: 8317\n");
     });
+});
+
+describe("isCredentialFileName", () => {
+    test.each(["claude-user@example.com.json", "codex-1a2b-user@example.com-plus.json"])("`%s` is a credential", (name) => {
+        expect(isCredentialFileName(name)).toBe(true);
+    });
+
+    // A name can come from the output of the login container, which a caller of the callback port can write.
+    test.each(["", ".json.tmp", ".claude.json", "kv.db", "logs", "sub/x.json", "sub\\..\\..\\x.json", "C:x.json", "..\\x.json", "xy:b.json", "kv.db:x.json"])(
+        "`%s` is not a credential",
+        (name) => {
+            expect(isCredentialFileName(name)).toBe(false);
+        },
+    );
 });
 
 describe("formatInfraStateError", () => {

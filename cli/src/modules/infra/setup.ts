@@ -1,7 +1,7 @@
-import { access, constants as fsConstants, opendir, readdir, readFile, realpath, stat, statfs } from "node:fs/promises";
+import { access, constants as fsConstants, lstat, opendir, readdir, readFile, realpath, stat, statfs } from "node:fs/promises";
 import { mkdirSync, readFileSync, rmSync, writeFileSync, type StatsFs } from "node:fs";
 import { homedir, userInfo } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, posix, resolve } from "node:path";
 import type { Writable } from "node:stream";
 
 import pkg from "../../../package.json";
@@ -65,6 +65,7 @@ import type { ModelList } from "../../api/machine.ts";
 import type { ConnectionModelsBody, DirectConnectionBody, DirectCredentialBody } from "../../api/setup.ts";
 import { createCredentialStore, MODEL_KEY_ACCOUNT, modelKeySourceOpts, modelKeyValue } from "../customization/credentials.ts";
 import type { SecretStore } from "../customization/secret_store.ts";
+import { errnoCode } from "../../lib/fs.ts";
 import { getLogger } from "../../lib/log.ts";
 import { acceptPastedCallbacks, deliverCallback, pasteCallbackHint } from "../../lib/oauth_callback.ts";
 import { isWsl, noDisplayReason, sshForwardCommand, type DisplayFacts } from "../../lib/open_external.ts";
@@ -112,7 +113,7 @@ import {
     PROXY_IMAGE,
     type ConnectionMode,
 } from "./compose.ts";
-import { enforceClaudeCloak, writeProxyConfig } from "./proxy_config.ts";
+import { enforceClaudeCloak, isCredentialFileName, writeProxyConfig } from "./proxy_config.ts";
 import { formatInfraStateError } from "./mount_source.ts";
 import { readCredentialVerdict } from "./credential_state.ts";
 import { answerOf, describeSetupAnswersError, isBatchRun, isVendorSlug, loadSetupAnswers, type SetupAnswerFlags, type SetupAnswers } from "./setup_answers.ts";
@@ -915,7 +916,7 @@ export async function setup(options: SetupOptions): Promise<void> {
                 } else {
                     const authed = await authenticate(rt, provider);
                     if (!authed) {
-                        log.warn("No provider authenticated yet — re-run `inflexa setup` to sign in.");
+                        log.warn("The provider sign-in did not complete — re-run `inflexa setup` to sign in.");
                     } else {
                         // A proxy left running by an earlier launch keeps serving whatever credentials
                         // it loaded at boot — host writes to the mounted auth dir never reach its file
@@ -3201,7 +3202,7 @@ export type ProviderCredentials = {
 export async function readProviderCredentials(dir: string, kind: OAuthAccountKind | undefined): Promise<ProviderCredentials> {
     // A missing/unreadable dir is the ordinary never-logged-in state — in-band absence, not an error.
     const names = await readdir(dir).then(
-        (entries) => entries.filter((name) => !name.startsWith(".") && name.endsWith(".json")).sort(),
+        (entries) => entries.filter(isCredentialFileName).sort(),
         () => [],
     );
     let present = false;
@@ -3257,8 +3258,115 @@ function holdsPort(output: string, port: number): boolean {
     return false;
 }
 
+/**
+ * The value of `name` when the query holds it exactly one time, else `null`. A server can read a repeated parameter as
+ * its last value, and `get` gives the first, thus a repeated client id or redirect is no authorization request.
+ */
+function onlyValue(params: URLSearchParams, name: string): string | null {
+    const values = params.getAll(name);
+    return values.length === 1 ? (values[0] ?? null) : null;
+}
+
+/** Whether `text` is the authorization request of `kind` (the `authorize` of {@link OAUTH_ACCOUNTS}). */
+function isAuthorizeUrl(text: string, kind: OAuthAccountKind): boolean {
+    if (!URL.canParse(text)) return false;
+    const url = new URL(text);
+    const account = OAUTH_ACCOUNTS[kind];
+    return (
+        `${url.origin}${url.pathname}` === account.authorize.endpoint &&
+        onlyValue(url.searchParams, "client_id") === account.authorize.clientId &&
+        onlyValue(url.searchParams, "redirect_uri") === `http://localhost:${account.callbackPort}${account.authorize.redirectPath}`
+    );
+}
+
 /** The last lines of the output of the login container that a failed login prints. The rest stays out of the terminal. */
 const LOGIN_OUTPUT_TAIL_LINES = 40;
+
+/** The characters (code points) that the tail keeps of one line. A caller of the callback port sets the length of a line. */
+const LOGIN_OUTPUT_LINE_CHARS = 2048;
+
+/**
+ * The saved lines that the login core keeps, the last ones. The proxy prints one; a caller of the callback port can
+ * print more, and each kept one costs one `lstat` after the exit.
+ */
+const LOGIN_SAVED_LINES = 16;
+
+/**
+ * The start of the line that each login of the proxy prints when it saved a credential, followed by the path of the
+ * file in the container (`Authentication saved to /root/.cli-proxy-api/<name>.json`). A failed
+ * login prints no such line and exits 0 all the same.
+ */
+const SAVED_CREDENTIAL_LINE = "Authentication saved to ";
+
+// oxlint-disable-next-line eslint-js/no-restricted-syntax -- Matches one character of the Unicode general category Cf (format): the bidi marks, overrides, and isolates, the zero-width characters, and the tag characters. A string form must list each code point of the category, and the category grows with each Unicode version.
+const FORMAT_CHARACTER = /^\p{Cf}$/u;
+
+/**
+ * `line` as the tail keeps it: each control character removed (C0 but the tab, DEL, and C1), each format character
+ * (bidi marks and overrides, zero-width characters) and line separator removed, and at most
+ * {@link LOGIN_OUTPUT_LINE_CHARS} whole characters. The tail of the output reaches the terminal and the GUI, and a
+ * caller of the callback port can put bytes into it through the `error` parameter, which the proxy prints raw. A
+ * terminal acts on ESC, BEL, and a C1 control such as CSI, and a bidi override changes the order of the text.
+ */
+function tailLine(line: string): string {
+    let kept = "";
+    let count = 0;
+    for (const char of line) {
+        if (count === LOGIN_OUTPUT_LINE_CHARS) break;
+        const code = char.codePointAt(0) ?? 0;
+        if (code !== 0x09 && (code < 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f))) continue;
+        if (code === 0x2028 || code === 0x2029 || FORMAT_CHARACTER.test(char)) continue;
+        kept += char;
+        count += 1;
+    }
+    return kept;
+}
+
+/**
+ * The stamp of each credential file in `dir`. The proxy saves a credential through a temp file and a rename, thus a
+ * save gives the file a new stamp, and a file that no save touched keeps its stamp. `lstat` reads the stamp also of a
+ * file that a rootful engine owns as root with mode 0600, which the host user cannot read.
+ */
+async function credentialStamps(dir: string): Promise<Result<Set<string>, string>> {
+    // Each read that fails is an err, never an empty entry: a stamp that is absent reads as "new", which would turn the
+    // check into "a file of that name exists".
+    const names = await ResultAsync.fromPromise(readdir(dir), messageOf);
+    if (names.isErr()) return err(names.error);
+    const stamps = new Set<string>();
+    for (const name of names.value) {
+        if (!isCredentialFileName(name)) continue;
+        const info = await ResultAsync.fromPromise(lstat(join(dir, name)), (cause) => cause);
+        // A file that the serving proxy removed between the two reads has no stamp, which is correct.
+        if (info.isErr() && errnoCode(info.error) === "ENOENT") continue;
+        if (info.isErr()) return err(messageOf(info.error));
+        stamps.add(stampOf(info.value));
+    }
+    return ok(stamps);
+}
+
+function stampOf(info: { ino: number; mtimeMs: number; size: number }): string {
+    return `${info.ino}:${info.mtimeMs}:${info.size}`;
+}
+
+/**
+ * Whether the login saved the credential that its output names: a credential file name, a regular file in the
+ * credential dir, and a stamp that no file had before the login. The line alone is no proof: the callback port is open
+ * to each local process, and the proxy prints the `error` parameter of a callback request raw, thus a caller can put the
+ * line into the output. A caller that cannot write the credential dir cannot make a new stamp. The stamp is compared
+ * with each stamp of before, not with the one of the same spelling: on a file system that ignores case (APFS, NTFS), or
+ * through a Windows short name, a different spelling opens an earlier file, which keeps its inode.
+ */
+async function savedByLogin(name: string, before: ReadonlySet<string>): Promise<boolean> {
+    if (!isCredentialFileName(name)) return false;
+    const info = await lstat(join(env.cliproxyAuthDir, name)).catch(() => null);
+    return info !== null && info.isFile() && !before.has(stampOf(info));
+}
+
+/** Whether one of `names` is a credential that the login saved ({@link savedByLogin}). */
+async function anySavedByLogin(names: readonly string[], before: ReadonlySet<string>): Promise<boolean> {
+    for (const name of names) if (await savedByLogin(name, before)) return true;
+    return false;
+}
 
 /**
  * The message of a login container that exited with `code`, with the tail of its output. A callback port that a
@@ -3267,7 +3375,8 @@ const LOGIN_OUTPUT_TAIL_LINES = 40;
  */
 export function describeLoginFailure(label: string, code: number, output: readonly string[], port: number): string {
     const tail = output.slice(-LOGIN_OUTPUT_TAIL_LINES).join("\n").trim();
-    const lines = [`${label} login failed (exit code ${code}).`];
+    // The proxy exits 0 also when its login fails, thus an exit 0 here is a login that saved no credential.
+    const lines = [code === 0 ? `${label} login wrote no credential.` : `${label} login failed (exit code ${code}).`];
     if (isPortInUse(tail)) {
         lines.push(
             `The callback port ${port} is in use on this machine. Stop the process that holds it (\`lsof -i :${port}\` shows it), or an old login container (\`docker ps\`), then retry.`,
@@ -3300,7 +3409,11 @@ export function providerCallbackUrl(provider: OAuthAccountKind): URL {
  * Run the proxy's OAuth flow in a throwaway container, with no terminal output: the login core of `inflexa setup`,
  * `inflexa up`, and the sign-in route of the server. Pipes stdout/stderr to extract the auth URL (no `-t` — the
  * `--no-browser` mode doesn't need a PTY, it just prints a URL and waits for the HTTP callback on the published
- * port). Gives ok only for exit code 0, thus a caller records the provider fact only on a real success.
+ * port). Gives ok only for a real success, thus a caller records the provider fact only then: the proxy exits 0 also
+ * when its login fails (each `Do*Login` logs the error and returns), so the success is an exit 0 whose output names
+ * the credential file that it saved ({@link SAVED_CREDENTIAL_LINE}), and that file is new or changed
+ * ({@link savedByLogin}). The line ties the change to this container: the serving proxy also changes the folder when
+ * it refreshes a credential.
  *
  * The container gets no stdin. The vendor reads a pasted URL from its own stdin after 15 s, but its prompt has no
  * line end, and two readers of one terminal take turns at random. The caller delivers a paste to the published port.
@@ -3316,6 +3429,8 @@ export async function loginProvider(rt: ContainerRuntime, provider: OAuthAccount
     // already provisioned pays only a re-stat.
     const provisioned = await writeProxyConfig();
     if (provisioned.isErr()) return err({ message: formatInfraStateError(provisioned.error) });
+    const before = await credentialStamps(env.cliproxyAuthDir);
+    if (before.isErr()) return err({ message: `The ${OAUTH_ACCOUNTS[provider].label} login could not list the credential folder: ${before.error}` });
 
     const port = OAUTH_ACCOUNTS[provider].callbackPort;
     // Loopback-only: publish the OAuth callback port where only this host can reach it, never the LAN. A remote/SSH
@@ -3363,8 +3478,18 @@ export async function loginProvider(rt: ContainerRuntime, provider: OAuthAccount
     const urlPattern = /https?:\/\/[^\s"'<>]+/g;
     // An object, not a `let`: `scanStream` sets it across awaits, and control-flow analysis would narrow a bare
     // `let` back to its first value at the reads below.
-    const shown = { url: false };
+    // Each saved line counts, not only the last one: a caller of the callback port can print a line after the real one.
+    const seen: { url: boolean; savedFiles: string[] } = { url: false, savedFiles: [] };
     const output: string[] = [];
+
+    function readLine(line: string): void {
+        output.push(tailLine(line));
+        if (output.length > LOGIN_OUTPUT_TAIL_LINES) output.shift();
+        if (line.startsWith(SAVED_CREDENTIAL_LINE)) {
+            seen.savedFiles.push(posix.basename(line.slice(SAVED_CREDENTIAL_LINE.length).trim()));
+            if (seen.savedFiles.length > LOGIN_SAVED_LINES) seen.savedFiles.shift();
+        }
+    }
 
     async function scanStream(stream: ReadableStream<Uint8Array>): Promise<void> {
         const reader = stream.getReader();
@@ -3377,16 +3502,17 @@ export async function loginProvider(rt: ContainerRuntime, provider: OAuthAccount
             const lines = buffer.split("\n");
             buffer = lines.pop() ?? "";
             for (const line of lines) {
-                output.push(line);
-                if (output.length > LOGIN_OUTPUT_TAIL_LINES) output.shift();
-                if (shown.url) continue;
-                const authUrl = line.match(urlPattern)?.findLast((url) => url.length > 40 && !url.includes("BuiltAt"));
+                readLine(line);
+                if (seen.url) continue;
+                const authUrl = line.match(urlPattern)?.findLast((url) => isAuthorizeUrl(url, provider));
                 if (authUrl === undefined) continue;
-                shown.url = true;
-                await opts.onAuthorize(authUrl, providerCallbackUrl(provider));
+                seen.url = true;
+                // The parsed form, not the printed bytes: `href` percent-encodes each control byte and each character
+                // outside ASCII, which a caller of the callback port can put into the query of a URL that passes the check.
+                await opts.onAuthorize(new URL(authUrl).href, providerCallbackUrl(provider));
             }
         }
-        if (buffer !== "") output.push(buffer);
+        if (buffer !== "") readLine(buffer);
     }
 
     const scanPromise = Promise.all([scanStream(proc.stdout), scanStream(proc.stderr)]);
@@ -3398,7 +3524,7 @@ export async function loginProvider(rt: ContainerRuntime, provider: OAuthAccount
     if (code !== 0 && aborted()) await capture(rt, ["rm", "-f", name], { timeoutMs: ENGINE_QUERY_TIMEOUT_MS }).catch(() => undefined);
 
     // Exit code 0 wins over an abort in the same moment: the credential file exists, and the caller must record it.
-    if (code === 0) return ok(undefined);
+    if (code === 0 && (await anySavedByLogin(seen.savedFiles, before.value))) return ok(undefined);
     if (aborted()) return err({ message: `The ${OAUTH_ACCOUNTS[provider].label} login stopped.` });
     return err({ message: describeLoginFailure(OAUTH_ACCOUNTS[provider].label, code, output, port) });
 }
@@ -3554,19 +3680,23 @@ async function chooseProvider(preselected: OAuthAccountKind | undefined): Promis
     return isOAuthAccountKind(chosen) ? chosen : null;
 }
 
-async function authenticate(rt: ContainerRuntime, preselected: OAuthAccountKind | undefined): Promise<boolean> {
+/**
+ * The terminal sign-in of `inflexa setup` and `inflexa up`: the chooser, the login, and the steps after a login that
+ * succeeded. Gives whether a credential is in the folder after it, and false when a chosen login failed.
+ */
+export async function authenticate(rt: ContainerRuntime, preselected: OAuthAccountKind | undefined): Promise<boolean> {
     const chosen = await chooseProvider(preselected);
-    if (chosen) {
-        const loggedIn = await runProviderLogin(rt, chosen);
-        // Record the connection provider fact from the account kind on a successful login. This runs
-        // for both the setup flow and the login of `inflexa up` (ensureProxyReady) — every login
-        // rewrites the slug. A write failure is non-fatal: the OAuth login already succeeded.
-        if (loggedIn) {
-            const finished = await finishProviderLogin(chosen, createCredentialStore());
-            if (finished.cloakProblem !== null) log.warn(`Could not set the Claude cloak mode: ${finished.cloakProblem}`);
-            if (finished.recorded.isErr()) log.warn(`Could not record the model connection provider: ${finished.recorded.error.type}`);
-        }
-    }
+    if (chosen === null) return isAuthenticated();
+    // A failed login is no authentication, also when the credential of an earlier login is still in the folder: the
+    // caller would restart the proxy and probe the old credential again.
+    if (!(await runProviderLogin(rt, chosen))) return false;
+    // Record the connection provider fact from the account kind on a successful login. This runs
+    // for both the setup flow and the login of `inflexa up` (ensureProxyReady) — every login
+    // rewrites the slug. A write failure is non-fatal: the OAuth login already succeeded.
+    const finished = await finishProviderLogin(chosen, createCredentialStore());
+    if (finished.cloakProblem !== null) log.warn(`Could not set the Claude cloak mode: ${finished.cloakProblem}`);
+    if (finished.recorded.isErr()) log.warn(`Could not record the model connection provider: ${finished.recorded.error.type}`);
+    // The saved file can be one that the proxy disables, for example for an account on hold, thus the folder decides.
     return isAuthenticated();
 }
 

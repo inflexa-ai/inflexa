@@ -1,5 +1,5 @@
 import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, posix, win32 } from "node:path";
 
 import { type Result, ok, err } from "neverthrow";
 import { z } from "zod";
@@ -73,6 +73,17 @@ const CLAUDE_CLOAK_MODE = "always";
 const credentialObjectSchema = z.record(z.string(), z.unknown());
 
 /**
+ * Whether `name` in the credential dir is a provider credential: a `*.json` entry with no leading dot. The proxy also
+ * writes a `logs/` subdirectory and a `kv.db` there, and a dot-prefixed name is a half-written temp file. A name with a
+ * separator of either platform or a colon is refused: the login core takes a name from the output of the login
+ * container, which a caller of the callback port can write. A Windows `join` reads `\` and `..` as a path, and a colon
+ * names a drive or an NTFS data stream, which `readdir` never lists.
+ */
+export function isCredentialFileName(name: string): boolean {
+    return !name.startsWith(".") && name.endsWith(".json") && !name.includes(":") && name === posix.basename(name) && name === win32.basename(name);
+}
+
+/**
  * Set `cloak_mode` on every Claude credential file in `dir` that lacks it, and report whether any file
  * changed. A running proxy never sees a host write to the mounted dir, so a `true` means the caller must
  * restart a proxy that is already up. Each file is replaced through a rename because the container
@@ -83,7 +94,7 @@ export async function enforceClaudeCloak(dir: string): Promise<Result<boolean, I
     if (names.isErr()) return err(names.error);
     let changed = false;
     for (const name of names.value) {
-        if (name.startsWith(".") || !name.endsWith(".json")) continue;
+        if (!isCredentialFileName(name)) continue;
         const path = join(dir, name);
         const text = await tryFs(path, () => readFile(path, "utf8"));
         if (text.isErr()) return err(text.error);
