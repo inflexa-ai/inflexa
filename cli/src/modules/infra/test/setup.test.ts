@@ -5759,12 +5759,33 @@ describe("the Postgres steps that setup and the Postgres route share (provisionP
         expect(calls).toEqual(["available"]);
     });
 
-    test("scenario: a port that a different program holds — the step `containers` gives the reason port_in_use", async () => {
-        const refused =
-            "Error response from daemon: driver failed programming external connectivity: Bind for 127.0.0.1:28432 failed: port is already allocated";
+    test.each([
+        ["Docker", "Error response from daemon: driver failed programming external connectivity: Bind for 127.0.0.1:6000 failed: port is already allocated"],
+        ["Docker 28", "Error response from daemon: failed to bind host port for 127.0.0.1:6000:172.18.0.2:5432/tcp: address already in use"],
+        ["Podman rootlessport", "Error: rootlessport listen tcp 127.0.0.1:6000: bind: address already in use"],
+        [
+            "Podman pasta",
+            "Error: pasta failed with exit code 1: Failed to bind port 6000 (Address already in use) for option '-t 127.0.0.1/6000-6000:5432-5432'",
+        ],
+    ])("scenario: a different program holds the Postgres port (%s) — the step `containers` gives port_in_use with the port", async (_, refused) => {
         stack({ call: "up", message: refused });
         const fault = (await provisionPostgresStack(container.runtimes.docker, "cliproxy", CONN, stackOpts()))._unsafeUnwrapErr();
-        expect(fault).toEqual({ step: "containers", message: refused, reason: "port_in_use" });
+        expect(fault).toEqual({ step: "containers", message: refused, reason: { type: "port_in_use", port: 6000 } });
+    });
+
+    test.each([
+        ["the proxy port", "up", "Bind for 127.0.0.1:8318 failed: port is already allocated"],
+        ["a port that starts with the Postgres port", "up", "Bind for 127.0.0.1:60001 failed: port is already allocated"],
+        [
+            "the Postgres port as the port of a different container",
+            "up",
+            "failed to bind host port for 127.0.0.1:28438:172.18.0.3:6000/tcp: address already in use",
+        ],
+        ["the Postgres port in a different step", "pull missing", "Bind for 127.0.0.1:6000 failed: port is already allocated"],
+    ] as const)("a held port gives no reason for %s", async (_, call, refused) => {
+        stack({ call, message: refused });
+        const fault = (await provisionPostgresStack(container.runtimes.docker, "cliproxy", CONN, stackOpts()))._unsafeUnwrapErr();
+        expect(fault.reason).toBeNull();
     });
 
     test.each([

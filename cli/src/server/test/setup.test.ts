@@ -263,6 +263,36 @@ describe("the Postgres job", () => {
         expect(await job).toBe(true);
     });
 
+    test("scenario: a done step `images` gives the size of the images that it pulled, and no size when the total was not known", async () => {
+        const { world, service } = setupMachine();
+        world.selected = runtimes.docker;
+        let total: number | null = 398_458_880;
+        world.stack = (stackOpts) => {
+            stackOpts.onStep("compose_file");
+            stackOpts.onStep("images");
+            stackOpts.onPullProgress({ doneBytes: 0, totalBytes: null });
+            stackOpts.onPullProgress({ doneBytes: 200, totalBytes: total });
+            stackOpts.onStep("containers");
+            return Promise.resolve(ok(undefined));
+        };
+
+        expect(await (await service.startPostgres({}))._unsafeUnwrap()).toBe(true);
+        expect(service.postgresJob()).toMatchObject({
+            state: "succeeded",
+            done: [
+                { id: "settings", startedAt: at(1), endedAt: at(2) },
+                { id: "compose_file", startedAt: at(2), endedAt: at(3) },
+                { id: "images", startedAt: at(3), endedAt: at(4), bytes: 398_458_880 },
+                { id: "containers", startedAt: at(4), endedAt: at(5) },
+            ],
+        });
+
+        total = null;
+        expect(await (await service.startPostgres({}))._unsafeUnwrap()).toBe(true);
+        expect(service.postgresJob()).not.toHaveProperty("done.2.bytes");
+        expect(service.postgresJob()).toHaveProperty("done.2.id", "images");
+    });
+
     test("a failed step ends the job `failed` with the step and the message, and `done` holds only the steps that ended", async () => {
         const { world, service } = setupMachine();
         world.selected = runtimes.docker;
@@ -299,12 +329,12 @@ describe("the Postgres job", () => {
         world.selected = runtimes.docker;
         world.stack = (stackOpts) => {
             stackOpts.onStep("containers");
-            return Promise.resolve(err({ step: "containers", message: "port is already allocated", reason: "port_in_use" }));
+            return Promise.resolve(err({ step: "containers", message: "port is already allocated", reason: { type: "port_in_use", port: 28432 } }));
         };
 
         expect(await (await service.startPostgres({}))._unsafeUnwrap()).toBe(false);
 
-        expect(service.postgresJob()).toMatchObject({ state: "failed", failedStep: "containers", reason: "port_in_use" });
+        expect(service.postgresJob()).toMatchObject({ state: "failed", failedStep: "containers", reason: { type: "port_in_use", port: 28432 } });
     });
 
     test("a job that fails before its compose file keeps `postgres` missing", async () => {

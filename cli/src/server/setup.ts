@@ -100,6 +100,13 @@ export type SetupRefusal = { readonly type: "refused"; readonly message: string 
 /** The step of the Postgres job that failed, and why. */
 type JobFault = { readonly step: PostgresStepId; readonly message: string; readonly reason: PostgresJobReason | null };
 
+/** The step `step` that ended at `endedAt`. A pull of images of a known size gives that size. */
+function stepDone(step: PostgresStepRunning, endedAt: string): PostgresStepDone {
+    const done: PostgresStepDone = { id: step.id, startedAt: step.startedAt, endedAt };
+    const bytes = step.progress?.totalBytes;
+    return bytes === null || bytes === undefined ? done : { ...done, bytes };
+}
+
 /** The setup model of one server process: the gate of the boot, the status reads, and the setup steps. */
 export type SetupService = {
     /**
@@ -181,12 +188,12 @@ export function createSetupService(opts: SetupServiceOpts = DEFAULT_SETUP_SERVIC
         job = running;
         const onStep = (id: PostgresStepRunning["id"]): void => {
             const at = opts.now().toISOString();
-            if (running.step !== null) running.done.push({ id: running.step.id, startedAt: running.step.startedAt, endedAt: at });
+            if (running.step !== null) running.done.push(stepDone(running.step, at));
             running.step = { id, startedAt: at };
         };
         const finish = (fault: JobFault | null): boolean => {
             const at = opts.now().toISOString();
-            const done: PostgresStepDone[] = running.step === null ? running.done : [...running.done, { ...running.step, endedAt: at }];
+            const done: PostgresStepDone[] = running.step === null ? running.done : [...running.done, stepDone(running.step, at)];
             if (fault === null) {
                 job = { state: "succeeded", startedAt, endedAt: at, done };
                 return true;
