@@ -365,10 +365,11 @@ async function fetchAnonymousToken(doFetch: FetchLike): Promise<Result<string, S
     return ok(token);
 }
 
-/** The manifest resolved to its pinned digest and its layer descriptors. */
+/** The manifest resolved to its pinned digest, its layer descriptors, and the sum of their sizes. */
 type ResolvedStoreManifest = {
     readonly manifestDigest: string;
     readonly layers: readonly StoreLayer[];
+    readonly totalBytes: number;
 };
 
 /** A parsed JSON object or array, the two kinds that the manifest checks tell from a scalar or `null`. */
@@ -428,7 +429,18 @@ async function resolveManifest(doFetch: FetchLike, reference: string, token: str
     }
     const layers = readManifestLayers(parsed.value);
     if (layers.isErr()) return err(layers.error);
-    return ok({ manifestDigest, layers: layers.value });
+    return ok({ manifestDigest, layers: layers.value, totalBytes: layers.value.reduce((sum, layer) => sum + layer.size, 0) });
+}
+
+/** The manifest that a download of the store for one architecture reads, with its tag and the token that read it. */
+type LatestStoreManifest = { readonly reference: string; readonly token: string; readonly manifest: ResolvedStoreManifest };
+
+/** The first reads of a download of the store for `arch`: an anonymous token, and the manifest of `latest-<arch>`. */
+async function resolveLatestManifest(doFetch: FetchLike, arch: StoreArch): Promise<Result<LatestStoreManifest, StoreDownloadError>> {
+    const reference = `latest-${arch}`;
+    const token = await fetchAnonymousToken(doFetch);
+    if (token.isErr()) return err(token.error);
+    return (await resolveManifest(doFetch, reference, token.value)).map((manifest) => ({ reference, token: token.value, manifest }));
 }
 
 /**
@@ -1127,6 +1139,17 @@ async function prepareDownloadDirs(storeRoot: string, paths: StoreDownloadPaths)
 }
 
 /**
+ * The download size of the package store for this machine: the layer sum of the manifest that a download of
+ * `latest-<arch>` reads first. `null` when the architecture has no store, or when the registry does not answer.
+ */
+export async function catalogDownloadBytes(doFetch: FetchLike, hostArch: string = process.arch): Promise<number | null> {
+    const arch = resolveStoreArch(hostArch);
+    if (arch.isErr()) return null;
+    const latest = await resolveLatestManifest(doFetch, arch.value);
+    return latest.isOk() ? latest.value.manifest.totalBytes : null;
+}
+
+/**
  * Pull the store from GHCR and activate it under `deps.storeRoot`.
  *
  * The tag resolves to a manifest digest one time at the start, then every fetch uses digests only,
@@ -1142,21 +1165,19 @@ export async function downloadPackageStore(deps: StoreDownloadDeps): Promise<Res
     if (archResult.isErr()) return err(archResult.error);
     const arch = archResult.value;
     const doFetch = deps.fetch ?? fetch;
-    const reference = `latest-${arch}`;
 
     reportProgress(deps.onProgress, { type: "resolving" });
-    const token = await fetchAnonymousToken(doFetch);
-    if (token.isErr()) return err(token.error);
-    const manifest = await resolveManifest(doFetch, reference, token.value);
-    if (manifest.isErr()) return err(manifest.error);
+    const latest = await resolveLatestManifest(doFetch, arch);
+    if (latest.isErr()) return err(latest.error);
+    const { reference, token, manifest } = latest.value;
     // Reported before the receipt comparison below, so a resolve that transfers nothing still tells
     // the caller which manifest the registry serves now. That digest is what an installed receipt is
     // compared against, thus it is how a reader with no network learns that an update is available.
     reportProgress(deps.onProgress, {
         type: "manifest_resolved",
-        manifestDigest: manifest.value.manifestDigest,
-        totalBytes: manifest.value.layers.reduce((sum, layer) => sum + layer.size, 0),
-        totalLayers: manifest.value.layers.length,
+        manifestDigest: manifest.manifestDigest,
+        totalBytes: manifest.totalBytes,
+        totalLayers: manifest.layers.length,
     });
 
     const paths = storeDownloadPaths(deps.storeRoot);
@@ -1167,11 +1188,11 @@ export async function downloadPackageStore(deps: StoreDownloadDeps): Promise<Res
         // a root that a download landed before the entries existed has no other writer, and the
         // mkdir is idempotent.
         ensureStoreMountpoints(deps.storeRoot);
-        if (installed.manifestDigest === manifest.value.manifestDigest) {
+        if (installed.manifestDigest === manifest.manifestDigest) {
             return ok({ type: "up_to_date", manifestDigest: installed.manifestDigest });
         }
         // A moved `latest` is never applied silently: report it, and the caller asks before it downloads.
-        return ok({ type: "update_available", installedDigest: installed.manifestDigest, latestDigest: manifest.value.manifestDigest });
+        return ok({ type: "update_available", installedDigest: installed.manifestDigest, latestDigest: manifest.manifestDigest });
     }
 
     const prepared = await prepareDownloadDirs(deps.storeRoot, paths);
@@ -1179,9 +1200,9 @@ export async function downloadPackageStore(deps: StoreDownloadDeps): Promise<Res
 
     const retry = deps.retry ?? DEFAULT_BLOB_RETRY;
     let bytes = 0;
-    for (const layer of manifest.value.layers) {
+    for (const layer of manifest.layers) {
         const dest = join(paths.blobs, blobFileName(layer.digest));
-        const layerResult = await downloadLayerBlob(doFetch, token.value, layer, dest, retry, deps.onProgress);
+        const layerResult = await downloadLayerBlob(doFetch, token, layer, dest, retry, deps.onProgress);
         if (layerResult.isErr()) return err(layerResult.error);
         bytes += layerResult.value;
     }
@@ -1194,7 +1215,7 @@ export async function downloadPackageStore(deps: StoreDownloadDeps): Promise<Res
     };
     // `force` IS the `--update` consent, thus it is also the consent that replaces the dependency
     // graph: the new catalog resolved a different set, and the two graphs must not merge.
-    const staged = await stageAndMerge(deps.storeRoot, paths, manifest.value.layers, attemptId, deps.force === true, bounds, deps.onProgress);
+    const staged = await stageAndMerge(deps.storeRoot, paths, manifest.layers, attemptId, deps.force === true, bounds, deps.onProgress);
     if (staged.isErr()) return err(staged.error);
 
     // Before the receipt, thus a root that reads back as installed holds the entries that a runc
@@ -1203,11 +1224,11 @@ export async function downloadPackageStore(deps: StoreDownloadDeps): Promise<Res
 
     const receipt: StoreReceipt = {
         version: RECEIPT_VERSION,
-        manifestDigest: manifest.value.manifestDigest,
+        manifestDigest: manifest.manifestDigest,
         reference,
         arch,
         activatedAt: (deps.now?.() ?? new Date()).toISOString(),
-        layers: manifest.value.layers,
+        layers: manifest.layers,
     };
     const written = await writeStoreReceipt(paths.receipt, receipt);
     if (written.isErr()) return err(written.error);
@@ -1215,7 +1236,7 @@ export async function downloadPackageStore(deps: StoreDownloadDeps): Promise<Res
     // The blobs are consumed once staged, and the receipt is now durable, so dropping them frees a
     // second copy of the whole store. Nothing resumes from them after this point.
     await rm(paths.blobs, { recursive: true, force: true }).catch(() => undefined);
-    return ok({ type: "downloaded", manifestDigest: manifest.value.manifestDigest, bytes, merge: staged.value });
+    return ok({ type: "downloaded", manifestDigest: manifest.manifestDigest, bytes, merge: staged.value });
 }
 
 // --- the detached catalog transfer child ---------------------------------------

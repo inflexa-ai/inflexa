@@ -30,6 +30,7 @@ import { assertTestSandbox } from "../../../test_support/sandbox.ts";
 import type { TransferRow } from "../../../types/store.ts";
 import {
     describeTransferFailure,
+    catalogDownloadBytes,
     downloadPackageStore,
     inspectStoreContent,
     runCatalogTransfer,
@@ -399,6 +400,19 @@ function withBodies(base: FakeRegistry, bodies: { readonly token?: unknown; read
         return base.fetch(input, init);
     };
 }
+
+describe("catalogDownloadBytes", () => {
+    test("gives the layer sum of the manifest of the arch tag, and null when the registry does not answer", async () => {
+        const registry = makeRegistry([
+            { mediaType: TRACK_MEDIA_TYPE, digest: "sha256:a", size: 5_000_000_000, bytes: new Uint8Array() },
+            { mediaType: TRACK_MEDIA_TYPE, digest: "sha256:b", size: 600_000_000, bytes: new Uint8Array() },
+        ]);
+
+        expect(await catalogDownloadBytes(registry.fetch, "arm64")).toBe(5_600_000_000);
+        expect(await catalogDownloadBytes(() => Promise.reject(new Error("offline")), "arm64")).toBeNull();
+        expect(await catalogDownloadBytes(registry.fetch, "mips")).toBeNull();
+    });
+});
 
 describe("the tolerant readers of a registry answer", () => {
     const LAYER = { mediaType: TRACK_MEDIA_TYPE, digest: "sha256:abc", size: 7 };

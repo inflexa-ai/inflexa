@@ -46,6 +46,7 @@ const IMAGES: MachineSandboxReadiness = {
     image: { state: "absent", image: "ghcr.io/inflexa-ai/sandbox-base:latest" },
     store: "missing",
     catalogFarmPresent: false,
+    downloadBytes: { image: null, store: null },
 };
 
 /** A license gate that no route activated, with the fake Nexus and the fake sign-in that it would ask. */

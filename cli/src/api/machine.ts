@@ -176,6 +176,14 @@ export type MachineSandboxReadiness = {
     store: StoreContentState;
     /** True when the catalog farm exists. It equals `farm.catalogPresent` of `GET {A}/sandbox-readiness`. */
     catalogFarmPresent: boolean;
+    /** The download size of each part from its registry manifest, or `null` until it is known or when the registry does not answer. */
+    downloadBytes: SandboxDownloadBytes;
+};
+
+/** The download size of the sandbox image and of the package store, in bytes. */
+export type SandboxDownloadBytes = {
+    image: number | null;
+    store: number | null;
 };
 
 /**
