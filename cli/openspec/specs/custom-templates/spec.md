@@ -28,7 +28,7 @@ The CLI composition root MUST give the local `TemplateCatalog` as the templates 
 - **THEN** the router of each run still reads the local `TemplateCatalog`
 
 ### Requirement: CLI template commands and agent policies
-The CLI MUST give `inflexa template ls`, `show`, `render`, `import`, `export`, and `rm`, each with an explicit `AgentPolicy`. `ls`, `show`, `render`, and `export` MUST be `auto`. `import` and `rm` MUST be `blocked`, because a chat changes a template through the customization tools of the harness. `template rm` MUST refuse to delete a pinned version without `--force`.
+The CLI SHALL provide `inflexa template ls`, `show`, `render`, `import`, `export`, and `rm` with explicit `AgentPolicy`: `ls`, `show`, `render`, `import`, and `export` SHALL be `auto`; `rm` SHALL be `approval`. `template rm` SHALL refuse to delete a pinned version unless `--force` is passed.
 
 #### Scenario: Dry-run rendering a template
 - **WHEN** a user or agent runs `inflexa template render <id-or-dir> --slots <json>`

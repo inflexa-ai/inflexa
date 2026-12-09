@@ -32,7 +32,6 @@ import { createServerLifecycle, DEFAULT_SERVER_LIFECYCLE_OPTS, type Successor } 
 import { createSetupService } from "./setup.ts";
 import { defaultInputDriftOpts, watchInputDrift } from "./profile_queue.ts";
 import { createPageGrantStore, createSessionPagePublisherFactory } from "./report_page_grants.ts";
-import { createCustomizationService, defaultCustomizationOpts } from "../modules/customization/service.ts";
 
 /** The exit code after SIGINT: 128 + 2. */
 const SIGINT_EXIT_CODE = 130;
@@ -102,13 +101,8 @@ export async function runServe(predecessor?: Predecessor): Promise<void> {
     const token = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("hex");
     const pageGrants = createPageGrantStore();
     const setup = createSetupService();
-    // One customization service for the routes and the editor of the chat agent. The MCP connections live in the
-    // runtime, thus a server that is still booting reports no start failure. The install has one library, but its
-    // servers connect under the owner of each role, thus the list reads the last failure of each owner.
-    const customization = createCustomizationService(defaultCustomizationOpts(() => boot.runtime()?.mcpServerFailures() ?? new Map()));
     const boot = createServerBoot(startedAt, {
         ...DEFAULT_SERVER_BOOT_OPTS,
-        customization,
         missingSetup: () => setup.missing(),
         postgresJob: () => setup.postgresJob(),
         makeSessionPagePublisher: createSessionPagePublisherFactory(pageGrants, serverBaseUrl(env.serverPort)),
@@ -128,7 +122,7 @@ export async function runServe(predecessor?: Predecessor): Promise<void> {
 
     // Bind before the discovery file is written: a second server fails here, and it must not replace the file of
     // the server that holds the port.
-    listen(buildApp({ token, boot, lifecycle, pageGrants, setup, sessions, customization }), env.serverPort).match(
+    listen(buildApp({ token, boot, lifecycle, pageGrants, setup, sessions }), env.serverPort).match(
         () => undefined,
         (e) => fail(describeBindFailure(e.cause)),
     );

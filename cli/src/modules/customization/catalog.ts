@@ -171,7 +171,5 @@ export function createFileCatalog(opts: FileCatalogOpts): FileCatalog {
         },
         roles: () => Promise.resolve(roleAssignmentsOf(currentConfig())),
         credential: (name) => opts.credentials.read(name),
-        // Inflexa local has no org, thus nothing closes the setup to the agent.
-        policy: () => Promise.resolve({ selfCustomization: true }),
     };
 }

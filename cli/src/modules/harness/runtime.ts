@@ -106,8 +106,6 @@ import type { ScriptRuntime } from "@inflexa-ai/harness/tools/script/run-script.
 import { clearAgentSwitch, createSwappableProvider, currentAgentModels, installAgentSwitch, type AgentSelection } from "./agent_switch.ts";
 import { messageOf } from "../../lib/cause.ts";
 import { createFileCatalog } from "../customization/catalog.ts";
-import { createFileCatalogEditor } from "../customization/editor.ts";
-import { createCustomizationService, customizationErrorMessage, defaultCustomizationOpts, readHostItem, type CustomizationService } from "../customization/service.ts";
 import { createCredentialReader, modelKeySourceOpts, readModelKeyAccount } from "../customization/credentials.ts";
 import { createMcpOAuthProvider, createMcpTokenStore } from "../customization/mcp_tokens.ts";
 
@@ -557,8 +555,6 @@ export function bootHarnessRuntime(
          * runtime that no server holds binds none, because a grant would name a page that no route serves.
          */
         makeSessionPagePublisher?: MakeSessionPagePublisher;
-        /** The customization service of the host. The local server gives the one of its routes. Absent: a service of this runtime. */
-        customization?: CustomizationService;
     } = {},
 ): Promise<Result<HarnessRuntime, HarnessBootError>> {
     if (active) return Promise.resolve(ok(active));
@@ -569,7 +565,6 @@ export function bootHarnessRuntime(
         options.connection ?? resolveModelConnection(),
         options.efforts ?? resolveAgentEfforts(),
         options.makeSessionPagePublisher,
-        options.customization ?? createCustomizationService(defaultCustomizationOpts()),
     );
     booting = attempt;
     void attempt.finally(() => {
@@ -860,7 +855,6 @@ async function bootHarnessRuntimeOnce(
     connection: ResolvedModelConnection,
     efforts: Readonly<Record<AgentName, AgentEffort>>,
     makeSessionPagePublisher: MakeSessionPagePublisher | undefined,
-    customization: CustomizationService,
 ): Promise<Result<HarnessRuntime, HarnessBootError>> {
     const logger = harnessLogger("harness");
 
@@ -1307,6 +1301,13 @@ async function bootHarnessRuntimeOnce(
         // model are the CONVERSATION agent's. `chrome: {}` is the honest local default —
         // it names no browser endpoint, thus a report session reports the absent
         // browser instead of a failed connection.
+        // The same tools for each turn, thus the tools of a conversation do not change.
+        const hostTools = [
+            createRunInflexaTool(),
+            createLaunchDirTool(),
+            createManageInputsTool(),
+            ...(knowledge ? [createKnowledgeRecommendTool({ client: knowledge })] : []),
+        ];
         const conversation: ConversationAssemblyDeps = {
             // Reaches every conversation tool that takes a logger — the planner of `start_agent` above all,
             // which drives a whole sub-agent loop outside any workflow: no ledger row, no
@@ -1362,15 +1363,10 @@ async function bootHarnessRuntimeOnce(
             // (run_inflexa), see candidate files in the launch folder (list_launch_dir), and add/remove
             // this analysis's inputs in-process (manage_inputs) — the last must be in-process so it
             // mutates under the chat's own lock and its provenance/parity events stay on this bus.
-            // `knowledge_recommend` rides the same `hostTools` list when the knowledge plane is bound, thus the
+            // `knowledge_recommend` rides the same host tools when the knowledge plane is bound, thus the
             // conversation agent can orient a method question before it plans, with no harness change.
             scriptRuntime: codemodeRuntime(),
-            hostTools: [
-                createRunInflexaTool(),
-                createLaunchDirTool(),
-                createManageInputsTool(),
-                ...(knowledge ? [createKnowledgeRecommendTool({ client: knowledge })] : []),
-            ],
+            hostTools: () => hostTools,
         };
         // Re-point the sandbox agent's provenance emitters when its model switches live.
         // The run-engine bundles injected the holder's STABLE `artifactRegistry` / `emitProvenance`
@@ -1464,13 +1460,6 @@ async function bootHarnessRuntimeOnce(
             core: {
                 // Inflexa local has one library, thus each owner of the harness reads the same catalog.
                 catalogs: singleCatalog(catalog),
-                // The chat agent changes the setup of the user through the editor. The editor writes the same files
-                // as the commands and the routes, through the customization service of the routes. An import reads a
-                // path of the host as the import commands do, with an ask.
-                customization: {
-                    editor: createFileCatalogEditor(customization),
-                    hostItems: async (path) => (await readHostItem(path)).mapErr(customizationErrorMessage),
-                },
                 // A local install runs the MCP servers of its own person, thus a local (stdio) server is permitted.
                 mcp: { stdio: "allow" },
                 conversation,

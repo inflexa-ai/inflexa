@@ -39,8 +39,6 @@ import type { ServerBoot } from "../../boot.ts";
 import { createServerLifecycle, type ServerLifecycle } from "../../lifecycle.ts";
 import type { ServerEnv } from "../../http.ts";
 import { DEFAULT_SETUP_CONNECTION_ROUTE_OPTS, setupConnectionRoutes, type SetupConnectionRouteOpts } from "../setup_connection.ts";
-import { createCustomizationService } from "../../../modules/customization/service.ts";
-import { customizationFixture } from "../../../test_support/customization.ts";
 
 // The routes alone, with no app and no bearer check, except the test of the paths. Each test gives the work that it
 // expects, and each other work fails the request. The write tests run the real write over a fake endpoint, a store in
@@ -1797,7 +1795,6 @@ describe("the paths of the app", () => {
             pageGrants: createPageGrantStore(),
             setup: idleSetup(),
             sessions: createBrowserSessionStore(),
-            customization: createCustomizationService(customizationFixture().opts),
         });
         const init = (body: unknown): RequestInit => ({
             method: "PUT",
