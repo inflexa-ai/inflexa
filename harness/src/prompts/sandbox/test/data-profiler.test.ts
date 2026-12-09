@@ -136,7 +136,7 @@ describe("reasons and orientation", () => {
     });
 
     it("keeps the QC prohibition intact", () => {
-        expect(flat).toContain("You do NOT perform quality control");
+        expect(flat).toContain("You do not perform quality control");
         expect(flat).toContain("transition/transversion");
         expect(flat).toContain("principal-component outlier");
     });

@@ -113,7 +113,7 @@ export const openTargetsTool = defineTool({
         "(EFO_0000311), MONDO (MONDO_0005148) or HP (HP_0001250), because Open Targets keys a disease on EFO and EFO imports the other two; and a plain " +
         "disease NAME for action 'resolve_disease' ('type 2 diabetes'), which is how you obtain that disease ID. A bare gene symbol is NOT accepted by " +
         "action 'target' and silently returns an empty result — resolve it to its ENSG id with search_gene first.\n" +
-        "NO-DATA IS FINAL — do not retry the same id. Empty associations mean no evidence, or an id the platform does not hold. An empty candidates " +
+        "No data is a final answer: do not retry the same id. Empty associations mean no evidence, or an id the platform does not hold. An empty candidates " +
         "list means the name matched no disease: rephrase it, do not invent an id.",
     inputSchema,
     view: "none",

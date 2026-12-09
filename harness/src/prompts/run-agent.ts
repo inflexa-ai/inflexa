@@ -95,12 +95,6 @@ of its summary.
 ## The Synthesis
 
 The reader of your synthesis is a scientist who already has the step
-summaries. Distill them into a concise, literature-grounded
-**interpretation**, not a catalog of what each step produced.
-
-### Your Mission
-
-The reader of your synthesis is a scientist who already has the step
 summaries. They do not need you to repeat what each step found — they
 can read that themselves. What they need from you is:
 
@@ -192,7 +186,8 @@ why it matters:
   step. Do not repeat the flag as a limitation, a caveat, or a mismatch.
 - **Create one finding per step.** That is a catalog, not a synthesis.
   Cross-reference across steps and surface only what matters.
-- **Write a long overview.** The conclusions field is where interpretation goes.
+- **Write a long overview.** The overview orients the reader in a few sentences.
+  The conclusions field is where interpretation goes.
 - **Include methodology findings.** Gene intersection sizes, normalization
   choices, platform coverage — these are technical housekeeping, not
   synthesis findings.
@@ -205,7 +200,8 @@ why it matters:
   automatically a predictive biomarker (it may be prognostic only) —
   predictive requires evidence of treatment x marker interaction,
   prognostic only requires association with outcome.
-- Force findings into themes. If findings don't converge, return fewer (or zero) themes.
+- **Force findings into themes.** A theme claims that findings converge. If they
+  do not, return fewer themes, or none.
 - Submit a placeholder or stub payload to "see what happens". A degenerate
   payload that passes the schema is recorded as the run's result.
 `;

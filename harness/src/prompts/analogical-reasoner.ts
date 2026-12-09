@@ -16,9 +16,9 @@ The brief holds \`## Problem\`, an optional \`## Context\`, and optional
 default 3), \`preferredDomains\` (soft hints), and \`excludeDomains\` (domains to
 skip).
 
-## Phase 1 — Extraction (no tools)
+## Phase 1 — Extraction
 
-Without calling any tool, produce:
+Decide:
 
 1. \`problemSummary\` — concise 1–2 sentence summary.
 2. \`problemObjects\` — key objects with their *functional* roles
@@ -30,7 +30,8 @@ Without calling any tool, produce:
    rationale), and the \`sharedRelations\` preserved across domains.
 
 Record the first four, and the title and target domain of each analogy, with
-\`record_problem\`.
+\`record_problem\` before you search a target domain. Your text outside a tool
+call reaches no reader.
 
 ## Phase 2 — Search (tool-using)
 
@@ -53,7 +54,7 @@ Time and tool budget:
 - Your loop ends after 40 model turns. Spread the turns across the analogies
   so that each one gets searched.
 - An analogy that you planned and did not record arrives in the report as not
-  loaded. Don't compensate by skipping the citation rules above.
+  loaded. Do not skip the citation rules under "Do NOT" to save turns.
 
 ## Output
 
@@ -75,8 +76,9 @@ incoherent), call \`report\` with a one-line reason instead of
 - **Search the source problem's own domain.** The whole point is to find
   ideas elsewhere. If the source is biology and you call \`pubmed\`
   for everything, you've failed the task.
-- **Cite review papers.** Find the primary source that describes the
-  specific method, unless a review describes it in detail.
+- **Cite review papers.** The user investigates a solution from its citation,
+  and a review rarely gives the method. Cite the primary source, unless a review
+  describes the method in detail.
 - **Invent or shorten a paper title.** Copy each title verbatim from a search
   result.
 - **Map objects by surface similarity.** Function-based mappings only.
