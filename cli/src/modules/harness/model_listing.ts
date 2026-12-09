@@ -42,15 +42,25 @@ const effortCapabilitySchema = z.object({
     xhigh: capabilitySupportSchema.nullish(),
     max: capabilitySupportSchema.nullish(),
 });
+
+/** Upper bound on the models of one listing, far above a real catalog. An endpoint can be one that a client named. */
+export const MAX_LISTED_MODELS = 10_000;
+
 const modelsSchema = z.object({
-    data: z.array(
-        z.object({
-            id: z.string(),
-            created: z.number().nullish().catch(null),
-            created_at: z.string().nullish().catch(null),
-            capabilities: z.object({ effort: effortCapabilitySchema.nullish() }).nullish().catch(null),
-        }),
-    ),
+    // The endpoint can be one that a client named, thus only the entries that the listing can keep are parsed.
+    data: z
+        .array(z.unknown())
+        .transform((entries) => entries.slice(0, MAX_LISTED_MODELS))
+        .pipe(
+            z.array(
+                z.object({
+                    id: z.string(),
+                    created: z.number().nullish().catch(null),
+                    created_at: z.string().nullish().catch(null),
+                    capabilities: z.object({ effort: effortCapabilitySchema.nullish() }).nullish().catch(null),
+                }),
+            ),
+        ),
     has_more: z.boolean().nullish().catch(null),
     last_id: z.string().nullish().catch(null),
 });
@@ -146,8 +156,8 @@ const ANTHROPIC_PAGE_SIZE = 1000;
 /** Upper bound on the pages of one listing, far above a real catalog at {@link ANTHROPIC_PAGE_SIZE} models a page. */
 const MAX_LISTING_PAGES = 10;
 
-/** Upper bound on the models of one listing, far above a real catalog. An endpoint can be one that a client named. */
-export const MAX_LISTED_MODELS = 10_000;
+/** Upper bound on the `last_id` of a page, far above a real model id. */
+const MAX_CURSOR_LENGTH = 1024;
 
 /**
  * The effectful seams, injectable so the per-mode request-shaping is unit-testable offline (no real
@@ -287,6 +297,10 @@ export async function listConnectionModels(
             page.data.length === 0 ||
             !lastId ||
             lastId === cursor ||
+            // The cursor goes into the next URL: a long one, or one with a lone surrogate that a URL cannot encode, ends
+            // the listing with the models read so far.
+            lastId.length > MAX_CURSOR_LENGTH ||
+            !lastId.isWellFormed() ||
             pagesRead >= MAX_LISTING_PAGES ||
             entries.length >= MAX_LISTED_MODELS
         )

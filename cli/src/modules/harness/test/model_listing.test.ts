@@ -601,6 +601,26 @@ describe("listConnectionModels — the pages of the direct Anthropic listing", (
         expect(rec.calls).toHaveLength(1);
     });
 
+    test("a page parses only the models that the listing can keep: an entry past the cap does not fail the page", async () => {
+        const entries: unknown[] = Array.from({ length: MAX_LISTED_MODELS }, (_, i) => ({ id: `model-${String(i).padStart(5, "0")}` }));
+        entries.push({ id: 5 });
+        const rec = pagedFetch([new Response(JSON.stringify({ data: entries }))]);
+
+        expect((await listWith(DIRECT_ANTHROPIC, rec))._unsafeUnwrap()).toHaveLength(MAX_LISTED_MODELS);
+    });
+
+    test.each([
+        ["a lone surrogate", "\ud800"],
+        ["a cursor longer than 1024 characters", "m".repeat(1025)],
+    ])("a last_id with %s ends the listing with the models read so far, and does not throw", async (_, lastId) => {
+        const rec = pagedFetch([datedResponse([{ id: "claude-a" }], { has_more: true, last_id: lastId })]);
+
+        const listing = (await listWith(DIRECT_ANTHROPIC, rec))._unsafeUnwrap();
+
+        expect(listing.map((m) => m.id)).toEqual(["claude-a"]);
+        expect(rec.calls).toHaveLength(1);
+    });
+
     test("the first request asks for 1000 models, and the next request carries the last_id of the page", async () => {
         const rec = pagedFetch([
             datedResponse([{ id: "claude-b", created: 200 }], { has_more: true, last_id: "claude-b" }),
