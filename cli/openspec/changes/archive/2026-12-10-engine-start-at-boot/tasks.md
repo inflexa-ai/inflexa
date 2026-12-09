@@ -17,4 +17,4 @@
 
 ## 4. Integration
 
-- [ ] 4.1 Do a manual run on macOS: stop Docker Desktop, start the server of the dev channel, send the start request, and make sure that the boot starts Docker Desktop and reaches `ready`.
+- [x] 4.1 Do a manual run on macOS: stop Docker Desktop, start the server of the dev channel, send the start request, and make sure that the boot starts Docker Desktop and reaches `ready`.
