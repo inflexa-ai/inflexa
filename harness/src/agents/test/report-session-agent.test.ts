@@ -314,56 +314,48 @@ describe("createReportSessionAgent", () => {
     });
 
     test("the prompt ends the probes at the block call", () => {
-        // A metric binds a number, an enumeration composes as the list, and the
-        // arguments are settled before the call.
+        // A metric binds a number, and an enumeration composes as the list.
         expect(reportSessionPrompt).toContain("A metric binds a numeric cell");
         expect(reportSessionPrompt).toContain("composes as the typed list");
-        expect(reportSessionPrompt).toContain("before you make the call");
     });
 
-    test("the prompt teaches the verification loop and names the visual spiral", () => {
-        // The loop order and the two verification tools are stable substrings, thus
-        // the assertion does not couple to the full prose.
-        expect(reportSessionPrompt).toContain("preview, look, repair");
+    test("the prompt states the outcome of the verification and the gate of the record", () => {
+        // The two verification tools and the gate are stable substrings, thus the
+        // assertion does not couple to the full prose.
         expect(reportSessionPrompt).toContain("examine_page");
         expect(reportSessionPrompt).toContain("record_report_version");
-        // The record gate is the look, thus the substring carries that clause and
-        // not the bare "only after" that a line wrap cuts.
-        expect(reportSessionPrompt).toContain("you look at the current page");
-        // The loop runs again after each accepted amend, thus the record has no bound
-        // and the stored version never trails the page.
+        // The record refuses a draft that no look saw since its last edit.
+        expect(reportSessionPrompt).toContain("refuses a draft that has no look since its last edit");
+        // The stored version never trails the page.
         expect(reportSessionPrompt).toContain("each record replaces it");
-        expect(reportSessionPrompt).toContain("The record loop has no bound");
-        expect(reportSessionPrompt).toContain("after each amend that the");
-        // The anti-pattern entry names the visual spiral.
-        expect(reportSessionPrompt).toContain("visual spiral");
-        expect(reportSessionPrompt).toContain("cosmetic doubt");
+        expect(reportSessionPrompt).toContain("After the user accepts an amend, record again");
+        // A matter of taste starts no repair, and the order of the tools is not prescribed.
+        expect(reportSessionPrompt).toContain("A matter of taste is not a");
+        expect(reportSessionPrompt).not.toContain("Run it in order");
         // A thread holds one version, thus a record never refuses as a second one.
         expect(reportSessionPrompt).not.toContain("A thread holds one version.");
     });
 
-    test("the look step carries the fault checklist", () => {
-        // Each fault of the checklist is a stable substring, thus a look that judges
-        // by taste alone cannot pass as guidance.
+    test("the look names the faults that only a rendered page shows", () => {
+        // Each fault is a stable substring, thus a look that judges by taste alone
+        // cannot pass as guidance.
         expect(reportSessionPrompt).toContain("clipped text");
         expect(reportSessionPrompt).toContain("a truncated number");
-        expect(reportSessionPrompt).toContain("an overflowing card");
-        expect(reportSessionPrompt).toContain("a raw column name on an axis");
+        expect(reportSessionPrompt).toContain("a card\nthat overflows");
+        expect(reportSessionPrompt).toContain("a raw column name");
         expect(reportSessionPrompt).toContain("an unreadable precision");
         // A metric card carries no column to bound a zero, thus the look is where a
-        // printed zero probability gets caught.
-        expect(reportSessionPrompt).toContain("a printed zero probability");
-        expect(reportSessionPrompt).toContain("a number that disagrees");
-        expect(reportSessionPrompt).toContain("content that stayed invisible");
+        // printed zero p-value gets caught.
+        expect(reportSessionPrompt).toContain("a printed zero p-value");
+        expect(reportSessionPrompt).toContain("a number in the prose that differs from its card");
+        expect(reportSessionPrompt).toContain("an empty or invisible block");
         // A picture that carries the evidence of a table is the fault that the
         // chart-first rule exists to end, and a caption states what the plot shows.
-        expect(reportSessionPrompt).toContain("a raster figure that stands where a table serves");
-        expect(reportSessionPrompt).toContain("a statistic baked inside an image");
+        expect(reportSessionPrompt).toContain("a raster figure where a pinned table can carry a chart");
+        expect(reportSessionPrompt).toContain("a statistic\nbaked inside an image");
         expect(reportSessionPrompt).toContain("a caption that promises what the plot does not show");
         // A found fault ends in a repair, thus the agent never reports one instead.
-        expect(reportSessionPrompt).toContain("A found fault is a repair, and never a note");
-        // The spiral warning reads against the same checklist, thus the two agree.
-        expect(reportSessionPrompt).toContain("look checklist names");
+        expect(reportSessionPrompt).toContain("A\nfound fault is a repair, and never a note");
     });
 
     test("the prompt names the listing tool as the orientation source and bans the hash probe", () => {
@@ -452,14 +444,15 @@ describe("createReportSessionAgent", () => {
 
     test("the prompt carries the headline obligations", () => {
         // The cohort-and-yield lead, the caveat ban, the absence branch, the
-        // contrast rule, and the rounding rule are stable substrings.
+        // contrast rule are stable substrings.
         expect(reportSessionPrompt).toContain("leads with the cohort and the yield");
         expect(reportSessionPrompt).toContain("the group split");
         expect(reportSessionPrompt).toContain("carries a caveat is not a headline");
         expect(reportSessionPrompt).toContain("the pinned evidence holds no cohort value");
         expect(reportSessionPrompt).toContain("headline leads with what the evidence gives");
         expect(reportSessionPrompt).toContain("The card set carries its own contrast");
-        expect(reportSessionPrompt).toContain("Round a number in the prose to the short form");
+        // The page owns the notation of a number, thus the prose never rounds one of its own.
+        expect(reportSessionPrompt).not.toContain("Round a number in the prose");
         // A summary of fewer than three cards states no comparison, thus it names why.
         expect(reportSessionPrompt).toContain("A summary holds three cards or more");
         expect(reportSessionPrompt).toContain("name the reason to the user");

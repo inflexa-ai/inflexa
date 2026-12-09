@@ -191,9 +191,9 @@ export function createUpdateWorkingMemoryTool(
             `Caps are enforced, never truncated: text over the cap (${entryChars} chars; ${goalChars} for the goal), or an ` +
             "add into a full section, is REJECTED and nothing is stored. Shorten the text, or retire a stale " +
             "entry before adding the new one.\n\n" +
-            "PROMOTE: a binding rule the user states or you derive; a durable conclusion a run produced; a " +
+            "Promote: a binding rule the user states or you derive; a durable conclusion a run produced; a " +
             "shift in the analysis's objective; a hypothesis you are actively testing.\n" +
-            'DO NOT PROMOTE: transient conversational asks ("show me the top genes"), restatements of the ' +
+            'Do not promote: transient conversational asks ("show me the top genes"), restatements of the ' +
             "user's last message, run contents (tables, gene lists, file paths), or anything you can retrieve " +
             "again with inspect_run, read_file, or search.",
         inputSchema,

@@ -211,7 +211,7 @@ export const genePreclinicalProfileTool = defineTool({
         "ACCEPTED IDENTIFIERS: one HUMAN gene symbol, e.g. 'BRCA1'. The ENSG, the per-species orthologs and the HGNC curie are resolved for you; an " +
         "Ensembl ID, a mouse symbol and an MGI ID are not accepted here — put those through search_gene first.\n" +
         "Output is trimmed by default (see `minRank`, `tissueLimit`, `phenotypeLimit`); the accompanying counts distinguish a trimmed list from a sparse one.\n" +
-        "SPARSE OUTPUT IS VALID NO-DATA, not an error — do not retry. A null humanEnsemblId means the symbol did not resolve; a null mouseMarkerSymbol " +
+        "Sparse output is valid no-data, not an error — do not retry. A null humanEnsemblId means the symbol did not resolve; a null mouseMarkerSymbol " +
         "with no phenotype terms means the gene has not been IMPC-phenotyped, which is common; an empty hpoTerms list means Monarch curates no human " +
         "phenotype for the gene, and a null geneCurie means the symbol anchored on no HGNC id.",
     inputSchema,

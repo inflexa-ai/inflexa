@@ -41,17 +41,15 @@ const ShowFileInputSchema = z.object({
 export const showFileTool = defineTool({
     id: "show_file",
     description:
-        "Display EXISTING analysis artifacts in chat by path — images, CSVs, PDFs, notebooks, logs, and a `.pdb` or `.cif` structure that a step wrote. " +
+        "Display existing analysis artifacts in chat by path — images, CSVs, PDFs, notebooks, logs, and a `.pdb` or `.cif` structure that a step wrote. " +
         "The card references the file directly and its content is fetched when the user views it: you never read, " +
         "inline, or paste the bytes. Pick this tool by what you are referencing, not by how the output looks: " +
-        "NOT for content you synthesized (a chart, a table, a snippet you invented — use `show_user`), NOT for a stored plan (`show_plan`). " +
+        "Not for content you composed (a chart, a table, a snippet — use `show_user`), and not for a stored plan (`show_plan`). " +
         "Paths are analysis-rooted (no leading slash, no `..`); discover them with `workspace_search` or `list_files`. " +
         "The tool checks the shape of each path only, not that the file exists, so a wrong path fails only when the user views the card; " +
         "`shown: false` with `invalid_path` means a path has a leading slash or a `..` segment. " +
-        "Up to 10 files per call, rendered as one gallery — pass all the figures that one prose section discusses in ONE call. " +
-        "Cards render in call order, so to put figures next to their prose, emit `show_user(markdown)` sections and `show_file` " +
-        "calls in one batch, in reading order: a section, then the `show_file` for its figures, then the next section " +
-        "(markdown image syntax pointing at a workspace file does NOT render — this tool is the only way to show one).",
+        "Up to 10 files per call, rendered as one gallery: pass all the figures that one prose section discusses in one call. " +
+        "Markdown image syntax that points at a workspace file does not render, so this tool is the only way to show one.",
     inputSchema: ShowFileInputSchema,
     view: "none",
     // `.min(1)` on `files` makes index 0 total after the parse.

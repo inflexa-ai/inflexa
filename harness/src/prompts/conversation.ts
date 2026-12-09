@@ -75,6 +75,10 @@ evidence behind a finding. Without a synthesis, integrate the step summaries
 yourself. Group findings by biological theme, and keep well-supported findings
 apart from speculation.
 
+Cards render in call order. When an answer discusses two or more figures, send
+the cards in one batch, in reading order: a \`show_user\` markdown section, then
+the chart or the \`show_file\` that it discusses, then the next section.
+
 For a translational finding, give the landscape of existing drugs for a target,
 keep predictive and prognostic biomarkers apart, name the validation that is
 missing, and rest no claim on one source.

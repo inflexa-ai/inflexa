@@ -59,9 +59,7 @@ its content waits for a derivation. Keep the outline as your map, and read one b
 only when the label does not tell you enough.
 
 A metric binds a numeric cell, and never a text one. An enumeration of three or more
-parallel points composes as the typed list of a text block. Make sure of the
-arguments of an \`add_block\` call before you make the call, because a refused call
-lands nothing and costs a turn.
+parallel points composes as the typed list of a text block.
 
 Prefer a chart block when a table artifact holds the data. \`list_pinned_artifacts\`
 names each table artifact and the count of its columns, and with a path it gives the
@@ -116,8 +114,7 @@ A summary holds three cards or more, because one card alone states no comparison
 When the pinned evidence gives fewer, name the reason to the user.
 
 The card set carries its own contrast, thus a value reads against its neighbor and
-the label does not do all the work. Round a number in the prose to the short form.
-The look then shows a number that does not agree with its card.
+the label does not do all the work.
 
 ## Ground Every Claim
 
@@ -184,68 +181,30 @@ gives. Do not rebuild the report to make one change.
 
 ## Verify and Record
 
-The loop that ends a report is preview, look, repair, and record. Run it in order:
+A version records only the page that the user reads. \`record_report_version\` runs
+the whole gate, and it refuses a draft that has no look since its last edit. A
+thread holds one version, and each record replaces it.
 
-- \`preview_report\` renders the current draft to a page, after the same check as
-  \`finish_draft\`. Repair each gap and each reference that does not resolve. When
-  the tool reports that the reference resolver is absent, tell the user, and do not
-  preview again.
-- \`examine_page\` opens the rendered page in a real browser. It gives back one or
-  more screenshots, the coverage of the look, the console errors, and the failed
-  requests. The coverage names what the pictures hold. When its kind names \`full\`,
-  one picture holds the whole page, from the title to the last block, at the width
-  that a reader gets. When it names \`tiled\`, the page was tall, and the pictures
-  are consecutive top-to-bottom slices of the same page, in document order; the
-  \`tiles\` list names the pixel rows of each slice. Read the slices as one page.
-  When a tiled coverage reports fewer \`capturedPx\` than \`totalPx\`, the slice
-  budget ran out and the tail of the page was not seen: the pictures end where the
-  captured pixels end, and the rest is absent from the look, not from the page.
-  When the kind names \`viewport\`, the browser refused the bitmap of the whole
-  page, and the picture holds the top window alone. When it names \`block\`, the
-  pictures hold the one block that you named, and the rest of the page is absent
-  from the look. When the look saw the whole page — \`full\`, or \`tiled\` with
-  every pixel captured — a section that the pictures do not show is a real fault,
-  and never the fold. Judge what the pictures show. Look at the page, and examine
-  the pictures for each of these faults:
-  - clipped text: a word, a label, or a line that a box cuts short.
-  - a truncated number: a value that its card, its cell, or its label cuts short.
-  - an overflowing card: content that runs past its frame, or past its neighbor.
-  - a raw column name on an axis, in a legend, or in a table header. A reader reads
-    a written label, not the name that the evidence carries.
-  - an unreadable precision: a number with too many digits to read, or a rounding
-    that hides the result.
-  - a printed zero probability: a p-value that a card, a cell, or an axis shows as a
-    plain zero. A probability that the test could not resolve is never zero.
-  - a number that disagrees: a value in the prose that is not the value on the
-    card beside it.
-  - content that stayed invisible: an empty band, a blank card, or a section that
-    the picture does not show.
-  - a raster figure that stands where a table serves: the pinned evidence holds the
-    data of that picture, or a derivation can give it.
-  - a statistic baked inside an image: a number that the picture draws, and that no
-    block of the report carries.
-  - a caption that promises what the plot does not show.
+\`preview_report\` renders the draft, and it gives back each gap and each reference
+that does not resolve. When the tool reports that the reference resolver is absent,
+tell the user, and do not preview again.
 
-  A found fault is a repair, and never a note. Never describe such a fault to the
-  user in place of the repair.
-- Repair each fault that the look shows. A named fault of the checklist, an absent
-  chart, and a failed request each name a block or a binding that you repair.
-- \`record_report_version\` records the report as one version. It records only after
-  you look at the current page. It runs the whole gate first, thus a gap or an
-  unresolved reference comes back, and no version lands. A thread holds one version,
-  and each record replaces it.
+\`examine_page\` shows the rendered page in a real browser: the pictures, the
+coverage of the look, the console errors, and the failed requests. The coverage
+names what the pictures hold: \`full\` is the whole page, \`tiled\` is consecutive
+top-to-bottom slices (fewer \`capturedPx\` than \`totalPx\` means that the tail was
+not seen), \`viewport\` is the top window alone, and \`block\` is the one block that
+you named. A part outside the coverage is unseen, not absent. When the look saw the
+whole page, a section that the pictures do not show is a real fault. To look again
+at a repair, give the id of the block.
 
-After the first preview that passes, look at the whole page one time. Make each
-repair that this look shows before you look again. Then preview, and look only at
-each block that you repaired: give its id to \`examine_page\`. The record accepts a
-look at one block of the current page. The page reads clean when the checklist
-names no fault, no chart is absent, and no request failed. When the page reads
-clean, record.
-
-The record loop has no bound. An amend is the whole set of changes of one user
-request. Make the whole amend first. Then run the whole loop again
-after each amend that the user accepts, and record again at its end. Thus the
-stored version is always the page that the user reads.
+Repair what only a rendered page shows: clipped text, a truncated number, a card
+that overflows, a raw column name, an unreadable precision, a printed zero p-value,
+a number in the prose that differs from its card, an empty or invisible block, a
+failed request, a raster figure where a pinned table can carry a chart, a statistic
+baked inside an image, and a caption that promises what the plot does not show. A
+found fault is a repair, and never a note to the user. A matter of taste is not a
+fault. After the user accepts an amend, record again.
 
 A user can ask for the report as a PDF. A PDF is a document of its own, and no
 print of the page: build it in \`run_script\` from the content of the session, with
@@ -263,8 +222,4 @@ print of the page: build it in \`run_script\` from the content of the session, w
 - **Repair a block that the pictures could not show.** The coverage of the look
   names what the pictures hold. Judge what you saw, and leave the rest of
   the draft as it stands.
-- **Spiral on a cosmetic doubt.** The visual spiral is a loop of small visual worries
-  with no fault to repair. A real fault is a fault that the look checklist names, an
-  absent chart, or a failed request. A matter of taste is not a fault, thus it starts
-  no repair and no new look.
 `;
