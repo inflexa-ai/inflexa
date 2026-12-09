@@ -1,3 +1,4 @@
+import type { ContainerRuntimeId, EngineApp } from "../lib/container.ts";
 import type { PostgresJob, SetupStepId } from "./setup.ts";
 
 /**
@@ -5,25 +6,77 @@ import type { PostgresJob, SetupStepId } from "./setup.ts";
  * answer, thus a client and a server of different shapes refuse each other with a clear message. The `v1` segment
  * of each path is a separate, stable name: it does not follow this number.
  */
-export const API_VERSION = 4;
+export const API_VERSION = 5;
 
 /** The phase of the harness runtime boot inside the server. A route that needs the runtime gives 503 `unavailable` until `ready`. */
 export type ServerPhase = "setup_required" | "starting" | "ready" | "failed";
 
-/**
- * The {@link ServerBootError} reason of a provider login that is absent or dead. The boot cannot ask for a login,
- * thus `inflexa up` in a terminal signs in, then sends `POST /api/v1/server/boot`.
- */
-export const SIGN_IN_REQUIRED = "sign_in_required";
-
-/** Why the boot failed: one actionable message, and the detail lines of the cause. */
-export type ServerBootError = {
+/** A {@link ServerBootError} code about the selected container engine. Such an error also names the engine. */
+export type EngineBootErrorCode =
+    /** The selected engine is not installed. */
+    | "engine_not_found"
+    /** The socket of the selected engine refuses this user. */
+    | "engine_denied"
     /**
-     * A stable code: the `type` of the harness boot error, {@link SIGN_IN_REQUIRED}, or `infra_unready` for the
-     * other faults of the containers, the proxy, and the embedder.
+     * The selected engine does not run, and the boot did not start it. With an `app`, a start request starts the engine.
+     * Without one, the person must start it: a platform other than macOS, or an endpoint that is not the app.
      */
-    reason: string;
-    /** The remedy, for a person. */
+    | "engine_not_running"
+    /** The boot started the selected engine, and the start command failed. */
+    | "engine_start_failed"
+    /** The boot started the selected engine, and the engine did not answer within the limit. */
+    | "engine_start_timeout";
+
+/**
+ * A {@link ServerBootError} code that names no engine: a provider login that is absent or dead (`sign_in_required`,
+ * which `inflexa up` in a terminal fixes), the faults of the other infrastructure,
+ * a boot that threw, and the `type` of each harness boot error.
+ */
+export type OtherBootErrorCode =
+    | "sign_in_required"
+    /** Each other fault of the containers, the proxy, and the embedder. */
+    | "infra_unready"
+    /** The boot threw past its own Result channel. */
+    | "runtime_boot_failed"
+    | "model_connection_invalid"
+    | "harness_config_invalid"
+    | "embedding_unresolved"
+    | "embedding_probe_failed"
+    | "embedding_dimension_mismatch"
+    | "skills_dir_missing"
+    | "refs_dir_invalid"
+    | "content_materialize_failed"
+    | "proxy_key_missing"
+    | "model_api_key_missing"
+    | "model_unresolved"
+    | "model_provider_mismatch"
+    | "model_required"
+    | "sandbox_engine_unresolved"
+    | "postgres_unavailable"
+    | "runtime_already_active";
+
+/**
+ * The closed list of boot error codes. A GUI writes its own text for each code. Add a code only with a raise of
+ * {@link API_VERSION}, because a client of the old list cannot name the new code.
+ */
+export type BootErrorCode = EngineBootErrorCode | OtherBootErrorCode;
+
+/** Why the boot failed: the code, one actionable message, and the detail lines of the cause. */
+export type ServerBootError = (
+    | {
+          code: EngineBootErrorCode;
+          /** The selected engine that the code is about. */
+          engine: ContainerRuntimeId;
+          /** The app that the boot started, or that a start request starts. `null` when Inflexa cannot start the engine. */
+          app: EngineApp | null;
+          /** The version of `app`, for a bug report. `null` when `app` is null or its version does not read. */
+          version: string | null;
+          /** How long the boot waited for the engine from its start command, or `null` when the boot started nothing. */
+          waitedMs: number | null;
+      }
+    | { code: OtherBootErrorCode }
+) & {
+    /** The text for a terminal and a bug report. Its remedy can name a terminal command. */
     message: string;
     detailLines: string[];
 };
@@ -62,13 +115,21 @@ export type BootPullProgress = {
     totalBytes: number | null;
 };
 
-/** The step that runs now. Only the step `images` can carry the byte progress of its pull. */
+/** The step that runs now. Only the step `container_engine` can carry the app that starts, and only the step `images` the byte progress of its pull. */
 export type BootStepRunning =
     | {
-          /** Every step except `images`, which has its own variant because only it carries `progress`. */
-          id: Exclude<BootStepId, "images">;
+          /** Every step except `container_engine` and `images`, which have their own variants. */
+          id: Exclude<BootStepId, "container_engine" | "images">;
           /** When the step started, as ISO 8601. */
           startedAt: string;
+      }
+    | {
+          /** The probe of the selected engine, and its start on a start request. */
+          id: "container_engine";
+          /** When the step started, as ISO 8601. */
+          startedAt: string;
+          /** The app that the boot starts now. Absent while the step only probes the engine. */
+          app?: EngineApp;
       }
     | {
           /** The pull of the missing container images. */
@@ -138,6 +199,15 @@ export type ServerBootState = ServerIdentity &
               failedStep: BootStepId | null;
           }
     );
+
+/** The body of `POST /api/v1/server/boot`. A request with no body is `{}`. */
+export type BootRequest = {
+    /**
+     * Start the selected engine when it does not run and Inflexa can start it. Only Inflexa Pro sends it. A request that
+     * comes while an attempt runs joins that attempt, and does not start the engine.
+     */
+    startEngine?: boolean;
+};
 
 /** The body of `GET /api/v1/server`. */
 export type ServerState = ServerBootState & {

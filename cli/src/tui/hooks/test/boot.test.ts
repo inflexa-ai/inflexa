@@ -134,7 +134,7 @@ describe("boot store transitions", () => {
         const failed: ServerState = {
             ...identity,
             phase: "failed",
-            bootError: { reason: "runtime_already_active", message: "pid 4821 holds it", detailLines: [] },
+            bootError: { code: "runtime_already_active", message: "pid 4821 holds it", detailLines: [] },
             ...failedAt,
         };
         await watchServerBoot(scripted([() => okAsync(failed)]).opts);
@@ -145,7 +145,7 @@ describe("boot store transitions", () => {
         const failed: ServerState = {
             ...identity,
             phase: "failed",
-            bootError: { reason: "sign_in_required", message: "no provider login", detailLines: [] },
+            bootError: { code: "sign_in_required", message: "no provider login", detailLines: [] },
             ...failedAt,
         };
         await watchServerBoot(scripted([() => okAsync(failed)]).opts);
@@ -192,7 +192,7 @@ describe("the recovery of a failed boot", () => {
     const failed: ServerState = {
         ...identity,
         phase: "failed",
-        bootError: { reason: "sign_in_required", message: "no provider login", detailLines: [] },
+        bootError: { code: "sign_in_required", message: "no provider login", detailLines: [] },
         ...failedAt,
     };
 
@@ -273,7 +273,7 @@ describe("the probe of the server at each poll tick", () => {
     const failedBoot: ServerState = {
         ...identity,
         phase: "failed",
-        bootError: { reason: "runtime_already_active", message: "pid 4821 holds it", detailLines: [] },
+        bootError: { code: "runtime_already_active", message: "pid 4821 holds it", detailLines: [] },
         ...failedAt,
     };
 

@@ -63,7 +63,7 @@ const STATES: Record<ServerBootState["phase"], ServerBootState> = {
     failed: {
         ...identity,
         phase: "failed",
-        bootError: { reason: "sign_in_required", message: "Sign in with `inflexa up`.", detailLines: [] },
+        bootError: { code: "sign_in_required", message: "Sign in with `inflexa up`.", detailLines: [] },
         attemptStartedAt: identity.startedAt,
         failedAt: identity.startedAt,
         failedStep: null,

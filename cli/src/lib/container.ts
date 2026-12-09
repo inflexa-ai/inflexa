@@ -3,7 +3,7 @@
 // the readiness probe live here. Kept config-free — mirroring lib/design_system.ts — so
 // lib/config.ts can import `runtimeIds` for its zod enum without a cycle. The
 // config-reading resolvers (`selectedRuntime` / `ensureRuntime`) therefore live in
-// lib/config.ts, not here. The proxy module is today's only caller of the spawn core.
+// lib/config.ts, not here.
 
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
@@ -14,7 +14,7 @@ import type { ExecutorUser, SandboxExecutor } from "@inflexa-ai/harness";
 
 import { env } from "./env.ts";
 import { messageOf } from "./cause.ts";
-import { runAfter } from "./timer.ts";
+import { runAfter, withinDeadline } from "./timer.ts";
 
 /**
  * Ordered id list — single source of truth for the picker order, the
@@ -131,7 +131,12 @@ export const CAPTURE_TIMEOUT_CODE = 124;
  * one container, sets a deadline. The deadline kills the engine client, and the reads end when its pipes close.
  */
 export async function capture(rt: ContainerRuntime, args: string[], opts: { readonly timeoutMs?: number } = {}): Promise<CaptureResult> {
-    const proc = Bun.spawn({ cmd: [rt.bin, ...args], stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+    return captureCommand([rt.bin, ...args], opts);
+}
+
+/** {@link capture} for a command that is not the binary of a runtime, for example the `open` of macOS. */
+async function captureCommand(cmd: readonly string[], opts: { readonly timeoutMs?: number }): Promise<CaptureResult> {
+    const proc = Bun.spawn({ cmd: [...cmd], stdin: "ignore", stdout: "pipe", stderr: "pipe" });
     const timeoutMs = opts.timeoutMs;
     const deadline = { passed: false };
     const stop =
@@ -145,7 +150,7 @@ export async function capture(rt: ContainerRuntime, args: string[], opts: { read
         const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
         const code = await proc.exited;
         if (!deadline.passed) return { code, stdout, stderr };
-        return { code: CAPTURE_TIMEOUT_CODE, stdout, stderr: `${stderr}${rt.bin} ${args.join(" ")} did not end within ${String(timeoutMs)} ms.\n` };
+        return { code: CAPTURE_TIMEOUT_CODE, stdout, stderr: `${stderr}${cmd.join(" ")} did not end within ${String(timeoutMs)} ms.\n` };
     } finally {
         stop();
     }
@@ -231,6 +236,177 @@ export async function ensureReady(rt: ContainerRuntime): Promise<Result<void, En
         );
     }
     return ok(undefined);
+}
+
+/** How long the boot waits for a stopped engine to start and answer. A cold start of Docker Desktop takes up to a minute. */
+const ENGINE_START_LIMIT_MS = 120_000;
+
+/** The app that Inflexa starts for a stopped engine on macOS: Docker Desktop, or the Podman machine. */
+export type EngineApp = "docker_desktop" | "podman_machine";
+
+/** Why {@link readyEngine} could not give an engine that answers. */
+export type EngineStartError = {
+    readonly type: EngineFault | "start_failed" | "start_timeout";
+    readonly message: string;
+    /** The app that Inflexa started, or that a start request starts. `null` when Inflexa cannot start the engine. */
+    readonly app: EngineApp | null;
+    /** The version of {@link EngineStartError.app}, for a bug report. `null` when `app` is null or its version does not read. */
+    readonly version: string | null;
+    /** How long Inflexa waited for the engine from its start command, or `null` when no start command ran. */
+    readonly waitedMs: number | null;
+};
+
+/** What {@link readyEngine} does with an installed engine that does not run. */
+export type EngineStartRequest = {
+    /** Start the engine when Inflexa can start it. False only probes the engine. */
+    readonly start: boolean;
+    /** Runs when the start command starts. */
+    readonly onStart: (app: EngineApp) => void;
+};
+
+/** The effects of {@link readyEngine}. The tests give a fake engine. */
+export type EngineStartOpts = {
+    /** Only `darwin` starts an engine: on Linux a start needs administrator rights (`systemctl start docker`). */
+    readonly platform: NodeJS.Platform;
+    /** The variables that point the engine clients at an engine that the user set. Each one names an engine that Inflexa must not start. */
+    readonly vars: Pick<typeof env, "dockerHost" | "containerHost" | "containerConnection">;
+    /** The home folder, which holds the socket of Docker Desktop. */
+    readonly homeDir: string;
+    /** True when `path` exists on disk: here the bundle of Docker Desktop. */
+    readonly exists: (path: string) => boolean;
+    /** Runs a command, and kills it at `timeoutMs`. A killed command gives {@link CAPTURE_TIMEOUT_CODE}. */
+    readonly run: (cmd: readonly string[], timeoutMs: number) => Promise<CaptureResult>;
+    /** The readiness probe of the engine, which gives the fault of an engine that does not answer. */
+    readonly probe: (rt: ContainerRuntime) => Promise<Result<void, EngineNotReadyError>>;
+    /** The wait between two probes of an engine that starts. */
+    readonly pause: () => Promise<void>;
+    /** The clock of {@link EngineStartError.waitedMs}, in milliseconds. */
+    readonly now: () => number;
+    /** The limit of the start command and of the wait for an answer, from the start command. The result comes at the limit, and the runner kills the start command at the limit. */
+    readonly limitMs: number;
+};
+
+/** The production {@link EngineStartOpts}. */
+const DEFAULT_ENGINE_START_OPTS: EngineStartOpts = {
+    platform: process.platform,
+    vars: env,
+    homeDir: homedir(),
+    exists: existsSync,
+    run: (cmd, timeoutMs) => captureCommand(cmd, { timeoutMs }),
+    probe: ensureReady,
+    pause: () => Promise.sleep(2_000),
+    now: () => performance.now(),
+    limitMs: ENGINE_START_LIMIT_MS,
+};
+
+/** The bundle of Docker Desktop. Inflexa opens it by path: a lookup by name can find a different bundle of that name. */
+const DOCKER_DESKTOP_APP = "/Applications/Docker.app";
+
+/** The fields of `podman machine list --format json` that select the machine of the default connection. */
+const podmanMachinesSchema = z.array(z.object({ Name: z.string(), Default: z.boolean() }));
+
+/** A start that Inflexa can do: the app, and the command that starts it without administrator rights. */
+type EngineStarter = { readonly app: EngineApp; readonly command: readonly string[] };
+
+/**
+ * The start of `rt`, or `null` when Inflexa must not start it. Docker starts only as Docker Desktop, and only when the
+ * endpoint of the current context is the socket of Docker Desktop. A context name does not prove the endpoint, and
+ * OrbStack, Colima, and Rancher Desktop are different engines. A start of Docker Desktop beside them can take the
+ * current context. Podman starts only the machine of its default connection, and not when a variable points Podman at a
+ * different service.
+ */
+async function engineStarter(rt: ContainerRuntime, opts: EngineStartOpts): Promise<EngineStarter | null> {
+    if (opts.platform !== "darwin") return null;
+    const set = (value: string | undefined): boolean => value !== undefined && value !== "";
+    switch (rt.id) {
+        case "podman": {
+            if (set(opts.vars.containerHost) || set(opts.vars.containerConnection) || set(opts.vars.dockerHost)) return null;
+            // Podman marks a machine `Default` only when the default connection is that machine, thus a default connection to
+            // a different service marks none.
+            const list = await opts.run([rt.bin, "machine", "list", "--format", "json"], ENGINE_QUERY_TIMEOUT_MS);
+            const machine = list.code === 0 ? JSON.parseWith(list.stdout, podmanMachinesSchema)?.find((m) => m.Default)?.Name : undefined;
+            return machine === undefined || machine === "" ? null : { app: "podman_machine", command: [rt.bin, "machine", "start", "--", machine] };
+        }
+        case "docker": {
+            if (set(opts.vars.dockerHost)) return null;
+            const endpoint = await opts.run([rt.bin, "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"], ENGINE_QUERY_TIMEOUT_MS);
+            const desktopSocket = `unix://${join(opts.homeDir, ".docker", "run", "docker.sock")}`;
+            if (endpoint.code !== 0 || endpoint.stdout.trim() !== desktopSocket || !opts.exists(DOCKER_DESKTOP_APP)) return null;
+            return { app: "docker_desktop", command: ["/usr/bin/open", "-g", DOCKER_DESKTOP_APP] };
+        }
+        default: {
+            const exhaustive: never = rt.id;
+            throw new Error(`unhandled runtime: ${JSON.stringify(exhaustive)}`);
+        }
+    }
+}
+
+/** The version of `app` for a bug report: the bundle version of Docker Desktop, or the version of Podman. `null` when it does not read. */
+async function appVersion(rt: ContainerRuntime, app: EngineApp, opts: EngineStartOpts): Promise<string | null> {
+    const cmd =
+        app === "docker_desktop"
+            ? ["/usr/bin/plutil", "-extract", "CFBundleShortVersionString", "raw", "-o", "-", join(DOCKER_DESKTOP_APP, "Contents", "Info.plist")]
+            : [rt.bin, "--version"];
+    const read = await opts.run(cmd, ENGINE_QUERY_TIMEOUT_MS);
+    // `podman --version` prints `podman version 5.2.1`, and `plutil` prints the bare version.
+    const version = read.stdout.trim().split(" ").at(-1) ?? "";
+    return read.code === 0 && version !== "" ? version : null;
+}
+
+/**
+ * Make the selected engine answer: start it on a start request when it is installed and does not run, and wait until
+ * it answers, within {@link EngineStartOpts.limitMs}. An engine that is not installed, a socket that refuses the user,
+ * and an engine that {@link engineStarter} must not start give the fault of the probe, with no start.
+ */
+export async function readyEngine(
+    rt: ContainerRuntime,
+    request: EngineStartRequest,
+    opts: EngineStartOpts = DEFAULT_ENGINE_START_OPTS,
+): Promise<Result<void, EngineStartError>> {
+    const ready = await opts.probe(rt);
+    if (ready.isOk()) return ok(undefined);
+    const { reason, message } = ready.error;
+    if (reason !== "not_running") return err({ type: reason, message, app: null, version: null, waitedMs: null });
+    const starter = await engineStarter(rt, opts);
+    if (starter === null) return err({ type: "not_running", message, app: null, version: null, waitedMs: null });
+    // Read before the start, thus a failed start gives its result at the limit and not after one more command.
+    const version = await appVersion(rt, starter.app, opts);
+    const failure = (type: EngineStartError["type"], text: string, waitedMs: number | null): Result<never, EngineStartError> =>
+        err({ type, message: text, app: starter.app, version, waitedMs });
+    if (!request.start) return failure("not_running", message, null);
+
+    request.onStart(starter.app);
+    const startedAt = opts.now();
+    const timedOut = {
+        type: "start_timeout",
+        message: `${rt.label} did not answer within ${String(opts.limitMs / 1000)} s of its start.\n  Start ${rt.label} and try again.`,
+    } as const;
+    // The deadline does not stop the probe that runs at that time, thus the flag ends the loop at its next turn.
+    const deadline = { passed: false };
+    const start = async (): Promise<Result<void, Pick<EngineStartError, "type" | "message">>> => {
+        const started = await opts.run(starter.command, opts.limitMs);
+        // The runner kills a command at the limit, thus its kill and the deadline give the same error in either order. A
+        // start command that exits 124 by itself also reads as a timeout: neither `open` nor `podman` uses that code.
+        if (started.code === CAPTURE_TIMEOUT_CODE) return err(timedOut);
+        if (started.code !== 0) {
+            const output = (started.stderr.trim() || started.stdout.trim()).split("\n").slice(-5).join("\n  ");
+            const exited = `Could not start ${rt.label}: \`${starter.command.join(" ")}\` exited with ${String(started.code)}.`;
+            return err({ type: "start_failed", message: output === "" ? exited : `${exited}\n  ${output}` });
+        }
+        while (!deadline.passed) {
+            const probed = await opts.probe(rt);
+            if (probed.isOk()) return ok(undefined);
+            // A started engine that refuses this user, or a binary that went away, does not answer later.
+            if (probed.error.reason !== "not_running") return err({ type: probed.error.reason, message: probed.error.message });
+            await opts.pause();
+        }
+        return err(timedOut);
+    };
+    const outcome = await withinDeadline(start(), opts.limitMs);
+    deadline.passed = true;
+    const result = outcome.kind === "settled" ? outcome.value : err(timedOut);
+    if (result.isOk()) return ok(undefined);
+    return failure(result.error.type, result.error.message, result.error.type === "start_timeout" ? opts.limitMs : Math.round(opts.now() - startedAt));
 }
 
 /** What the engine can give its containers: its cores, and its memory in whole GB. */

@@ -1,5 +1,3 @@
-import { existsSync } from "node:fs";
-
 import { err, ok, type Result } from "neverthrow";
 
 import type { PostgresSettings } from "../api/machine.ts";
@@ -28,6 +26,7 @@ import type { ConnectionMode } from "../modules/infra/compose.ts";
 import type { OAuthAccountKind } from "../modules/infra/oauth_accounts.ts";
 import type { PostgresConnection } from "../modules/infra/postgres_types.ts";
 import {
+    postgresSetupFinished,
     providerKindForSlug,
     provisionPostgresStack,
     readProviderCredentials,
@@ -51,8 +50,8 @@ export type SetupServiceOpts = {
     readonly selectedRuntime: () => ContainerRuntime | null;
     /** Whether the engine `rt` answers. */
     readonly probeEngine: (rt: ContainerRuntime) => Promise<Result<void, EngineNotReadyError>>;
-    /** Whether the compose file of the stack exists. */
-    readonly composeFileExists: () => boolean;
+    /** Whether the Postgres steps of the setup finished: the compose file exists, and no run of the steps stopped before its end. */
+    readonly postgresFinished: () => boolean;
     readonly connection: () => SetupConnection;
     /** The embedder of the config, resolved the same way as the boot resolves it. */
     readonly embedding: () => EmbeddingSetup;
@@ -74,7 +73,7 @@ export type SetupServiceOpts = {
 export const DEFAULT_SETUP_SERVICE_OPTS: SetupServiceOpts = {
     selectedRuntime,
     probeEngine: ensureReady,
-    composeFileExists: () => existsSync(env.composeFilePath),
+    postgresFinished: postgresSetupFinished,
     connection: () => {
         const connection = resolveModelConnection();
         return { mode: connection.mode, provider: connection.provider, invalid: connection.configError !== undefined };
@@ -111,8 +110,8 @@ function stepDone(step: PostgresStepRunning, endedAt: string): PostgresStepDone 
 export type SetupService = {
     /**
      * The missing setup steps, in the setup order. It writes nothing. An engine selection that runs counts as a missing
-     * `engine`. A Postgres job that runs counts as a missing `postgres`. A job that failed leaves the compose file to the
-     * boot: a boot request then runs the same compose steps, and a fault fails the boot with its message.
+     * `engine`. A Postgres job that runs, or a run of the Postgres steps that did not finish, also after a restart of the
+     * server, counts as a missing `postgres`: the setup is not complete, and the boot must not start the engine.
      */
     missing(): Promise<SetupStepId[]>;
     /** The last Postgres job of this process, or `null` when none ran. */
@@ -178,7 +177,7 @@ export function createSetupService(opts: SetupServiceOpts = DEFAULT_SETUP_SERVIC
     }
 
     function postgres(): PostgresSetup {
-        return { provisioned: opts.composeFileExists(), settings: opts.postgresSettings(), job };
+        return { provisioned: opts.postgresFinished(), settings: opts.postgresSettings(), job };
     }
 
     /** Run the Postgres job that `startPostgres` claimed, and keep its state in `job`. */
@@ -227,10 +226,10 @@ export function createSetupService(opts: SetupServiceOpts = DEFAULT_SETUP_SERVIC
     return {
         async missing() {
             const missing: SetupStepId[] = [];
-            // No probe: a selected engine that does not answer fails the boot with `infra_unready`, which keeps the
-            // remedy of an existing installation, and the gate spawns no process.
+            // No probe: the boot step `container_engine` probes the selected engine, and starts it on the start request
+            // of Inflexa Pro. The gate spawns no process.
             if (engineBusy || opts.selectedRuntime() === null) missing.push("engine");
-            if (postgresBusy || !opts.composeFileExists()) missing.push("postgres");
+            if (postgresBusy || !opts.postgresFinished()) missing.push("postgres");
             if (!(await connectionStatus(opts.connection())).ready) missing.push("connection");
             if (!opts.embedding().ready) missing.push("embedding");
             return missing;

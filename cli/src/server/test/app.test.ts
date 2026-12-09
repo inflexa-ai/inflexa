@@ -479,7 +479,7 @@ describe("GET /api/v1/server", () => {
             {
                 ...identity,
                 phase: "failed",
-                bootError: { reason: "postgres_unavailable", message: "start Postgres", detailLines: ["ECONNREFUSED"] },
+                bootError: { code: "postgres_unavailable", message: "start Postgres", detailLines: ["ECONNREFUSED"] },
                 attemptStartedAt: "2026-10-02T00:00:01.000Z",
                 failedAt: "2026-10-02T00:00:09.000Z",
                 failedStep: "containers",
@@ -546,7 +546,7 @@ describe("POST /api/v1/server/boot", () => {
         const failed: ServerBootState = {
             ...identity,
             phase: "failed",
-            bootError: { reason: "x", message: "y", detailLines: [] },
+            bootError: { code: "infra_unready", message: "y", detailLines: [] },
             attemptStartedAt: identity.startedAt,
             failedAt: identity.startedAt,
             failedStep: null,
@@ -568,6 +568,45 @@ describe("POST /api/v1/server/boot", () => {
         expect(response.status).toBe(202);
         expect(await response.json()).toEqual({ ...setupRequired, stopping: null });
         expect(fake.starts()).toBe(1);
+    });
+
+    test("gives the start request of the body to the boot, and a request with no body starts no engine", async () => {
+        const fake = heldBoot(STARTING);
+        const app = buildApp(idleAppDeps(TOKEN, { boot: fake.boot }));
+        const send = (body: string | undefined): Promise<Response> =>
+            Promise.resolve(app.request("/api/v1/server/boot", { method: "POST", headers: { ...AUTH, "Content-Type": "application/json" }, body }));
+
+        expect((await send(JSON.stringify({ startEngine: true }))).status).toBe(202);
+        expect((await send(undefined)).status).toBe(202);
+        expect((await send("{}")).status).toBe(202);
+
+        expect(fake.requests()).toEqual([{ startEngine: true }, {}, {}]);
+    });
+
+    test("a start request that is not a boolean gives 400 `validation_error`, and starts no boot", async () => {
+        const fake = heldBoot(STARTING);
+        const response = await buildApp(idleAppDeps(TOKEN, { boot: fake.boot })).request("/api/v1/server/boot", {
+            method: "POST",
+            headers: { ...AUTH, "Content-Type": "application/json" },
+            body: JSON.stringify({ startEngine: "yes" }),
+        });
+
+        expect(response.status).toBe(400);
+        expect(await response.json()).toMatchObject({ error: "validation_error", details: { fieldErrors: { startEngine: anyOf(Array) } } });
+        expect(fake.starts()).toBe(0);
+    });
+
+    test("a body that is not JSON gives 400 `invalid_json`, and starts no boot", async () => {
+        const fake = heldBoot(STARTING);
+        const response = await buildApp(idleAppDeps(TOKEN, { boot: fake.boot })).request("/api/v1/server/boot", {
+            method: "POST",
+            headers: { ...AUTH, "Content-Type": "application/json" },
+            body: "{startEngine",
+        });
+
+        expect(response.status).toBe(400);
+        expect(await response.json()).toMatchObject({ error: "invalid_json" });
+        expect(fake.starts()).toBe(0);
     });
 
     test("gives the mode of a stop in progress in the 202 body", async () => {

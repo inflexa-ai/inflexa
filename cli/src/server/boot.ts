@@ -1,10 +1,12 @@
 import type { MakeSessionPagePublisher } from "@inflexa-ai/harness";
-import { err, type Result } from "neverthrow";
+import { err, ok, type Result } from "neverthrow";
 
 import pkg from "../../package.json";
 import {
     API_VERSION,
-    SIGN_IN_REQUIRED,
+    type BootRequest,
+    type EngineBootErrorCode,
+    type OtherBootErrorCode,
     type BootPullProgress,
     type BootStepDone,
     type BootStepId,
@@ -15,11 +17,13 @@ import {
 } from "../api/server.ts";
 import type { PostgresJob, SetupStepId } from "../api/setup.ts";
 import { causeDetailLines, describeCause } from "../lib/cause.ts";
+import { selectedRuntime, SWITCH_RUNTIME_HINT } from "../lib/config.ts";
+import { readyEngine, type ContainerRuntime, type EngineApp, type EngineStartError } from "../lib/container.ts";
 import { env } from "../lib/env.ts";
 import { getLogger } from "../lib/log.ts";
 import { resolveHarnessConfig, resolveModelConnection } from "../modules/harness/config.ts";
 import { bootHarnessRuntime, describeBootError, type HarnessBootError, type HarnessRuntime } from "../modules/harness/runtime.ts";
-import { ensureProxyReady, ProxyError } from "../modules/infra/setup.ts";
+import { ensureProxyReady } from "../modules/infra/setup.ts";
 import { collectStoreDebris } from "../modules/libs/store.ts";
 
 /**
@@ -33,10 +37,11 @@ export type ServerBoot<R = HarnessRuntime> = {
     runtime(): R | null;
     /**
      * Start a boot attempt when none runs and none succeeded: at the start of the server, and again after
-     * `setup_required` or `failed`. Otherwise it does nothing. A runtime that is ready never boots again, because DBOS
-     * registers its workflows one time for each process. The promise settles when the attempt settles. It never rejects.
+     * `setup_required` or `failed`. Otherwise it does nothing, also with a `request` that the running attempt did not
+     * get. A runtime that is ready never boots again, because DBOS registers its workflows one time for each process.
+     * The promise settles when the attempt settles. It never rejects.
      */
-    start(): Promise<void>;
+    start(request?: BootRequest): Promise<void>;
 };
 
 /** The part of the runtime that the boot holder reads: the connection identity and the conversation model. */
@@ -49,10 +54,15 @@ export type ServerBootOpts<R extends BootedRuntime = HarnessRuntime> = {
     /** The last Postgres job of the setup, which the phase `setup_required` shows. */
     readonly postgresJob: () => PostgresJob | null;
     /**
-     * Make the machine ready (containers, proxy, embedder), then boot the harness runtime. It reports its steps
-     * through `progress`, and it binds `makeSessionPagePublisher` on the runtime when that value is present.
+     * Make the machine ready (containers, proxy, embedder), then boot the harness runtime. It starts the selected engine
+     * only with `startEngine`. It reports its steps through `progress`, and it binds `makeSessionPagePublisher` on the
+     * runtime when that value is present.
      */
-    readonly boot: (progress: BootProgressOpts, makeSessionPagePublisher?: MakeSessionPagePublisher) => Promise<Result<R, ServerBootError>>;
+    readonly boot: (
+        progress: BootProgressOpts,
+        startEngine: boolean,
+        makeSessionPagePublisher?: MakeSessionPagePublisher,
+    ) => Promise<Result<R, ServerBootError>>;
     /** The hosted view of a report page: the realization over the grant store of this server. */
     readonly makeSessionPagePublisher?: MakeSessionPagePublisher;
     /** The clock of the step times. */
@@ -69,6 +79,8 @@ export type BootProgressOpts = {
     readonly onStep: (id: BootStepId) => void;
     /** The pull of the missing images moved bytes. It changes the state only while the step `images` runs. */
     readonly onPullProgress: (progress: BootPullProgress) => void;
+    /** The start command of `app` started. It changes the state only while the step `container_engine` runs. */
+    readonly onEngineStart: (app: EngineApp) => void;
 };
 
 /** The production {@link ServerBootOpts}, except the setup gate: the composition root gives the one of its setup service. */
@@ -150,17 +162,17 @@ export function createServerBoot<R extends BootedRuntime>(startedAt: Date, opts:
     }
 
     /** The setup gate first: a missing step ends the attempt before its first boot step, and writes nothing. */
-    async function runAttempt(running: Extract<Phase<R>, { phase: "starting" }>, progress: BootProgressOpts): Promise<Phase<R>> {
+    async function runAttempt(running: Extract<Phase<R>, { phase: "starting" }>, progress: BootProgressOpts, startEngine: boolean): Promise<Phase<R>> {
         const missing = await opts.missingSetup();
         if (missing.length > 0) return { phase: "setup_required", missing };
-        const result = await opts.boot(progress, opts.makeSessionPagePublisher);
+        const result = await opts.boot(progress, startEngine, opts.makeSessionPagePublisher);
         return result.match(
             (runtime): Phase<R> => ({ phase: "ready", runtime }),
             (bootError): Phase<R> => fail(running, bootError),
         );
     }
 
-    function start(): Promise<void> {
+    function start(request: BootRequest = {}): Promise<void> {
         if (attempt !== null) return attempt;
         if (current.phase === "ready") return Promise.resolve();
         const running: Extract<Phase<R>, { phase: "starting" }> = { phase: "starting", attemptStartedAt: opts.now().toISOString(), step: null, done: [] };
@@ -177,11 +189,15 @@ export function createServerBoot<R extends BootedRuntime>(startedAt: Date, opts:
                 if (current !== running || running.step?.id !== "images") return;
                 running.step.progress = pull;
             },
+            onEngineStart(app) {
+                if (current !== running || running.step?.id !== "container_engine") return;
+                running.step.app = app;
+            },
         };
         // The second handler keeps the phase from staying `starting` forever when the gate or the boot throws past
         // its own Result channel.
-        attempt = runAttempt(running, progress).then(settle, (cause: unknown) =>
-            settle(fail(running, { reason: "runtime_boot_failed", message: describeCause(cause), detailLines: causeDetailLines(cause) })),
+        attempt = runAttempt(running, progress, request.startEngine === true).then(settle, (cause: unknown) =>
+            settle(fail(running, { code: "runtime_boot_failed", message: describeCause(cause), detailLines: causeDetailLines(cause) })),
         );
         return attempt;
     }
@@ -200,18 +216,26 @@ export function createServerBoot<R extends BootedRuntime>(startedAt: Date, opts:
  */
 async function bootServerRuntime(
     progress: BootProgressOpts,
+    startEngine: boolean,
     makeSessionPagePublisher?: MakeSessionPagePublisher,
 ): Promise<Result<HarnessRuntime, ServerBootError>> {
     const connection = resolveModelConnection();
     if (connection.configError) return err(fromHarnessBootError({ type: "model_connection_invalid", issues: connection.configError.issues }));
 
+    progress.onStep("container_engine");
+    const engine = await bootEngine(startEngine, progress.onEngineStart);
+    if (engine.isErr()) return err(engine.error);
+
     // The boot never asks for a provider login: the server runs in the background, and a prompt would stop the
     // boot until someone answers it. A missing or dead login fails the boot with
     // the remedy. The user runs `inflexa up`, which signs in and then sends `POST /api/v1/server/boot`.
-    const infra = await ensureProxyReady(connection.mode, { interactiveLogin: false, onStep: progress.onStep, onPullProgress: progress.onPullProgress });
+    const infra = await ensureProxyReady(engine.value, connection.mode, {
+        interactiveLogin: false,
+        onStep: progress.onStep,
+        onPullProgress: progress.onPullProgress,
+    });
     if (infra.isErr()) {
-        const signIn = infra.error instanceof ProxyError && infra.error.signInRequired;
-        return err({ reason: signIn ? SIGN_IN_REQUIRED : "infra_unready", message: infra.error.message, detailLines: [] });
+        return err({ code: infra.error.signInRequired ? "sign_in_required" : "infra_unready", message: infra.error.message, detailLines: [] });
     }
 
     progress.onStep("runtime");
@@ -221,8 +245,36 @@ async function bootServerRuntime(
     return (await bootHarnessRuntime({ config, makeSessionPagePublisher })).mapErr(fromHarnessBootError);
 }
 
+/**
+ * The selected engine, started on a start request when it does not run. The setup gate passed, thus the setup is
+ * complete and the person selected this engine: only here, and only for the start request of Inflexa Pro, does
+ * Inflexa start an engine. It reads the selection, and never detects and pins a different engine.
+ */
+async function bootEngine(startEngine: boolean, onEngineStart: (app: EngineApp) => void): Promise<Result<ContainerRuntime, ServerBootError>> {
+    const rt = selectedRuntime();
+    if (rt === null) return err({ code: "infra_unready", message: "No container engine is selected. Select one in the setup.", detailLines: [] });
+    const ready = await readyEngine(rt, { start: startEngine, onStart: onEngineStart });
+    if (ready.isErr()) {
+        const { type, message, app, version, waitedMs } = ready.error;
+        // A start that failed is not a selection that does not answer, thus only a probe fault names the way off the selection.
+        const remedy = type === "start_failed" || type === "start_timeout" ? message : `${message}\n${SWITCH_RUNTIME_HINT}`;
+        return err({ code: ENGINE_CODES[type], engine: rt.id, app, version, waitedMs, message: remedy, detailLines: [] });
+    }
+    return ok(rt);
+}
+
+const ENGINE_CODES = {
+    not_installed: "engine_not_found",
+    denied: "engine_denied",
+    not_running: "engine_not_running",
+    start_failed: "engine_start_failed",
+    start_timeout: "engine_start_timeout",
+} as const satisfies Record<EngineStartError["type"], EngineBootErrorCode>;
+
+/** Each harness boot error type is a code. A type that {@link OtherBootErrorCode} does not list breaks the build here. */
 function fromHarnessBootError(e: HarnessBootError): ServerBootError {
-    return { reason: e.type, message: describeBootError(e), detailLines: "cause" in e ? causeDetailLines(e.cause) : [] };
+    const code: OtherBootErrorCode = e.type;
+    return { code, message: describeBootError(e), detailLines: "cause" in e ? causeDetailLines(e.cause) : [] };
 }
 
 /**

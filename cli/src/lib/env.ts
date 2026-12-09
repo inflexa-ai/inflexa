@@ -545,6 +545,11 @@ export type StackPaths = {
      */
     readonly setupStatePath: string;
     /**
+     * The folder of the markers of Postgres runs that started and did not finish, one file for each run. Channel-aware,
+     * because a dev run that fails must not make the setup of an installed production binary incomplete, and the reverse.
+     */
+    readonly postgresPendingDir: string;
+    /**
      * The discovery file of the local Inflexa server: its pid, port, bearer token, and versions, written with
      * mode 0600 after the bind and removed at its stop. Channel-aware, because a dev client must never send
      * its requests with the token of a production server, or the reverse.
@@ -577,6 +582,7 @@ export function stackPaths(root: string, fixedRoot: string, channel: string | un
     const searxngDir = dev ? "searxng-dev" : "searxng";
     const composeFile = dev ? "docker-compose.dev.yml" : "docker-compose.yml";
     const setupStateFile = dev ? "setup-state.dev.json" : "setup-state.json";
+    const postgresPendingDirName = dev ? "postgres-pending-dev" : "postgres-pending";
     const serverFile = dev ? "server.dev.json" : "server.json";
     const serverLogFile = dev ? "server.dev.log" : "server.log";
     const licenseRecordFile = dev ? "license.dev.json" : "license.json";
@@ -588,6 +594,7 @@ export function stackPaths(root: string, fixedRoot: string, channel: string | un
         searxngSettingsPath: join(root, searxngDir, "settings.yml"),
         composeFilePath: join(root, composeFile),
         setupStatePath: join(root, setupStateFile),
+        postgresPendingDir: join(root, postgresPendingDirName),
         serverFilePath: join(fixedRoot, serverFile),
         serverLogPath: join(fixedRoot, "logs", serverLogFile),
         licenseRecordPath: join(root, licenseRecordFile),
@@ -730,6 +737,12 @@ export const env = Object.freeze({
      */
     setupStatePath: stackDirs.setupStatePath,
     /**
+     * The folder of the markers of Postgres runs that did not finish. A run of the Postgres steps (`inflexa setup`, or the
+     * Postgres route of the server) writes its own marker before the compose file, and removes it only when it succeeds.
+     * `inflexa up` and the boot remove no marker. See src/modules/infra/setup.ts.
+     */
+    postgresPendingDir: stackDirs.postgresPendingDir,
+    /**
      * The discovery file of the local Inflexa server: `INFLEXA_SERVER_FILE` when it is set, else the channel
      * default of {@link StackPaths.serverFilePath}. The server writes it and each client reads it.
      */
@@ -797,6 +810,10 @@ export const env = Object.freeze({
      * lib/container.ts). It is a variable of Docker, not of Inflexa, thus it is not in envDoc/--help.
      */
     dockerHost: process.env.DOCKER_HOST,
+    /** The Podman service that the user set (`CONTAINER_HOST` of Podman). A variable of Podman, thus it is not in envDoc/--help. */
+    containerHost: process.env.CONTAINER_HOST,
+    /** The Podman connection that the user set (`CONTAINER_CONNECTION` of Podman). A variable of Podman, thus it is not in envDoc/--help. */
+    containerConnection: process.env.CONTAINER_CONNECTION,
     /**
      * True unless the `production` channel was baked in — {@link isDevelopmentBuild} over
      * {@link bakedEnv.buildChannel}, never NODE_ENV (the buildChannel note above owns the
@@ -944,6 +961,8 @@ export const envDoc: Readonly<
             | "isDevelopment"
             | "contentHash"
             | "dockerHost"
+            | "containerHost"
+            | "containerConnection"
             | "dataDir"
             | "sandboxIdlePeriodMs"
         >,
@@ -1048,6 +1067,12 @@ export const envDoc: Readonly<
         kind: "path",
         label: "setup checkpoint",
         description: "the step a failed `inflexa setup` stopped at; deleted when a run completes",
+        baseVar: dataRootVar,
+    },
+    postgresPendingDir: {
+        kind: "path",
+        label: "Postgres setup markers",
+        description: "one marker for each Postgres setup run that did not finish; only a run that succeeds deletes its marker, not `inflexa up`",
         baseVar: dataRootVar,
     },
     serverLogPath: {

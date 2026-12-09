@@ -600,6 +600,9 @@ function discardedRuntimeValue(): string | null {
     }
 }
 
+/** The way off a selected runtime that does not answer. Only `inflexa setup` moves a selection. */
+export const SWITCH_RUNTIME_HINT = "  To switch container runtimes, run `inflexa setup`.";
+
 /** What {@link resolveRuntime} found: the usable runtime, and whether it was detected because none was selected. */
 type ResolvedRuntime = { runtime: ContainerRuntime; detected: boolean };
 
@@ -626,7 +629,7 @@ export async function resolveRuntime(
         // fallback, which must not tell you to run setup) nor in setup itself.
         return (await probe(selected))
             .map((): ResolvedRuntime => ({ runtime: selected, detected: false }))
-            .mapErr((e) => new ContainerRuntimeError(`${e.message}\n  To switch container runtimes, run \`inflexa setup\`.`));
+            .mapErr((e) => new ContainerRuntimeError(`${e.message}\n${SWITCH_RUNTIME_HINT}`));
     }
 
     return (

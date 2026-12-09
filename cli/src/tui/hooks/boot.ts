@@ -3,7 +3,7 @@ import type { CliRenderer } from "@opentui/core";
 import { Result, type ResultAsync } from "neverthrow";
 
 import type { AgentEffort, AgentList, AgentName, AgentSelection } from "../../api/machine.ts";
-import { API_VERSION, SIGN_IN_REQUIRED, type ServerConnection, type ServerDiscovery, type ServerState } from "../../api/server.ts";
+import { API_VERSION, type ServerConnection, type ServerDiscovery, type ServerState } from "../../api/server.ts";
 import type { PostgresJob, SetupStepId } from "../../api/setup.ts";
 import { describeClientError, readServerDiscovery, type ClientError } from "../../client/api.ts";
 import { fetchAgents, fetchSettings, updateSettings } from "../../client/machine.ts";
@@ -131,7 +131,7 @@ async function followBoot(opts: BootWatchOpts): Promise<void> {
                         return {
                             phase: "failed",
                             message: server.bootError.message,
-                            recovery: server.bootError.reason === SIGN_IN_REQUIRED ? "sign_in" : "boot_again",
+                            recovery: server.bootError.code === "sign_in_required" ? "sign_in" : "boot_again",
                         };
                     default: {
                         const exhaustive: never = server;

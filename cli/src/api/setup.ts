@@ -82,7 +82,7 @@ export type PostgresJobReason = { type: "port_in_use"; port: number };
 
 /** The Postgres stack of the setup. The 202 body of `POST /api/v1/setup/postgres`, and a part of `GET /api/v1/setup`. */
 export type PostgresSetup = {
-    /** True when the compose file of the stack exists. */
+    /** True when the Postgres steps finished: the compose file exists, and no run of the steps stopped before its end. */
     provisioned: boolean;
     /** The resolved Postgres connection. The password never leaves the server. */
     settings: PostgresSettings;

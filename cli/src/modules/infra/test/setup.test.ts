@@ -1,5 +1,18 @@
 import { afterEach, beforeEach, describe, expect, jest, onTestFinished, spyOn, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, watch, writeFileSync, type StatsFs } from "node:fs";
+import {
+    chmodSync,
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readdirSync,
+    readFileSync,
+    rmSync,
+    statSync,
+    symlinkSync,
+    watch,
+    writeFileSync,
+    type StatsFs,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Writable } from "node:stream";
@@ -48,6 +61,7 @@ import {
     selectDefaultModel,
     selectEngine,
     engineExecutor,
+    postgresSetupFinished,
     provisionPostgresStack,
     setup,
     warnStalePins,
@@ -5441,7 +5455,6 @@ describe("ensureProxyReady — the boot steps", () => {
     function recordSteps(opts: { composeUpFails: boolean; postgres?: string }): BootStepId[] {
         const steps: BootStepId[] = [];
         spies.push(
-            spyOn(configModule, "ensureRuntime").mockImplementation(() => Promise.resolve(ok(container.runtimes.docker))),
             spyOn(container, "capture").mockImplementation((_rt, args) =>
                 Promise.resolve(
                     args[0] === "container" && args[1] === "inspect" && opts.postgres !== undefined
@@ -5462,13 +5475,17 @@ describe("ensureProxyReady — the boot steps", () => {
         return steps;
     }
 
-    test("direct mode starts the engine, the images, the containers, and the embedder", async () => {
+    test("direct mode starts the images, the containers, and the embedder", async () => {
         const steps = recordSteps({ composeUpFails: false });
 
-        const ready = await ensureProxyReady("direct", { ...DEFAULT_PROXY_READY_OPTS, interactiveLogin: false, onStep: (id) => steps.push(id) });
+        const ready = await ensureProxyReady(container.runtimes.docker, "direct", {
+            ...DEFAULT_PROXY_READY_OPTS,
+            interactiveLogin: false,
+            onStep: (id) => steps.push(id),
+        });
 
         expect(ready.isOk()).toBe(true);
-        expect(steps).toEqual(["container_engine", "images", "containers", "embedder"]);
+        expect(steps).toEqual(["images", "containers", "embedder"]);
     });
 
     test("cliproxy mode adds the proxy step before the images", async () => {
@@ -5483,21 +5500,25 @@ describe("ensureProxyReady — the boot steps", () => {
         writeFileSync(credentialPath, JSON.stringify({ type: "gemini" }));
 
         try {
-            const ready = await ensureProxyReady("cliproxy", { ...DEFAULT_PROXY_READY_OPTS, interactiveLogin: false, onStep: (id) => steps.push(id) });
+            const ready = await ensureProxyReady(container.runtimes.docker, "cliproxy", {
+                ...DEFAULT_PROXY_READY_OPTS,
+                interactiveLogin: false,
+                onStep: (id) => steps.push(id),
+            });
             expect(ready.isErr()).toBe(true);
         } finally {
             rmSync(credentialPath, { force: true });
             if (!configExisted) rmSync(env.cliproxyConfigPath, { force: true });
         }
 
-        expect(steps).toEqual(["container_engine", "proxy", "images", "containers"]);
+        expect(steps).toEqual(["proxy", "images", "containers"]);
     });
 
     test("a running Postgres of a different data root stops the gate before the provider login", async () => {
         const mounts = JSON.stringify([{ Type: "bind", Source: "/old/inflexa/postgres-dev", Destination: "/var/lib/postgresql" }]);
         recordSteps({ composeUpFails: false, postgres: `true ${mounts}\n` });
 
-        const ready = await ensureProxyReady("cliproxy", { ...DEFAULT_PROXY_READY_OPTS, interactiveLogin: false });
+        const ready = await ensureProxyReady(container.runtimes.docker, "cliproxy", { ...DEFAULT_PROXY_READY_OPTS, interactiveLogin: false });
 
         const failure = ready._unsafeUnwrapErr();
         expect(failure.message).toStartWith(`The running ${compose.POSTGRES_CONTAINER_NAME} keeps its data in /old/inflexa/postgres-dev`);
@@ -5514,7 +5535,7 @@ describe("ensureProxyReady — the boot steps", () => {
             }),
         );
 
-        const ready = await ensureProxyReady("direct", { ...DEFAULT_PROXY_READY_OPTS, interactiveLogin: false, onPullProgress });
+        const ready = await ensureProxyReady(container.runtimes.docker, "direct", { ...DEFAULT_PROXY_READY_OPTS, interactiveLogin: false, onPullProgress });
 
         const failure = ready._unsafeUnwrapErr();
         expect(failure).toBeInstanceOf(ProxyError);
@@ -5946,7 +5967,9 @@ describe("the Postgres steps that setup and the Postgres route share (provisionP
             }),
             spyOn(compose, "writeComposeFile").mockImplementation((conn, mode) => {
                 calls.push(`write ${conn.port} ${mode}`);
-                return answer("write");
+                const written = answer("write");
+                if (written.isOk()) writeFileSync(env.composeFilePath, `name: ${env.stackName}\nservices: {}\n`);
+                return written;
             }),
             spyOn(compose, "composePull").mockImplementation(() => {
                 calls.push("pull all");
@@ -5984,12 +6007,160 @@ describe("the Postgres steps that setup and the Postgres route share (provisionP
         };
     }
 
+    /** The folder of the markers of Postgres runs that did not finish. */
+    const pendingPath = (): string => env.postgresPendingDir;
+
     beforeEach(() => {
         calls = [];
         steps = [];
+        assertTestSandbox(env.composeFilePath);
+        mkdirSync(dirname(env.composeFilePath), { recursive: true });
+        rmSync(env.composeFilePath, { force: true });
+        rmSync(pendingPath(), { force: true, recursive: true });
     });
     afterEach(() => {
         for (const spy of spies.splice(0)) spy.mockRestore();
+        rmSync(env.composeFilePath, { force: true });
+        rmSync(pendingPath(), { force: true, recursive: true });
+    });
+
+    test.each([
+        ["images", "pull missing"],
+        ["containers", "up"],
+        ["database", "database"],
+    ] as const)("a run that fails at `%s` leaves the compose file, and the Postgres setup is not finished", async (_step, call) => {
+        stack({ call, message: `the ${call} broke` });
+
+        expect((await provisionPostgresStack(container.runtimes.docker, "cliproxy", CONN, stackOpts())).isErr()).toBe(true);
+
+        expect(existsSync(env.composeFilePath)).toBe(true);
+        expect(postgresSetupFinished()).toBe(false);
+    });
+
+    test("a run that succeeds after a failed run finishes the Postgres setup", async () => {
+        stack({ call: "up", message: "the up broke" });
+        expect((await provisionPostgresStack(container.runtimes.docker, "cliproxy", CONN, stackOpts())).isErr()).toBe(true);
+        for (const spy of spies.splice(0)) spy.mockRestore();
+        stack();
+
+        await awaitOk(provisionPostgresStack(container.runtimes.docker, "cliproxy", CONN, stackOpts()));
+
+        expect(postgresSetupFinished()).toBe(true);
+    });
+
+    test("`start: false` finishes the Postgres setup after the compose file, as `--no-start` does", async () => {
+        stack();
+        await awaitOk(provisionPostgresStack(container.runtimes.docker, "cliproxy", CONN, stackOpts({ start: false })));
+        expect(postgresSetupFinished()).toBe(true);
+    });
+
+    test("a run that ends after a later run started keeps the marker of the later run", async () => {
+        stack();
+        const heldUp = Promise.withResolvers<undefined>();
+        let pulls = 0;
+        spies.push(
+            spyOn(compose, "composeUp").mockImplementation(() => heldUp.promise.then(() => ok(undefined))),
+            spyOn(compose, "composePullIfMissing").mockImplementation(() => {
+                pulls += 1;
+                return Promise.resolve(pulls === 1 ? ok(undefined) : err({ type: "container_start_failed", message: "the second pull broke" }));
+            }),
+        );
+
+        const first = awaitOk(provisionPostgresStack(container.runtimes.docker, "cliproxy", CONN, stackOpts()));
+        const second = await provisionPostgresStack(container.runtimes.docker, "cliproxy", CONN, stackOpts());
+        expect(second._unsafeUnwrapErr()).toEqual({ step: "images", message: "the second pull broke", reason: null });
+        heldUp.resolve(undefined);
+        await first;
+
+        expect(postgresSetupFinished()).toBe(false);
+    });
+
+    test("a run that ends after a later run succeeded also succeeds, and the setup is finished", async () => {
+        stack();
+        const heldUp = Promise.withResolvers<undefined>();
+        let ups = 0;
+        spies.push(
+            spyOn(compose, "composeUp").mockImplementation(() => {
+                ups += 1;
+                return ups === 1 ? heldUp.promise.then(() => ok(undefined)) : Promise.resolve(ok(undefined));
+            }),
+        );
+
+        const first = awaitOk(provisionPostgresStack(container.runtimes.docker, "cliproxy", CONN, stackOpts()));
+        await awaitOk(provisionPostgresStack(container.runtimes.docker, "cliproxy", CONN, stackOpts()));
+        heldUp.resolve(undefined);
+        await first;
+
+        expect(postgresSetupFinished()).toBe(true);
+    });
+
+    test("a marker that cannot be written fails the step `compose_file`, and writes no compose file", async () => {
+        stack();
+        // A file in place of the marker folder: the folder cannot be made.
+        writeFileSync(pendingPath(), "");
+
+        const fault = (await provisionPostgresStack(container.runtimes.docker, "cliproxy", CONN, stackOpts()))._unsafeUnwrapErr();
+
+        expect(fault.step).toBe("compose_file");
+        expect(fault.message).toStartWith(`Could not write ${join(pendingPath(), "")}`);
+        expect(calls).toEqual(["available"]);
+        expect(existsSync(env.composeFilePath)).toBe(false);
+    });
+
+    test("a marker that cannot be removed fails the last step, and the setup stays not finished", async () => {
+        stack();
+        spies.push(
+            spyOn(compose, "composeUp").mockImplementation(() => {
+                // A folder in place of the marker of the run: its removal at the end of the run fails.
+                const marker = join(pendingPath(), present(readdirSync(pendingPath())[0]));
+                rmSync(marker);
+                mkdirSync(join(marker, "child"), { recursive: true });
+                return Promise.resolve(ok(undefined));
+            }),
+        );
+
+        const fault = (await provisionPostgresStack(container.runtimes.docker, "cliproxy", CONN, stackOpts()))._unsafeUnwrapErr();
+
+        expect(fault.step).toBe("database");
+        expect(fault.message).toStartWith(`Could not remove the markers in ${pendingPath()}: `);
+        expect(postgresSetupFinished()).toBe(false);
+    });
+
+    test("a compose file of a different stack fails the step `compose_file` with the refusal, and writes no marker", async () => {
+        stack();
+        writeFileSync(env.composeFilePath, "name: other-stack\nservices: {}\n");
+
+        const fault = (await provisionPostgresStack(container.runtimes.docker, "cliproxy", CONN, stackOpts()))._unsafeUnwrapErr();
+
+        expect(fault).toEqual({ step: "compose_file", message: present(compose.composeFileConflict()), reason: null });
+        expect(fault.message).toContain('belongs to the stack "other-stack"');
+        expect(existsSync(pendingPath())).toBe(false);
+        expect(calls).toEqual(["available"]);
+    });
+
+    test("a compose file with no marker is a finished Postgres setup, and no compose file is not", () => {
+        expect(postgresSetupFinished()).toBe(false);
+        writeFileSync(env.composeFilePath, "services: {}\n");
+        expect(postgresSetupFinished()).toBe(true);
+        mkdirSync(pendingPath());
+        expect(postgresSetupFinished()).toBe(true);
+    });
+
+    test("a file that no run wrote is not a marker: the setup is finished, and a run keeps the file", async () => {
+        stack();
+        mkdirSync(pendingPath());
+        writeFileSync(join(pendingPath(), ".DS_Store"), "");
+
+        await awaitOk(provisionPostgresStack(container.runtimes.docker, "cliproxy", CONN, stackOpts()));
+
+        expect(postgresSetupFinished()).toBe(true);
+        expect(readdirSync(pendingPath())).toEqual([".DS_Store"]);
+    });
+
+    test("a marker folder that does not read keeps the Postgres setup not finished", () => {
+        writeFileSync(env.composeFilePath, "services: {}\n");
+        writeFileSync(pendingPath(), "");
+        expect(postgresSetupFinished()).toBe(false);
     });
 
     test("each step runs in order: the compose file, the missing images with their progress, the containers, and the database", async () => {

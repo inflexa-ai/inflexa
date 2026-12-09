@@ -4,7 +4,7 @@ import { z, type ZodType } from "zod";
 import type { Querier } from "@inflexa-ai/harness/state/db.js";
 
 import { API_ERROR_STATUS, DEFAULT_PER_PAGE, MAX_PER_PAGE, type ApiError, type ApiErrorCode, type ListEnvelope, type PageQuery } from "../api/common.ts";
-import { SIGN_IN_REQUIRED, type RuntimeUnavailableDetails, type ServerBootState } from "../api/server.ts";
+import { type RuntimeUnavailableDetails, type ServerBootState } from "../api/server.ts";
 import { getLogger } from "../lib/log.ts";
 import { isAsciiDigits } from "../lib/text.ts";
 import { runEvery } from "../lib/timer.ts";
@@ -209,7 +209,7 @@ function unavailableMessage(state: ServerBootState): string {
     }
     if (state.phase !== "failed") return "The Inflexa server is still booting its runtime (phase `starting`). Try again in a moment.";
     const after =
-        state.bootError.reason === SIGN_IN_REQUIRED ? "The server boots again after the sign-in." : "Then run `inflexa up`: the server boots again after it.";
+        state.bootError.code === "sign_in_required" ? "The server boots again after the sign-in." : "Then run `inflexa up`: the server boots again after it.";
     return `The Inflexa server could not boot its runtime (phase \`failed\`). ${state.bootError.message}\n  ${after}`;
 }
 

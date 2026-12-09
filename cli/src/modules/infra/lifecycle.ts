@@ -38,7 +38,7 @@ export async function up(): Promise<boolean> {
     // The gate of the server boot, with the login prompt: it regenerates the compose file for the mode, starts
     // the containers, and probes the provider login.
     console.log("  Starting inflexa containers…");
-    const ready = await ensureProxyReady(resolveConnectionMode());
+    const ready = await ensureProxyReady(rt, resolveConnectionMode());
     if (ready.isErr()) {
         console.error(`\n  ${ready.error.message}\n`);
         return false;
