@@ -40,6 +40,15 @@ export type ThreadSummary = {
     attention: ThreadAttention | null;
 };
 
+/** A thread of `GET {A}/threads`: the thread, and the state of its page, or `null` for a thread that is not a report. */
+export type ListedThreadSummary = ThreadSummary & { reportPage: ReportPageSummary | null };
+
+/**
+ * The state of the page of a report: `none` (no draft), `draft` (a draft and no recorded version), or `recorded`. A
+ * recorded version wins over a draft. `recordedAt` is ISO 8601.
+ */
+export type ReportPageSummary = { state: "none" } | { state: "draft" } | { state: "recorded"; versionId: string; recordedAt: string };
+
 /**
  * Why a thread waits for a person: `results` of background work that the next message reads, an `approval` of an ask
  * or a pause, or an `ask` of an agent. `what` names the item, the ask, or the cause. `since` is ISO 8601.
@@ -56,7 +65,7 @@ export type AgentInstance = InstanceView;
 export type AgentList = ListEnvelope<"agents", AgentInstance>;
 
 /** The body of `GET {A}/threads`: the most recently active first. */
-export type ThreadList = ListEnvelope<"threads", ThreadSummary>;
+export type ThreadList = ListEnvelope<"threads", ListedThreadSummary>;
 
 /** The body of `PATCH {T}`. The server trims the title, and refuses a blank one. */
 export type UpdateThreadRequest = {

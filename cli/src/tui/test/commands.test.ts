@@ -30,7 +30,7 @@ import {
     type CommandId,
     type SessionOpts,
 } from "../commands.tsx";
-import type { ThreadList, ThreadSummary } from "../../api/conversation.ts";
+import type { ListedThreadSummary, ThreadList, ThreadSummary } from "../../api/conversation.ts";
 import type { PausedWork, ResumedWork } from "../../api/paused_work.ts";
 import { buildAnalysis, buildWorkspace } from "../../test_support/builders.ts";
 import { sessionOptsDouble, sessionScopeDouble } from "../../test_support/session_doubles.ts";
@@ -267,8 +267,8 @@ describe("session flows", () => {
      * A live conversation by default: the tombstone (`archivedAt`) is what an archived row carries, and
      * every flow but restore only ever sees rows without one.
      */
-    function threadRow(over: Partial<ThreadSummary> = {}): ThreadSummary {
-        return conversationSummary({ id: "thread-1", resourceId: ANALYSIS.id, ...over });
+    function threadRow(over: Partial<ThreadSummary> = {}): ListedThreadSummary {
+        return { ...conversationSummary({ id: "thread-1", resourceId: ANALYSIS.id, ...over }), reportPage: null };
     }
 
     /** The shared session double plus this file's snapshot-poke recorder. */

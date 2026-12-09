@@ -58,7 +58,7 @@ function threadRow(over: Partial<ThreadSummary> = {}): ThreadSummary {
 }
 
 function threadPage(threads: ThreadSummary[]): ThreadList {
-    return { threads, total: threads.length, page: 0, perPage: 20, hasMore: false };
+    return { threads: threads.map((thread) => ({ ...thread, reportPage: null })), total: threads.length, page: 0, perPage: 20, hasMore: false };
 }
 
 /**

@@ -246,6 +246,8 @@ describe("GET {A}/artifacts", () => {
         role: "step_output",
         runId: "r1",
         stepId: "s1",
+        ownerKind: "run",
+        threadId: null,
         createdAt: "2026-10-01T00:00:00.000Z",
         template: null,
     } as const;
@@ -474,6 +476,29 @@ describe("GET {A}/artifacts", () => {
 
         expect(list.artifacts.map((item) => item.role)).toEqual(["step_output", "step_output", "step_output"]);
         expect(list.total).toBe(3);
+    });
+
+    test("a file of a report session names its session", async () => {
+        const table = {
+            ...entry,
+            path: "report-sessions/r-1/derived/by_group.csv",
+            fileType: null,
+            ownerKind: "thread",
+            runId: null,
+            stepId: null,
+            threadId: "r-1",
+        } as const;
+        const { app: routes } = listing({ entries: [table, entry], total: 2, extensionCounts: [{ extension: "csv", count: 2 }] });
+
+        const list = await jsonBody(routes.request("/api/v1/analyses/a1/artifacts?role=step_output"));
+
+        expect(list).toMatchObject({
+            artifacts: [
+                { path: table.path, role: "step_output", ownerKind: "thread", runId: null, stepId: null, threadId: "r-1" },
+                { path: entry.path, role: "step_output", ownerKind: "run", runId: "r1", stepId: "s1", threadId: null },
+            ],
+            total: 2,
+        });
     });
 
     test("an empty `role` is no filter", async () => {

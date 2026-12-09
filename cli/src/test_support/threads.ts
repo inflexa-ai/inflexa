@@ -1,4 +1,4 @@
-import type { Thread, ThreadPage } from "@inflexa-ai/harness";
+import type { Thread } from "@inflexa-ai/harness";
 
 import type { ThreadList, ThreadSummary } from "../api/conversation.ts";
 
@@ -66,11 +66,6 @@ export function reportThread(over: Partial<Thread> = {}): Thread {
     };
 }
 
-/** One full page over the given rows, which is what a single-page listing gives back. */
-export function threadPageOf(threads: Thread[]): ThreadPage {
-    return { threads, total: threads.length, page: 0, perPage: 20, hasMore: false };
-}
-
 /**
  * The wire form of {@link conversationThread}: what `GET {T}` gives a client.
  *
@@ -113,7 +108,13 @@ export function reportSummary(over: Partial<ThreadSummary> = {}): ThreadSummary 
     };
 }
 
-/** One full page over the given summaries, which is what a single-page `GET {A}/threads` gives back. */
+/** One full page over the given summaries, which is what a single-page `GET {A}/threads` gives back. A report has no page yet. */
 export function threadListOf(threads: ThreadSummary[]): ThreadList {
-    return { threads, total: threads.length, page: 0, perPage: 100, hasMore: false };
+    return {
+        threads: threads.map((thread) => ({ ...thread, reportPage: thread.threadType === "report" ? { state: "none" } : null })),
+        total: threads.length,
+        page: 0,
+        perPage: 100,
+        hasMore: false,
+    };
 }

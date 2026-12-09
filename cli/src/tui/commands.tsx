@@ -74,7 +74,7 @@ import {
 import { createProject, deleteProject, fetchProjects } from "../client/projects.ts";
 import { describeBusyReason, type AnalysisSummary, type DeleteAnalysisResponse, type InputView, type WorkspaceDisposalMode } from "../api/analyses.ts";
 import { DEFAULT_PER_PAGE, MAX_PER_PAGE } from "../api/common.ts";
-import type { PurgedThread, ReportPageFate, ReportSessionAccess, ThreadList, ThreadSummary } from "../api/conversation.ts";
+import type { ListedThreadSummary, PurgedThread, ReportPageFate, ReportSessionAccess, ThreadList, ThreadSummary } from "../api/conversation.ts";
 import { deleteThread, fetchThread, fetchThreads, mintReportSessionAccess, purgeThread, restoreThread, updateThread } from "../client/conversation.ts";
 import type { ProjectSummary } from "../api/projects.ts";
 import { openByHandHint, openExternal, type OpenExternalError } from "../lib/open_external.ts";
@@ -2344,7 +2344,7 @@ export async function confirmSessionPurge(
  * A thread whose archive tombstone is known to be set, so the picker can render the moment it left
  * view without a non-null assertion on a field that is absent for every live row.
  */
-type ArchivedThread = ThreadSummary & { readonly archivedAt: string };
+type ArchivedThread = ListedThreadSummary & { readonly archivedAt: string };
 
 /** What one walk of the widened listing found, and whether it reached the end of the set. */
 type ArchivedListing = { readonly kind: "read"; readonly threads: ArchivedThread[]; readonly truncated: boolean } | { readonly kind: "unreadable" };
@@ -2371,7 +2371,7 @@ async function collectArchivedThreads(analysisId: string, opts: SessionOpts): Pr
         if (read.isErr()) return { kind: "unreadable" };
         // The predicate narrows the row type as it filters, which is what lets the picker read
         // `archivedAt` as a string rather than assert on a field absent for every live row.
-        threads.push(...read.value.threads.filter((t: ThreadSummary): t is ArchivedThread => t.archivedAt !== undefined));
+        threads.push(...read.value.threads.filter((t: ListedThreadSummary): t is ArchivedThread => t.archivedAt !== undefined));
         if (!read.value.hasMore) return { kind: "read", threads, truncated: false };
     }
     return { kind: "read", threads, truncated: true };
