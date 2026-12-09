@@ -31,8 +31,7 @@ export function fakeSetupOpts(over: Partial<SetupServiceOpts> = {}): SetupServic
         probeEngine: () => Promise.resolve(ok(undefined)),
         composeFileExists: () => true,
         connection: () => ({ mode: "direct", provider: "anthropic", invalid: false }),
-        hasProviderCredential: () => Promise.resolve(false),
-        providerAccountEmail: () => Promise.resolve(null),
+        providerCredentials: () => Promise.resolve({ present: false, email: null }),
         embedding: () => EMBEDDING_LOCAL,
         postgresSettings: () => TEST_POSTGRES_SETTINGS,
         selectEngine: () => Promise.resolve(ok(undefined)),
@@ -60,7 +59,7 @@ export const EMBEDDING_OFF: EmbeddingSetup = {
 };
 
 /** A cliproxy connection to the `claude` account kind, with a valid `models` block. */
-export const CLIPROXY_CONNECTION: SetupConnection = { mode: "cliproxy", provider: "claude", invalid: false };
+export const CLIPROXY_CONNECTION: SetupConnection = { mode: "cliproxy", provider: "anthropic", invalid: false };
 
 /** One call of the fake Postgres stack: the arguments that the job gave. */
 export type StackCall = { rt: ContainerRuntime; mode: ConnectionMode; conn: PostgresConnection; force: boolean; start: boolean };
@@ -114,8 +113,7 @@ export function setupMachine(over: Partial<SetupServiceOpts> = {}): { world: Set
         },
         composeFileExists: () => world.composeFile,
         connection: () => world.connection,
-        hasProviderCredential: () => Promise.resolve(world.credential),
-        providerAccountEmail: (kind) => Promise.resolve(world.emails[kind] ?? null),
+        providerCredentials: (kind) => Promise.resolve({ present: world.credential, email: kind === undefined ? null : (world.emails[kind] ?? null) }),
         embedding: () => world.embedding,
         selectEngine: (rt) => {
             if (!world.answering.has(rt.id)) {

@@ -40,7 +40,7 @@ import {
     executorReadout,
     probeOnce,
     ProxyError,
-    providerAccountEmail,
+    readProviderCredentials,
     providerKindForSlug,
     readClaudeSettings,
     recordCliproxyProvider,
@@ -2866,19 +2866,33 @@ describe("hasProviderCredential", () => {
     });
 });
 
-describe("providerAccountEmail", () => {
+describe("readProviderCredentials", () => {
     test("the email of the first enabled credential file of the type of the account kind, and null when none names one", async () => {
         const dir = mkdtempSync(join(tmpdir(), "auth-"));
         onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
-        writeFileSync(join(dir, "a-claude-off.json"), JSON.stringify({ type: "claude", email: "old@lab.org", disabled: true }));
-        writeFileSync(join(dir, "b-claude.json"), JSON.stringify({ type: "claude", email: "dana@lab.org", access_token: "x" }));
+        writeFileSync(join(dir, "a-claude-off.json"), JSON.stringify({ type: "claude", email: "old@example.org", disabled: true }));
+        writeFileSync(join(dir, "b-claude.json"), JSON.stringify({ type: "claude", email: "dana@example.org", access_token: "x" }));
         writeFileSync(join(dir, "c-codex.json"), JSON.stringify({ type: "codex", access_token: "y" }));
         writeFileSync(join(dir, "d-broken.json"), "{not json");
-        writeFileSync(join(dir, ".hidden.json"), JSON.stringify({ type: "codex", email: "hidden@lab.org" }));
+        writeFileSync(join(dir, ".hidden.json"), JSON.stringify({ type: "codex", email: "hidden@example.org" }));
 
-        expect(await providerAccountEmail(dir, "claude")).toBe("dana@lab.org");
-        expect(await providerAccountEmail(dir, "openai")).toBeNull();
-        expect(await providerAccountEmail(join(dir, "absent"), "claude")).toBeNull();
+        expect(await readProviderCredentials(dir, "claude")).toEqual({ present: true, email: "dana@example.org" });
+        expect(await readProviderCredentials(dir, "openai")).toEqual({ present: true, email: null });
+        expect(await readProviderCredentials(dir, undefined)).toEqual({ present: true, email: null });
+        expect(await readProviderCredentials(join(dir, "absent"), "claude")).toEqual({ present: false, email: null });
+    });
+
+    test("an email that is not one short address reads as absent", async () => {
+        const dir = mkdtempSync(join(tmpdir(), "auth-"));
+        onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+        writeFileSync(join(dir, "a.json"), JSON.stringify({ type: "claude", email: "not an address" }));
+        writeFileSync(join(dir, "b.json"), JSON.stringify({ type: "claude", email: `${"a".repeat(250)}@example.org` }));
+        writeFileSync(join(dir, "c.json"), JSON.stringify({ type: "claude", email: "" }));
+        writeFileSync(join(dir, "d.json"), JSON.stringify({ type: "claude", email: 7 }));
+        expect(await readProviderCredentials(dir, "claude")).toEqual({ present: true, email: null });
+
+        writeFileSync(join(dir, "e.json"), JSON.stringify({ type: "claude", email: "dana@example.org" }));
+        expect(await readProviderCredentials(dir, "claude")).toEqual({ present: true, email: "dana@example.org" });
     });
 });
 

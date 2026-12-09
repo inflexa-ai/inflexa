@@ -157,29 +157,31 @@ describe("the status reads", () => {
         expect(service.embedding()).toEqual({ mode: "local", ready: true, reason: null, message: null });
     });
 
-    test("the connection status: cliproxy is ready with a credential file, and direct is always ready", async () => {
+    test("the connection status: cliproxy is ready with a credential file and names the account kind of its slug, and direct is always ready", async () => {
         const { world, service } = setupMachine();
-        expect(await service.connection()).toEqual({ mode: "cliproxy", provider: "claude", ready: false, email: null });
+        expect(await service.connection()).toEqual({ mode: "cliproxy", provider: "anthropic", ready: false, signIn: "claude", email: null });
         world.credential = true;
-        expect(await service.connection()).toEqual({ mode: "cliproxy", provider: "claude", ready: true, email: null });
+        expect(await service.connection()).toEqual({ mode: "cliproxy", provider: "anthropic", ready: true, signIn: "claude", email: null });
+        world.connection = { mode: "cliproxy", provider: "deepseek", invalid: false };
+        expect(await service.connection()).toEqual({ mode: "cliproxy", provider: "deepseek", ready: true, signIn: null, email: null });
         world.credential = false;
         world.connection = { mode: "direct", provider: "openai", invalid: false };
-        expect(await service.connection()).toEqual({ mode: "direct", provider: "openai", ready: true, email: null });
+        expect(await service.connection()).toEqual({ mode: "direct", provider: "openai", ready: true, signIn: null, email: null });
     });
 
-    test("scenario: the status names the account of a sign-in — the email of the credential of the account kind, and null for a direct connection", async () => {
+    test("scenario: the status names the account of a sign-in — its account kind and the email of its credential, and null for a direct connection", async () => {
         const { world, service } = setupMachine();
         world.credential = true;
-        world.emails = { claude: "dana@lab.org", openai: "lee@lab.org" };
+        world.emails = { claude: "dana@example.org", openai: "lee@example.org" };
         world.connection = { mode: "cliproxy", provider: "anthropic", invalid: false };
-        expect(await service.connection()).toMatchObject({ provider: "anthropic", email: "dana@lab.org" });
+        expect(await service.connection()).toMatchObject({ provider: "anthropic", signIn: "claude", email: "dana@example.org" });
         world.connection = { mode: "cliproxy", provider: "openai", invalid: false };
-        expect(await service.connection()).toMatchObject({ provider: "openai", email: "lee@lab.org" });
+        expect(await service.connection()).toMatchObject({ provider: "openai", signIn: "openai", email: "lee@example.org" });
         world.emails = {};
-        expect(await service.connection()).toMatchObject({ email: null });
-        world.emails = { openai: "lee@lab.org" };
+        expect(await service.connection()).toMatchObject({ signIn: "openai", email: null });
+        world.emails = { openai: "lee@example.org" };
         world.connection = { mode: "direct", provider: "openai", invalid: false };
-        expect(await service.connection()).toMatchObject({ mode: "direct", email: null });
+        expect(await service.connection()).toMatchObject({ mode: "direct", signIn: null, email: null });
     });
 });
 

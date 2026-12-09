@@ -3167,39 +3167,51 @@ function volumeArgs(rt: ContainerRuntime): string[] {
 // --- authentication --------------------------------------------------------
 
 /**
- * The one field the presence check may read from a credential file. `disabled` is operator-set
- * (upstream documents it as "intentionally disabled by operator"), so it is a legitimate static
- * signal; everything else in the file is refresh-lifecycle state that must NOT gate presence — in
- * particular `expired`, which goes stale every 8 hours by design while the running proxy refreshes it.
+ * The fields that setup reads from a credential file of the proxy. A field of an unknown shape reads as absent.
+ * `disabled` is operator-set (upstream documents it as "intentionally disabled by operator"), so it is a legitimate
+ * static signal of presence; everything else in the file is refresh-lifecycle state that must NOT gate presence — in
+ * particular `expired`, which goes stale every 8 hours by design while the running proxy refreshes it. `type` and
+ * `email` only name the account. The proxy container writes the file and the email goes to a client, thus an email
+ * that is not one short address reads as absent.
  */
-const credentialFileSchema = z.object({ disabled: z.boolean().optional() });
-
-/** The fields of a credential file of the proxy that name its account. A field of an unknown shape reads as absent. */
-const credentialAccountSchema = z.object({
+const credentialFileSchema = z.object({
     type: z.string().optional().catch(undefined),
-    email: z.string().optional().catch(undefined),
+    email: z.email().max(254).optional().catch(undefined),
     disabled: z.boolean().optional().catch(undefined),
 });
 
+/** What the credential directory of the proxy holds. */
+export type ProviderCredentials = {
+    /** True when a usable provider credential is present: see {@link hasProviderCredential}. */
+    readonly present: boolean;
+    /** The email of the account of the asked kind, or `null`. */
+    readonly email: string | null;
+};
+
 /**
- * The email of the account of `kind` in the credential directory `dir` of the proxy: the `email` of the first enabled
- * credential file whose `type` is the credential type of `kind`, in name order. `null` when no such file names one,
- * because a vendor can leave the email out.
+ * Read the credential directory `dir` of the proxy one time: whether a usable credential is present, and the email of
+ * the account of `kind`. The email is the `email` of the first enabled credential file whose `type` is the credential
+ * type of `kind`, in name order. It is `null` when no such file names one, because a vendor can leave the email out,
+ * and when `kind` is `undefined`.
  */
-export async function providerAccountEmail(dir: string, kind: OAuthAccountKind): Promise<string | null> {
-    const entries = await readdir(dir).then(
-        (names) => names.filter((name) => !name.startsWith(".") && name.endsWith(".json")).sort(),
+export async function readProviderCredentials(dir: string, kind: OAuthAccountKind | undefined): Promise<ProviderCredentials> {
+    // A missing/unreadable dir is the ordinary never-logged-in state — in-band absence, not an error.
+    const names = await readdir(dir).then(
+        (entries) => entries.filter((name) => !name.startsWith(".") && name.endsWith(".json")).sort(),
         () => [],
     );
-    for (const name of entries) {
+    let present = false;
+    for (const name of names) {
         const parsed = await readFile(join(dir, name), "utf8").then(
-            (text) => JSON.parseWith(text, credentialAccountSchema),
+            (text) => JSON.parseWith(text, credentialFileSchema),
             () => null,
         );
-        if (parsed === null || parsed.disabled === true || parsed.type !== OAUTH_ACCOUNTS[kind].credentialType) continue;
-        if (parsed.email !== undefined && parsed.email !== "") return parsed.email;
+        if (parsed?.disabled === true) continue;
+        present = true;
+        if (kind === undefined) break;
+        if (parsed?.type === OAUTH_ACCOUNTS[kind].credentialType && parsed.email !== undefined) return { present, email: parsed.email };
     }
-    return null;
+    return { present, email: null };
 }
 
 /**
@@ -3212,21 +3224,7 @@ export async function providerAccountEmail(dir: string, kind: OAuthAccountKind):
  * proven unnecessary.
  */
 export async function hasProviderCredential(dir: string): Promise<boolean> {
-    // A missing/unreadable dir is the ordinary never-logged-in state — in-band false, not an error.
-    const entries = await readdir(dir).then(
-        (names) => names,
-        () => null,
-    );
-    if (entries === null) return false;
-    for (const name of entries) {
-        if (name.startsWith(".") || !name.endsWith(".json")) continue;
-        const parsed = await readFile(join(dir, name), "utf8").then(
-            (text) => JSON.parseWith(text, credentialFileSchema),
-            () => null,
-        );
-        if (parsed === null || parsed.disabled !== true) return true;
-    }
-    return false;
+    return (await readProviderCredentials(dir, undefined)).present;
 }
 
 async function isAuthenticated(): Promise<boolean> {

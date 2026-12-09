@@ -300,7 +300,10 @@ describe("PUT / — the write of a direct connection", () => {
         const response = await send(routes, "PUT", "/", keyBody());
 
         expect(response.status).toBe(200);
-        expect(await jsonBody(response)).toEqual({ connection: { mode: "direct", provider: "anthropic", ready: true, email: null }, restarting: false });
+        expect(await jsonBody(response)).toEqual({
+            connection: { mode: "direct", provider: "anthropic", ready: true, signIn: null, email: null },
+            restarting: false,
+        });
         expect(recordOrEmpty(readConfig().models)).toEqual(before);
         expect(heldValues(held)).toEqual([[MODEL_KEY_ACCOUNT, STORED_ANTHROPIC_KEY]]);
         expect(server.successors).toEqual([]);
@@ -341,7 +344,10 @@ describe("PUT / — the write of a direct connection", () => {
             const response = await send(routes, "PUT", "/", keyBody({ baseURL: "https://gw.example/v1", ...over }));
 
             expect(response.status).toBe(200);
-            expect(await jsonBody(response)).toEqual({ connection: { mode: "direct", provider: "anthropic", ready: true, email: null }, restarting: false });
+            expect(await jsonBody(response)).toEqual({
+                connection: { mode: "direct", provider: "anthropic", ready: true, signIn: null, email: null },
+                restarting: false,
+            });
             expect(recordOrEmpty(readConfig().models)).toEqual(models);
             expect(heldValues(held)).toEqual([[MODEL_KEY_ACCOUNT, stored]]);
             expect(server.successors).toEqual([]);
@@ -371,7 +377,10 @@ describe("PUT / — the write of a direct connection", () => {
         const response = await send(routes, "PUT", "/", keyBody());
 
         expect(response.status).toBe(200);
-        expect(await jsonBody(response)).toEqual({ connection: { mode: "direct", provider: "anthropic", ready: true, email: null }, restarting: false });
+        expect(await jsonBody(response)).toEqual({
+            connection: { mode: "direct", provider: "anthropic", ready: true, signIn: null, email: null },
+            restarting: false,
+        });
         expect(server.successors).toEqual([]);
         expect(server.lifecycle.stopping()).toBeNull();
         expect(recordOrEmpty(readConfig().models)).toEqual({ ...READY_DIRECT_MODELS, agents: { ...READY_DIRECT_MODELS.agents, sandbox: "claude-opus-5" } });
@@ -391,7 +400,10 @@ describe("PUT / — the write of a direct connection", () => {
         const response = await send(routes, "PUT", "/", keyBody({ baseURL: "https://gw.corp/v1" }));
 
         expect(response.status).toBe(200);
-        expect(await jsonBody(response)).toEqual({ connection: { mode: "direct", provider: "anthropic", ready: true, email: null }, restarting: true });
+        expect(await jsonBody(response)).toEqual({
+            connection: { mode: "direct", provider: "anthropic", ready: true, signIn: null, email: null },
+            restarting: true,
+        });
         expect(server.successors).toEqual(["started"]);
         expect(server.lifecycle.stopping()).toBe("drain");
         expect(recordOrEmpty(recordOrEmpty(readConfig().models).connection).baseURL).toBe("https://gw.corp/v1");
@@ -466,7 +478,10 @@ describe("PUT / — the write of a direct connection", () => {
 
         expect(response.status).toBe(200);
         const text = await response.text();
-        expect(parsedJson(text, z.json())).toEqual({ connection: { mode: "direct", provider: "anthropic", ready: true, email: null }, restarting: false });
+        expect(parsedJson(text, z.json())).toEqual({
+            connection: { mode: "direct", provider: "anthropic", ready: true, signIn: null, email: null },
+            restarting: false,
+        });
         expect(text).not.toContain(KEY);
         expect(starts()).toBe(1);
         expect(heldValues(held)).toEqual([[MODEL_KEY_ACCOUNT, STORED_ANTHROPIC_KEY]]);
@@ -487,7 +502,10 @@ describe("PUT / — the write of a direct connection", () => {
         const response = await send(routes, "PUT", "/", keyBody({ credential: { kind: "command", command, scheme: "bearer" } }));
 
         expect(response.status).toBe(200);
-        expect(await jsonBody(response)).toEqual({ connection: { mode: "direct", provider: "anthropic", ready: true, email: null }, restarting: false });
+        expect(await jsonBody(response)).toEqual({
+            connection: { mode: "direct", provider: "anthropic", ready: true, signIn: null, email: null },
+            restarting: false,
+        });
         expect(recordOrEmpty(readConfig().models)).toEqual({
             connection: {
                 mode: "direct",
@@ -584,7 +602,7 @@ describe("PUT / — the write of a direct connection", () => {
         const written: DirectConnectionBody[] = [];
         const routes = setupConnectionRoutes(
             boot,
-            { connection: () => Promise.resolve({ mode: "direct", provider: "deepseek", ready: true, email: null }) },
+            { connection: () => Promise.resolve({ mode: "direct", provider: "deepseek", ready: true, signIn: null, email: null }) },
             NO_RESTART,
             {
                 ...UNEXPECTED,
@@ -624,7 +642,7 @@ describe("a change after the boot started, and a second change", () => {
         const { boot, starts } = bootIn("setup_required");
         const routes = setupConnectionRoutes(
             boot,
-            { connection: () => Promise.resolve({ mode: "direct", provider: "anthropic", ready: true, email: null }) },
+            { connection: () => Promise.resolve({ mode: "direct", provider: "anthropic", ready: true, signIn: null, email: null }) },
             NO_RESTART,
             {
                 ...UNEXPECTED,
@@ -635,7 +653,10 @@ describe("a change after the boot started, and a second change", () => {
         const response = await send(routes, "PUT", "/", keyBody());
 
         expect(response.status).toBe(200);
-        expect(await jsonBody(response)).toEqual({ connection: { mode: "direct", provider: "anthropic", ready: true, email: null }, restarting: false });
+        expect(await jsonBody(response)).toEqual({
+            connection: { mode: "direct", provider: "anthropic", ready: true, signIn: null, email: null },
+            restarting: false,
+        });
         expect(starts()).toBe(1);
     });
 
@@ -644,7 +665,7 @@ describe("a change after the boot started, and a second change", () => {
         const restarts = restartLog();
         const routes = setupConnectionRoutes(
             boot,
-            { connection: () => Promise.resolve({ mode: "direct", provider: "anthropic", ready: true, email: null }) },
+            { connection: () => Promise.resolve({ mode: "direct", provider: "anthropic", ready: true, signIn: null, email: null }) },
             restarts.lifecycle,
             { ...UNEXPECTED, write: () => Promise.resolve(ok(true)) },
         );
@@ -652,7 +673,10 @@ describe("a change after the boot started, and a second change", () => {
         const response = await send(routes, "PUT", "/", keyBody());
 
         expect(response.status).toBe(200);
-        expect(await jsonBody(response)).toEqual({ connection: { mode: "direct", provider: "anthropic", ready: true, email: null }, restarting: true });
+        expect(await jsonBody(response)).toEqual({
+            connection: { mode: "direct", provider: "anthropic", ready: true, signIn: null, email: null },
+            restarting: true,
+        });
         expect(restarts.modes).toEqual(["drain"]);
         expect(starts()).toBe(0);
     });
@@ -661,7 +685,7 @@ describe("a change after the boot started, and a second change", () => {
         const { boot, starts } = bootIn("ready");
         const routes = setupConnectionRoutes(
             boot,
-            { connection: () => Promise.resolve({ mode: "direct", provider: "anthropic", ready: true, email: null }) },
+            { connection: () => Promise.resolve({ mode: "direct", provider: "anthropic", ready: true, signIn: null, email: null }) },
             NO_RESTART,
             {
                 ...UNEXPECTED,
@@ -672,7 +696,10 @@ describe("a change after the boot started, and a second change", () => {
         const response = await send(routes, "PUT", "/", keyBody());
 
         expect(response.status).toBe(200);
-        expect(await jsonBody(response)).toEqual({ connection: { mode: "direct", provider: "anthropic", ready: true, email: null }, restarting: false });
+        expect(await jsonBody(response)).toEqual({
+            connection: { mode: "direct", provider: "anthropic", ready: true, signIn: null, email: null },
+            restarting: false,
+        });
         expect(starts()).toBe(0);
     });
 
@@ -855,7 +882,7 @@ describe("a change after the boot started, and a second change", () => {
         const signals: AbortSignal[] = [];
         const routes = setupConnectionRoutes(
             boot,
-            { connection: () => Promise.resolve({ mode: "direct", provider: "anthropic", ready: true, email: null }) },
+            { connection: () => Promise.resolve({ mode: "direct", provider: "anthropic", ready: true, signIn: null, email: null }) },
             NO_RESTART,
             {
                 ...UNEXPECTED,
@@ -894,7 +921,7 @@ describe("a change after the boot started, and a second change", () => {
         let called = false;
         const routes = setupConnectionRoutes(
             boot,
-            { connection: () => Promise.resolve({ mode: "direct", provider: "anthropic", ready: true, email: null }) },
+            { connection: () => Promise.resolve({ mode: "direct", provider: "anthropic", ready: true, signIn: null, email: null }) },
             NO_RESTART,
             {
                 ...UNEXPECTED,
@@ -919,7 +946,7 @@ describe("a change after the boot started, and a second change", () => {
 
 describe("a change while the server stops, and a change that did not reach the runtime", () => {
     const STOPPING = "The model connection cannot change while the server stops. Try again after its next start.";
-    const CONNECTION = { mode: "direct", provider: "anthropic", ready: true, email: null } as const;
+    const CONNECTION = { mode: "direct", provider: "anthropic", ready: true, signIn: null, email: null } as const;
 
     test.each([
         ["PUT", "/", keyBody()],
@@ -1859,7 +1886,7 @@ describe("POST /models — the models of a direct connection before its write", 
         const written: DirectConnectionBody[] = [];
         const routes = setupConnectionRoutes(
             bootIn("failed").boot,
-            { connection: () => Promise.resolve({ mode: "direct", provider: "anthropic", ready: true, email: null }) },
+            { connection: () => Promise.resolve({ mode: "direct", provider: "anthropic", ready: true, signIn: null, email: null }) },
             NO_RESTART,
             {
                 ...UNEXPECTED,
@@ -1909,7 +1936,7 @@ describe("the length limit of a body field", () => {
         const written: DirectConnectionBody[] = [];
         const routes = setupConnectionRoutes(
             bootIn("failed").boot,
-            { connection: () => Promise.resolve({ mode: "direct", provider: "anthropic", ready: true, email: null }) },
+            { connection: () => Promise.resolve({ mode: "direct", provider: "anthropic", ready: true, signIn: null, email: null }) },
             NO_RESTART,
             {
                 ...UNEXPECTED,
@@ -2091,7 +2118,7 @@ describe("scenario: a key that a header cannot carry is refused with no text of 
         const { boot, starts } = bootIn("failed");
         const routes = setupConnectionRoutes(
             boot,
-            { connection: () => Promise.resolve({ mode: "direct", provider: "anthropic", ready: true, email: null }) },
+            { connection: () => Promise.resolve({ mode: "direct", provider: "anthropic", ready: true, signIn: null, email: null }) },
             NO_RESTART,
             {
                 ...UNEXPECTED,
@@ -2234,12 +2261,18 @@ describe("the production engine read and connection step", () => {
         expect((await DEFAULT_SETUP_CONNECTION_ROUTE_OPTS.engine())._unsafeUnwrap()).toBe(runtimes.docker);
     });
 
-    test("scenario: a sign-in finishes the connection step — a cliproxy connection is ready only with a provider credential", async () => {
+    test("scenario: a sign-in finishes the connection step — a cliproxy connection is ready only with a provider credential, and names its account", async () => {
         writeConfig({ ...readConfig(), models: { connection: { mode: "cliproxy", provider: "anthropic" } } })._unsafeUnwrap();
-        expect(await createSetupService().connection()).toEqual({ mode: "cliproxy", provider: "anthropic", ready: false, email: null });
+        expect(await createSetupService().connection()).toEqual({ mode: "cliproxy", provider: "anthropic", ready: false, signIn: "claude", email: null });
 
         mkdirSync(env.cliproxyAuthDir, { recursive: true });
-        writeFileSync(join(env.cliproxyAuthDir, "claude-user@example.com.json"), JSON.stringify({ type: "claude" }));
-        expect(await createSetupService().connection()).toEqual({ mode: "cliproxy", provider: "anthropic", ready: true, email: null });
+        writeFileSync(join(env.cliproxyAuthDir, "claude-user@example.com.json"), JSON.stringify({ type: "claude", email: "user@example.com" }));
+        expect(await createSetupService().connection()).toEqual({
+            mode: "cliproxy",
+            provider: "anthropic",
+            ready: true,
+            signIn: "claude",
+            email: "user@example.com",
+        });
     });
 });

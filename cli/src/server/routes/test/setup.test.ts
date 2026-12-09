@@ -57,10 +57,10 @@ function idleGate(): { gate: LicenseGate; http: FakeHttp; signIn: FakeSignIn } {
     return { gate, http, signIn };
 }
 
-/** The sign-in providers of the setup status, in the order of the setup choice. */
+/** The sign-in providers of the setup status, in the order of the setup choice: Claude first. */
 const SIGN_IN_PROVIDERS = [
-    { id: "openai", label: "OpenAI", account: "ChatGPT account" },
     { id: "claude", label: "Claude", account: "Anthropic account" },
+    { id: "openai", label: "OpenAI", account: "ChatGPT account" },
 ];
 
 /** The setup routes over `boot` and `service`, with an idle license gate. */
@@ -118,7 +118,7 @@ describe("GET /api/v1/setup", () => {
                 ],
             },
             postgres: { provisioned: false, settings: TEST_POSTGRES_SETTINGS, job: null },
-            connection: { mode: "cliproxy", provider: "claude", ready: false, email: null },
+            connection: { mode: "cliproxy", provider: "anthropic", ready: false, signIn: "claude", email: null },
             embedding: EMBEDDING_OFF,
             signInProviders: SIGN_IN_PROVIDERS,
             images: IMAGES,
