@@ -166,16 +166,26 @@ export type ListModelsSeams = {
     readonly readModelApiKey: (provider: string) => string | undefined;
     /** Resolve the configured `auth` block of the connection on `endpoint` to a wire credential. Real: `createCredentialSource(auth, modelKeySourceOpts(endpoint)).get()`. */
     readonly resolveAuthCredential: (auth: ModelAuthConfig, endpoint: DirectEndpoint) => Promise<Result<Credential, CredentialError>>;
-    /** Issue the GET request with the mode-specific headers, aborted by `signal`. Real: `fetch(url, { headers, signal })`. */
+    /** Issue the GET request with the mode-specific headers, aborted by `signal`. Real: {@link fetchModelEndpoint}. */
     readonly fetch: (url: string, headers: Record<string, string>, signal: AbortSignal) => Promise<Response>;
 };
+
+/**
+ * `fetch` for each request that carries the credential of the model connection to its endpoint. A redirect is not
+ * followed, because `fetch` keeps a custom header such as `x-api-key` on a redirect to a different host. The 3xx is
+ * then the answer, and each caller reads it as an endpoint that did not give the answer. A base URL that redirects,
+ * also from `http` to `https`, must be written as its target.
+ */
+export function fetchModelEndpoint(url: string, init: RequestInit = {}): Promise<Response> {
+    return fetch(url, { ...init, redirect: "manual" });
+}
 
 const realSeams: ListModelsSeams = {
     resolveConnection: resolveModelConnection,
     readProxyKey: readApiKey,
     readModelApiKey: resolveModelApiKey,
     resolveAuthCredential: (auth, endpoint) => createCredentialSource(auth, modelKeySourceOpts(endpoint)).get(),
-    fetch: (url, headers, signal) => fetch(url, { headers, signal }),
+    fetch: (url, headers, signal) => fetchModelEndpoint(url, { headers, signal }),
 };
 
 /**
@@ -303,14 +313,13 @@ export function listEndpointModels(
 ): Promise<Result<ListedModel[], ListModelsError>> {
     // Each option is given here, thus a new option of the listing is a compile error at this call. No key of the
     // server goes to an endpoint that a client chose: the `auth` block sends `requestFor` to the given credential, and
-    // each reader of a server key gives nothing. A redirect is not followed, because it could send the credential and
-    // the request of the server to a host that the client did not name.
+    // each reader of a server key gives nothing.
     return listConnectionModels({
         resolveConnection: () => ({ mode: "direct", ...endpoint, auth, agents: {} }),
         resolveAuthCredential: () => Promise.resolve(ok(credential)),
         readModelApiKey: () => undefined,
         readProxyKey: () => Promise.resolve(err({ type: "proxy_key_missing" })),
-        fetch: (url, headers, timeout) => fetch(url, { headers, redirect: "manual", signal: AbortSignal.any([timeout, signal]) }),
+        fetch: (url, headers, timeout) => fetchModelEndpoint(url, { headers, signal: AbortSignal.any([timeout, signal]) }),
     });
 }
 
@@ -348,7 +357,11 @@ async function readPage(
     // so this surface reports a self-recovering cooldown as an outage; extend `ModelListingError` with a
     // distinct cooldown kind when this listing surface needs the honest message.
     const answered = request(res.status);
-    if (!res.ok) return err({ type: "unreachable", detail: `HTTP ${res.status}`, request: answered });
+    if (!res.ok) {
+        // An endpoint can answer with a body that does not end. The cancel frees the connection now.
+        await res.body?.cancel().catch(() => undefined);
+        return err({ type: "unreachable", detail: `HTTP ${res.status}`, request: answered });
+    }
     // The endpoint can be one that a client named, thus the read stops past the bound.
     const body = await readPrefix(res.body, LISTING_BODY_MAX_BYTES, { signal });
     if (body.end === "fault") {
@@ -382,10 +395,16 @@ const VALIDATE_TIMEOUT_MS = 10_000;
  * The 404 body an Anthropic `count_tokens` endpoint returns for a model the credential cannot serve —
  * `error.type` is the discriminator. Mirrors the shape `checkModelAccess` (proxy/models.ts) reads on the
  * proxy's 404 so this direct-mode verdict maps identically: only `not_found_error` means "inaccessible",
- * a bare/malformed 404 falls through to inconclusive. `jsonWith` yields null on a shape mismatch, so a
+ * a bare/malformed 404 falls through to inconclusive. `JSON.parseWith` yields null on a shape mismatch, so a
  * malformed body never throws.
  */
 const countTokensErrorSchema = z.object({ error: z.object({ type: z.string() }) });
+
+/**
+ * The most of the 404 body of `count_tokens` that the check reads. An Anthropic error body is some hundred bytes. A
+ * longer body is inconclusive.
+ */
+export const COUNT_TOKENS_ERROR_MAX_BYTES = 64 * 1024;
 
 /**
  * The effectful seams for {@link validateModelSelection}, injectable so the per-mode commit validation is
@@ -405,7 +424,7 @@ export type ValidateSelectionSeams = {
     readonly resolveAuthCredential: (auth: ModelAuthConfig, endpoint: DirectEndpoint) => Promise<Result<Credential, CredentialError>>;
     /** The cliproxy accessibility verdict — request + mapping owned by proxy/models.ts. Real: {@link checkModelAccess}. */
     readonly checkModelAccess: (apiKey: string, modelId: string, signal?: AbortSignal) => Promise<ModelAccess>;
-    /** Issue the direct-anthropic `count_tokens` POST. Real: `fetch`. */
+    /** Issue the direct-anthropic `count_tokens` POST. Real: {@link fetchModelEndpoint}. */
     readonly fetch: (url: string, init: RequestInit) => Promise<Response>;
 };
 
@@ -415,7 +434,7 @@ const realValidateSeams: ValidateSelectionSeams = {
     readModelApiKey: resolveModelApiKey,
     resolveAuthCredential: (auth, endpoint) => createCredentialSource(auth, modelKeySourceOpts(endpoint)).get(),
     checkModelAccess,
-    fetch: (url, init) => fetch(url, init),
+    fetch: fetchModelEndpoint,
 };
 
 /**
@@ -475,12 +494,13 @@ export async function validateModelSelection(modelId: string, seams: ValidateSel
     } catch {
         return "inconclusive";
     }
-    if (res.ok) return "served";
-    if (res.status === 404) {
-        const body = await res.jsonWith(countTokensErrorSchema);
-        if (body?.error.type === "not_found_error") return "not_found";
+    if (res.status !== 404) {
+        await res.body?.cancel().catch(() => undefined);
+        return res.ok ? "served" : "inconclusive";
     }
-    return "inconclusive";
+    const read = await readPrefix(res.body, COUNT_TOKENS_ERROR_MAX_BYTES);
+    const body = read.end === "whole" ? JSON.parseWith(read.text, countTokensErrorSchema) : null;
+    return body?.error.type === "not_found_error" ? "not_found" : "inconclusive";
 }
 
 // Context-window probe for the chat model. The conversation agent sends a fixed prefix of about 35k tokens and
@@ -545,7 +565,10 @@ export async function readContextWindow(
     } catch {
         return null;
     }
-    if (!res.ok) return null;
+    if (!res.ok) {
+        await res.body?.cancel().catch(() => undefined);
+        return null;
+    }
     const body = await res.jsonWith(ollamaShowSchema);
     if (!body) return null;
     for (const [key, value] of Object.entries(body.model_info)) {

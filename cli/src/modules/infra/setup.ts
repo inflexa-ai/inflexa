@@ -81,7 +81,7 @@ import {
     type ResolvedModelConnection,
 } from "../harness/config.ts";
 import { impliedWireProtocol, type ModelWireProtocol } from "../harness/config.ts";
-import { contextWarning, LISTING_BODY_MAX_BYTES, listEndpointModels, modelListOf, readContextWindow } from "../harness/model_listing.ts";
+import { contextWarning, fetchModelEndpoint, LISTING_BODY_MAX_BYTES, listEndpointModels, modelListOf, readContextWindow } from "../harness/model_listing.ts";
 import {
     checkModelAccess,
     conventionalDefaultModel,
@@ -2424,7 +2424,7 @@ export async function pingMessagesEndpoint(
     protocol: ModelWireProtocol,
     cred: Credential,
     model: string,
-    doFetch: (url: string, init: RequestInit) => Promise<Response> = fetch,
+    doFetch: (url: string, init: RequestInit) => Promise<Response> = fetchModelEndpoint,
 ): Promise<MessagePingOutcome> {
     const root = trimTrailing(baseURL, "/");
     const url = protocol === "anthropic" ? `${root}/messages` : `${root}/chat/completions`;
@@ -2465,13 +2465,13 @@ export async function pingMessagesEndpoint(
  *    all a credential probe asserts); 401/403 and unreachable fail as above; anything else returns the
  *    `ambiguous` outcome for the caller's save-anyway decision.
  *
- * `doFetch` is injectable for tests; production uses global `fetch`.
+ * `doFetch` is injectable for tests; production uses {@link fetchModelEndpoint}.
  */
 export async function probeCredentialSource(
     direct: DirectConnectionInput,
     auth: ModelAuthConfig,
     pingModel: string,
-    doFetch: (url: string, init: RequestInit) => Promise<Response> = fetch,
+    doFetch: (url: string, init: RequestInit) => Promise<Response> = fetchModelEndpoint,
 ): Promise<Result<CredentialProbeResult, CredentialProbeError>> {
     const cred = await createCredentialSource(auth, modelKeySourceOpts(direct)).get();
     if (cred.isErr()) {
@@ -2770,8 +2770,11 @@ export function directModelPrefill(listed: ModelCandidate[] | null, provider: st
 /** One `/models` listing attempt for the static-key pre-fill; any failure (non-2xx, parse, network) degrades to null — never an error. */
 async function fetchDirectListing(baseURL: string, protocol: ModelWireProtocol, cred: Credential): Promise<ModelCandidate[] | null> {
     try {
-        const response = await fetch(`${trimTrailing(baseURL, "/")}/models`, { method: "GET", headers: wireHeaders(cred, protocol) });
-        if (!response.ok) return null;
+        const response = await fetchModelEndpoint(`${trimTrailing(baseURL, "/")}/models`, { method: "GET", headers: wireHeaders(cred, protocol) });
+        if (!response.ok) {
+            await response.body?.cancel().catch(() => undefined);
+            return null;
+        }
         const body = await readPrefix(response.body, LISTING_BODY_MAX_BYTES);
         const parsed = body.end === "whole" ? JSON.parseWith(body.text, probeModelsSchema) : null; // endpoint listing
         return parsed === null ? null : listedCandidates(parsed.data);
@@ -2835,7 +2838,7 @@ async function collectDirectModelAtSetup(direct: DirectConnectionInput, probe: C
     });
     // The pick lands on every role, the chat model included. Only the openai-compatible wire serves a model with a small window.
     if (protocol === "openai-compatible") {
-        const tokens = await readContextWindow(direct.baseURL, cred === null ? {} : Object.fromEntries(wireHeaders(cred, protocol)), model, fetch);
+        const tokens = await readContextWindow(direct.baseURL, cred === null ? {} : Object.fromEntries(wireHeaders(cred, protocol)), model, fetchModelEndpoint);
         const warning = contextWarning(model, tokens === null ? { type: "unknown" } : { type: "known", tokens });
         if (warning !== null) log.warn(warning);
     }
@@ -2942,7 +2945,8 @@ export type DirectWriteOpts = {
     readonly store: Pick<SecretStore, "read" | "write" | "remove">;
 };
 
-const DEFAULT_DIRECT_WRITE_OPTS: DirectWriteOpts = { doFetch: fetch, store: createCredentialStore() };
+/** The production {@link DirectWriteOpts}. */
+export const DEFAULT_DIRECT_WRITE_OPTS: DirectWriteOpts = { doFetch: fetchModelEndpoint, store: createCredentialStore() };
 
 /** What one change of the connection reads from its caller: when to stop, and if the state still permits the first write. */
 export type ConnectionChangeCall = {

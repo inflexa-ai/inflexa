@@ -1,14 +1,16 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { rmSync } from "node:fs";
 import { err, ok, type Result } from "neverthrow";
 
 import "../../../extensions/index.ts"; // installs Response.prototype.jsonWith, which listConnectionModels uses
 import type { ChatSetupError, ModelAccess } from "../../proxy/models.ts";
-import { AGENT_EFFORTS } from "../../../lib/config.ts";
+import { AGENT_EFFORTS, readConfig, writeConfig } from "../../../lib/config.ts";
 import { createCredentialSource } from "../../../lib/credential.ts";
 import { modelKeySourceOpts, modelKeyValue } from "../../customization/credentials.ts";
 import type { ResolvedModelConnection } from "../config.ts";
 import {
     contextWarning,
+    COUNT_TOKENS_ERROR_MAX_BYTES,
     listConnectionModels,
     MAX_LISTED_MODELS,
     probeContextWindow,
@@ -24,6 +26,7 @@ import { env } from "../../../lib/env.ts";
 import type { ListingRequest } from "../../../api/machine.ts";
 import { respondWith } from "../../../test_support/fake_fetch.ts";
 import { awaitOk } from "../../../test_support/result.ts";
+import { assertTestSandbox } from "../../../test_support/sandbox.ts";
 
 // Drives `listConnectionModels` through injected seams so the per-mode request shaping (cliproxy vs.
 // direct OpenAI-compatible vs. direct Anthropic) and the Result-channel degradations are exercised with
@@ -33,6 +36,18 @@ import { awaitOk } from "../../../test_support/result.ts";
 /** The request of a listing of the owned proxy, with `status`. */
 function proxyRequest(status: number | null): ListingRequest {
     return { method: "GET", path: new URL(`${env.cliproxyApiUrl}/models`).pathname, status };
+}
+
+/** A body that sends one chunk and never ends, and that records its cancel. */
+function endlessBody(): { stream: ReadableStream<Uint8Array>; cancelled: () => boolean } {
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+        start: (controller) => controller.enqueue(new TextEncoder().encode("{")),
+        cancel: () => {
+            cancelled = true;
+        },
+    });
+    return { stream, cancelled: () => cancelled };
 }
 
 /** Build seams over a fixed connection, a recorded fetch, and configurable credential reads. */
@@ -290,6 +305,16 @@ describe("listConnectionModels — expected failures degrade on the Result chann
         expect(result._unsafeUnwrapErr()).toEqual({ type: "unreachable", detail: "HTTP 503", request: proxyRequest(503) });
     });
 
+    test("a non-ok response whose body does not end is cancelled, and the listing ends", async () => {
+        const body = endlessBody();
+        const rec = recordingFetch(() => Promise.resolve(new Response(body.stream, { status: 500 })));
+
+        const result = await listConnectionModels(seamsFor({ connection: { mode: "cliproxy", provider: "anthropic", agents: {} }, fetch: rec.fetch }));
+
+        expect(result._unsafeUnwrapErr()).toEqual({ type: "unreachable", detail: "HTTP 500", request: proxyRequest(500) });
+        expect(body.cancelled()).toBe(true);
+    });
+
     test("an empty list — or a body that fails the schema — is no_models", async () => {
         const empty = recordingFetch(() => Promise.resolve(modelsResponse([])));
         expect(
@@ -336,6 +361,70 @@ describe("listConnectionModels — expected failures degrade on the Result chann
         const result = await listConnectionModels(seamsFor({ connection: { mode: "cliproxy", provider: "anthropic", agents: {} }, fetch: rec.fetch }));
 
         expect(result._unsafeUnwrapErr()).toEqual({ type: "unreachable", detail: "the client went away", request: proxyRequest(200) });
+    });
+});
+
+// The production options: the saved connection of the test sandbox, a helper command for its credential, and the real
+// fetch. The endpoint redirects each request to a second local server that records each request that reaches it.
+describe("scenario: a redirect of the endpoint of the saved connection is not followed", () => {
+    let reached: string[] = [];
+    let elsewhere: string[] = [];
+    let target: ReturnType<typeof Bun.serve> | null = null;
+    let endpoint: ReturnType<typeof Bun.serve> | null = null;
+
+    beforeEach(() => {
+        assertTestSandbox(env.configPath);
+        rmSync(env.configPath, { force: true });
+        reached = [];
+        elsewhere = [];
+        target = Bun.serve({
+            hostname: "127.0.0.1",
+            port: 0,
+            fetch: (request) => {
+                elsewhere.push(new URL(request.url).pathname);
+                return Response.json({ data: [{ id: "claude-leaked" }] });
+            },
+        });
+        const targetOrigin = `http://127.0.0.1:${String(target.port)}`;
+        endpoint = Bun.serve({
+            hostname: "127.0.0.1",
+            port: 0,
+            fetch: (request) => {
+                const { pathname } = new URL(request.url);
+                reached.push(pathname);
+                return Response.redirect(`${targetOrigin}${pathname}`, 302);
+            },
+        });
+        const connection = {
+            mode: "direct",
+            provider: "anthropic",
+            protocol: "anthropic",
+            baseURL: `http://127.0.0.1:${String(endpoint.port)}/v1`,
+            auth: { kind: "command", command: "printf sk-ant-test-0123", scheme: "x-api-key" },
+        } as const;
+        writeConfig({ ...readConfig(), models: { connection } })._unsafeUnwrap();
+    });
+    afterEach(async () => {
+        await present(endpoint).stop(true);
+        await present(target).stop(true);
+        assertTestSandbox(env.configPath);
+        rmSync(env.configPath, { force: true });
+    });
+
+    test("the listing of GET /api/v1/models fails with the status of the redirect", async () => {
+        expect((await listConnectionModels())._unsafeUnwrapErr()).toEqual({
+            type: "unreachable",
+            detail: "HTTP 302",
+            request: { method: "GET", path: "/v1/models", status: 302 },
+        });
+        expect(reached).toEqual(["/v1/models"]);
+        expect(elsewhere).toEqual([]);
+    });
+
+    test("the model check of PUT /api/v1/agents/:role is inconclusive", async () => {
+        expect(await validateModelSelection("claude-sonnet-5")).toBe("inconclusive");
+        expect(reached).toEqual(["/v1/messages/count_tokens"]);
+        expect(elsewhere).toEqual([]);
     });
 });
 
@@ -758,6 +847,23 @@ describe("validateModelSelection — per-mode commit validation", () => {
         expect(result).toBe("not_found");
     });
 
+    test.each([
+        ["at the bound is not_found", COUNT_TOKENS_ERROR_MAX_BYTES, "not_found"],
+        ["one byte past the bound is inconclusive", COUNT_TOKENS_ERROR_MAX_BYTES + 1, "inconclusive"],
+    ] as const)("direct-anthropic 404 with a not_found_error body %s: the check reads a bounded body", async (_, size, verdict) => {
+        // JSON permits white space after the value, thus each size is a valid body.
+        const json = JSON.stringify({ error: { type: "not_found_error" } });
+        const result = await validateModelSelection(
+            "claude-nope",
+            validateSeamsFor({
+                connection: DIRECT_ANTHROPIC,
+                modelApiKey: "sk-ant",
+                fetch: respondWith(json.padEnd(size, " "), { status: 404 }),
+            }),
+        );
+        expect(result).toBe(verdict);
+    });
+
     test("direct-anthropic 404 WITHOUT a not_found_error body is inconclusive (matches checkModelAccess)", async () => {
         const result = await validateModelSelection(
             "claude-sonnet-4-5",
@@ -770,6 +876,23 @@ describe("validateModelSelection — per-mode commit validation", () => {
             }),
         );
         expect(result).toBe("inconclusive");
+    });
+
+    test.each([
+        [200, "served"],
+        [500, "inconclusive"],
+    ] as const)("direct-anthropic %i with a body that does not end is %s, and the body is cancelled", async (status, verdict) => {
+        const body = endlessBody();
+        const result = await validateModelSelection(
+            "claude-sonnet-4-5",
+            validateSeamsFor({
+                connection: DIRECT_ANTHROPIC,
+                modelApiKey: "sk-ant",
+                fetch: () => Promise.resolve(new Response(body.stream, { status })),
+            }),
+        );
+        expect(result).toBe(verdict);
+        expect(body.cancelled()).toBe(true);
     });
 
     test("direct-anthropic whose request throws (timeout/abort) is inconclusive", async () => {
