@@ -97,6 +97,17 @@ function eventFields(event: StampedEvent): Record<string, unknown> {
                 ok: event.script.ok,
                 model: event.model,
             };
+        case "prov.repository_cloned":
+            // The repository, the commit, and the count identify the clone; the paths and the hashes stay out of telemetry.
+            return {
+                analysisId: event.analysisId,
+                actorKind: event.actor.kind,
+                threadId: event.clone.threadId,
+                repository: event.clone.repository,
+                commit: event.clone.commit,
+                fileCount: event.clone.files.length,
+                model: event.model,
+            };
         case "prov.input_used":
             return { analysisId: event.analysisId, actorKind: event.actor.kind, filePath: event.input.path, source: event.input.source };
         // The report family projects its identifying fields only: the thread, plus the block and its

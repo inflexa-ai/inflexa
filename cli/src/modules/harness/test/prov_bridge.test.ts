@@ -161,7 +161,7 @@ describe("createBusArtifactRegistry — register", () => {
         const render: FakeProducer = { type: "file_tool", tool: "run_template", invocationId: "call-1", template };
         const edit: FakeProducer = { type: "file_tool", tool: "edit_file", invocationId: "call-2" };
         const run: FakeProducer = { type: "command", command: "Rscript", exitCode: 0, timestamp: "t" };
-        const scriptRead = { path: "/an-1/runs/run-001/de-analysis/work/qc.R", hash: "sha256:render", source: "artifacts" as const };
+        const scriptRead = { path: "/an-1/runs/run-001/de-analysis/work/qc.R", hash: "sha256:render", source: "own" as const };
         const input: ArtifactRegistrationInput = {
             resourceId: "an-1",
             runId: "run-001",
@@ -184,7 +184,7 @@ describe("createBusArtifactRegistry — register", () => {
             ["sha256:render", { invocationId: "call-1", tool: "run_template", template }],
             ["sha256:edited", { invocationId: "call-2", tool: "edit_file" }],
         ]);
-        expect(present(commandEvents()[0]).command.inputs).toEqual([{ path: "runs/run-001/de-analysis/work/qc.R", hash: "sha256:render", source: "step" }]);
+        expect(present(commandEvents()[0]).command.inputs).toEqual([{ path: "runs/run-001/de-analysis/work/qc.R", hash: "sha256:render", source: "own" }]);
     });
 
     test("a leaf entry (no collector record) emits no command event and keeps step generation", async () => {
@@ -226,8 +226,8 @@ describe("createBusArtifactRegistry — register", () => {
                     outputPath: "figures/heatmap.png",
                     producer: cmdB,
                     inputs: [
-                        { path: "/an-1/runs/run-001/de-analysis/output/de_results.csv", hash: "sha256:aaa", source: "artifacts" },
-                        { path: "/an-1/runs/run-001/de-analysis/output/tmp.csv", hash: "sha256:tmp", source: "artifacts" },
+                        { path: "/an-1/runs/run-001/de-analysis/output/de_results.csv", hash: "sha256:aaa", source: "own" },
+                        { path: "/an-1/runs/run-001/de-analysis/output/tmp.csv", hash: "sha256:tmp", source: "own" },
                     ],
                 },
             ]),
@@ -241,7 +241,7 @@ describe("createBusArtifactRegistry — register", () => {
         const cmdBRef = present(commandEvents()[1]).command;
         // The self-read of the produced de_results.csv resolves to its analysis-scoped path as source
         // "step"; the phantom tmp.csv (absent from the manifest) appears nowhere — no dangling edge.
-        expect(cmdBRef.inputs).toEqual([{ path: "runs/run-001/de-analysis/output/de_results.csv", hash: "sha256:aaa", source: "step" }]);
+        expect(cmdBRef.inputs).toEqual([{ path: "runs/run-001/de-analysis/output/de_results.csv", hash: "sha256:aaa", source: "own" }]);
         // And it keys onto the very entity cmdA's output registered.
         expect(fileQName(present(cmdBRef.inputs[0]))).toBe(fileQName({ path: "runs/run-001/de-analysis/output/de_results.csv", hash: "sha256:aaa" }));
     });
@@ -262,10 +262,10 @@ describe("createBusArtifactRegistry — register", () => {
                     outputPath: "figures/heatmap.png",
                     producer: cmdB,
                     inputs: [
-                        { path: "/an-1/data/inputs/raw.csv", hash: "sha256:d1", source: "data", fileId: "file-1" },
-                        { path: "/an-1/data/inputs/other.csv", hash: "sha256:d2", source: "data" },
-                        { path: "/an-1/runs/run-001/de-analysis/output/a.csv", hash: "sha256:aaa", source: "artifacts", fileId: "file-2" },
-                        { path: "/an-1/runs/run-001/de-analysis/output/c.csv", hash: "sha256:ccc", source: "artifacts" },
+                        { path: "/an-1/data/inputs/raw.csv", hash: "sha256:d1", source: "input", fileId: "file-1" },
+                        { path: "/an-1/data/inputs/other.csv", hash: "sha256:d2", source: "input" },
+                        { path: "/an-1/runs/run-001/de-analysis/output/a.csv", hash: "sha256:aaa", source: "own", fileId: "file-2" },
+                        { path: "/an-1/runs/run-001/de-analysis/output/c.csv", hash: "sha256:ccc", source: "own" },
                     ],
                 },
             ]),
@@ -276,10 +276,10 @@ describe("createBusArtifactRegistry — register", () => {
         const ref = commandEvents()[1]?.command;
         if (ref?.kind !== "command") throw new Error("expected a command-kind ref");
         expect(ref.inputs.map((i) => [i.source, Object.hasOwn(i, "fileId")])).toEqual([
-            ["data", true],
-            ["data", false],
-            ["step", true],
-            ["step", false],
+            ["input", true],
+            ["input", false],
+            ["own", true],
+            ["own", false],
         ]);
         expect(ref.inputs.map((i) => i.fileId)).toEqual(["file-1", undefined, "file-2", undefined]);
     });
@@ -342,10 +342,10 @@ describe("createBusArtifactRegistry — register", () => {
                 // Three non-artifacts reads (one per classification) + one `artifacts` read (the step's own
                 // output) that the step-level registry MUST skip. Paths are container-absolute.
                 [
-                    { path: "/an-1/data/inputs/raw.csv", hash: "sha256:d1", source: "data", fileId: "file-1" },
-                    { path: "/an-1/runs/run-001/step-up/output/up.csv", hash: "sha256:u1", source: "upstream" },
-                    { path: "/an-1/runs/run-000/step-de/output/results.csv", hash: "sha256:p1", source: "prior" },
-                    { path: "/an-1/runs/run-001/de-analysis/output/self.csv", hash: "sha256:s1", source: "artifacts" },
+                    { path: "/an-1/data/inputs/raw.csv", hash: "sha256:d1", source: "input", fileId: "file-1" },
+                    { path: "/an-1/runs/run-001/step-up/output/up.csv", hash: "sha256:u1", source: "artifact" },
+                    { path: "/an-1/runs/run-000/step-de/output/results.csv", hash: "sha256:p1", source: "artifact" },
+                    { path: "/an-1/runs/run-001/de-analysis/output/self.csv", hash: "sha256:s1", source: "own" },
                 ],
             ),
         };
@@ -362,7 +362,7 @@ describe("createBusArtifactRegistry — register", () => {
             "runs/run-001/step-up/output/up.csv",
             "runs/run-000/step-de/output/results.csv",
         ]);
-        expect(inputs.map((i) => i.input.source)).toEqual(["data", "upstream", "prior"]);
+        expect(inputs.map((i) => i.input.source)).toEqual(["input", "artifact", "artifact"]);
         expect(inputs.map((i) => i.input.hash)).toEqual(["sha256:d1", "sha256:u1", "sha256:p1"]);
         expect(inputs.map((i) => i.input.fileId)).toEqual(["file-1", undefined, undefined]);
         expect(inputs.map((i) => Object.hasOwn(i.input, "fileId"))).toEqual([true, false, false]);
@@ -380,7 +380,7 @@ describe("createBusArtifactRegistry — register", () => {
             runId: "run-002",
             stepId: "de-analysis",
             artifacts: [],
-            collector: fakeCollector([], [{ path: "/an-1/runs/run-001/step-de/output/results.csv", hash: "sha256:same", source: "prior" }]),
+            collector: fakeCollector([], [{ path: "/an-1/runs/run-001/step-de/output/results.csv", hash: "sha256:same", source: "artifact" }]),
         };
 
         (await registry.register(input, noSession))._unsafeUnwrap();
@@ -431,9 +431,9 @@ describe("createBusArtifactRegistry — register", () => {
             collector: fakeCollector(
                 [],
                 [
-                    { path: "/an-1/data/inputs/ok.csv", hash: "sha256:ok", source: "data" },
-                    { path: "/an-1/data/inputs/bad.csv", hash: "", source: "data" },
-                    { path: "/an-1/runs/run-000/step-x/output/prior.csv", hash: "sha256:pr", source: "prior" },
+                    { path: "/an-1/data/inputs/ok.csv", hash: "sha256:ok", source: "input" },
+                    { path: "/an-1/data/inputs/bad.csv", hash: "", source: "input" },
+                    { path: "/an-1/runs/run-000/step-x/output/prior.csv", hash: "sha256:pr", source: "artifact" },
                 ],
             ),
         };
@@ -815,6 +815,33 @@ describe("createSessionEmit", () => {
         });
         expect(Object.hasOwn(event.script, "threadId")).toBe(true);
         expect(Object.hasOwn(event.script, "script")).toBe(true);
+    });
+
+    test("a clone maps onto prov.repository_cloned with its commit and each copied file", () => {
+        emitSession({
+            type: "clone-repository",
+            analysisId: sessionAnalysisId,
+            threadId: "thread-conv-1",
+            invocationId: "toolu_c",
+            host: "github.com",
+            repository: "acme/pipelines",
+            commit: "0a1b2c",
+            directory: "rnaseq",
+            files: [{ path: "imports/github/acme/pipelines@0a1b2c/rnaseq/de.R", hash: "h-r", size: 30 }],
+        });
+
+        const event = onlyEvent();
+        if (event.type !== "prov.repository_cloned") throw new Error(`expected prov.repository_cloned, got ${event.type}`);
+        expect(event.model).toBe(sessionModelId);
+        expect(event.clone).toEqual({
+            invocationId: "toolu_c",
+            threadId: "thread-conv-1",
+            host: "github.com",
+            repository: "acme/pipelines",
+            commit: "0a1b2c",
+            directory: "rnaseq",
+            files: [{ path: "imports/github/acme/pipelines@0a1b2c/rnaseq/de.R", hash: "h-r", size: 30 }],
+        });
     });
 
     test("a script run with no thread and no saved script carries neither key", () => {

@@ -5,6 +5,8 @@ import {
     createDirectorySkillStore,
     type AgentCatalog,
     type AgentEntry,
+    type AgentFile,
+    type KnownReferences,
     type BuiltinAgentId,
     type ConnectorSettings,
     type McpOAuthProvider,
@@ -15,7 +17,7 @@ import {
 } from "@inflexa-ai/harness";
 
 import { mcpServerEntrySchema, readConfig, type Config, type McpServerEntry } from "../../lib/config.ts";
-import { readAgentFiles, type AgentFile, type KnownReferences } from "./agent_files.ts";
+import { readAgentFiles } from "./agent_files.ts";
 import { resolveCredentialReferences, type CredentialReader } from "./credentials.ts";
 import { entryAdditions, LOCALLY_EXTENDED_IDS } from "./local_builtins.ts";
 import { createDirectoryTemplateCatalog } from "./template_files.ts";
@@ -169,5 +171,7 @@ export function createFileCatalog(opts: FileCatalogOpts): FileCatalog {
         },
         roles: () => Promise.resolve(roleAssignmentsOf(currentConfig())),
         credential: (name) => opts.credentials.read(name),
+        // Inflexa local has no org, thus nothing closes the setup to the agent.
+        policy: () => Promise.resolve({ selfCustomization: true }),
     };
 }

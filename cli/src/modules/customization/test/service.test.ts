@@ -1,3 +1,4 @@
+import { MAX_ITEM_FILES, splitFrontmatter } from "@inflexa-ai/harness";
 import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
@@ -10,7 +11,6 @@ import { messageOf } from "../../../lib/cause.ts";
 import { clearEnvVars } from "../../../test_support/env_vars.ts";
 import { customizationFixture, writeAgentFile, writeSkill, type CustomizationFixture } from "../../../test_support/customization.ts";
 import { awaitOk } from "../../../test_support/result.ts";
-import { splitFrontmatter } from "../agent_files.ts";
 import { createMcpOAuthProvider } from "../mcp_tokens.ts";
 import { createCustomizationService, PROMPT_FILE_LIMIT, type CustomizationService } from "../service.ts";
 
@@ -347,6 +347,22 @@ describe("skills", () => {
         expect((await service.importSkill(source))._unsafeUnwrapErr()).toEqual({ type: "skill_exists", name: "plate-reader", builtin: false });
         const builtinName = writeSkill(join(fixture.root, "other"), "single-cell");
         expect((await service.importSkill(builtinName))._unsafeUnwrapErr()).toEqual({ type: "skill_exists", name: "single-cell", builtin: true });
+    });
+
+    test("import refuses a skill over the limits of the shared pipeline, and copies nothing", async () => {
+        const many = writeSkill(join(fixture.root, "many"), "many-files");
+        for (let index = 0; index < 64; index += 1) writeFileSync(join(many, `f${String(index)}.md`), "x");
+        expect((await service.importSkill(many))._unsafeUnwrapErr()).toEqual({ type: "too_many_files", path: many, limit: MAX_ITEM_FILES });
+
+        const binary = writeSkill(join(fixture.root, "binary"), "binary-file");
+        writeFileSync(join(binary, "data.bin"), Buffer.from([0xff, 0xfe, 0xfd]));
+        expect((await service.importSkill(binary))._unsafeUnwrapErr()).toEqual({
+            type: "import_failed",
+            path: binary,
+            detail: 'The file "data.bin" is not UTF-8 text.',
+        });
+        expect(existsSync(join(fixture.userSkillsDir, "many-files"))).toBe(false);
+        expect(existsSync(join(fixture.userSkillsDir, "binary-file"))).toBe(false);
     });
 });
 

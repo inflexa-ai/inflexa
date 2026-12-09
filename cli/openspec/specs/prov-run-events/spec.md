@@ -27,8 +27,8 @@ cancels, because no replay fires them again:
   `{ kind: "command"; command; args?; exitCode; durationMs?; scriptPath?; outputs:
   ProvFileKey[]; inputs: ProvCommandInputRef[] }`, where `ProvFileKey` is the
   `(path, hash)` pick of
-  `ProvFileRef` and `ProvCommandInputRef` is `{ path, hash, source: "data" |
-  "upstream" | "prior" | "step", fileId? }` — `"step"` marks a resolved intra-step
+  `ProvFileRef` and `ProvCommandInputRef` is `{ path, hash, source: "input" |
+  "artifact" | "own", fileId? }` — `"own"` marks a resolved intra-step
   self-read (a chain edge the step-level vocabulary never carries). The
   `kind: "command"` discriminator literal stays for wire stability. A file-tool
   write is not a command event. It rides `prov.file_written` with the `call`
@@ -45,8 +45,8 @@ cancels, because no replay fires them again:
   recorder never infers it across events. A step-scoped
   `path` SHALL be analysis-scoped (`runs/{runId}/{stepId}/…`).
 - `prov.input_used` — carries the reading `step: ProvStepRef` and `input:
-  ProvUsedInputRef { path, hash, source, fileId? }` with `source ∈ "data" |
-  "upstream" | "prior"` — the STEP-level attested-inputs registry, unchanged by the
+  ProvUsedInputRef { path, hash, source, fileId? }` with `source ∈ "input" |
+  "artifact"` — the STEP-level attested-inputs registry, unchanged by the
   command-level edges (deliberate redundancy; see the builders requirement).
 
 `ProvModelId` SHALL be the vendor-qualified `{provider}/{model}` name (the

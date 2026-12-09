@@ -36,19 +36,19 @@ settlement:
   and the call is the call of the tool that wrote it. A version whose `(path, hash)`
   is the final manifest entry, or a version already emitted, SHALL emit nothing.
 - **Command-scoped inputs**: the group's `inputs` are its record's per-command reads
-  with `source ∈ "data" | "upstream" | "prior"` passed through (container paths
-  stripped to analysis-relative), and `source: "artifacts"` reads — the step's own
+  with `source ∈ "input" | "artifact"` passed through (container paths
+  stripped to analysis-relative), and `source: "own"` reads — the step's own
   prior outputs — RESOLVED to their analysis-scoped `runs/{runId}/{stepId}/…` form
   and included ONLY when that path is present in the reconciled manifest (a read of
   a written-then-deleted phantom is dropped: its entity was never registered and the
   edge would dangle). A read whose hash is the hash of an emitted superseded version
   SHALL point at that version. Each other such read points at the final entity of
   the path. This is what makes intra-step chains representable at command
-  scope while the step-level registry continues to skip `"artifacts"` reads.
+  scope while the step-level registry continues to skip `"own"` reads.
 - Manifest entries arrive STEP-relative; the adapter SHALL scope paths to the
   analysis-scoped form for events, QName seeds, and the `registered[].path`
   write-back key, as before.
-- Emit `prov.input_used` once per tracked input ref (skip `source: "artifacts"`),
+- Emit `prov.input_used` once per tracked input ref (skip `source: "own"`),
   and report hash-less entries or refs in `failed` — both unchanged from the prior
   revision.
 - The result SHALL report each emitted entry in `registered` with the file's
@@ -81,12 +81,12 @@ settlement:
 
 #### Scenario: An intra-step read becomes a command-scoped input
 
-- **WHEN** a command's record contains an `"artifacts"`-source read of a path that another group in the same registration produced
-- **THEN** that command's `prov.command_executed` lists the read among `inputs` in its analysis-scoped form with `source: "step"`, while the step-level `prov.input_used` events still skip it
+- **WHEN** a command's record contains an `"own"`-source read of a path that another group in the same registration produced
+- **THEN** that command's `prov.command_executed` lists the read among `inputs` in its analysis-scoped form with `source: "own"`, while the step-level `prov.input_used` events still skip it
 
 #### Scenario: A phantom self-read is dropped, not dangled
 
-- **WHEN** a command's record contains an `"artifacts"`-source read of a path absent from the reconciled manifest (written then deleted)
+- **WHEN** a command's record contains an `"own"`-source read of a path absent from the reconciled manifest (written then deleted)
 - **THEN** the read appears in no event — no `used` edge references an unregistered entity
 
 ### Requirement: The harness exposes an optional run-lifecycle provenance callback
@@ -165,7 +165,7 @@ re-reading any clock.
 
 ### Requirement: The cli realizes the provenance seam as one bridge
 
-The cli MUST realize the whole `ProvenanceSeam` in `src/modules/harness/prov_bridge.ts`. The seam constructor MUST take the live model source, thus a seam with no model is unrepresentable. The boot MUST build one seam and install it. The core bag, the run-engine deps, and the chat turn read that one installed object. The session emit maps each seam event onto its bus member. It stamps the system actor, and it carries the model that the source names at emit time. The `write-file` seam event maps onto the flattened `prov.file_written`: `generation: "call"`, the call ref with the invocation id, the tool, and the optional thread id, and NO step ref. The run emit keeps its construction-time model stamp, refreshed through the swap of the agent switch. The conversation creation emits inside the turn, through the same installed object.
+The cli MUST realize the whole `ProvenanceSeam` in `src/modules/harness/prov_bridge.ts`. The seam constructor MUST take the live model source, thus a seam with no model is unrepresentable. The boot MUST build one seam and install it. The core bag, the run-engine deps, and the chat turn read that one installed object. The session emit maps each seam event onto its bus member. It stamps the system actor, and it carries the model that the source names at emit time. The `write-file` seam event maps onto the flattened `prov.file_written`: `generation: "call"`, the call ref with the invocation id, the tool, and the optional thread id, and NO step ref. The run emit keeps its construction-time model stamp, refreshed through the swap of the agent switch. The conversation creation emits inside the turn, through the same installed object. The `clone-repository` seam event maps onto `prov.repository_cloned` with the host, the repository, the commit, and the directory. The event also carries the path, the hash, and the size of each file. The kernel records it as the event `repository_cloned`.
 
 The `approve-plan` event of `ProvenanceSeam` is the one exception to the system actor. It maps onto `prov.plan_approved` with the person actor of the user and no model. A person approves the plan, and no model drives the act. Its approval ref carries the thread id, the plan id, the run id, and the time of the event as `approvedAtMs`.
 
@@ -183,6 +183,11 @@ The `approve-plan` event of `ProvenanceSeam` is the one exception to the system 
 
 - **WHEN** the harness emits `write-file` with a thread id and an invocation id
 - **THEN** the bridge publishes `prov.file_written` with `generation: "call"`, the call ref, the file identity with `producer: "file_tool"`, the model of the source, and no step ref
+
+#### Scenario: A clone reaches the kernel
+
+- **WHEN** the harness emits `clone-repository` for `acme/pipelines` at a commit, with two files
+- **THEN** the bridge publishes `prov.repository_cloned` with the repository, the commit, and the two files, and the kernel records `repository_cloned`
 
 #### Scenario: A bridge defect never fails the tool
 

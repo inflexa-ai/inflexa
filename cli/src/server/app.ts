@@ -79,7 +79,9 @@ export function buildApp(deps: AppDeps, opts: AppOpts = DEFAULT_APP_OPTS): Hono<
     app.route("/api/v1/projects", projectRoutes());
     app.route("/api/v1", machineRoutes(deps.boot, deps.setup));
     app.route("/api/v1", storeRoutes());
-    // The MCP connections live in the runtime, thus a server that is still booting reports no start failure.
+    // The MCP connections live in the runtime, thus a server that is still booting reports no start failure. The install
+    // has one library, but its servers connect under the owner of each role: the person for a chat, the analysis for a
+    // step. Thus the list asks for no owner, and it gets the last failure of each name.
     const mcpFailures = (): ReadonlyMap<string, McpServerFailure> => deps.boot.runtime()?.mcpServerFailures() ?? new Map();
     app.route("/api/v1", customizationRoutes(createCustomizationService(defaultCustomizationOpts(mcpFailures))));
     app.route("/api/v1/anchors", anchorRoutes(deps.boot, DEFAULT_ANCHOR_ROUTE_OPTS));

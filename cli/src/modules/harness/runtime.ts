@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { ok, err, ResultAsync, type Result } from "neverthrow";
 import {
     bootHarness,
+    singleCatalog,
     createAskGateway,
     createConfiguredAiSdkProvider,
     createHttpKnowledgeClient,
@@ -104,6 +105,8 @@ import type { ScriptRuntime } from "@inflexa-ai/harness/tools/script/run-script.
 import { clearAgentSwitch, createSwappableProvider, currentAgentModels, installAgentSwitch, type AgentSelection } from "./agent_switch.ts";
 import { messageOf } from "../../lib/cause.ts";
 import { createFileCatalog } from "../customization/catalog.ts";
+import { createFileCatalogEditor } from "../customization/editor.ts";
+import { createCustomizationService, defaultCustomizationOpts } from "../customization/service.ts";
 import { createCredentialReader, modelKeySourceOpts, readModelKeyAccount } from "../customization/credentials.ts";
 import { createMcpOAuthProvider, createMcpTokenStore } from "../customization/mcp_tokens.ts";
 
@@ -1442,14 +1445,20 @@ async function bootHarnessRuntimeOnce(
             core: {
                 // The agent catalog of the user: the agent files, the built-in and the custom skills, and the
                 // `agents`, `mcp`, `connectors`, and `credentials` blocks of the config, read again at each use.
-                catalog: createFileCatalog({
-                    builtinSkillsDir,
-                    userSkillsDir: env.userSkillsDir,
-                    agentsDir: env.agentsDir,
-                    templatesDir: env.templatesDir,
-                    credentials: createCredentialReader(),
-                    mcpAuth: (server, url) => createMcpOAuthProvider({ server, url, store: createMcpTokenStore() }),
-                }),
+                // Inflexa local has one library, thus each owner of the harness reads the same catalog.
+                catalogs: singleCatalog(
+                    createFileCatalog({
+                        builtinSkillsDir,
+                        userSkillsDir: env.userSkillsDir,
+                        agentsDir: env.agentsDir,
+                        templatesDir: env.templatesDir,
+                        credentials: createCredentialReader(),
+                        mcpAuth: (server, url) => createMcpOAuthProvider({ server, url, store: createMcpTokenStore() }),
+                    }),
+                ),
+                // The chat agent changes the setup of the user through the editor. The editor writes the same files
+                // as the commands and the routes, through one customization service.
+                customization: { editor: createFileCatalogEditor(createCustomizationService(defaultCustomizationOpts())) },
                 conversation,
                 workflows,
                 // The one backend client of the runtime. The harness builds its sandbox module over it: the leases,

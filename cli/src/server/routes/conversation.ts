@@ -681,6 +681,8 @@ function refusalOf(c: Context, outcome: Exclude<TurnOutcome, { kind: "queued" }>
             return internalError(c, outcome.cause, "prepare the chat turn");
         case "thread_gone":
             return threadNotFound(c);
+        case "not_thread_owner":
+            return apiError(c, "forbidden", "Only the person who owns the thread writes into it.", { code: "not_thread_owner" });
         case "message_id_in_use":
             return apiError(c, "conflict", "The message id names a different message. Send the message with a new id.");
         case "agent_unresolved":
@@ -748,6 +750,7 @@ async function endingOf(outcome: TurnOutcome, opts: TurnOpts): Promise<TurnEndin
             return { status: "failed", opened: outcome.opened, ...turnSpend(outcome), failure: await failureOf(outcome, opts) };
         case "prepare_failed":
         case "thread_gone":
+        case "not_thread_owner":
         case "agent_unresolved":
         case "message_id_in_use":
         case "queued":

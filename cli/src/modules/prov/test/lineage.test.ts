@@ -58,8 +58,8 @@ const cmdA: ProvCommandRef = {
     scriptPath: scriptKey.path,
     outputs: [deResultsKey],
     inputs: [
-        { ...countsKey, source: "data", fileId: "file-1" },
-        { ...scriptKey, source: "step" },
+        { ...countsKey, source: "input", fileId: "file-1" },
+        { ...scriptKey, source: "own" },
     ],
 };
 const cmdB: ProvCommandRef = {
@@ -67,7 +67,7 @@ const cmdB: ProvCommandRef = {
     command: "python plot.py",
     exitCode: 0,
     outputs: [heatmapKey],
-    inputs: [{ ...deResultsKey, source: "step" }],
+    inputs: [{ ...deResultsKey, source: "own" }],
 };
 const writeScriptCall: ProvCallRef = { invocationId: "call-script", tool: "write_file" };
 /** The deterministic call-activity QName the kernel mints for the step-scoped script write. */
@@ -89,7 +89,7 @@ function canonicalDoc(): ProvDocument {
     appendCommandExecuted(doc, "a1", system, stepRef, cmdB, model);
     appendFileWritten(doc, "a1", system, model, fileRefOf(heatmapKey), stepRef, "command");
     appendFileWritten(doc, "a1", system, model, leafFileRef, stepRef, "step");
-    appendInputUsed(doc, "a1", system, stepRef, { ...countsKey, source: "data", fileId: "file-1" });
+    appendInputUsed(doc, "a1", system, stepRef, { ...countsKey, source: "input", fileId: "file-1" });
     return ProvDocument.deserialize(doc.unified(PROV_UNIFY_OPTIONS).serialize("json"), "json");
 }
 
@@ -261,7 +261,7 @@ describe("resolveLineageRef search tier", () => {
         const outKey = { path: "output/y.csv", hash: "hashYfile1" };
         // The command line embeds the file's exact path, so the search tier WOULD see a cross-kind
         // mix — the exact-path tier must win before search is ever attempted.
-        const reader: ProvCommandRef = { kind: "command", command: "cat data/x.csv", exitCode: 0, outputs: [outKey], inputs: [{ ...key, source: "step" }] };
+        const reader: ProvCommandRef = { kind: "command", command: "cat data/x.csv", exitCode: 0, outputs: [outKey], inputs: [{ ...key, source: "own" }] };
         appendStepCompleted(doc, "a1", system, { runId: "run-001", stepId: "step-de", status: "completed", completedAtMs: 1 }, model);
         appendFileWritten(doc, "a1", system, model, fileRefOf(key), stepRef, "step");
         appendCommandExecuted(doc, "a1", system, stepRef, reader, model);
@@ -347,7 +347,7 @@ describe("backward lineage", () => {
         // The staged input is a terminal: no recorded generation, carrying its source classification.
         const counts = present(json.nodes[fileQName(countsKey)]);
         expect(counts.kind).toBe("file");
-        if (counts.kind === "file") expect(counts.source).toBe("data");
+        if (counts.kind === "file") expect(counts.source).toBe("input");
         expect(generators(json, fileQName(countsKey))).toEqual([]);
 
         // The script chains on into its file-tool writer, which reads nothing (agent-authored content).
@@ -385,7 +385,7 @@ describe("backward lineage", () => {
             command: "python fit.py",
             exitCode: 0,
             outputs: [modelKey],
-            inputs: [{ ...deResultsKey, source: "prior" }],
+            inputs: [{ ...deResultsKey, source: "artifact" }],
         };
         appendStepCompleted(doc, "a1", system, { runId: "run-002", stepId: "step-model", status: "completed", completedAtMs: 3 }, model);
         appendCommandExecuted(doc, "a1", system, readerStep, fit, model);
@@ -410,7 +410,7 @@ describe("backward lineage", () => {
     test("a write-then-self-read command terminates as a marked revisit, not an infinite walk", () => {
         const doc = freshDocument(analysis);
         const selfKey = { path: "runs/run-001/step-de/output/self.csv", hash: "hashSelf01" };
-        const selfRead: ProvCommandRef = { kind: "command", command: "bash gen.sh", exitCode: 0, outputs: [selfKey], inputs: [{ ...selfKey, source: "step" }] };
+        const selfRead: ProvCommandRef = { kind: "command", command: "bash gen.sh", exitCode: 0, outputs: [selfKey], inputs: [{ ...selfKey, source: "own" }] };
         appendStepCompleted(doc, "a1", system, { runId: "run-001", stepId: "step-de", status: "completed", completedAtMs: 1 }, model);
         appendCommandExecuted(doc, "a1", system, stepRef, selfRead, model);
         appendFileWritten(doc, "a1", system, model, fileRefOf(selfKey), stepRef, "command");
@@ -468,7 +468,7 @@ describe("forward lineage", () => {
     test("a step reader with no leaf outputs scopes its absence claim to step grain", () => {
         const doc = freshDocument(analysis);
         appendStepCompleted(doc, "a1", system, { runId: "run-001", stepId: "step-de", status: "completed", completedAtMs: 1 }, model);
-        appendInputUsed(doc, "a1", system, stepRef, { ...countsKey, source: "data" });
+        appendInputUsed(doc, "a1", system, stepRef, { ...countsKey, source: "input" });
         const g = lineageModelOf(doc);
 
         const { tree } = lineageOf(g, countsKey.path, { forward: true });
@@ -547,7 +547,7 @@ describe("formatTree", () => {
         expect(tree).toContain("generated by: Rscript scripts/de.R (exit 0)");
         expect(tree).toContain("generated by: write_file (file tool)");
         expect(tree).toContain("no recorded generation — terminal input");
-        expect(tree).toContain("source data");
+        expect(tree).toContain("source input");
         // Indentation: A's line is deeper than B's.
         const bLine = present(tree.split("\n").find((l) => l.includes("python plot.py")));
         const aLine = present(tree.split("\n").find((l) => l.includes("Rscript")));
@@ -759,7 +759,7 @@ describe("formatMermaid", () => {
     test("a shared intermediate is one node with several edges — the true DAG shape", () => {
         const doc = freshDocument(analysis);
         const selfKey = { path: "runs/run-001/step-de/output/self.csv", hash: "hashSelf01" };
-        const selfRead: ProvCommandRef = { kind: "command", command: "bash gen.sh", exitCode: 0, outputs: [selfKey], inputs: [{ ...selfKey, source: "step" }] };
+        const selfRead: ProvCommandRef = { kind: "command", command: "bash gen.sh", exitCode: 0, outputs: [selfKey], inputs: [{ ...selfKey, source: "own" }] };
         appendStepCompleted(doc, "a1", system, { runId: "run-001", stepId: "step-de", status: "completed", completedAtMs: 1 }, model);
         appendCommandExecuted(doc, "a1", system, stepRef, selfRead, model);
         appendFileWritten(doc, "a1", system, model, fileRefOf(selfKey), stepRef, "command");
@@ -807,14 +807,14 @@ describe("attribution gaps and per-kind absence wording", () => {
         exitCode: 0,
         scriptPath: "scripts/de.R",
         outputs: [gapOutKey],
-        inputs: [{ ...countsKey, source: "data", fileId: "file-1" }],
+        inputs: [{ ...countsKey, source: "input", fileId: "file-1" }],
     };
     function gapGraph(): LineageModel {
         const doc = freshDocument(analysis);
         appendStepCompleted(doc, "a1", system, { runId: "run-001", stepId: "step-de", status: "completed", completedAtMs: 1 }, model);
         appendCommandExecuted(doc, "a1", system, stepRef, gapCmd, model);
         appendFileWritten(doc, "a1", system, model, fileRefOf(gapOutKey), stepRef, "command");
-        appendInputUsed(doc, "a1", system, stepRef, { ...countsKey, source: "data", fileId: "file-1" });
+        appendInputUsed(doc, "a1", system, stepRef, { ...countsKey, source: "input", fileId: "file-1" });
         return lineageModelOf(ProvDocument.deserialize(doc.unified(PROV_UNIFY_OPTIONS).serialize("json"), "json"));
     }
 
@@ -826,7 +826,7 @@ describe("attribution gaps and per-kind absence wording", () => {
         expect(gapLine).not.toContain("(hash");
         // The real input still renders as a file with its source classification.
         expect(tree).toContain("data/inputs/counts.csv");
-        expect(tree).toContain("source data");
+        expect(tree).toContain("source input");
         // The walk ends with one gap note.
         expect(tree).toContain("1 attribution gap: script paths that resolved to no recorded file");
         // JSON exposes the same fact on the command node (tree/JSON parity).
@@ -889,7 +889,7 @@ describe("attribution gaps and per-kind absence wording", () => {
             exitCode: 0,
             scriptPath: scriptP,
             outputs: [bothOutKey],
-            inputs: [{ path: scriptP, hash: "hashScr001", source: "step" }],
+            inputs: [{ path: scriptP, hash: "hashScr001", source: "own" }],
         };
         appendCommandExecuted(doc, "a1", system, stepRef, cmd, model);
         appendFileWritten(doc, "a1", system, model, fileRefOf(bothOutKey), stepRef, "command");

@@ -96,12 +96,12 @@ const stepRef: ProvStepRef = { runId: "run-001", stepId: "step-de" };
 const stepOutcome: ProvStepOutcome = { runId: "run-001", stepId: "step-de", status: "completed", completedAtMs: 1_700_000_001_500, durationMs: 1500 };
 // A prior-run read of run-001/step-de's output — SAME (path, hash) as fileRef, so it keys onto the
 // exact file QName that file's `appendFileWritten` generates (the cross-run derivation chain).
-const priorInput: ProvUsedInputRef = { path: "runs/run-001/step-de/output/results.csv", hash: "abcdef1234567890", source: "prior", fileId: "file-42" };
+const priorInput: ProvUsedInputRef = { path: "runs/run-001/step-de/output/results.csv", hash: "abcdef1234567890", source: "artifact", fileId: "file-42" };
 const fileRef: ProvFileRef = { path: "runs/run-001/step-de/output/results.csv", hash: "abcdef1234567890", size: 1024, producer: "command" };
 
 // Command-execution fixtures, all within step-de of run-001. Command A (`Rscript scripts/de.R`) writes
 // `de_results.csv`; command B (`python plot.py`) reads that SAME (path, hash) at command scope with
-// `source: "step"` and writes `heatmap.png` — the intra-step derivation chain. The file-tool
+// `source: "own"` and writes `heatmap.png` — the intra-step derivation chain. The file-tool
 // group writes `scripts/de.R`. A's `scriptPath` deliberately resolves to NEITHER its outputs nor its
 // inputs (so its script edge is skipped — the unkeyable-entity guard).
 const deResultsKey: ProvFileKey = { path: "runs/run-001/step-de/output/de_results.csv", hash: "hashDe0001" };
@@ -114,14 +114,14 @@ const cmdRunDe: ProvCommandRef = {
     durationMs: 1200,
     scriptPath: "scripts/de.R",
     outputs: [deResultsKey],
-    inputs: [{ path: "data/inputs/counts.csv", hash: "hashCount1", source: "data", fileId: "file-1" }],
+    inputs: [{ path: "data/inputs/counts.csv", hash: "hashCount1", source: "input", fileId: "file-1" }],
 };
 const cmdPlotHeatmap: ProvCommandRef = {
     kind: "command",
     command: "python plot.py",
     exitCode: 0,
     outputs: [heatmapKey],
-    inputs: [{ path: deResultsKey.path, hash: deResultsKey.hash, source: "step" }],
+    inputs: [{ path: deResultsKey.path, hash: deResultsKey.hash, source: "own" }],
 };
 const scriptKey: ProvFileKey = { path: "runs/run-001/step-de/scripts/de.R", hash: "hashScr001" };
 // The file-tool call that wrote the script — the kernel mints the deterministic call activity from it.
@@ -290,7 +290,7 @@ describe("PROV execution builders (appendRunStarted / appendRunCompleted / appen
         appendRunStarted(doc, "a1", system, runRef);
         appendStepCompleted(doc, "a1", system, stepOutcome, model);
         appendFileWritten(doc, "a1", system, model, fileRef, stepRef, "step");
-        // A later run's step reads it back with source "prior" — same (path, hash) as fileRef.
+        // A later run's step reads it back with source "artifact" — same (path, hash) as fileRef.
         const readerStep: ProvStepRef = { runId: "run-002", stepId: "step-model" };
         appendStepCompleted(doc, "a1", system, { runId: "run-002", stepId: "step-model", status: "completed", completedAtMs: 1_700_000_050_000 }, model);
         appendInputUsed(doc, "a1", system, readerStep, priorInput);
@@ -476,7 +476,7 @@ describe("PROV command builders (appendCommandExecuted + generation move)", () =
             exitCode: 0,
             scriptPath,
             outputs: [{ path: "runs/run-001/step-de/output/x.csv", hash: "hashX00001" }],
-            inputs: [{ path: scriptPath, hash: "hashScr001", source: "step" }],
+            inputs: [{ path: scriptPath, hash: "hashScr001", source: "own" }],
         };
         appendCommandExecuted(doc, "a1", system, stepRef, withScript, model);
         const provn = doc.unified().serialize("provn");
@@ -517,7 +517,7 @@ describe("PROV command builders (appendCommandExecuted + generation move)", () =
             exitCode: 0,
             scriptPath,
             outputs: [{ path: "runs/run-001/step-de/output/x.csv", hash: "hashX00001" }],
-            inputs: [{ path: scriptPath, hash: "hashScr001", source: "step" }],
+            inputs: [{ path: scriptPath, hash: "hashScr001", source: "own" }],
         };
         appendCommandExecuted(doc, "a1", system, stepRef, withScript, model);
         const unified = doc.unified();
@@ -986,7 +986,7 @@ describe("provenance recorder handles execution events (bus → flush → signed
             analysisId: "a1",
             actor: system,
             step: stepRef,
-            input: { path: "data/inputs/raw.csv", hash: "deadbeef", source: "data", fileId: "file-7" },
+            input: { path: "data/inputs/raw.csv", hash: "deadbeef", source: "input", fileId: "file-7" },
         });
         Bus.emit("inflexa", { type: "prov.run_completed", analysisId: "a1", actor: system, outcome: runOutcome });
         await flushProvenanceAsync();
@@ -1121,7 +1121,7 @@ describe("provenance recorder handles execution events (bus → flush → signed
             analysisId: "a1",
             actor: system,
             step: stepRef,
-            input: { path: "data/inputs/counts.csv", hash: "hashCount1", source: "data", fileId: "file-1" },
+            input: { path: "data/inputs/counts.csv", hash: "hashCount1", source: "input", fileId: "file-1" },
         });
         Bus.emit("inflexa", { type: "prov.run_completed", analysisId: "a1", actor: system, outcome: runOutcome });
         await flushProvenanceAsync();

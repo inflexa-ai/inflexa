@@ -194,7 +194,7 @@ function recordingSeams(calls: string[]): BootSeams {
             // The embedder hands the harness its agent catalog and its own no-op
             // telemetry (the CLI owns OTel); the boot handle owns state init, the
             // connection budget, assemble, and launch itself.
-            expect(typeof deps.core.catalog.agents).toBe("function");
+            expect(typeof deps.core.catalogs.for).toBe("function");
             expect(deps.initTelemetry).toBeInstanceOf(Function);
             // Run the embedder's pre-launch hook so its sweep → agent-switch install →
             // crons execute in order, exactly as the real `bootHarness` runs it after
