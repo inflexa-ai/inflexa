@@ -172,6 +172,38 @@ The tool MUST give an unavailable store, an empty store, and a populated store a
 - **WHEN** the store holds `.inflexa/sources.jsonl`
 - **THEN** no listing and no search result names a path under `/mnt/refs/.inflexa`
 
+### Requirement: The conversation agent reads a reference file on the host
+
+The script read tools of the conversation agent (`read_table`, `list_archive`, and `read_pdf`) MUST read a file of the reference stores by the `/mnt/refs` path that `list_available_refs` gives. The read MUST resolve the stores of the session with the same rule as `list_available_refs`: `resolveRefStores(ctx.session)` when bound, with the writable store and each read-only store at `/mnt/refs/<mountName>`, and otherwise one flat store at `/mnt/refs` from `refStorePath`, or from `/mnt/refs` on the host. A named store MUST win over a flat store for its first path segment.
+
+The read MUST NOT follow a symlink at any component of the path, and it MUST NOT read the `.inflexa/` directory of a store. A path with `..` or an empty segment MUST be refused. Such a path MUST read as outside the reference stores. A path that no store holds MUST read as absent, and the refusal MUST name `list_available_refs`. The caps of a script read apply unchanged. The call record of the read MUST name the `/mnt/refs` path, thus the provenance of a derived file chains to the reference file and its hash.
+
+A host that binds no reference stores to the script tools MUST read a `/mnt/refs` path as outside the analysis.
+
+#### Scenario: A downloaded count table reads in a script
+
+- **GIVEN** `resolveRefStores` resolves a writable store `org-1` that holds `ftp.ncbi.nlm.nih.gov/geo/counts.tsv.gz`
+- **WHEN** a script of the conversation agent reads `/mnt/refs/org-1/ftp.ncbi.nlm.nih.gov/geo/counts.tsv.gz` with `read_table`
+- **THEN** the call gives the rows of the table
+- **AND** its call record names that path and the hash of the compressed file
+
+#### Scenario: A file of a read-only store reads in a script
+
+- **GIVEN** `resolveRefStores` resolves a read-only store `catalog` that holds `genesets/hallmark.csv`
+- **WHEN** a script reads `/mnt/refs/catalog/genesets/hallmark.csv`
+- **THEN** the call gives the rows of the table
+
+#### Scenario: A symlink in a store is not followed
+
+- **GIVEN** a store that holds a symlink to a file outside the store
+- **WHEN** a script reads the path of the symlink, or a path through a symlinked directory
+- **THEN** the call fails as outside the reference stores, and no byte outside the store is read
+
+#### Scenario: Store metadata is not reference data
+
+- **WHEN** a script reads a path under `/mnt/refs/<mountName>/.inflexa/`
+- **THEN** the call fails as outside the reference stores
+
 ### Requirement: No environment variables are injected for the reference store
 
 The sandbox container SHALL NOT receive any reference-store environment

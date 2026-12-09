@@ -3,7 +3,8 @@
  *
  * The VM of `run_script` has no file system. These tools are its only reach into the workspace, thus each one is
  * the boundary. `read_table` reads through the read seam of the workspace, which confines a path to the analysis
- * of the call and refuses a symbolic link. `write_derived` and `render_chart` write only into the `derived/`
+ * of the call and refuses a symbolic link. With `refStores` bound, a `/mnt/refs` path reads a file of the reference
+ * stores of the session through the same guard. `write_derived` and `render_chart` write only into the `derived/`
  * directory of the scratch of the session.
  *
  * A table read holds at most 16 MiB, and it gives at most {@link TABLE_CELL_BUDGET} cells. The decode runs on the host
@@ -23,7 +24,7 @@ import type { AgentSession } from "../../auth/types.js";
 import { computeSha256 } from "../../lib/fs-helpers.js";
 import { markdownImageSources, markdownToPdf, type PdfImage } from "../../lib/markdown-pdf.js";
 import { transferable, withDecodeSlot, type HostTaskFailure } from "../../lib/host-workers.js";
-import { detectFormat, type Row } from "../../report-model/production-resolver.js";
+import { detectFormat, type Row, type TabularFormat } from "../../report-model/production-resolver.js";
 import { CHART_EXPORT_SIZES, SCATTER_CROWD_ROWS } from "../../report-render/design.js";
 import { loadChartRuntime, plottedPoints, renderChartSvg } from "../../report-render/chart-export.js";
 import { parseUnknownRecord, UnknownArraySchema } from "../../lib/unknown-containers.js";
@@ -32,6 +33,7 @@ import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import { resolveWorkspacePath, type ResolveWorkspaceRoot } from "../../workspace/paths.js";
 import { defineTool, withToolCallRecord, type Tool, type ToolError, type WithToolCallRecord } from "../define-tool.js";
 import { normalizeEchartSpec } from "../display/normalize-echart-spec.js";
+import { activeRefMounts, isRefPath, readRefFile, type RefStoreDeps } from "../sandbox/ref-mounts.js";
 import type { ArchiveEntryRef, HostTask, HostTaskAnswer } from "../../workspace/decode-tasks.js";
 import { ARCHIVE_SCAN_CAP_BYTES, archiveKindOf, gzipEntryName, type ArchiveEntry, type EntryRefusal } from "./archive.js";
 import { recordReadBytes, recordReadRefusal } from "./metrics.js";
@@ -55,10 +57,12 @@ export type ScriptFileToolsDeps = {
     readonly workspaceFs: WorkspaceFilesystem;
     readonly resolveWorkspaceRoot: ResolveWorkspaceRoot;
     readonly scratch: ScriptScratch;
+    /** The reference stores that a `/mnt/refs` path reads. Absent: a `/mnt/refs` path is outside the analysis. */
+    readonly refStores?: RefStoreDeps;
 };
 
 /** `lineage` records each read in the lineage of a step. */
-type ReadScriptToolsDeps = Pick<ScriptFileToolsDeps, "workspaceFs" | "resolveWorkspaceRoot"> & { readonly lineage?: WorkspaceReadLineage };
+type ReadScriptToolsDeps = Pick<ScriptFileToolsDeps, "workspaceFs" | "resolveWorkspaceRoot" | "refStores"> & { readonly lineage?: WorkspaceReadLineage };
 
 function refused(error: string): Result<never, ToolError> {
     return err({ error, retryable: false });
@@ -76,6 +80,7 @@ type ReadBytes = { readonly bytes: Buffer; readonly size: number; readonly hash:
 /** The arguments of one file read of a script tool. */
 type ScriptFileRead = {
     readonly workspaceFs: WorkspaceFilesystem;
+    readonly refStores: RefStoreDeps | undefined;
     readonly session: AgentSession;
     readonly path: string;
     readonly entry: string | undefined;
@@ -89,9 +94,15 @@ const entryInput = z
     .optional()
     .describe("The file inside a compressed file at `path` (zip, tar, tar.gz), as `list_archive` names it. Absent: `path` itself.");
 
+/** The reference stores that a read of `path` goes to, or `undefined` for a read of the workspace. */
+function refStoresOf(refStores: RefStoreDeps | undefined, path: string): RefStoreDeps | undefined {
+    return isRefPath(path) ? refStores : undefined;
+}
+
 /**
- * Read one file of the workspace through the read seam, and name the entry of a compressed file that the read opens.
- * A gzip-compressed file with no entry reads as its one entry. A refusal is the line that the script reads.
+ * Read one file of the workspace through the read seam, or one file of the reference stores by its `/mnt/refs` path,
+ * and name the entry of a compressed file that the read opens. A gzip-compressed file with no entry reads as its one
+ * entry. A refusal is the line that the script reads.
  */
 async function readScriptFile(args: ScriptFileRead): Promise<Result<ReadBytes, string>> {
     const { path, maxBytes } = args;
@@ -99,11 +110,21 @@ async function readScriptFile(args: ScriptFileRead): Promise<Result<ReadBytes, s
     const entry = args.entry ?? (kind === "gzip" ? gzipEntryName(path) : undefined);
     if (entry !== undefined && kind === undefined) return err(`${path} is not a compressed file that a script opens (zip, tar, tar.gz, gz)`);
     const cap = kind === undefined ? maxBytes : ARCHIVE_READ_CAP_BYTES;
-    const read = await args.workspaceFs.readFile({ session: args.session, path, maxBytes: cap });
+    const refStores = refStoresOf(args.refStores, path);
+    const ref = refStores !== undefined;
+    const read = ref
+        ? await readRefFile((await activeRefMounts(refStores, args.session)).mounts, path, cap)
+        : await args.workspaceFs.readFile({ session: args.session, path, maxBytes: cap });
     if (read.isErr()) return err(`${path} could not be read`);
     const file = read.value;
-    if (file.kind === "not_found") return err(`${path} does not exist; find the path with workspace_search or list_files`);
-    if (file.kind === "out_of_scope") return err(`${path} is outside this analysis`);
+    if (file.kind === "not_found")
+        return err(
+            ref
+                ? `${path} does not exist; find the path with list_available_refs`
+                : `${path} does not exist; find the path with workspace_search or list_files`,
+        );
+    if (file.kind === "out_of_scope")
+        return err(ref ? `${path} is outside the reference stores, or crosses a symbolic link` : `${path} is outside this analysis`);
     if (file.kind === "truncated") {
         recordReadRefusal("too_large");
         return err(`${path} is ${String(file.totalSize)} bytes, over the ${String(cap / (1024 * 1024))} MiB cap of a script read; ${args.tooLarge}`);
@@ -167,6 +188,17 @@ function workerFailure(path: string, failure: HostTaskFailure): string {
     }
 }
 
+/**
+ * The table format of a script read. A `.txt` or `.tab` file reads as TSV, because public data portals such as GEO
+ * publish their count tables under those names.
+ */
+function scriptTableFormat(name: string): TabularFormat | undefined {
+    const format = detectFormat(name);
+    if (format !== undefined) return format;
+    const lower = name.toLowerCase();
+    return lower.endsWith(".txt") || lower.endsWith(".tab") ? "tsv" : undefined;
+}
+
 /** The most cells that one table read gives: the kept rows times the kept columns. */
 export const TABLE_CELL_BUDGET = 500_000;
 
@@ -192,6 +224,7 @@ function overBudget(path: string, cells: number, budget: number, columns: readon
  */
 export async function readTableRows(args: {
     readonly workspaceFs: WorkspaceFilesystem;
+    readonly refStores?: RefStoreDeps;
     readonly session: AgentSession;
     readonly path: string;
     readonly entry?: string;
@@ -204,15 +237,23 @@ export async function readTableRows(args: {
     const { path, columns } = args;
     const kind = archiveKindOf(path);
     const name = args.entry ?? (kind === "gzip" ? gzipEntryName(path) : path);
-    const format = detectFormat(name);
+    const format = scriptTableFormat(name);
     if (format === undefined) {
         recordReadRefusal("unsupported_format");
         if (kind !== undefined && kind !== "gzip" && args.entry === undefined)
             return err(`${path} is a compressed file; list_archive gives its files, and an entry names one`);
-        return err(`${name} has no table format that a script reads (csv, tsv, json, parquet); an analysis run reads it`);
+        return err(`${name} has no table format that a script reads (csv, tsv, txt, tab, json, parquet); an analysis run reads it`);
     }
     const decoded = await readAndDecode(
-        { workspaceFs: args.workspaceFs, session: args.session, path, entry: args.entry, maxBytes: TABLE_READ_CAP_BYTES, tooLarge: args.tooLarge },
+        {
+            workspaceFs: args.workspaceFs,
+            refStores: args.refStores,
+            session: args.session,
+            path,
+            entry: args.entry,
+            maxBytes: TABLE_READ_CAP_BYTES,
+            tooLarge: args.tooLarge,
+        },
         args.signal,
         (bytes, file) => ({
             kind: "table",
@@ -247,8 +288,27 @@ export async function readTableRows(args: {
     }
 }
 
+/**
+ * The path that the record of a read names: the analysis-rooted path of a workspace file, or the `/mnt/refs` path of a
+ * reference file.
+ */
+async function recordedPath(deps: ReadScriptToolsDeps, session: AgentSession, path: string): Promise<string> {
+    if (refStoresOf(deps.refStores, path) !== undefined) return path;
+    const { analysisId } = session.scope;
+    const resolved = resolveWorkspacePath({ workspaceRoot: await deps.resolveWorkspaceRoot(analysisId), analysisId, path });
+    return resolved.kind === "ok" ? resolved.relative.split("\\").join("/") : path;
+}
+
+/** The sentence of a tool description that names the reads of the reference stores, when the tool reads them. */
+function refReadsSentence(deps: ReadScriptToolsDeps): string {
+    return deps.refStores === undefined ? "" : " A `/mnt/refs` path that `list_available_refs` gives reads a file of the reference store.";
+}
+
 const readTableInput = z.object({
-    path: z.string().min(1).describe("Analysis-rooted path of the table, for example 'runs/<runId>/<stepId>/output/de_results.csv'."),
+    path: z
+        .string()
+        .min(1)
+        .describe("Analysis-rooted path of the table, for example 'runs/<runId>/<stepId>/output/de_results.csv', or a `/mnt/refs` path of a reference file."),
     entry: entryInput,
     columns: z.array(z.string()).min(1).optional().describe("Keep only these columns. Absent: each column."),
     offset: z.number().int().min(0).optional().describe("The first row to read, 0-based. Absent: 0."),
@@ -282,11 +342,12 @@ function createReadTableTool(deps: ReadScriptToolsDeps): Tool<z.infer<typeof rea
         id: "read_table",
         concurrent: true,
         description:
-            "Read one table of the workspace as rows: CSV, TSV, JSON (an array of flat objects), or parquet, up to 16 MiB. " +
+            "Read one table of the workspace as rows: CSV, TSV (also .txt and .tab), JSON (an array of flat objects), or parquet, up to 16 MiB. " +
             "Each row is an object keyed by column, and a cell that holds a plain number reads as a number. " +
             `One read gives at most ${TABLE_CELL_BUDGET.toLocaleString("en-US")} cells (rows times columns): name the columns that you need, and read a large table in pages with \`offset\` and \`limit\`. ` +
             "A gzip-compressed table reads as it is, and `entry` reads one table inside a zip or a tar. " +
-            "A larger table, or another format such as h5ad, is work for an analysis run.",
+            "A larger table, or another format such as h5ad, is work for an analysis run." +
+            refReadsSentence(deps),
         inputSchema: readTableInput,
         outputSchema: ReadTableOutputSchema,
         view: "none",
@@ -296,6 +357,7 @@ function createReadTableTool(deps: ReadScriptToolsDeps): Tool<z.infer<typeof rea
         execute: async ({ path, entry, columns, offset, limit }, ctx): Promise<Result<ReadTableOutput, ToolError>> => {
             const table = await readTableRows({
                 workspaceFs: deps.workspaceFs,
+                refStores: deps.refStores,
                 session: ctx.session,
                 path,
                 entry,
@@ -307,9 +369,7 @@ function createReadTableTool(deps: ReadScriptToolsDeps): Tool<z.infer<typeof rea
             });
             if (table.isErr()) return refused(table.error);
             const { hash, size, rows, totalRows } = table.value;
-            const { analysisId } = ctx.session.scope;
-            const resolved = resolveWorkspacePath({ workspaceRoot: await deps.resolveWorkspaceRoot(analysisId), analysisId, path });
-            const relative = resolved.kind === "ok" ? resolved.relative.split("\\").join("/") : path;
+            const relative = await recordedPath(deps, ctx.session, path);
             const effect: ScriptFileEffect = { reads: [{ path: relative, hash, size }] };
             return ok(withToolCallRecord({ path: relative, columns: table.value.columns, rowCount: rows.length, totalRows, rows }, effect));
         },
@@ -317,7 +377,7 @@ function createReadTableTool(deps: ReadScriptToolsDeps): Tool<z.infer<typeof rea
 }
 
 const listArchiveInput = z.object({
-    path: z.string().min(1).describe("Analysis-rooted path of a compressed file: .zip, .tar, .tar.gz, .tgz, or .gz."),
+    path: z.string().min(1).describe("Analysis-rooted path, or `/mnt/refs` path, of a compressed file: .zip, .tar, .tar.gz, .tgz, or .gz."),
 });
 
 const ListArchiveOutputSchema = z.object({
@@ -334,7 +394,8 @@ function createListArchiveTool(deps: ReadScriptToolsDeps): Tool<z.infer<typeof l
         concurrent: true,
         description:
             "List the files inside a compressed file of the workspace (zip, tar, tar.gz, gz), each with its decompressed size. " +
-            "`read_table` and `read_pdf` then read one of them as their `entry`.",
+            "`read_table` and `read_pdf` then read one of them as their `entry`." +
+            refReadsSentence(deps),
         inputSchema: listArchiveInput,
         outputSchema: ListArchiveOutputSchema,
         view: "none",
@@ -350,6 +411,7 @@ function createListArchiveTool(deps: ReadScriptToolsDeps): Tool<z.infer<typeof l
             const listed = await readAndDecode(
                 {
                     workspaceFs: deps.workspaceFs,
+                    refStores: deps.refStores,
                     session: ctx.session,
                     path,
                     entry: undefined,
@@ -371,9 +433,7 @@ function createListArchiveTool(deps: ReadScriptToolsDeps): Tool<z.infer<typeof l
                 recordReadRefusal("unparsable");
                 return refused(`${path} did not open${refusal.kind === "unparsable" ? `: ${refusal.detail}` : ""}`);
             }
-            const { analysisId } = ctx.session.scope;
-            const resolved = resolveWorkspacePath({ workspaceRoot: await deps.resolveWorkspaceRoot(analysisId), analysisId, path });
-            const relative = resolved.kind === "ok" ? resolved.relative.split("\\").join("/") : path;
+            const relative = await recordedPath(deps, ctx.session, path);
             const effect: ScriptFileEffect = { reads: [{ path: relative, hash, size }] };
             return ok(withToolCallRecord({ path: relative, entries: answer.entries }, effect));
         },
@@ -385,7 +445,10 @@ const PDF_READ_CAP_BYTES = 64 * 1024 * 1024;
 const PDF_PAGES_PER_READ = 50;
 
 const readPdfInput = z.object({
-    path: z.string().min(1).describe("Analysis-rooted path of the PDF, for example 'data/inputs/<fileId>/paper.pdf'."),
+    path: z
+        .string()
+        .min(1)
+        .describe("Analysis-rooted path of the PDF, for example 'data/inputs/<fileId>/paper.pdf', or a `/mnt/refs` path of a reference file."),
     entry: entryInput,
     firstPage: z.number().int().min(1).optional().describe("The first page to read, 1-based. Absent: 1."),
     lastPage: z
@@ -412,7 +475,8 @@ export function createReadPdfTool(deps: ReadScriptToolsDeps): Tool<z.infer<typeo
         description:
             `Read the text of a PDF of the workspace page by page, up to 64 MiB and ${String(PDF_PAGES_PER_READ)} pages for each call. ` +
             "`totalPages` gives the page count, thus a script reads a long PDF in more calls and keeps the pages that it needs. " +
-            "A scanned page with no text layer reads as an empty text.",
+            "A scanned page with no text layer reads as an empty text." +
+            refReadsSentence(deps),
         inputSchema: readPdfInput,
         outputSchema: ReadPdfOutputSchema,
         view: "none",
@@ -435,7 +499,15 @@ export function createReadPdfTool(deps: ReadScriptToolsDeps): Tool<z.infer<typeo
             const first = firstPage ?? 1;
             const last = Math.min(lastPage ?? first + PDF_PAGES_PER_READ - 1, first + PDF_PAGES_PER_READ - 1);
             const decoded = await readAndDecode(
-                { workspaceFs: deps.workspaceFs, session: ctx.session, path, entry, maxBytes: PDF_READ_CAP_BYTES, tooLarge: "an analysis run reads it" },
+                {
+                    workspaceFs: deps.workspaceFs,
+                    refStores: deps.refStores,
+                    session: ctx.session,
+                    path,
+                    entry,
+                    maxBytes: PDF_READ_CAP_BYTES,
+                    tooLarge: "an analysis run reads it",
+                },
                 ctx.signal,
                 (bytes, file) => ({ kind: "pdf-text", bytes, path, archive: file.archive, first, last }),
             );
@@ -450,9 +522,7 @@ export function createReadPdfTool(deps: ReadScriptToolsDeps): Tool<z.infer<typeo
             }
             const { text } = answer;
             recordReadBytes(file.size);
-            const { analysisId } = ctx.session.scope;
-            const resolved = resolveWorkspacePath({ workspaceRoot: await deps.resolveWorkspaceRoot(analysisId), analysisId, path });
-            const relative = resolved.kind === "ok" ? resolved.relative.split("\\").join("/") : path;
+            const relative = await recordedPath(deps, ctx.session, path);
             const effect: ScriptFileEffect = { reads: [{ path: relative, hash, size }] };
             return ok(withToolCallRecord({ path: relative, totalPages: text.totalPages, pages: text.pages }, effect));
         },

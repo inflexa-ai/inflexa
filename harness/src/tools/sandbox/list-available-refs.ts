@@ -33,14 +33,14 @@ import { join as hostJoin, posix as posixPath } from "node:path";
 import { ok } from "neverthrow";
 import { z } from "zod";
 
-import type { EnvironmentStorePaths } from "../../config/environment-stores.js";
 import { allWithConcurrency } from "../../lib/async-utils.js";
 import { errnoOf } from "../../lib/fs-result.js";
 import { runHostTask, transferable } from "../../lib/host-workers.js";
 import { safeParseJsonAs } from "../../lib/parse-json.js";
 import { capCodePoints, DETAIL_MAX_LENGTH, DETAIL_NEEDLE_MAX_LENGTH } from "../../loop/tool-detail.js";
-import { refMountContainerPath, REFS_CONTAINER_PATH } from "../../sandbox/mount-plan.js";
+import { REFS_CONTAINER_PATH } from "../../sandbox/mount-plan.js";
 import { defineTool, type Tool } from "../define-tool.js";
+import { activeRefMounts, crossesSymlink, STORE_METADATA_DIRECTORY, type ActiveRefMount, type RefStoreDeps } from "./ref-mounts.js";
 
 /**
  * Container path the ref store is mounted at: every reported path is rendered
@@ -61,7 +61,6 @@ const LOOK_LINE_CHARS = 200;
 const LOOK_COLUMNS = 50;
 const MAX_NEW_LOOKS = 200;
 const LOOK_READ_WIDTH = 8;
-const STORE_METADATA_DIRECTORY = ".inflexa";
 const PEEK_CACHE_FILE = "peek-cache.json";
 const MAX_PEEK_CACHE_BYTES = 8 * 1024 * 1024;
 
@@ -90,7 +89,7 @@ const ListAvailableRefsInputSchema = z.object({
         ),
 });
 
-export type ListAvailableRefsDeps = Pick<EnvironmentStorePaths, "refStorePath" | "resolveRefStores"> & {
+export type ListAvailableRefsDeps = RefStoreDeps & {
     /** Whether the agent holds `download_ref`. It selects what a query that matches nothing tells the agent to do. */
     readonly canDownload?: boolean;
 };
@@ -227,20 +226,6 @@ async function cappedEntries(directory: string, limit: number): Promise<{ values
         }
     }
     return { values, cut };
-}
-
-/** Whether any component of `relative` beneath `root` is a symlink — the no-follow gate. */
-async function crossesSymlink(root: string, relative: string): Promise<boolean> {
-    let cursor = root;
-    for (const segment of relative.split("/")) {
-        cursor = hostJoin(cursor, segment);
-        try {
-            if ((await lstat(cursor)).isSymbolicLink()) return true;
-        } catch {
-            return false;
-        }
-    }
-    return false;
 }
 
 /** Recursively total a directory's files, bounded by the remaining scan budget. */
@@ -784,12 +769,6 @@ export async function readReferenceInventory(
     return { available: raw.state !== "unavailable", entries: withLooks(raw.entries, looks) };
 }
 
-type ActiveRefMount = {
-    readonly mountName: string;
-    readonly hostPath: string;
-    readonly containerRoot: string;
-};
-
 /** Scan across named mounts mounted at `/mnt/refs/<mountName>`. */
 async function scanNamedMounts(
     mounts: readonly ActiveRefMount[],
@@ -857,7 +836,6 @@ async function scanNamedMounts(
 
 /** Create reference discovery over the host-visible reference store. */
 export function createListAvailableRefsTool(deps: ListAvailableRefsDeps): Tool<z.infer<typeof ListAvailableRefsInputSchema>, ReferenceInventoryResult> {
-    const fallbackStoreRoot = deps.refStorePath ?? REFS_ROOT;
     return defineTool({
         id: "list_available_refs",
         concurrent: true,
@@ -932,22 +910,8 @@ export function createListAvailableRefsTool(deps: ListAvailableRefsDeps): Tool<z
             // download nests each file under its host and the path of its URL, and the names of those folders tell
             // nothing. A larger subtree browses this level.
             const needleGiven = (query?.trim() ?? "") !== "";
-            let canDownload: boolean;
-            let mounts: ActiveRefMount[];
-            if (deps.resolveRefStores !== undefined) {
-                const resolved = await deps.resolveRefStores(ctx.session);
-                canDownload = (deps.canDownload ?? true) && resolved.writable !== undefined;
-                const seen = new Set<string>();
-                mounts = [];
-                for (const mount of [...(resolved.writable ? [resolved.writable] : []), ...resolved.readOnly]) {
-                    if (seen.has(mount.mountName)) continue;
-                    seen.add(mount.mountName);
-                    mounts.push({ mountName: mount.mountName, hostPath: mount.hostPath, containerRoot: refMountContainerPath(mount.mountName) });
-                }
-            } else {
-                canDownload = deps.canDownload ?? false;
-                mounts = [{ mountName: "", hostPath: fallbackStoreRoot, containerRoot: REFS_ROOT }];
-            }
+            const { mounts, writable } = await activeRefMounts(deps, ctx.session);
+            const canDownload = writable === undefined ? (deps.canDownload ?? false) : (deps.canDownload ?? true) && writable;
 
             let raw: RawScan;
             if (mounts.length === 0) {

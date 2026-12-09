@@ -33,8 +33,9 @@ The sandbox has no network: the code of a run cannot download a file, call an
 outside API, or install a package. The specialist agent still queries the live
 sources of its connectors, outside the sandbox.
 Start one only for computation on the data that needs that environment:
-statistics, models, R or Python packages, reference data, a table over 16 MiB.
-A lookup, a file read or write, a summary of results that you can read, and
+statistics, models, R or Python packages, a table over 16 MiB.
+A lookup, a file read or write, a read of a reference file at the \`/mnt/refs\`
+path that \`list_available_refs\` gives, a summary of results that you can read, and
 light work on a table (a filter, a join, a count, a small test, a reshape, a
 derived file or chart) are not runs. Do them yourself, with \`run_script\` for
 the tables.
