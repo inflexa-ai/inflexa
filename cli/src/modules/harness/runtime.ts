@@ -115,8 +115,8 @@ import { createMcpOAuthProvider, createMcpTokenStore } from "../customization/mc
 // re-registering a name, so there is exactly one runtime per process, one
 // workspace-root resolver, one registration cohort.
 //
-// The ordered, effectful tail of boot — validate skills → init state → assert
-// the connection budget → assemble the workflow cohort → run the embedder's
+// The ordered, effectful tail of boot — init state → assert the connection
+// budget → assemble the workflow cohort → run the embedder's
 // pre-launch hook → launch DBOS — is the harness's own `bootHarness`. This root
 // resolves the host-specific inputs (Postgres, providers, models, the instance
 // lock) and hands them to `bootHarness`, which owns the sequencing
@@ -464,8 +464,8 @@ export type BootSeams = {
     readonly probeContextWindow: (model: string) => Promise<ContextWindow>;
     readonly resolveEmbedding: () => Result<EmbeddingProvider, EmbeddingResolveError>;
     /**
-     * The harness-owned boot sequence: validate skills → init state → assert the
-     * connection budget → `assembleCoreRuntime` (child-before-parent registration
+     * The harness-owned boot sequence: init state → assert the connection
+     * budget → `assembleCoreRuntime` (child-before-parent registration
      * of all five durable workflows) → the embedder's `beforeLaunch` hook →
      * launch DBOS; returns a `{ runtime, shutdown }` handle. The register-before-
      * launch ordering invariant lives in the harness, not here — this root only
@@ -844,7 +844,7 @@ export function withPoolMissRemedy(outcome: PackageRequestOutcome, query: Packag
  * This root resolves the host-specific inputs — prerequisites → Postgres
  * readiness → providers/models → instance lock → pool — then
  * hands them to the harness's `bootHarness` (via the `boot` seam), which owns the
- * ordered tail: validate skills → init state → connection budget → assemble the
+ * ordered tail: init state → connection budget → assemble the
  * cohort → the embedder's `beforeLaunch` hook (ephemeral sweep, agent-switch
  * install, sandbox-hygiene crons) → DBOS launch. The shutdown hook is registered
  * once, on success, and drives the boot handle's graceful-shutdown sequence.
@@ -1447,7 +1447,7 @@ async function bootHarnessRuntimeOnce(
                 mcpAuth: (server, url) => createMcpOAuthProvider({ server, url, store: createMcpTokenStore() }),
             });
         // Hand the harness the resolved inputs and let it own the ordered boot
-        // tail — validate skills → init state → assert the connection budget →
+        // tail — init state → assert the connection budget →
         // assemble the durable cohort → `beforeLaunch` → launch — plus the
         // graceful-shutdown handle wired to close this pool.
         const booted = await seams.boot({

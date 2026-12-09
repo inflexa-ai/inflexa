@@ -369,9 +369,11 @@ is an embedder concern.
 
 - **Conversation Agent** (`agents/conversation-agent.ts`): the single user-facing
   agent. It has the workspace search, the two file tools
-  (`write_file`, `edit_file`), `inspectRun`, `wait`,
-  `inspectDataProfile`, `updateWorkingMemory`, `generatePlan`, `executePlan`,
-  `runEphemeral`, `startReportSession`, `generateAnalogyReport`, and `showUser`.
+  (`write_file`, `edit_file`), `inspect_run`, `wait`, `watch`,
+  `inspect_data_profile`, `update_working_memory`, `start_agent` and
+  `send_to_agent` (the planner, the analogy, and the run-agent instances),
+  `execute_analysis` (plan mode and ad hoc mode), `start_report_session`, and the
+  display tools `show_user`, `show_file`, and `show_plan`.
   Its bio-lookup tools and its table tools (`read_table`, `write_derived`,
   `render_chart`) are script tools (`AgentDefinition.scriptTools`). The agent
   calls them from one JavaScript script through `run_script`
@@ -392,18 +394,18 @@ is an embedder concern.
   in it, and the host sizes its own heap cap beside it. Each
   nested result of a script has a JSON size limit before it goes into the VM
   ([host-memory-bounds](openspec/specs/host-memory-bounds/spec.md)).
-- **Sub-agent tools** (`generatePlan`, `generateAnalogyReport`): a sub-agent that
-  is a tool. It runs its loop under a child session (`forSubAgent`). Inside the
+- **Sub-agent roles** (`createPlannerRole`, `createAnalogyRole`): a sub-agent
+  that `start_agent` starts. It runs its loop under a child session (`forSubAgent`). Inside the
   body of a workflow, the call starts a child workflow (`loop/sub-agent.ts`). Thus
   each model call and each tool call of the child is a step of the child. The
   assembly registers the workflow of each sub-agent kind one time, before DBOS
   launches.
-- **`generatePlan` Tool** (`tools/research/generate-plan.ts`): an internal-LLM
-  tool. It selects the planner outcome from the recorded results of the terminal
+- **The planner role** (`tools/research/generate-plan.ts`): an internal-LLM
+  agent. It selects the planner outcome from the recorded results of the terminal
   tools: the last accepted plan, else the first blocker. After the run, it
   persists an accepted plan with `upsertPlan`. The planning prompt is in
-  `prompts/`, with an `{{AGENT_CATALOG}}` placeholder that the sandbox-agent
-  metadata fills.
+  `prompts/planner.ts`. `plannerSystemPrompt` appends the catalog of the
+  executors as `## Available Agents`.
 - **Agent instances** (`agents/instances.ts`, `state/agent-instances.ts`): the
   planner and the analogy agent of a thread are persistent instances. An
   instance is a child thread with its own inbox, turns, and history.
@@ -530,8 +532,9 @@ descriptions, and the metadata. An agent must then call `read_file` separately.
 
 The agent prompts are in `prompts/`. Each prompt obeys these conventions:
 
-1. **No run-order assumptions.** An agent must never assume that it operates on a
-   first run. Search broadly for what exists before you continue.
+1. **No run-order assumptions.** An earlier run can have left outputs. When the
+   task depends on them, the agent finds them through what it was handed (the
+   seed, the briefing, the working memory) before it searches.
 2. **A "Do NOT" entry names a failure that an agent showed.** Give the reason
    with each entry. State each other rule one time, as the behavior that you
    want. A prohibition against a failure that the model does not make can move
@@ -553,9 +556,9 @@ The agent prompts are in `prompts/`. Each prompt obeys these conventions:
    `inspect_data_profile` when the orientation is thin, `read_file` on an upstream
    summary whose excerpt was not enough, and `workspace_search` for a file that
    nothing named.
-4. **Search, then read, then act.** The semantic search discovers, `read_file`
-   inspects, then the agent acts. The search gives descriptions and metadata, not
-   file contents.
+4. **A search hit is a description, not the data.** `workspace_search` gives the
+   paths, the descriptions, and the metadata. A value comes from `read_file` or a
+   script.
 5. **A sandbox agent knows its tools.** The shared sandbox-agent composition is in
    `agents/sandbox/shared.ts`. It has the always-on substrate (the workspace read
    and mutate surface, plus `inspect_data_profile`) and the tools of the

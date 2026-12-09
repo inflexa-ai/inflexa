@@ -146,8 +146,8 @@ hillclimbing](https://claude.dev/blog/automating-eval-design-and-hillclimbing/).
 
 A prompt, a skill, a tool description, and the model are cheap to change and
 to revert. Code of the harness is not, thus prefer a change of text for a
-climb. A rule that the evals show the model does not obey is the exception: it
-goes into code, as `Agent-facing content` in the root `CLAUDE.md` says.
+climb. A rule that the evals show the model does not obey is the exception: put
+it into code, for example a schema check or a tool refusal.
 
 ## Design a case
 

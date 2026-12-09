@@ -1,19 +1,20 @@
 ---
 name: db-ops
-description: Write database queries and mutations for the SQLite storage layer. Use when adding, modifying, or reviewing db functions in src/db/, or when the user asks how to read/write to the database.
+description: Write database queries and mutations for the cli SQLite storage layer. Use when adding, modifying, or reviewing db functions in cli/src/db/, or when the user asks how the cli reads or writes its database.
 ---
 
 # Database Operations
 
-The storage layer is hand-written SQLite (`bun:sqlite`) under `src/db/`. Every function returns
+The storage layer is hand-written SQLite (`bun:sqlite`) under `cli/src/db/`. Every function returns
 `Result<T, DbError>` from neverthrow — callers handle both paths. Reads live in `primary_query.ts`,
 writes in `primary_mutation.ts`, shared helpers in `util.ts`, the error model in `errors.ts`, and
 the schema in `primary_migrations.ts`.
 
 ## Naming → return type
 
-The function name encodes the operation, and the verb fixes the return type. Match these exactly —
-they are the contract.
+The function name encodes the operation, and the verb fixes the return type. The common verbs are
+below. A domain verb (`find*ByRef`, `record*`, `claim*`, `settle*`, `upsert*`) is permitted when it
+names the operation better. Keep the return-type rules of the table for it.
 
 | Function | Operation | Returns |
 |----------|-----------|---------|
@@ -143,8 +144,8 @@ it. Don't classify by hand; just return the typed callback result.
 
 ## Consuming Results
 
-Always consume with `.match()` — the `must-use-result` rule of the type check command (`bun run typecheck`)
-enforces handling. The rule also counts an `isErr()` check and a `.value` read as handled.
+Consume each `Result` — the `must-use-result` rule of the type check command (`bun run typecheck`)
+enforces it. Use `.match()` at a boundary, and `.andThen()` / `.map()` to chain.
 
 ```ts
 findProjectByRef(ref).match(
@@ -160,5 +161,4 @@ Chain with `.andThen()` (next step also returns a Result) and `.map()` (plain tr
 - **`conn.query()`** not `.prepare()` — `query()` caches the compiled statement, `prepare()` recompiles each call.
 - **`tryQuery` / `tryMutation` / `withTransaction`** from `util.ts` obtain the connection and wrap thrown errors — a query/mutation function never calls `db()` or touches `Database` directly.
 - **`randomUUIDv7()`** inline for ids — never a `newId()` / `newFooId()` helper.
-- **`.match()`** to consume, not `.isErr()`/`.value`.
 - **SQL keywords stay UPPERCASE** (`SELECT`, `INSERT`, `WHERE`) to match the existing inline queries.

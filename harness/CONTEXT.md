@@ -561,7 +561,7 @@ Other facts:
   the volume tractable on a run of many hours.
 - **The run agent reports a run to each subscribed thread**: its `progress`, its
   `ask`, and its report at the end of the run. The conversation agent reads
-  where the outputs are with `inspectRun`, and it asks the run agent why. The
+  where the outputs are with `inspect_run`, and it asks the run agent why. The
   DAG schedule is dependency-gated and budget-admitted, not wave-batched. Refer to
   [harness-durable-runtime](openspec/specs/harness-durable-runtime/spec.md) and
   [resource-budgeted-scheduling](openspec/specs/resource-budgeted-scheduling/spec.md).
