@@ -46,9 +46,9 @@ import { composeSystemPrompt } from "./system-prompt.js";
 import type { KnowledgeClient } from "../tools/knowledge/index.js";
 import { plannerCatalogOf } from "./sandbox-catalog.js";
 import { catalogOf, mcpFailureNotice, requiredRoleSetup, resolveOwned, type CatalogServices } from "../catalog/equip.js";
-import { ownerOf } from "../catalog/owner.js";
+import { ownerOf, ownersOf } from "../catalog/owner.js";
 import type { RunModels } from "../catalog/snapshot.js";
-import { createCustomizationTools, type CustomizationToolDeps } from "../tools/customization.js";
+import type { AnalysisOwner, CatalogSession, UserOwner } from "../catalog/types.js";
 import { agentOfRole } from "../catalog/resolve.js";
 import { createSkillTools } from "../tools/sandbox/skills.js";
 import type { TurnAgent, TurnScope } from "./turn-agent.js";
@@ -112,8 +112,14 @@ const CONVERSATION_COMPACTION: CompactionRules = { turnStartBudget: 200_000, bud
  * what is importable that a sandbox agent has — read host-side, so answering
  * "does this environment have X?" costs a lookup rather than a container.
  */
-/** The customization of a host: the editor of its libraries, and the reader of a path of the host when it has one. */
-export type CustomizationDeps = Pick<CustomizationToolDeps, "editor" | "hostItems">;
+/**
+ * What a host tool factory gets for one turn: the session of the turn, and the owner of each level of the
+ * customization, as `ownerOf` gives them. A host never builds an owner.
+ */
+export type HostToolTurn = {
+    readonly session: CatalogSession;
+    readonly owners: { readonly user: UserOwner; readonly analysis: AnalysisOwner };
+};
 
 export type ConversationAgentDeps = EnvironmentStorePaths & {
     /** Operational logging seam; omitted falls back to no-op. */
@@ -131,8 +137,6 @@ export type ConversationAgentDeps = EnvironmentStorePaths & {
      * executors of `execute_analysis`, and whether the analogy reasoner is on.
      */
     readonly services: CatalogServices;
-    /** The customization of the host. With an editor and a policy that permits it, the agent gets the customization tools. */
-    readonly customization?: CustomizationDeps;
     /** The model of the step agents and of the run agent that the host serves now. A launch keeps them in the setup of its run. */
     readonly runModels: RunModels;
     /** The LLM seam every loop-driving tool runs its sub-agent on. */
@@ -206,12 +210,11 @@ export type ConversationAgentDeps = EnvironmentStorePaths & {
      */
     readonly syncSessionFile?: SyncSessionFile;
     /**
-     * Embedder-contributed conversation-tool seam — additional tools the host
-     * supplies, appended after the built-in roster. The harness stays agnostic to
-     * what they do; each receives the same `ToolContext` (including `ask`) as any
-     * built-in tool.
+     * The tools of the host for one turn, after the built-in tools. The harness does not know what they do. Each gets
+     * the same `ToolContext` (with `ask`) as a built-in tool. A host that gives a different list in a later turn
+     * changes the tools of the conversation, and the prompt cache of the provider misses at that turn.
      */
-    readonly hostTools?: readonly Tool[];
+    readonly hostTools?: (turn: HostToolTurn) => readonly Tool[] | Promise<readonly Tool[]>;
     /** Where the VM of `run_script` comes from. A bundled host gives the embedded paths; see `ScriptRuntime`. */
     readonly scriptRuntime?: ScriptRuntime;
     /**
@@ -346,11 +349,7 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
         const analysis = catalogOf(services, ownerOf("executor", turn.session), turn.session);
         const [resolved, resolvedAnalysis] = await Promise.all([resolveOwned(personal), resolveOwned(analysis)]);
         const { agent: chat, equipment } = await requiredRoleSetup(services, personal, resolved, "chat");
-        const { customization } = deps;
-        const customizationTools =
-            customization !== undefined && (await personal.catalog.policy()).selfCustomization
-                ? createCustomizationTools({ editor: customization.editor, hostItems: customization.hostItems, catalogs: services.catalogs, workspaceFs })
-                : [];
+        const turnHostTools = hostTools === undefined ? [] : await hostTools({ session: turn.session, owners: ownersOf(turn.session) });
         const analogyOn = agentOfRole(resolved, "analogy") !== undefined;
         // The agents of this conversation: a new one with `start_agent`, and a message to one with `send_to_agent`.
         const agentTools = createAgentTools({
@@ -438,10 +437,9 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
             createUpdateWorkingMemoryTool(workingMemory, pool),
             ...Object.values(createSkillTools({ store: equipment.skillStore, skills: equipment.skills })),
             ...equipment.mcp.direct,
-            ...customizationTools,
             // Host-contributed tools ride the same context and dispatch path as the
             // built-ins; appended last so the built-in roster order stays fixed.
-            ...(hostTools ?? []),
+            ...turnHostTools,
         ];
 
         const prompt = [chat.prompt, equipment.skillIndex, mcpFailureNotice(equipment.mcp.unavailable)].filter((part) => part !== undefined).join("\n\n");

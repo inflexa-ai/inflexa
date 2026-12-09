@@ -40,7 +40,6 @@ import {
     type OwnedCatalog,
     type RoleSetup,
 } from "@inflexa-ai/harness/catalog/equip.js";
-import type { CatalogEditor } from "@inflexa-ai/harness/catalog/editor.js";
 import { ownerOf, singleCatalog } from "@inflexa-ai/harness/catalog/owner.js";
 import { createInMemoryCatalog, NO_MCP_SERVERS } from "@inflexa-ai/harness/catalog/memory.js";
 import { createDirectorySkillStore } from "@inflexa-ai/harness/catalog/skill-files.js";
@@ -201,22 +200,6 @@ async function builtinSetup(role: SingleAgentRole): Promise<RoleSetup> {
     return requiredRoleSetup(services, owned, await resolveOwned(owned), role);
 }
 
-/**
- * The editor of the eval: the personal library of the person, as the CLI gives it. The conversation agent then holds
- * the customization tools as in the CLI. A case scripts each call, thus each change refuses.
- */
-const evalEditor: CatalogEditor = {
-    targets: () => Promise.resolve([{ kind: "user" }]),
-    list: refuse,
-    read: refuse,
-    writeDraft: refuse,
-    publish: refuse,
-    copy: refuse,
-    remove: refuse,
-    editSetup: refuse,
-    setupLink: () => undefined,
-};
-
 /** The conversation agent as the CLI composes it. */
 export function conversationAgent(): Promise<AgentDefinition> {
     return createConversationAgent({
@@ -234,13 +217,12 @@ export function conversationAgent(): Promise<AgentDefinition> {
         chrome: {},
         services: evalServices(),
         toolOutputStore: unusedToolOutputStore,
-        hostTools: cliHostTools(),
+        hostTools: () => cliHostTools(),
         referenceDownloads: { storePath: "/eval/refs", autoApproveHosts: [] },
         // The assembly gives the inbox, and the agent holds `wait` only with it. A case scripts `wait`, thus no watch starts.
         inbox: { kinds: defaultKindRegistry(), watches: { watch: refuse } },
         // The assembly gives the instances, and the agent holds `send_to_agent` only with them. A case scripts the agent tools.
         instances: unusedInstances(),
-        customization: { editor: evalEditor },
         runModels: { executor: "eval", run: "eval" },
     }).forTurn(EVAL_TURN);
 }
