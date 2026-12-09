@@ -16,7 +16,7 @@ import { CLIENT_START_FLAG } from "../lib/child_flags.ts";
 import { fail } from "../lib/cli.ts";
 import { selfInvocation } from "../lib/self_invocation.ts";
 import { withinDeadline } from "../lib/timer.ts";
-import { env, printable } from "../lib/env.ts";
+import { env, printable, visibleBootError, visibleText } from "../lib/env.ts";
 import { rmResult, type FsError } from "../lib/fs.ts";
 import {
     acquireInstanceLock,
@@ -47,12 +47,27 @@ export const SERVER_STOP_WAIT_MS: Record<ShutdownMode, number> = { now: 60_000, 
 
 /** `GET /api/v1/server`: the boot phase of the server, its boot error, and its model connection. */
 export function fetchServerState(opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<ServerState, ClientError> {
-    return request<ServerState>("GET", "/api/v1/server", {}, opts);
+    return request<ServerState>("GET", "/api/v1/server", {}, opts).map(visibleState);
 }
 
 /** `POST /api/v1/server/boot`: boot again after a failed boot. The server answers 202 with its state at once. */
 export function requestServerBoot(opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<ServerState, ClientError> {
-    return request<ServerState>("POST", "/api/v1/server/boot", {}, opts);
+    return request<ServerState>("POST", "/api/v1/server/boot", {}, opts).map(visibleState);
+}
+
+/**
+ * `state` with each text that a message prints made visible: the answer comes from a different process, a boot error
+ * can quote the body of an endpoint answer, and the version and the connection come through the config of the server.
+ * A phase that a newer server adds keeps its fields as they are.
+ */
+function visibleState(state: ServerState): ServerState {
+    const version = visibleText(state.version);
+    if (state.phase === "ready") {
+        const { provider, model } = state.connection;
+        return { ...state, version, connection: { ...state.connection, provider: visibleText(provider), model: visibleText(model) } };
+    }
+    if (state.phase === "failed") return { ...state, version, bootError: visibleBootError(state.bootError) };
+    return { ...state, version };
 }
 
 /** What the discovery file of this channel says about a server right now. */
@@ -434,15 +449,15 @@ export function describeInstall(install: BinaryInstall | null): string {
 export function describeServerError(e: ServerError): string {
     switch (e.type) {
         case "discovery_unreadable":
-            return `Could not read the server discovery file ${e.path} (${describeCause(e.cause)}).`;
+            return `Could not read the server discovery file ${printable(e.path)} (${describeCause(e.cause)}).`;
         case "refused":
             return `The Inflexa server at ${serverBaseUrl(e.discovery.port)} (pid ${e.discovery.pid}) refused the request: ${describeClientError(e.error)}`;
         case "not_running":
-            return `No Inflexa server runs: ${e.path} names none. Start the server with \`inflexa server start\`, then try again.`;
+            return `No Inflexa server runs: ${printable(e.path)} names none. Start the server with \`inflexa server start\`, then try again.`;
         case "other_host":
             return (
                 `The Inflexa server of this data folder runs on the host ${e.host} (pid ${e.discovery.pid}), which shares the folder. ` +
-                `Stop Inflexa on ${e.host} (\`inflexa server stop\` there). If that host is gone, remove ${e.path}.`
+                `Stop Inflexa on ${e.host} (\`inflexa server stop\` there). If that host is gone, remove ${printable(e.path)}.`
             );
         case "api_mismatch":
             return (
@@ -453,12 +468,12 @@ export function describeServerError(e: ServerError): string {
         case "not_answering":
             return (
                 `The Inflexa server (pid ${e.discovery.pid}, port ${e.discovery.port}) runs but did not answer within ${Math.round(e.waitedMs / 1000)} s. ` +
-                `It can be busy: try again later. \`inflexa server status\` shows it, and \`inflexa server stop\` stops it. See its log: ${e.logPath}`
+                `It can be busy: try again later. \`inflexa server status\` shows it, and \`inflexa server stop\` stops it. See its log: ${printable(e.logPath)}`
             );
         case "start_failed":
-            return `Could not start the Inflexa server: ${e.detail}. See its log: ${e.logPath}`;
+            return `Could not start the Inflexa server: ${e.detail}. See its log: ${printable(e.logPath)}`;
         case "start_timeout":
-            return `The Inflexa server did not answer within ${Math.round(e.waitedMs / 1000)} s of its start. See its log: ${e.logPath}`;
+            return `The Inflexa server did not answer within ${Math.round(e.waitedMs / 1000)} s of its start. See its log: ${printable(e.logPath)}`;
         default: {
             const exhaustive: never = e;
             throw new Error(`unhandled server error: ${JSON.stringify(exhaustive)}`);

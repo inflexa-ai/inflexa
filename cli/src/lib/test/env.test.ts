@@ -30,6 +30,7 @@ import {
     stackPorts,
     stackSettings,
     type StackSettings,
+    visibleText,
     walkChildEnv,
 } from "../env.ts";
 import { clearEnvVars, unsetEnvVar } from "../../test_support/env_vars.ts";
@@ -860,5 +861,34 @@ describe("the file pool of a server", () => {
 
     test.skipIf(process.platform === "win32")("a process with the default pool blocks there, thus the proof can fail", async () => {
         expect(await readFolderUnderHungOpens(unsizedEnv())).toBe("BLOCKED");
+    });
+});
+
+describe("visibleText", () => {
+    test("removes each character that a terminal acts on or does not show", () => {
+        const cases: ReadonlyArray<readonly [string, string, string]> = [
+            ["an escape sequence (ESC [ 2 J)", "a\u001b[2Jb", "a[2Jb"],
+            ["a C1 control (CSI)", "a\u009bb", "ab"],
+            ["DEL", "a\u007fb", "ab"],
+            ["a line break and a tab", "a\n\tb", "ab"],
+            ["a bidi mark (right-to-left override)", "a\u202eb", "ab"],
+            ["a zero-width space", "a\u200bb", "ab"],
+            ["a line separator", "a\u2028b", "ab"],
+            ["a paragraph separator", "a\u2029b", "ab"],
+        ];
+        for (const [label, text, shown] of cases) expect(visibleText(text), label).toBe(shown);
+    });
+
+    test("keeps each other character, thus a letter, an em dash, and an emoji show as they are", () => {
+        expect(visibleText("caf\u00e9 \u2014 \u{1f600}")).toBe("café — 😀");
+    });
+
+    test("keeps printable ASCII as it is, with no quotes and no JSON escapes", () => {
+        const text = String.raw`{"error": {"type": "not_found_error", "path": "C:\models"}} ~`;
+        expect(visibleText(text)).toBe(text);
+    });
+
+    test("joins a token that an invisible character divides", () => {
+        expect(visibleText("key sk-test-\u0000123\u200b456 end").replaceAll("sk-test-123456", "<the credential>")).toBe("key <the credential> end");
     });
 });

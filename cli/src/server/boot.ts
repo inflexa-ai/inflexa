@@ -19,7 +19,7 @@ import type { PostgresJob, SetupStepId } from "../api/setup.ts";
 import { causeDetailLines, describeCause } from "../lib/cause.ts";
 import { selectedRuntime, SWITCH_RUNTIME_HINT } from "../lib/config.ts";
 import { readyEngine, type ContainerRuntime, type EngineApp, type EngineStartError } from "../lib/container.ts";
-import { env } from "../lib/env.ts";
+import { env, visibleBootError } from "../lib/env.ts";
 import { getLogger } from "../lib/log.ts";
 import { resolveHarnessConfig, resolveModelConnection } from "../modules/harness/config.ts";
 import { bootHarnessRuntime, describeBootError, type HarnessBootError, type HarnessRuntime } from "../modules/harness/runtime.ts";
@@ -197,7 +197,7 @@ export function createServerBoot<R extends BootedRuntime>(startedAt: Date, opts:
         // The second handler keeps the phase from staying `starting` forever when the gate or the boot throws past
         // its own Result channel.
         attempt = runAttempt(running, progress, request.startEngine === true).then(settle, (cause: unknown) =>
-            settle(fail(running, { code: "runtime_boot_failed", message: describeCause(cause), detailLines: causeDetailLines(cause) })),
+            settle(fail(running, visibleBootError({ code: "runtime_boot_failed", message: describeCause(cause), detailLines: causeDetailLines(cause) }))),
         );
         return attempt;
     }
@@ -235,7 +235,9 @@ async function bootServerRuntime(
         onPullProgress: progress.onPullProgress,
     });
     if (infra.isErr()) {
-        return err({ code: infra.error.signInRequired ? "sign_in_required" : "infra_unready", message: infra.error.message, detailLines: [] });
+        return err(
+            visibleBootError({ code: infra.error.signInRequired ? "sign_in_required" : "infra_unready", message: infra.error.message, detailLines: [] }),
+        );
     }
 
     progress.onStep("runtime");
@@ -258,7 +260,7 @@ async function bootEngine(startEngine: boolean, onEngineStart: (app: EngineApp) 
         const { type, message, app, version, waitedMs } = ready.error;
         // A start that failed is not a selection that does not answer, thus only a probe fault names the way off the selection.
         const remedy = type === "start_failed" || type === "start_timeout" ? message : `${message}\n${SWITCH_RUNTIME_HINT}`;
-        return err({ code: ENGINE_CODES[type], engine: rt.id, app, version, waitedMs, message: remedy, detailLines: [] });
+        return err(visibleBootError({ code: ENGINE_CODES[type], engine: rt.id, app, version, waitedMs, message: remedy, detailLines: [] }));
     }
     return ok(rt);
 }
@@ -271,10 +273,13 @@ const ENGINE_CODES = {
     start_timeout: "engine_start_timeout",
 } as const satisfies Record<EngineStartError["type"], EngineBootErrorCode>;
 
-/** Each harness boot error type is a code. A type that {@link OtherBootErrorCode} does not list breaks the build here. */
+/**
+ * The server error of `e`, visible as each reader prints it: the 503 body, the state answer, and the server log. Each
+ * harness boot error type is a code. A type that {@link OtherBootErrorCode} does not list breaks the build here.
+ */
 function fromHarnessBootError(e: HarnessBootError): ServerBootError {
     const code: OtherBootErrorCode = e.type;
-    return { code, message: describeBootError(e), detailLines: "cause" in e ? causeDetailLines(e.cause) : [] };
+    return visibleBootError({ code, message: describeBootError(e), detailLines: "cause" in e ? causeDetailLines(e.cause) : [] });
 }
 
 /**
