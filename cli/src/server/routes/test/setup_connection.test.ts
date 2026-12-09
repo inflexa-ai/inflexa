@@ -21,7 +21,13 @@ import type { SecretStore } from "../../../modules/customization/secret_store.ts
 import type { ConnectionModelsBody, DirectConnectionBody } from "../../../api/setup.ts";
 import { writeAgentModel } from "../../../modules/harness/config.ts";
 import { LISTING_BODY_MAX_BYTES } from "../../../modules/harness/model_listing.ts";
-import { listDirectConnectionModels, writeProbedDirectConnection, type ProviderLoginOpts, type SignInError } from "../../../modules/infra/setup.ts";
+import {
+    DEFAULT_DIRECT_WRITE_OPTS,
+    listDirectConnectionModels,
+    writeProbedDirectConnection,
+    type ProviderLoginOpts,
+    type SignInError,
+} from "../../../modules/infra/setup.ts";
 import type { OAuthAccountKind } from "../../../modules/infra/oauth_accounts.ts";
 import { createPageGrantStore } from "../../report_page_grants.ts";
 import { parsedJson } from "../../../test_support/json.ts";
@@ -2080,18 +2086,23 @@ describe("a body that is not correct", () => {
 // the whole value. The endpoint is a local server that counts the requests that reach it.
 describe("scenario: a key that a header cannot carry is refused with no text of it", () => {
     let requests = 0;
+    /** The origin that the endpoint redirects each request to, or `null` for an endpoint that answers. */
+    let redirectTo: string | null = null;
     let endpoint: ReturnType<typeof Bun.serve> | null = null;
 
     beforeEach(() => {
         assertTestSandbox(env.configPath);
         rmSync(env.configPath, { force: true });
         requests = 0;
+        redirectTo = null;
         endpoint = Bun.serve({
             hostname: "127.0.0.1",
             port: 0,
             fetch: (request) => {
                 requests += 1;
-                return new URL(request.url).pathname.endsWith("/models") ? Response.json({ data: [{ id: "claude-sonnet-5" }] }) : Response.json({});
+                const { pathname } = new URL(request.url);
+                if (redirectTo !== null) return Response.redirect(`${redirectTo}${pathname}`, 302);
+                return pathname.endsWith("/models") ? Response.json({ data: [{ id: "claude-sonnet-5" }] }) : Response.json({});
             },
         });
     });
@@ -2101,7 +2112,7 @@ describe("scenario: a key that a header cannot carry is refused with no text of 
         rmSync(env.configPath, { force: true });
     });
 
-    /** The production write over the real `fetch` and a store in memory. */
+    /** The production write over the production fetch and a store in memory. */
     function realFetchRoutes(): { routes: Hono<ServerEnv>; held: Map<string, string>; starts: () => number } {
         const held = new Map<string, string>();
         const store: Pick<SecretStore, "read" | "write" | "remove"> = {
@@ -2122,7 +2133,7 @@ describe("scenario: a key that a header cannot carry is refused with no text of 
             NO_RESTART,
             {
                 ...UNEXPECTED,
-                write: (input, call) => writeProbedDirectConnection(input, call, { doFetch: fetch, store }),
+                write: (input, call) => writeProbedDirectConnection(input, call, { ...DEFAULT_DIRECT_WRITE_OPTS, store }),
             },
         );
         return { routes, held, starts };
@@ -2141,6 +2152,29 @@ describe("scenario: a key that a header cannot carry is refused with no text of 
         expect(response.status).toBe(200);
         expect(requests).toBe(2);
         expect(heldValues(held)).toEqual([[MODEL_KEY_ACCOUNT, { provider: "anthropic", baseURL: localBaseURL(), key: KEY }]]);
+    });
+
+    test("scenario: a redirect of the endpoint is not followed — no key reaches the other host, and the write is refused", async () => {
+        const keys: (string | null)[] = [];
+        const elsewhere = Bun.serve({
+            hostname: "127.0.0.1",
+            port: 0,
+            fetch: (request) => {
+                keys.push(request.headers.get("x-api-key"));
+                return Response.json({ data: [{ id: "claude-sonnet-5" }] });
+            },
+        });
+        onTestFinished(() => elsewhere.stop(true));
+        redirectTo = `http://127.0.0.1:${String(elsewhere.port)}`;
+        const { routes, held } = realFetchRoutes();
+
+        const response = await send(routes, "PUT", "/", keyBody({ baseURL: localBaseURL() }));
+
+        expect(response.status).toBe(400);
+        expect(await jsonBody(response)).toHaveProperty("error", "validation_error");
+        expect(requests).toBe(2);
+        expect(keys).toEqual([]);
+        expect(held.size).toBe(0);
     });
 
     test.each([
