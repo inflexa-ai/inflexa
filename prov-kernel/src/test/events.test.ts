@@ -44,7 +44,7 @@ function runEvents(analysisId: string): ProvEvent[] {
                 exitCode: 0,
                 durationMs: 1200,
                 outputs: [{ path: "runs/r1/s1/output/result.csv", hash: "sha256:bbb" }],
-                inputs: [{ path: "data/inputs/counts.csv", hash: "sha256:aaa", source: "data" }],
+                inputs: [{ path: "data/inputs/counts.csv", hash: "sha256:aaa", source: "input" }],
             },
         },
         {
@@ -55,7 +55,7 @@ function runEvents(analysisId: string): ProvEvent[] {
             generation: "command",
             file: { path: "runs/r1/s1/output/result.csv", hash: "sha256:bbb", size: 10, producer: "command" },
         },
-        { type: "input_used", analysisId, actor, step, input: { path: "data/inputs/counts.csv", hash: "sha256:aaa", source: "data" } },
+        { type: "input_used", analysisId, actor, step, input: { path: "data/inputs/counts.csv", hash: "sha256:aaa", source: "input" } },
         {
             type: "step_completed",
             analysisId,
@@ -141,7 +141,7 @@ describe("applyProvEvent", () => {
         expect(doc.entity?.[`inflexa:file-${inputDigest}`]).toMatchObject({
             "inflexa:path": "data/inputs/counts.csv",
             "inflexa:hash": "sha256:aaa",
-            "inflexa:source": "data",
+            "inflexa:source": "input",
         });
         expect(doc.used?.[`inflexa:used-input-r1-s1-${inputDigest}`]).toMatchObject({
             "prov:activity": "inflexa:step-r1-s1",
@@ -609,5 +609,52 @@ describe("a script run", () => {
 
     test("a re-emission merges into the same records", () => {
         expect(serialize(makeModel(), [run, run])).toEqual(serialize(makeModel(), [run]));
+    });
+});
+
+describe("a repository clone", () => {
+    const clone: ProvEvent = {
+        type: "repository_cloned",
+        analysisId: "a1",
+        actor,
+        model: "anthropic/test-model",
+        clone: {
+            invocationId: "toolu_c",
+            threadId: "t-chat",
+            host: "github.com",
+            repository: "acme/pipelines",
+            commit: "0a1b2c",
+            directory: "rnaseq",
+            files: [{ path: "imports/github/acme/pipelines@0a1b2c/rnaseq/de.R", hash: "sha256:r", size: 30 }],
+        },
+    };
+    const cloneQn = `inflexa:clone-${defaultProvDigest("t-chat|toolu_c")}`;
+    const commitQn = `inflexa:commit-${defaultProvDigest("github.com|acme/pipelines|0a1b2c")}`;
+    const fileDigest = defaultProvDigest("imports/github/acme/pipelines@0a1b2c/rnaseq/de.R|sha256:r");
+    const fileQn = `inflexa:file-${fileDigest}`;
+
+    test("records a clone activity that uses the commit and generates each file, derived from the commit", () => {
+        const doc = serialize(makeModel(), [clone]);
+
+        expect(doc.activity?.[cloneQn]).toEqual({
+            "prov:type": "inflexa:CloneRepository",
+            "inflexa:invocationId": "toolu_c",
+            "inflexa:threadId": "t-chat",
+            "inflexa:directory": "rnaseq",
+        });
+        expect(doc.entity?.[commitQn]).toEqual({
+            "prov:type": "inflexa:RepositoryCommit",
+            "inflexa:host": "github.com",
+            "inflexa:repository": "acme/pipelines",
+            "inflexa:commit": "0a1b2c",
+        });
+        expect(doc.entity?.[fileQn]).toMatchObject({ "prov:type": "inflexa:File", "inflexa:producer": "clone" });
+        expect(doc.wasGeneratedBy?.[`inflexa:gen-${fileDigest}`]).toMatchObject({ "prov:entity": fileQn, "prov:activity": cloneQn });
+        expect(doc.wasDerivedFrom?.[`inflexa:deriv-commit-${fileDigest}`]).toMatchObject({ "prov:generatedEntity": fileQn, "prov:usedEntity": commitQn });
+        expect(Object.values(doc.used ?? {})).toMatchObject([{ "prov:activity": cloneQn, "prov:entity": commitQn }]);
+    });
+
+    test("a re-emission merges into the same records", () => {
+        expect(serialize(makeModel(), [clone, clone])).toEqual(serialize(makeModel(), [clone]));
     });
 });

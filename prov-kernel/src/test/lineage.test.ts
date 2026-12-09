@@ -39,11 +39,12 @@ describe("deriveLineageModel — golden fixture", () => {
     const model = deriveLineageModel(goldenJson)._unsafeUnwrap();
 
     test("derives every PROV element into a node, plus the undeclared endpoints", () => {
-        // 7 declared entities + 2 synthesized from relation endpoints the document references but
-        // never declares (the resolved script and the failed command's output).
+        // 9 declared entities, the commit of the clone among them, + 2 synthesized from relation endpoints the
+        // document references but never declares (the resolved script and the failed command's output).
         const entities = model.nodes.filter((n) => n.kind === "analysis" || n.kind === "input" || n.kind === "file");
         expect(entities.map((n) => n.qn).sort()).toEqual([
             "inflexa:analysis-a-golden",
+            "inflexa:commit-2x5kfah4osx9o",
             "inflexa:file-18bvqsvo19q9p",
             "inflexa:file-1cwlnqmo0fdyw",
             "inflexa:file-2cl35k0tb4udj",
@@ -51,11 +52,13 @@ describe("deriveLineageModel — golden fixture", () => {
             "inflexa:file-8cpsktnfc9if",
             "inflexa:file-c0kyjyc0bmim",
             "inflexa:file-monvuc8rxoat",
+            "inflexa:file-z7s87q49ptiu",
             "inflexa:input-39n74a7sqlbvc",
         ]);
         expect(model.nodes.filter((n) => n.kind === "report" || n.kind === "report_version").map((n) => n.qn)).toEqual([reportQn, reportVersionQn]);
-        // 9 execution and lifecycle activities, plus the 11 action activities of the report family and the plan approval.
-        expect(model.nodes.filter((n) => n.kind === "activity")).toHaveLength(20);
+        // 9 execution and lifecycle activities, the 11 action activities of the report family and the plan approval,
+        // and the clone.
+        expect(model.nodes.filter((n) => n.kind === "activity")).toHaveLength(21);
         expect(model.nodes.filter((n) => n.kind === "agent")).toHaveLength(3);
     });
 
@@ -72,7 +75,7 @@ describe("deriveLineageModel — golden fixture", () => {
             kind: "file",
             path: "data/inputs/counts.csv",
             hash: "sha256:aaa",
-            source: "data",
+            source: "input",
             fileId: "file-1",
         });
         expect(nodeOf(model, "inflexa:analysis-a-golden")).toMatchObject({
@@ -270,9 +273,9 @@ describe("deriveLineageModel — golden fixture", () => {
     });
 
     test("derives exactly the seven edge kinds with no dangling endpoint; delegation is not an edge", () => {
-        // 35 associations + 13 usages + 9 generations + 8 attributions + 5 derivations +
+        // 37 associations + 14 usages + 10 generations + 9 attributions + 7 derivations +
         // 5 communications; the model delegation is skipped.
-        expect(model.edges).toHaveLength(75);
+        expect(model.edges).toHaveLength(82);
         expect(model.edges.some((e) => e.id.startsWith("inflexa:delegation-"))).toBe(false);
         const nodeQns = new Set(qns(model));
         for (const edge of model.edges) {
@@ -357,11 +360,11 @@ const cmdA: ProvCommandRef = {
     scriptPath: scriptKey.path,
     outputs: [deResultsKey],
     inputs: [
-        { ...countsKey, source: "data", fileId: "file-1" },
-        { ...scriptKey, source: "step" },
+        { ...countsKey, source: "input", fileId: "file-1" },
+        { ...scriptKey, source: "own" },
     ],
 };
-const cmdB: ProvCommandRef = { kind: "command", command: "python plot.py", exitCode: 0, outputs: [heatmapKey], inputs: [{ ...deResultsKey, source: "step" }] };
+const cmdB: ProvCommandRef = { kind: "command", command: "python plot.py", exitCode: 0, outputs: [heatmapKey], inputs: [{ ...deResultsKey, source: "own" }] };
 const writeScriptCall: ProvCallRef = { invocationId: "inv-script", tool: "write_file" };
 
 function fileRefOf(key: { path: string; hash: string }, producer: "command" | "file_tool" = "command"): ProvFileRef {
@@ -393,7 +396,7 @@ function chainDoc(m: ProvDocumentModel): ProvDocument {
     applyProvEvent(m, doc, { type: "command_executed", analysisId: "a1", actor: system, step: stepRef, command: cmdB, model });
     applyProvEvent(m, doc, { type: "file_written", analysisId: "a1", actor: system, model, file: fileRefOf(heatmapKey), generation: "command" });
     applyProvEvent(m, doc, { type: "file_written", analysisId: "a1", actor: system, model, file: fileRefOf(leafKey), generation: "step", step: stepRef });
-    applyProvEvent(m, doc, { type: "input_used", analysisId: "a1", actor: system, step: stepRef, input: { ...countsKey, source: "data", fileId: "file-1" } });
+    applyProvEvent(m, doc, { type: "input_used", analysisId: "a1", actor: system, step: stepRef, input: { ...countsKey, source: "input", fileId: "file-1" } });
     return doc;
 }
 
@@ -443,7 +446,7 @@ describe("computeLineage — backward", () => {
             command: "python fit.py",
             exitCode: 0,
             outputs: [modelKey],
-            inputs: [{ ...deResultsKey, source: "prior" }],
+            inputs: [{ ...deResultsKey, source: "artifact" }],
         };
         applyProvEvent(provModel, doc, {
             type: "step_completed",
@@ -473,7 +476,7 @@ describe("computeLineage — backward", () => {
     test("a write-then-self-read command terminates, with both edges in the result", () => {
         const doc = provModel.freshDocument({ analysisId: "a1" });
         const selfKey = { path: "runs/run-001/step-de/output/self.csv", hash: "hashSelf01" };
-        const selfRead: ProvCommandRef = { kind: "command", command: "bash gen.sh", exitCode: 0, outputs: [selfKey], inputs: [{ ...selfKey, source: "step" }] };
+        const selfRead: ProvCommandRef = { kind: "command", command: "bash gen.sh", exitCode: 0, outputs: [selfKey], inputs: [{ ...selfKey, source: "own" }] };
         applyProvEvent(provModel, doc, { type: "command_executed", analysisId: "a1", actor: system, step: stepRef, command: selfRead, model });
         applyProvEvent(provModel, doc, {
             type: "file_written",
@@ -586,7 +589,7 @@ describe("computeLineage — truncated is equivalent to the depth+1 diff derivat
     function selfReadModel(): LineageModel {
         const doc = provModel.freshDocument({ analysisId: "a1" });
         const selfKey = { path: "runs/run-001/step-de/output/self.csv", hash: "hashSelf01" };
-        const selfRead: ProvCommandRef = { kind: "command", command: "bash gen.sh", exitCode: 0, outputs: [selfKey], inputs: [{ ...selfKey, source: "step" }] };
+        const selfRead: ProvCommandRef = { kind: "command", command: "bash gen.sh", exitCode: 0, outputs: [selfKey], inputs: [{ ...selfKey, source: "own" }] };
         applyProvEvent(provModel, doc, { type: "command_executed", analysisId: "a1", actor: system, step: stepRef, command: selfRead, model });
         applyProvEvent(provModel, doc, {
             type: "file_written",
@@ -608,7 +611,7 @@ describe("computeLineage — truncated is equivalent to the depth+1 diff derivat
             command: "python fit.py",
             exitCode: 0,
             outputs: [modelKey],
-            inputs: [{ ...deResultsKey, source: "prior" }],
+            inputs: [{ ...deResultsKey, source: "artifact" }],
         };
         applyProvEvent(provModel, doc, {
             type: "step_completed",
@@ -902,6 +905,37 @@ describe("computeLineage — a script run", () => {
         expect(hasEdge(walk.edges, "generated", fileQn(derivedKey), scriptQn)).toBe(true);
         expect(hasEdge(walk.edges, "used", scriptQn, fileQn(deKey))).toBe(true);
         expect(walk.nodes.find((node) => node.qn === scriptQn)).toMatchObject({ kind: "activity", activity: "script" });
+    });
+});
+
+describe("computeLineage — a repository clone", () => {
+    const clonedKey = { path: "imports/github/acme/pipelines@0a1b2c/rnaseq/de.R", hash: "sha256:r" };
+    const doc = provModel.freshDocument({ analysisId: "a1" });
+    applyProvEvent(provModel, doc, {
+        type: "repository_cloned",
+        analysisId: "a1",
+        actor: system,
+        model,
+        clone: {
+            invocationId: "toolu_c",
+            threadId: "t-1",
+            host: "github.com",
+            repository: "acme/pipelines",
+            commit: "0a1b2c",
+            directory: "rnaseq",
+            files: [{ ...clonedKey, size: 30 }],
+        },
+    });
+    applyProvEvent(provModel, doc, { type: "input_used", analysisId: "a1", actor: system, step: stepRef, input: { ...clonedKey, source: "artifact" } });
+    const cloneQn = `inflexa:clone-${defaultProvDigest("t-1|toolu_c")}`;
+    const commitQn = `inflexa:commit-${defaultProvDigest("github.com|acme/pipelines|0a1b2c")}`;
+    const walk = computeLineage(modelFrom(doc), [fileQn(clonedKey)], { direction: "backward" });
+
+    test("a step read of a cloned file resolves to the file that the clone generated, and walks back to the commit", () => {
+        expect(hasEdge(walk.edges, "generated", fileQn(clonedKey), cloneQn)).toBe(true);
+        expect(hasEdge(walk.edges, "used", cloneQn, commitQn)).toBe(true);
+        expect(qns(walk)).toContain(commitQn);
+        expect(findFileEntity(modelFrom(doc), clonedKey)?.qn).toBe(fileQn(clonedKey));
     });
 });
 

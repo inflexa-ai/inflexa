@@ -19,7 +19,8 @@ import type { ProvActor, ProvModelId } from "../types.js";
  * typed-int `inflexa:size`, and a non-zero-millisecond formal time. The session and report family
  * adds both session kinds (the conversation arm mints no entity), a parent thread, the four block
  * acts, a repeated `inflexa:source` attribute, and the version entity with its specialization. The
- * plan approval carries a payload time that precedes the start of its run, and the run `wasInformedBy` it.
+ * plan approval carries a payload time that precedes the start of its run, and the run `wasInformedBy` it. A
+ * repository clone adds the commit entity and a file that derives from it.
  */
 
 const user: ProvActor = { kind: "user", id: "u-42", email: "golden@example.com" };
@@ -57,7 +58,7 @@ export function buildGoldenDocument(m: ProvDocumentModelInternal): ProvDocument 
                 { path: "runs/r1/s1/output/result.csv", hash: "sha256:bbb" },
                 { path: "runs/r1/s1/scripts/run.py", hash: "sha256:ccc" },
             ],
-            inputs: [{ path: "data/inputs/counts.csv", hash: "sha256:aaa", source: "data", fileId: "file-1" }],
+            inputs: [{ path: "data/inputs/counts.csv", hash: "sha256:aaa", source: "input", fileId: "file-1" }],
         },
         model,
     );
@@ -103,7 +104,7 @@ export function buildGoldenDocument(m: ProvDocumentModelInternal): ProvDocument 
         tool: "edit_file",
         threadId: "t-chat",
     });
-    m.appendInputUsed(doc, "a-golden", system, step, { path: "data/inputs/counts.csv", hash: "sha256:aaa", source: "data", fileId: "file-1" });
+    m.appendInputUsed(doc, "a-golden", system, step, { path: "data/inputs/counts.csv", hash: "sha256:aaa", source: "input", fileId: "file-1" });
     m.appendStepCompleted(
         doc,
         "a-golden",
@@ -139,6 +140,21 @@ export function buildGoldenDocument(m: ProvDocumentModelInternal): ProvDocument 
     m.appendReportPreviewed(doc, "a-golden", user, { threadId: "t-report", pagePath: "reports/t-report/preview.html", documentHash: "sha256:333" }, model);
     m.appendReportVersionRecorded(doc, "a-golden", user, { threadId: "t-report", versionId: "v-1", replaced: false }, model);
     m.appendPlanApproved(doc, "a-golden", user, { threadId: "t-chat", planId: "pln-0000000a", runId: "r1", approvedAtMs: 1_699_999_999_900 });
+    m.appendRepositoryCloned(
+        doc,
+        "a-golden",
+        user,
+        {
+            invocationId: "call-clone",
+            threadId: "t-chat",
+            host: "github.com",
+            repository: "acme/pipelines",
+            commit: "0a1b2c3d",
+            directory: "rnaseq",
+            files: [{ path: "imports/github/acme/pipelines@0a1b2c3d/rnaseq/de.R", hash: "sha256:444", size: 30 }],
+        },
+        model,
+    );
     return doc;
 }
 

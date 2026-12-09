@@ -24,12 +24,12 @@ function appendRun(model: ProvDocumentModelInternal, doc: ProvDocument, analysis
             exitCode: 0,
             durationMs: 1200,
             outputs: [outputKey],
-            inputs: [{ ...inputKey, source: "data" }],
+            inputs: [{ ...inputKey, source: "input" }],
         },
         "anthropic/test-model",
     );
     model.appendFileWritten(doc, analysisId, actor, { ...outputKey, size: 10, producer: "command" }, "command", "anthropic/test-model");
-    model.appendInputUsed(doc, analysisId, actor, step, { ...inputKey, source: "data" });
+    model.appendInputUsed(doc, analysisId, actor, step, { ...inputKey, source: "input" });
     model.appendStepCompleted(
         doc,
         analysisId,

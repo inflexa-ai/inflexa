@@ -21,6 +21,7 @@ import type {
     ProvReportTitleRef,
     ProvReportVersionRef,
     ProvCallRef,
+    ProvRepositoryCloneRef,
     ProvScriptRunRef,
     ProvSessionRef,
     ProvTemplateRender,
@@ -125,6 +126,7 @@ export type ProvDocumentModelInternal = {
     ): void;
     appendInputUsed(doc: ProvDocument, analysisId: string, actor: ProvActor, step: ProvStepRef, input: ProvUsedInputRef): void;
     appendScriptRun(doc: ProvDocument, analysisId: string, actor: ProvActor, run: ProvScriptRunRef, model: ProvModelId): void;
+    appendRepositoryCloned(doc: ProvDocument, analysisId: string, actor: ProvActor, clone: ProvRepositoryCloneRef, model: ProvModelId): void;
     appendSessionCreated(doc: ProvDocument, analysisId: string, actor: ProvActor, session: ProvSessionRef, model: ProvModelId): void;
     appendReportBlockAdded(doc: ProvDocument, analysisId: string, actor: ProvActor, block: ProvReportBlockRef, model: ProvModelId): void;
     appendReportBlockChanged(doc: ProvDocument, analysisId: string, actor: ProvActor, block: ProvReportBlockRef, model: ProvModelId): void;
@@ -360,7 +362,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
      * a file's execution relations (`gen`/`attr`/`deriv` ids below) reuse this exact suffix, so the
      * two derivations stay in one place. Typed on the structural `(path, hash)` pick so an INPUT
      * read keys into the same space as the output it reads — that shared key is what merges a
-     * `source: "prior"` read onto its producing file's entity under `unified()`.
+     * `source: "artifact"` read onto its producing file's entity under `unified()`.
      */
     function fileDigest(file: ProvFileKey): string {
         return digest(`${file.path}|${file.hash}`);
@@ -774,12 +776,59 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
     }
 
     /**
+     * Append the records of one clone: a deterministic `inflexa:CloneRepository` activity
+     * (`inflexa:clone-{cloneDigest}`), associated with the actor's agent and the model agent, with no formal time; the
+     * commit entity, `used` by the activity; and for each copied file, the file entity, its one generation edge under
+     * the shared `gen-{fileDigest}` id, and its derivation from the commit. The digest keys on the thread and the
+     * invocation id, as a script run does, thus a durable re-emission dedupes.
+     */
+    function appendRepositoryCloned(doc: ProvDocument, analysisId: string, actor: ProvActor, clone: ProvRepositoryCloneRef, model: ProvModelId): void {
+        const { analysisQn, agentQn } = recordPreamble(doc, analysisId, actor);
+        const cDigest = digest(`${clone.threadId ?? ""}|${clone.invocationId}`);
+        const cQn = `${NS_PREFIX}:clone-${cDigest}`;
+        doc.activity(cQn, undefined, undefined, {
+            "prov:type": "inflexa:CloneRepository",
+            "inflexa:invocationId": clone.invocationId,
+            "inflexa:threadId": clone.threadId,
+            "inflexa:directory": clone.directory,
+        });
+        const assocIdBase = `${NS_PREFIX}:assoc-clone-${cDigest}`;
+        doc.wasAssociatedWith(cQn, agentQn, undefined, `${assocIdBase}-${agentDigest(agentQn)}`);
+        appendModelAgent(doc, model, agentQn, cQn, assocIdBase);
+
+        const commitDigest = digest(`${clone.host}|${clone.repository}|${clone.commit}`);
+        const commitQn = `${NS_PREFIX}:commit-${commitDigest}`;
+        doc.entity(commitQn, {
+            "prov:type": "inflexa:RepositoryCommit",
+            "inflexa:host": clone.host,
+            "inflexa:repository": clone.repository,
+            "inflexa:commit": clone.commit,
+        });
+        doc.used(cQn, commitQn, undefined, `${NS_PREFIX}:used-clone-${cDigest}-${commitDigest}`);
+        for (const file of clone.files) {
+            const fQn = fileQName(file);
+            const suffix = fileDigest(file);
+            doc.entity(fQn, {
+                "prov:type": "inflexa:File",
+                "inflexa:path": file.path,
+                "inflexa:hash": file.hash,
+                "inflexa:size": file.size,
+                "inflexa:producer": "clone",
+            });
+            doc.wasGeneratedBy(fQn, cQn, undefined, `${NS_PREFIX}:gen-${suffix}`);
+            doc.wasAttributedTo(fQn, agentQn, `${NS_PREFIX}:attr-${suffix}-${agentDigest(agentQn)}`);
+            doc.wasDerivedFrom(fQn, commitQn, undefined, undefined, undefined, `${NS_PREFIX}:deriv-commit-${suffix}`);
+            doc.wasDerivedFrom(fQn, analysisQn, undefined, undefined, undefined, `${NS_PREFIX}:deriv-${suffix}`);
+        }
+    }
+
+    /**
      * Append the input-read records: an entity for the file the step consumed, `used` by the
      * reading step activity. The entity is keyed in the SAME `(path, hash)` space as outputs (via
-     * {@link fileQName}), which is the load-bearing choice — a `source: "prior"` read of
+     * {@link fileQName}), which is the load-bearing choice — a `source: "artifact"` read of
      * `runs/{priorRun}/{step}/output/x.csv` resolves to the very QName that file's write generated,
      * so `unified()` merges the two and the cross-run derivation chain falls out with no extra
-     * modeling. A `source: "data"` or cross-analysis read has no `wasGeneratedBy` in this document
+     * modeling. A `source: "input"` or cross-analysis read has no `wasGeneratedBy` in this document
      * — valid PROV (an entity may exist without a recorded generation).
      */
     function appendInputUsed(doc: ProvDocument, analysisId: string, actor: ProvActor, step: ProvStepRef, input: ProvUsedInputRef): void {
@@ -1014,6 +1063,7 @@ export function buildDocumentModel(options: ProvDocumentModelOptions = {}): Prov
         appendFileWritten,
         appendInputUsed,
         appendScriptRun,
+        appendRepositoryCloned,
         appendSessionCreated,
         appendReportBlockAdded,
         appendReportBlockChanged,
