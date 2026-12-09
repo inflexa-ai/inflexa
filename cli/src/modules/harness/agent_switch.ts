@@ -325,17 +325,13 @@ export function clearAgentSwitch(): void {
  * no live runtime is reported `scheduled`: nothing runs to apply it to, and the next boot reads the
  * persisted config.
  */
-export function requestAgentModelChange(
-    agent: AgentName,
-    selection: AgentSelection,
-): { status: "applied" } | { status: "scheduled" } {
+export function requestAgentModelChange(agent: AgentName, selection: AgentSelection): { status: "applied" } | { status: "scheduled" } {
     const state = active;
     if (!state) return { status: "scheduled" };
 
     // Already on this selection: clear any stale pending for the agent and report applied — the runtime
     // needs no work, and a lingering pending would misreport the agent as mid-switch.
-    if (sameSelection(state.current[agent], selection) && !state.pending.has(agent))
-        return { status: "applied" };
+    if (sameSelection(state.current[agent], selection) && !state.pending.has(agent)) return { status: "applied" };
     if (sameSelection(state.current[agent], selection)) {
         state.pending.delete(agent);
         notifyStateChange();

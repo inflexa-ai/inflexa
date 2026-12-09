@@ -4,6 +4,8 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import {
     buildCustomTemplateVersion,
+    MAX_ITEM_FILE_BYTES,
+    MAX_ITEM_FILES,
     TEMPLATE_ID_RE,
     type CustomTemplateSummary,
     type CustomTemplateVersion,
@@ -15,8 +17,9 @@ import { err, ok, type Result } from "neverthrow";
 import { mkdirResult, writeFileResult } from "../../lib/fs.ts";
 
 export const PIN_MARKER = ".pinned";
-export const MAX_TEMPLATE_FILES = 64;
-export const MAX_TEMPLATE_FILE_BYTES = 512 * 1024;
+/** The limits of a template version: the limits of an item of the shared import pipeline. */
+export const MAX_TEMPLATE_FILES = MAX_ITEM_FILES;
+export const MAX_TEMPLATE_FILE_BYTES = MAX_ITEM_FILE_BYTES;
 
 export type TemplateReadError =
     | { readonly type: "dir_missing"; readonly path: string }
@@ -305,7 +308,8 @@ export function writeTemplateFiles(
     return ok(undefined);
 }
 
-export function createDirectoryTemplateCatalog(templatesDir: string): TemplateCatalog {
+/** The templates of the directory. A pin freezes a version, thus the next edit of it makes a new version. */
+export function createDirectoryTemplateCatalog(templatesDir: string): TemplateCatalog & { readonly pin: NonNullable<TemplateCatalog["pin"]> } {
     return {
         list: () => {
             const groups = readTemplateGroups(templatesDir);

@@ -21,6 +21,7 @@ import type {
     ProvFileKey,
     ProvFileRef,
     ProvModelId,
+    ProvRepositoryCloneRef,
     ProvScriptRunRef,
     ProvSessionRef,
     ProvStepOutcome,
@@ -119,15 +120,15 @@ function inputRef<S extends ProvCommandInputRef["source"]>(path: string, hash: s
 
 /**
  * Map one command's per-command reads to command-scoped {@link ProvCommandInputRef}s in the shared
- * file-QName space. `data`/`upstream`/`prior` reads pass through with their `/{resourceId}/`
+ * file-QName space. `input`/`artifact` reads pass through with their `/{resourceId}/`
  * mount prefix stripped to analysis-relative; a hash-less such ref is SKIPPED silently — it is attested
  * upstream and the step-level `prov.input_used` loop is the site that reports it in `failed`, so failing
- * it here too would double-count. An `"artifacts"`-source read is the step's OWN prior output — the
+ * it here too would double-count. An `"own"`-source read is the step's OWN prior output — the
  * intra-step chain signal the step-level registry drops as noise: it is stripped to its analysis-scoped
- * `runs/{runId}/{stepId}/…` form and included as `source: "step"` ONLY when that path names a file THIS
+ * `runs/{runId}/{stepId}/…` form and included as `source: "own"` ONLY when that path names a file THIS
  * registration produces. The edge is keyed on the SURVIVING output hash (`producedHashByPath`), NOT the
  * read's own `ref.hash`: the collector is last-write-wins per path, so a self-read recorded against an
- * earlier revision of the file (or with no hash at all — `fillInputHashesFromDisk` skips artifacts
+ * earlier revision of the file (or with no hash at all — `fillInputHashesFromDisk` skips own
  * reads) would otherwise point its `used` edge at a `(path, hash)` entity this registration never
  * registers. Resolving to the registered hash makes the edge land on a real entity by construction; a
  * read of a written-then-deleted phantom (path absent from the map) is dropped. Deduped by
@@ -143,7 +144,7 @@ function toCommandInputs(
     const inputs: ProvCommandInputRef[] = [];
     for (const ref of reads) {
         const path = stripContainerPrefix(ref.path, resourceId);
-        if (ref.source === "artifacts") {
+        if (ref.source === "own") {
             // A read of an earlier version that a file tool wrote keys on that version: the collector gave the read
             // the hash of the version on disk when the command ran. Each other self-read keys on the entity THIS
             // registration will register (surviving output hash), not the replay/rewrite-fragile read-time hash.
@@ -152,7 +153,7 @@ function toCommandInputs(
             const dedupKey = `${path}|${producedHash}`;
             if (seen.has(dedupKey)) continue;
             seen.add(dedupKey);
-            inputs.push(inputRef(path, producedHash, "step", ref.fileId));
+            inputs.push(inputRef(path, producedHash, "own", ref.fileId));
             continue;
         }
         const dedupKey = `${path}|${ref.hash}`;
@@ -213,7 +214,7 @@ function callOf(producer: Extract<CollectorProducer, { type: "file_tool" }>): Pr
  * (`generation: "command"`); per FILE-TOOL producer group, `prov.file_written` events with
  * `generation: "call"` carrying `{ invocationId, tool }`; then the leaf bucket's
  * `prov.file_written` events (`generation: "step"`), then one `prov.input_used` per tracked
- * non-`"artifacts"` read. It returns the deterministic file QNames so the harness can
+ * non-`"own"` read. It returns the deterministic file QNames so the harness can
  * cross-reference its local ledger into the signed document, and does NOT emit
  * `prov.step_completed` (see the module note on the split and the producer grouping).
  *
@@ -239,10 +240,10 @@ function callOf(producer: Extract<CollectorProducer, { type: "file_tool" }>): Pr
  *     event, the QName, and the write-back key are one string. Inputs are READS, not registered
  *     artifacts — they carry no `externalId` and never enter `registered`.
  *  3. Tracked input refs (`getTrackedInputs()`) and record inputs carry container-absolute paths
- *     (`/{resourceId}/…`). The step's own outputs re-surface as `source: "artifacts"` — skipped by the
+ *     (`/{resourceId}/…`). The step's own outputs re-surface as `source: "own"` — skipped by the
  *     step-level registry (mirroring `fillInputHashesFromDisk`'s reconcile-time skip) but RESOLVED to a
- *     command-scoped `source: "step"` input; the rest strip the mount prefix to analysis-relative — a
- *     `source: "prior"` read then keys onto the SAME file QName the producing run emitted, chaining
+ *     command-scoped `source: "own"` input; the rest strip the mount prefix to analysis-relative — a
+ *     `source: "artifact"` read then keys onto the SAME file QName the producing run emitted, chaining
  *     lineage across runs for free.
  */
 export function createBusArtifactRegistry(model: ProvModelId): ArtifactRegistry {
@@ -261,7 +262,7 @@ export function createBusArtifactRegistry(model: ProvModelId): ArtifactRegistry 
         for (const rec of input.collector.getRecords()) recordByPath.set(rec.outputPath, rec);
 
         // The analysis-scoped path → surviving content hash of every file entity this registration
-        // WILL register — the map an intra-step `"artifacts"` self-read resolves against,
+        // WILL register — the map an intra-step `"own"` self-read resolves against,
         // keying its `used` edge onto the hash actually registered rather than the read's own. Hash-
         // less entries are excluded: they fail below and never register an entity, so a read of one
         // finds no key and is dropped rather than dangling.
@@ -367,12 +368,12 @@ export function createBusArtifactRegistry(model: ProvModelId): ArtifactRegistry 
         }
 
         // Step-level attested-input registry: container-absolute reads strip to analysis-relative so a
-        // prior read lands in the producing file's QName space (fact #3); the step's own `"artifacts"`
+        // prior read lands in the producing file's QName space (fact #3); the step's own `"own"`
         // reads are skipped, and a hash-less ref fails the step.
         for (const ref of input.collector.getTrackedInputs()) {
             // The step's own outputs re-surface here as reads; skip them, mirroring reconcile's skip.
             const source = ref.source;
-            if (source === "artifacts") continue;
+            if (source === "own") continue;
 
             const path = stripContainerPrefix(ref.path, input.resourceId);
 
@@ -644,6 +645,19 @@ export function createSessionEmit(sessionModel: ReportSessionModel): (event: Ses
                 if (event.threadId !== undefined) script.threadId = event.threadId;
                 if (event.script !== undefined) script.script = { path: event.script.path, hash: event.script.hash, size: event.script.size };
                 Bus.emit("inflexa", { type: "prov.script_run", analysisId, actor, model, script });
+                return;
+            }
+            case "clone-repository": {
+                const clone: ProvRepositoryCloneRef = {
+                    invocationId: event.invocationId,
+                    host: event.host,
+                    repository: event.repository,
+                    commit: event.commit,
+                    directory: event.directory,
+                    files: event.files.map((file) => ({ path: file.path, hash: file.hash, size: file.size })),
+                };
+                if (event.threadId !== undefined) clone.threadId = event.threadId;
+                Bus.emit("inflexa", { type: "prov.repository_cloned", analysisId, actor, model, clone });
                 return;
             }
             case "approve-plan":

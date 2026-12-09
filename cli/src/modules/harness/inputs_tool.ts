@@ -219,7 +219,13 @@ export function createManageInputsTool(
 
                 if (input.allowCopy !== true) {
                     const dataDir = await workspaceDataDir(found.value).unwrapOr(null);
-                    const warning = dataDir === null ? null : await probeHardlinks(paths.map((p) => expandAndResolve(cwd, p)), dataDir);
+                    const warning =
+                        dataDir === null
+                            ? null
+                            : await probeHardlinks(
+                                  paths.map((p) => expandAndResolve(cwd, p)),
+                                  dataDir,
+                              );
                     if (warning !== null) return ok({ status: "copy_warning" as const, warning, paths });
                 }
 

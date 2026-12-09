@@ -31,7 +31,7 @@ import { createUsageRecorder } from "../usage_recorder.ts";
 function emptyQuery(query: FakeQuery): readonly unknown[] {
     if (!query.text.trimStart().startsWith("INSERT INTO cortex_analysis_threads")) return [];
     const now = new Date();
-    const [threadId, analysisId, title, threadType] = query.values;
+    const [threadId, analysisId, title, threadType, , , userId] = query.values;
     return [
         {
             thread_id: threadId,
@@ -43,6 +43,7 @@ function emptyQuery(query: FakeQuery): readonly unknown[] {
             created_at: now,
             updated_at: now,
             deleted_at: null,
+            user_id: userId,
         },
     ];
 }

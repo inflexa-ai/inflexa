@@ -1,29 +1,40 @@
 import { randomUUID } from "node:crypto";
 import { cpSync, existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { opendir, readdir } from "node:fs/promises";
+import { opendir, readFile, readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import {
     AGENT_ROLES,
+    agentIdOf,
     buildCustomTemplateVersion,
     canAnswerApproval,
     CONNECTOR_IDS,
+    convertForeignAgent,
     describeConnectors,
     formatCustomTemplateRef,
+    importRefusalMessage,
+    MAX_ITEM_FILE_BYTES,
+    MAX_ITEM_FILES,
+    parseCustomizationItem,
     parseCustomTemplateRef,
     parseSkillFrontmatter,
     parseTemplateMarkdown,
+    renderAgentFile,
     renderCustomTemplate,
     resolveCatalog,
-    scanSkillRoots,
     revokeMcpSignIn,
+    scanSkillRoots,
     signInToMcpServer,
     SINGLE_AGENT_ROLES,
+    splitFrontmatter,
     TEMPLATE_ID_RE,
+    type AgentFile,
+    type AgentFileGap,
     type AgentRole,
     type BuiltinAgent,
     type CatalogGap,
+    type ImportedAgent,
     type McpAuthorizationCallback,
     type McpServerFailure,
     type ResolvedAgent,
@@ -94,8 +105,7 @@ import { runAfter } from "../../lib/timer.ts";
 import { workspaceRootForAnalysisId } from "../analysis/output.ts";
 import { resolveHarnessConfig } from "../harness/config.ts";
 import { LOCAL_BUILTIN_AGENTS } from "./local_builtins.ts";
-import { agentIdOf, cloneDefinition, convertForeignAgent, type ImportedAgent } from "./agent_import.ts";
-import { renderAgentFile, splitFrontmatter, type AgentFile, type AgentFileGap } from "./agent_files.ts";
+import { cloneDefinition } from "./agent_import.ts";
 import { createFileCatalog, isValidMcpServerName, mcpRecordsOf, type FileCatalog } from "./catalog.ts";
 import { createCredentialReader, createCredentialStore, type CredentialReader } from "./credentials.ts";
 import {
@@ -551,6 +561,8 @@ function catalogGapView(gap: CatalogGap): AgentGapView {
                 reference,
                 message: `The chosen agent "${reference}" is off, absent, or of a different role. The role uses its built-in agent.`,
             };
+        case "stdio_refused":
+            return { reason: gap.reason, message: "The host refuses a local (stdio) MCP server. The agents run without it." };
         default: {
             const _exhaustive: never = gap.reason;
             return _exhaustive;
@@ -861,6 +873,32 @@ function isLink(path: string): boolean {
 }
 
 /** The check of a folder before and after its copy: no link, no special file, and a bounded size. */
+/**
+ * The check of the shared import pipeline over a folder: the limits of an item, relative paths, and UTF-8 text. The
+ * count and the sizes come before each read, thus a large folder reads nothing.
+ */
+function checkItemFolder(kind: "skill" | "template", directory: string, shown: string): ResultAsync<void, CustomizationError> {
+    return ResultAsync.fromPromise(
+        (async (): Promise<Result<void, CustomizationError>> => {
+            const entries = (await readdir(directory, { recursive: true, withFileTypes: true })).filter((entry) => entry.isFile());
+            if (entries.length > MAX_ITEM_FILES) return err({ type: "too_many_files", path: shown, limit: MAX_ITEM_FILES });
+            const files: Record<string, Uint8Array> = {};
+            for (const entry of entries) {
+                const full = join(entry.parentPath, entry.name);
+                const relativePath = relative(directory, full).split(sep).join("/");
+                if ((await stat(full)).size > MAX_ITEM_FILE_BYTES) {
+                    return err({ type: "import_failed", path: shown, detail: `the file ${relativePath} is over ${String(MAX_ITEM_FILE_BYTES)} bytes` });
+                }
+                files[relativePath] = await readFile(full);
+            }
+            return parseCustomizationItem({ kind, files })
+                .map(() => undefined)
+                .mapErr((refusal): CustomizationError => ({ type: "import_failed", path: shown, detail: importRefusalMessage(refusal) }));
+        })(),
+        (cause): CustomizationError => ({ type: "io_failed", op: "read the folder", cause }),
+    ).andThen((checked) => checked);
+}
+
 function checkImportFolder(directory: string, shown: string): ResultAsync<void, CustomizationError> {
     return ResultAsync.fromPromise(firstLinkedEntry(directory), (cause): CustomizationError => ({ type: "io_failed", op: "read the folder", cause })).andThen(
         (entry): Result<void, CustomizationError> => {
@@ -1264,7 +1302,12 @@ export function createCustomizationService(opts: CustomizationOpts): Customizati
         const view: Extract<McpServerView, { entry: McpEntryView }> = { name, entry };
         if (entry.type === "http" && entry.auth === "oauth") view.signedIn = (await opts.tokenStore.read(entry.url))?.tokens !== undefined;
         const failure = opts.mcpFailures().get(name);
-        if (failure !== undefined) view.startFailure = { at: failure.at.toISOString(), reason: failure.reason };
+        // The person of this install owns the server, thus the view shows its error output too.
+        if (failure !== undefined)
+            view.startFailure = {
+                at: failure.at.toISOString(),
+                reason: failure.stderr === undefined ? failure.reason : `${failure.reason}. The last error output of the server: ${failure.stderr}`,
+            };
         return view;
     };
 
@@ -1632,6 +1675,7 @@ export function createCustomizationService(opts: CustomizationOpts): Customizati
                         return ok({ skill: { ...parsed.skill, directory: target }, target, taken });
                     })
                     .andThen((plan) => checkImportFolder(root, path).map(() => plan))
+                    .andThen((plan) => checkItemFolder("skill", root, path).map(() => plan))
                     .andThen(({ skill, target, taken }): ResultAsync<ImportSkillResponse, CustomizationError> => {
                         // The copy goes to a folder beside the skills, then a rename puts it in place. Thus a refused
                         // copy leaves no half skill, and a replace swaps the whole folder.

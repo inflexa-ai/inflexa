@@ -387,3 +387,29 @@ The conversation of the agent runs inside the local server, thus a command that 
 
 - **WHEN** the tool is invoked with `["server", "walk", "/"]`
 - **THEN** it returns a blocked result to the model without prompting and without spawning
+
+### Requirement: Customization write commands are blocked from the agent
+
+A chat changes the customization through the customization tools of the harness, which ask the person where a change needs it. Thus each of these commands MUST be `blocked`, with no prompt and no spawn:
+
+- `inflexa agent clone`, `set`, `use`, `import`, `enable`, `disable`, `attach`, `detach`, and `rm`
+- `inflexa skill import` and `rm`
+- `inflexa template import` and `rm`
+- `inflexa mcp add`, `import`, `install`, `enable`, `disable`, and `rm`.
+
+The reason MUST name the five customization tools of the harness.
+
+#### Scenario: An attach goes through the harness tool
+
+- **WHEN** the tool is invoked with `["agent", "attach", "analyst", "skill", "lab-protocols"]`
+- **THEN** it returns a blocked result that names `change_setup`, with no prompt and no spawn
+
+### Requirement: The other customization commands keep their policies
+
+The read commands and the export commands of the customization MUST keep their policies. `inflexa connector set`, `inflexa credential set`, and `inflexa credential rm` MUST keep their policies, because no tool of the harness changes a connector or a credential.
+
+#### Scenario: An export still runs
+
+- **WHEN** the tool is invoked with `["skill", "export", "single-cell", "skills/single-cell"]`
+- **THEN** it spawns with no prompt
+- **THEN** the tool adds the analysis of the chat

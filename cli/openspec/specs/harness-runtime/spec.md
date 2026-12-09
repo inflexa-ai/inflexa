@@ -628,3 +628,31 @@ The CLI harness composition MUST bind the download options of the harness with t
 
 - **WHEN** the server boots the harness runtime
 - **THEN** the conversation agent and the step agents have `download_ref`, and a download writes into the configured reference store
+
+### Requirement: The CLI realizes the catalogs of the harness
+
+The composition MUST give the harness one `AgentCatalogs`, which gives the one file catalog of the install for each owner. The install has one library, the personal library of its person. The policy of the catalog MUST let the agent change the customization.
+
+#### Scenario: A chat writes a skill
+
+- **WHEN** the chat agent writes a skill and attaches it to the analyst through the customization tools
+- **THEN** the skill directory and the attachment are in the files of `~/.config/inflexa`
+
+### Requirement: The CLI binds a catalog editor over the files
+
+The composition MUST bind a `CatalogEditor` over the files of `~/.config/inflexa`. The editor MUST give only the target `user`. A write keeps a file with gaps as a draft, and a publish refuses a draft with gaps. A copy MUST give a refusal, because the install has no second library.
+
+#### Scenario: The editor gives one target
+
+- **WHEN** the harness asks the editor for the targets of the person
+- **THEN** the editor gives only `user`
+
+### Requirement: The CLI imports through the shared pipeline of the harness
+
+Each import of a skill, a template, or an agent file MUST give the files to the shared import pipeline of the harness. It MUST obey the limits of the pipeline. The CLI MUST keep only the read of the directory, the fetch, the confinement to the workspace, and the refusal of a link. The CLI MUST NOT hold a second parse of an agent file or of a skill frontmatter.
+
+#### Scenario: A skill with too many files
+
+- **WHEN** `inflexa skill import` reads a skill directory with more files than the limit of the pipeline
+- **THEN** the import fails with the refusal of the pipeline, and it writes no file
+

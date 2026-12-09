@@ -21,14 +21,14 @@ The CLI SHALL store custom templates under `~/.config/inflexa/templates/<id>/<n>
 - **THEN** listing surfaces the draft with its gaps and the runnable `TemplateCatalog` excludes it
 
 ### Requirement: Composite TemplateSource wiring without knowledge plane
-The CLI composition root SHALL wire `createTemplateRouter` over the local `TemplateCatalog` and optional `KnowledgeClient` into `executeAnalysis` and `sandboxStep`, so custom template steps run with or without a configured knowledge plane.
+The CLI composition root MUST give the local `TemplateCatalog` as the templates of its one `AgentCatalog`, and the optional `KnowledgeClient`. The harness builds the template router for the owner of each run from them. Thus a custom template step runs with or without a configured knowledge plane. The CLI MUST NOT build the router itself.
 
 #### Scenario: Running a custom template with no knowledge client
 - **WHEN** the CLI boots without a knowledge client
-- **THEN** `templateSource` is still bound over the local `TemplateCatalog`
+- **THEN** the router of each run still reads the local `TemplateCatalog`
 
 ### Requirement: CLI template commands and agent policies
-The CLI SHALL provide `inflexa template ls`, `show`, `render`, `import`, `export`, and `rm` with explicit `AgentPolicy`: `ls`, `show`, `render`, `import`, and `export` SHALL be `auto`; `rm` SHALL be `approval`. `template rm` SHALL refuse to delete a pinned version unless `--force` is passed.
+The CLI MUST give `inflexa template ls`, `show`, `render`, `import`, `export`, and `rm`, each with an explicit `AgentPolicy`. `ls`, `show`, `render`, and `export` MUST be `auto`. `import` and `rm` MUST be `blocked`, because a chat changes a template through the customization tools of the harness. `template rm` MUST refuse to delete a pinned version without `--force`.
 
 #### Scenario: Dry-run rendering a template
 - **WHEN** a user or agent runs `inflexa template render <id-or-dir> --slots <json>`

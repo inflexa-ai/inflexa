@@ -75,6 +75,8 @@ export type TurnOutcome =
       }
     | { readonly kind: "prepare_failed"; readonly cause: unknown }
     | { readonly kind: "thread_gone" }
+    /** The person of the session is not the person of the thread. Only the person of a thread writes into it. */
+    | { readonly kind: "not_thread_owner" }
     | { readonly kind: "agent_unresolved"; readonly threadType: ThreadType }
     /** The message id names a message of a different thread or with a different text. */
     | { readonly kind: "message_id_in_use" }
@@ -164,6 +166,8 @@ export async function runChatTurn(args: RunChatTurnArgs, seams: ChatTurnSeams = 
                 return { kind: "prepare_failed", cause: started.cause };
             case "not_found":
                 return { kind: "thread_gone" };
+            case "not_thread_owner":
+                return { kind: "not_thread_owner" };
             case "agent_unresolved":
                 getLogger("harness").error({ threadType: started.threadType }, "chat turn agent unresolved");
                 return { kind: "agent_unresolved", threadType: started.threadType };
