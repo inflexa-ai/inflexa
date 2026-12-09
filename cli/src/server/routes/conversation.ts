@@ -6,6 +6,7 @@ import { z } from "zod";
 import {
     createThreadHistory,
     createThreadStore,
+    deleteSessionArtifactsUnder,
     decodeThreadCursor,
     encodeThreadCursor,
     reportSessionDir,
@@ -16,6 +17,7 @@ import {
     type LoadPageOptions,
     type PendingAsk,
     type Pool,
+    type ReportPageState,
     type Thread,
     type ThreadCursor,
     type ThreadStore,
@@ -41,6 +43,7 @@ import {
     type SendMessageResponse,
     type ThreadList,
     type ThreadAttention,
+    type ReportPageSummary,
     type ThreadSummary,
     type ThreadType,
     type WithdrawResponse,
@@ -146,6 +149,8 @@ export type ConversationRouteOpts<P = Pool> = {
     readonly workspaceRoot: (analysisId: string) => Promise<WorkspaceRootLookup>;
     /** Remove one report page folder by force. Ok when the folder is gone. Real: `rmResultAsync`. */
     readonly removeDir: (dir: string) => ResultAsync<void, FsError>;
+    /** Delete the ledger rows of the session files under the removed folders, analysis-relative. Real: the harness function of the same name. */
+    readonly deleteSessionArtifactsUnder: (pool: P, analysisId: string, dirs: readonly string[]) => ResultAsync<void, DbError>;
     readonly sse: SseOpts;
 };
 
@@ -166,6 +171,7 @@ export const DEFAULT_CONVERSATION_ROUTE_OPTS: ConversationRouteOpts = {
     flushPendingAdds: () => void startPendingFlushChild(),
     workspaceRoot,
     removeDir: (dir) => rmResultAsync(dir, "remove a report page folder"),
+    deleteSessionArtifactsUnder,
     sse: DEFAULT_SSE_OPTS,
 };
 
@@ -257,7 +263,10 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
                 return c.json<ThreadList>(
                     listEnvelope(
                         "threads",
-                        result.threads.map((thread) => toThreadSummary(thread, activity(thread.threadId))),
+                        result.threads.map((thread) => ({
+                            ...toThreadSummary(thread, activity(thread.threadId)),
+                            reportPage: toReportPageSummary(thread.reportPage),
+                        })),
                         result.total,
                         page,
                     ),
@@ -360,7 +369,10 @@ export function conversationRoutes<P>(boot: ServerBoot<ConversationRuntime<P>>, 
         if (purged.isErr()) return internalError(c, purged.error, "purge a thread");
         if (purged.value === null) return threadNotFound(c);
         const erased = [...purged.value];
-        return c.json<PurgedThread>({ purged: erased, pages: await reclaimReportPages(analysisId, erased, body.value.files, opts) });
+        const pages = await reclaimReportPages(analysisId, erased, body.value.files, opts, (dirs) =>
+            opts.deleteSessionArtifactsUnder(c.get("runtime").pool, analysisId, dirs),
+        );
+        return c.json<PurgedThread>({ purged: erased, pages });
     });
 
     routes.get("/:analysisId/threads/:threadId/messages", runtime, async (c) => {
@@ -957,6 +969,12 @@ export function toThreadSummary(thread: Thread, activity: ThreadActivity): Threa
     };
 }
 
+/** The page state of a listed thread on the wire. */
+function toReportPageSummary(page: ReportPageState | null): ReportPageSummary | null {
+    if (page === null || page.state !== "recorded") return page;
+    return { state: "recorded", versionId: page.versionId, recordedAt: page.recordedAt.toISOString() };
+}
+
 /** The analysis of a thread by its primary key. The thread store reads a live row only, and a restore names an archived one. */
 export function threadAnalysisId(pool: Querier, threadId: string): ResultAsync<string | null, DbError> {
     return ResultAsync.fromPromise(
@@ -990,28 +1008,40 @@ export async function workspaceRoot(analysisId: string): Promise<WorkspaceRootLo
 
 /**
  * Remove the report page folder of each erased thread, and report what is still on disk. The removal is
- * forced, thus a thread that owns no page costs one call and reports success.
+ * forced, thus a thread that owns no page costs one call and reports success. The ledger rows of the files
+ * under each folder that went are deleted in one call, thus no row outlives its file. A folder that stays
+ * keeps its rows, and a failed delete of the rows goes to the log, because the folders are gone already.
  */
-async function reclaimReportPages(analysisId: string, erased: readonly string[], files: "keep" | "remove", opts: TurnOpts): Promise<ReportPageFate> {
+async function reclaimReportPages(
+    analysisId: string,
+    erased: readonly string[],
+    files: "keep" | "remove",
+    opts: TurnOpts,
+    deleteSessionArtifactsUnder: (dirs: readonly string[]) => ResultAsync<void, DbError>,
+): Promise<ReportPageFate> {
     if (files === "keep") return { kind: "kept" };
     const lookup = await opts.workspaceRoot(analysisId);
-    if (lookup.kind === "absent") return { kind: "removed" };
     if (lookup.kind === "unlocatable") return { kind: "unlocatable" };
     const stayed: string[] = [];
+    const gone: string[] = [];
     let unnamed = false;
     for (const threadId of erased) {
         // `reportSessionDir` throws for an id that is not one safe path segment. Each id comes from the purge,
         // which mints its own, thus this guards a future miswire only. Such a page stays, with no name.
-        const dir = Result.fromThrowable(
-            () => join(lookup.root, reportSessionDir(threadId)),
+        const relative = Result.fromThrowable(
+            () => reportSessionDir(threadId),
             () => null,
         )().unwrapOr(null);
-        if (dir === null) {
+        if (relative === null) {
             unnamed = true;
             continue;
         }
-        if ((await opts.removeDir(dir)).isErr()) stayed.push(dir);
+        // An analysis with no workspace folder has no file under the folder of a page.
+        if (lookup.kind === "absent" || (await opts.removeDir(join(lookup.root, relative))).isOk()) gone.push(relative);
+        else stayed.push(join(lookup.root, relative));
     }
-    if (stayed.length === 0 && !unnamed) return { kind: "removed" };
+    const deleted = await deleteSessionArtifactsUnder(gone);
+    if (deleted.isErr()) getLogger("server").warn({ err: deleted.error, analysisId }, "could not delete the ledger rows of the removed report folders");
+    if (lookup.kind === "absent" || (stayed.length === 0 && !unnamed)) return { kind: "removed" };
     return { kind: "stayed", dirs: stayed };
 }

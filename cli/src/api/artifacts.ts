@@ -1,5 +1,5 @@
 // Type-only: erased at compile time, thus a client that imports this file loads no harness code.
-import type { ArtifactRole, ArtifactTemplate } from "@inflexa-ai/harness/state/schema.js";
+import type { ArtifactOwnerKind, ArtifactRole, ArtifactTemplate } from "@inflexa-ai/harness/state/schema.js";
 
 import type { OpenTarget } from "../types/session.ts";
 import type { ListEnvelope } from "./common.ts";
@@ -63,8 +63,12 @@ export type ArtifactEntry = {
     /** The shiki language id of the file name of `path`, from the same map. `text` for a name that the map does not know. */
     language: string;
     role: ArtifactRole;
+    /** The owner of the file, as the artifact list of Nexus gives it. A file that a session wrote outside a run is owned by its thread or by the analysis. */
+    ownerKind: ArtifactOwnerKind;
     runId: string | null;
     stepId: string | null;
+    /** The thread of a `thread` owner. `null` for each other row. */
+    threadId: string | null;
     /** ISO 8601. The time of the first registration of the path. */
     createdAt: string;
     /** The template that rendered the file, from any template source: a script that `run_template` wrote. `null` for every other file. */
