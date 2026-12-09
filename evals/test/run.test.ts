@@ -1,14 +1,15 @@
 import { describe, expect, test } from "bun:test";
 
-import { evalAgents, evalKnowledgeClient, plannerTrialAgent, runnerAgent, UNSCRIPTED_ERROR } from "../lib/agent.js";
+import { evalAgents, evalKnowledgeClient, plannerTrialAgent, runnerAgent, UNSCRIPTED_ERROR, withSandboxScripts } from "../lib/agent.js";
 import { callTools, reply, scriptedModel, text, toolCall } from "@inflexa-ai/harness/testing.js";
 import { asked, decides, never, plans, type EvalCase } from "../lib/case.js";
 import { allCases } from "../cases/index.js";
 import { withRunScript } from "@inflexa-ai/harness/loop/run-loop.js";
 import { promptDigest, runTrial, turnInputOf } from "../lib/run.js";
 import { openSandboxTrial } from "../lib/sandbox.js";
-import type { Tool } from "@inflexa-ai/harness/tools/define-tool.js";
-import { okAsync } from "neverthrow";
+import type { Tool, ToolContext } from "@inflexa-ai/harness/tools/define-tool.js";
+import { ok, okAsync } from "neverthrow";
+import { z } from "zod";
 import { evalRun, planStep, stepAsk } from "../lib/runner.js";
 
 const agents = await evalAgents();
@@ -115,6 +116,25 @@ describe("the agent of a case", () => {
         expect(input).toHaveLength(2);
         expect(String(input[0]?.content)).toContain("Latitude: fixed");
         expect(input[1]).toEqual(ask);
+    });
+
+    test("a sandbox agent reaches no live connector from a script, and reads the tree of the trial", async () => {
+        const live: Tool = {
+            id: "pubchem",
+            description: "A connector that reads the network.",
+            inputSchema: z.object({}),
+            jsonSchema: {},
+            execute: () => Promise.resolve(ok({ chemblId: "CHEMBL779" })),
+        };
+        const table: Tool = { ...live, id: "read_table", description: "Reads a table of the tree of the trial." };
+        const scripted = withSandboxScripts({ ...agent, scriptTools: [live, table] }, {});
+        const run = (id: string) =>
+            // The scripted tool reads no context, thus an empty one is enough.
+            scripted.scriptTools?.find((tool) => tool.id === id)?.execute({}, {} as ToolContext);
+
+        const connector = await run("pubchem");
+        expect(connector?.match((value: unknown) => value, (error) => error)).toEqual({ error: UNSCRIPTED_ERROR, retryable: false });
+        expect((await run("read_table"))?.isOk()).toBe(true);
     });
 
     test("the planner holds the terminal tools, and a case keeps the real check of submit", () => {

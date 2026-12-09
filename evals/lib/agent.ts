@@ -550,6 +550,9 @@ const SANDBOX_REAL_TOOLS = new Set([
     "write_file",
     "edit_file",
     "read_file",
+    "read_table",
+    "read_pdf",
+    "list_archive",
     "list_files",
     "file_stat",
     "grep",
@@ -583,10 +586,7 @@ export function withSandboxScripts(
     return {
         ...agent,
         tools: agent.tools.map(sandboxed),
-        // A file tool that the exposure moved into the scripts keeps the rule of its direct copy.
-        scriptTools: scriptTools.map((tool) =>
-            READ_TOOLS.has(tool.id) || scripts[tool.id] !== undefined ? sandboxed(tool) : tool,
-        ),
+        scriptTools: scriptTools.map(sandboxed),
     };
 }
 

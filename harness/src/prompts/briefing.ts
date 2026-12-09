@@ -484,7 +484,7 @@ export function renderSandbox(): string {
     return section(
         "Sandbox",
         "No sandbox is held for this step yet. `acquire_sandbox` grants one at the size that the data needs, and `execute_command` runs only on it. " +
-            "A first look at the data needs no sandbox: `read_file`, `inspect_data_profile`, and `read_table` in `run_script` read it on the host.",
+            "A first look at the data needs no sandbox: `read_file`, and `read_table` in `run_script`, read it on the host.",
     );
 }
 
@@ -531,7 +531,10 @@ export function renderOrientation(profile: DataProfileResult | null | undefined,
     if (!profile) return "";
     const orientation = buildDataProfileOrientation(profile, analysisId, DATA_PROFILE_ORIENTATION_MAX_CHARS);
     if (orientation.trim().length === 0) return "";
-    return section("Data orientation", `${orientation}\n\nThis is a bounded projection — call \`inspect_data_profile\` for the full profile.`);
+    return section(
+        "Data orientation",
+        `${orientation}\n\nThis is a bounded projection. \`inspect_data_profile\` gives the full profile when this section does not answer a question about the data.`,
+    );
 }
 
 // ── (4) Upstream results ──────────────────────────────────────────────
