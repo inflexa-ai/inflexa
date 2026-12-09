@@ -800,7 +800,7 @@ describe("resolveSetupAnswers — the --provider vocabulary keys on the connecti
         expect(text).toContain("claude, openai.");
     });
 
-    // CLIProxyAPI v7.3.17, the pinned proxy image, has no `--login`, `--qwen-login`, or `--iflow-login` flag. The
+    // CLIProxyAPI v8.1.18, the pinned proxy image, has no `--login`, `--qwen-login`, or `--iflow-login` flag. The
     // login container would stop with "flag provided but not defined".
     test.each(["gemini", "qwen", "iflow"])("cliproxy refuses `%s`, whose login the pinned proxy image cannot do", (kind) => {
         const text = problemsOf(resolveSetupAnswers({ connection: { mode: "cliproxy", provider: kind } }, undefined, interactive())._unsafeUnwrapErr()).join(

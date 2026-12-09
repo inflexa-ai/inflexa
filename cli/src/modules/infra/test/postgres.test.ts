@@ -302,7 +302,7 @@ describe("compose file generation", () => {
         const conn = resolvePostgresConfig();
         const cliproxy = generateComposeFile(conn, "cliproxy");
         // The proxy image is pinned by tag+digest and present only in cliproxy mode.
-        expect(cliproxy).toContain("image: eceasy/cli-proxy-api:v7.3.17@sha256:");
+        expect(cliproxy).toContain("image: eceasy/cli-proxy-api:v8.1.18@sha256:");
         expect(cliproxy).toContain("image: pgvector/pgvector:0.8.5-pg18@sha256:");
         // SearXNG is mode-independent and pinned by dated tag+digest.
         expect(cliproxy).toContain("image: docker.io/searxng/searxng:2026.10.19-81371861f@sha256:");

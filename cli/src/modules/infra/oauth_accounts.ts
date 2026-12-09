@@ -28,7 +28,7 @@ type OAuthAccount = {
 
 /**
  * The account kinds of the CLIProxyAPI sign-in, in the order of the setup choice. A new login is one entry here, and
- * the login flag must exist in the pinned proxy image: CLIProxyAPI v7.3.17 has no `--login` (Gemini), `--qwen-login`,
+ * the login flag must exist in the pinned proxy image: CLIProxyAPI v8.1.18 has no `--login` (Gemini), `--qwen-login`,
  * or `--iflow-login` flag, and a login container with an unknown flag stops with "flag provided but not defined".
  *
  * The table is a leaf: `setup_answers.ts` reads the kinds, and it cannot import `setup.ts`, which imports it.
