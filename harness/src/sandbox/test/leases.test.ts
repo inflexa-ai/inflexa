@@ -17,7 +17,7 @@ import type { Pool, QueryConfig, QueryResultRow } from "pg";
 import { z } from "zod";
 
 import { setupDbosForTests, type DbosTestRig } from "../../__tests__/setup/dbos.js";
-import { silentLogger } from "../../__tests__/setup/logger.js";
+import { createCapturingLogger, silentLogger } from "../../__tests__/setup/logger.js";
 import { createWork } from "../../app/work.js";
 import { makeLocalAuth } from "../../auth/local-auth-context.js";
 import { createLocalRunAuthorizer } from "../../auth/local-run-authorizer.js";
@@ -99,6 +99,9 @@ const client: SandboxClient = {
     listManagedSandboxes: () => Promise.resolve([]),
 };
 
+/** The records of the module, thus a test reads what an operator sees. */
+const logs = createCapturingLogger();
+
 const leases = createSandboxLeases({
     pool: lazyPool,
     client,
@@ -107,7 +110,7 @@ const leases = createSandboxLeases({
     runAuthorizer: createLocalRunAuthorizer(),
     idlePeriodMs: 1_000,
     tickSeconds: 1,
-    logger: silentLogger,
+    logger: logs,
     dbosClient: () => dbosClientFor(livePool(), silentLogger),
     fetch: () => Promise.resolve(Response.json({ status: "ok", runningExecs: backend.runningExecs })),
 });
@@ -408,6 +411,16 @@ describe("the machine of a lease", () => {
         const outcome = await run.result;
 
         expect(outcome).toMatchObject({ dead: { syntheticFailure: { reason: "sandbox-oom-killed", memoryLimitGb: 2 } }, next: { exitCode: 0 } });
+        const lost = logs.records.filter((record) => record.fields.execId === "e1");
+        expect(lost).toMatchObject([
+            {
+                level: "warn",
+                msg: "[sandbox-leases] the machine of a lease was lost during an exec",
+                fields: { sandboxId: presentAt(backend.spawned, 0).sandboxId, machineGeneration: 1, cause: "sandbox-oom-killed" },
+            },
+        ]);
+        expect(lost[0]?.fields).toHaveProperty("leaseKey");
+        expect(lost[0]?.fields).toHaveProperty("leaseWorkflowId");
         expect(execs).toBe(2);
         expect(backend.spawned).toHaveLength(2);
         expect(backend.torn).toContain(presentAt(backend.spawned, 0).sandboxId);
