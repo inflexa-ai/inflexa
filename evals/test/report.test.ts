@@ -1,6 +1,12 @@
 import { describe, expect, test } from "bun:test";
 
-import { buildReport, compareReports, regressions, type CaseReport, type Report } from "../lib/report.js";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { parseJsonAs } from "@inflexa-ai/harness/lib/parse-json.js";
+import type { EvalCase } from "../lib/case.js";
+import { buildReport, compareReports, partialReport, regressions, ReportSchema, type CaseReport, type Report, type ReportMeta } from "../lib/report.js";
 import type { TrialResult } from "../lib/run.js";
 import { wilson } from "../lib/stats.js";
 
@@ -143,5 +149,29 @@ describe("buildReport", () => {
             failedCalls: [{ tool: "grep", error: "no output: the input did not parse", input: '{"pattern":"x"}' }],
         });
         expect(JSON.stringify(failed)).toBe(JSON.stringify(trial(false)));
+    });
+});
+
+describe("partialReport", () => {
+    test("writes the trials that finished after each trial, thus a run that stops keeps them", async () => {
+        const out = join(mkdtempSync(join(tmpdir(), "evals-partial-")), "report.json");
+        const evalCase: EvalCase = { id: "c", set: "dev", source: "test", user: "hi", maxSteps: 1, grade: () => ({ pass: true, detail: "ok" }) };
+        const meta: ReportMeta = {
+            startedAt: "2026-12-09T00:00:00Z",
+            promptDigest: "d",
+            provider: { kind: "anthropic", model: "m" },
+            trialsPerCase: 3,
+            k: 1,
+            complete: false,
+        };
+        const partial = partialReport(out, (finished) => buildReport(meta, [evalCase], finished));
+
+        partial.add(evalCase, { kind: "error", error: "stalled" });
+        partial.add(evalCase, { kind: "error", error: "stalled" });
+        await partial.settled();
+
+        const written = parseJsonAs(readFileSync(out, "utf8"), ReportSchema);
+        expect(written.complete).toBe(false);
+        expect(written.cases[0]?.errors).toBe(2);
     });
 });

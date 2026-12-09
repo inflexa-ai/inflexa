@@ -25,8 +25,10 @@ it.
   the schema, and the approval hook of the real tool. Only `execute` changes.
 - `REAL_TOOL` keeps the real `execute`. Use it for a tool with no side effect, for
   example a submit tool that only parses its input.
-- `lib/run.ts` runs the real loop in the process. No DBOS, no database, no
-  sandbox, and no network takes part, except the model provider.
+- `lib/run.ts` runs the real loop in the process. No DBOS, no database, and no
+  network takes part, except the model provider. A sandbox case runs its
+  commands in a container of the sandbox image (see "The exec of a sandbox
+  case").
 - A call of `run_script` is followed in the trial by the calls of its script.
   These nested calls have no input.
 - A sandbox case with `summary` asks the step agent for its step summary after
@@ -63,6 +65,37 @@ The conversation agent holds the host tools of the CLI. Thus the CLI must resolv
 the harness of this checkout. If the run refuses the CLI, run `bun run
 harness:local` in `cli/`.
 
+### The exec of a sandbox case
+
+`--exec docker` is the default. Use it for each measurement. Each command of a
+sandbox case runs in a container of the sandbox image, with no network, over a
+farm of the package store. The model code computes, thus the agent reads real
+output, and a grader reads the files that the code really wrote. The run needs
+Docker or Podman, the image `SANDBOX_IMAGE` of `lib/docker-exec.ts`, and the
+package store. `EVALS_SANDBOX_IMAGE` and `EVALS_PACKAGE_STORE` move them.
+
+`--exec scripted` answers each command from the rules of the case, with no
+container. The rules compare the imports of a script with the farm, and the
+run prints a note in place of its output. Each output file that the code names in a quoted path appears with
+placeholder content. Use scripted mode only in these conditions:
+
+- No container runtime is present.
+- You do a test of the runner or of a grader, and not of a prompt.
+- A quick smoke run must show that the cases load.
+
+A case with `scriptedOnly` runs scripted in each mode, because its rules answer
+a link or make a command fail. A case with `generate` writes binary inputs that
+only a real run reads, thus give its result only from a docker run. Compare two
+reports only when they ran in the same mode. The `exec` field of a report names
+the mode. A report with no `exec` field ran scripted.
+
+### Reports
+
+A run writes its report again after each trial, with `complete: false`. Thus a
+run that you stop, or a run that stops because the provider quota ends, keeps
+the trials that finished. The final write removes `complete`. `compare` names a
+partial report. A partial report is not a baseline.
+
 A report is a JSON file. It holds the grade and the token usage of each trial.
 Only a failed trial also keeps its calls and its text, because they explain the
 failure. A passing trial keeps the names of its calls in `tools`. A name ends
@@ -84,12 +117,12 @@ history.
 Do these steps for each change of a prompt or of a tool description:
 
 1. Find the baseline in `results/`: a report with the prompt digest of the code
-   before the change, and the same provider, cases, and trial count. Match on the
+   before the change, and the same provider, exec mode, cases, and trial count. Match on the
    digest, not on the commit: a rebase merge gives each commit a new id, and the
    digest names what the model saw. If none exists, run the baseline on the code
    before the change, for example in a worktree.
 2. Make one change.
-3. Run the candidate with the same provider, cases, and trial count.
+3. Run the candidate with the same provider, exec mode, cases, and trial count.
 4. Run `compare` on the two reports. A regression of a case, a regression of a
    set, a case that only one report holds, or a trial error fails the gate.
 5. Read each failed trial before you change a prompt. Find the cause in its
