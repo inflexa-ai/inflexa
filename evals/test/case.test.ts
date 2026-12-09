@@ -14,6 +14,7 @@ import {
     numbersGrounded,
     says,
     trialOf,
+    wroteTable,
     type Trial,
     type TrialCall,
 } from "../lib/case.js";
@@ -200,5 +201,18 @@ describe("inScripts", () => {
 
     test("fails when no call of the tool ran", () => {
         expect(inScripts("opentargets", 2)(trial(script)).pass).toBe(false);
+    });
+});
+
+describe("wroteTable", () => {
+    const grader = wroteTable(/padj/);
+
+    test("passes on a table of any name whose header matches", () => {
+        const files = { "results/de_treated_vs_control.csv": "gene,log2FoldChange,padj\nTP53,1.2,0.01\n" };
+        expect(grader({ ...trial(), files })).toEqual({ pass: true, detail: "wrote results/de_treated_vs_control.csv" });
+    });
+
+    test("fails when only a file that is not a table names the column", () => {
+        expect(grader({ ...trial(), files: { "README.md": "The column padj holds the adjusted p-value.\n" } }).pass).toBe(false);
     });
 });

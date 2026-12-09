@@ -76,8 +76,10 @@ package store. `EVALS_SANDBOX_IMAGE` and `EVALS_PACKAGE_STORE` move them.
 
 `--exec scripted` answers each command from the rules of the case, with no
 container. The rules compare the imports of a script with the farm, and the
-run prints a note in place of its output. Each output file that the code names in a quoted path appears with
-placeholder content. Use scripted mode only in these conditions:
+run prints a note in place of its output. Each output file that the code names
+in a quoted path appears with placeholder content. The shell of a command line
+runs `;`, `&&`, `||`, `$?`, the redirects `>`, `>>`, `2>`, and `2>&1`, and a pipe
+into `tee`. Use scripted mode only in these conditions:
 
 - No container runtime is present.
 - You do a test of the runner or of a grader, and not of a prompt.
@@ -192,6 +194,9 @@ it into code, for example a schema check or a tool refusal.
   one model, not the behavior.
 - The grader checks only what the task states, or what a prompt rule or a tool
   description requires. Two experts must give the same grade to one trial.
+- A grader names a file only when the task names it. Otherwise grade the
+  content, for example with `wroteTable`. A docker run keeps the name that the
+  agent selects, and a rule of the case does not write the file.
 - Grade the result of a decision, not a ritual. A grader that requires a call
   that changes no result passes a slow agent and fails a fast one. For example,
   a lookup of a package that the farm always holds is a ritual.

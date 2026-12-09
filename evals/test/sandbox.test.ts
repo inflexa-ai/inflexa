@@ -19,8 +19,8 @@ const SETUP: SandboxSetup = {
     exec: [({ argv }) => (argv[0] === "echo" ? { exitCode: 0, stdout: "hi", writes: { "output/echo.txt": "hi\n" } } : undefined)],
 };
 
-function sandboxCase(grade: EvalCase["grade"]): EvalCase {
-    return { id: "sandbox-unit", set: "dev", agent: "sandbox", source: "unit", user: "Run the DE.", sandbox: SETUP, maxSteps: 6, grade };
+function sandboxCase(grade: EvalCase["grade"], sandbox: SandboxSetup = SETUP): EvalCase {
+    return { id: "sandbox-unit", set: "dev", agent: "sandbox", source: "unit", user: "Run the DE.", sandbox, maxSteps: 6, grade };
 }
 
 describe("a sandbox trial", () => {
@@ -84,6 +84,31 @@ describe("a sandbox trial", () => {
         const note = JSON.stringify(model.calls[3]?.prompt.at(-1));
         expect(note).toContain("placeholder content: results/de.csv.");
         expect(note).toContain("The sandbox works.");
+    });
+
+    test("a redirect writes the output to its file, `;` runs on after a failure, and `$?` gives the exit code", async () => {
+        const model = scriptedModel([
+            callTools(toolCall("c0", "acquire_sandbox", { cpu: 2, memoryGb: 8 })),
+            callTools(toolCall("c1", "write_file", { path: "scripts/de.py", content: "import pydeseq2\n" })),
+            callTools(
+                toolCall("c2", "execute_command", { command: ["mkdir -p logs; python scripts/de.py > logs/de.log 2>&1; echo exit $?; cat logs/de.log"] }),
+            ),
+            callTools(toolCall("c3", "execute_command", { command: ["python scripts/de.py 2>&1 | tee logs/tee.log && echo piped"] })),
+            reply([text("done")]),
+        ]);
+
+        const result = await runTrial(sandboxCase(hasFileNamed("tee.log"), { ...SETUP, exec: [] }), {
+            agents,
+            provider: model.provider,
+            trialTimeoutMs: 10_000,
+        });
+
+        expect(result).toMatchObject({ kind: "graded", pass: true });
+        const redirected = JSON.stringify(model.calls[3]?.prompt.at(-1));
+        expect(redirected).toContain("exit 1");
+        expect(redirected).toContain("No module named 'pydeseq2'");
+        // A pipe takes the exit code of its last command, thus `&&` runs on after the failed script.
+        expect(JSON.stringify(model.calls[4]?.prompt.at(-1))).toContain("piped");
     });
 
     test("the working directory of a step is under the run of the trial", () => {
