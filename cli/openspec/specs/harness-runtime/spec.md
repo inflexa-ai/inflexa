@@ -640,12 +640,37 @@ The composition MUST give the harness one `AgentCatalogs`, which gives the one f
 
 ### Requirement: The CLI binds a catalog editor over the files
 
-The composition MUST bind a `CatalogEditor` over the files of `~/.config/inflexa`. The editor MUST give only the target `user`. A write keeps a file with gaps as a draft, and a publish refuses a draft with gaps. A copy MUST give a refusal, because the install has no second library.
+The composition MUST bind a `CatalogEditor` over the files of `~/.config/inflexa`. The editor and the customization routes MUST use one `CustomizationService`, which the server makes. Thus the editor sees the MCP start failures of the runtime. The editor MUST give only the target `user`. A write keeps a file with gaps as a draft, and a publish refuses a draft with gaps.
+
+The install has one library. Thus a copy MUST be a clone of an agent under a new id, as `inflexa agent clone` makes. The copy of a skill or a template, and a copy under the same id, MUST give a refusal.
 
 #### Scenario: The editor gives one target
 
 - **WHEN** the harness asks the editor for the targets of the person
 - **THEN** the editor gives only `user`
+
+#### Scenario: A copy of an agent
+
+- **WHEN** the chat agent imports the agent `analyst` from the library `user` under the id `lab-analyst`
+- **THEN** the file `lab-analyst.md` holds a clone of `analyst`
+
+### Requirement: An import of the chat agent reads a path of the host
+
+The composition MUST give the harness a reader of a path of the host (`HostItemReader`). The reader MUST take an absolute path or a path under `~`. It MUST read the folder of a skill or a template, or the file of an agent, inside the limits of an item. It MUST refuse a link. Thus `import_customization` reads the same paths as `inflexa skill import` and `inflexa agent import`, with an ask, and `inflexa skill find` and `inflexa agent find` stay `auto`.
+
+#### Scenario: A skill of Claude Code
+
+- **WHEN** the chat agent imports the host path `~/.claude/skills/qc`
+- **THEN** the call asks with each file and its hash, and the skill goes into the personal library
+
+### Requirement: The CLI permits a local MCP server
+
+The composition MUST give the harness the MCP option `stdio: "allow"`, because a local install runs the MCP servers of its own person.
+
+#### Scenario: A local server starts
+
+- **WHEN** an agent attaches a `stdio` MCP server of the config
+- **THEN** the harness starts its process
 
 ### Requirement: The CLI imports through the shared pipeline of the harness
 
@@ -656,3 +681,12 @@ Each import of a skill, a template, or an agent file MUST give the files to the 
 - **WHEN** `inflexa skill import` reads a skill directory with more files than the limit of the pipeline
 - **THEN** the import fails with the refusal of the pipeline, and it writes no file
 
+
+### Requirement: An HTTP MCP server of the config names its auth
+
+An HTTP MCP server entry of the config MUST hold `auth`: `oauth`, `headers`, or `none`, the same values as the `McpServerAuth` of the harness. Each write of an entry MUST write the field: `inflexa mcp add`, an import, an install, and the editor. An entry that an earlier version wrote names no auth, thus the parse MUST give it `headers` when it has headers, else `none`.
+
+#### Scenario: An HTTP server with a header
+
+- **WHEN** `inflexa mcp add lims --url https://lims.example/mcp --header "authorization=Bearer ${cred:lims}"` runs
+- **THEN** the config entry of `lims` holds `auth: "headers"`

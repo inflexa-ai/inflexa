@@ -76,6 +76,7 @@ export function createFileCatalogEditor(service: CustomizationService): CatalogE
                     status: agent === undefined || agent.draft ? "draft" : "published",
                     files: { [`${id}.md`]: file.content },
                     gaps,
+                    needsCredential: false,
                 };
             }),
         );
@@ -89,6 +90,7 @@ export function createFileCatalogEditor(service: CustomizationService): CatalogE
                 status: "published",
                 files: Object.fromEntries(files.map((file) => [file.path, file.content])),
                 gaps: NO_GAPS,
+                needsCredential: false,
             })),
         );
 
@@ -102,6 +104,7 @@ export function createFileCatalogEditor(service: CustomizationService): CatalogE
                 status: detail.draft ? "draft" : "published",
                 files: Object.fromEntries(files.map((file) => [file.path, file.content])),
                 gaps: NO_GAPS,
+                needsCredential: false,
             })),
         );
 
@@ -110,7 +113,7 @@ export function createFileCatalogEditor(service: CustomizationService): CatalogE
             const server = servers.find((candidate) => candidate.name === name);
             if (server === undefined) return err({ type: "unknown_mcp_server", name });
             if (!("entry" in server))
-                return ok({ kind: "mcp-server", id: name, status: "draft", files: {}, gaps: [{ reason: "invalid", message: server.problem }] });
+                return ok({ kind: "mcp-server", id: name, status: "draft", files: {}, gaps: [{ reason: "invalid", message: server.problem }], needsCredential: false });
             const url = server.entry.type === "http" ? server.entry.url : undefined;
             const needsCredential = server.entry.type === "http" && server.entry.auth === "oauth" && server.signedIn !== true;
             return ok({ kind: "mcp-server", id: name, status: "published", files: {}, gaps: NO_GAPS, url, needsCredential });
@@ -178,7 +181,7 @@ export function createFileCatalogEditor(service: CustomizationService): CatalogE
     const write = (draft: EditorDraft): ResultAsync<ItemView, CustomizationError> => {
         switch (draft.kind) {
             case "agent":
-                return service.writeAgentFile(draft.id, draft.files[`${draft.id}.md`] ?? "").andThen(() => agentView(draft.id));
+                return service.writeAgentFile(draft.id, draft.text).andThen(() => agentView(draft.id));
             case "skill": {
                 // The `SKILL.md` goes first: it makes a new skill, and each other file joins it.
                 const paths = Object.keys(draft.files).sort((a, b) => (a === "SKILL.md" ? -1 : b === "SKILL.md" ? 1 : a.localeCompare(b)));
@@ -199,7 +202,9 @@ export function createFileCatalogEditor(service: CustomizationService): CatalogE
                     .andThen(() => templateView(draft.id, undefined));
             }
             case "mcp-server":
-                return service.addMcp(draft.id, { type: "http", url: draft.url, approval: draft.approval }).andThen(() => mcpView(draft.id));
+                return service
+                    .addMcp(draft.id, { type: "http", url: draft.url, approval: draft.approval, auth: draft.auth, headers: draft.auth === "headers" ? draft.headers : {} })
+                    .andThen(() => mcpView(draft.id));
             default: {
                 const _exhaustive: never = draft;
                 return _exhaustive;
@@ -231,7 +236,7 @@ export function createFileCatalogEditor(service: CustomizationService): CatalogE
     };
 
     return {
-        targets: (_session, owner) => Promise.resolve([{ kind: "user", userId: owner.userId }]),
+        targets: () => Promise.resolve([{ kind: "user" }]),
         list: (_session, _target, kind) =>
             fromService(
                 kind === undefined
@@ -247,8 +252,12 @@ export function createFileCatalogEditor(service: CustomizationService): CatalogE
                     found.status === "draft" ? err({ reason: "invalid", text: `The ${item.kind} ${item.id} has gaps. Fix them first.` }) : ok(found),
                 ),
             ),
-        // The install has one library, thus there is no other library to copy from.
-        copy: () => Promise.resolve(err({ reason: "invalid", text: "Inflexa local has one library, thus a copy has no source." })),
+        // The install has one library, thus a copy is a clone of an agent under a new id, as `inflexa agent clone` makes.
+        copy: (_session, from, _to, id) => {
+            if (from.item.kind !== "agent") return Promise.resolve(err({ reason: "invalid", text: `Inflexa local has one library, thus it copies only an agent, not a ${from.item.kind}.` }));
+            if (id === undefined || id === from.item.id) return Promise.resolve(err({ reason: "conflict", text: "A copy in the one library of Inflexa local needs a new id." }));
+            return fromService(service.cloneAgent(from.item.id, id).andThen(() => agentView(id)));
+        },
         remove: (_session, _target, item) => {
             switch (item.kind) {
                 case "agent":

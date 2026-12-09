@@ -28,6 +28,7 @@ import {
     type CoreRuntime,
     type CoreWorkflowDeps,
     createSearxngEngine,
+    type AgentCatalog,
     type DataProfileTriggerDeps,
     type EmbeddingProvider,
     type ExecuteAnalysisInput,
@@ -106,7 +107,7 @@ import { clearAgentSwitch, createSwappableProvider, currentAgentModels, installA
 import { messageOf } from "../../lib/cause.ts";
 import { createFileCatalog } from "../customization/catalog.ts";
 import { createFileCatalogEditor } from "../customization/editor.ts";
-import { createCustomizationService, defaultCustomizationOpts } from "../customization/service.ts";
+import { createCustomizationService, customizationErrorMessage, defaultCustomizationOpts, readHostItem, type CustomizationService } from "../customization/service.ts";
 import { createCredentialReader, modelKeySourceOpts, readModelKeyAccount } from "../customization/credentials.ts";
 import { createMcpOAuthProvider, createMcpTokenStore } from "../customization/mcp_tokens.ts";
 
@@ -156,6 +157,10 @@ export type RunTriggerDeps = {
     readonly runLauncher: RunLauncher;
     /** Local run-authorization seam — mints/revokes the durable `RunSession` at the async edge. */
     readonly runAuthorizer: RunAuthorizer;
+    /** The one catalog of the install, which the launch snapshots into the setup of the run. */
+    readonly catalog: AgentCatalog;
+    /** The model of the step agents and of the run agent, which the setup of the run keeps. */
+    readonly model: string;
 };
 
 /** The booted runtime — everything the launch command needs to trigger and observe runs. */
@@ -552,6 +557,8 @@ export function bootHarnessRuntime(
          * runtime that no server holds binds none, because a grant would name a page that no route serves.
          */
         makeSessionPagePublisher?: MakeSessionPagePublisher;
+        /** The customization service of the host. The local server gives the one of its routes. Absent: a service of this runtime. */
+        customization?: CustomizationService;
     } = {},
 ): Promise<Result<HarnessRuntime, HarnessBootError>> {
     if (active) return Promise.resolve(ok(active));
@@ -562,6 +569,7 @@ export function bootHarnessRuntime(
         options.connection ?? resolveModelConnection(),
         options.efforts ?? resolveAgentEfforts(),
         options.makeSessionPagePublisher,
+        options.customization ?? createCustomizationService(defaultCustomizationOpts()),
     );
     booting = attempt;
     void attempt.finally(() => {
@@ -852,6 +860,7 @@ async function bootHarnessRuntimeOnce(
     connection: ResolvedModelConnection,
     efforts: Readonly<Record<AgentName, AgentEffort>>,
     makeSessionPagePublisher: MakeSessionPagePublisher | undefined,
+    customization: CustomizationService,
 ): Promise<Result<HarnessRuntime, HarnessBootError>> {
     const logger = harnessLogger("harness");
 
@@ -1431,6 +1440,16 @@ async function bootHarnessRuntimeOnce(
         const sessionPageOptions: { makeSessionPagePublisher?: MakeSessionPagePublisher } = {};
         if (makeSessionPagePublisher) sessionPageOptions.makeSessionPagePublisher = makeSessionPagePublisher;
 
+        // The agent catalog of the user: the agent files, the built-in and the custom skills, and the `agents`, `mcp`,
+        // `connectors`, and `credentials` blocks of the config, read again at each use.
+        const catalog = createFileCatalog({
+                builtinSkillsDir,
+                userSkillsDir: env.userSkillsDir,
+                agentsDir: env.agentsDir,
+                templatesDir: env.templatesDir,
+                credentials: createCredentialReader(),
+                mcpAuth: (server, url) => createMcpOAuthProvider({ server, url, store: createMcpTokenStore() }),
+            });
         // Hand the harness the resolved inputs and let it own the ordered boot
         // tail — validate skills → init state → assert the connection budget →
         // assemble the durable cohort → `beforeLaunch` → launch — plus the
@@ -1443,22 +1462,17 @@ async function bootHarnessRuntimeOnce(
             // The page-asset lookup rides on `core` for the same reason: one supply point for the whole
             // runtime. It is present in a release build only, where the extract above staged the bytes.
             core: {
-                // The agent catalog of the user: the agent files, the built-in and the custom skills, and the
-                // `agents`, `mcp`, `connectors`, and `credentials` blocks of the config, read again at each use.
                 // Inflexa local has one library, thus each owner of the harness reads the same catalog.
-                catalogs: singleCatalog(
-                    createFileCatalog({
-                        builtinSkillsDir,
-                        userSkillsDir: env.userSkillsDir,
-                        agentsDir: env.agentsDir,
-                        templatesDir: env.templatesDir,
-                        credentials: createCredentialReader(),
-                        mcpAuth: (server, url) => createMcpOAuthProvider({ server, url, store: createMcpTokenStore() }),
-                    }),
-                ),
+                catalogs: singleCatalog(catalog),
                 // The chat agent changes the setup of the user through the editor. The editor writes the same files
-                // as the commands and the routes, through one customization service.
-                customization: { editor: createFileCatalogEditor(createCustomizationService(defaultCustomizationOpts())) },
+                // as the commands and the routes, through the customization service of the routes. An import reads a
+                // path of the host as the import commands do, with an ask.
+                customization: {
+                    editor: createFileCatalogEditor(customization),
+                    hostItems: async (path) => (await readHostItem(path)).mapErr(customizationErrorMessage),
+                },
+                // A local install runs the MCP servers of its own person, thus a local (stdio) server is permitted.
+                mcp: { stdio: "allow" },
                 conversation,
                 workflows,
                 // The one backend client of the runtime. The harness builds its sandbox module over it: the leases,
@@ -1521,13 +1535,15 @@ async function bootHarnessRuntimeOnce(
             utility: utilityBackend,
             pool,
             askGateway: core.askGateway,
-            mcpServerFailures: () => core.mcpServerFailures(),
+            mcpServerFailures: () => core.mcpServerFailures.all(),
             triggerDeps: { pool, runAuthorizer, runLauncher, workflow: core.workflows.dataProfile },
             runTriggerDeps: {
                 pool,
                 executeAnalysis: core.workflows.executeAnalysis,
                 runLauncher,
                 runAuthorizer,
+                catalog,
+                model: sandboxModel,
             },
             agents: core.agents,
             approvePlan: core.approvePlan,

@@ -4,6 +4,7 @@ import { AnalysisPlanSchema, makeLocalAuth, RunDedupCollisionError, type CortexR
 
 import { buildRunSession } from "../../../../test_support/builders.ts";
 import { renderRunProgress, triggerAnalysisRun, type RunTriggerSeams, type TriggerAnalysisRunParams } from "../run.ts";
+import { testRunSetup } from "@inflexa-ai/harness/catalog/memory.js";
 
 // The run session the fake authorizer hands back — asserted by identity in the
 // happy-path input check. `triggerAnalysisRun` only forwards it into the workflow input.
@@ -49,6 +50,7 @@ const PARAMS: TriggerAnalysisRunParams = {
     planId: "pln-abc12345",
     planSummary: "Differential expression",
     plan: PLAN,
+    setup: testRunSetup(),
 };
 
 /** A `cortex_runs` row fixture; override the fields a test cares about. */

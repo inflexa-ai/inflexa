@@ -22,6 +22,8 @@ import { idleSetup } from "./setup.ts";
 import { createBrowserSessionStore } from "../server/browser_session.ts";
 import { present } from "../lib/present.ts";
 import { describeCause } from "../lib/cause.ts";
+import { createCustomizationService } from "../modules/customization/service.ts";
+import { customizationFixture } from "./customization.ts";
 
 /** A local server for a test, in this process, on a free port, with its own discovery file. */
 export type TestServer = {
@@ -83,6 +85,7 @@ export function idleAppDeps(token: string, over: Partial<AppDeps> = {}): AppDeps
         pageGrants: createPageGrantStore(),
         setup: idleSetup(),
         sessions: createBrowserSessionStore(),
+        customization: createCustomizationService(customizationFixture().opts),
         ...over,
     };
 }

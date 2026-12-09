@@ -19,6 +19,8 @@
 import { randomUUIDv7 } from "bun";
 import { intro, log, outro, spinner } from "@clack/prompts";
 import { ok, err, ResultAsync, type Result } from "neverthrow";
+import { resolveCatalog } from "@inflexa-ai/harness/catalog/resolve.js";
+import { snapshotOfRun, type RunSetupSnapshot } from "@inflexa-ai/harness/catalog/snapshot.js";
 import {
     insertRun,
     loadDataProfileStatus,
@@ -119,7 +121,25 @@ export type TriggerAnalysisRunParams = {
     /** Display summary (title or narrative slice) already derived by intake. */
     readonly planSummary: string;
     readonly plan: AnalysisPlan;
+    /** The setup of the run, as `runSetupOf` snapshots it at the launch. */
+    readonly setup: RunSetupSnapshot;
 };
+
+/**
+ * The setup of a run of `plan`, from the one catalog of the install: each executor of the plan and the run agent, with
+ * the model of the step agents. A step whose agent the catalog does not hold gets no setup, and the run fails it.
+ */
+export async function runSetupOf(deps: Pick<RunTriggerDeps, "catalog" | "model">, analysisId: string, plan: AnalysisPlan): Promise<RunSetupSnapshot> {
+    const owned = { owner: { kind: "analysis" as const, analysisId }, catalog: deps.catalog };
+    const resolved = await resolveCatalog(deps.catalog);
+    const executors = new Map(
+        plan.steps.flatMap((step) => {
+            const agent = resolved.agents.get(step.agent ?? "");
+            return agent === undefined ? [] : [[agent.id, agent] as const];
+        }),
+    );
+    return snapshotOfRun(owned, resolved, executors, plan.steps, { executor: deps.model, run: deps.model });
+}
 
 /** Outcome of a successful trigger: a fresh launch, or a join onto an already-active run. */
 export type TriggerAnalysisRunResult =
@@ -176,6 +196,7 @@ function buildExecuteAnalysisInput(params: TriggerAnalysisRunParams, runSession:
         request: plan.request,
         claims: plan.claims,
         agentByStepId: Object.fromEntries(plan.steps.map((s) => [s.id, s.agent ?? "unknown"])),
+        setup: params.setup,
         runSession,
     };
 }
@@ -526,6 +547,7 @@ export async function runAnalysis(flags: ContextFlags, planPath: string | undefi
             planId: intake.planId,
             planSummary: intake.planSummary,
             plan: intake.plan,
+            setup: await runSetupOf(runtime.runTriggerDeps, analysis.id, intake.plan),
         })
     ).match(
         (o) => o,

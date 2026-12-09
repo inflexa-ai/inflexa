@@ -645,7 +645,7 @@ export async function mcpAdd(name: string, command: readonly string[], flags: Mc
     if (flags.url !== undefined) {
         if (command.length > 0) fail("Give --url or a command, not both.");
         const headers = Object.fromEntries((flags.header ?? []).map((text) => keyValue("--header", text)));
-        entry = { type: "http", url: flags.url, headers, auth: flags.oauth === true ? "oauth" : undefined, ...common };
+        entry = { type: "http", url: flags.url, headers, auth: flags.oauth === true ? "oauth" : Object.keys(headers).length > 0 ? "headers" : "none", ...common };
     } else {
         const [executable, ...args] = command;
         if (executable === undefined) fail("Give --url <url>, or the command of the server after `--`.");

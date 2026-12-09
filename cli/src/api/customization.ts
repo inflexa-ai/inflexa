@@ -362,7 +362,8 @@ export type McpEntryView =
           type: "http";
           url: string;
           headers: Record<string, string>;
-          auth?: "oauth";
+          /** How the server authenticates: an OAuth sign-in, the headers, or nothing. */
+          auth: "oauth" | "headers" | "none";
           approval: "always" | "never";
           scriptable: boolean;
           enabled: boolean;

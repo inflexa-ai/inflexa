@@ -8,7 +8,7 @@ import { createFileCatalogEditor } from "../editor.ts";
 import { createCustomizationService } from "../service.ts";
 
 const session: CatalogSession = { identity: { user: "local" }, scope: { kind: "analysis", analysisId: "a1" }, auth: {} };
-const USER = { kind: "user", userId: "local" } as const;
+const USER = { kind: "user" } as const;
 
 let fixture: CustomizationFixture;
 
@@ -22,7 +22,7 @@ function editor() {
 
 describe("the catalog editor of Inflexa local", () => {
     test("gives only the personal library of the person", async () => {
-        expect(await editor().targets(session, { userId: "local", analysisId: "a1" })).toEqual([USER]);
+        expect(await editor().targets(session)).toEqual([USER]);
     });
 
     test("writes a skill draft, publishes it, and attaches it to an agent, in the files of the install", async () => {
@@ -42,7 +42,7 @@ describe("the catalog editor of Inflexa local", () => {
         expect(setup.agents.find((agent) => agent.id === "analyst")?.skills).toContain("plate-qc");
     });
 
-    test("refuses the publish of an agent draft with gaps, and a copy, because the install has one library", async () => {
+    test("refuses the publish of an agent draft with gaps, and the copy of a skill, because the install has one library", async () => {
         const catalogEditor = editor();
         const draft = parseCustomizationItem({
             kind: "agent",
@@ -56,6 +56,26 @@ describe("the catalog editor of Inflexa local", () => {
         expect(existsSync(join(fixture.agentsDir, "lab.md"))).toBe(true);
         expect((await catalogEditor.publish(session, USER, { kind: "agent", id: "lab" }))._unsafeUnwrapErr().reason).toBe("invalid");
         expect((await catalogEditor.copy(session, { target: USER, item: { kind: "skill", id: "x" } }, USER))._unsafeUnwrapErr().reason).toBe("invalid");
+    });
+
+    test("copies an agent under a new id as a clone, and refuses a copy under the same id", async () => {
+        const catalogEditor = editor();
+
+        const copied = (await catalogEditor.copy(session, { target: USER, item: { kind: "agent", id: "analyst" } }, USER, "lab-analyst"))._unsafeUnwrap();
+        const same = (await catalogEditor.copy(session, { target: USER, item: { kind: "agent", id: "analyst" } }, USER))._unsafeUnwrapErr();
+
+        expect(copied).toMatchObject({ kind: "agent", id: "lab-analyst" });
+        expect(existsSync(join(fixture.agentsDir, "lab-analyst.md"))).toBe(true);
+        expect(same.reason).toBe("conflict");
+    });
+
+    test("writes the auth and the headers of an MCP server into the config", async () => {
+        const catalogEditor = editor();
+        const draft = { kind: "mcp-server", id: "lims", url: "https://lims.example/mcp", approval: "always", auth: "headers", headers: { authorization: "Bearer ${cred:lims}" } } as const;
+
+        (await catalogEditor.writeDraft(session, USER, draft))._unsafeUnwrap();
+
+        expect(fixture.config.mcp?.lims).toMatchObject({ type: "http", auth: "headers", headers: { authorization: "Bearer ${cred:lims}" } });
     });
 
     test("names the reason of a refusal of the service", async () => {
