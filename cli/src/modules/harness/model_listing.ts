@@ -4,7 +4,7 @@ import { z } from "zod";
 import { env, resolveModelApiKey } from "../../lib/env.ts";
 import { trimTrailing, withoutSuffix } from "../../lib/text.ts";
 import { createCredentialSource, type Credential, type CredentialError } from "../../lib/credential.ts";
-import { readApiKey, checkModelAccess, byRecencyThenId, releaseTimeOf, type ChatSetupError, type ModelAccess } from "../proxy/models.ts";
+import { readApiKey, checkModelAccess, byRecencyThenId, isListableModelId, releaseTimeOf, type ChatSetupError, type ModelAccess } from "../proxy/models.ts";
 import { AGENT_EFFORTS, type ModelAuthConfig } from "../../lib/config.ts";
 import { modelKeySourceOpts } from "../customization/credentials.ts";
 import { resolveModelConnection, type AgentEffort, type DirectEndpoint, type ModelWireProtocol, type ResolvedModelConnection } from "./config.ts";
@@ -280,9 +280,10 @@ export async function listConnectionModels(
         const read = await readPage(pageUrl, headers, signal, timeoutMs, seams);
         if (read.isErr()) return err(read.error);
         const page = read.value.models;
+        const shown = page.data.filter((m) => isListableModelId(m.id));
         // An empty first page is no listing. An empty later page ends the listing with the models read so far.
-        if (page.data.length === 0 && entries.length === 0) return err({ type: "no_models", request: read.value.request });
-        for (const m of page.data) {
+        if (shown.length === 0 && entries.length === 0) return err({ type: "no_models", request: read.value.request });
+        for (const m of shown) {
             if (entries.length >= MAX_LISTED_MODELS) break;
             if (seen.has(m.id)) continue;
             seen.add(m.id);

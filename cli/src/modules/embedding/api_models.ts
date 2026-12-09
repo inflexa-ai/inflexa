@@ -15,6 +15,7 @@ import { err, ok, type Result } from "neverthrow";
 
 import { trimTrailing } from "../../lib/text.ts";
 import { messageOf } from "../../lib/cause.ts";
+import { isListableModelId } from "../proxy/models.ts";
 
 /** The OpenAI-compatible `/models` payload; only `id` is load-bearing for the picker. */
 const modelsSchema = z.object({ data: z.array(z.object({ id: z.string() })) });
@@ -89,7 +90,7 @@ export async function listEmbeddingModels(baseURL: string, apiKey: string, signa
     if (!parsed) return err({ type: "no_models" });
     const ids = parsed.data
         .map((m) => m.id)
-        .filter(isEmbeddingModelId)
+        .filter((id) => isListableModelId(id) && isEmbeddingModelId(id))
         .sort();
     if (ids.length === 0) return err({ type: "no_models" });
     return ok(ids);

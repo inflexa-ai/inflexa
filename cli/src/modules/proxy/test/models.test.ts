@@ -211,6 +211,22 @@ describe("listModelCandidates", () => {
         ]);
         expect(rankModelCandidates(candidates)).toEqual(["claude-new", "claude-mid", "claude-epoch", "claude-odd"]);
     });
+
+    test("drops each id that is not printable ASCII, and keeps a clean id as it was listed (scenario: A listed model id that is not printable is dropped)", async () => {
+        globalThis.fetch = fakeFetch(
+            respondWith(
+                JSON.stringify({
+                    data: [{ id: "claude-\u001b[2Jnew" }, { id: "claude-\u202eodd" }, { id: "claude-caf\u00e9" }, { id: "claude-sonnet-4-5" }],
+                }),
+            ),
+        );
+        expect((await listModelCandidates("sk-test"))._unsafeUnwrap()).toEqual([{ id: "claude-sonnet-4-5", created: undefined }]);
+    });
+
+    test("a listing with no printable id is no_models", async () => {
+        globalThis.fetch = fakeFetch(respondWith(JSON.stringify({ data: [{ id: "claude-\u009b31m" }] })));
+        expect((await listModelCandidates("sk-test"))._unsafeUnwrapErr()).toEqual({ type: "no_models" });
+    });
 });
 
 // `checkModelAccess` bounds the credential check to the proxy's unbilled count_tokens route; its three

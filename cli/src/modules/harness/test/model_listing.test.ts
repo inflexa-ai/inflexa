@@ -482,6 +482,30 @@ function datedResponse(models: { id: string; created?: unknown; created_at?: unk
     return new Response(JSON.stringify({ data: models, ...paging }));
 }
 
+describe("listConnectionModels — an id that a terminal cannot show as it is", () => {
+    const direct: ResolvedModelConnection = {
+        mode: "direct",
+        provider: "openai",
+        protocol: "openai-compatible",
+        baseURL: "https://llm-gateway.example.com/v1",
+        agents: {},
+    };
+
+    test("an id that is not printable ASCII is dropped, and a clean id is kept as it was listed (scenario: A listed model id that is not printable is dropped)", async () => {
+        const rec = recordingFetch(() => Promise.resolve(modelsResponse(["gpt-\u001b[2Jx", "gpt-\u202eodd", "gpt-5"])));
+        const listing = (await listConnectionModels(seamsFor({ connection: direct, modelApiKey: "sk", fetch: rec.fetch })))._unsafeUnwrap();
+        expect(listing.map((m) => m.id)).toEqual(["gpt-5"]);
+    });
+
+    test("a first page with no printable id is no_models", async () => {
+        const rec = recordingFetch(() => Promise.resolve(modelsResponse(["gpt-\u009b31m"])));
+        expect((await listConnectionModels(seamsFor({ connection: direct, modelApiKey: "sk", fetch: rec.fetch })))._unsafeUnwrapErr()).toEqual({
+            type: "no_models",
+            request: { method: "GET", path: "/v1/models", status: 200 },
+        });
+    });
+});
+
 describe("listConnectionModels — the release date and the newest-first order", () => {
     const cliproxy: ResolvedModelConnection = { mode: "cliproxy", provider: "anthropic", agents: {} };
     const sept21 = "2026-09-21T00:00:00.000Z";
