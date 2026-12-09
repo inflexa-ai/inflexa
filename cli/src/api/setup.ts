@@ -58,6 +58,8 @@ export type PostgresStepDone = {
     startedAt: string;
     /** When the step ended, as ISO 8601. */
     endedAt: string;
+    /** Only the step `images` gives it, when it pulled images of a known size: the sum of their sizes. */
+    bytes?: number;
 };
 
 /** The Postgres job of `POST /api/v1/setup/postgres`. A server process keeps its last job in memory. */
@@ -75,8 +77,8 @@ export type PostgresJob =
           done: PostgresStepDone[];
       };
 
-/** A known cause of a failed Postgres job. `port_in_use`: a different program holds a port that a container publishes. */
-export type PostgresJobReason = "port_in_use";
+/** A known cause of a failed Postgres job. `port_in_use`: a different program holds the Postgres port of the settings. */
+export type PostgresJobReason = { type: "port_in_use"; port: number };
 
 /** The Postgres stack of the setup. The 202 body of `POST /api/v1/setup/postgres`, and a part of `GET /api/v1/setup`. */
 export type PostgresSetup = {

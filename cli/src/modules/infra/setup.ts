@@ -3237,6 +3237,22 @@ function isPortInUse(output: string): boolean {
     return lowered.includes("port is already allocated") || lowered.includes("address already in use");
 }
 
+/**
+ * True when the output of the engine says that a different program holds the host port `port`. Docker and Podman with
+ * rootlessport name the loopback address that the compose file publishes, for example `127.0.0.1:8434`. Podman with
+ * pasta names `bind port 8434 (`. A container port, for example the `:5432` after the host port, is not a match.
+ */
+function holdsPort(output: string, port: number): boolean {
+    if (!isPortInUse(output)) return false;
+    if (output.includes(`bind port ${port} (`)) return true;
+    const published = `127.0.0.1:${port}`;
+    for (let at = output.indexOf(published); at !== -1; at = output.indexOf(published, at + 1)) {
+        const next = output.charAt(at + published.length);
+        if (next < "0" || next > "9") return true;
+    }
+    return false;
+}
+
 /** The last lines of the output of the login container that a failed login prints. The rest stays out of the terminal. */
 const LOGIN_OUTPUT_TAIL_LINES = 40;
 
@@ -4042,8 +4058,8 @@ export async function provisionPostgresStack(
     conn: PostgresConnection,
     opts: PostgresStackOpts,
 ): Promise<Result<void, PostgresStepFault>> {
-    const fault = (step: PostgresStackStep, message: string): Result<never, PostgresStepFault> =>
-        err({ step, message, reason: isPortInUse(message) ? "port_in_use" : null });
+    const fault = (step: PostgresStackStep, message: string, reason: PostgresJobReason | null = null): Result<never, PostgresStepFault> =>
+        err({ step, message, reason });
     opts.onStep("compose_file");
     if (!(await composeAvailable(rt))) return fault("compose_file", composeMissingMessage(rt));
     const written = writeComposeFile(conn, mode);
@@ -4059,7 +4075,7 @@ export async function provisionPostgresStack(
 
     opts.onStep("containers");
     const up = await composeUp(rt, mode);
-    if (up.isErr()) return fault("containers", up.error.message);
+    if (up.isErr()) return fault("containers", up.error.message, holdsPort(up.error.message, conn.port) ? { type: "port_in_use", port: conn.port } : null);
 
     opts.onStep("database");
     const { provisionPostgres } = await import("./postgres.ts");
