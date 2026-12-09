@@ -1,6 +1,14 @@
 import { describe, expect, test } from "bun:test";
 
-import { agentIdOf, checkAgentFile, convertForeignAgent, mcpServerOfToolName, renderAgentFile, type AgentFileGap, type KnownReferences } from "../agent-files.js";
+import {
+    agentIdOf,
+    checkAgentFile,
+    convertForeignAgent,
+    mcpServerOfToolName,
+    renderAgentFile,
+    type AgentFileGap,
+    type KnownReferences,
+} from "../agent-files.js";
 import type { CustomAgent } from "../types.js";
 
 const known: KnownReferences = {

@@ -553,7 +553,8 @@ function makeDeps(opts: {
         threadWrites: [],
     };
 
-    const deps: ExecuteAnalysisDeps = { catalogs: singleCatalog(createInMemoryCatalog()),
+    const deps: ExecuteAnalysisDeps = {
+        catalogs: singleCatalog(createInMemoryCatalog()),
         pool: opts.pool.pool,
         provider: unusedChatProvider(),
         embedding: { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [0, 0, 0])) },
@@ -623,7 +624,8 @@ const STEP_AGENT = { agentId: "agent-x", name: "Analyst", promptHash: "sha256:te
 
 function input(steps: Array<{ id: string; depends_on?: readonly string[] }>, synthesisEnabled?: boolean): ExecuteAnalysisInput {
     const ids = steps.map((s) => s.id);
-    return { setup: testRunSetup(["agent-x"]),
+    return {
+        setup: testRunSetup(["agent-x"]),
         analysisId: "a1",
         planId: "p1",
         planSummary: "test plan",

@@ -340,25 +340,28 @@ function stepServices(tools: readonly Tool[] = [], prompt = STEP_AGENT_PROMPT): 
     return {
         catalogs: singleCatalog(
             createInMemoryCatalog({
-            agents: [
-                {
-                    kind: "custom",
-                    enabled: true,
-                    definition: {
-                        id: USAGE_AGENT_ID,
-                        name: "Step agent",
-                        role: "executor",
-                        description: "A test step agent.",
-                        prompt,
-                        connectors: [],
-                        mcp: [TEST_TOOLS_SERVER],
-                        skills: [],
+                agents: [
+                    {
+                        kind: "custom",
+                        enabled: true,
+                        definition: {
+                            id: USAGE_AGENT_ID,
+                            name: "Step agent",
+                            role: "executor",
+                            description: "A test step agent.",
+                            prompt,
+                            connectors: [],
+                            mcp: [TEST_TOOLS_SERVER],
+                            skills: [],
+                        },
                     },
-                },
-            ],
-            mcpServers: [{ name: TEST_TOOLS_SERVER, transport: { kind: "stdio", command: "unused", args: [], env: {} }, approval: "never", scriptable: false }],
-        })),
-        connectorBase: { githubClone: TEST_CONNECTOR_BASE.githubClone,},
+                ],
+                mcpServers: [
+                    { name: TEST_TOOLS_SERVER, transport: { kind: "stdio", command: "unused", args: [], env: {} }, approval: "never", scriptable: false },
+                ],
+            }),
+        ),
+        connectorBase: { githubClone: TEST_CONNECTOR_BASE.githubClone },
         mcp: { toolsFor: () => Promise.resolve({ direct: tools, script: [], unavailable: [] }) },
     };
 }

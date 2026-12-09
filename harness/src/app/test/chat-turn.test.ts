@@ -111,13 +111,7 @@ function contentText(content: unknown): string {
 describe("prepareChatTurn", () => {
     it("returns not_found when the thread is owned by a different analysis", async () => {
         const store = createThreadStore(pool);
-        (
-            await store.createThread({ userId: "user-001",
-                threadId: "t1",
-                analysisId: ANALYSIS_B,
-                title: "Owned by B",
-            })
-        )._unsafeUnwrap();
+        (await store.createThread({ userId: "user-001", threadId: "t1", analysisId: ANALYSIS_B, title: "Owned by B" }))._unsafeUnwrap();
 
         const result = await prepareChatTurn({ pool }, { analysisId: ANALYSIS_A, threadId: "t1", userInput: "hello" }, PERSON);
 
@@ -149,7 +143,8 @@ describe("prepareChatTurn", () => {
                 analysisId: ANALYSIS_A,
                 threadId: "t-new",
                 userInput: "run a differential expression analysis please",
-            }, PERSON,
+            },
+            PERSON,
         );
 
         expect(result.kind).toBe("ok");
@@ -175,13 +170,7 @@ describe("prepareChatTurn", () => {
 
     it("leaves an existing non-empty title unchanged", async () => {
         const store = createThreadStore(pool);
-        (
-            await store.createThread({ userId: "user-001",
-                threadId: "t-titled",
-                analysisId: ANALYSIS_A,
-                title: "My Existing Title",
-            })
-        )._unsafeUnwrap();
+        (await store.createThread({ userId: "user-001", threadId: "t-titled", analysisId: ANALYSIS_A, title: "My Existing Title" }))._unsafeUnwrap();
 
         const result = await prepareChatTurn(
             { pool },
@@ -189,7 +178,8 @@ describe("prepareChatTurn", () => {
                 analysisId: ANALYSIS_A,
                 threadId: "t-titled",
                 userInput: "a brand new message that would derive a different title",
-            }, PERSON,
+            },
+            PERSON,
         );
 
         expect(result.kind).toBe("ok");
@@ -242,13 +232,7 @@ describe("prepareChatTurn", () => {
 
     it("carries the stored conversation type on an existing thread", async () => {
         const store = createThreadStore(pool);
-        (
-            await store.createThread({ userId: "user-001",
-                threadId: "t-conv",
-                analysisId: ANALYSIS_A,
-                title: "A conversation",
-            })
-        )._unsafeUnwrap();
+        (await store.createThread({ userId: "user-001", threadId: "t-conv", analysisId: ANALYSIS_A, title: "A conversation" }))._unsafeUnwrap();
 
         const result = await prepareChatTurn({ pool }, { analysisId: ANALYSIS_A, threadId: "t-conv", userInput: "hello" }, PERSON);
 
@@ -273,12 +257,7 @@ describe("prepareChatTurn", () => {
     it("carries the stored report type on a report thread", async () => {
         // No production path creates a report thread yet — write one directly.
         (
-            await createThreadStore(pool).createThread({ userId: "user-001",
-                threadId: "t-report",
-                analysisId: ANALYSIS_A,
-                title: "A report",
-                type: "report",
-            })
+            await createThreadStore(pool).createThread({ userId: "user-001", threadId: "t-report", analysisId: ANALYSIS_A, title: "A report", type: "report" })
         )._unsafeUnwrap();
 
         const result = await prepareChatTurn({ pool }, { analysisId: ANALYSIS_A, threadId: "t-report", userInput: "hello" }, PERSON);
@@ -291,7 +270,8 @@ describe("prepareChatTurn", () => {
     it("assembles no working-memory render on a report thread", async () => {
         (await createWorkingMemory(pool).updateSection(ANALYSIS_A, "goal", { text: "Find the driver genes." }))._unsafeUnwrap();
         (
-            await createThreadStore(pool).createThread({ userId: "user-001",
+            await createThreadStore(pool).createThread({
+                userId: "user-001",
                 threadId: "t-report-tail",
                 analysisId: ANALYSIS_A,
                 title: "A report",
@@ -316,7 +296,8 @@ describe("prepareChatTurn", () => {
 
         const result = await prepareChatTurn(
             { pool, provenance: { emitSessionEvent: (event) => events.push(event) } },
-            { analysisId: ANALYSIS_A, threadId: "t-observed", userInput: "hello" }, PERSON,
+            { analysisId: ANALYSIS_A, threadId: "t-observed", userInput: "hello" },
+            PERSON,
         );
 
         expect(result.kind).toBe("ok");
@@ -325,11 +306,14 @@ describe("prepareChatTurn", () => {
 
     it("emits nothing on a turn over a thread that the store already holds", async () => {
         const events: SessionProvenanceEvent[] = [];
-        (await createThreadStore(pool).createThread({ userId: "user-001", threadId: "t-already", analysisId: ANALYSIS_A, title: "Already here" }))._unsafeUnwrap();
+        (
+            await createThreadStore(pool).createThread({ userId: "user-001", threadId: "t-already", analysisId: ANALYSIS_A, title: "Already here" })
+        )._unsafeUnwrap();
 
         const result = await prepareChatTurn(
             { pool, provenance: { emitSessionEvent: (event) => events.push(event) } },
-            { analysisId: ANALYSIS_A, threadId: "t-already", userInput: "hello again" }, PERSON,
+            { analysisId: ANALYSIS_A, threadId: "t-already", userInput: "hello again" },
+            PERSON,
         );
 
         expect(result.kind).toBe("ok");
@@ -344,7 +328,8 @@ describe("prepareChatTurn", () => {
 
         const result = await prepareChatTurn(
             { pool, provenance: { emitSessionEvent: (event) => events.push(event) } },
-            { analysisId: ANALYSIS_A, threadId: "t-archived", userInput: "hello again" }, PERSON,
+            { analysisId: ANALYSIS_A, threadId: "t-archived", userInput: "hello again" },
+            PERSON,
         );
 
         expect(result).toEqual({ kind: "not_found" });
@@ -366,7 +351,8 @@ describe("prepareChatTurn", () => {
 
         const result = await prepareChatTurn(
             { pool, provenance: { emitSessionEvent: (event) => events.push(event) } },
-            { analysisId: ANALYSIS_A, threadId: "t-archived-b", userInput: "hello" }, PERSON,
+            { analysisId: ANALYSIS_A, threadId: "t-archived-b", userInput: "hello" },
+            PERSON,
         );
 
         expect(result).toEqual({ kind: "not_found" });
@@ -401,11 +387,14 @@ describe("prepareChatTurn", () => {
 
     it("emits nothing for a thread that another analysis owns", async () => {
         const events: SessionProvenanceEvent[] = [];
-        (await createThreadStore(pool).createThread({ userId: "user-001", threadId: "t-foreign", analysisId: ANALYSIS_B, title: "Owned by B" }))._unsafeUnwrap();
+        (
+            await createThreadStore(pool).createThread({ userId: "user-001", threadId: "t-foreign", analysisId: ANALYSIS_B, title: "Owned by B" })
+        )._unsafeUnwrap();
 
         const result = await prepareChatTurn(
             { pool, provenance: { emitSessionEvent: (event) => events.push(event) } },
-            { analysisId: ANALYSIS_A, threadId: "t-foreign", userInput: "hello" }, PERSON,
+            { analysisId: ANALYSIS_A, threadId: "t-foreign", userInput: "hello" },
+            PERSON,
         );
 
         expect(result.kind).toBe("not_found");
@@ -415,11 +404,7 @@ describe("prepareChatTurn", () => {
     it("assembles the working-memory render on a conversation thread", async () => {
         (await createWorkingMemory(pool).updateSection(ANALYSIS_A, "goal", { text: "Find the driver genes." }))._unsafeUnwrap();
         (
-            await createThreadStore(pool).createThread({ userId: "user-001",
-                threadId: "t-conv-tail",
-                analysisId: ANALYSIS_A,
-                title: "A conversation",
-            })
+            await createThreadStore(pool).createThread({ userId: "user-001", threadId: "t-conv-tail", analysisId: ANALYSIS_A, title: "A conversation" })
         )._unsafeUnwrap();
 
         const result = await prepareChatTurn({ pool }, { analysisId: ANALYSIS_A, threadId: "t-conv-tail", userInput: "draft the summary" }, PERSON);
@@ -1071,7 +1056,9 @@ describe("the run of a chat turn", () => {
     });
 
     it("writes no row and no record when the resolver refuses the thread type", async () => {
-        (await createThreadStore(pool).createThread({ userId: "user-001", threadId: THREAD, analysisId: ANALYSIS_A, title: "A report", type: "report" }))._unsafeUnwrap();
+        (
+            await createThreadStore(pool).createThread({ userId: "user-001", threadId: THREAD, analysisId: ANALYSIS_A, title: "A report", type: "report" })
+        )._unsafeUnwrap();
         const model = scriptedModel([]);
 
         const result = await runInProcessTurn(depsFor(resolverFor(agentWith([echoTool()])), model), params());
@@ -1111,7 +1098,9 @@ describe("the run of a chat turn", () => {
     });
 
     it("opens a report thread with the report agent, and runs it under the provenance of that agent", async () => {
-        (await createThreadStore(pool).createThread({ userId: "user-001", threadId: THREAD, analysisId: ANALYSIS_A, title: "A report", type: "report" }))._unsafeUnwrap();
+        (
+            await createThreadStore(pool).createThread({ userId: "user-001", threadId: THREAD, analysisId: ANALYSIS_A, title: "A report", type: "report" })
+        )._unsafeUnwrap();
         const { usageRecorder, records } = recordingUsage();
         const report: AgentDefinition = { ...agentWith([echoTool()]), id: "report-session-agent" };
         const agents: ThreadAgentResolver = { forThread: (type) => ok(fixedTurnAgent(type === "report" ? report : agentWith([echoTool()]))) };
@@ -1151,7 +1140,11 @@ describe("the run of a chat turn", () => {
         (await createThreadStore(pool).createThread({ threadId: THREAD, analysisId: ANALYSIS_A, title: "Of u-owner", userId: "u-owner" }))._unsafeUnwrap();
 
         const { provenance: _provenance, ...session } = makeSession({ user: "u-other", scope: { kind: "analysis", analysisId: ANALYSIS_A, threadId: THREAD } });
-        const opened = await openInProcessTurn(depsFor(resolverFor(agentWith([echoTool()])), scriptedModel([])), { analysisId: ANALYSIS_A, threadId: THREAD, userInput: "hi" }, session);
+        const opened = await openInProcessTurn(
+            depsFor(resolverFor(agentWith([echoTool()])), scriptedModel([])),
+            { analysisId: ANALYSIS_A, threadId: THREAD, userInput: "hi" },
+            session,
+        );
 
         expect(opened).toEqual({ kind: "not_thread_owner" });
         expect(await storedRows()).toEqual([]);

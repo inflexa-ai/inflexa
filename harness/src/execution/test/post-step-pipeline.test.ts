@@ -59,7 +59,8 @@ function makePostCtx(analysisId: string): PostStepContext {
     // The vector-index stage reads only `input.{analysisId,runId,stepId,agentId}`
     // and `session`; the remaining `SandboxStepInput` fields, the agent, and the
     // file-metadata cell never reach it.
-    const input: SandboxStepInput = { setup: testStepSetup(),
+    const input: SandboxStepInput = {
+        setup: testStepSetup(),
         analysisId,
         runId: RUN_ID,
         stepId: STEP_ID,

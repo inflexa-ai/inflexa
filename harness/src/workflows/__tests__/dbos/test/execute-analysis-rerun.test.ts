@@ -119,7 +119,8 @@ beforeAll(async () => {
     tool = createExecuteAnalysisTool(
         {
             pool: rig.pool,
-            services, runModels: TEST_RUN_MODELS,
+            services,
+            runModels: TEST_RUN_MODELS,
             executeAnalysisWorkflow: runWorkflow,
             runAuthorizer: createLocalRunAuthorizer(),
             runLauncher: createDbosRunLauncher({ pool: rig.pool }),

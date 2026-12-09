@@ -42,7 +42,9 @@ describe("the migration that gives each thread an owner", () => {
         await thread("child-of-report", "report");
         await thread("busy", null, "u-busy");
 
-        const db = new Kysely<unknown>({ dialect: new PostgresDialect({ pool: { connect: () => pool.connect(), end: () => Promise.resolve(), options: pool.options } }) });
+        const db = new Kysely<unknown>({
+            dialect: new PostgresDialect({ pool: { connect: () => pool.connect(), end: () => Promise.resolve(), options: pool.options } }),
+        });
         try {
             await giveEachThreadAnOwner.up(db);
         } finally {
@@ -59,7 +61,9 @@ describe("the migration that gives each thread an owner", () => {
     it("stops with the id of each thread that no source names, and leaves the column nullable", async () => {
         await thread("orphan");
 
-        const db = new Kysely<unknown>({ dialect: new PostgresDialect({ pool: { connect: () => pool.connect(), end: () => Promise.resolve(), options: pool.options } }) });
+        const db = new Kysely<unknown>({
+            dialect: new PostgresDialect({ pool: { connect: () => pool.connect(), end: () => Promise.resolve(), options: pool.options } }),
+        });
         try {
             await expect(giveEachThreadAnOwner.up(db)).rejects.toThrow("1 threads have no source that names an owner: orphan.");
         } finally {

@@ -203,12 +203,7 @@ export function createDrugGeneInteractionsTool(deps: { drugbankApiKey: Credentia
                     ? runSource<ProjectedDrug>("drugbank", async () => {
                           const drugbankApiKey = await deps.drugbankApiKey();
                           if (drugbankApiKey === undefined || drugbankApiKey.length === 0) throw new Error("DRUGBANK_API_KEY is not configured");
-                          const drugs = await searchDrugbank(
-                              drugbankApiKey,
-                              presentFirst(inputs, "the first input"),
-                              isGeneSide ? "target" : "drug",
-                              limit,
-                          );
+                          const drugs = await searchDrugbank(drugbankApiKey, presentFirst(inputs, "the first input"), isGeneSide ? "target" : "drug", limit);
                           return drugs.map((d) => projectDrug(d, input.includeDrugRecord ?? false));
                       })
                     : null,

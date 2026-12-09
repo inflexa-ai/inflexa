@@ -82,7 +82,8 @@ function makeAgentDeps(
         resolveWorkspaceRoot: (id: string) => Promise.resolve(join("/sessions", id)),
         runAuthorizer: createLocalRunAuthorizer(),
         runLauncher: refuseRunLauncher,
-        chrome: {}, runModels: TEST_RUN_MODELS,
+        chrome: {},
+        runModels: TEST_RUN_MODELS,
         services: testCatalogServices(catalog, { citationResolver: unusedCitationResolver, toolOutputStore, webSearch }),
         hostTools,
         toolOutputStore,
@@ -422,7 +423,17 @@ describe("the customization tools of the chat agent", () => {
     const unused = (): never => {
         throw new Error("the build called the editor");
     };
-    const editor: CatalogEditor = { targets: unused, list: unused, read: unused, writeDraft: unused, publish: unused, copy: unused, remove: unused, editSetup: unused, setupLink: unused };
+    const editor: CatalogEditor = {
+        targets: unused,
+        list: unused,
+        read: unused,
+        writeDraft: unused,
+        publish: unused,
+        copy: unused,
+        remove: unused,
+        editSetup: unused,
+        setupLink: unused,
+    };
     const idsOf = async (deps: ConversationAgentDeps) => (await createConversationAgent(deps).forTurn(testTurnScope())).tools.map((tool) => tool.id);
 
     test("come with an editor and a policy that permits self-customization", async () => {

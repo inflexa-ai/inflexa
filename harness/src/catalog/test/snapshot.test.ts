@@ -1,7 +1,14 @@
 import { describe, expect, it } from "bun:test";
 
 import { catalogOf, equipAttachments, type CatalogServices } from "../equip.js";
-import { createInMemoryCatalog, createInMemorySkillStore, createInMemoryTemplateCatalog, TEST_RUN_MODELS, testCatalogSession, testCatalogServices } from "../memory.js";
+import {
+    createInMemoryCatalog,
+    createInMemorySkillStore,
+    createInMemoryTemplateCatalog,
+    TEST_RUN_MODELS,
+    testCatalogSession,
+    testCatalogServices,
+} from "../memory.js";
 import { resolveCatalog } from "../resolve.js";
 import { agentSnapshotOf, pinnedCatalog, snapshotOfRun, type RunSetupSnapshot } from "../snapshot.js";
 import type { TemplateCatalog } from "../templates.js";
@@ -60,7 +67,9 @@ async function stepEquipment(catalog: AgentCatalog, run: RunSetupSnapshot) {
 
 describe("the snapshot of a run", () => {
     it("holds the agent, its attachments, and its model, and no MCP server, no connector setting, and no header value", async () => {
-        const run = await launchSnapshot(createInMemoryCatalog({ agents: [LAB_ANALYST], mcpServers: [LIMS], skills: createInMemorySkillStore([{ name: "qc", description: "QC." }]) }));
+        const run = await launchSnapshot(
+            createInMemoryCatalog({ agents: [LAB_ANALYST], mcpServers: [LIMS], skills: createInMemorySkillStore([{ name: "qc", description: "QC." }]) }),
+        );
 
         expect(run.agents["lab-analyst"]?.attachments).toEqual({ connectors: ["pubmed"], mcp: ["lims"], skills: ["qc"] });
         expect(run.agents["lab-analyst"]?.model).toBe("step-model");
@@ -71,7 +80,9 @@ describe("the snapshot of a run", () => {
     });
 
     it("keeps an unversioned skill out of the pinned skills", async () => {
-        const run = await launchSnapshot(createInMemoryCatalog({ agents: [LAB_ANALYST], skills: createInMemorySkillStore([{ name: "qc", description: "QC." }]) }));
+        const run = await launchSnapshot(
+            createInMemoryCatalog({ agents: [LAB_ANALYST], skills: createInMemorySkillStore([{ name: "qc", description: "QC." }]) }),
+        );
         expect(run.agents["lab-analyst"]?.skills).toEqual({});
     });
 
@@ -88,7 +99,10 @@ describe("a build from the snapshot", () => {
         const run = await launchSnapshot(createInMemoryCatalog({ agents: [LAB_ANALYST], mcpServers: [LIMS] }));
         const removed = await stepEquipment(createInMemoryCatalog({ agents: [LAB_ANALYST] }), run);
         const moved = await stepEquipment(
-            createInMemoryCatalog({ agents: [LAB_ANALYST], mcpServers: [{ ...LIMS, transport: { kind: "http", url: "https://other.example/mcp", headers: {} } }] }),
+            createInMemoryCatalog({
+                agents: [LAB_ANALYST],
+                mcpServers: [{ ...LIMS, transport: { kind: "http", url: "https://other.example/mcp", headers: {} } }],
+            }),
             run,
         );
         expect(removed.pinned.resolved.mcpServers.has("lims")).toBe(false);
@@ -134,7 +148,13 @@ describe("a build from the snapshot", () => {
             },
         };
         const catalog = createInMemoryCatalog({ agents: [LAB_ANALYST], templates });
-        const run = await snapshotOfRun({ owner: { kind: "analysis", analysisId: "a1" }, catalog }, await resolveCatalog(catalog), new Map(), [{ template: "custom/my-de@1" }], TEST_RUN_MODELS);
+        const run = await snapshotOfRun(
+            { owner: { kind: "analysis", analysisId: "a1" }, catalog },
+            await resolveCatalog(catalog),
+            new Map(),
+            [{ template: "custom/my-de@1" }],
+            TEST_RUN_MODELS,
+        );
         expect(run.templates).toEqual({ "custom/my-de@1": "tv-1" });
 
         const { pinned } = await stepEquipment(catalog, run);
@@ -144,7 +164,13 @@ describe("a build from the snapshot", () => {
 
     it("reads a template that the host does not version at its current files", async () => {
         const catalog = createInMemoryCatalog({ agents: [LAB_ANALYST], templates: createInMemoryTemplateCatalog([]) });
-        const run = await snapshotOfRun({ owner: { kind: "analysis", analysisId: "a1" }, catalog }, await resolveCatalog(catalog), new Map(), [{ template: "custom/my-de@1" }], TEST_RUN_MODELS);
+        const run = await snapshotOfRun(
+            { owner: { kind: "analysis", analysisId: "a1" }, catalog },
+            await resolveCatalog(catalog),
+            new Map(),
+            [{ template: "custom/my-de@1" }],
+            TEST_RUN_MODELS,
+        );
         expect(run.templates).toEqual({});
     });
 });

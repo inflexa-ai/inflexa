@@ -73,7 +73,12 @@ describe("an AuthProvider of the host", () => {
         connections = createMcpConnections();
         const catalog = createInMemoryCatalog({
             mcpServers: [
-                { name: "remote", transport: { kind: "http", url: fixture.url, headers: {}, auth: { token: () => Promise.resolve(token) } }, approval: "never", scriptable: false },
+                {
+                    name: "remote",
+                    transport: { kind: "http", url: fixture.url, headers: {}, auth: { token: () => Promise.resolve(token) } },
+                    approval: "never",
+                    scriptable: false,
+                },
             ],
         });
         const tools = await connections.toolsFor(["remote"], await resolveCatalog(catalog), OWNER);
@@ -96,7 +101,9 @@ describe("an AuthProvider of the host", () => {
         });
         const tools = await connections.toolsFor(["remote"], await resolveCatalog(catalog), OWNER);
         expect(tools.direct).toEqual([]);
-        expect(tools.unavailable).toMatchObject([{ server: "remote", reason: "sign-in necessary", target: fixture.url, signIn: { target: { kind: "mcp", url: fixture.url } } }]);
+        expect(tools.unavailable).toMatchObject([
+            { server: "remote", reason: "sign-in necessary", target: fixture.url, signIn: { target: { kind: "mcp", url: fixture.url } } },
+        ]);
     });
 
     it("gives the reason sign-in necessary when the server refuses a request with no token", async () => {
@@ -104,7 +111,12 @@ describe("an AuthProvider of the host", () => {
         connections = createMcpConnections();
         const catalog = createInMemoryCatalog({
             mcpServers: [
-                { name: "remote", transport: { kind: "http", url: fixture.url, headers: {}, auth: { token: () => Promise.resolve(undefined) } }, approval: "never", scriptable: false },
+                {
+                    name: "remote",
+                    transport: { kind: "http", url: fixture.url, headers: {}, auth: { token: () => Promise.resolve(undefined) } },
+                    approval: "never",
+                    scriptable: false,
+                },
             ],
         });
         const tools = await connections.toolsFor(["remote"], await resolveCatalog(catalog), OWNER);

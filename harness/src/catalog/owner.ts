@@ -23,7 +23,9 @@ export function isUserRole(role: AgentRole): boolean {
 export function ownerOf(role: AgentRole, session: CatalogSession): CatalogOwner {
     if (isUserRole(role)) return { kind: "user", userId: session.identity.user, analysisId: session.scope.analysisId } satisfies UserOwner;
     const runId = session.runFrame?.runId;
-    return (runId === undefined ? { kind: "analysis", analysisId: session.scope.analysisId } : { kind: "analysis", analysisId: session.scope.analysisId, runId }) satisfies AnalysisOwner;
+    return (
+        runId === undefined ? { kind: "analysis", analysisId: session.scope.analysisId } : { kind: "analysis", analysisId: session.scope.analysisId, runId }
+    ) satisfies AnalysisOwner;
 }
 
 /** The key of the credentials of an owner: the person, or the analysis. A connection of one key never serves another. */

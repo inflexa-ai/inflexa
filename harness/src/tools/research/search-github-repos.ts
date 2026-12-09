@@ -93,7 +93,9 @@ const SearchGithubReposInputSchema = z.object({
     limit: z.number().int().min(1).max(20).default(10).describe("Maximum results (1–20, default 10)."),
 });
 
-export function createSearchGithubReposTool(deps: { githubToken: CredentialRead }): Tool<z.infer<typeof SearchGithubReposInputSchema>, SearchGithubReposOutput> {
+export function createSearchGithubReposTool(deps: {
+    githubToken: CredentialRead;
+}): Tool<z.infer<typeof SearchGithubReposInputSchema>, SearchGithubReposOutput> {
     return defineTool({
         id: "search_github_repos",
         concurrent: true,

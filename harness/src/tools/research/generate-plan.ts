@@ -49,7 +49,15 @@ import type { Pool } from "pg";
 import { z } from "zod";
 
 import { formatAgentCatalog, plannerCatalogOf, type PlannerAgentMeta } from "../../agents/sandbox-catalog.js";
-import { attachesKnowledge, catalogOf, requiredRoleSetup, resolveOwned, type AgentEquipment, type CatalogServices, type OwnedCatalog } from "../../catalog/equip.js";
+import {
+    attachesKnowledge,
+    catalogOf,
+    requiredRoleSetup,
+    resolveOwned,
+    type AgentEquipment,
+    type CatalogServices,
+    type OwnedCatalog,
+} from "../../catalog/equip.js";
 import { ownerOf } from "../../catalog/owner.js";
 import type { TemplateCatalog } from "../../catalog/templates.js";
 import { createSkillTools } from "../sandbox/skills.js";
@@ -1702,7 +1710,12 @@ export function createPlannerRole(deps: GeneratePlanDeps, registerSubAgent: SubA
             // definitions are identical across invocations, thus the request prefix
             // that the cache keys on does not move.
             const instanceTools = turn?.tools ?? [];
-            const { agent: planner, searchTools, terminal, claimViews } = plannerOfInvocation(
+            const {
+                agent: planner,
+                searchTools,
+                terminal,
+                claimViews,
+            } = plannerOfInvocation(
                 deps,
                 logger,
                 await plannerSetupOf(deps.services, catalogOf(deps.services, ownerOf("planner", ctx.session), ctx.session)),
