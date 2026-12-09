@@ -29,20 +29,19 @@ const ACTIVATION_STYLE = `
   --primary-foreground: oklch(1 0 0);
   --secondary: oklch(0.955 0.003 84.6);
   --inflexa-secondary-hover: oklch(0.918 0.005 75.7);
-  --secondary-foreground: oklch(0.372 0.039 257.3);
   --inflexa-text-secondary: oklch(0.372 0.039 257.3);
   --muted-foreground: oklch(0.49 0.041 257.4);
   --border: oklch(0.929 0.013 255.5);
-  --input: oklch(0.654 0.02 252.9);
+  --inflexa-border-emphasis: oklch(0.711 0.035 256.8);
+  --inflexa-surface-3: oklch(0.926 0.005 78.3);
   --ring: oklch(0.345 0.189 271.8);
   --destructive: oklch(0.487 0.198 27.3);
-  --inflexa-tint-destructive-medium: oklch(0.94 0.02 13.6);
-  --inflexa-text-warning: oklch(0.43 0.09 75.83);
+  --inflexa-tint-destructive: oklch(0.966 0.016 11.8);
+  --inflexa-status-success: oklch(0.61 0.17 149.2);
+  --inflexa-status-warning: oklch(0.66 0.1385 75.83);
   --inflexa-tint-warning: oklch(0.952 0.027 85.9);
-  --inflexa-code-ground: var(--secondary);
-  --inflexa-code-ink: oklch(0.254 0.011 254);
   --inflexa-shadow-xs: 0 1px 2px oklch(0 0 0 / 0.03);
-  --inflexa-shadow-lg: 0 8px 24px oklch(0 0 0 / 0.08);
+  --inflexa-shadow-md: 0 4px 12px oklch(0 0 0 / 0.06);
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -54,20 +53,19 @@ const ACTIVATION_STYLE = `
     --primary-foreground: oklch(0.175 0.014 270);
     --secondary: oklch(0.255 0.016 270);
     --inflexa-secondary-hover: oklch(0.289 0.016 270);
-    --secondary-foreground: oklch(0.85 0.008 270);
     --inflexa-text-secondary: oklch(0.88 0.006 270);
     --muted-foreground: oklch(0.695 0.015 270);
     --border: oklch(0.335 0.016 270);
-    --input: oklch(0.52 0.016 270);
+    --inflexa-border-emphasis: oklch(0.42 0.018 270);
+    --inflexa-surface-3: oklch(0.32 0.016 270);
     --ring: oklch(0.77 0.116 272);
     --destructive: oklch(0.725 0.17 25.331);
-    --inflexa-tint-destructive-medium: oklch(0.269 0.02 344.2);
-    --inflexa-text-warning: oklch(0.75 0.14 60);
+    --inflexa-tint-destructive: oklch(0.269 0.02 344.2);
+    --inflexa-status-success: oklch(0.65 0.16 155);
+    --inflexa-status-warning: oklch(0.75 0.14 60);
     --inflexa-tint-warning: oklch(0.298 0.017 45);
-    --inflexa-code-ground: oklch(0.271 0.015 256.8);
-    --inflexa-code-ink: oklch(0.783 0.023 248.1);
     --inflexa-shadow-xs: 0 1px 2px oklch(0 0 0 / 0.25);
-    --inflexa-shadow-lg: 0 8px 24px oklch(0 0 0 / 0.5);
+    --inflexa-shadow-md: 0 4px 12px oklch(0 0 0 / 0.45);
   }
 }
 * { box-sizing: border-box; }
@@ -84,80 +82,148 @@ body {
 }
 main {
   width: 100%;
-  max-width: 26rem;
+  max-width: 25rem;
   padding: 2rem;
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: calc(var(--radius) + 4px);
-  box-shadow: var(--inflexa-shadow-lg);
+  box-shadow: var(--inflexa-shadow-md);
 }
-.wordmark { display: block; height: 1.75rem; width: auto; margin-bottom: 1.5rem; }
+.wordmark { display: block; height: 1.5rem; width: auto; }
 .wordmark .inf { fill: var(--primary); }
-#view > * { margin: 0; }
-#view > * + * { margin-top: 0.75rem; }
-h1 { font-size: 1.25rem; line-height: 1.75rem; font-weight: 600; letter-spacing: -0.01em; }
-p { color: var(--inflexa-text-secondary); }
-.notice {
-  padding: 0.625rem 0.75rem;
+#view { display: flex; flex-direction: column; }
+:where(#view) > * { margin: 0; }
+h1 { margin-top: 1.75rem; font-size: 1.125rem; line-height: 1.3; font-weight: 600; }
+.lead { margin-top: 0.5rem; line-height: 1.55; color: var(--muted-foreground); }
+.notice, .warning {
+  margin-top: 0.75rem;
+  padding: 0.75rem;
   border-radius: var(--radius);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+.notice { background: var(--inflexa-tint-destructive); color: var(--destructive); }
+.warning {
   background: var(--inflexa-tint-warning);
-  color: var(--inflexa-text-warning);
+  border: 1px solid color-mix(in oklch, var(--inflexa-status-warning) 35%, transparent);
+  color: var(--inflexa-text-secondary);
 }
-#view:not(:has(form)) > .notice { background: var(--inflexa-tint-destructive-medium); color: var(--destructive); }
-code {
-  display: block;
-  padding: 0.75rem 1rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--inflexa-code-ground);
-  color: var(--inflexa-code-ink);
-  font: 600 1.5rem/2rem ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  letter-spacing: 0.15em;
-  text-align: center;
-}
-button, a.button, input {
-  height: 2.25rem;
+.warning b { font-weight: 600; color: var(--foreground); }
+button, input {
+  height: 2.5rem;
   border-radius: calc(var(--radius) - 2px);
   font: inherit;
   transition: background-color 0.15s, box-shadow 0.15s, border-color 0.15s;
 }
-button, a.button {
+button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 0 0.625rem;
+  padding: 0 0.875rem;
   border: 1px solid transparent;
   background: var(--primary);
   color: var(--primary-foreground);
   font-weight: 500;
   white-space: nowrap;
-  text-decoration: none;
   cursor: pointer;
 }
-button:hover, a.button:hover { background: var(--inflexa-primary-hover); }
-button:active, a.button:active { transform: translateY(1px); }
-#view > button, #view > a.button { display: flex; width: 100%; }
-form { display: flex; flex-wrap: wrap; gap: 0.5rem; }
-#view > .or { display: flex; align-items: center; gap: 0.75rem; margin-block: 1.25rem; color: var(--muted-foreground); }
-#view > .or::before, #view > .or::after { content: ""; flex: 1; border-top: 1px solid var(--border); }
-progress { display: block; width: 100%; height: 0.5rem; accent-color: var(--primary); }
-#view:has(> button, > a.button) form button { background: var(--secondary); color: var(--secondary-foreground); }
-#view:has(> button, > a.button) form button:hover { background: var(--inflexa-secondary-hover); }
+button:hover { background: var(--inflexa-primary-hover); }
+button:active { transform: translateY(1px); }
+#view > button, .waiting { display: flex; width: 100%; margin-top: 1.5rem; }
+#view > .warning + button { margin-top: 1.25rem; }
+.waiting {
+  height: 2.5rem;
+  align-items: center;
+  justify-content: center;
+  gap: 0.625rem;
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) - 2px);
+  background: var(--secondary);
+  color: var(--inflexa-text-secondary);
+  font-weight: 500;
+}
+.spinner {
+  width: 1rem;
+  height: 1rem;
+  border: 3px solid var(--inflexa-surface-3);
+  border-top-color: var(--primary);
+  border-radius: 50%;
+  animation: spin 0.9s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+.hint { margin-top: 0.625rem; font-size: 0.8125rem; color: var(--muted-foreground); }
+.hint a { display: block; text-decoration: none; }
+.hint a:hover { text-decoration: underline; }
+a { color: var(--primary); }
+.or {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin-block: 1.25rem;
+  color: var(--muted-foreground);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.or::before, .or::after { content: ""; flex: 1; border-top: 1px solid var(--border); }
+form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.5rem; }
+form button { border-color: var(--border); background: var(--secondary); color: var(--foreground); }
+form button:hover { background: var(--inflexa-secondary-hover); }
 input {
   font-size: 1rem;
-  flex: 1 1 12rem;
   min-width: 0;
-  padding: 0 0.625rem;
-  border: 1px solid var(--input);
-  background: transparent;
+  padding: 0 0.75rem;
+  border: 1px solid var(--inflexa-border-emphasis);
+  background: var(--background);
   color: var(--foreground);
   box-shadow: var(--inflexa-shadow-xs);
 }
 input::placeholder { color: var(--muted-foreground); }
+input.invalid { border-color: var(--destructive); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.8125rem; }
+.field-error { margin-top: 0.5rem; font-size: 0.8125rem; color: var(--destructive); }
 /* Forced colors drop the box-shadow ring and paint the transparent outline, thus the focus stays visible there. */
-:is(button, a.button, input):focus-visible { outline: 2px solid transparent; outline-offset: 2px; border-color: var(--ring); box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring) 50%, transparent); }
-@media (prefers-color-scheme: dark) {
-  input { background: color-mix(in oklch, var(--input) 30%, transparent); }
+:is(button, input):focus-visible { outline: 2px solid transparent; outline-offset: 2px; border-color: var(--ring); box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring) 50%, transparent); }
+.active { display: flex; align-items: center; gap: 0.5rem; margin-top: 0.625rem; color: var(--muted-foreground); }
+.active::before { content: ""; width: 0.75rem; height: 0.375rem; margin-bottom: 0.1875rem; border-left: 2.5px solid var(--inflexa-status-success); border-bottom: 2.5px solid var(--inflexa-status-success); transform: rotate(-45deg); }
+.download { display: flex; flex-direction: column; gap: 0.5rem; margin-top: 1.5rem; }
+.download .row { display: flex; justify-content: space-between; font-size: 0.8125rem; }
+.download .row span:first-child { font-weight: 500; }
+.download .row span:last-child, .download > p { color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.download > p { margin: 0; font-size: 0.78rem; }
+.bar { height: 4px; border-radius: 2px; background: var(--inflexa-surface-3); overflow: hidden; }
+.bar > div { height: 100%; border-radius: 2px; background: var(--primary); }
+.bar.unknown > div { width: 33%; animation: slide 1.4s ease-in-out infinite; }
+@keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
+.stopped {
+  display: flex;
+  gap: 0.625rem;
+  margin-top: 1.5rem;
+  padding: 0.75rem;
+  border-radius: var(--radius);
+  background: var(--inflexa-tint-destructive);
+  border: 1px solid color-mix(in oklch, var(--destructive) 35%, transparent);
+}
+.stopped::before {
+  content: "!";
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 1rem;
+  height: 1rem;
+  margin-top: 0.125rem;
+  border: 2px solid var(--destructive);
+  border-radius: 50%;
+  color: var(--destructive);
+  font-size: 0.625rem;
+  font-weight: 700;
+}
+.stopped p { margin: 0; font-size: 0.8125rem; font-weight: 500; }
+.stopped p + p { margin-top: 0.25rem; font-size: 0.78rem; font-weight: 400; line-height: 1.5; color: var(--muted-foreground); }
+.actions { display: flex; justify-content: flex-end; margin-top: 1.25rem; }
+.actions button { height: 2.25rem; padding: 0 1rem; }
+@media (prefers-reduced-motion: reduce) {
+  .spinner, .bar.unknown > div { animation-duration: 3s; }
 }
 /* Below 16 px, iOS zooms the page into a field that takes the focus. */
 @media (min-width: 48rem) {
@@ -166,7 +232,7 @@ input::placeholder { color: var(--muted-foreground); }
 @media (max-width: 30rem) {
   body { place-items: start center; padding-top: 2rem; }
   main { padding: 1.5rem; }
-  form button { flex: 1 1 100%; }
+  form { grid-template-columns: 1fr; }
 }
 `;
 
@@ -178,9 +244,13 @@ input::placeholder { color: var(--muted-foreground); }
 const ACTIVATION_SCRIPT = `
 const view = document.getElementById("view");
 let shown = "";
-function add(parent, tag, text) {
+let last = null;
+let typedKey = "";
+let keyError = "";
+function add(parent, tag, text, className) {
   const node = document.createElement(tag);
   if (text !== undefined) node.textContent = text;
+  if (className !== undefined) node.className = className;
   parent.appendChild(node);
   return node;
 }
@@ -200,41 +270,99 @@ async function call(method, path, body) {
     return { state: "error", message: "The Inflexa server does not answer. Start Inflexa Pro again." };
   }
 }
-function keyForm(parent) {
+function megabytes(bytes) {
+  return (bytes / 1000000).toFixed(0) + " MB";
+}
+function amount(download) {
+  return download.totalBytes === null ? megabytes(download.bytes) : megabytes(download.bytes) + " of " + megabytes(download.totalBytes);
+}
+function lead(parent) {
+  add(parent, "p", "Sign in with an account that has a license seat, or enter a license key.", "lead");
+}
+function orLine(parent) {
+  add(parent, "p", "or", "or");
+}
+function keyForm(parent, refused) {
   const form = add(parent, "form");
   const field = add(form, "input");
   field.placeholder = "License key";
   field.autocomplete = "off";
+  field.spellcheck = false;
+  field.setAttribute("aria-label", "License key");
+  field.value = typedKey;
+  field.addEventListener("input", () => {
+    typedKey = field.value;
+  });
   add(form, "button", "Use the key");
+  const error = refused || keyError;
+  if (error) {
+    field.className = "invalid";
+    field.setAttribute("aria-invalid", "true");
+    add(parent, "p", error, "field-error");
+  }
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    render(await call("POST", "/api/v1/license/key", { key: field.value }));
+    const answer = await call("POST", "/api/v1/license/key", { key: field.value });
+    if (answer.state === "error") {
+      keyError = answer.message;
+      shown = "";
+      render(last);
+      return;
+    }
+    keyError = "";
+    render(answer);
   });
 }
-function orLine(parent) {
-  add(parent, "p", "or").className = "or";
+// A browser blocks a tab that a script opens after an await. Thus the click opens a blank tab at once, and the
+// address of the sign-in page goes into it when the server gives it.
+async function startSignIn(path) {
+  const tab = window.open("", "_blank");
+  if (tab) tab.opener = null;
+  const state = await call("POST", path);
+  if (tab) {
+    if (state.state === "signing_in" && state.verificationUri.startsWith("https://")) tab.location.href = state.verificationUri;
+    else tab.close();
+  }
+  render(state);
 }
-function megabytes(bytes) {
-  return (bytes / 1000000).toFixed(1) + " MB";
+function signInButton(parent, label, path) {
+  add(parent, "button", label).addEventListener("click", () => void startSignIn(path));
+}
+function activeLine(parent, license) {
+  if (license) add(parent, "p", license.account ? "License active · " + license.account : "License active", "active");
 }
 function downloadView(parent, download) {
-  add(parent, "p", "Inflexa downloads Inflexa Pro.");
-  const bar = add(parent, "progress");
+  const box = add(parent, "div", undefined, "download");
+  const row = add(box, "div", undefined, "row");
+  add(row, "span", "Downloading Inflexa Pro");
+  add(row, "span", amount(download));
+  const bar = add(box, "div", undefined, "bar");
+  bar.setAttribute("role", "progressbar");
   bar.setAttribute("aria-label", "Download of Inflexa Pro");
-  if (download.totalBytes !== null) {
-    bar.max = download.totalBytes;
-    bar.value = download.bytes;
+  const fill = add(bar, "div");
+  if (download.totalBytes === null) {
+    bar.classList.add("unknown");
+  } else {
+    bar.setAttribute("aria-valuemin", "0");
+    bar.setAttribute("aria-valuemax", String(download.totalBytes));
+    bar.setAttribute("aria-valuenow", String(download.bytes));
+    fill.style.width = Math.min(100, (download.bytes / download.totalBytes) * 100) + "%";
   }
-  add(parent, "p", download.totalBytes === null ? megabytes(download.bytes) : megabytes(download.bytes) + " of " + megabytes(download.totalBytes));
+  add(box, "p", "The setup opens when the download ends.");
 }
-function signInButton(parent) {
-  const button = add(parent, "button", "Sign in");
-  button.addEventListener("click", async () => render(await call("POST", "/api/v1/license/sign-in")));
+function stoppedView(parent, state) {
+  const box = add(parent, "div", undefined, "stopped");
+  const text = add(box, "div");
+  add(text, "p", "The download stopped at " + amount(state.download) + ".");
+  add(text, "p", "The connection ended before the download was complete. Inflexa starts the download again.");
+  const actions = add(parent, "div", undefined, "actions");
+  add(actions, "button", "Try again").addEventListener("click", async () => render(await call("POST", "/api/v1/license/check")));
 }
 function render(state) {
-  const key = JSON.stringify(state);
+  const key = JSON.stringify([state, keyError]);
   if (key === shown) return;
   shown = key;
+  last = state;
   if (state.state === "ready") {
     location.reload();
     return;
@@ -243,45 +371,61 @@ function render(state) {
   add(view, "h1", "Inflexa Pro");
   switch (state.state) {
     case "no_session":
-      add(view, "p", "This browser is not signed in to the Inflexa server. Start Inflexa Pro again.");
+      add(view, "p", "This browser is not signed in to the Inflexa server. Start Inflexa Pro again.", "lead");
       break;
     case "checking":
+      activeLine(view, state.license);
       if (state.download) downloadView(view, state.download);
-      else add(view, "p", "Inflexa checks your license, and it gets Inflexa Pro when necessary.");
+      else if (state.license) add(view, "p", "Inflexa gets Inflexa Pro.", "lead");
+      else add(view, "p", "Inflexa checks your license, and it gets Inflexa Pro when necessary.", "lead");
       break;
     case "signed_out":
-      if (state.notice) add(view, "p", state.notice).className = "notice";
-      add(view, "p", "Sign in with an account that has a license seat, or enter a license key.");
-      signInButton(view);
+      lead(view);
+      if (state.notice && !state.keyRefused) add(view, "p", state.notice, "notice");
+      signInButton(view, "Sign in", "/api/v1/license/sign-in");
       orLine(view);
-      keyForm(view);
+      keyForm(view, state.keyRefused ? state.notice : "");
       break;
     case "signing_in": {
-      add(view, "p", "Open the sign-in page, and confirm this code:");
-      add(add(view, "p"), "code", state.userCode);
+      lead(view);
+      const waiting = add(view, "div", undefined, "waiting");
+      add(waiting, "span", undefined, "spinner");
+      add(waiting, "span", "Waiting for the sign-in");
+      const hint = add(view, "p", "Finish the sign-in in the browser tab that opened. ", "hint");
       if (state.verificationUri.startsWith("https://")) {
-        const link = add(view, "a", "Open the sign-in page");
-        link.className = "button";
+        const link = add(hint, "a", "Open it again");
         link.href = state.verificationUri;
         link.target = "_blank";
         link.rel = "noopener noreferrer";
-        orLine(view);
       }
-      add(view, "p", "You can also enter a license key.");
-      keyForm(view);
+      orLine(view);
+      keyForm(view, "");
       break;
     }
-    case "unlicensed":
-      add(view, "p", "Your account has no license for Inflexa Pro. Ask an organization admin for a license seat, or write to sales@inflexa.ai.");
-      add(view, "p", "After you get a seat, load this page again. You can also enter a license key.");
-      keyForm(view);
+    case "unlicensed": {
+      const warning = add(view, "p", undefined, "warning");
+      if (state.byKey) {
+        warning.append("This license key has no license seat. Ask the admin of your team for a seat, or enter a different key.");
+      } else {
+        if (state.email) add(warning, "b", state.email);
+        warning.append((state.email ? " has" : "This account has") + " no license seat. Ask the admin of your team for a seat, or enter a key.");
+      }
+      signInButton(view, state.byKey ? "Sign in" : "Sign in with another account", "/api/v1/license/switch-account");
+      orLine(view);
+      keyForm(view, "");
       break;
+    }
     case "failed":
-      add(view, "p", state.message).className = "notice";
-      add(view, "p", "Load this page again to try again.");
+      if (state.download) {
+        activeLine(view, state.license);
+        stoppedView(view, state);
+        break;
+      }
+      add(view, "p", state.message, "notice");
+      add(view, "p", "Load this page again to try again.", "lead");
       break;
     default:
-      add(view, "p", state.message || "The server gave a state that this page does not know.").className = "notice";
+      add(view, "p", state.message || "The server gave a state that this page does not know.", "notice");
   }
 }
 async function poll() {
@@ -297,7 +441,7 @@ const WORDMARK = `<svg class="wordmark" viewBox="100 60 1300 390" role="img" ari
 const ACTIVATION_PAGE = `<!doctype html>
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Inflexa Pro</title><link rel="icon" href="/favicon.ico"><style>${ACTIVATION_STYLE}</style></head>
-<body><main>${WORDMARK}<div id="view"><h1>Inflexa Pro</h1><p>Inflexa checks your license.</p></div></main><script>${ACTIVATION_SCRIPT}</script></body>
+<body><main>${WORDMARK}<div id="view"><h1>Inflexa Pro</h1><p class="lead">Inflexa checks your license.</p></div></main><script>${ACTIVATION_SCRIPT}</script></body>
 </html>
 `;
 
