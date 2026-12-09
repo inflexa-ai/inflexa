@@ -7,10 +7,10 @@ The page MUST read its state from `GET /api/v1/license` each 2 s. The page MUST 
 - The page MUST offer the sign-in with the device flow and a field for a license key, as two choices with the word "OR" in the middle of the line between them.
 - A click on "Sign in" MUST open the sign-in page in a new tab. During the sign-in, the page MUST show "Waiting for the sign-in", a link that opens the sign-in page again, and the field for a license key.
 - When Nexus refused the license key, the page MUST show "This key is not valid. Check it, then try again." below the field, and the field MUST keep the key that the person typed.
-- For an account with no seat, the page MUST name the email of the account when the state gives it, and MUST show "Sign in with another account". That button MUST sign out, then start the sign-in.
+- For an account with no seat, the page MUST name the email of the account when the state gives it, and MUST show "Sign in with another account". That button MUST send `POST /api/v1/license/switch-account`, and open the sign-in page in a new tab.
 - While the server downloads the bundle, the page MUST show "License active" with the account of the license when the state gives it, a progress bar, the bytes that arrived, and the total bytes when the state gives them.
 - When the download stopped, the page MUST show the bytes that arrived, the total bytes when the state gives them, the text "The connection ended before the download was complete. Inflexa starts the download again.", and a button "Try again" that starts an activation.
-- For a license key with no seat, the page MUST say that the license key has no seat, and its button MUST say "Sign in".
+- For a license key with no seat, the page MUST say that the license key has no seat. Its button MUST say "Sign in", and it MUST send `POST /api/v1/license/switch-account`.
 
 #### Scenario: The person signs in
 
@@ -43,6 +43,11 @@ The page MUST read its state from `GET /api/v1/license` each 2 s. The page MUST 
 - **WHEN** the state is `unlicensed` with the email `dana@lab.org`
 - **THEN** the page says that `dana@lab.org` has no license seat, tells the person to ask the admin of the team for a seat or to enter a key, and shows "Sign in with another account"
 
+#### Scenario: A license key with no seat
+
+- **WHEN** the state is `unlicensed` with `byKey`
+- **THEN** the page says that the license key has no license seat, and its "Sign in" button sends `POST /api/v1/license/switch-account`
+
 #### Scenario: A browser that is not signed in
 
 - **WHEN** `GET /api/v1/license` answers 401
@@ -56,6 +61,7 @@ The routes under `/api/v1/license` MUST accept only the bearer token or a sessio
 - `POST /api/v1/license/sign-in` MUST start the device flow, unless one runs, and answer 202 with the state.
 - `POST /api/v1/license/check` MUST start an activation when the state is `idle`, `signed_out`, `unlicensed`, or `failed`, and answer 202 with the state. The page sends it at each load. Thus a person who got a seat, or who signed in with `inflexa auth login`, loads the page again.
 - `POST /api/v1/license/sign-out` MUST sign the user out and answer 200 with the state `signed_out` and no notice. It MUST delete the license key, revoke the refresh token at Auth0 when it can, and delete the stored sign-in. It MUST end each browser session and each sign-in nonce of `inflexa gui`. A device flow that started before the sign-out, or whose start ran during it, MUST end with no effect: it shows no code, and it stores no sign-in. A sign-in that a client starts during a sign-out MUST start after it, and after a sign-out that succeeded it MUST start a new device flow. A failed delete MUST answer 500 `internal_error`, and it MUST change no license state and no browser session, except a device flow that the person confirmed during the delete: it stored nothing, thus it ends at `signed_out` with a notice. The sign-out deletes the license key and the stored sign-in each apart from the other: a file that it deleted before the failure stays deleted, and a new sign-out deletes the rest. A revocation of the refresh token that succeeded before the failure stays. An activation that runs at the sign-out MUST settle at `signed_out`.
+- `POST /api/v1/license/switch-account` MUST work only in the state `unlicensed`. It MUST delete the license key and the stored sign-in, the same as a sign-out, then start the device flow, and answer 202 with the state. It MUST keep each browser session, because no GUI is served in `unlicensed`, and none is served again before a new credential gets a licensed answer. When an activation served the GUI during the delete, it MUST end each browser session, the same as a sign-out. In each other state, it MUST answer 409 `conflict` and change nothing. A failed delete MUST answer 500 `internal_error`.
 - `POST /api/v1/license/key` MUST take `{key}`, keep the key, start an activation, and answer 202 with the state. The route trims the key. A key that is empty, longer than 256 characters, or not printable ASCII with no space gets 400 `validation_error`.
 
 #### Scenario: A load of the page asks again
@@ -107,6 +113,18 @@ The routes under `/api/v1/license` MUST accept only the bearer token or a sessio
 - **GIVEN** a server in the state `ready` with a browser session, a stored sign-in, and a license key
 - **WHEN** a client sends `POST /api/v1/license/sign-out`
 - **THEN** the server answers 200 with `{"state": "signed_out", "notice": null}`, the key file and the sign-in file are gone, and the next request with the session cookie gets 401 `unauthorized`
+
+#### Scenario: Another account
+
+- **GIVEN** a signed-in user with no license seat, and a browser session
+- **WHEN** the browser sends `POST /api/v1/license/switch-account`
+- **THEN** the server answers 202 with the state `signing_in`, the sign-in file is gone, the browser session stays, and `/gui/` gives the activation page
+
+#### Scenario: Another account while the GUI is served
+
+- **GIVEN** a server in the state `ready`
+- **WHEN** a client sends `POST /api/v1/license/switch-account`
+- **THEN** the server answers 409 `conflict`, and it deletes no file and ends no session
 
 #### Scenario: A sign-out with no sign-in
 

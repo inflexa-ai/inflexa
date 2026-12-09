@@ -1169,14 +1169,85 @@ describe("the progress of the bundle download", () => {
         expect(downloads.map((request) => request.headers.get("range"))).toEqual([null, null]);
     });
 
-    test("a bundle larger than the limit is a plain failed: a new try cannot help", async () => {
-        const world = makeWorld({ signIn: withEmail(signedInAs("at"), DANA) });
-        const small = createLicenseGate(
+    test("a bundle larger than the limit is a plain failed, also after its first bytes: a new try cannot help", async () => {
+        const twoChunks = (): Response =>
+            new Response(
+                new ReadableStream<Uint8Array>({
+                    start(c) {
+                        c.enqueue(archive.bytes.slice(0, 10));
+                        c.enqueue(archive.bytes.slice(10));
+                        c.close();
+                    },
+                }),
+            );
+        const http = makeWorld({ script: { archive: twoChunks } }).http;
+        const gate = createLicenseGate(
             { hasSessions: () => false, endSessions: () => undefined },
-            testGateOpts({ http: world.http, guiDir, now: () => START, signIn: withEmail(signedInAs("at"), DANA), maxBytes: 20 }),
+            testGateOpts({ http, guiDir, now: () => START, signIn: withEmail(signedInAs("at"), DANA), maxBytes: 20 }),
         );
-        await small.activate();
-        expect(small.state()).toEqual({ state: "failed", message: "The bundle of Inflexa Pro v1.2.3 is larger than 20 bytes." });
+        await gate.activate();
+        expect(gate.state()).toEqual({ state: "failed", message: "The bundle of Inflexa Pro v1.2.3 is larger than 20 bytes." });
+    });
+
+    test("a switch whose delete ends after an activation served the GUI also ends the browser sessions", async () => {
+        const removal = Promise.withResolvers<undefined>();
+        const world = makeWorld({
+            signIn: { ...withEmail(signedInAs("at"), DANA), deleteSignIn: () => removal.promise.then((): Result<void, string> => ok(undefined)) },
+            script: { license: () => json({ licensed: false }) },
+        });
+        world.sessions = true;
+        await world.gate.activate();
+        expect(world.gate.state()).toEqual({ state: "unlicensed", email: DANA });
+        const switched = world.gate.switchAccount();
+        world.script.license = () => json({ licensed: true });
+        await world.gate.activate();
+        expect(world.gate.state()).toMatchObject({ state: "ready" });
+        removal.resolve(undefined);
+        await awaitOk(switched);
+        expect(world.ended()).toBe(1);
+    });
+
+    test("a switch whose delete ends after a served GUI left ready also ends the browser sessions", async () => {
+        const removal = Promise.withResolvers<undefined>();
+        const held = Promise.withResolvers<Response>();
+        const world = makeWorld({
+            signIn: { ...withEmail(signedInAs("at"), DANA), deleteSignIn: () => removal.promise.then((): Result<void, string> => ok(undefined)) },
+            script: { license: () => json({ licensed: false }) },
+        });
+        world.sessions = true;
+        await world.gate.activate();
+        const switched = world.gate.switchAccount();
+        world.script.license = () => json({ licensed: true });
+        await world.gate.activate();
+        expect(world.gate.state()).toMatchObject({ state: "ready" });
+        world.script.license = () => held.promise;
+        const next = world.gate.activate();
+        expect(world.gate.state()).toEqual({ state: "checking" });
+        removal.resolve(undefined);
+        await awaitOk(switched);
+        expect(world.ended()).toBe(1);
+        held.resolve(json({ licensed: false }));
+        await next;
+    });
+
+    test("a switch whose delete ends while an activation downloads also ends the browser sessions", async () => {
+        const removal = Promise.withResolvers<undefined>();
+        const held = heldArchive(10, {});
+        const world = makeWorld({
+            signIn: { ...withEmail(signedInAs("at"), DANA), deleteSignIn: () => removal.promise.then((): Result<void, string> => ok(undefined)) },
+            script: { license: () => json({ licensed: false }), archive: held.answer },
+        });
+        world.sessions = true;
+        await world.gate.activate();
+        const switched = world.gate.switchAccount();
+        world.script.license = () => json({ licensed: true });
+        const run = world.gate.activate();
+        await until(() => downloaded(world.gate.state()) === 10);
+        removal.resolve(undefined);
+        await awaitOk(switched);
+        expect(world.ended()).toBe(1);
+        held.rest();
+        await run;
     });
 
     test("scenario: a user with no seat: the bundle route also gives the email", async () => {

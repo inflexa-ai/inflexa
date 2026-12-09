@@ -9,7 +9,7 @@ On 2026-12-09, the user approved the Claude Design of the first start. Frames 2a
 - 2a: the page has the layout of the frame, with an "OR" line between the two choices.
 - 2b: during the sign-in, the page shows "Waiting for the sign-in" and a link that opens the sign-in page again. The click on "Sign in" opens the sign-in page in a new tab.
 - 2c: a key that Nexus refuses shows an error below the key field, and the field keeps the key.
-- 2d: for an account with no seat, the page names the email of the account. The button "Sign in with another account" signs out, then signs in.
+- 2d: for an account with no seat, the page names the email of the account. The button "Sign in with another account" uses the new route `POST /api/v1/license/switch-account`, which deletes the sign-in, keeps the browser session while no GUI is served, and starts the device flow.
 - 3a and 3b: during the download, the page shows "License active" with the email of the account, or the nickname of the license key.
 - 3c: a download that stops shows the bytes that arrived, the total, and "Try again". The next download starts from byte 0.
 - The license state gives the email, the account of the license, the refused key, and the bytes of a stopped download.

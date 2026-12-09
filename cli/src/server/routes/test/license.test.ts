@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-import { err, ok } from "neverthrow";
+import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
 import { env } from "../../../lib/env.ts";
@@ -391,10 +391,12 @@ describe("POST /api/v1/license/key", () => {
     });
 });
 
-describe("POST /api/v1/license/sign-out", () => {
+/**
+ * A stored sign-in has a refresh token to revoke. The revocation reaches Auth0 only when the build has its values, and it
+ * must never reach the network. Each test also deletes the sign-in file that it wrote.
+ */
+function withFakeRevocation(): void {
     beforeEach(() => {
-        // A stored sign-in has a refresh token to revoke. The revocation reaches Auth0 only when the build has its
-        // values, and it must never reach the network.
         replaceProperty(
             globalThis,
             "fetch",
@@ -405,6 +407,10 @@ describe("POST /api/v1/license/sign-out", () => {
     afterEach(() => {
         rmSync(env.authPath, { force: true });
     });
+}
+
+describe("POST /api/v1/license/sign-out", () => {
+    withFakeRevocation();
 
     function postSignOut(app: ReturnType<typeof buildApp>, headers: Record<string, string> = AUTH): Promise<Response> {
         return Promise.resolve(app.request("/api/v1/license/sign-out", { method: "POST", headers }));
@@ -569,6 +575,121 @@ function listenerRecording(events: string[]): { timeout: (request: Request, seco
         timeout: (request, seconds) => void events.push(`timeout ${request.method} ${new URL(request.url).pathname} ${seconds}`),
     };
 }
+
+describe("POST /api/v1/license/switch-account", () => {
+    withFakeRevocation();
+
+    /** A signed-in user with a device flow that waits, and the production delete of the sign-in file and the key file. */
+    function signedInWithFlow(): FakeSignIn {
+        return {
+            ...fakeSignIn(
+                () => ({ kind: "token", token: "at" }),
+                () =>
+                    ok({
+                        userCode: "WXYZ-1234",
+                        verificationUri: "https://auth.test/activate?user_code=WXYZ-1234",
+                        expiresInSeconds: 600,
+                        finish: () => new Promise<Result<void, string>>(() => undefined),
+                    }),
+            ),
+            deleteSignIn: DEFAULT_LICENSE_GATE_OPTS.signIn.deleteSignIn,
+        };
+    }
+
+    function postSwitch(app: ReturnType<typeof buildApp>, headers: Record<string, string>): Promise<Response> {
+        return Promise.resolve(app.request("/api/v1/license/switch-account", { method: "POST", headers }));
+    }
+
+    async function browserOf(app: ReturnType<typeof buildApp>): Promise<Record<string, string>> {
+        writeAuthFile(env.authPath, { accessToken: "at", refreshToken: "rt", idToken: "it", expiresAt: new Date(START + DAY).toISOString() });
+        return { Cookie: await signInBrowser(app, TOKEN), "Sec-Fetch-Site": "same-origin" };
+    }
+
+    test("scenario: another account: 202 signing_in, the sign-in file is gone, the browser session stays, and /gui/ serves no GUI", async () => {
+        const signIn = signedInWithFlow();
+        const app = appWith({ http: bundleNexus(archive, () => json({ licensed: false })), signIn });
+        const browser = await browserOf(app);
+        expect((await postCheck(app, browser)).status).toBe(202);
+        await settleActivation();
+        expect(await stateOf(app, browser)).toEqual({ state: "unlicensed" });
+
+        const response = await postSwitch(app, browser);
+
+        expect(response.status).toBe(202);
+        expect(await jsonBody(response)).toMatchObject({ state: "signing_in", userCode: "WXYZ-1234" });
+        expect(existsSync(env.authPath)).toBe(false);
+        expect(signIn.flowCalls()).toBe(1);
+        expect(await stateOf(app, browser)).toMatchObject({ state: "signing_in" });
+        const gui = await app.request("/gui/", { headers: browser });
+        expect(gui.status).toBe(200);
+        expect(await gui.text()).toContain("<title>Inflexa Pro</title><link");
+    });
+
+    test("scenario: another account while the GUI is served: 409 conflict, no file is deleted, and the browser session stays", async () => {
+        await seedBundle();
+        const signIn = signedInWithFlow();
+        const app = appWith({ http: bundleNexus(archive), signIn });
+        const browser = await browserOf(app);
+        expect((await postCheck(app, browser)).status).toBe(202);
+        await settleActivation();
+        expect(await stateOf(app, browser)).toMatchObject({ state: "ready" });
+
+        const response = await postSwitch(app, browser);
+
+        expect(response.status).toBe(409);
+        expect((await errorBody(response)).error).toBe("conflict");
+        expect(existsSync(env.authPath)).toBe(true);
+        expect(signIn.flowCalls()).toBe(0);
+        expect(await stateOf(app, browser)).toMatchObject({ state: "ready" });
+    });
+
+    test("a license key with no seat: the switch deletes the key file", async () => {
+        const app = appWith({ http: bundleNexus(archive, () => json({ licensed: false })), signIn: signedInWithFlow() });
+        const browser = await browserOf(app);
+        expect((await postKey(app, { key: "lk_live_abc" })).status).toBe(202);
+        await settleActivation();
+        expect(await stateOf(app, browser)).toEqual({ state: "unlicensed", byKey: true });
+
+        const response = await postSwitch(app, browser);
+
+        expect(response.status).toBe(202);
+        expect(existsSync(env.licenseKeyPath)).toBe(false);
+        expect(existsSync(env.authPath)).toBe(false);
+    });
+
+    test("a failed delete: 500 internal_error, the state stays unlicensed, and the browser session stays", async () => {
+        const signIn = { ...signedInWithFlow(), deleteSignIn: () => Promise.resolve(err("Cannot delete the sign-in file.")) };
+        const app = appWith({ http: bundleNexus(archive, () => json({ licensed: false })), signIn });
+        const browser = await browserOf(app);
+        expect((await postCheck(app, browser)).status).toBe(202);
+        await settleActivation();
+
+        const response = await postSwitch(app, browser);
+
+        expect(response.status).toBe(500);
+        expect((await errorBody(response)).error).toBe("internal_error");
+        expect(await stateOf(app, browser)).toEqual({ state: "unlicensed" });
+        expect(signIn.flowCalls()).toBe(0);
+    });
+
+    test("each state that is not unlicensed refuses the switch", async () => {
+        const signIn = signedInWithFlow();
+        const app = appWith({ http: bundleNexus(archive), signIn: { ...signIn, accessToken: () => Promise.resolve({ kind: "none", notice: null }) } });
+        expect((await postCheck(app)).status).toBe(202);
+        await settleActivation();
+        expect(await stateOf(app)).toEqual({ state: "signed_out", notice: null });
+        expect((await postSwitch(app, AUTH)).status).toBe(409);
+        expect(signIn.flowCalls()).toBe(0);
+    });
+
+    test("a request with no credential gets 401, and deletes nothing", async () => {
+        const app = appWith({ http: bundleNexus(archive, () => json({ licensed: false })), signIn: signedInWithFlow() });
+        writeAuthFile(env.authPath, { accessToken: "at", refreshToken: "rt", idToken: "it", expiresAt: new Date(START + DAY).toISOString() });
+        const response = await postSwitch(app, {});
+        expect(response.status).toBe(401);
+        expect(existsSync(env.authPath)).toBe(true);
+    });
+});
 
 describe("the daily question ends the browser sessions", () => {
     test("a seat that an admin released: the next API request of the browser gets 401", async () => {
