@@ -6,6 +6,7 @@ import { z } from "zod";
 import { env } from "../../lib/env.ts";
 import { trimTrailing } from "../../lib/text.ts";
 import { classifyPath, ensureFileMountSource, publishFileExclusively, tryFs, type InfraStateError } from "./mount_source.ts";
+import { OAUTH_ACCOUNTS } from "./oauth_accounts.ts";
 
 // The CLIProxyAPI proxy config (`config.yaml`) and the provider-credential dir are host-side state we
 // own; the compose stack bind-mounts them into the proxy container. This module provisions the config
@@ -87,7 +88,7 @@ export async function enforceClaudeCloak(dir: string): Promise<Result<boolean, I
         const text = await tryFs(path, () => readFile(path, "utf8"));
         if (text.isErr()) return err(text.error);
         const credential = JSON.parseWith(text.value, credentialObjectSchema);
-        if (credential === null || credential.type !== "claude" || credential.cloak_mode === CLAUDE_CLOAK_MODE) continue;
+        if (credential === null || credential.type !== OAUTH_ACCOUNTS.claude.credentialType || credential.cloak_mode === CLAUDE_CLOAK_MODE) continue;
         // Dot-prefixed so neither the proxy nor hasProviderCredential reads the half-written file as a credential.
         const tmp = join(dir, `.${name}.tmp`);
         const written = await tryFs(tmp, () => writeFile(tmp, JSON.stringify({ ...credential, cloak_mode: CLAUDE_CLOAK_MODE }), { mode: 0o600 }));

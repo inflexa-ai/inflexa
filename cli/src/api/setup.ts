@@ -95,6 +95,8 @@ export type ConnectionSetup = {
     provider: string;
     /** `cliproxy`: a provider credential file exists. `direct`: always true, because the boot reports a bad direct connection. */
     ready: boolean;
+    /** The account kind of a `cliproxy` connection, or `null` for a `direct` connection or a vendor slug of no sign-in. */
+    signIn: ConnectionSignInBody["provider"] | null;
     /** The email of the account of a sign-in, when the credential of the provider names one, else `null`. */
     email: string | null;
 };

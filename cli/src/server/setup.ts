@@ -28,15 +28,15 @@ import type { ConnectionMode } from "../modules/infra/compose.ts";
 import type { OAuthAccountKind } from "../modules/infra/oauth_accounts.ts";
 import type { PostgresConnection } from "../modules/infra/postgres_types.ts";
 import {
-    hasProviderCredential,
-    providerAccountEmail,
     providerKindForSlug,
     provisionPostgresStack,
+    readProviderCredentials,
     savePostgresAnswers,
     selectEngine,
     type EngineRefusal,
     type PostgresStackOpts,
     type PostgresStepFault,
+    type ProviderCredentials,
 } from "../modules/infra/setup.ts";
 import { postgresSettings } from "../modules/infra/postgres.ts";
 
@@ -56,10 +56,8 @@ export type SetupServiceOpts = {
     readonly connection: () => SetupConnection;
     /** The embedder of the config, resolved the same way as the boot resolves it. */
     readonly embedding: () => EmbeddingSetup;
-    /** Whether a provider credential file of the proxy exists. */
-    readonly hasProviderCredential: () => Promise<boolean>;
-    /** The email of the account of `kind` in the credential files of the proxy, or `null`. */
-    readonly providerAccountEmail: (kind: OAuthAccountKind) => Promise<string | null>;
+    /** Whether a provider credential file of the proxy exists, and the email of the account of `kind`. */
+    readonly providerCredentials: (kind: OAuthAccountKind | undefined) => Promise<ProviderCredentials>;
     readonly postgresSettings: () => PostgresSettings;
     readonly selectEngine: (rt: ContainerRuntime) => Promise<Result<void, EngineRefusal | ConfigError>>;
     readonly savePostgres: (answered: SetupPostgresRequest) => Promise<Result<PostgresConnection, ConfigError>>;
@@ -81,8 +79,7 @@ export const DEFAULT_SETUP_SERVICE_OPTS: SetupServiceOpts = {
         const connection = resolveModelConnection();
         return { mode: connection.mode, provider: connection.provider, invalid: connection.configError !== undefined };
     },
-    hasProviderCredential: () => hasProviderCredential(env.cliproxyAuthDir),
-    providerAccountEmail: (kind) => providerAccountEmail(env.cliproxyAuthDir, kind),
+    providerCredentials: (kind) => readProviderCredentials(env.cliproxyAuthDir, kind),
     embedding: () => {
         const config = readConfig();
         return resolveEmbedder(config).match(
@@ -147,11 +144,15 @@ export function createSetupService(opts: SetupServiceOpts = DEFAULT_SETUP_SERVIC
     }
 
     /**
-     * Whether the gate passes the AI connection. A `models` block that is not valid resolves to the `cliproxy` default
-     * with a config error, and it passes: the boot fails on it with `model_connection_invalid`, which names the block.
+     * Whether the gate passes the AI connection, and the account of its sign-in. A `models` block that is not valid
+     * resolves to the `cliproxy` default with a config error, and it passes: the boot fails on it with
+     * `model_connection_invalid`, which names the block. Only a `cliproxy` connection reads the credential directory.
      */
-    async function connectionReady(connection: SetupConnection): Promise<boolean> {
-        return connection.mode === "direct" || connection.invalid || (await opts.hasProviderCredential());
+    async function connectionStatus(connection: SetupConnection): Promise<Pick<ConnectionSetup, "ready" | "signIn" | "email">> {
+        if (connection.mode === "direct") return { ready: true, signIn: null, email: null };
+        const kind = providerKindForSlug(connection.provider);
+        const credentials = await opts.providerCredentials(kind);
+        return { ready: connection.invalid || credentials.present, signIn: kind ?? null, email: credentials.email };
     }
 
     async function engine(): Promise<EngineSetup> {
@@ -223,7 +224,7 @@ export function createSetupService(opts: SetupServiceOpts = DEFAULT_SETUP_SERVIC
             // remedy of an existing installation, and the gate spawns no process.
             if (engineBusy || opts.selectedRuntime() === null) missing.push("engine");
             if (postgresBusy || !opts.composeFileExists()) missing.push("postgres");
-            if (!(await connectionReady(opts.connection()))) missing.push("connection");
+            if (!(await connectionStatus(opts.connection())).ready) missing.push("connection");
             if (!opts.embedding().ready) missing.push("embedding");
             return missing;
         },
@@ -234,9 +235,7 @@ export function createSetupService(opts: SetupServiceOpts = DEFAULT_SETUP_SERVIC
         postgres,
         async connection() {
             const connection = opts.connection();
-            const kind = connection.mode === "cliproxy" ? providerKindForSlug(connection.provider) : undefined;
-            const [ready, email] = await Promise.all([connectionReady(connection), kind === undefined ? null : opts.providerAccountEmail(kind)]);
-            return { mode: connection.mode, provider: connection.provider, ready, email };
+            return { mode: connection.mode, provider: connection.provider, ...(await connectionStatus(connection)) };
         },
         async selectEngine(id) {
             if (postgresBusy) return err({ type: "refused", message: POSTGRES_BUSY });

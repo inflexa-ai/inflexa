@@ -797,7 +797,7 @@ describe("resolveSetupAnswers — the --provider vocabulary keys on the connecti
             resolveSetupAnswers({ connection: { mode: "cliproxy", provider: "anthropic" } }, undefined, interactive())._unsafeUnwrapErr(),
         ).join("\n");
         expect(text).toContain("OAuth account kind");
-        expect(text).toContain("openai, claude.");
+        expect(text).toContain("claude, openai.");
     });
 
     // CLIProxyAPI v7.3.17, the pinned proxy image, has no `--login`, `--qwen-login`, or `--iflow-login` flag. The
@@ -806,7 +806,7 @@ describe("resolveSetupAnswers — the --provider vocabulary keys on the connecti
         const text = problemsOf(resolveSetupAnswers({ connection: { mode: "cliproxy", provider: kind } }, undefined, interactive())._unsafeUnwrapErr()).join(
             "\n",
         );
-        expect(text).toContain("OAuth account kind: openai, claude.");
+        expect(text).toContain("OAuth account kind: claude, openai.");
     });
 
     test("direct mode takes an open vendor slug with no account-kind validation", () => {
