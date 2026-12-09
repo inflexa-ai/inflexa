@@ -18,7 +18,7 @@ export const OFFLINE_LIMIT_MS = 10 * DAY_MS;
 /** How often the server looks if the daily license question is due. */
 const DAILY_CHECK_TICK_MS = 60 * 60 * 1000;
 
-const KEY_REFUSED_NOTICE = "Nexus refused the license key: it is not a key, or Inflexa staff revoked it. Enter a different key, or sign in.";
+const KEY_REFUSED_NOTICE = "This key is not valid. Check it, then try again.";
 const TOKEN_REFUSED_NOTICE = "Nexus refused the sign-in. Sign in again.";
 
 /** The state of the GUI on the server: the wire states, the bundle folder of `ready`, and `idle` before the first activation. */
@@ -59,6 +59,8 @@ export type StartedDeviceFlow = {
 export type SignInOpts = {
     readonly accessToken: () => Promise<TokenOutcome>;
     readonly startDeviceFlow: () => Promise<Result<StartedDeviceFlow, string>>;
+    /** The email of the stored sign-in, or `null` when it names none. */
+    readonly email: () => string | null;
     /** Delete the stored sign-in and the license key. The error is the message of each file that stayed. */
     readonly deleteSignIn: () => Promise<Result<void, string>>;
 };
@@ -96,10 +98,19 @@ export type LicenseGate = {
 /** The outcome of one license question. */
 type Asked =
     | { readonly kind: "licensed"; readonly credential: LicenseCredential; readonly source?: LicenseSource }
-    | { readonly kind: "unlicensed" }
-    | { readonly kind: "signed_out"; readonly notice: string | null }
+    | { readonly kind: "unlicensed"; readonly credential: LicenseCredential; readonly email: string | null }
+    | { readonly kind: "signed_out"; readonly notice: string | null; readonly keyRefused?: true }
     | { readonly kind: "no_answer"; readonly detail: string }
     | { readonly kind: "failed"; readonly message: string };
+
+function unlicensed(credential: LicenseCredential, email: string | null): GateState {
+    if (credential.kind === "key") return { state: "unlicensed", byKey: true };
+    return email === null ? { state: "unlicensed" } : { state: "unlicensed", email };
+}
+
+function signedOut(notice: string | null, keyRefused: true | undefined): GateState {
+    return keyRefused === undefined ? { state: "signed_out", notice } : { state: "signed_out", notice, keyRefused };
+}
 
 /**
  * The state machine of the GUI. The server calls Nexus only through it, and only for the activation page, `/gui/`, and
@@ -136,14 +147,14 @@ export function createLicenseGate(sessions: SessionControl, opts: LicenseGateOpt
         return Number.isFinite(age) && age >= 0 && age < OFFLINE_LIMIT_MS;
     }
 
-    function refused(credential: LicenseCredential): { readonly kind: "signed_out"; readonly notice: string } {
+    function refused(credential: LicenseCredential): { readonly kind: "signed_out"; readonly notice: string; readonly keyRefused?: true } {
         // A refused credential has no license: it must not ride the offline limit of an older licensed answer.
         updateRecord((record) => ({ ...record, confirmedAt: null }));
         if (credential.kind === "token") return { kind: "signed_out", notice: TOKEN_REFUSED_NOTICE };
         // Nexus answers 401 for a revoked or unknown key, thus the key can never work again.
         const deleted = deleteLicenseKey();
         if (deleted.isErr()) log.warn({ err: deleted.error.cause }, "could not delete a refused license key");
-        return { kind: "signed_out", notice: KEY_REFUSED_NOTICE };
+        return { kind: "signed_out", notice: KEY_REFUSED_NOTICE, keyRefused: true };
     }
 
     async function credential(): Promise<{ readonly kind: "credential"; readonly value: LicenseCredential } | Asked> {
@@ -195,7 +206,7 @@ export function createLicenseGate(sessions: SessionControl, opts: LicenseGateOpt
             case "unlicensed":
                 // A lost seat must not ride the offline limit of an older licensed answer.
                 updateRecord((record) => ({ ...record, confirmedAt: null }));
-                return { kind: "unlicensed" };
+                return { kind: "unlicensed", credential: found.value, email: emailOf(found.value) };
             case "refused":
                 return refused(found.value);
             case "no_answer":
@@ -225,20 +236,24 @@ export function createLicenseGate(sessions: SessionControl, opts: LicenseGateOpt
         if (state.state !== "checking") return;
         switch (event.type) {
             case "started":
-                state = { state: "checking", download: { bytes: 0, totalBytes: event.declaredBytes ?? null } };
+                state = { ...state, download: { bytes: 0, totalBytes: event.declaredBytes ?? null } };
                 return;
             case "bytes":
-                if (state.download !== undefined) state = { state: "checking", download: { ...state.download, bytes: state.download.bytes + event.bytes } };
+                if (state.download !== undefined) state = { ...state, download: { ...state.download, bytes: state.download.bytes + event.bytes } };
                 return;
             case "completed":
                 // The extract and the move still run, and the page must not show a download that ended.
-                state = { state: "checking" };
+                state = state.license === undefined ? { state: "checking" } : { state: "checking", license: state.license };
                 return;
             default: {
                 const exhaustive: never = event;
                 throw new Error(`unhandled download progress: ${JSON.stringify(exhaustive)}`);
             }
         }
+    }
+
+    function emailOf(credential: LicenseCredential): string | null {
+        return credential.kind === "token" ? opts.signIn.email() : null;
     }
 
     async function bundleFor(credential: LicenseCredential): Promise<GateState> {
@@ -257,9 +272,11 @@ export function createLicenseGate(sessions: SessionControl, opts: LicenseGateOpt
         switch (answer.value.kind) {
             case "unlicensed":
                 updateRecord((current) => ({ ...current, confirmedAt: null }));
-                return { state: "unlicensed" };
-            case "refused":
-                return { state: "signed_out", notice: refused(credential).notice };
+                return unlicensed(credential, emailOf(credential));
+            case "refused": {
+                const out = refused(credential);
+                return signedOut(out.notice, out.keyRefused);
+            }
             case "no_answer":
                 return fallback(`Inflexa cannot get Inflexa Pro: ${answer.value.detail}`);
             case "offer": {
@@ -268,7 +285,13 @@ export function createLicenseGate(sessions: SessionControl, opts: LicenseGateOpt
                 const root: Result<string, BundleError> = present === null ? await installBundle(offer, opts.bundle, showProgress) : ok(present);
                 if (root.isErr()) {
                     log.warn({ reason: root.error.type }, root.error.message);
-                    return fallback(root.error.message);
+                    const next = fallback(root.error.message);
+                    // A download that stopped after its first byte keeps its bytes for the page. The next activation starts from byte 0.
+                    // A bundle over the limit is `too_large`, not a stop: a new try cannot help.
+                    const stopped = root.error.type === "download_failed" && state.state === "checking" ? state : null;
+                    return next.state === "failed" && stopped?.download !== undefined && stopped.download.bytes > 0
+                        ? { ...next, license: stopped.license, download: stopped.download }
+                        : next;
                 }
                 updateRecord((current) => ({ ...current, bundle: { version: offer.version, cliVersion: opts.nexus.cliVersion } }));
                 return { state: "ready", version: offer.version, root: root.value };
@@ -284,13 +307,16 @@ export function createLicenseGate(sessions: SessionControl, opts: LicenseGateOpt
         const asked = await ask();
         switch (asked.kind) {
             case "licensed": {
+                const account = asked.source?.kind === "key" ? asked.source.nickname : emailOf(asked.credential);
+                // A sign-out during the question replaced `checking`, and that state stays.
+                if (state.state === "checking") state = { state: "checking", license: { account } };
                 const next = await bundleFor(asked.credential);
                 return next.state === "ready" ? { ...next, source: asked.source } : next;
             }
             case "unlicensed":
-                return { state: "unlicensed" };
+                return unlicensed(asked.credential, asked.email);
             case "signed_out":
-                return { state: "signed_out", notice: asked.notice };
+                return signedOut(asked.notice, asked.keyRefused);
             case "no_answer":
                 return offline(asked.detail);
             case "failed":
@@ -431,9 +457,9 @@ export function createLicenseGate(sessions: SessionControl, opts: LicenseGateOpt
                     return record.isOk() && withinOfflineLimit(record.value) ? null : offline(asked.detail);
                 }
                 case "unlicensed":
-                    return { state: "unlicensed" };
+                    return unlicensed(asked.credential, asked.email);
                 case "signed_out":
-                    return { state: "signed_out", notice: asked.notice };
+                    return signedOut(asked.notice, asked.keyRefused);
                 case "failed":
                     return { state: "failed", message: asked.message };
                 default: {

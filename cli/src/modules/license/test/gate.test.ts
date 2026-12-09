@@ -156,9 +156,7 @@ describe("the states of the design table", () => {
         await awaitOk(saveLicenseKey("lk_revoked"));
         const world = makeWorld({ script: { license: () => json({ code: 401, message: "unknown key" }, 401) } });
         await world.gate.activate();
-        const state = world.gate.state();
-        expect(state.state).toBe("signed_out");
-        expect(state.state === "signed_out" ? state.notice : null).toContain("refused the license key");
+        expect(world.gate.state()).toEqual({ state: "signed_out", notice: "This key is not valid. Check it, then try again.", keyRefused: true });
         expect(existsSync(env.licenseKeyPath)).toBe(false);
         expect(world.http.nexusPaths()).toEqual([LICENSE_KEY]);
     });
@@ -334,7 +332,7 @@ describe("the states of the design table", () => {
         await awaitOk(saveLicenseKey("lk"));
         const world = makeWorld({ script: { bundle: () => new Response("", { status: 401 }) } });
         await world.gate.activate();
-        expect(world.gate.state()).toMatchObject({ state: "signed_out" });
+        expect(world.gate.state()).toEqual({ state: "signed_out", notice: "This key is not valid. Check it, then try again.", keyRefused: true });
         expect(existsSync(env.licenseKeyPath)).toBe(false);
         expect(world.http.nexusPaths()).toEqual([LICENSE_KEY, BUNDLE_KEY]);
     });
@@ -1052,7 +1050,7 @@ describe("the progress of the bundle download", () => {
         const world = makeWorld({ signIn: signedInAs("at"), script: { archive: held.answer } });
         const run = world.gate.activate();
         await until(() => downloaded(world.gate.state()) === 10);
-        expect(world.gate.state()).toEqual({ state: "checking", download: { bytes: 10, totalBytes: archive.bytes.length } });
+        expect(world.gate.state()).toEqual({ state: "checking", license: { account: null }, download: { bytes: 10, totalBytes: archive.bytes.length } });
         held.rest();
         await run;
         expect(world.gate.state()).toMatchObject({ state: "ready", version: "v1.2.3" });
@@ -1063,7 +1061,7 @@ describe("the progress of the bundle download", () => {
         const world = makeWorld({ signIn: signedInAs("at"), script: { archive: held.answer } });
         const run = world.gate.activate();
         await until(() => downloaded(world.gate.state()) === 10);
-        expect(world.gate.state()).toEqual({ state: "checking", download: { bytes: 10, totalBytes: null } });
+        expect(world.gate.state()).toEqual({ state: "checking", license: { account: null }, download: { bytes: 10, totalBytes: null } });
         held.rest();
         await run;
     });
@@ -1082,13 +1080,142 @@ describe("the progress of the bundle download", () => {
             const world = makeWorld({ signIn: signedInAs("at") });
             const run = world.gate.activate();
             await until(() => calls === 1);
-            expect(world.gate.state()).toEqual({ state: "checking" });
+            expect(world.gate.state()).toEqual({ state: "checking", license: { account: null } });
             extract.resolve(undefined);
             await run;
             expect(world.gate.state()).toMatchObject({ state: "ready", version: "v1.2.3" });
         } finally {
             held.mockRestore();
         }
+    });
+
+    const DANA = "dana@lab.org";
+    const withEmail = (signIn: FakeSignIn, email: string | null): FakeSignIn => ({ ...signIn, email: () => email });
+
+    test("scenario: the account of the license: a signed-in user gives the email", async () => {
+        const held = heldArchive(10, {});
+        const world = makeWorld({ signIn: withEmail(signedInAs("at"), DANA), script: { archive: held.answer } });
+        const run = world.gate.activate();
+        await until(() => downloaded(world.gate.state()) === 10);
+        expect(world.gate.state()).toEqual({ state: "checking", license: { account: DANA }, download: { bytes: 10, totalBytes: null } });
+        held.rest();
+        await run;
+    });
+
+    test("scenario: the account of the license: a license key gives its nickname", async () => {
+        await awaitOk(saveLicenseKey("lk_live"));
+        const held = heldArchive(10, {});
+        const world = makeWorld({
+            signIn: withEmail(signedInAs("at"), DANA),
+            script: {
+                license: () =>
+                    json({ licensed: true, key: { nickname: "Lab PC 1" }, organization: { id: "0193b1c2-7c00-7000-8000-000000000001", name: "Acme" } }),
+                archive: held.answer,
+            },
+        });
+        const run = world.gate.activate();
+        await until(() => downloaded(world.gate.state()) === 10);
+        expect(world.gate.state()).toEqual({ state: "checking", license: { account: "Lab PC 1" }, download: { bytes: 10, totalBytes: null } });
+        held.rest();
+        await run;
+    });
+
+    test("scenario: a stopped download: failed carries the license and the bytes that arrived", async () => {
+        let pulls = 0;
+        const stopping = (): Response =>
+            new Response(
+                new ReadableStream<Uint8Array>(
+                    {
+                        pull(c) {
+                            pulls += 1;
+                            if (pulls === 1) c.enqueue(archive.bytes.slice(0, 10));
+                            else c.error(new TypeError("socket closed"));
+                        },
+                    },
+                    { highWaterMark: 0 },
+                ),
+                { headers: { "content-length": String(archive.bytes.length) } },
+            );
+        const world = makeWorld({ signIn: withEmail(signedInAs("at"), DANA), script: { archive: stopping } });
+        await world.gate.activate();
+        expect(world.gate.state()).toMatchObject({
+            state: "failed",
+            license: { account: DANA },
+            download: { bytes: 10, totalBytes: archive.bytes.length },
+        });
+    });
+
+    test("a body that fails before its first chunk is a plain failed, and the next activation downloads from byte 0", async () => {
+        let attempts = 0;
+        const archiveAnswer = (): Response => {
+            attempts += 1;
+            if (attempts > 1) return new Response(archive.bytes);
+            return new Response(
+                new ReadableStream<Uint8Array>({
+                    pull(c) {
+                        c.error(new TypeError("socket closed"));
+                    },
+                }),
+                { headers: { "content-length": String(archive.bytes.length) } },
+            );
+        };
+        const world = makeWorld({ signIn: withEmail(signedInAs("at"), DANA), script: { archive: archiveAnswer } });
+        await world.gate.activate();
+        expect(world.gate.state()).toEqual({ state: "failed", message: "The download of Inflexa Pro v1.2.3 failed: TypeError: socket closed" });
+        await world.gate.activate();
+        expect(world.gate.state()).toMatchObject({ state: "ready", version: "v1.2.3" });
+        const downloads = world.http.requests.filter((request) => request.url.origin === TEST_BUCKET_URL);
+        expect(downloads).toHaveLength(2);
+        expect(downloads.map((request) => request.headers.get("range"))).toEqual([null, null]);
+    });
+
+    test("a bundle larger than the limit is a plain failed: a new try cannot help", async () => {
+        const world = makeWorld({ signIn: withEmail(signedInAs("at"), DANA) });
+        const small = createLicenseGate(
+            { hasSessions: () => false, endSessions: () => undefined },
+            testGateOpts({ http: world.http, guiDir, now: () => START, signIn: withEmail(signedInAs("at"), DANA), maxBytes: 20 }),
+        );
+        await small.activate();
+        expect(small.state()).toEqual({ state: "failed", message: "The bundle of Inflexa Pro v1.2.3 is larger than 20 bytes." });
+    });
+
+    test("scenario: a user with no seat: the bundle route also gives the email", async () => {
+        const world = makeWorld({
+            signIn: withEmail(signedInAs("at"), DANA),
+            script: { bundle: () => json({ code: 403, error: "license_required", message: "No seat." }, 403) },
+        });
+        await world.gate.activate();
+        expect(world.gate.state()).toEqual({ state: "unlicensed", email: DANA });
+    });
+
+    test("a license key with no seat names the key, and an account with no email does not", async () => {
+        await awaitOk(saveLicenseKey("lk_live"));
+        const byKey = makeWorld({ script: { license: () => json({ licensed: false }) } });
+        await byKey.gate.activate();
+        expect(byKey.gate.state()).toEqual({ state: "unlicensed", byKey: true });
+        removeLicenseFiles();
+        const noEmail = makeWorld({ signIn: signedInAs("at"), script: { license: () => json({ licensed: false }) } });
+        await noEmail.gate.activate();
+        expect(noEmail.gate.state()).toEqual({ state: "unlicensed" });
+    });
+
+    test("a failure before the first byte is a plain failed", async () => {
+        const world = makeWorld({ signIn: withEmail(signedInAs("at"), DANA), script: { archive: () => new Response("expired", { status: 403 }) } });
+        await world.gate.activate();
+        expect(world.gate.state()).toEqual({ state: "failed", message: "The download of Inflexa Pro v1.2.3 failed: HTTP 403." });
+    });
+
+    test("scenario: a user with no seat: unlicensed carries the email of the account", async () => {
+        const world = makeWorld({ signIn: withEmail(signedInAs("at"), DANA), script: { license: () => json({ licensed: false }) } });
+        await world.gate.activate();
+        expect(world.gate.state()).toEqual({ state: "unlicensed", email: DANA });
+    });
+
+    test("a license key with no seat carries no email", async () => {
+        await awaitOk(saveLicenseKey("lk_live"));
+        const world = makeWorld({ signIn: withEmail(signedInAs("at"), DANA), script: { license: () => json({ licensed: false }) } });
+        await world.gate.activate();
+        expect(world.gate.state()).toEqual({ state: "unlicensed", byKey: true });
     });
 
     test("scenario: a late progress event: a sign-out before the bucket answers stays: the late download does not bring back checking", async () => {

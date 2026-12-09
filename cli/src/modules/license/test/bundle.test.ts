@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, relative, resolve, dirname, isAbsolute } from "node:path";
 
 import { randomUUIDv7 } from "bun";
+import { z } from "zod";
 
 import type { DownloadProgress } from "../../../lib/download.ts";
 import { fakeHttp, fixtureArchive, TEST_BUCKET_URL, type FakeHttp } from "../../../test_support/license.ts";
@@ -243,6 +244,23 @@ describe("installBundle", () => {
         expect(chunks.reduce((sum, event) => sum + event.bytes, 0)).toBe(archive.bytes.length);
     });
 
+    test("a write that fails in the middle of the download is write_failed, not a stopped download", async () => {
+        // A full disk cannot be made in a test. A file size limit with SIGXFSZ ignored gives the same EFBIG on a write.
+        const child = Bun.spawn(
+            ["sh", "-c", 'trap "" XFSZ; ulimit -f 1024; exec "$0" run "$1" "$2"', process.execPath, join(import.meta.dir, "bundle_write_child.ts"), guiDir],
+            {
+                env: { ...Bun.env, XDG_CONFIG_HOME: join(base, "config"), XDG_DATA_HOME: join(base, "data") },
+                stdout: "pipe",
+                stderr: "pipe",
+            },
+        );
+        const [stdout, stderr, exitCode] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+        expect({ exitCode, stderr }).toEqual({ exitCode: 0, stderr: "" });
+        const outcome = JSON.parseWith(stdout, z.object({ type: z.string(), progressBytes: z.number() }));
+        expect(outcome?.type).toBe("write_failed");
+        expect(outcome?.progressBytes).toBeGreaterThan(0);
+    });
+
     test("an HTTP error of the bucket reports no progress", async () => {
         const events: DownloadProgress[] = [];
         const error = (
@@ -283,7 +301,7 @@ describe("installBundle", () => {
         await awaitOk(installBundle(offerOf("v1.2.3", archive.sha256), opts(bucket(archive.bytes), archive.bytes.length)));
         rmSync(guiDir, { recursive: true });
         const error = (await installBundle(offerOf("v1.2.3", archive.sha256), opts(bucket(archive.bytes), archive.bytes.length - 1)))._unsafeUnwrapErr();
-        expect(error).toEqual({ type: "download_failed", message: `The bundle of Inflexa Pro v1.2.3 is larger than ${archive.bytes.length - 1} bytes.` });
+        expect(error).toEqual({ type: "too_large", message: `The bundle of Inflexa Pro v1.2.3 is larger than ${archive.bytes.length - 1} bytes.` });
         expect(readdirSync(guiDir)).toEqual([]);
     });
 
@@ -337,7 +355,7 @@ describe("installBundle", () => {
                 ),
             )
         )._unsafeUnwrapErr();
-        expect(error.type).toBe("download_failed");
+        expect(error.type).toBe("too_large");
         expect(error.message).toContain("larger than");
         // The highWaterMark of the stream lets it read one chunk ahead of the loop.
         expect(pulls).toBeLessThanOrEqual(13);

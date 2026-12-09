@@ -13,6 +13,7 @@ import {
     saveAuth,
 } from "../../modules/auth/auth.ts";
 import { deleteStoredSignIn } from "../../modules/auth/logout.ts";
+import { currentUserEmail } from "../../modules/auth/whoami.ts";
 import { DEFAULT_BUNDLE_OPTS } from "../../modules/license/bundle.ts";
 import type { GateState, LicenseGate, LicenseGateOpts, StartedDeviceFlow, TokenOutcome } from "../../modules/license/gate.ts";
 import { DEFAULT_NEXUS_OPTS } from "../../modules/license/nexus.ts";
@@ -97,7 +98,7 @@ export const DEFAULT_LICENSE_GATE_OPTS: LicenseGateOpts = {
     now: Date.now,
     nexus: DEFAULT_NEXUS_OPTS,
     bundle: DEFAULT_BUNDLE_OPTS,
-    signIn: { accessToken, startDeviceFlow, deleteSignIn },
+    signIn: { accessToken, startDeviceFlow, deleteSignIn, email: currentUserEmail },
     every: (ms, fn) => runEvery(ms, () => void fn(), { unref: true }),
 };
 

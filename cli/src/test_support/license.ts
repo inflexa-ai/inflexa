@@ -95,7 +95,7 @@ export type FakeSignIn = SignInOpts & {
 
 /**
  * A sign-in that gives `token`, starts `flow`, and deletes with `remove`. The default has no stored sign-in, no device
- * flow, and a delete that succeeds and touches no file.
+ * flow, a delete that succeeds and touches no file, and no email.
  */
 export function fakeSignIn(
     token: () => TokenOutcome = () => ({ kind: "none", notice: null }),
@@ -121,6 +121,7 @@ export function fakeSignIn(
         tokenCalls: () => tokenCalls,
         flowCalls: () => flowCalls,
         deleteCalls: () => deleteCalls,
+        email: () => null,
     };
 }
 
