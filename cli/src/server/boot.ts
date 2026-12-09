@@ -21,6 +21,7 @@ import { resolveHarnessConfig, resolveModelConnection } from "../modules/harness
 import { bootHarnessRuntime, describeBootError, type HarnessBootError, type HarnessRuntime } from "../modules/harness/runtime.ts";
 import { ensureProxyReady, ProxyError } from "../modules/infra/setup.ts";
 import { collectStoreDebris } from "../modules/libs/store.ts";
+import type { CustomizationService } from "../modules/customization/service.ts";
 
 /**
  * The boot of the harness runtime inside the server, as the routes see it. `R` is the handle that a route gets
@@ -52,9 +53,15 @@ export type ServerBootOpts<R extends BootedRuntime = HarnessRuntime> = {
      * Make the machine ready (containers, proxy, embedder), then boot the harness runtime. It reports its steps
      * through `progress`, and it binds `makeSessionPagePublisher` on the runtime when that value is present.
      */
-    readonly boot: (progress: BootProgressOpts, makeSessionPagePublisher?: MakeSessionPagePublisher) => Promise<Result<R, ServerBootError>>;
+    readonly boot: (
+        progress: BootProgressOpts,
+        makeSessionPagePublisher?: MakeSessionPagePublisher,
+        customization?: CustomizationService,
+    ) => Promise<Result<R, ServerBootError>>;
     /** The hosted view of a report page: the realization over the grant store of this server. */
     readonly makeSessionPagePublisher?: MakeSessionPagePublisher;
+    /** The customization service of the server: the routes and the editor of the chat agent share it. */
+    readonly customization?: CustomizationService;
     /** The clock of the step times. */
     readonly now: () => Date;
     /** Runs one time at the ready edge. */
@@ -153,7 +160,7 @@ export function createServerBoot<R extends BootedRuntime>(startedAt: Date, opts:
     async function runAttempt(running: Extract<Phase<R>, { phase: "starting" }>, progress: BootProgressOpts): Promise<Phase<R>> {
         const missing = await opts.missingSetup();
         if (missing.length > 0) return { phase: "setup_required", missing };
-        const result = await opts.boot(progress, opts.makeSessionPagePublisher);
+        const result = await opts.boot(progress, opts.makeSessionPagePublisher, opts.customization);
         return result.match(
             (runtime): Phase<R> => ({ phase: "ready", runtime }),
             (bootError): Phase<R> => fail(running, bootError),
@@ -201,6 +208,7 @@ export function createServerBoot<R extends BootedRuntime>(startedAt: Date, opts:
 async function bootServerRuntime(
     progress: BootProgressOpts,
     makeSessionPagePublisher?: MakeSessionPagePublisher,
+    customization?: CustomizationService,
 ): Promise<Result<HarnessRuntime, ServerBootError>> {
     const connection = resolveModelConnection();
     if (connection.configError) return err(fromHarnessBootError({ type: "model_connection_invalid", issues: connection.configError.issues }));
@@ -218,7 +226,7 @@ async function bootServerRuntime(
     const config = resolveHarnessConfig();
     if (config.configError) return err(fromHarnessBootError({ type: "harness_config_invalid", issues: config.configError.issues }));
 
-    return (await bootHarnessRuntime({ config, makeSessionPagePublisher })).mapErr(fromHarnessBootError);
+    return (await bootHarnessRuntime({ config, makeSessionPagePublisher, customization })).mapErr(fromHarnessBootError);
 }
 
 function fromHarnessBootError(e: HarnessBootError): ServerBootError {

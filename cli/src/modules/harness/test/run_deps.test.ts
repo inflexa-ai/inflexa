@@ -23,6 +23,7 @@ import type { StampedEvent } from "../../../types/events.ts";
 import { createProvenanceSeam, createSwappableSandboxEmitters, installProvenanceSeam } from "../prov_bridge.ts";
 import { buildExecuteAnalysisDeps, buildSandboxStepDeps, type RunEngineComposition } from "../run_deps.ts";
 import { present } from "../../../lib/present.ts";
+import { testStepSetup } from "@inflexa-ai/harness/catalog/memory.js";
 
 // All factories below construct lazily (pg pools connect on first query; the
 // SDK clients open no socket at construction), so the whole module builds
@@ -86,6 +87,7 @@ function stepInput(agentId: string): SandboxStepInput {
         runId: "run-1",
         stepId: "step-1",
         agentId,
+        setup: testStepSetup({ identity: { ...testStepSetup().identity, id: agentId } }),
         level: 0,
         prompt: "test prompt",
         runSession: { ...buildRunSession(), runFrame: { runId: "run-1", stepId: "step-1" } },

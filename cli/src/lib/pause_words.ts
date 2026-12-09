@@ -10,7 +10,9 @@ export function describePauseCause(cause: PauseCause): string {
         case "outage":
             return "the model provider is not available";
         case "credential":
-            return "the model endpoint has no valid credential";
+            return "a credential of the work is missing or refused";
+        case "sign-in":
+            return `the MCP server ${cause.target.url} needs a sign-in of the ${cause.owner === "user" ? "person" : "analysis"}`;
         case "host":
             return `the host paused the work (${cause.reason})`;
         default: {
