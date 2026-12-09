@@ -24,7 +24,7 @@ The approved frames are in the Claude Design project of the first start. The gat
 - `unlicensed` gets `byKey: true` for a license key. A key has no email, and the button then says "Sign in": the route deletes the key, because a key wins over the signed-in user.
 - The new fields are optional, the same as `download`. Thus each state that existed before has the same JSON.
 - A browser blocks a tab that a script opens after an `await`. Thus the click on "Sign in" opens a blank tab at once, and the page sets its address when the device code arrives. The link "Open it again" opens the address of the state.
-- "Sign in with another account" sends `POST /api/v1/license/sign-out`, then `POST /api/v1/license/sign-in`. The device flow sends no `prompt=login`, thus the Auth0 page decides if the person can pick another account. A test by hand records what it shows.
+- "Sign in with another account" sends `POST /api/v1/license/switch-account` (decision of 2026-12-09). A sign-out ends each browser session, thus a sign-in after it from the same page gets 401. The new route deletes the sign-in and the key like a sign-out, keeps the sessions, and starts the device flow. It works only in `unlicensed`: no GUI is served then, and none is served before a new credential gets a licensed answer. When an activation served the GUI during the delete, the switch ends the sessions, the same as a sign-out. The device flow sends no `prompt=login`, thus the Auth0 page decides if the person can pick another account. A test by hand records what it shows.
 - The bar is a `div` with `role="progressbar"`, because a `<progress>` element with no value has no style that obeys the frame.
 
 ## Risks / Trade-offs

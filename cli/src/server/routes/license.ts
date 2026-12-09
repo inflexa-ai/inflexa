@@ -20,7 +20,7 @@ import { DEFAULT_NEXUS_OPTS } from "../../modules/license/nexus.ts";
 import { isLicenseKeyText, MAX_LICENSE_KEY_LENGTH } from "../../modules/license/store.ts";
 import { getLogger } from "../../lib/log.ts";
 import { runEvery } from "../../lib/timer.ts";
-import { holdConnection, internalError, readBody, type ServerEnv } from "../http.ts";
+import { apiError, holdConnection, internalError, readBody, type ServerEnv } from "../http.ts";
 
 const keySchema: z.ZodType<LicenseKeyRequest> = z.object({
     // The key goes into an HTTP header, which takes no control character, and a key holds no space.
@@ -149,6 +149,27 @@ export function licenseRoutes(gate: LicenseGate): Hono<ServerEnv> {
         const out = await gate.signOut();
         if (out.isErr()) return internalError(c, out.error, "sign out");
         return c.json<LicenseState>(licenseState(gate.state()));
+    });
+
+    // Only the activation page of an account with no seat sends it. The browser session stays, because no GUI is served
+    // until a new credential gets a licensed answer. An activation that served the GUI during the delete ends it.
+    routes.post("/switch-account", async (c) => {
+        // The revoke of the refresh token and the start of the device flow can each wait 15 s for Auth0.
+        holdConnection(c);
+        const switched = await gate.switchAccount();
+        if (switched.isErr()) {
+            switch (switched.error.type) {
+                case "not_unlicensed":
+                    return apiError(c, "conflict", "The account changes only when it has no license seat.");
+                case "delete_failed":
+                    return internalError(c, switched.error.message, "switch the account");
+                default: {
+                    const exhaustive: never = switched.error;
+                    throw new Error(`unhandled switch-account error: ${JSON.stringify(exhaustive)}`);
+                }
+            }
+        }
+        return c.json<LicenseState>(licenseState(gate.state()), 202);
     });
 
     routes.post("/key", async (c) => {

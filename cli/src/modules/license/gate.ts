@@ -1,4 +1,4 @@
-import { ok, type Result } from "neverthrow";
+import { err, ok, type Result } from "neverthrow";
 
 import type { LicenseSource, LicenseState } from "../../api/license.ts";
 import { describeCause } from "../../lib/cause.ts";
@@ -93,7 +93,16 @@ export type LicenseGate = {
      * delete: it stored nothing, thus it ends at `signed_out` with a notice.
      */
     signOut(): Promise<Result<void, string>>;
+    /**
+     * Delete the sign-in and the license key, and start a device flow, only in the state `unlicensed`. The browser sessions
+     * stay: no GUI is served in `unlicensed`, and none is served again before a new credential gets a licensed answer. An
+     * activation that served the GUI during the delete ends them, the same as a sign-out.
+     */
+    switchAccount(): Promise<Result<void, SwitchAccountError>>;
 };
+
+/** Why the account did not change. `message` of `delete_failed` names each file that stayed. */
+export type SwitchAccountError = { readonly type: "not_unlicensed" } | { readonly type: "delete_failed"; readonly message: string };
 
 /** The outcome of one license question. */
 type Asked =
@@ -132,6 +141,11 @@ export function createLicenseGate(sessions: SessionControl, opts: LicenseGateOpt
     // person confirms while a sign-out deletes stores nothing. Neither count ever goes back, thus no count is reused.
     let signOutsDone = 0;
     let signOutsRunning = 0;
+    /**
+     * The count of the activation passes that ended at `ready`. A switch compares it across its delete. A pass that goes
+     * again at once also counts, thus the count can be too high, and a switch then ends the sessions with no need.
+     */
+    let servedCount = 0;
     /** Settles when each sign-out that started so far settled. A sign-in waits for it. */
     let signOutsSettled: Promise<void> = Promise.resolve();
 
@@ -335,6 +349,7 @@ export function createLicenseGate(sessions: SessionControl, opts: LicenseGateOpt
                 served = requested;
                 state = { state: "checking" };
                 state = await resolve();
+                if (state.state === "ready") servedCount += 1;
             } while (served !== requested);
         } catch (cause) {
             // Each step gives a Result, thus a throw is a fault that nobody expects. The state must not stay `checking`,
@@ -397,9 +412,10 @@ export function createLicenseGate(sessions: SessionControl, opts: LicenseGateOpt
         );
     }
 
-    async function runSignOut(): Promise<Result<void, string>> {
+    async function runSignOut(endBrowserSessions: boolean): Promise<Result<void, string>> {
         // Before the delete: a device flow that the person confirms during the delete must not store a sign-in.
         signOutsRunning += 1;
+        const servedBefore = servedCount;
         const deleted = await opts.signIn.deleteSignIn().finally(() => {
             signOutsRunning -= 1;
         });
@@ -409,9 +425,24 @@ export function createLicenseGate(sessions: SessionControl, opts: LicenseGateOpt
         // An activation that runs asked with the deleted credentials. It goes again after its current question,
         // reads no credential, and settles at `signed_out`.
         if (run !== null) requested += 1;
+        // A switch keeps the sessions only while no GUI is served. An activation during its delete can serve one: it ended
+        // at `ready`, also when a later activation left `ready`, or it still runs and can end at `ready`.
+        const served = run !== null || servedCount !== servedBefore;
         state = { state: "signed_out", notice: null };
-        sessions.endSessions();
+        if (endBrowserSessions || served) sessions.endSessions();
         return ok(undefined);
+    }
+
+    /** Run a sign-out in the order of the others: a sign-in that starts during it waits for its end. */
+    function queueSignOut(endBrowserSessions: boolean): Promise<Result<void, string>> {
+        const signedOut = runSignOut(endBrowserSessions);
+        signOutsSettled = signOutsSettled.then(() =>
+            signedOut.then(
+                () => undefined,
+                () => undefined,
+            ),
+        );
+        return signedOut;
     }
 
     function signIn(): Promise<void> {
@@ -484,15 +515,13 @@ export function createLicenseGate(sessions: SessionControl, opts: LicenseGateOpt
             });
         },
         dailyCheck,
-        signOut() {
-            const signedOut = runSignOut();
-            signOutsSettled = signOutsSettled.then(() =>
-                signedOut.then(
-                    () => undefined,
-                    () => undefined,
-                ),
-            );
-            return signedOut;
+        signOut: () => queueSignOut(true),
+        async switchAccount() {
+            if (state.state !== "unlicensed") return err({ type: "not_unlicensed" });
+            const deleted = await queueSignOut(false);
+            if (deleted.isErr()) return err({ type: "delete_failed", message: deleted.error });
+            await signIn();
+            return ok(undefined);
         },
     };
 }
