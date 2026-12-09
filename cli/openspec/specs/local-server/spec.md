@@ -180,7 +180,7 @@ In the phase `starting`, the body MUST give `boot` with these fields:
 
 The step ids MUST be these, in the boot order: `container_engine`, `proxy`, `images`, `containers`, `credential`, `embedder`, and `runtime`. The steps `proxy` and `credential` MUST run only in `cliproxy` mode. A step ends when the next step starts. A new attempt after `failed` MUST start with an empty `done` list.
 
-While the step `images` pulls an image through the engine API, its `step` MUST give `progress` with `doneBytes` and `totalBytes`. `doneBytes` is the sum of the moved bytes of the pulled images. `totalBytes` is the sum of their sizes, or `null` when a size is not known. A pull that reports no bytes MUST give no `progress`.
+From the start of the pull of the step `images`, its `step` MUST give `progress` with `doneBytes` and `totalBytes`. `doneBytes` is the sum of the moved bytes of the pulled images, and it is 0 at the start. `totalBytes` is the sum of their sizes, or `null` until each size is known. A size that the registry manifest does not give keeps `totalBytes` at `null`. A pull through `compose pull` moves no byte figure: `doneBytes` stays 0, or keeps the last figure of an engine pull that fell back to `compose pull`.
 
 In the phase `failed`, the body MUST give `attemptStartedAt`, `failedAt`, and `failedStep`. `failedStep` is the id of the step that ran at the fault. It is `null` for a fault before the first step, for example a model connection that is not valid.
 
@@ -200,6 +200,13 @@ Each time MUST be an ISO 8601 string.
 - **GIVEN** a boot whose engine socket resolves, and a pull that moved 40 MB of 120 MB
 - **WHEN** a client sends `GET /api/v1/server`
 - **THEN** `boot.step.progress` gives `doneBytes` 40 MB and `totalBytes` 120 MB
+
+#### Scenario: The pull reports at its start
+
+- **GIVEN** a boot that pulls a missing image, and registry manifests that do not answer yet
+- **WHEN** a client sends `GET /api/v1/server` before the first byte moves
+- **THEN** `boot.step.progress` gives `doneBytes` 0 and `totalBytes` `null`
+- **AND** `totalBytes` gives the sum of the sizes after each manifest answers
 
 #### Scenario: A drain stop shows in the server state
 
@@ -518,7 +525,7 @@ The routes MUST be under `/api/v1`, in these groups:
 
 - the server: its state, a new boot, the activity, and the stop
 - the machine: the account, the agents and their models, the models of the connection, the settings, and the embedding models
-- the setup of the model connection (`/api/v1/setup/connection`): the write of a direct connection, the provider sign-in, and the delivery of a pasted callback
+- the setup of the model connection (`/api/v1/setup/connection`): the write of a direct connection, the models of a direct connection that is not saved, the provider sign-in, and the delivery of a pasted callback
 - the desktop of the machine (`/api/v1/sandbox` and `/api/v1/open-directory`): the sandbox readiness of the machine, and the folder open
 - the projects, the anchors (repair, relocate, prune), and the analyses (resolve, list, make)
 - the attention read (`/api/v1/attention`): the work that waits for the person, over each analysis
@@ -580,8 +587,8 @@ A client can call a route with no request body. If such a route can work for lon
 
 #### Scenario: The model connection routes are under the setup path
 
-- **WHEN** a client writes a direct connection, starts a provider sign-in, or delivers a pasted callback
-- **THEN** the paths are `PUT /api/v1/setup/connection`, `POST /api/v1/setup/connection/sign-in`, and `POST /api/v1/setup/connection/sign-in/callback`
+- **WHEN** a client writes a direct connection, lists the models of a direct connection, starts a provider sign-in, or delivers a pasted callback
+- **THEN** the paths are `PUT /api/v1/setup/connection`, `POST /api/v1/setup/connection/models`, `POST /api/v1/setup/connection/sign-in`, and `POST /api/v1/setup/connection/sign-in/callback`
 
 ### Requirement: An analysis route checks the analysis and its instance lock
 
@@ -3862,3 +3869,19 @@ Each server MUST answer `GET /favicon.ico` with the Inflexa icon as a PNG, with 
 - **GIVEN** a server that stops after a `POST /api/v1/server/shutdown`
 - **WHEN** a client sends `POST /api/v1/server/restart`
 - **THEN** the server answers 202 with the mode of the first stop, and no successor starts
+
+### Requirement: The sandbox readiness gives the download sizes
+
+`GET /api/v1/sandbox` and `images` of `GET /api/v1/setup` MUST give `downloadBytes` with `image` and `store`: the size of the configured sandbox image from its registry manifest, and the size of the package store from its manifest. The server MUST read a size only for a part that a download must still get: a published image that the engine does not hold, and a store that is not complete. Each other part gives `null`, also a custom image. A size is `null` until it is known, and when the registry does not answer. The read of a size MUST NOT hold the answer: the first read starts it, and a later read gives it. A size that was read stays for the life of the process. A read that gave nothing starts again at most one time each minute. A profile gate MUST NOT read a size.
+
+#### Scenario: The sizes before a download
+
+- **GIVEN** a machine with no sandbox image and no package store
+- **WHEN** a client reads the setup status, and again after the registries answer
+- **THEN** the first answer gives `null` sizes with no wait, and the later answer gives the size of the image and the size of the package store
+
+#### Scenario: A part on the machine reads no size
+
+- **GIVEN** a machine that holds the sandbox image and a complete package store
+- **WHEN** a client reads the setup status
+- **THEN** each size is `null`, and the server sends no request to a registry
