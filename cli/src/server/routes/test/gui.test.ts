@@ -214,6 +214,136 @@ function icnsEntries(file: Buffer): Map<string, Buffer> {
     return entries;
 }
 
+/** A node of the fake DOM that the script of the activation page runs against. It holds only what the script uses. */
+class FakeElement {
+    readonly children: (FakeElement | string)[] = [];
+    readonly attributes = new Map<string, string>();
+    readonly listeners = new Map<string, ((event: { preventDefault(): void }) => unknown)[]>();
+    readonly style: Record<string, string> = {};
+    className = "";
+    value = "";
+    href = "";
+    target = "";
+    rel = "";
+    placeholder = "";
+    autocomplete = "";
+    spellcheck = true;
+    constructor(readonly tag: string) {}
+    get classList(): { add(name: string): void } {
+        return { add: (name) => void (this.className = this.className === "" ? name : `${this.className} ${name}`) };
+    }
+    get textContent(): string {
+        return this.children.map((child) => (typeof child === "string" ? child : child.textContent)).join("");
+    }
+    set textContent(text: string) {
+        this.children.splice(0, this.children.length, text);
+    }
+    appendChild(child: FakeElement): FakeElement {
+        this.children.push(child);
+        return child;
+    }
+    append(text: string): void {
+        this.children.push(text);
+    }
+    replaceChildren(): void {
+        this.children.splice(0, this.children.length);
+    }
+    setAttribute(name: string, value: string): void {
+        this.attributes.set(name, value);
+    }
+    addEventListener(type: string, listener: (event: { preventDefault(): void }) => unknown): void {
+        this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]);
+    }
+    async fire(type: string): Promise<void> {
+        for (const listener of this.listeners.get(type) ?? []) await listener({ preventDefault: () => undefined });
+    }
+    find(match: (node: FakeElement) => boolean): FakeElement[] {
+        const found: FakeElement[] = [];
+        for (const child of this.children) {
+            if (typeof child === "string") continue;
+            if (match(child)) found.push(child);
+            found.push(...child.find(match));
+        }
+        return found;
+    }
+}
+
+const SIGNING_IN = {
+    state: "signing_in",
+    userCode: "WXYZ-1234",
+    verificationUri: "https://auth.test/activate?user_code=WXYZ-1234",
+    expiresAt: "2026-12-01T10:10:00.000Z",
+};
+
+type RunningPage = {
+    readonly log: string[];
+    readonly tab: { opener: unknown; location: { href: string }; closed: boolean };
+    text(): string;
+    labels(): string[];
+    field(): FakeElement | undefined;
+    link(): FakeElement | undefined;
+    bar(): FakeElement | undefined;
+    type(text: string): void;
+    submit(): Promise<void>;
+    click(label: string): Promise<void>;
+};
+
+/**
+ * Run the real script of the activation page against the fake DOM. `answers` maps the last segment of each license route
+ * to its JSON answer, and `status` answers each request with that HTTP status. The poll timer never fires.
+ */
+async function runPage(answers: Record<string, unknown> & { status?: number }): Promise<RunningPage> {
+    const html = await (await appWith({ http: bundleNexus(archive) }).request("/gui/")).text();
+    const script = (await inlineBlocks(html)).scripts[0] ?? "";
+    const view = new FakeElement("div");
+    const log: string[] = [];
+    const tab: RunningPage["tab"] & { close(): void } = { opener: {}, location: { href: "" }, closed: false, close: () => void (tab.closed = true) };
+    const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+    const fetchFake = (path: string, init: { method: string }): Promise<Response> => {
+        log.push(`${init.method} ${path}`);
+        if (answers.status !== undefined) return Promise.resolve(new Response("{}", { status: answers.status }));
+        const answer = answers[path.split("/").at(-1) ?? ""];
+        return Promise.resolve(Response.json(answer ?? { state: "failed", message: `no answer for ${path}` }));
+    };
+    const windowFake = {
+        open: () => {
+            log.push("open");
+            return tab;
+        },
+    };
+    const documentFake = { getElementById: () => view, createElement: (tag: string) => new FakeElement(tag) };
+    // The page script reads these names as globals, and the parameters of the function shadow them with the fakes.
+    // oxlint-disable-next-line typescript/no-implied-eval, typescript/no-unsafe-call -- the test runs the exact inline script that the server sends, and `Function` gives it no type
+    new Function("document", "fetch", "window", "location", "setInterval", script)(documentFake, fetchFake, windowFake, { reload: () => undefined }, () => 0);
+    await settle();
+    const field = (): FakeElement | undefined => view.find((node) => node.tag === "input")[0];
+    return {
+        log,
+        tab,
+        text: () => view.textContent,
+        labels: () => view.find((node) => node.tag === "button" || node.className === "or").map((node) => node.textContent),
+        field,
+        link: () => view.find((node) => node.tag === "a")[0],
+        bar: () => view.find((node) => node.attributes.get("role") === "progressbar")[0],
+        type(text) {
+            const input = field();
+            if (input === undefined) throw new Error("the page has no key field");
+            input.value = text;
+            void input.fire("input");
+        },
+        async submit() {
+            await view.find((node) => node.tag === "form")[0]?.fire("submit");
+            await settle();
+        },
+        async click(label) {
+            const button = view.find((node) => node.tag === "button" && node.textContent === label)[0];
+            if (button === undefined) throw new Error(`the page has no button ${label}`);
+            await button.fire("click");
+            await settle();
+        },
+    };
+}
+
 describe("the activation page", () => {
     test("a server with no credential: /gui/analyses/a1 answers 200 with the activation page and `Cache-Control: no-store`", async () => {
         const app = appWith({ http: bundleNexus(archive) });
@@ -246,13 +376,12 @@ describe("the activation page", () => {
         ]);
     });
 
-    test("the user text says Inflexa Pro and the address for a seat, and names no terminal command", async () => {
+    test("the user text says Inflexa Pro, and names no terminal command", async () => {
         const page = await (await appWith({ http: bundleNexus(archive) }).request("/gui/")).text();
         expect(page).not.toContain("inflexa ");
         expect(page).not.toContain("terminal");
         expect(page).toContain("This browser is not signed in to the Inflexa server. Start Inflexa Pro again.");
-        expect(page).toContain("sales@inflexa.ai");
-        expect(page).toContain("organization admin");
+        expect(page).toContain("no license seat. Ask the admin of your team for a seat, or enter a key.");
     });
 
     test("a request to an idle gate starts the first activation", async () => {
@@ -289,35 +418,92 @@ describe("the activation page", () => {
         expect(page).toContain(`call("GET", "/api/v1/license")`);
     });
 
-    /** The page, and the script text of one `case` of it, up to the next `case`. */
-    async function viewOf(state: string, next: string): Promise<{ readonly page: string; readonly view: string }> {
-        const page = await (await appWith({ http: bundleNexus(archive) }).request("/gui/")).text();
-        const start = page.indexOf(`case "${state}"`);
-        const end = page.indexOf(`case "${next}"`);
-        expect(start).toBeGreaterThan(-1);
-        expect(end).toBeGreaterThan(start);
-        return { page, view: page.slice(start, end) };
-    }
-
-    test("scenario: two choices: the signed_out view puts the or line between the sign-in and the key form", async () => {
-        const { view } = await viewOf("signed_out", "signing_in");
-        expect(view.indexOf("signInButton(view)")).toBeGreaterThan(-1);
-        expect(view.indexOf("orLine(view)")).toBeGreaterThan(view.indexOf("signInButton(view)"));
-        expect(view.indexOf("keyForm(view)")).toBeGreaterThan(view.indexOf("orLine(view)"));
+    test("scenario: two choices: Sign in, the OR line, and the key form", async () => {
+        const page = await runPage({ check: { state: "signed_out", notice: null } });
+        expect(page.labels()).toEqual(["Sign in", "or", "Use the key"]);
+        expect(page.text()).toContain("Sign in with an account that has a license seat, or enter a license key.");
     });
 
-    test("scenario: a download of the bundle: the checking view shows the download when the state gives one", async () => {
-        const { page, view } = await viewOf("checking", "signed_out");
-        expect(view).toContain("if (state.download) downloadView(view, state.download);");
-        expect(page).toContain(`add(parent, "p", "Inflexa downloads Inflexa Pro.");`);
-        expect(page).toContain(`add(parent, "progress")`);
+    test("scenario: a refused key: the error goes below the field, and the field keeps the typed key", async () => {
+        const page = await runPage({
+            check: { state: "signed_out", notice: null },
+            key: { state: "signed_out", notice: "This key is not valid. Check it, then try again.", keyRefused: true },
+        });
+        page.type("INFX-7Q2M-4KD8-K9PD");
+        await page.submit();
+        expect(page.field()?.value).toBe("INFX-7Q2M-4KD8-K9PD");
+        expect(page.field()?.className).toBe("invalid");
+        expect(page.text().endsWith("This key is not valid. Check it, then try again.")).toBe(true);
     });
 
-    test("the signing_in view also shows the key form, after the link to the sign-in page", async () => {
-        const { view } = await viewOf("signing_in", "unlicensed");
-        expect(view).toContain("keyForm(view)");
-        expect(view.indexOf("orLine(view)")).toBeGreaterThan(view.indexOf("link.rel"));
-        expect(view.indexOf("keyForm(view)")).toBeGreaterThan(view.indexOf("orLine(view)"));
+    test("scenario: the person signs in: the tab opens before the request, then gets the sign-in page", async () => {
+        const page = await runPage({ check: { state: "signed_out", notice: null }, "sign-in": SIGNING_IN });
+        await page.click("Sign in");
+        expect(page.log).toEqual(["POST /api/v1/license/check", "open", "POST /api/v1/license/sign-in"]);
+        expect(page.tab.location.href).toBe(SIGNING_IN.verificationUri);
+        expect(page.tab.opener).toBeNull();
+        expect(page.text()).toContain("Waiting for the sign-in");
+        expect(page.link()?.href).toBe(SIGNING_IN.verificationUri);
+        expect(page.link()?.target).toBe("_blank");
+        expect(page.link()?.rel).toBe("noopener noreferrer");
+        expect(page.labels()).toEqual(["or", "Use the key"]);
+    });
+
+    test("scenario: a user with no seat: the page names the email, and the button switches the account", async () => {
+        const page = await runPage({ check: { state: "unlicensed", email: "dana@lab.org" }, "switch-account": SIGNING_IN });
+        expect(page.text()).toContain("dana@lab.org has no license seat. Ask the admin of your team for a seat, or enter a key.");
+        await page.click("Sign in with another account");
+        expect(page.log).toEqual(["POST /api/v1/license/check", "open", "POST /api/v1/license/switch-account"]);
+        expect(page.tab.location.href).toBe(SIGNING_IN.verificationUri);
+    });
+
+    test("scenario: a license key with no seat: the text names the key, and Sign in switches the account", async () => {
+        const byKey = await runPage({ check: { state: "unlicensed", byKey: true }, "switch-account": SIGNING_IN });
+        expect(byKey.text()).toContain("This license key has no license seat.");
+        await byKey.click("Sign in");
+        expect(byKey.log).toEqual(["POST /api/v1/license/check", "open", "POST /api/v1/license/switch-account"]);
+        const noEmail = await runPage({ check: { state: "unlicensed" } });
+        expect(noEmail.text()).toContain("This account has no license seat.");
+    });
+
+    test("scenario: a download of the bundle: License active, the bytes, and the bar", async () => {
+        const known = await runPage({
+            check: { state: "checking", license: { account: "dana@lab.org" }, download: { bytes: 42_000_000, totalBytes: 120_000_000 } },
+        });
+        expect(known.text()).toContain("License active · dana@lab.org");
+        expect(known.text()).toContain("Downloading Inflexa Pro42 MB of 120 MB");
+        expect(known.bar()?.attributes.get("aria-valuenow")).toBe("42000000");
+        const unknown = await runPage({ check: { state: "checking", license: { account: null }, download: { bytes: 42_000_000, totalBytes: null } } });
+        expect(unknown.text()).toContain("License active");
+        expect(unknown.text()).toContain("Downloading Inflexa Pro42 MB");
+        expect(unknown.bar()?.className).toBe("bar unknown");
+    });
+
+    test("after the licensed answer and before the download, the page does not say that it checks the license", async () => {
+        const page = await runPage({ check: { state: "checking", license: { account: "dana@lab.org" } } });
+        expect(page.text()).toContain("Inflexa gets Inflexa Pro.");
+        expect(page.text()).not.toContain("checks your license");
+    });
+
+    test("scenario: a stopped download: the bytes, the restart text, and Try again that starts an activation", async () => {
+        const page = await runPage({
+            check: {
+                state: "failed",
+                message: "The download of Inflexa Pro v1.2.3 failed: TypeError: socket closed",
+                license: { account: "dana@lab.org" },
+                download: { bytes: 42_000_000, totalBytes: 120_000_000 },
+            },
+        });
+        expect(page.text()).toContain("The download stopped at 42 MB of 120 MB.");
+        expect(page.text()).toContain("The connection ended before the download was complete. Inflexa starts the download again.");
+        expect(page.text()).not.toContain("TypeError");
+        await page.click("Try again");
+        expect(page.log).toEqual(["POST /api/v1/license/check", "POST /api/v1/license/check"]);
+    });
+
+    test("scenario: a browser that is not signed in: the page names no terminal command", async () => {
+        const page = await runPage({ status: 401 });
+        expect(page.text()).toBe("Inflexa ProThis browser is not signed in to the Inflexa server. Start Inflexa Pro again.");
     });
 
     test("the path with no trailing slash: /gui answers 301 to /gui/", async () => {
