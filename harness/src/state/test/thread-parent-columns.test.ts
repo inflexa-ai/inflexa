@@ -182,6 +182,7 @@ describe("initCortexState and an open transaction on cortex_analysis_threads", (
             "20261202130000_watch_the_steps_of_a_run",
             "20261202140000_watch_the_start_of_a_step",
             "20261209120000_give_each_thread_an_owner",
+            "20261210120000_give_each_artifact_an_owner_and_record_the_time_of_a_version",
         ]);
     }, 20_000);
 });

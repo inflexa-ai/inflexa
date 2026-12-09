@@ -9,16 +9,17 @@ import type { QueryConfig } from "pg";
 import { tryMutation, tryQuery, type DbError } from "../lib/db-result.js";
 import { presentAt } from "../lib/present.js";
 import type { Querier } from "./db.js";
-import { ArtifactRole, ArtifactRowSchema, ArtifactTemplateSchema, type ArtifactRow, type ArtifactTemplate } from "./schema.js";
+import { ArtifactRole, ArtifactRowSchema, ArtifactTemplateSchema, type ArtifactOwnerKind, type ArtifactRow, type ArtifactTemplate } from "./schema.js";
 
+/**
+ * One row of a registration. An `input` row has no run and no step, and the analysis owns it. Each other role is the
+ * output of a step, and it names its run and its step.
+ */
 export type RegisterArtifactInput = {
     resourceId: string;
     path: string;
     hash: string;
     size: number;
-    role: ArtifactRole;
-    sourceStep?: string | null;
-    sourceRun?: string | null;
     fileType?: string | null;
     /**
      * Upstream file identity. Left null for `step_output` rows: their `file_id` is
@@ -27,39 +28,14 @@ export type RegisterArtifactInput = {
     fileId?: string | null;
     /** The template that rendered the file: set on the row of a script that `run_template` wrote. */
     template?: ArtifactTemplate | null;
-};
+} & (
+    | { role: Extract<ArtifactRole, "input">; sourceStep?: null; sourceRun?: null }
+    | { role: Exclude<ArtifactRole, "input">; sourceStep: string; sourceRun: string }
+);
 
-export function upsertArtifact(pool: Querier, entry: RegisterArtifactInput): ResultAsync<void, DbError> {
-    const now = new Date().toISOString();
-    return tryMutation("artifacts.upsertArtifact", async () => {
-        await pool.query({
-            text: `INSERT INTO cortex_artifacts
-          (analysis_id, path, hash, size, role, source_step, source_run, file_type, file_id, template, created_at)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-          ON CONFLICT (analysis_id, path) DO UPDATE SET
-            hash = EXCLUDED.hash,
-            size = EXCLUDED.size,
-            role = EXCLUDED.role,
-            source_step = EXCLUDED.source_step,
-            source_run = EXCLUDED.source_run,
-            file_type = COALESCE(EXCLUDED.file_type, cortex_artifacts.file_type),
-            file_id = COALESCE(EXCLUDED.file_id, cortex_artifacts.file_id),
-            template = EXCLUDED.template`,
-            values: [
-                entry.resourceId,
-                entry.path,
-                entry.hash,
-                entry.size,
-                entry.role,
-                entry.sourceStep ?? null,
-                entry.sourceRun ?? null,
-                entry.fileType ?? null,
-                entry.fileId ?? null,
-                entry.template ? JSON.stringify(entry.template) : null,
-                now,
-            ],
-        });
-    });
+/** The owner kind of a registered row, from the placeholder of its `source_run`: the run, or the analysis for an `input` row. */
+function ownerKindOf(sourceRun: string): string {
+    return `CASE WHEN ${sourceRun}::text IS NULL THEN 'analysis' ELSE 'run' END`;
 }
 
 const COLS_PER_ROW = 11;
@@ -81,6 +57,7 @@ const ROWS_PER_STATEMENT = 1_000;
  * Chunks run sequentially without a wrapping transaction: the upsert is
  * idempotent per row (`ON CONFLICT ... DO UPDATE`), so a failure between
  * chunks is healed by the caller's retry re-upserting the same manifest.
+ * The run of a row owns it, also when a session owned the row of its path, and the analysis owns an `input` row.
  */
 export function upsertArtifacts(pool: Querier, entries: RegisterArtifactInput[]): ResultAsync<void, DbError> {
     const now = new Date().toISOString();
@@ -92,7 +69,7 @@ export function upsertArtifacts(pool: Querier, entries: RegisterArtifactInput[])
                     const base = i * COLS_PER_ROW;
                     return (
                         `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, ` +
-                        `$${base + 5}, $${base + 6}, $${base + 7}, $${base + 8}, $${base + 9}, $${base + 10}, $${base + 11})`
+                        `$${base + 5}, $${base + 6}, $${base + 7}, ${ownerKindOf(`$${base + 7}`)}, NULL, $${base + 8}, $${base + 9}, $${base + 10}, $${base + 11})`
                     );
                 })
                 .join(", ");
@@ -111,7 +88,7 @@ export function upsertArtifacts(pool: Querier, entries: RegisterArtifactInput[])
             ]);
             await pool.query({
                 text: `INSERT INTO cortex_artifacts
-          (analysis_id, path, hash, size, role, source_step, source_run, file_type, file_id, template, created_at)
+          (analysis_id, path, hash, size, role, source_step, source_run, owner_kind, owner_id, file_type, file_id, template, created_at)
           VALUES ${placeholders}
           ON CONFLICT (analysis_id, path) DO UPDATE SET
             hash = EXCLUDED.hash,
@@ -119,12 +96,113 @@ export function upsertArtifacts(pool: Querier, entries: RegisterArtifactInput[])
             role = EXCLUDED.role,
             source_step = EXCLUDED.source_step,
             source_run = EXCLUDED.source_run,
+            owner_kind = EXCLUDED.owner_kind,
+            owner_id = EXCLUDED.owner_id,
             file_type = COALESCE(EXCLUDED.file_type, cortex_artifacts.file_type),
             file_id = COALESCE(EXCLUDED.file_id, cortex_artifacts.file_id),
             template = EXCLUDED.template`,
                 values,
             });
         }
+    });
+}
+
+/** Who owns a session file. A file in the scratch directory of a thread belongs to that thread. */
+export type SessionFileOwner = { readonly kind: "thread"; readonly threadId: string } | { readonly kind: "analysis" };
+
+/** One file that a session wrote outside a run, for {@link upsertSessionArtifact}. */
+export type SessionArtifactInput = {
+    readonly analysisId: string;
+    /** Analysis-relative path. */
+    readonly path: string;
+    readonly hash: string;
+    readonly size: number;
+    readonly owner: SessionFileOwner;
+};
+
+/**
+ * The owner kind of a row as each read sees it. A row with a run is a run row whatever its `owner_kind`, because the
+ * upsert of a replica of a release with no owner column sets the run of a row and keeps its owner.
+ */
+const OWNER_KIND_SQL = "CASE WHEN cortex_artifacts.source_run IS NULL THEN cortex_artifacts.owner_kind ELSE 'run' END";
+
+/**
+ * The predicate of a session row: a thread or the analysis owns it, and it is no `input` row. The term on `source_run`
+ * repeats a part of {@link OWNER_KIND_SQL}, thus the index `(analysis_id, source_run)` finds the rows.
+ */
+const SESSION_ROW_SQL = `cortex_artifacts.source_run IS NULL AND ${OWNER_KIND_SQL} IN ('thread', 'analysis') AND cortex_artifacts.role <> 'input'`;
+
+/**
+ * Write the `step_output` row of a file that a session wrote, with no run and with the owner of the write. A
+ * conflicting row changes only when a session owns it, thus a session write never changes a run row of the same path,
+ * and a row keeps the `created_at` of its first write.
+ */
+export function upsertSessionArtifact(pool: Querier, input: SessionArtifactInput): ResultAsync<void, DbError> {
+    const now = new Date().toISOString();
+    return tryMutation("artifacts.upsertSessionArtifact", async () => {
+        await pool.query({
+            text: `INSERT INTO cortex_artifacts
+          (analysis_id, path, hash, size, role, source_step, source_run, owner_kind, owner_id, created_at)
+          VALUES ($1, $2, $3, $4, 'step_output', NULL, NULL, $5, $6, $7)
+          ON CONFLICT (analysis_id, path) DO UPDATE SET
+            hash = EXCLUDED.hash,
+            size = EXCLUDED.size,
+            owner_kind = EXCLUDED.owner_kind,
+            owner_id = EXCLUDED.owner_id
+          WHERE ${SESSION_ROW_SQL}`,
+            values: [input.analysisId, input.path, input.hash, input.size, input.owner.kind, input.owner.kind === "thread" ? input.owner.threadId : null, now],
+        });
+    });
+}
+
+/**
+ * Delete the session rows of a list of paths of one analysis, in one statement through the key `(analysis_id, path)`.
+ * A run row stays. An empty list sends no statement. The cost grows with the
+ * length of the list, thus the caller bounds it.
+ */
+export function deleteSessionArtifacts(pool: Querier, analysisId: string, paths: readonly string[]): ResultAsync<void, DbError> {
+    return tryMutation("artifacts.deleteSessionArtifacts", async () => {
+        if (paths.length === 0) return;
+        await pool.query({
+            text: `DELETE FROM cortex_artifacts
+          WHERE analysis_id = $1 AND path = ANY($2::text[]) AND ${SESSION_ROW_SQL}`,
+            values: [analysisId, [...paths]],
+        });
+    });
+}
+
+/** A folder of a session: two analysis-relative segments with no trailing slash, for example `report-sessions/t-1`. */
+function isSessionDir(dir: string): boolean {
+    const segments = dir.split("/");
+    return segments.length === 2 && segments.every((segment) => segment !== "");
+}
+
+/**
+ * Delete the session rows of one analysis whose path is under one of the analysis-relative `dirs`, in one statement. A
+ * dir is the folder of a session: two segments with no trailing slash, for example `report-sessions/t-1`. A dir of a
+ * different shape fails the call before the statement, because the match compares the first two segments of a path. A
+ * run row stays, and an empty list sends no statement.
+ *
+ * A host that removes the folders of a session calls this with the folders that it removed, thus no row outlives its
+ * file. The purge of a thread keeps each session row, because the host decides about the bytes.
+ *
+ * The match is an equality, thus a `_` or a `%` of a thread id matches only itself. The statement has no name, thus
+ * Postgres plans it for the list that it gets, and it hashes the list. Then the statement reads each session row of the
+ * one analysis one time, and its cost does not grow with the length of the list. A generic plan, of a named statement
+ * or under `plan_cache_mode = force_generic_plan`, compares each row with each member of the list.
+ */
+export function deleteSessionArtifactsUnder(pool: Querier, analysisId: string, dirs: readonly string[]): ResultAsync<void, DbError> {
+    return tryMutation("artifacts.deleteSessionArtifactsUnder", async () => {
+        if (dirs.length === 0) return;
+        const malformed = dirs.find((dir) => !isSessionDir(dir));
+        if (malformed !== undefined) throw new Error(`a folder of a session has two segments and no trailing slash: ${JSON.stringify(malformed)}`);
+        await pool.query({
+            text: `DELETE FROM cortex_artifacts
+          WHERE analysis_id = $1 AND ${SESSION_ROW_SQL}
+            AND split_part(path, '/', 3) <> ''
+            AND split_part(path, '/', 1) || '/' || split_part(path, '/', 2) = ANY($2::text[])`,
+            values: [analysisId, [...dirs]],
+        });
     });
 }
 
@@ -195,9 +273,10 @@ export type AnalysisArtifactRef = {
 };
 
 /**
- * Every artifact of one analysis, ordered by path so the same call gives the same rows.
+ * The run rows and the `input` rows of one analysis, ordered by path so the same call gives the same rows: each row that
+ * is no session row.
  *
- * The query applies no filter. An input row is a member, the same as a step output. A row that carries
+ * A file that a session wrote outside a run is not a member. A row that carries
  * `unrecoverable_at` is a member too, because the artifact existed at the moment of this read. If the
  * query drops such a row, a later refusal says that the artifact never existed, and that reason is
  * false.
@@ -207,7 +286,7 @@ export function queryAnalysisArtifacts(pool: Querier, analysisId: string): Resul
         const result = await pool.query<{ path: string; hash: string; file_type: string | null }>({
             text: `SELECT path, hash, file_type
           FROM cortex_artifacts
-          WHERE analysis_id = $1
+          WHERE analysis_id = $1 AND NOT (${SESSION_ROW_SQL})
           ORDER BY path`,
             values: [analysisId],
         });
@@ -234,7 +313,7 @@ export type ArtifactPageQuery = {
     q?: string;
     /** The whole path, with case. It selects the one row of that path. */
     path?: string;
-    /** The role of the row. `step_output` selects the rows that the grouped run count of {@link countArtifactsByRuns} counts. */
+    /** The role of the row. `step_output` selects the outputs of the runs and each session row. */
     role?: ArtifactRole;
     /**
      * Extensions in lower case, with no dot. A row is selected when the extension of its path is a member. A row with
@@ -254,8 +333,11 @@ export type ArtifactPageEntry = {
     size: number;
     fileType: string | null;
     role: ArtifactRole;
+    ownerKind: ArtifactOwnerKind;
     runId: string | null;
     stepId: string | null;
+    /** The thread that owns the row. `null` for each owner but a thread. */
+    threadId: string | null;
     createdAt: string;
     /** The template that rendered the file: a script that `run_template` wrote. `null` for every other file. */
     template: ArtifactTemplate | null;
@@ -323,10 +405,13 @@ export function queryArtifactPage(pool: Querier, analysisId: string, query: Arti
             role: ArtifactRole;
             source_run: string | null;
             source_step: string | null;
+            owner_kind: ArtifactOwnerKind;
+            thread_id: string | null;
             created_at: string;
             template: unknown;
         }>({
-            text: `SELECT path, size, file_type, role, source_run, source_step, created_at, template
+            text: `SELECT path, size, file_type, role, ${OWNER_KIND_SQL} AS owner_kind, source_run, source_step,
+                 CASE WHEN ${OWNER_KIND_SQL} = 'thread' THEN owner_id END AS thread_id, created_at, template
           FROM cortex_artifacts
           WHERE ${where}
           ORDER BY ${order}
@@ -339,8 +424,10 @@ export function queryArtifactPage(pool: Querier, analysisId: string, query: Arti
                 size: Number(r.size),
                 fileType: r.file_type ?? null,
                 role: r.role,
+                ownerKind: r.owner_kind,
                 runId: r.source_run ?? null,
                 stepId: r.source_step ?? null,
+                threadId: r.thread_id,
                 createdAt: r.created_at,
                 // A row that no schema of a template admits is a file with no template, as `queryStepTemplateArtifacts` reads it.
                 template: ArtifactTemplateSchema.safeParse(r.template).data ?? null,

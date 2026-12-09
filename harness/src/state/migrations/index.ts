@@ -49,6 +49,7 @@ import { subscribeTheThreadsToARun } from "./20261201120000_subscribe_the_thread
 import { watchTheStepsOfARun } from "./20261202130000_watch_the_steps_of_a_run.js";
 import { watchTheStartOfAStep } from "./20261202140000_watch_the_start_of_a_step.js";
 import { giveEachThreadAnOwner } from "./20261209120000_give_each_thread_an_owner.js";
+import { giveEachArtifactAnOwnerAndRecordTheTimeOfAVersion } from "./20261210120000_give_each_artifact_an_owner_and_record_the_time_of_a_version.js";
 
 /** What a host gives the migrations of the state tables. */
 export type CortexStateOpts = {
@@ -106,5 +107,6 @@ export function cortexMigrations(logger: Logger, opts: CortexStateOpts = {}): Re
         "20261202130000_watch_the_steps_of_a_run": watchTheStepsOfARun,
         "20261202140000_watch_the_start_of_a_step": watchTheStartOfAStep,
         "20261209120000_give_each_thread_an_owner": giveEachThreadAnOwner(opts.ownerOfOwnerlessThreads),
+        "20261210120000_give_each_artifact_an_owner_and_record_the_time_of_a_version": giveEachArtifactAnOwnerAndRecordTheTimeOfAVersion,
     };
 }

@@ -3,7 +3,17 @@ import type { Pool } from "pg";
 
 import { countingQuerier } from "../../__tests__/setup/counting-querier.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
-import { countArtifactsByRuns, queryArtifactOrigins, queryArtifactPage, type ArtifactPageQuery } from "../artifacts.js";
+import {
+    countArtifactsByRuns,
+    deleteSessionArtifacts,
+    deleteSessionArtifactsUnder,
+    queryArtifactOrigins,
+    queryArtifactPage,
+    upsertArtifacts,
+    upsertSessionArtifact,
+    type ArtifactPageQuery,
+    type RegisterArtifactInput,
+} from "../artifacts.js";
 import type { Querier } from "../db.js";
 
 type SeedRow = {
@@ -21,8 +31,8 @@ type SeedRow = {
 
 async function seed(pool: Pool, row: SeedRow): Promise<void> {
     await pool.query({
-        text: `INSERT INTO cortex_artifacts (analysis_id, path, hash, size, role, source_step, source_run, file_type, created_at, unrecoverable_at, template)
-               VALUES ($1, $2, 'h', $3, $4, $5, $6, $7, $8, $9, $10)`,
+        text: `INSERT INTO cortex_artifacts (analysis_id, path, hash, size, role, source_step, source_run, owner_kind, file_type, created_at, unrecoverable_at, template)
+               VALUES ($1, $2, 'h', $3, $4, $5, $6, CASE WHEN $6::text IS NULL THEN 'analysis' ELSE 'run' END, $7, $8, $9, $10)`,
         values: [
             row.analysisId,
             row.path,
@@ -66,8 +76,10 @@ describe("queryArtifactPage", () => {
                 size: 2048,
                 fileType: "figure",
                 role: "step_output",
+                ownerKind: "run",
                 runId: "r1",
                 stepId: "s1",
+                threadId: null,
                 createdAt: "2026-10-01T00:00:00.000Z",
                 template: null,
             },
@@ -76,8 +88,10 @@ describe("queryArtifactPage", () => {
                 size: 1,
                 fileType: "figure",
                 role: "step_output",
+                ownerKind: "run",
                 runId: "r2",
                 stepId: "s3",
+                threadId: null,
                 createdAt: "2026-10-01T00:00:00.000Z",
                 template: null,
             },
@@ -377,7 +391,7 @@ describe("countArtifactsByRuns", () => {
     it("counts the step outputs of each run, gives no entry to a run with none, and skips the input rows", async () => {
         const analysisId = "cnt-a1";
         for (const path of ["o1", "o2", "o3"]) await seed(pool, { analysisId, path: `runs/r1/${path}`, runId: "r1", stepId: "s1" });
-        await seed(pool, { analysisId, path: "data/inputs/f/in.csv", role: "input", runId: "r2" });
+        await seed(pool, { analysisId, path: "data/inputs/f/in.csv", role: "input" });
         await seed(pool, { analysisId: "cnt-other", path: "runs/r1/x", runId: "r1", stepId: "s1" });
 
         const counts = (await countArtifactsByRuns(pool, analysisId, ["r1", "r2"]))._unsafeUnwrap();
@@ -492,5 +506,273 @@ describe("a driver failure of the artifact reads", () => {
         );
 
         expect(error).toMatchObject({ type: "query_failed", op: "artifacts.countArtifactsByRuns" });
+    });
+});
+
+/** One thread row of a session under each folder `report-sessions/t-<n>` for n below `folders`, for each file. */
+async function seedSessionFolders(pool: Pool, analysisId: string, folders: number, files: readonly string[]): Promise<void> {
+    await pool.query(
+        `INSERT INTO cortex_artifacts (analysis_id, path, hash, size, role, owner_kind, owner_id, created_at)
+         SELECT $1, 'report-sessions/t-' || n || '/' || file, 'sha256:x', 1, 'step_output', 'thread', 't', '2026-10-01T00:00:00.000Z'
+           FROM generate_series(0, $2::int - 1) n, unnest($3::text[]) file`,
+        [analysisId, folders, [...files]],
+    );
+}
+
+/** A querier that plans each statement with `EXPLAIN` and keeps its total cost, and runs nothing. */
+function explainingQuerier(pool: Pool): { querier: Querier; costs: number[] } {
+    const costs: number[] = [];
+    const querier: Querier = {
+        query: async (config) => {
+            const statement = typeof config === "string" ? { text: config, values: [] } : config;
+            const { rows } = await pool.query<{ "QUERY PLAN": [{ Plan: { "Total Cost": number } }] }>({
+                text: `EXPLAIN (FORMAT JSON) ${statement.text}`,
+                values: statement.values,
+            });
+            costs.push(rows[0]?.["QUERY PLAN"][0].Plan["Total Cost"] ?? Number.NaN);
+            return { rows: [], rowCount: 0 };
+        },
+    };
+    return { querier, costs };
+}
+
+describe("the session rows of the ledger", () => {
+    let pool: Pool;
+    let drop: () => Promise<void>;
+
+    beforeAll(async () => {
+        ({ pool, drop } = await withSchema("artifact_session_rows"));
+    });
+    afterAll(async () => {
+        await drop();
+    });
+
+    it("gives the owner of each row: a step output with no run for a session file, and the thread only for a thread owner", async () => {
+        const analysisId = "session-a1";
+        (
+            await upsertSessionArtifact(pool, {
+                analysisId,
+                path: "report-sessions/t-1/derived/by_group.csv",
+                hash: "sha256:g",
+                size: 7,
+                owner: { kind: "thread", threadId: "t-1" },
+            })
+        )._unsafeUnwrap();
+        (await upsertSessionArtifact(pool, { analysisId, path: "notes/summary.md", hash: "sha256:n", size: 3, owner: { kind: "analysis" } }))._unsafeUnwrap();
+        await seed(pool, { analysisId, path: "runs/r1/s1/output/de.csv", runId: "r1", stepId: "s1" });
+
+        const page = (await queryArtifactPage(pool, analysisId, PATH_SORT))._unsafeUnwrap();
+
+        expect(page.entries).toMatchObject([
+            { path: "notes/summary.md", role: "step_output", ownerKind: "analysis", runId: null, stepId: null, threadId: null, size: 3 },
+            { path: "report-sessions/t-1/derived/by_group.csv", role: "step_output", ownerKind: "thread", runId: null, stepId: null, threadId: "t-1", size: 7 },
+            { path: "runs/r1/s1/output/de.csv", role: "step_output", ownerKind: "run", runId: "r1", stepId: "s1", threadId: null },
+        ]);
+    });
+
+    it("lets a step registration take over a session row whole", async () => {
+        const analysisId = "session-a2";
+        const path = "runs/r1/s1/output/a.csv";
+        (await upsertSessionArtifact(pool, { analysisId, path, hash: "sha256:session", size: 1, owner: { kind: "thread", threadId: "t-1" } }))._unsafeUnwrap();
+
+        (
+            await upsertArtifacts(pool, [
+                {
+                    resourceId: analysisId,
+                    path,
+                    hash: "sha256:step",
+                    size: 2,
+                    role: "step_output",
+                    sourceStep: "s1",
+                    sourceRun: "r1",
+                    fileType: null,
+                    template: null,
+                },
+            ])
+        )._unsafeUnwrap();
+
+        const page = (await queryArtifactPage(pool, analysisId, PATH_SORT))._unsafeUnwrap();
+        expect(page.entries).toMatchObject([{ path, role: "step_output", ownerKind: "run", runId: "r1", stepId: "s1", threadId: null, size: 2 }]);
+    });
+
+    it("keeps a run row whole when a session writes its path", async () => {
+        const analysisId = "session-a7";
+        const path = "runs/r1/s1/output/a.csv";
+        (
+            await upsertArtifacts(pool, [
+                { resourceId: analysisId, path, hash: "sha256:step", size: 2, role: "step_output", sourceStep: "s1", sourceRun: "r1" },
+            ])
+        )._unsafeUnwrap();
+
+        (await upsertSessionArtifact(pool, { analysisId, path, hash: "sha256:session", size: 9, owner: { kind: "thread", threadId: "t-1" } }))._unsafeUnwrap();
+
+        const page = (await queryArtifactPage(pool, analysisId, PATH_SORT))._unsafeUnwrap();
+        expect(page.entries).toMatchObject([{ path, ownerKind: "run", runId: "r1", threadId: null, size: 2 }]);
+    });
+
+    it("gives the analysis as the owner of an entry of a registration with no run", async () => {
+        const analysisId = "session-a9";
+        const path = "data/inputs/f1/counts.csv";
+
+        (await upsertArtifacts(pool, [{ resourceId: analysisId, path, hash: "sha256:in", size: 4, role: "input" }]))._unsafeUnwrap();
+
+        const page = (await queryArtifactPage(pool, analysisId, PATH_SORT))._unsafeUnwrap();
+        expect(page.entries).toMatchObject([{ path, role: "input", ownerKind: "analysis", runId: null, threadId: null }]);
+    });
+
+    it("admits a run and a step only on a row of a step, and requires them there", () => {
+        const step: RegisterArtifactInput = {
+            resourceId: "a1",
+            path: "runs/r1/s1/output/a.csv",
+            hash: "h",
+            size: 1,
+            role: "step_output",
+            sourceRun: "r1",
+            sourceStep: "s1",
+        };
+        const input: RegisterArtifactInput = { resourceId: "a1", path: "data/inputs/f1/counts.csv", hash: "h", size: 1, role: "input" };
+        // @ts-expect-error -- a row of a step names its run and its step, else it becomes a row that no run owns.
+        const stepWithNoRun: RegisterArtifactInput = { resourceId: "a1", path: "notes/a.csv", hash: "h", size: 1, role: "step_summary" };
+        // @ts-expect-error -- an input row has no run.
+        const inputWithARun: RegisterArtifactInput = { resourceId: "a1", path: "data/b.csv", hash: "h", size: 1, role: "input", sourceRun: "r1" };
+
+        expect([step, input, stepWithNoRun, inputWithARun].map((row) => row.role)).toEqual(["step_output", "input", "step_summary", "input"]);
+    });
+
+    it("gives a session row the hash, the size, and the owner of the newest session write", async () => {
+        const analysisId = "session-a8";
+        const path = "notes/summary.md";
+        (await upsertSessionArtifact(pool, { analysisId, path, hash: "sha256:first", size: 1, owner: { kind: "thread", threadId: "t-1" } }))._unsafeUnwrap();
+
+        (await upsertSessionArtifact(pool, { analysisId, path, hash: "sha256:second", size: 2, owner: { kind: "analysis" } }))._unsafeUnwrap();
+
+        const { rows } = await pool.query("SELECT hash, size::int AS size, owner_kind, owner_id FROM cortex_artifacts WHERE analysis_id = $1", [analysisId]);
+        expect(rows).toEqual([{ hash: "sha256:second", size: 2, owner_kind: "analysis", owner_id: null }]);
+    });
+
+    it("deletes the session rows under the removed folders only, with no wildcard and no run row", async () => {
+        const analysisId = "session-a5";
+        for (const path of [
+            "report-sessions/t_1/derived/a.csv",
+            "report-sessions/t%1/derived/b.csv",
+            "report-sessions/t_10/derived/c.csv",
+            "report-sessions/t-2/x.js",
+        ]) {
+            (await upsertSessionArtifact(pool, { analysisId, path, hash: "sha256:x", size: 1, owner: { kind: "thread", threadId: "t" } }))._unsafeUnwrap();
+        }
+        (
+            await upsertSessionArtifact(pool, {
+                analysisId,
+                path: "report-sessions/t_1/derived/orphan.csv",
+                hash: "sha256:x",
+                size: 1,
+                owner: { kind: "analysis" },
+            })
+        )._unsafeUnwrap();
+        (
+            await upsertSessionArtifact(pool, {
+                analysisId: "session-other",
+                path: "report-sessions/t_1/derived/a.csv",
+                hash: "sha256:x",
+                size: 1,
+                owner: { kind: "thread", threadId: "t" },
+            })
+        )._unsafeUnwrap();
+        await seed(pool, { analysisId, path: "report-sessions/t_1/step.csv", runId: "r1", stepId: "s1" });
+
+        (await deleteSessionArtifactsUnder(pool, analysisId, ["report-sessions/t_1"]))._unsafeUnwrap();
+
+        const page = (await queryArtifactPage(pool, analysisId, PATH_SORT))._unsafeUnwrap();
+        // The order of the paths follows the collation of the database, thus the test compares the set.
+        expect(page.entries.map((entry) => entry.path).sort()).toEqual([
+            "report-sessions/t%1/derived/b.csv",
+            "report-sessions/t-2/x.js",
+            "report-sessions/t_1/step.csv",
+            "report-sessions/t_10/derived/c.csv",
+        ]);
+        const other = (await queryArtifactPage(pool, "session-other", PATH_SORT))._unsafeUnwrap();
+        expect(other.total).toBe(1);
+    });
+
+    it("deletes the session rows under each of 300 folders, and keeps the rows of the other folders", async () => {
+        const analysisId = "session-a10";
+        const folders = Array.from({ length: 400 }, (_, i) => `report-sessions/t-${i}`);
+        await seedSessionFolders(pool, analysisId, folders.length, ["derived/a.csv", "scripts/b.js"]);
+        await seed(pool, { analysisId, path: "report-sessions/t-0/run.csv", runId: "r1", stepId: "s1" });
+        (
+            await upsertSessionArtifact(pool, { analysisId, path: "report-sessions/t-0", hash: "sha256:x", size: 1, owner: { kind: "analysis" } })
+        )._unsafeUnwrap();
+        const removed = folders.slice(0, 300);
+
+        (await deleteSessionArtifactsUnder(pool, analysisId, removed))._unsafeUnwrap();
+
+        const { rows } = await pool.query<{ folder: string; n: number }>(
+            `SELECT split_part(path, '/', 2) AS folder, COUNT(*)::int AS n FROM cortex_artifacts WHERE analysis_id = $1 GROUP BY 1`,
+            [analysisId],
+        );
+        const kept = new Map(rows.map((row) => [row.folder, row.n]));
+        // The run row and the file that has the name of the folder stay.
+        expect(kept.get("t-0")).toBe(2);
+        expect(kept.size).toBe(101);
+        expect(folders.slice(300).every((folder) => kept.get(folder.split("/")[1] ?? "") === 2)).toBe(true);
+    });
+
+    it("plans the delete of 1,000 folders at less than two times the cost of one folder", async () => {
+        const analysisId = "session-a11";
+        await seedSessionFolders(pool, analysisId, 200, ["derived/a.csv"]);
+        await pool.query("ANALYZE cortex_artifacts");
+        const explained = explainingQuerier(pool);
+
+        (await deleteSessionArtifactsUnder(explained.querier, analysisId, ["report-sessions/t-0"]))._unsafeUnwrap();
+        (
+            await deleteSessionArtifactsUnder(
+                explained.querier,
+                analysisId,
+                Array.from({ length: 1000 }, (_, i) => `report-sessions/t-${i}`),
+            )
+        )._unsafeUnwrap();
+
+        expect(explained.costs).toHaveLength(2);
+        const [one, many] = explained.costs;
+        expect(many).toBeLessThan(2 * (one ?? 0));
+    });
+
+    it("refuses a folder that is not two segments with no trailing slash, and deletes nothing, also under a valid folder of the list", async () => {
+        const analysisId = "session-a12";
+        const path = "report-sessions/t-1/derived/a.csv";
+        (await upsertSessionArtifact(pool, { analysisId, path, hash: "sha256:x", size: 1, owner: { kind: "thread", threadId: "t-1" } }))._unsafeUnwrap();
+
+        for (const dir of ["report-sessions", "report-sessions/t-1/", "report-sessions/t-1/derived"]) {
+            const error = (await deleteSessionArtifactsUnder(pool, analysisId, ["report-sessions/t-1", dir]))._unsafeUnwrapErr();
+            expect(error).toMatchObject({ type: "mutation_failed", op: "artifacts.deleteSessionArtifactsUnder" });
+            expect(error.cause).toMatchObject({ message: `a folder of a session has two segments and no trailing slash: ${JSON.stringify(dir)}` });
+        }
+
+        const page = (await queryArtifactPage(pool, analysisId, PATH_SORT))._unsafeUnwrap();
+        expect(page.entries.map((entry) => entry.path)).toEqual([path]);
+    });
+
+    it("sends no statement for an empty list of folders", async () => {
+        const counted = countingQuerier(pool);
+
+        (await deleteSessionArtifactsUnder(counted.querier, "session-a6", []))._unsafeUnwrap();
+
+        expect(counted.calls()).toBe(0);
+    });
+
+    it("deletes only the session rows of the named paths", async () => {
+        const analysisId = "session-a3";
+        for (const path of ["report-sessions/t-1/derived/unused.csv", "report-sessions/t-1/derived/kept.csv"]) {
+            (await upsertSessionArtifact(pool, { analysisId, path, hash: "sha256:x", size: 1, owner: { kind: "thread", threadId: "t-1" } }))._unsafeUnwrap();
+        }
+        (await upsertSessionArtifact(pool, { analysisId, path: "notes/unused.md", hash: "sha256:x", size: 1, owner: { kind: "analysis" } }))._unsafeUnwrap();
+        await seed(pool, { analysisId, path: "runs/r1/s1/output/a.csv", runId: "r1", stepId: "s1" });
+
+        (
+            await deleteSessionArtifacts(pool, analysisId, ["report-sessions/t-1/derived/unused.csv", "notes/unused.md", "runs/r1/s1/output/a.csv"])
+        )._unsafeUnwrap();
+
+        const page = (await queryArtifactPage(pool, analysisId, PATH_SORT))._unsafeUnwrap();
+        expect(page.entries.map((entry) => entry.path)).toEqual(["report-sessions/t-1/derived/kept.csv", "runs/r1/s1/output/a.csv"]);
     });
 });

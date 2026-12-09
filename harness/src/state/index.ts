@@ -14,7 +14,6 @@ export type { Querier } from "./db.js";
 export { upsertAnalysis, loadAnalysisStatus } from "./analyses.js";
 
 export {
-    upsertArtifact,
     upsertArtifacts,
     queryStepArtifactPaths,
     queryStepSummaryPaths,
@@ -144,4 +143,4 @@ export {
     StepExecutionRowSchema,
     CortexPlanRowSchema,
 } from "./schema.js";
-export type { AnalysisStateRow, ArtifactRow, CortexRunRow, StepExecutionRow, CortexPlanRow, TerminalRunStatus } from "./schema.js";
+export type { AnalysisStateRow, ArtifactOwnerKind, ArtifactRow, CortexRunRow, StepExecutionRow, CortexPlanRow, TerminalRunStatus } from "./schema.js";

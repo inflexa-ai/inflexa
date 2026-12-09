@@ -741,3 +741,88 @@ describe("the approval of the composition", () => {
         }
     });
 });
+
+describe("the ledger of the session files of the composition", () => {
+    it("writes the ledger row of a derived table of the assembled report agent with no host notice, owned by the report thread", async () => {
+        const { pool, drop } = await withSchema("assemble-report-ledger");
+        const root = await mkdtemp(join(tmpdir(), "assemble-report-ledger-"));
+        const dbos = await import("@dbos-inc/dbos-sdk");
+        const register = dbos.DBOS.registerWorkflow.bind(dbos.DBOS);
+        Reflect.set(dbos.DBOS, "registerWorkflow", (workflow: unknown) => workflow);
+        try {
+            const analysisId = "analysis-report-ledger";
+            const threadId = "thread-report-ledger";
+            (await upsertAnalysis(pool, analysisId, null))._unsafeUnwrap();
+            (await createThreadStore(pool).createThread({ userId: "u-1", threadId, analysisId, type: "report" }))._unsafeUnwrap();
+            expect((await createReportSessionRuntime({ pool }).ensureSessionState(threadId)).outcome).toBe("ready");
+            const runtime = assembleCoreRuntime({
+                mcp: { stdio: "allow" },
+                conversation: { ...conversationDeps(), pool, resolveWorkspaceRoot: () => Promise.resolve(root) },
+                workflows: constructionWorkflows(),
+                sandbox: constructionSandbox(),
+                catalogs: singleCatalog(createInMemoryCatalog()),
+            });
+            const agent = await runtime.agents.forThread("report")._unsafeUnwrap().forTurn(testTurnScope(analysisId));
+            const writeDerived = agent.scriptTools?.find((tool) => tool.id === "write_derived");
+            if (writeDerived === undefined) throw new Error("the report agent has no write_derived");
+            const { ctx } = makeToolContext();
+            const session = { ...ctx.session, scope: { kind: "analysis" as const, analysisId, threadId } };
+
+            const written = await writeDerived.execute(
+                { name: "by_group.csv", rows: [{ group: "a", n: 1 }], inputs: [] },
+                { ...ctx, session, script: { code: "derive()" } },
+            );
+
+            expect(written.isOk()).toBe(true);
+            const { rows } = await pool.query<{ path: string; role: string; owner_kind: string; owner_id: string | null }>(
+                "SELECT path, role, owner_kind, owner_id FROM cortex_artifacts WHERE analysis_id = $1",
+                [analysisId],
+            );
+            expect(rows).toEqual([{ path: `report-sessions/${threadId}/derived/by_group.csv`, role: "step_output", owner_kind: "thread", owner_id: threadId }]);
+        } finally {
+            Reflect.set(dbos.DBOS, "registerWorkflow", register);
+            await rm(root, { recursive: true, force: true });
+            await drop();
+        }
+    });
+
+    it("writes the ledger row of a write_file write of the assembled conversation agent, and the host notice gets the file", async () => {
+        const { pool, drop } = await withSchema("assemble-session-ledger");
+        const root = await mkdtemp(join(tmpdir(), "assemble-ledger-"));
+        const dbos = await import("@dbos-inc/dbos-sdk");
+        const register = dbos.DBOS.registerWorkflow.bind(dbos.DBOS);
+        Reflect.set(dbos.DBOS, "registerWorkflow", (workflow: unknown) => workflow);
+        try {
+            const synced: string[] = [];
+            const runtime = assembleCoreRuntime({
+                mcp: { stdio: "allow" },
+                conversation: { ...conversationDeps(), pool, resolveWorkspaceRoot: () => Promise.resolve(root) },
+                workflows: constructionWorkflows(),
+                sandbox: constructionSandbox(),
+                catalogs: singleCatalog(createInMemoryCatalog()),
+                syncSessionFile: (write) => {
+                    synced.push(write.path);
+                    return okAsync(undefined);
+                },
+            });
+            const agent = await runtime.agents.forThread("conversation")._unsafeUnwrap().forTurn(testTurnScope());
+            const writeFile = agent.tools.find((tool) => tool.id === "write_file");
+            if (writeFile === undefined) throw new Error("the conversation agent has no write_file");
+            const { ctx } = makeToolContext();
+            const session = { ...ctx.session, scope: { kind: "analysis" as const, analysisId: "analysis-ledger", threadId: "thread-ledger" } };
+
+            const written = await writeFile.execute({ path: "notes/summary.md", content: "# notes\n" }, { ...ctx, session });
+
+            expect(written.isOk()).toBe(true);
+            expect(synced).toEqual(["notes/summary.md"]);
+            const { rows } = await pool.query<{ path: string; role: string; owner_kind: string; owner_id: string | null }>(
+                "SELECT path, role, owner_kind, owner_id FROM cortex_artifacts WHERE analysis_id = 'analysis-ledger'",
+            );
+            expect(rows).toEqual([{ path: "notes/summary.md", role: "step_output", owner_kind: "analysis", owner_id: null }]);
+        } finally {
+            Reflect.set(dbos.DBOS, "registerWorkflow", register);
+            await rm(root, { recursive: true, force: true });
+            await drop();
+        }
+    });
+});

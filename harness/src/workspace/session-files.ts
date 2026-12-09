@@ -8,14 +8,16 @@
  * the same file.
  */
 
-import type { ResultAsync } from "neverthrow";
+import { okAsync, type ResultAsync } from "neverthrow";
 
 import type { AgentSession } from "../auth/types.js";
 import { deliverNotice, type NoticeFailure } from "../lib/hooks.js";
 import type { Logger } from "../lib/logger.js";
+import { upsertSessionArtifact, type SessionFileOwner } from "../state/artifacts.js";
+import type { Querier } from "../state/db.js";
+import { IMPORTS_ROOT } from "./paths.js";
 
-/** Who owns a session file. A file in the scratch directory of a thread belongs to that thread. */
-export type SessionFileOwner = { readonly kind: "thread"; readonly threadId: string } | { readonly kind: "analysis" };
+export type { SessionFileOwner } from "../state/artifacts.js";
 
 export type SessionFileWrite = {
     /** The session of the tool call that wrote the file. */
@@ -31,6 +33,37 @@ export type SessionFileWrite = {
 
 /** A notice: a failure is logged, and the write stays done. */
 export type SyncSessionFile = (write: SessionFileWrite) => ResultAsync<void, NoticeFailure>;
+
+/**
+ * The notice that each session write reaches: it upserts the row of the file in the artifact ledger, with the owner of
+ * the write, then it calls the notice of the host when one is bound. A failed upsert goes to the log and the host notice still
+ * runs, because the ledger and the copy of the host are two independent records of one write. A copy under
+ * {@link IMPORTS_ROOT} is an import that each thread of the analysis shares, not the output of one session, thus it gets
+ * no row: a row would move to the thread of each later clone of the same commit, at one statement for each file.
+ */
+export function withSessionLedger(pool: Querier, logger: Logger, host: SyncSessionFile | undefined): SyncSessionFile {
+    const log = logger.named("session-ledger");
+    const notifyHost = (write: SessionFileWrite): ResultAsync<void, NoticeFailure> => (host === undefined ? okAsync(undefined) : host(write));
+    return (write) => {
+        if (write.path.startsWith(`${IMPORTS_ROOT}/`)) return notifyHost(write);
+        return upsertSessionArtifact(pool, {
+            analysisId: write.session.scope.analysisId,
+            path: write.path,
+            hash: write.hash,
+            size: write.size,
+            owner: write.owner,
+        })
+            .orElse((error) => {
+                log.error("the ledger row of a session file did not land", {
+                    analysisId: write.session.scope.analysisId,
+                    path: write.path,
+                    ...log.errorFields(error.cause),
+                });
+                return okAsync(undefined);
+            })
+            .andThen(() => notifyHost(write));
+    };
+}
 
 /** Give one landed write to the hook of the host. An unbound hook does nothing. */
 export async function syncWrittenFile(sync: SyncSessionFile | undefined, logger: Logger, write: SessionFileWrite): Promise<void> {

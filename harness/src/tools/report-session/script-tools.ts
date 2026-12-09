@@ -17,6 +17,7 @@ import { join } from "node:path";
 import { ok, err, type Result } from "neverthrow";
 import { z } from "zod";
 
+import type { AgentSession } from "../../auth/types.js";
 import { createNoopLogger } from "../../lib/console-logger.js";
 import { computeSha256 } from "../../lib/fs-helpers.js";
 import type { Logger } from "../../lib/logger.js";
@@ -38,7 +39,7 @@ export type ReportScriptToolsDeps = {
     readonly resolveWorkspaceRoot: ResolveWorkspaceRoot;
     readonly derivations: Pick<ReportSessionStateStore, "appendDerivation">;
     readonly provenance?: ProvenanceSeam;
-    /** The host copy of each derived table, owned by the thread of the session. */
+    /** The notice of each derived table, owned by the thread of the session: the host copy, and in the assembled runtime the ledger row. */
     readonly syncSessionFile?: SyncSessionFile;
     readonly logger?: Logger;
 };
@@ -139,6 +140,16 @@ function createWriteDerivedTool(deps: ReportScriptToolsDeps): Tool<z.infer<typeo
         });
     };
 
+    const notifyDerived = (session: AgentSession, threadId: string, record: DerivationRecord, bytes: Buffer): Promise<void> =>
+        syncWrittenFile(deps.syncSessionFile, logger, {
+            session,
+            owner: { kind: "thread", threadId },
+            path: record.outputPath,
+            hash: record.outputHash,
+            size: bytes.length,
+            content: bytes,
+        });
+
     return defineTool({
         id: "write_derived",
         description:
@@ -158,10 +169,13 @@ function createWriteDerivedTool(deps: ReportScriptToolsDeps): Tool<z.infer<typeo
             const columns = [...new Set(rows.flatMap((row) => Object.keys(row)))];
             // A rerun of a call whose record landed gives that record back. The membership holds the output of
             // the record by now, thus the name test below would refuse the call its own table.
+            // The notice of the first call can be lost in a crash after the record, thus the rerun gives it again.
             const recorded = derivations.find((record) => record.toolCallId === ctx.invocationId);
             if (recorded !== undefined) {
                 observeDerived(analysisId, threadId, recorded);
-                return ok(derivedOutput(recorded, Buffer.byteLength(rowsText(name, rows) ?? "", "utf8"), columns));
+                const recordedBytes = Buffer.from(rowsText(name, rows) ?? "", "utf8");
+                if (computeSha256(recordedBytes) === recorded.outputHash) await notifyDerived(ctx.session, threadId, recorded, recordedBytes);
+                return ok(derivedOutput(recorded, recordedBytes.length, columns));
             }
 
             if (!isSafeId(name)) return refused("the name is one file name, with no directory, no separator, and no traversal");
@@ -212,14 +226,7 @@ function createWriteDerivedTool(deps: ReportScriptToolsDeps): Tool<z.infer<typeo
             if (appended.value === "duplicate") return refused(`another turn recorded ${outputPath} first, thus this table takes a new name`);
             if (appended.value === "absent") return refused("no report session state row exists to hold the derivation");
             observeDerived(analysisId, threadId, record);
-            await syncWrittenFile(deps.syncSessionFile, logger, {
-                session: ctx.session,
-                owner: { kind: "thread", threadId },
-                path: outputPath,
-                hash: record.outputHash,
-                size: landed.bytes.length,
-                content: landed.bytes,
-            });
+            await notifyDerived(ctx.session, threadId, record, landed.bytes);
             return ok(derivedOutput(record, landed.bytes.length, columns));
         },
     });

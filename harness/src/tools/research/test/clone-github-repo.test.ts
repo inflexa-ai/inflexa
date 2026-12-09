@@ -10,7 +10,9 @@ import { okAsync } from "neverthrow";
 import { computeSha256 } from "../../../lib/fs-helpers.js";
 import type { SessionProvenanceEvent } from "../../../provenance/seam.js";
 import { makeSession } from "../../../providers/__fixtures__/session.js";
-import type { SessionFileWrite } from "../../../workspace/session-files.js";
+import { withSessionLedger, type SessionFileWrite } from "../../../workspace/session-files.js";
+import { createCapturingLogger } from "../../../__tests__/setup/logger.js";
+import { withSchema } from "../../../__tests__/setup/postgres.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import { createCloneGithubRepoTool, type GithubCloneLimits } from "../clone-github-repo.js";
 
@@ -195,5 +197,40 @@ describe("clone_github_repo", () => {
         expect((await tool.execute({ repository: "acme/pipelines", directory: "../x" }, ctx))._unsafeUnwrapErr().error).toBe(
             'The directory "../x" leaves the repository.',
         );
+    });
+});
+
+describe("the ledger of a clone copy", () => {
+    it("gives each copied file to the host notice and writes no ledger row", async () => {
+        const { pool, drop } = await withSchema("clone-ledger");
+        const root = await mkdtemp(join(tmpdir(), "clone-ledger-"));
+        roots.push(root);
+        const api = fixture(ENTRIES);
+        stops.push(api.stop);
+        const synced: string[] = [];
+        try {
+            const tool = createCloneGithubRepoTool({
+                token: () => Promise.resolve(undefined),
+                apiBase: api.url,
+                resolveWorkspaceRoot: () => Promise.resolve(root),
+                syncSessionFile: withSessionLedger(pool, createCapturingLogger(), (write) => {
+                    synced.push(write.path);
+                    return okAsync(undefined);
+                }),
+            });
+            const session = makeSession({ scope: { kind: "analysis", analysisId: "a1", threadId: "t1" } });
+
+            const result = await tool.execute(
+                { repository: "acme/pipelines", directory: "rnaseq" },
+                { ...makeToolContext().ctx, session, invocationId: "call-clone" },
+            );
+
+            expect(result.isOk()).toBe(true);
+            expect(synced.sort()).toEqual([`imports/github/acme/pipelines@${SHA}/rnaseq/de.R`, `imports/github/acme/pipelines@${SHA}/rnaseq/lib/helpers.R`]);
+            const { rows } = await pool.query("SELECT path FROM cortex_artifacts");
+            expect(rows).toEqual([]);
+        } finally {
+            await drop();
+        }
     });
 });

@@ -86,7 +86,7 @@ export type ScriptScratchDeps = {
     readonly sessionDir: (threadId: string) => string;
     /** The provenance seam. An unbound session emit records nothing, and the scripts run the same. */
     readonly provenance?: ProvenanceSeam;
-    /** The host copy of each file that lands, owned by the thread of the session. */
+    /** The notice of each file that lands, owned by the thread of the session: the host copy, and in the assembled runtime the ledger row. */
     readonly syncSessionFile?: SyncSessionFile;
     readonly logger?: Logger;
 };
@@ -189,7 +189,12 @@ export function createScriptScratch(deps: ScriptScratchDeps): ScriptScratch {
             const existing = await existingAt(join(absoluteDir, name));
             if (existing.kind === "other") return { status: "refused", reason: `${dir}/${name} is not a regular file` };
             if (existing.kind === "file") {
-                if (existing.hash === hash) return { status: "written", file: { path: `${dir}/${name}`, hash, size: bytes } };
+                if (existing.hash === hash) {
+                    // A step that runs again after a crash finds its own bytes, and the record of the first write can be missing.
+                    const file = { path: `${dir}/${name}`, hash, size: bytes };
+                    await syncWrittenFile(deps.syncSessionFile, logger, { session, owner: { kind: "thread", threadId }, ...file, content: data });
+                    return { status: "written", file };
+                }
                 return { status: "refused", reason: `this session already holds a different ${name}, thus this file takes a new name` };
             }
             const used = await directoryBytes(absoluteDir);

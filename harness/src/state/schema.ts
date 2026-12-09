@@ -25,6 +25,9 @@ export type AnalysisStateRow = z.infer<typeof AnalysisStateRowSchema>;
 export const ArtifactRole = z.enum(["input", "step_output", "step_summary"]);
 export type ArtifactRole = z.infer<typeof ArtifactRole>;
 
+/** The owner of an artifact row: the run that wrote it, the thread of the session that wrote it, or the analysis. */
+export type ArtifactOwnerKind = "run" | "thread" | "analysis";
+
 /** The template that rendered an artifact: a script that `run_template` wrote. */
 export const ArtifactTemplateSchema = z.object({
     /** The template id with its version, for example `tpl-deseq2-two-group@1.0.0` or `custom/my-de@1`. */
