@@ -33,15 +33,20 @@ import {
     type GeneratePlanDeps,
 } from "@inflexa-ai/harness/tools/research/generate-plan.js";
 import {
+    catalogOf,
     requiredRoleSetup,
+    resolveOwned,
     type CatalogServices,
+    type OwnedCatalog,
     type RoleSetup,
 } from "@inflexa-ai/harness/catalog/equip.js";
+import type { CatalogEditor } from "@inflexa-ai/harness/catalog/editor.js";
+import { ownerOf, singleCatalog } from "@inflexa-ai/harness/catalog/owner.js";
 import { createInMemoryCatalog } from "@inflexa-ai/harness/catalog/memory.js";
-import { resolveCatalog } from "@inflexa-ai/harness/catalog/resolve.js";
 import { createDirectorySkillStore } from "@inflexa-ai/harness/catalog/skill-files.js";
 import type { TemplateCatalog } from "@inflexa-ai/harness/catalog/templates.js";
-import type { SingleAgentRole } from "@inflexa-ai/harness/catalog/types.js";
+import type { AgentRole, CatalogSession, SingleAgentRole } from "@inflexa-ai/harness/catalog/types.js";
+import type { TurnScope } from "@inflexa-ai/harness/agents/turn-agent.js";
 import { makeFakeWorkspaceFs } from "@inflexa-ai/harness/agents/sandbox/__fixtures__/deps.js";
 import { createLocalRunAuthorizer } from "@inflexa-ai/harness/auth/local-run-authorizer.js";
 import { unusedCitationResolver } from "@inflexa-ai/harness/citations/__fixtures__/resolver.js";
@@ -157,10 +162,12 @@ const REPO_ROOT = join(import.meta.dir, "..", "..");
  */
 export function evalServices(templates?: TemplateCatalog): CatalogServices {
     return {
-        catalog: createInMemoryCatalog({
-            skills: createDirectorySkillStore([join(REPO_ROOT, "skills")]),
-            templates,
-        }),
+        catalogs: singleCatalog(
+            createInMemoryCatalog({
+                skills: createDirectorySkillStore([join(REPO_ROOT, "skills")]),
+                templates,
+            }),
+        ),
         connectorBase: {
             citationResolver: unusedCitationResolver,
             toolOutputStore: unusedToolOutputStore,
@@ -169,11 +176,43 @@ export function evalServices(templates?: TemplateCatalog): CatalogServices {
     };
 }
 
+/** The analysis and the person of each eval. The catalogs give one catalog to each owner, thus the ids name no data. */
+const EVAL_ANALYSIS_ID = "analysis-001";
+const EVAL_USER_ID = "eval-user";
+const EVAL_SESSION: CatalogSession = {
+    identity: { user: EVAL_USER_ID },
+    scope: { kind: "analysis", analysisId: EVAL_ANALYSIS_ID },
+    auth: {},
+};
+const EVAL_TURN: TurnScope = { analysisId: EVAL_ANALYSIS_ID, userId: EVAL_USER_ID, session: EVAL_SESSION };
+
+/** The catalog of the owner of `role` in the eval analysis. */
+export function evalCatalogOf(services: CatalogServices, role: AgentRole): OwnedCatalog {
+    return catalogOf(services, ownerOf(role, { analysisId: EVAL_ANALYSIS_ID, userId: EVAL_USER_ID }), EVAL_SESSION);
+}
+
 /** The setup of the built-in agent of one role with its release defaults. */
 async function builtinSetup(role: SingleAgentRole): Promise<RoleSetup> {
     const services = evalServices();
-    return requiredRoleSetup(services, await resolveCatalog(services.catalog), role);
+    const owned = evalCatalogOf(services, role);
+    return requiredRoleSetup(services, owned, await resolveOwned(owned), role);
 }
+
+/**
+ * The editor of the eval: the personal library of the person, as the CLI gives it. The conversation agent then holds
+ * the customization tools as in the CLI. A case scripts each call, thus each change refuses.
+ */
+const evalEditor: CatalogEditor = {
+    targets: (_session, owner) => Promise.resolve([{ kind: "user", userId: owner.userId }]),
+    list: refuse,
+    read: refuse,
+    writeDraft: refuse,
+    publish: refuse,
+    copy: refuse,
+    remove: refuse,
+    editSetup: refuse,
+    setupLink: () => undefined,
+};
 
 /** The conversation agent as the CLI composes it. */
 export function conversationAgent(): Promise<AgentDefinition> {
@@ -198,7 +237,8 @@ export function conversationAgent(): Promise<AgentDefinition> {
         inbox: { kinds: defaultKindRegistry(), watches: { watch: refuse } },
         // The assembly gives the instances, and the agent holds `send_to_agent` only with them. A case scripts the agent tools.
         instances: unusedInstances(),
-    }).forTurn();
+        customization: { editor: evalEditor },
+    }).forTurn(EVAL_TURN);
 }
 
 /**
@@ -343,7 +383,7 @@ export async function plannerAgent(): Promise<AgentDefinition> {
         toolOutputStore: unusedToolOutputStore,
         workspace: evalWorkspace(),
     };
-    const setup = await plannerSetupOf(deps.services);
+    const setup = await plannerSetupOf(deps.services, evalCatalogOf(deps.services, "planner"));
     return plannerAgentOf(
         deps,
         setup,
@@ -378,7 +418,7 @@ export async function plannerTrialAgent(
             ...(knowledge === undefined ? {} : { knowledge }),
         },
         createNoopLogger(),
-        await plannerSetupOf(services),
+        await plannerSetupOf(services, evalCatalogOf(services, "planner")),
         instanceTools("planner"),
     ).agent;
 }
@@ -399,7 +439,7 @@ export function reportAgent(): Promise<AgentDefinition> {
         derivations: { appendDerivation: unused },
         toolOutputStore: unusedToolOutputStore,
         services: evalServices(),
-    }).forTurn();
+    }).forTurn(EVAL_TURN);
 }
 
 /** The analogical reasoner that `start_agent` starts with the role analogy. */

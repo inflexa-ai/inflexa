@@ -35,7 +35,7 @@ import { makeSession } from "@inflexa-ai/harness/providers/__fixtures__/session.
 import { composeProfilerSeed, createSubmitProfileTool } from "@inflexa-ai/harness/tasks/data-profile.js";
 import { createWorkspaceFilesystem } from "@inflexa-ai/harness/workspace/filesystem.js";
 
-import { evalServices, stepInstanceTools } from "./agent.js";
+import { evalCatalogOf, evalServices, stepInstanceTools } from "./agent.js";
 import { generateInputs, openRealSandbox, type RealSandbox } from "./docker-exec.js";
 
 export const ANALYSIS_ID = "analysis-001";
@@ -583,7 +583,9 @@ export async function openSandboxTrial(
             template: setup.template?.step,
         },
     };
-    let agent = profiler ? await buildProfilerAgent(evalServices(), deps) : await buildStepAgent(evalServices(), deps, setup.agentId, undefined);
+    const services = evalServices();
+    const owned = evalCatalogOf(services, profiler ? "profiler" : "executor");
+    let { agent } = profiler ? await buildProfilerAgent(services, owned, deps) : await buildStepAgent(services, owned, deps, setup.agentId, undefined);
     let seed: string | undefined;
     if (profiler) {
         // The profile body scans the inputs on the host before the agent starts, and it composes the seed from the
