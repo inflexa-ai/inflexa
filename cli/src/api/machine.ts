@@ -125,6 +125,10 @@ export type EmbeddingDefaults = {
     builtinModelPath: string;
     /** The display name of the built-in local model. */
     builtinModelName: string;
+    /** The publisher of the built-in local model. */
+    builtinModelPublisher: string;
+    /** The size of the file of the built-in local model on disk, or `null` when the file is not installed. */
+    builtinModelBytes: number | null;
 };
 
 /**

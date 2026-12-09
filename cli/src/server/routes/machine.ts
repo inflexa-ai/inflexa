@@ -32,7 +32,7 @@ import {
 import { runtimeIds } from "../../lib/container.ts";
 import { listAnalysisInputs } from "../../db/primary_query.ts";
 import { env, isReservedPostgresPort, reservedPostgresPorts } from "../../lib/env.ts";
-import { errnoCode, mkdirResultAsync, pathExistsAsync, statResultAsync } from "../../lib/fs.ts";
+import { errnoCode, mkdirResultAsync, pathExistsAsync, statResult, statResultAsync } from "../../lib/fs.ts";
 import { getLogger } from "../../lib/log.ts";
 import { openExternal, type OpenExternalError } from "../../lib/open_external.ts";
 import { isMember } from "../../lib/types.ts";
@@ -44,7 +44,7 @@ import { describeAuthError, loadAuth } from "../../modules/auth/auth.ts";
 import { decodeIdTokenClaims } from "../../modules/auth/whoami.ts";
 import { listEmbeddingModels, type EmbeddingModelListError } from "../../modules/embedding/api_models.ts";
 import { LOCAL_EMBEDDING_DIMENSIONS } from "../../modules/embedding/local-provider.ts";
-import { MODEL_NAME } from "../../modules/embedding/model_pin.ts";
+import { MODEL_NAME, MODEL_PUBLISHER } from "../../modules/embedding/model_pin.ts";
 import { DEFAULT_API_BASE_URL, DEFAULT_API_EMBEDDING_DIMENSIONS } from "../../modules/embedding/resolve.ts";
 import { currentAgentEfforts, currentAgentModels, pendingAgentSelections, requestAgentModelChange } from "../../modules/harness/agent_switch.ts";
 import { AGENT_NAMES, writeAgentSelection } from "../../modules/harness/config.ts";
@@ -419,6 +419,14 @@ function agentView(role: AgentName): AgentView {
     };
 }
 
+/** The size of the file at `path`, or `null` when no file can be read there. The size is only a readout. */
+function fileBytes(path: string): number | null {
+    return statResult(path, "read the size of the built-in embedding model").match(
+        (stats) => (stats.isFile() ? stats.size : null),
+        () => null,
+    );
+}
+
 /** The server keys of the config, with the Postgres connection resolved and the embedding defaults. Each secret stays out: the body says only if it is set. */
 function serverSettings(): ServerSettings {
     const config = readConfig();
@@ -434,6 +442,8 @@ function serverSettings(): ServerSettings {
             localDimensions: LOCAL_EMBEDDING_DIMENSIONS,
             builtinModelPath: env.embeddingModelPath,
             builtinModelName: MODEL_NAME,
+            builtinModelPublisher: MODEL_PUBLISHER,
+            builtinModelBytes: fileBytes(env.embeddingModelPath),
         },
         dataDir: env.dataDir,
         serverLogPath: env.serverLogPath,
