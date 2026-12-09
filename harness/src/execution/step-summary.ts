@@ -36,14 +36,6 @@ import { createNoopLogger } from "../lib/console-logger.js";
 import type { Logger } from "../lib/logger.js";
 import type { UsageRecorder } from "../billing/usage-recorder.js";
 
-const SYSTEM_PROMPT = `You are a sandbox agent writing a post-step interpretive summary of work you just completed.
-
-Your prior conversation — tool calls, code output, intermediate results — is in the message history above. Use it for narrative and intent.
-
-Ground every quantitative claim in a PERSISTED output file: open it with the read_file tool and report what the file actually contains. A number that appears only in command stdout is NOT a citable result — read the artifact that holds it. If there are no output files, say so plainly; do not invent numbers and do not synthesize results no artifact backs.
-
-When finished, call submit with the markdown summary. It is stored as the step summary exactly as you submit it.`;
-
 const SUMMARY_AGENT_ID = "step-summary-writer";
 
 /** A handful of read_file reads plus the final write-up. */
@@ -51,10 +43,6 @@ const SUMMARY_MAX_REQUESTS = 12;
 
 /** Must already be declared tools of the step agent — the mask only narrows. */
 const SUMMARY_TOOLS = [SUBMIT_STEP_SUMMARY_TOOL_ID, "read_file", "grep", READ_TOOL_OUTPUT_TOOL_ID];
-
-function summaryRequest(artifactPaths: readonly string[]): string {
-    return `${SYSTEM_PROMPT}\n\n${stepSummaryPrompt(artifactPaths.join("\n"))}`;
-}
 
 export type GenerateStepSummaryOptions = {
     /** Operational logging seam; omitted falls back to no-op. */
@@ -87,7 +75,7 @@ export async function generateStepSummary(opts: GenerateStepSummaryOptions): Pro
             opts.agent,
             opts.conversation,
             {
-                text: summaryRequest(opts.artifactPaths),
+                text: stepSummaryPrompt(opts.artifactPaths.join("\n"), SUMMARY_MAX_REQUESTS),
                 mask: { allow: SUMMARY_TOOLS },
                 maxRequests: SUMMARY_MAX_REQUESTS,
                 accountingAgentId: SUMMARY_AGENT_ID,

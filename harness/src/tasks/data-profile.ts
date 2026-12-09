@@ -40,6 +40,7 @@ import type { StagedInputSummary } from "../execution/staged-input.js";
 import { buildProfilerAgent } from "../agents/sandbox/index.js";
 import { catalogOf, type CatalogServices } from "../catalog/equip.js";
 import { ownerOf } from "../catalog/owner.js";
+import { blockerOf, createReportBlockerToolFor, REPORT_TOOL_ID } from "../tools/sandbox/report-blocker.js";
 import type { SandboxAgentDeps } from "../agents/sandbox/shared.js";
 import { runWithSalvage, type LoopStep } from "../loop/run-loop.js";
 import { recordedInputOf } from "../loop/tool-adapter.js";
@@ -54,7 +55,7 @@ import { unwrapOrThrow } from "../lib/result.js";
 import { defineTool, type Tool, type ToolError } from "../tools/define-tool.js";
 import type { ChatProvider, EmbeddingProvider } from "../providers/types.js";
 import type { ResourceSpec } from "../config/resource-limits.js";
-import { renderResources, renderWorkspace } from "../prompts/briefing.js";
+import { renderResources, renderTurnBudget, renderWorkspace } from "../prompts/briefing.js";
 import type { BoundLease, SandboxLeases } from "../sandbox/leases.js";
 import { buildPausing, workPause } from "../workflows/pause.js";
 import { clearPausesOfWork } from "../state/paused-work.js";
@@ -107,6 +108,13 @@ const INDEX_BATCH_SIZE = 256;
 
 const SUBMIT_PROFILE_TOOL_ID = "submit_profile";
 
+/** The honest exit of the profiler: the profile fails with the reason, and no profile is recorded. */
+const PROFILE_REPORT_TOOL = createReportBlockerToolFor({
+    blockedWhen:
+        "Ends the data profile with no profile, and the profile fails with your reason. Call it when no profile can describe the data: " +
+        "the inputs are corrupt or unreadable, or the sandbox cannot read them. Do not submit a profile that you do not believe.",
+});
+
 /** What one call of `submit_profile` tells the agent. */
 const SubmitOutcomeSchema = z.discriminatedUnion("status", [
     z.object({ status: z.literal("needs_repair"), detail: z.string() }),
@@ -131,15 +139,19 @@ export function composeProfilerSeed(args: {
     /** The in-sandbox working directory of the profiler. */
     readonly workingDir: string;
     readonly resources: ResourceSpec;
+    /** The request cap of the loop of the profiler. */
+    readonly maxRequests: number;
     readonly menu: SetMenu;
     readonly absorb: AbsorbOutcome;
 }): string {
     return [
-        `Profile the input data for this analysis: say what the dataset IS, so planning can proceed.`,
+        `Profile the input data for this analysis: say what the dataset is, so planning can proceed.`,
         ``,
         renderWorkspace({ analysisId: args.analysisId, workingDir: args.workingDir }),
         ``,
         renderResources(args.resources),
+        ``,
+        renderTurnBudget(args.maxRequests),
         ``,
         renderSetMenu(args.menu, STAGED_INPUT_ROOT),
         ``,
@@ -148,7 +160,7 @@ export function composeProfilerSeed(args: {
             : [
                   `Author the dataset's groups as operations on this menu: \`use\` a set, \`split\` one by a slot or by a`,
                   `value mapping, \`merge\` several, or \`group\` explicit paths the scan left over. Membership and counts`,
-                  `are computed from your operations — you do not state them. Inspect ONE example file per group where a`,
+                  `are computed from your operations — you do not state them. Inspect one example file per group where a`,
                   `description needs content the scan did not capture, then deliver the groups with \`submit_profile\`.`,
               ]),
     ].join("\n");
@@ -741,19 +753,6 @@ export async function runDataProfileBody(input: DataProfileWorkflowInput, deps: 
             });
             const briefingMenu: SetMenu = { ...menu, headers };
 
-            // The profiler runs outside `executeAnalysis`, so no scheduler composes a
-            // briefing for it — this prompt IS its briefing, and the sandbox system
-            // prompt names no paths (it is static per agent type, for the prompt cache).
-            // Its workspace frame and its resource budget therefore have to be stated here,
-            // in the same words the step briefing uses.
-            const prompt = composeProfilerSeed({
-                analysisId,
-                workingDir: toSandboxPath(workspaceRoot, analysisId, profileWritePrefix),
-                resources,
-                menu: briefingMenu,
-                absorb,
-            });
-
             const sandboxAgentDeps: SandboxAgentDeps = profilerSandboxAgentDeps(deps, {
                 lease,
                 workspaceRoot,
@@ -773,7 +772,21 @@ export async function runDataProfileBody(input: DataProfileWorkflowInput, deps: 
                 signal,
                 build: () => buildProfilerAgent(deps.services, owned, sandboxAgentDeps),
             });
-            const agentDef = { ...baseAgent, tools: [...baseAgent.tools, submitProfileTool] };
+            const agentDef = { ...baseAgent, tools: [...baseAgent.tools, submitProfileTool, PROFILE_REPORT_TOOL] };
+
+            // The profiler runs outside `executeAnalysis`, so no scheduler composes a
+            // briefing for it — this prompt IS its briefing, and the sandbox system
+            // prompt names no paths (it is static per agent type, for the prompt cache).
+            // Its workspace frame and its resource budget therefore have to be stated here,
+            // in the same words the step briefing uses.
+            const prompt = composeProfilerSeed({
+                analysisId,
+                workingDir: toSandboxPath(workspaceRoot, analysisId, profileWritePrefix),
+                resources,
+                maxRequests: agentDef.maxIterations,
+                menu: briefingMenu,
+                absorb,
+            });
 
             // Covers the gap between a ready sandbox and the agent's first tool call, which would
             // otherwise still read as `Starting sandbox` long after the container was up. The run
@@ -799,19 +812,26 @@ export async function runDataProfileBody(input: DataProfileWorkflowInput, deps: 
                     usageRecorder: deps.usageRecorder,
                     toolOutputStore: deps.toolOutputStore,
                     pause: pause.afterFailure,
+                    stopWhen: (done) => blockerOf(done) !== null,
                 },
                 {
-                    tools: [SUBMIT_PROFILE_TOOL_ID],
+                    tools: [SUBMIT_PROFILE_TOOL_ID, REPORT_TOOL_ID],
                     nudge:
                         "You stopped without an accepted submit_profile, so no profile was " +
                         "recorded. Call submit_profile now with your operations on the menu, " +
                         "what each resulting group means, and the dimensions you saw with " +
-                        "their observations — base it on the scan and the work you already did.",
-                    hasOutcome: (steps) => profileSubmissions(steps).some((entry) => entry.accepted),
+                        "their observations — base it on the scan and the work you already did. " +
+                        "If no profile can describe the data, call report with the reason.",
+                    hasOutcome: (steps) => profileSubmissions(steps).some((entry) => entry.accepted) || blockerOf(steps) !== null,
+                    stopWhen: (done) => blockerOf(done) !== null,
                 },
             );
 
             const selected = selectedSubmission(run.steps);
+            const blocker = blockerOf(run.steps);
+            if (blocker !== null && selected?.accepted !== true) {
+                throw new Error(`The profiler reported a problem: ${blocker.reason}`);
+            }
             if (selected === undefined) {
                 throw new Error("Data profiling failed: agent did not call submit_profile");
             }

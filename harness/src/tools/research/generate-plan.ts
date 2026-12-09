@@ -68,6 +68,7 @@ import type { ToolOutputStore } from "../../loop/tool-output.js";
 import type { AgentDefinition, LoopMessage } from "../../loop/types.js";
 import { forSubAgent, scopeResource } from "../../auth/types.js";
 import { effectiveDeadlineMs, type ChatProvider } from "../../providers/types.js";
+import { DEFAULT_CALL_GUARD, type CallGuardPolicy } from "../../loop/call-policy.js";
 import type { UsageRecorder } from "../../billing/usage-recorder.js";
 import { isUnknownArray } from "../../lib/unknown-array.js";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
@@ -1444,15 +1445,29 @@ export function composePlannerSeed(parts: {
     readonly priorPlanBlock: string | null;
     readonly dataContextBlock: string;
     readonly groundingBlock: string;
+    readonly budget: PlannerBudget;
     readonly input: PlannerStart;
 }): string {
-    const { priorPlanBlock, dataContextBlock, groundingBlock, input } = parts;
+    const { priorPlanBlock, dataContextBlock, groundingBlock, budget, input } = parts;
     return [
         ...(priorPlanBlock ? [priorPlanBlock, ""] : []),
         ...(dataContextBlock ? [dataContextBlock, ""] : []),
         groundingBlock,
         "",
+        renderPlannerBudget(budget),
+        "",
         composePlannerRequest(input),
+    ].join("\n");
+}
+
+/** The limits of one planner run. The loop enforces each one, thus the seed states them. */
+export type PlannerBudget = { readonly maxRequests: number; readonly timeoutMs: number; readonly guard: CallGuardPolicy };
+
+function renderPlannerBudget({ maxRequests, timeoutMs, guard }: PlannerBudget): string {
+    return [
+        "## Budget",
+        `- This plan has ${maxRequests} model requests and ${Math.round(timeoutMs / 60_000)} minutes. At the request cap, one more request asks you to submit the plan that you have. At the time limit, the run ends with no plan.`,
+        `- The search tools take ${guard.identicalLimit} calls with the same input, ${guard.perToolLimit} calls of one tool, and ${guard.totalLimit} calls in total. A call over a limit is refused.`,
     ].join("\n");
 }
 
@@ -1645,6 +1660,11 @@ export function createPlannerRole(deps: GeneratePlanDeps, registerSubAgent: SubA
                     priorPlanBlock,
                     dataContextBlock,
                     groundingBlock,
+                    budget: {
+                        maxRequests: PLANNER_MAX_ITERATIONS,
+                        timeoutMs: effectiveDeadlineMs(deps.conversation.provider, PLAN_TIMEOUT_MS),
+                        guard: DEFAULT_CALL_GUARD,
+                    },
                     input: { request: input.request ?? priorRequest ?? "", brief: input.brief },
                 });
                 return {

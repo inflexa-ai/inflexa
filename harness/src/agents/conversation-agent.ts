@@ -42,6 +42,7 @@ import type { ResolveWorkspaceRoot } from "../workspace/paths.js";
 import { createWorkingMemory } from "../memory/working-memory.js";
 import { createEditIntentStore } from "../state/edit-intents.js";
 import { composeSystemPrompt } from "./system-prompt.js";
+import { renderTurnCap } from "../prompts/briefing.js";
 
 import type { KnowledgeClient } from "../tools/knowledge/index.js";
 import { plannerCatalogOf } from "./sandbox-catalog.js";
@@ -447,7 +448,9 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
             ...turnHostTools,
         ];
 
-        const prompt = [chat.prompt, equipment.skillIndex, mcpFailureNotice(equipment.mcp.unavailable)].filter((part) => part !== undefined).join("\n\n");
+        const prompt = [chat.prompt, equipment.skillIndex, renderTurnCap(CONVERSATION_MAX_ITERATIONS), mcpFailureNotice(equipment.mcp.unavailable)]
+            .filter((part) => part !== undefined)
+            .join("\n\n");
         return {
             id: CONVERSATION_AGENT_ID,
             systemPrompt: composeSystemPrompt(prompt, { identity: true, conversational: true }),

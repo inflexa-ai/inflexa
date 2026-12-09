@@ -488,6 +488,16 @@ export function renderSandbox(): string {
     );
 }
 
+/** The request cap of the loop of the agent. The loop ends the task at the cap, thus the agent paces its work to it. */
+export function renderTurnBudget(maxRequests: number): string {
+    return section("Turn budget", `This task has ${maxRequests} model requests. At the cap, the loop ends the task. Persist your results before that point.`);
+}
+
+/** The request cap of one turn of a chat agent. The text is the same in each turn, thus the cached prefix holds. */
+export function renderTurnCap(maxRequests: number): string {
+    return section("Turn budget", `One turn has ${maxRequests} model requests. At the cap, the loop ends the turn.`);
+}
+
 // ── (2b) Resources ────────────────────────────────────────────────────
 
 /**

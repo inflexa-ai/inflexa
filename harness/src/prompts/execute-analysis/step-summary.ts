@@ -1,23 +1,25 @@
-export function stepSummaryPrompt(artifactList: string): string {
+export function stepSummaryPrompt(artifactList: string, maxRequests: number): string {
     const artifacts = artifactList.trim().length > 0 ? artifactList : "(none — this step produced no output files)";
-    return `Summarize the analysis you just completed as a markdown document.
+    return `Summarize the analysis you just completed as a markdown document, and give it
+with one submit call. The step summary is the text of that call, exactly as you
+submit it. You have ${maxRequests} model requests for this summary, the submit included.
+
 Your full execution history — tool calls, code output, intermediate
 results — is in your conversation context above. Use it for narrative and
-intent, but ground every quantitative claim in a persisted output file.
+intent.
 
 Output files produced:
 ${artifacts}
 
-Use the read_file tool to open any output file whose contents you need to
-report a number. A number that appears only in command stdout is NOT
-sufficient — read the persisted artifact that holds it and report what the
-file actually contains. Relative paths resolve against this step's working
-directory, as they did during the step; you may also read input data or
-prior-run outputs by absolute path if needed for context.
+Ground every quantitative claim in a persisted output file, and name the file.
+A number that appears only in command stdout is not a citable result. When your
+history does not show what a file holds, open it with read_file. Relative paths
+resolve against this step's working directory, as they did during the step;
+you may also read input data or prior-run outputs by absolute path if needed
+for context.
 
 Write a markdown summary that covers:
-- key quantitative results — every number lifted from a persisted output
-  file you read with read_file
+- key quantitative results, each from a persisted output file
 - method choices and their rationale
 - quality notes (sample size, assumptions, caveats)
 - limitations of the analysis
@@ -30,10 +32,8 @@ key results first.
 
 If there are no output files, say so plainly — state that the step produced
 no output files and summarize only what the execution history shows was
-attempted. Do NOT synthesize results that no artifact backs.
-
-Your reply is stored as the step summary exactly as you write it, so it holds
-the summary alone. If a specific number is not visible in any persisted
-artifact, omit it — do not explain why it is missing.
+attempted. Do not synthesize results that no artifact backs. If a specific
+number is not visible in any persisted artifact, omit it — do not explain why
+it is missing.
 `;
 }

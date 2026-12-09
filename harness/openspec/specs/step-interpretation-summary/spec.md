@@ -33,7 +33,7 @@ string fields. The host MUST NOT append text to the markdown of the agent.
 
 - **WHEN** the summarizer produces a non-empty result
 - **THEN** `StepSummarySchema.parse({ stepId, agentId, markdown })` yields an object with exactly those three fields
-- **AND** the `markdown` body is the agent's verbatim final text
+- **AND** the `markdown` body is the verbatim text of the agent's accepted `submit`
 
 #### Scenario: The markdown body is not structurally validated
 
@@ -42,16 +42,16 @@ string fields. The host MUST NOT append text to the markdown of the agent.
 
 ### Requirement: Claims are grounded in persisted output files
 
-The summarizer prompt SHALL instruct the agent to open output files with
-`read_file` and report only numbers that exist in a persisted artifact — a value
-appearing only in command stdout SHALL NOT be reported. When the step produced no
+The summary SHALL report only numbers that exist in a persisted output file of the
+step. A value that appears only in command stdout SHALL NOT be reported. The agent
+can open an output file with `read_file`. When the step produced no
 output files, the agent SHALL state that plainly and SHALL NOT synthesize results
 no artifact backs.
 
 #### Scenario: A quantitative claim is read from a file
 
-- **WHEN** the agent needs to report a computed number
-- **THEN** the prompt directs it to `read_file` the persisted artifact holding that number rather than citing `execute_command` stdout
+- **WHEN** the agent reports a computed number
+- **THEN** the number comes from a persisted artifact, not from `execute_command` stdout
 
 #### Scenario: Honest empty on no outputs
 
@@ -66,7 +66,7 @@ directory of the agent, using the Node `writeFile` (`node:fs/promises`). The wri
 MUST be confined to the step directory. A write failure
 SHALL be logged as a warning and SHALL NOT fail the step; the summary SHALL still
 be returned for vector indexing. An empty/whitespace summary, a summary-loop
-throw, or no final text SHALL yield `undefined` (logged, and
+throw, or no accepted `submit` SHALL yield `undefined` (logged, and
 `incrementSummaryNullCount` bumped) with no file written, and the workflow SHALL
 continue.
 
@@ -77,7 +77,7 @@ continue.
 
 #### Scenario: Empty or failed summary is non-fatal
 
-- **WHEN** the summarizer returns `undefined` (empty text, a loop throw, or no final text)
+- **WHEN** the summarizer returns `undefined` (empty text, a loop throw, or no accepted `submit`)
 - **THEN** no `summary.md` is written, a warning is logged with the step id and agent id, `incrementSummaryNullCount` is bumped, and the step is not marked failed
 
 #### Scenario: Write failure is non-fatal
@@ -123,17 +123,17 @@ step.
 
 `generateStepSummary` MUST run a continuation of the conversation of the step agent (refer to the harness-agent-loop capability), under the accounting agent id `"step-summary-writer"`. The continuation derives its session through `forSubAgent(session, "step-summary-writer")`. It MUST use the agent definition, the provider, and the transcript of the task. When a file-metadata exchange exists, the conversation MUST also hold the messages of that exchange.
 
-The continuation MUST use a cap of 12 requests. Its mask MUST let only `read_file`, `grep`, and `read_tool_output` run. The three are declared tools of the step agent, and the two file tools resolve a path against the work directory of the step. `read_tool_output` reads the rest of a `read_file` result that the loop cut. The continuation MUST run with the tool output store of the task.
+The continuation MUST use a cap of 12 requests, and its request MUST state the cap. Its mask MUST let only `submit`, `read_file`, `grep`, and `read_tool_output` run. The four are declared tools of the step agent, and the two file tools resolve a path against the work directory of the step. `read_tool_output` reads the rest of a `read_file` result that the loop cut. The continuation MUST run with the tool output store of the task.
 
-Its request MUST be the summary instructions and the list of the output files. It runs with a no-op `emit`, inside the `DBOS.runStep` wrapper of the stage. Thus each of its calls runs directly, with no step of its own. The summary text MUST be the final assistant text of the continuation.
+Its request MUST be the summary instructions and the list of the output files. It runs with a no-op `emit`, inside the `DBOS.runStep` wrapper of the stage. Thus each of its calls runs directly, with no step of its own. The summary text MUST be the text of the last accepted `submit` of the continuation.
 
 The transcript is the in-memory `runLoop` `messages` array of the workflow body, as the no-workflow-message-store rule states (refer to the harness-working-memory spec). The loop answers each unanswered call of the task at its exit. Thus the continuation gets a valid transcript, and it removes no message from it.
 
-#### Scenario: The summary continuation lets only the read tools run
+#### Scenario: The summary continuation lets only submit and the read tools run
 
 - **WHEN** `generateStepSummary` runs
 - **THEN** the continuation sends the system prompt and the tools of the step agent, and its cap is 12
-- **AND** its mask lets only `read_file`, `grep`, and `read_tool_output` run
+- **AND** its mask lets only `submit`, `read_file`, `grep`, and `read_tool_output` run
 - **AND** each usage record of the continuation carries the `agentId` `step-summary-writer`
 
 #### Scenario: The transcript reaches the request unchanged

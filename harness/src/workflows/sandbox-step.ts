@@ -76,6 +76,7 @@ import type { StepSummary } from "../schemas/step-summary.js";
 import type { SandboxLeases } from "../sandbox/leases.js";
 import type { WorkspaceFilesystem } from "../workspace/filesystem.js";
 import { STEP_SUMMARY_FILE, STEP_WORK_DIR, type ResolveWorkspaceRoot } from "../workspace/paths.js";
+import { renderTurnBudget } from "../prompts/briefing.js";
 import type { ArtifactRegistry } from "../execution/artifact-registry.js";
 import { walkStepArtifacts } from "../execution/post-step.js";
 import {
@@ -672,7 +673,7 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
         }
     };
 
-    const initial: LoopMessage[] = [{ role: "user", content: input.prompt }, ...(stepInstance?.waiting ?? [])];
+    const initial: LoopMessage[] = [{ role: "user", content: `${input.prompt}\n\n${renderTurnBudget(agent.maxIterations)}` }, ...(stepInstance?.waiting ?? [])];
 
     await emitActivity("executing", `Running ${input.agentId}`);
 

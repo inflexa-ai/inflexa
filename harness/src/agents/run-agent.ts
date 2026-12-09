@@ -36,6 +36,7 @@ import { recordRunDecisionCounted, type Latitude, type RunDecisionInput } from "
 import type { AnalysisStep, RunnerBrief } from "../schemas/workflow-state.js";
 import type { DataProfileResult } from "../contracts/data-profile.js";
 import { composeSystemPrompt } from "./system-prompt.js";
+import { renderTurnCap } from "../prompts/briefing.js";
 import { createSkillTools } from "../tools/sandbox/skills.js";
 import { createReadToolOutputTool } from "../tools/read-tool-output.js";
 import { createReadScriptTools } from "../tools/script/file-tools.js";
@@ -670,7 +671,7 @@ export function runAgentOf(
 ): AgentDefinition {
     const { equipment } = build.setup;
     const skillTools = Object.values(createSkillTools({ store: equipment.skillStore, skills: equipment.skills }));
-    const prompt = equipment.skillIndex === undefined ? build.setup.agent.prompt : `${build.setup.agent.prompt}\n\n${equipment.skillIndex}`;
+    const prompt = [build.setup.agent.prompt, equipment.skillIndex, renderTurnCap(RUN_AGENT_MAX_ITERATIONS)].filter((part) => part !== undefined).join("\n\n");
     const { deps, turn } = tools;
     return {
         id: RUN_AGENT_ID,

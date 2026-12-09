@@ -658,6 +658,15 @@ describe("sandbox-step post-step continuations", () => {
         expect(outputFiles()).toEqual([expect.objectContaining({ path: "output/result.csv", description: "gene counts" })]);
     });
 
+    it("states the request cap of the agent in the first message of the task", async () => {
+        const { provider, calls } = scriptedModel([reply([text("done")])]);
+
+        await runSandboxStepBody(usageStepInput(), { ...usageStepDeps(undefined), provider });
+
+        const first = presentAt(calls, 0).prompt[1];
+        expect(JSON.stringify(first)).toContain("## Turn budget\\nThis task has 200 model requests.");
+    });
+
     /** A `run_template` stand-in whose runs end with `exitCode`. */
     function runTemplateTool(exitCode: number): Tool {
         return defineTool({

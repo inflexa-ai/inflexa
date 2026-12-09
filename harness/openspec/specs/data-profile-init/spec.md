@@ -726,6 +726,8 @@ The submission MUST carry menu operations, group annotations, and dimensions wit
 
 After the run, the body MUST take the last accepted submission. With no accepted submission, it MUST resolve the last submission as final: a contested file sweeps. With no submission after the salvage request, the body MUST fail the profile and revoke the run authorization.
 
+The agent and its salvage request MUST also have the shared `report` tool. A `report` call ends the run. With no accepted submission, the body MUST fail the profile with the reason of the report, and MUST NOT resolve a submission.
+
 #### Scenario: The final sweep after the run
 
 - **GIVEN** a run whose last submission still has an overlap
@@ -736,6 +738,12 @@ After the run, the body MUST take the last accepted submission. With no accepted
 
 - **WHEN** the run and its salvage request end with no submission
 - **THEN** the body fails the profile with an error and revokes the run authorization
+
+#### Scenario: The agent reports a problem
+
+- **WHEN** the agent calls `report` and no submission is accepted
+- **THEN** the body fails the profile with the reason of the report and revokes the run authorization
+- **AND** the body records no profile
 
 ### Requirement: A wholly quarantined tree needs no agent
 
