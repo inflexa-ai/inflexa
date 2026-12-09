@@ -176,7 +176,6 @@ describe("the sandbox agents of the catalog", () => {
             expect(def.maxIterations, id).toBe(SANDBOX_AGENT_DEFAULT_MAX_ITERATIONS);
         }
     });
-
 });
 
 describe("buildStepAgent with the setup of the run", () => {
@@ -212,7 +211,10 @@ describe("buildStepAgent with the setup of the run", () => {
         const need = { target: { kind: "mcp" as const, url: "https://lims.example/mcp" }, owner: "analysis" as const };
         const signingIn: CatalogServices = {
             ...services,
-            mcp: { toolsFor: () => Promise.resolve({ direct: [], script: [], unavailable: [{ server: "lims", at: new Date(), reason: "sign-in necessary", signIn: need }] }) },
+            mcp: {
+                toolsFor: () =>
+                    Promise.resolve({ direct: [], script: [], unavailable: [{ server: "lims", at: new Date(), reason: "sign-in necessary", signIn: need }] }),
+            },
         };
         const setup = await setupOf("analyst", { attachments: { connectors: [], mcp: ["lims"], skills: [] } });
 

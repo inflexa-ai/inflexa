@@ -175,7 +175,10 @@ describe("describeCall — conversation roster", () => {
     });
 
     it("resolve_citation names the citation it verifies", () => {
-        const tool = createResolveCitationTool(notDrivenResolver, { ncbi: () => Promise.resolve(undefined), semanticScholar: () => Promise.resolve(undefined) });
+        const tool = createResolveCitationTool(notDrivenResolver, {
+            ncbi: () => Promise.resolve(undefined),
+            semanticScholar: () => Promise.resolve(undefined),
+        });
 
         expect(describeCall(tool, { citation: "doi:10.1000/example" })).toBe("verify doi:10.1000/example");
         // The metadata fields are comparison inputs, not the subject of the call.

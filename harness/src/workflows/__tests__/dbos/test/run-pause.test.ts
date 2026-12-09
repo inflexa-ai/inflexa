@@ -152,7 +152,8 @@ async function wakeRunAgent(threadId: string): Promise<void> {
 }
 
 function parentDeps(current: RunCase): ExecuteAnalysisDeps {
-    return { catalogs: singleCatalog(createInMemoryCatalog()),
+    return {
+        catalogs: singleCatalog(createInMemoryCatalog()),
         runItems: { kinds, wake: wakeRunAgent },
         pool: rig.pool,
         provider: unusedChatProvider(),
@@ -198,7 +199,8 @@ const parent = DBOS.registerWorkflow(
         if (runId === undefined) throw new Error("the run has no workflow id");
         const current = caseOf(runId);
         return runExecuteAnalysisBody(
-            { setup: testRunSetup([AGENT_ID]),
+            {
+                setup: testRunSetup([AGENT_ID]),
                 analysisId: input.analysisId,
                 planId: input.planId,
                 planSummary: "test plan",

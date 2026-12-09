@@ -1384,7 +1384,11 @@ describe("the launch of a stored plan, over a real database", () => {
             // The run keeps the setup of its launch: the agent of the step with its attachments and its model, and the run agent.
             const { setup } = z.object({ setup: RunSetupSnapshotSchema }).parse(inputs[0]);
             expect(Object.keys(setup.agents)).toEqual(["flow-cytometry"]);
-            expect(setup.agents["flow-cytometry"]?.identity).toMatchObject({ id: "flow-cytometry", role: "executor", prompt: "You analyze flow cytometry data." });
+            expect(setup.agents["flow-cytometry"]?.identity).toMatchObject({
+                id: "flow-cytometry",
+                role: "executor",
+                prompt: "You analyze flow cytometry data.",
+            });
             expect(setup.agents["flow-cytometry"]?.model).toBe(TEST_RUN_MODELS.executor);
             expect(setup.runAgent.identity.role).toBe("run");
         });

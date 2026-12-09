@@ -105,7 +105,8 @@ function fakePool(state: FakeState): Pool {
 
 function deps(workspaceRoot: string, state: FakeState = {}, knowledge?: KnowledgeClient): ExecuteAnalysisDeps {
     const pool = fakePool(state);
-    return { catalogs: singleCatalog(createInMemoryCatalog()),
+    return {
+        catalogs: singleCatalog(createInMemoryCatalog()),
         pool,
         provider: unusedChatProvider(),
         embedding: { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [0, 0, 0])) },
@@ -203,7 +204,8 @@ const SETTINGS: NonNullable<AnalysisStep["grounding"]>["settings"] = [
 ];
 
 function input(steps: readonly AnalysisStep[]): ExecuteAnalysisInput {
-    return { setup: testRunSetup([...new Set(steps.map((s) => s.agent ?? "unknown"))]),
+    return {
+        setup: testRunSetup([...new Set(steps.map((s) => s.agent ?? "unknown"))]),
         analysisId: ANALYSIS_ID,
         planId: "pln-abcdef01",
         planSummary: "test plan",
@@ -997,7 +999,9 @@ describe("composeStepSeed with the custom templates of the analysis", () => {
         const catalogs: AgentCatalogs = {
             for: (owner) => {
                 owners.push(owner);
-                return createInMemoryCatalog({ templates: createInMemoryTemplateCatalog([myDe(owner.analysisId === ANALYSIS_ID ? "Notes of analysis one." : "Notes of analysis two.")]) });
+                return createInMemoryCatalog({
+                    templates: createInMemoryTemplateCatalog([myDe(owner.analysisId === ANALYSIS_ID ? "Notes of analysis one." : "Notes of analysis two.")]),
+                });
             },
         };
         const step: AnalysisStep = { ...planStep("T1S2"), kind: "template", template: "custom/my-de@1" };

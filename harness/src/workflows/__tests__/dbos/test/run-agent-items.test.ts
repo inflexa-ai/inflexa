@@ -84,7 +84,8 @@ const sandboxStep = DBOS.registerWorkflow(
 );
 
 function parentDeps(current: RunCase): ExecuteAnalysisDeps {
-    return { catalogs: singleCatalog(createInMemoryCatalog()),
+    return {
+        catalogs: singleCatalog(createInMemoryCatalog()),
         pool: rig.pool,
         provider: unusedChatProvider(),
         embedding: { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [0, 0, 0])) },
@@ -139,7 +140,8 @@ const parent = DBOS.registerWorkflow(
         const current = caseOf(runId);
         const stepIds = Object.keys(current.outcomes);
         return runExecuteAnalysisBody(
-            { setup: testRunSetup(),
+            {
+                setup: testRunSetup(),
                 analysisId: input.analysisId,
                 planId: input.planId,
                 planSummary: "test plan",

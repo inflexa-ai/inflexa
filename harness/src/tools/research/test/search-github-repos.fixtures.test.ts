@@ -36,7 +36,10 @@ async function searchOver(file: string): Promise<SearchOutput> {
     const body = JSON.stringify(readFixture("github", file));
     globalThis.fetch = fetchDouble(() => Promise.resolve(new Response(body, { status: 200, headers: { "content-type": "application/json" } })));
     const { ctx } = makeToolContext();
-    const result = await createSearchGithubReposTool({ githubToken: () => Promise.resolve(undefined) }).execute({ query: "created:>2026-08-25", limit: 10 }, ctx);
+    const result = await createSearchGithubReposTool({ githubToken: () => Promise.resolve(undefined) }).execute(
+        { query: "created:>2026-08-25", limit: 10 },
+        ctx,
+    );
     return result._unsafeUnwrap();
 }
 

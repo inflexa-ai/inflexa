@@ -514,10 +514,19 @@ describe("createAnalysisPurge", () => {
 
         (await threads.createThread({ userId: "u-1", threadId: root, analysisId, title: "The conversation" }))._unsafeUnwrap();
         (
-            await threads.createThread({ userId: "u-1", threadId: child, analysisId, title: "A report session", type: "report", parentThreadId: root, parentSeq: 2 })
+            await threads.createThread({
+                userId: "u-1",
+                threadId: child,
+                analysisId,
+                title: "A report session",
+                type: "report",
+                parentThreadId: root,
+                parentSeq: 2,
+            })
         )._unsafeUnwrap();
         (
-            await threads.createThread({ userId: "u-1",
+            await threads.createThread({
+                userId: "u-1",
                 threadId: grandchild,
                 analysisId,
                 title: "Spawned from the report",
@@ -612,7 +621,8 @@ describe("createAnalysisPurge", () => {
         const doomed = await seedAnalysis(`purge-turns-${run}`, { vectorIndex: false });
         const child = `turns-child-${run}`;
         (
-            await createThreadStore(rig.pool).createThread({ userId: "u-1",
+            await createThreadStore(rig.pool).createThread({
+                userId: "u-1",
                 threadId: child,
                 analysisId: doomed.analysisId,
                 title: "A report session",

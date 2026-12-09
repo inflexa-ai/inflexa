@@ -168,5 +168,4 @@ describe("the build of an agent in a workflow body", () => {
         });
         await expect(built).rejects.toBeInstanceOf(CredentialSignInNeeded);
     });
-
 });

@@ -100,7 +100,8 @@ function depsOf(d: ReturnType<typeof doubles>, over: Partial<ApprovePlanDeps> = 
         },
         runAuthorizer: d.runAuthorizer,
         runLauncher: d.runLauncher,
-        provenance: d.provenance, runModels: TEST_RUN_MODELS,
+        provenance: d.provenance,
+        runModels: TEST_RUN_MODELS,
         services: testCatalogServices(createInMemoryCatalog()),
         ...over,
     };

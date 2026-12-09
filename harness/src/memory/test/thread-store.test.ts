@@ -133,20 +133,18 @@ const GENERATIONS = ["root", "child", "grandchild"] as const;
 
 async function seedGenerations(): Promise<void> {
     (await store.createThread({ userId: "u-1", threadId: "root", analysisId: ANALYSIS_A, title: "Root" }))._unsafeUnwrap();
-    (await store.createThread({ userId: "u-1", threadId: "child", analysisId: ANALYSIS_A, title: "Child", parentThreadId: "root", parentSeq: 2 }))._unsafeUnwrap();
-    (await store.createThread({ userId: "u-1", threadId: "grandchild", analysisId: ANALYSIS_A, title: "Grandchild", parentThreadId: "child", parentSeq: 4 }))._unsafeUnwrap();
+    (
+        await store.createThread({ userId: "u-1", threadId: "child", analysisId: ANALYSIS_A, title: "Child", parentThreadId: "root", parentSeq: 2 })
+    )._unsafeUnwrap();
+    (
+        await store.createThread({ userId: "u-1", threadId: "grandchild", analysisId: ANALYSIS_A, title: "Grandchild", parentThreadId: "child", parentSeq: 4 })
+    )._unsafeUnwrap();
     (await store.createThread({ userId: "u-1", threadId: "unrelated", analysisId: ANALYSIS_A, title: "Unrelated" }))._unsafeUnwrap();
 }
 
 describe("createThread + getThread", () => {
     it("round-trips a thread by id (2.1)", async () => {
-        const created = (
-            await store.createThread({ userId: "u-1",
-                threadId: "t1",
-                analysisId: ANALYSIS_A,
-                title: "Run PCA",
-            })
-        )._unsafeUnwrap();
+        const created = (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A, title: "Run PCA" }))._unsafeUnwrap();
         expect(created.threadId).toBe("t1");
         expect(created.analysisId).toBe(ANALYSIS_A);
         expect(created.title).toBe("Run PCA");
@@ -164,21 +162,9 @@ describe("createThread + getThread", () => {
     });
 
     it("is idempotent on thread_id and preserves created_at (2.2)", async () => {
-        const first = (
-            await store.createThread({ userId: "u-1",
-                threadId: "t1",
-                analysisId: ANALYSIS_A,
-                title: "Original",
-            })
-        )._unsafeUnwrap();
+        const first = (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A, title: "Original" }))._unsafeUnwrap();
 
-        const second = (
-            await store.createThread({ userId: "u-1",
-                threadId: "t1",
-                analysisId: ANALYSIS_A,
-                title: "Different title",
-            })
-        )._unsafeUnwrap();
+        const second = (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A, title: "Different title" }))._unsafeUnwrap();
 
         // No duplicate, no overwrite — original row preserved.
         expect(second.title).toBe("Original");
@@ -532,13 +518,7 @@ describe("listThreads", () => {
 
     it("paginates with total and hasMore (2.3)", async () => {
         for (let i = 0; i < 5; i++) {
-            (
-                await store.createThread({ userId: "u-1",
-                    threadId: `t${i}`,
-                    analysisId: ANALYSIS_A,
-                    title: `T${i}`,
-                })
-            )._unsafeUnwrap();
+            (await store.createThread({ userId: "u-1", threadId: `t${i}`, analysisId: ANALYSIS_A, title: `T${i}` }))._unsafeUnwrap();
         }
 
         const first = (await store.listThreads({ analysisId: ANALYSIS_A, page: 0, perPage: 2 }))._unsafeUnwrap();
@@ -816,7 +796,8 @@ describe("createThread type and parent edge", () => {
         (await store.createThread({ userId: "u-1", threadId: "root", analysisId: ANALYSIS_A, title: "Root" }))._unsafeUnwrap();
 
         const created = (
-            await store.createThread({ userId: "u-1",
+            await store.createThread({
+                userId: "u-1",
                 threadId: "spawned",
                 analysisId: ANALYSIS_A,
                 title: "Spawned report",
@@ -856,7 +837,9 @@ describe("createThread integrity rules", () => {
     it("refuses a parent belonging to another analysis", async () => {
         (await store.createThread({ userId: "u-1", threadId: "b-root", analysisId: ANALYSIS_B, title: "Other analysis" }))._unsafeUnwrap();
 
-        const failed = (await store.createThread({ userId: "u-1", threadId: "child", analysisId: ANALYSIS_A, parentThreadId: "b-root", parentSeq: 1 }))._unsafeUnwrapErr();
+        const failed = (
+            await store.createThread({ userId: "u-1", threadId: "child", analysisId: ANALYSIS_A, parentThreadId: "b-root", parentSeq: 1 })
+        )._unsafeUnwrapErr();
 
         expect(failed).toEqual({
             type: "parent_analysis_mismatch",
@@ -918,7 +901,9 @@ describe("createThread integrity rules", () => {
     });
 
     it("surfaces a parent that names no row as a constraint violation", async () => {
-        const failed = (await store.createThread({ userId: "u-1", threadId: "child", analysisId: ANALYSIS_A, parentThreadId: "ghost", parentSeq: 1 }))._unsafeUnwrapErr();
+        const failed = (
+            await store.createThread({ userId: "u-1", threadId: "child", analysisId: ANALYSIS_A, parentThreadId: "ghost", parentSeq: 1 })
+        )._unsafeUnwrapErr();
         if (failed.type !== "constraint_violation") throw new Error(`the insert refused as ${failed.type}`);
 
         // Absence is the foreign key's verdict, not a rule the store pre-empts
@@ -933,7 +918,9 @@ describe("createThread integrity rules", () => {
         (await store.createThread({ userId: "u-1", threadId: "root", analysisId: ANALYSIS_A, title: "Root" }))._unsafeUnwrap();
         (await store.archiveThread("root"))._unsafeUnwrap();
 
-        const created = (await store.createThread({ userId: "u-1", threadId: "spawned", analysisId: ANALYSIS_A, parentThreadId: "root", parentSeq: 3 }))._unsafeUnwrap();
+        const created = (
+            await store.createThread({ userId: "u-1", threadId: "spawned", analysisId: ANALYSIS_A, parentThreadId: "root", parentSeq: 3 })
+        )._unsafeUnwrap();
 
         // An archived parent is a real row holding a real transcript, so the
         // anchor still describes a place — the scope lookup must not filter on
@@ -962,7 +949,8 @@ describe("createThread idempotency over the parent edge", () => {
         // never sees the parent that would have refused a first create.
         // Idempotency outranks every rule the insert would otherwise face.
         const second = (
-            await store.createThread({ userId: "u-1",
+            await store.createThread({
+                userId: "u-1",
                 threadId: "t1",
                 analysisId: ANALYSIS_A,
                 title: "Ignored",
@@ -987,9 +975,12 @@ describe("listThreads type and parent filters", () => {
      */
     async function seedMixedTypes(): Promise<void> {
         (await store.createThread({ userId: "u-1", threadId: "root", analysisId: ANALYSIS_A, title: "Root" }))._unsafeUnwrap();
-        (await store.createThread({ userId: "u-1", threadId: "root-report", analysisId: ANALYSIS_A, title: "Standalone report", type: "report" }))._unsafeUnwrap();
         (
-            await store.createThread({ userId: "u-1",
+            await store.createThread({ userId: "u-1", threadId: "root-report", analysisId: ANALYSIS_A, title: "Standalone report", type: "report" })
+        )._unsafeUnwrap();
+        (
+            await store.createThread({
+                userId: "u-1",
                 threadId: "child-report",
                 analysisId: ANALYSIS_A,
                 title: "Spawned report",
@@ -999,7 +990,8 @@ describe("listThreads type and parent filters", () => {
             })
         )._unsafeUnwrap();
         (
-            await store.createThread({ userId: "u-1",
+            await store.createThread({
+                userId: "u-1",
                 threadId: "child-convo",
                 analysisId: ANALYSIS_A,
                 title: "Spawned conversation",
@@ -1008,7 +1000,8 @@ describe("listThreads type and parent filters", () => {
             })
         )._unsafeUnwrap();
         (
-            await store.createThread({ userId: "u-1",
+            await store.createThread({
+                userId: "u-1",
                 threadId: "grandchild",
                 analysisId: ANALYSIS_A,
                 title: "Grandchild",
@@ -1285,8 +1278,12 @@ describe("purgeThread across a subtree", () => {
 
     it("gives back the parent and both of its children", async () => {
         (await store.createThread({ userId: "u-1", threadId: "parent", analysisId: ANALYSIS_A, title: "Parent" }))._unsafeUnwrap();
-        (await store.createThread({ userId: "u-1", threadId: "left", analysisId: ANALYSIS_A, title: "Left", parentThreadId: "parent", parentSeq: 2 }))._unsafeUnwrap();
-        (await store.createThread({ userId: "u-1", threadId: "right", analysisId: ANALYSIS_A, title: "Right", parentThreadId: "parent", parentSeq: 4 }))._unsafeUnwrap();
+        (
+            await store.createThread({ userId: "u-1", threadId: "left", analysisId: ANALYSIS_A, title: "Left", parentThreadId: "parent", parentSeq: 2 })
+        )._unsafeUnwrap();
+        (
+            await store.createThread({ userId: "u-1", threadId: "right", analysisId: ANALYSIS_A, title: "Right", parentThreadId: "parent", parentSeq: 4 })
+        )._unsafeUnwrap();
 
         const erased = (await store.purgeThread("parent"))._unsafeUnwrap();
 

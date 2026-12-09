@@ -384,7 +384,8 @@ function conversationAgentOver(eyes: AcquireEyes | undefined, chrome: ChromeConf
     const reportRuntime = createReportSessionRuntime({ pool });
     return createConversationAgent({
         provider: unusedChatProvider(),
-        registerSubAgent: inProcessSubAgent, runModels: TEST_RUN_MODELS,
+        registerSubAgent: inProcessSubAgent,
+        runModels: TEST_RUN_MODELS,
         pool,
         embedding: refuseEmbedding(),
         workspaceFs: makeFakeWorkspaceFs(),
@@ -524,7 +525,8 @@ describe("one resolved answer", () => {
 describe("the tool output store of the composition", () => {
     /** Each dep that the assembly reads at construction. No agent and no workflow runs in this case. */
     function coreDeps(): CoreRuntimeDeps {
-        return { mcp: { stdio: "allow" },
+        return {
+            mcp: { stdio: "allow" },
             conversation: conversationDeps(),
             workflows: constructionWorkflows(),
             sandbox: constructionSandbox(),
@@ -556,7 +558,8 @@ describe("the catalogs of the composition", () => {
         const register = dbos.DBOS.registerWorkflow.bind(dbos.DBOS);
         Reflect.set(dbos.DBOS, "registerWorkflow", (workflow: unknown) => workflow);
         try {
-            const runtime = assembleCoreRuntime({ mcp: { stdio: "allow" },
+            const runtime = assembleCoreRuntime({
+                mcp: { stdio: "allow" },
                 conversation: conversationDeps(),
                 workflows: constructionWorkflows(),
                 sandbox: constructionSandbox(),
@@ -575,7 +578,8 @@ describe("the catalogs of the composition", () => {
 
 describe("the chat turns of the composition", () => {
     function chatDeps(): CoreRuntimeDeps {
-        return { mcp: { stdio: "allow" },
+        return {
+            mcp: { stdio: "allow" },
             conversation: conversationDeps(),
             workflows: constructionWorkflows(),
             sandbox: constructionSandbox(),
@@ -695,7 +699,8 @@ describe("the approval of the composition", () => {
             suspend: () => okAsync(undefined),
             renew: () => okAsync(undefined),
         };
-        const deps: CoreRuntimeDeps = { mcp: { stdio: "allow" },
+        const deps: CoreRuntimeDeps = {
+            mcp: { stdio: "allow" },
             conversation: {
                 provider: unusedChatProvider(),
                 pool,

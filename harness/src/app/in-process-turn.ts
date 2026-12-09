@@ -55,7 +55,11 @@ export type InProcessOpenTurn = {
 };
 
 /** Prepare a turn and resolve its agent. A refusal comes back before any row of the turn exists. */
-export async function openInProcessTurn(deps: RunChatTurnDeps, params: OpenChatTurnParams, session: ChatTurnSession): Promise<InProcessOpenTurn | ChatTurnRefusal> {
+export async function openInProcessTurn(
+    deps: RunChatTurnDeps,
+    params: OpenChatTurnParams,
+    session: ChatTurnSession,
+): Promise<InProcessOpenTurn | ChatTurnRefusal> {
     const openedAtMs = Date.now();
     let prepared: PrepareChatTurnResult;
     try {
@@ -153,11 +157,15 @@ export function inProcessChatTurns(deps: RunChatTurnDeps): ChatTurns {
     const turns = new Map<string, { readonly log: FrameLog; readonly controller: AbortController; readonly end: Promise<ChatTurnEnd | null> }>();
     return {
         async open(session, request) {
-            const opened = await openInProcessTurn(deps, {
-                analysisId: request.analysisId,
-                threadId: request.threadId,
-                userInput: request.userInput,
-            }, session);
+            const opened = await openInProcessTurn(
+                deps,
+                {
+                    analysisId: request.analysisId,
+                    threadId: request.threadId,
+                    userInput: request.userInput,
+                },
+                session,
+            );
             if (opened.kind !== "ready") return opened;
             const turnId = randomUUID();
             const rootSource = { agentId: opened.agent.id, callPath: [opened.agent.id] };

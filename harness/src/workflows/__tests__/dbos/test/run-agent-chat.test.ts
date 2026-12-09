@@ -142,7 +142,8 @@ function sendTool(script: readonly ScriptStep[], instances: AgentInstances, woke
             model: "claude-test",
             services: testCatalogServices(createInMemoryCatalog()),
             workspaceFs: makeFakeWorkspaceFs(),
-            resolveWorkspaceRoot: () => Promise.resolve("/workspace"), pauseOf: () => undefined,
+            resolveWorkspaceRoot: () => Promise.resolve("/workspace"),
+            pauseOf: () => undefined,
         },
         inProcessSubAgent,
     );

@@ -143,9 +143,7 @@ const RunInputSchema = z.looseObject({
 const StoredInputSchema = z.tuple([RunInputSchema]);
 
 /** The run of a run agent and its session, from the input of the run workflow. The read is not durable: a replay reads it again. */
-export async function readRunOf(
-    runId: string,
-): Promise<{ readonly run: RunAgentRun; readonly session: RunSession; readonly setup: RunSetupSnapshot }> {
+export async function readRunOf(runId: string): Promise<{ readonly run: RunAgentRun; readonly session: RunSession; readonly setup: RunSetupSnapshot }> {
     const status = await runOutside(() => DBOS.getWorkflowStatus(runId));
     if (status === null) throw new Error(`The run ${runId} has no workflow.`);
     const [input] = StoredInputSchema.parse(status.input);
@@ -172,7 +170,14 @@ export async function readRunOf(
 async function snapshotRoleSetup(services: CatalogServices, owned: OwnedCatalog, setup: RunSetupSnapshot): Promise<AgentBuild<RoleSetup>> {
     const pinned = await pinnedCatalog(owned, agentSnapshotOf(setup, setup.runAgent));
     const { identity, attachments } = setup.runAgent;
-    const agent: ResolvedAgent = { ...builtinOfRole("run"), id: identity.id, name: identity.name, prompt: identity.prompt, builtin: identity.id === builtinOfRole("run").id, attachments };
+    const agent: ResolvedAgent = {
+        ...builtinOfRole("run"),
+        id: identity.id,
+        name: identity.name,
+        prompt: identity.prompt,
+        builtin: identity.id === builtinOfRole("run").id,
+        attachments,
+    };
     const equipment = await equipAgent(services, pinned.owned, pinned.resolved, agent);
     const need = equipment.signInNeeded[0];
     return need === undefined ? { agent: { agent, equipment } } : { need };

@@ -24,7 +24,12 @@ function builtOrNeed(equipment: AgentEquipment, build: () => AgentDefinition): A
 }
 
 /** The step agent of a run, from the setup of its agent in the snapshot of the run. */
-export async function buildStepAgent(services: CatalogServices, owned: OwnedCatalog, deps: SandboxAgentDeps, setup: StepSetupSnapshot): Promise<AgentBuild<AgentDefinition>> {
+export async function buildStepAgent(
+    services: CatalogServices,
+    owned: OwnedCatalog,
+    deps: SandboxAgentDeps,
+    setup: StepSetupSnapshot,
+): Promise<AgentBuild<AgentDefinition>> {
     const pinned = await pinnedCatalog(owned, setup);
     // A template step renders a custom template of the catalog of its analysis, at the version of the launch, else a
     // template of the knowledge plane.
@@ -37,12 +42,20 @@ export async function buildStepAgent(services: CatalogServices, owned: OwnedCata
     const { id, prompt } = setup.identity;
     const live = pinned.resolved.agents.get(id);
     return builtOrNeed(equipment, () =>
-        createSandboxAgent(stepDeps, { id, role: "executor", prompt, equipment, defaultMaxSteps: live?.role === "executor" ? live.defaultMaxSteps : undefined }),
+        createSandboxAgent(stepDeps, {
+            id,
+            role: "executor",
+            prompt,
+            equipment,
+            defaultMaxSteps: live?.role === "executor" ? live.defaultMaxSteps : undefined,
+        }),
     );
 }
 
 /** The active data profiler with its attachments from the catalog. Its output is a JSON summary, thus no step standards. */
 export async function buildProfilerAgent(services: CatalogServices, owned: OwnedCatalog, deps: SandboxAgentDeps): Promise<AgentBuild<AgentDefinition>> {
     const { agent, equipment } = await requiredRoleSetup(services, owned, await resolveOwned(owned), "profiler");
-    return builtOrNeed(equipment, () => createSandboxAgent(deps, { id: agent.id, role: "profiler", prompt: agent.prompt, equipment }, { appendAnalysisStepStandards: false }));
+    return builtOrNeed(equipment, () =>
+        createSandboxAgent(deps, { id: agent.id, role: "profiler", prompt: agent.prompt, equipment }, { appendAnalysisStepStandards: false }),
+    );
 }

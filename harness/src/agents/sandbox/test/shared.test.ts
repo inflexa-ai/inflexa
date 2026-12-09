@@ -247,7 +247,13 @@ describe("createSandboxAgent", () => {
         const resolved = await resolveCatalog(catalog);
         const attachments = { connectors: ["citations"], mcp: [], skills: [] };
         const scriptIdsOf = async (resolver: CitationResolver | undefined): Promise<string[]> => {
-            const equipment = await equipAttachments(testCatalogServices(catalog, { citationResolver: resolver }), ownedCatalogOf(catalog), resolved, attachments, "executor");
+            const equipment = await equipAttachments(
+                testCatalogServices(catalog, { citationResolver: resolver }),
+                ownedCatalogOf(catalog),
+                resolved,
+                attachments,
+                "executor",
+            );
             return (createSandboxAgent(makeFakeSandboxAgentDeps(), { ...spec, equipment }).scriptTools ?? []).map((tool) => tool.id);
         };
 
@@ -257,11 +263,17 @@ describe("createSandboxAgent", () => {
 
     it("attaching the same connector twice does not duplicate its tool", async () => {
         const catalog = createInMemoryCatalog();
-        const equipment = await equipAttachments(testCatalogServices(catalog), ownedCatalogOf(catalog), await resolveCatalog(catalog), {
-            connectors: ["pubmed", "pubmed"],
-            mcp: [],
-            skills: [],
-        }, "executor");
+        const equipment = await equipAttachments(
+            testCatalogServices(catalog),
+            ownedCatalogOf(catalog),
+            await resolveCatalog(catalog),
+            {
+                connectors: ["pubmed", "pubmed"],
+                mcp: [],
+                skills: [],
+            },
+            "executor",
+        );
         const def = createSandboxAgent(makeFakeSandboxAgentDeps(), { ...spec, equipment });
         const matches = (def.scriptTools ?? []).filter((t) => t.id === "pubmed");
         expect(matches).toHaveLength(1);

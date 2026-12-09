@@ -117,7 +117,11 @@ export async function openThread(
     deps: PrepareChatTurnDeps,
     params: PrepareChatTurnParams,
     person: TurnPerson,
-): Promise<{ readonly kind: "ok"; readonly threadType: ThreadType; readonly model: string | null } | { readonly kind: "not_found" } | { readonly kind: "not_thread_owner" }> {
+): Promise<
+    | { readonly kind: "ok"; readonly threadType: ThreadType; readonly model: string | null }
+    | { readonly kind: "not_found" }
+    | { readonly kind: "not_thread_owner" }
+> {
     const { pool } = deps;
     const { analysisId, threadId, userInput } = params;
     const userId = person.identity.user;

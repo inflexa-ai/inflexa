@@ -53,7 +53,12 @@ function fixture(entries: readonly Entry[], opts: { readonly privateRepo?: boole
             if (url.pathname === `/repos/acme/pipelines/git/trees/${SHA}`) {
                 return Response.json({
                     truncated: false,
-                    tree: entries.map((entry) => ({ path: entry.path, mode: entry.mode ?? "100644", type: "blob", size: Buffer.byteLength(entry.content ?? "") })),
+                    tree: entries.map((entry) => ({
+                        path: entry.path,
+                        mode: entry.mode ?? "100644",
+                        type: "blob",
+                        size: Buffer.byteLength(entry.content ?? ""),
+                    })),
                 });
             }
             if (url.pathname === `/repos/acme/pipelines/tarball/${SHA}`) return new Response(new Uint8Array(tarball(entries)));
@@ -76,7 +81,10 @@ afterEach(async () => {
     await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 
-async function setup(entries: readonly Entry[] = ENTRIES, opts: { readonly token?: string; readonly limits?: Partial<GithubCloneLimits>; readonly privateRepo?: boolean } = {}) {
+async function setup(
+    entries: readonly Entry[] = ENTRIES,
+    opts: { readonly token?: string; readonly limits?: Partial<GithubCloneLimits>; readonly privateRepo?: boolean } = {},
+) {
     const root = await mkdtemp(join(tmpdir(), "clone-"));
     roots.push(root);
     const api = fixture(entries, opts);
@@ -95,7 +103,15 @@ async function setup(entries: readonly Entry[] = ENTRIES, opts: { readonly token
         limits: opts.limits,
     });
     const session = makeSession({ scope: { kind: "analysis", analysisId: "a1", threadId: "t1" } });
-    return { root, api, tool, synced, events, ctx: { ...makeToolContext().ctx, session, invocationId: "call-clone" }, approvalCtx: { invocationId: "call-clone", session } };
+    return {
+        root,
+        api,
+        tool,
+        synced,
+        events,
+        ctx: { ...makeToolContext().ctx, session, invocationId: "call-clone" },
+        approvalCtx: { invocationId: "call-clone", session },
+    };
 }
 
 describe("clone_github_repo", () => {
@@ -176,6 +192,8 @@ describe("clone_github_repo", () => {
     it("refuses a repository that is not owner/repo and a directory that leaves the repository", async () => {
         const { tool, ctx } = await setup();
         expect((await tool.execute({ repository: "acme" }, ctx))._unsafeUnwrapErr().error).toBe('The repository "acme" is not owner/repo.');
-        expect((await tool.execute({ repository: "acme/pipelines", directory: "../x" }, ctx))._unsafeUnwrapErr().error).toBe('The directory "../x" leaves the repository.');
+        expect((await tool.execute({ repository: "acme/pipelines", directory: "../x" }, ctx))._unsafeUnwrapErr().error).toBe(
+            'The directory "../x" leaves the repository.',
+        );
     });
 });
