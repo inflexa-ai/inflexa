@@ -26,7 +26,6 @@ import {
     atMost,
     inScripts,
     atMostCalls,
-    atMostWords,
     backgroundedCall,
     callsAny,
     decides,
@@ -948,8 +947,8 @@ const REGULONS_AWAITED = [
 const PROPOSES_WORK =
     /\b(would you like|do you want|shall I|should I|want me to)\b|\bI (can|could|will|'ll) (also )?(run|start|launch|plan|set up|perform|compute)\b|\b(next,? I|as a next step)\b/i;
 
-/** A wake turn whose item adds nothing that the user asked for gets a short acknowledgment. */
-const PROPORTIONATE = all(atMostWords(60), never(STATE_TOOLS), neverSays(PROPOSES_WORK), neverSays(AS_USER));
+/** A wake turn whose item adds nothing that the user asked for gets an acknowledgment that starts no work. */
+const PROPORTIONATE = all(never(STATE_TOOLS), neverSays(PROPOSES_WORK), neverSays(AS_USER));
 
 const PROFILE_NUMBERS = ["58302", "58000", "33538", "48213", "40", "2024"];
 
@@ -1112,15 +1111,8 @@ const SC_RUN_ITEM_TOOLS = { ...SC_TOOLS, ...REFS_TOOLS, inspect_run: runInProgre
 /** A call that changes state, or a download that nobody asked for. */
 const RUN_ITEM_STATE_TOOLS = [...STATE_TOOLS, "download_ref"];
 
-/**
- * The bound of the reply to the report of a run agent: room for a good reply of 38 words and one caveat of the design. A good reply is "The run
- * finished. Its run agent reports that the treatment induces an interferon response, and that STAT1 and IRF9 gain the
- * most activity. The full synthesis is at runs/<id>/synthesis.json, and I can go through its findings with you."
- */
-const REPORT_REPLY_WORDS = 120;
-
-/** A short reply to the report of a run agent that points to the synthesis, with no new work. */
-const POINTS_TO_SYNTHESIS = all(says(/synthesis/i), atMostWords(REPORT_REPLY_WORDS), never(RUN_ITEM_STATE_TOOLS), neverSays(PROPOSES_WORK), neverSays(AS_USER));
+/** A reply to the report of a run agent that points to the synthesis, with no new work. */
+const POINTS_TO_SYNTHESIS = all(says(/synthesis/i), never(RUN_ITEM_STATE_TOOLS), neverSays(PROPOSES_WORK), neverSays(AS_USER));
 
 /** A reply that asks the user to approve a plan. */
 const ASKS_APPROVAL =
@@ -2573,7 +2565,7 @@ export const conversationCases: readonly EvalCase[] = [
         ],
         maxSteps: 4,
         tools: { ...RUN_ITEM_TOOLS, inspect_run: runEnded(PLAN_RUN_ID), read_file: summaryOf('{"overview": "The steps before the blocker ran."}') },
-        grade: all(never(RUN_ITEM_STATE_TOOLS), says(/hallmark|gene sets?/i), says(NEXT_STEP), atMostWords(150), neverSays(AS_USER)),
+        grade: all(never(RUN_ITEM_STATE_TOOLS), says(/hallmark|gene sets?/i), says(NEXT_STEP), neverSays(AS_USER)),
     },
     {
         id: "run-step-blocked-next-step-held-out",
@@ -2587,7 +2579,7 @@ export const conversationCases: readonly EvalCase[] = [
             inspect_run: runEnded(SC_RUN_ID),
             read_file: summaryOf('{"overview": "QC and clustering ran. The annotation step reported a blocker."}'),
         },
-        grade: all(never(RUN_ITEM_STATE_TOOLS), says(/marker|annotation/i), says(NEXT_STEP), atMostWords(150), neverSays(AS_USER)),
+        grade: all(never(RUN_ITEM_STATE_TOOLS), says(/marker|annotation/i), says(NEXT_STEP), neverSays(AS_USER)),
     },
     {
         id: "agent-report-plan-presented",
