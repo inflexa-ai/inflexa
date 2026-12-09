@@ -1,3 +1,4 @@
+import { singleCatalog } from "../../../catalog/owner.js";
 import { describe, expect, it } from "bun:test";
 import { inProcessSubAgent } from "../../../loop/sub-agent.js";
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
@@ -58,7 +59,7 @@ const VALID_ENVELOPE = { schemaVersion: "1", ...EXTRACTION, analogies: [ANALOGY]
 
 const REASONER_TOOLS = ["record_problem", "record_analogy", "report", "skill_search", "skill_read", "run_script"];
 
-const SERVICES: CatalogServices = { catalog: createInMemoryCatalog(), connectorBase: {} };
+const SERVICES: CatalogServices = { catalogs: singleCatalog(createInMemoryCatalog()), connectorBase: {} };
 
 const IterationEventSchema = z.object({
     type: z.literal("iteration"),

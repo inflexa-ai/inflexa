@@ -63,25 +63,27 @@ export type Producer = z.infer<typeof ProducerSchema>;
 
 // ── InputRef ────────────────────────────────────────────────────────
 
-/** Classification of an input source based on mount semantics. */
-export const InputSourceSchema = z.enum(["data", "upstream", "prior", "artifacts"]);
+/**
+ * What a read file is to the step that read it: an analysis input, an artifact that another step,
+ * another run, or a clone made, or an earlier output of the step itself.
+ */
+export const InputSourceSchema = z.enum(["input", "artifact", "own"]);
 export type InputSource = z.infer<typeof InputSourceSchema>;
 
 /** A single input reference in a lineage chain. */
 export const InputRefSchema = z.object({
-    /** Mount-relative path: /data/counts.csv, /upstream/de/output/results.csv */
+    /** The container path of the read, under the mount of the analysis: /{resourceId}/data/inputs/..., /{resourceId}/runs/{runId}/{stepId}/... */
     path: z.string(),
     /** SHA-256 hash at read time. */
     hash: z.string(),
     /** Size in bytes, from the stat of the reconcile that hashed the input. Absent until then. */
     size: z.number().optional(),
-    /** Source classification derived from mount path. */
     source: InputSourceSchema,
-    /** Step ID that produced this input (absent for data inputs). */
+    /** Step ID that produced this input (absent for analysis inputs). */
     stepId: z.string().optional(),
-    /** Run ID that produced this input (absent for data inputs). */
+    /** Run ID that produced this input (absent for analysis inputs). */
     runId: z.string().optional(),
-    /** S3 file identity for input files (source: "data"). */
+    /** S3 file identity of an analysis input (source: "input"). */
     fileId: z.string().optional(),
 });
 export type InputRef = z.infer<typeof InputRefSchema>;

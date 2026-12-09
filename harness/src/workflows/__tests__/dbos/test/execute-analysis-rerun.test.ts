@@ -1,3 +1,5 @@
+import { testCatalogSession } from "../../../../catalog/memory.js";
+import { singleCatalog } from "../../../../catalog/owner.js";
 /**
  * A rerun of an `execute_analysis` call inside a workflow, against the real engine.
  *
@@ -115,7 +117,7 @@ beforeAll(async () => {
     };
     (await upsertPlan(rig.pool, { planId: PLAN_ID, analysisId: ANALYSIS_ID, plan }))._unsafeUnwrap();
     (await upsertPlan(rig.pool, { planId: SECOND_PLAN_ID, analysisId: ANALYSIS_ID, plan }))._unsafeUnwrap();
-    const services: CatalogServices = { catalog: createInMemoryCatalog(), connectorBase: {} };
+    const services: CatalogServices = { catalogs: singleCatalog(createInMemoryCatalog()), connectorBase: {} };
     tool = createExecuteAnalysisTool(
         {
             pool: rig.pool,
@@ -124,7 +126,7 @@ beforeAll(async () => {
             runAuthorizer: createLocalRunAuthorizer(),
             runLauncher: createDbosRunLauncher({ pool: rig.pool }),
         },
-        plannerCatalogOf(await resolveCatalog(services.catalog)),
+        plannerCatalogOf(await resolveCatalog(services.catalogs.for({ kind: "analysis", analysisId: "analysis-1" }, testCatalogSession()))),
     );
 });
 

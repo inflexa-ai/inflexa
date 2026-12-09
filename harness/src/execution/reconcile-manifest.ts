@@ -185,7 +185,7 @@ async function fillInputHashesFromDisk(
     let statFailure: { readonly cause: unknown; readonly fields: Record<string, unknown> } | undefined;
 
     for (const ref of collector.getTrackedInputs()) {
-        if (ref.source === "artifacts") continue;
+        if (ref.source === "own") continue;
         if (hasValidContentHash(ref.hash) && ref.size !== undefined) continue;
 
         // Every drop is logged as it happens, and the one remaining throw is

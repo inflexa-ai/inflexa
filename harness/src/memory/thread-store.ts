@@ -256,6 +256,11 @@ export type ThreadStore = {
      */
     setAutoTitle(threadId: string, title: string): ResultAsync<Thread | null, DbError>;
     /**
+     * Give a thread with no person its first person. A thread that has a person keeps it. Gives the person of the thread
+     * after the write, thus two opens at the same time agree on one person. `null`: no live thread.
+     */
+    adoptThreadOwner(threadId: string, userId: string): ResultAsync<string | null, DbError>;
+    /**
      * Set the model of the thread, or `null` for the model of the host. A change of the model is no activity of the
      * thread, thus `updated_at` stays. `null` when the row is missing or archived.
      */
@@ -558,6 +563,19 @@ export function createThreadStore(pool: ThreadStorePool): ThreadStore {
                 [threadId, title],
             ),
         ).map(({ rows }) => (rows[0] ? toThread(rows[0]) : null));
+    }
+
+    function adoptThreadOwner(threadId: string, userId: string): ResultAsync<string | null, DbError> {
+        // Two statements: the read takes a new snapshot, thus it sees the person that a concurrent open wrote first.
+        return tryMutation("thread-store.adoptThreadOwner", () =>
+            pool.query(`UPDATE cortex_analysis_threads SET user_id = $2 WHERE thread_id = $1 AND deleted_at IS NULL AND user_id IS NULL`, [threadId, userId]),
+        )
+            .andThen(() =>
+                tryQuery("thread-store.readThreadOwner", () =>
+                    pool.query<{ user_id: string | null }>(`SELECT user_id FROM cortex_analysis_threads WHERE thread_id = $1 AND deleted_at IS NULL`, [threadId]),
+                ),
+            )
+            .map(({ rows }) => rows[0]?.user_id ?? null);
     }
 
     function setModel(threadId: string, model: string | null): ResultAsync<Thread | null, DbError> {
@@ -875,5 +893,5 @@ export function createThreadStore(pool: ThreadStorePool): ThreadStore {
         ).map(({ rows }) => rows.map(toThread));
     }
 
-    return { createThread, getThread, updateTitle, setAutoTitle, setModel, archiveThread, unarchiveThread, purgeThread, listThreads, listRecentThreads };
+    return { createThread, getThread, updateTitle, setAutoTitle, adoptThreadOwner, setModel, archiveThread, unarchiveThread, purgeThread, listThreads, listRecentThreads };
 }

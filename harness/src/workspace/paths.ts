@@ -288,6 +288,12 @@ function normalizeTail(tail: string): string {
 export const STAGED_INPUT_ROOT = "data/inputs";
 
 /**
+ * Where a clone copies a repository, workspace-root-relative. Only a clone tool writes under it, thus each file of a
+ * copy keeps the bytes of its commit, and a read of it links to the commit.
+ */
+export const IMPORTS_ROOT = "imports";
+
+/**
  * Parent of every report session, workspace-root-relative. Callers that
  * enumerate the sessions join this. Callers that address one join
  * {@link reportSessionDir}. Both spell the segment through this constant, thus

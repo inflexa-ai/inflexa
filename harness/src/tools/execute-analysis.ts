@@ -11,9 +11,11 @@ import type { Querier } from "../state/db.js";
 import { z } from "zod";
 
 import type { PlannerAgentMeta } from "../agents/sandbox-catalog.js";
-import type { CatalogServices } from "../catalog/equip.js";
-import { agentIdentityOf, resolveCatalog, type ResolvedCatalog } from "../catalog/resolve.js";
-import type { AgentIdentity } from "../catalog/types.js";
+import { catalogOf, resolveOwned, type CatalogServices } from "../catalog/equip.js";
+import { ownerOf } from "../catalog/owner.js";
+import { snapshotOfRun, type RunSetupSnapshot } from "../catalog/snapshot.js";
+import { agentIdentityOf, type ResolvedCatalog } from "../catalog/resolve.js";
+import type { AgentIdentity, CatalogSession } from "../catalog/types.js";
 import type { AgentSession } from "../auth/types.js";
 import type { EnvironmentStorePaths } from "../config/environment-stores.js";
 import { DEFAULT_SANDBOX_MAX_STEPS } from "../config/resource-limits.js";
@@ -344,6 +346,7 @@ function workflowInput(
         runSession: ExecuteAnalysisInput["runSession"];
         synthesisEnabled: boolean;
         agents: Readonly<Record<string, AgentIdentity>>;
+        setup: RunSetupSnapshot;
     },
 ): ExecuteAnalysisInput {
     return {
@@ -357,6 +360,7 @@ function workflowInput(
         claims: plan.claims,
         agentByStepId: Object.fromEntries(plan.steps.map((step) => [step.id, step.agent ?? ""])),
         agents: args.agents,
+        setup: args.setup,
         runSession: args.runSession,
         synthesisEnabled: args.synthesisEnabled,
         // A stored plan with no brief, and an ad hoc plan, give the run agent the request with no latitude to change a step.
@@ -484,14 +488,14 @@ function adHocPackageResolver(deps: ExecuteAnalysisToolDeps, analysisId: string)
 
 async function persistedAdHocPlan(
     deps: ExecuteAnalysisToolDeps,
-    args: { analysisId: string; request: string; agent: string; packages: readonly string[]; planId: string },
+    args: { analysisId: string; request: string; agent: string; packages: readonly string[]; planId: string; session: CatalogSession },
 ): Promise<AnalysisPlan> {
     const existing = unwrapOrThrow(await loadPlan(deps.pool, args.planId, { analysisId: args.analysisId }));
     if (existing) return validateStoredPlan(existing, args.planId);
 
     const logger = (deps.logger ?? createNoopLogger()).named("execute-analysis-tool").with({ analysisId: args.analysisId });
     const { packages, droppedPackages } = await validateAdHocPackages(args.packages, adHocPackageResolver(deps, args.analysisId), logger);
-    const resolved = await resolveCatalog(deps.services.catalog);
+    const resolved = await resolveOwned(catalogOf(deps.services, ownerOf("executor", { analysisId: args.analysisId }), args.session));
     const candidate = buildAdHocPlan(args.request, {
         agentId: args.agent,
         maxSteps: resolved.agents.get(args.agent)?.defaultMaxSteps,
@@ -534,8 +538,16 @@ async function launchReservedRun(deps: LaunchPlanRunDeps, args: LaunchTailArgs):
 
     // The link pass comes before the run reserves anything, thus a pool
     // miss leaves no run row and no revoked authorization behind.
-    const agents = stepAgentIdentities(await resolveCatalog(deps.services.catalog), planId, plan);
+    const owned = catalogOf(deps.services, ownerOf("executor", { analysisId, runId: args.runId }), session);
+    const resolved = await resolveOwned(owned);
+    const agents = stepAgentIdentities(resolved, planId, plan);
     if (agents.isErr()) return err(agents.error);
+    // The run builds each agent from this snapshot, thus a project edit after the launch never changes the run.
+    const executors = new Map(Object.keys(agents.value).flatMap((id) => {
+        const agent = resolved.agents.get(id);
+        return agent === undefined ? [] : [[id, agent] as const];
+    }));
+    const setup = await snapshotOfRun(owned, resolved, executors, plan.steps);
 
     const linked = await linkPlanPackages(deps.extendAnalysisFarm, analysisId, planId, plan);
     if (linked.isErr()) return err(linked.error);
@@ -589,6 +601,7 @@ async function launchReservedRun(deps: LaunchPlanRunDeps, args: LaunchTailArgs):
         runSession,
         synthesisEnabled: args.mode === "plan",
         agents: agents.value,
+        setup,
     });
     try {
         await deps.runLauncher.launch(deps.executeAnalysisWorkflow, { workflowId: runId }, wfInput);
@@ -880,6 +893,7 @@ export function createExecuteAnalysisTool(
                     agent: input.agent ?? AD_HOC_DEFAULT_AGENT_ID,
                     packages: input.packages ?? [],
                     planId,
+                    session: ctx.session,
                 });
                 const runId = adHocRunId(analysisId, ctx.invocationId);
                 return launchReservedRun(deps, {

@@ -15,7 +15,8 @@ import { DBOS } from "@dbos-inc/dbos-sdk";
 import { z } from "zod";
 
 import type { RunSession } from "../auth/types.js";
-import type { PauseCause, PauseEnd, PauseWaiter, WorkKind, PausePart } from "../contracts/chat-parts.js";
+import { CredentialRefused, CredentialSignInNeeded, type SignInNeed } from "../catalog/sign-in.js";
+import type { CredentialOwnerLevel, PauseCause, PauseEnd, PauseWaiter, WorkKind, PausePart } from "../contracts/chat-parts.js";
 import type { RunAuthorizer } from "../execution/run-authorizer.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import { deliverNotice } from "../lib/hooks.js";
@@ -53,6 +54,8 @@ export function pauseTopic(pauseId: string): string {
 /** The cause of a pause in a failure, or `undefined` for a failure that no person or time can repair. */
 export function pauseCauseOf(failure: unknown): PauseCause | undefined {
     if (isTurnCredentialMissing(failure)) return { kind: "credential" };
+    if (failure instanceof CredentialSignInNeeded) return { kind: "credential", target: failure.target, owner: failure.owner };
+    if (failure instanceof CredentialRefused) return { kind: "credential" };
     const model = modelFailureOf(failure);
     switch (model.kind) {
         case "billing":
@@ -249,4 +252,48 @@ export async function pauseAtGate(pause: WorkPause, reason: string, signal?: Abo
     const end = await pause.forCause({ kind: "host", reason }, 0, signal);
     if (end === undefined) throw new Error("A gate refusal with the suspend flag cannot wait outside the body of a workflow.");
     return end;
+}
+
+/** The patch of the credential check of the build of an agent: a work that started before it builds with no check. */
+export const SIGN_IN_PAUSE_PATCH = "credential-sign-in-pause";
+
+/**
+ * Build an agent in the body of a workflow. A refused host credential (`CredentialRefused`) pauses the work with the
+ * cause `credential`. With `pauseOnSignIn`, for an agent that no person answers, an attached credential that needs a
+ * sign-in pauses the work too. A resume builds the agent again. A step records the result of the check, thus a replay
+ * takes the same path. Outside the body of a workflow, the build runs once with no check.
+ */
+export async function buildPausing<T>(args: {
+    readonly pause: ((failure: unknown, attempt: number, signal: AbortSignal) => Promise<PauseEnd | undefined>) | undefined;
+    /** The owner of the catalog of the agent, for a sign-in that the host did not name. */
+    readonly owner: CredentialOwnerLevel;
+    readonly pauseOnSignIn: boolean;
+    readonly build: () => Promise<{ readonly agent: T; readonly signInNeeded: readonly SignInNeed[] }>;
+    readonly signal?: AbortSignal;
+}): Promise<T> {
+    const { pause } = args;
+    if (pause === undefined || !DBOS.isInWorkflow() || DBOS.isInStep() || !(await DBOS.patch(SIGN_IN_PAUSE_PATCH))) return (await args.build()).agent;
+    for (let attempt = 0; ; attempt += 1) {
+        let built: { readonly agent: T; readonly signInNeeded: readonly SignInNeed[] } | undefined;
+        let refused: CredentialRefused | undefined;
+        try {
+            built = await args.build();
+        } catch (failure) {
+            if (!(failure instanceof CredentialRefused)) throw failure;
+            refused = failure;
+        }
+        const firstNeed = args.pauseOnSignIn ? built?.signInNeeded[0] : undefined;
+        const check = await DBOS.runStep(
+            (): Promise<{ readonly refused: true } | { readonly need: SignInNeed } | null> =>
+                Promise.resolve(refused !== undefined ? { refused: true } : firstNeed === undefined ? null : { need: firstNeed }),
+            { name: "agent.credential" },
+        );
+        if (check === null) {
+            if (built === undefined) throw refused ?? new Error("the build of the agent gave no agent");
+            return built.agent;
+        }
+        const failure = "refused" in check ? (refused ?? new CredentialRefused()) : new CredentialSignInNeeded(check.need.target, check.need.owner ?? args.owner);
+        const end = await pause(failure, attempt, args.signal ?? new AbortController().signal);
+        if (end === undefined || end === "abort") throw failure;
+    }
 }

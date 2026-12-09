@@ -4,10 +4,23 @@
 
 import type { Tool } from "../tools/define-tool.js";
 import { skillIndex } from "../tools/sandbox/skills.js";
-import type { AgentEquipment, RoleSetup } from "./equip.js";
+import type { TurnScope } from "../agents/turn-agent.js";
+import type { AgentEquipment, OwnedCatalog, RoleSetup } from "./equip.js";
 import { builtinOfRole } from "./resolve.js";
 import type { CustomTemplateSummary, CustomTemplateVersion, TemplateCatalog } from "./templates.js";
-import type { AgentCatalog, AgentEntry, ConnectorSettings, McpServerConfig, RoleAssignments, SingleAgentRole, SkillInfo, SkillStore } from "./types.js";
+import type {
+    AgentCatalog,
+    AgentEntry,
+    CatalogOwner,
+    CatalogPolicy,
+    CatalogSession,
+    ConnectorSettings,
+    McpServerConfig,
+    RoleAssignments,
+    SingleAgentRole,
+    SkillInfo,
+    SkillStore,
+} from "./types.js";
 
 export type InMemorySkill = SkillInfo & {
     /** The files of the skill by relative path. `SKILL.md` is added from the name and the description when absent. */
@@ -80,6 +93,8 @@ export type InMemoryCatalogContent = {
     readonly connectors?: readonly ConnectorSettings[];
     readonly credentials?: Readonly<Record<string, string>>;
     readonly roles?: RoleAssignments;
+    /** Absent: the policy of a host with no org, which permits self-customization. */
+    readonly policy?: CatalogPolicy;
 };
 
 export function createInMemoryCatalog(content: InMemoryCatalogContent = {}): AgentCatalog {
@@ -91,6 +106,7 @@ export function createInMemoryCatalog(content: InMemoryCatalogContent = {}): Age
         connectors: () => Promise.resolve(content.connectors ?? []),
         roles: () => Promise.resolve(content.roles ?? {}),
         credential: (name) => Promise.resolve(content.credentials?.[name]),
+        policy: () => Promise.resolve(content.policy ?? { selfCustomization: true }),
     };
 }
 
@@ -114,5 +130,21 @@ export function equipmentOf(
         ),
         skillStore: createInMemorySkillStore(skills),
         mcp: { direct: [], script: [], unavailable: [] },
+        signInNeeded: [],
     };
+}
+
+/** The session of a test that reads a catalog. */
+export function testCatalogSession(analysisId = "analysis-1", userId = "user-1"): CatalogSession {
+    return { identity: { user: userId }, scope: { kind: "analysis", analysisId }, auth: {} };
+}
+
+/** The turn of a test that builds a chat agent. */
+export function testTurnScope(analysisId = "analysis-1", userId = "user-1"): TurnScope {
+    return { analysisId, userId, session: testCatalogSession(analysisId, userId) };
+}
+
+/** The catalog of a test as the catalog of the analysis, or of `owner`. */
+export function ownedCatalogOf(catalog: AgentCatalog, owner: CatalogOwner = { kind: "analysis", analysisId: "analysis-1" }): OwnedCatalog {
+    return { owner, catalog };
 }

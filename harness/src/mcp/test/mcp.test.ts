@@ -4,10 +4,12 @@ import { join } from "node:path";
 import { mcpFailureNotice } from "../../catalog/equip.js";
 import { createInMemoryCatalog } from "../../catalog/memory.js";
 import { resolveCatalog } from "../../catalog/resolve.js";
-import type { McpServerConfig } from "../../catalog/types.js";
+import type { CatalogOwner, McpServerConfig } from "../../catalog/types.js";
 import type { Tool } from "../../tools/define-tool.js";
 import { makeToolContext } from "../../tools/__fixtures__/tool-context.js";
 import { UnauthorizedError } from "@modelcontextprotocol/client";
+
+import { SignInRequired } from "../../catalog/sign-in.js";
 
 import { createMcpConnections, mcpCallErrorOf, type McpConnections } from "../connections.js";
 import { MAX_TOOL_NAME_LENGTH, mcpToolNames } from "../names.js";
@@ -37,10 +39,12 @@ afterEach(async () => {
     connections = undefined;
 });
 
+const OWNER: CatalogOwner = { kind: "analysis", analysisId: "analysis-1" };
+
 async function toolsOf(servers: readonly McpServerConfig[], attach: readonly string[]) {
     connections = createMcpConnections();
     const resolved = await resolveCatalog(createInMemoryCatalog({ mcpServers: servers }));
-    return connections.toolsFor(attach, resolved);
+    return connections.toolsFor(attach, resolved, OWNER);
 }
 
 describe("mcpToolNames", () => {
@@ -111,7 +115,7 @@ describe("createMcpConnections", () => {
         const tools = await toolsOf([stdio("lims", "one", { approval: "always" })], ["lims"]);
         const whoami = toolNamed(tools.direct, "mcp__lims__whoami");
         const request = await whoami.approval?.({}, { invocationId: "call-1", session: context.session });
-        expect(request?.grantKey).toBe("mcp:lims:whoami");
+        expect(request?.grantKey).toBe(`mcp:${process.execPath}:whoami`);
         const free = await toolsOf([stdio("lims", "one")], ["lims"]);
         expect("approval" in toolNamed(free.direct, "mcp__lims__whoami")).toBe(false);
     });
@@ -134,16 +138,18 @@ describe("createMcpConnections", () => {
             transport: { kind: "stdio", command: process.execPath, args: ["-e", "console.error('missing module mermaid-cli'); process.exit(3)"], env: {} },
         };
         connections = createMcpConnections();
-        const failed = await connections.toolsFor(["crashing"], await resolveCatalog(createInMemoryCatalog({ mcpServers: [crashing] })));
+        const failed = await connections.toolsFor(["crashing"], await resolveCatalog(createInMemoryCatalog({ mcpServers: [crashing] })), OWNER);
 
         expect(failed.direct).toEqual([]);
         expect(failed.unavailable.map((failure) => failure.server)).toEqual(["crashing"]);
-        expect(failed.unavailable[0]?.reason).toContain("missing module mermaid-cli");
-        expect(connections.failures().get("crashing")?.reason).toContain("missing module mermaid-cli");
+        expect(failed.unavailable[0]?.reason).not.toContain("missing module mermaid-cli");
+        expect(failed.unavailable[0]?.stderr).toContain("missing module mermaid-cli");
+        expect(mcpFailureNotice(failed.unavailable)).not.toContain("missing module mermaid-cli");
+        expect(connections.failures(OWNER).get("crashing")?.stderr).toContain("missing module mermaid-cli");
 
-        const fixed = await connections.toolsFor(["crashing"], await resolveCatalog(createInMemoryCatalog({ mcpServers: [stdio("crashing", "one")] })));
+        const fixed = await connections.toolsFor(["crashing"], await resolveCatalog(createInMemoryCatalog({ mcpServers: [stdio("crashing", "one")] })), OWNER);
         expect(fixed.unavailable).toEqual([]);
-        expect(connections.failures().has("crashing")).toBe(false);
+        expect(connections.failures(OWNER).has("crashing")).toBe(false);
     });
 
     it("gives the notice of the servers that did not start, and no notice when each started", () => {
@@ -156,22 +162,59 @@ describe("createMcpConnections", () => {
         expect(tools.direct.some((tool) => tool.id.startsWith("mcp__other__"))).toBe(false);
     });
 
-    it("starts a new process when the config of a server changes", async () => {
+    it("starts a new process when the config of a server changes, and each tool keeps the config that built it", async () => {
         connections = createMcpConnections();
-        const first = await connections.toolsFor(["lims"], await resolveCatalog(createInMemoryCatalog({ mcpServers: [stdio("lims", "one")] })));
-        const second = await connections.toolsFor(["lims"], await resolveCatalog(createInMemoryCatalog({ mcpServers: [stdio("lims", "two")] })));
-        expect((await toolNamed(first.direct, "mcp__lims__whoami").execute({}, context))._unsafeUnwrap()).toEqual({
-            text: "two",
-            structuredContent: { tag: "two" },
-        });
+        const first = await connections.toolsFor(["lims"], await resolveCatalog(createInMemoryCatalog({ mcpServers: [stdio("lims", "one")] })), OWNER);
+        const second = await connections.toolsFor(["lims"], await resolveCatalog(createInMemoryCatalog({ mcpServers: [stdio("lims", "two")] })), OWNER);
         expect((await toolNamed(second.direct, "mcp__lims__whoami").execute({}, context))._unsafeUnwrap()).toEqual({
             text: "two",
             structuredContent: { tag: "two" },
         });
+        expect((await toolNamed(first.direct, "mcp__lims__whoami").execute({}, context))._unsafeUnwrap()).toEqual({
+            text: "one",
+            structuredContent: { tag: "one" },
+        });
+    });
+
+    it("keeps a connection for each owner: one owner never reaches the process of another", async () => {
+        connections = createMcpConnections();
+        const resolved = await resolveCatalog(createInMemoryCatalog({ mcpServers: [stdio("lims", "one")] }));
+        await connections.toolsFor(["lims"], resolved, { kind: "user", userId: "u1", analysisId: "analysis-1" });
+        await connections.toolsFor(["lims"], resolved, { kind: "user", userId: "u2", analysisId: "analysis-1" });
+        expect(connections.size()).toBe(2);
+        await connections.toolsFor(["lims"], resolved, { kind: "user", userId: "u1", analysisId: "analysis-2" });
+        expect(connections.size()).toBe(2);
+    });
+
+    it("closes the least recently used idle connection when the pool is full", async () => {
+        connections = createMcpConnections({ maxConnections: 1 });
+        const resolved = await resolveCatalog(createInMemoryCatalog({ mcpServers: [stdio("lims", "one")] }));
+        const first = await connections.toolsFor(["lims"], resolved, { kind: "user", userId: "u1", analysisId: "analysis-1" });
+        await connections.toolsFor(["lims"], resolved, { kind: "user", userId: "u2", analysisId: "analysis-1" });
+        expect(connections.size()).toBe(1);
+        // The tool of the closed connection connects again at its next call.
+        expect((await toolNamed(first.direct, "mcp__lims__whoami").execute({}, context))._unsafeUnwrap()).toMatchObject({ text: "one" });
+        expect(connections.size()).toBe(1);
+    });
+
+    it("drops a stdio server with the gap stdio_refused when the host refuses stdio, and starts no process", async () => {
+        const resolved = await resolveCatalog(createInMemoryCatalog({ mcpServers: [stdio("lims", "one")] }), { stdio: "refuse" });
+        expect(resolved.mcpServers.has("lims")).toBe(false);
+        expect(resolved.gaps).toContainEqual({ reason: "stdio_refused", subject: "lims" });
+        connections = createMcpConnections();
+        const tools = await connections.toolsFor(["lims"], resolved, OWNER);
+        expect(tools.direct).toEqual([]);
+        expect(connections.size()).toBe(0);
     });
 });
 
 describe("mcpCallErrorOf", () => {
+    it("asks for a new sign-in when the host has no token", () => {
+        const error = mcpCallErrorOf("lims", new SignInRequired());
+        expect(error.error).toContain("sign in");
+        expect(error.retryable).toBe(false);
+    });
+
     it("asks the user for a new sign-in when the server refuses the stored one", () => {
         const error = mcpCallErrorOf("lims", new UnauthorizedError());
         expect(error.error).toContain("lims");

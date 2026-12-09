@@ -55,18 +55,18 @@ export type InProcessOpenTurn = {
 };
 
 /** Prepare a turn and resolve its agent. A refusal comes back before any row of the turn exists. */
-export async function openInProcessTurn(deps: RunChatTurnDeps, params: OpenChatTurnParams): Promise<InProcessOpenTurn | ChatTurnRefusal> {
+export async function openInProcessTurn(deps: RunChatTurnDeps, params: OpenChatTurnParams, session: ChatTurnSession): Promise<InProcessOpenTurn | ChatTurnRefusal> {
     const openedAtMs = Date.now();
     let prepared: PrepareChatTurnResult;
     try {
-        prepared = await prepareChatTurn(deps, params);
+        prepared = await prepareChatTurn(deps, { ...params, userId: params.userId ?? session.identity.user });
     } catch (cause) {
         return { kind: "prepare_failed", cause };
     }
-    if (prepared.kind === "not_found") return prepared;
+    if (prepared.kind !== "ok") return prepared;
     const turnAgent = deps.agents.forThread(prepared.threadType);
     if (turnAgent.isErr()) return { kind: "agent_unresolved", threadType: prepared.threadType };
-    const agent = { value: await turnAgent.value.forTurn() };
+    const agent = { value: await turnAgent.value.forTurn({ analysisId: params.analysisId, userId: session.identity.user, session }) };
     const ready = prepared;
     return {
         kind: "ready",
@@ -101,7 +101,7 @@ export async function openInProcessTurn(deps: RunChatTurnDeps, params: OpenChatT
 /** Open a turn in process and run it. */
 export async function runInProcessTurn(deps: RunChatTurnDeps, params: InProcessTurnParams): Promise<InProcessTurnResult> {
     const { analysisId, threadId, userInput, ...run } = params;
-    const opened = await openInProcessTurn(deps, { analysisId, threadId, userInput, userId: run.session.identity.user });
+    const opened = await openInProcessTurn(deps, { analysisId, threadId, userInput, userId: run.session.identity.user }, run.session);
     if (opened.kind !== "ready") return opened;
     return opened.run(run);
 }
@@ -158,7 +158,7 @@ export function inProcessChatTurns(deps: RunChatTurnDeps): ChatTurns {
                 threadId: request.threadId,
                 userInput: request.userInput,
                 userId: session.identity.user,
-            });
+            }, session);
             if (opened.kind !== "ready") return opened;
             const turnId = randomUUID();
             const rootSource = { agentId: opened.agent.id, callPath: [opened.agent.id] };

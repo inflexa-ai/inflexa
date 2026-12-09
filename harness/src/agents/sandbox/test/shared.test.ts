@@ -1,3 +1,4 @@
+import { singleCatalog } from "../../../catalog/owner.js";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { errAsync, okAsync } from "neverthrow";
 
@@ -17,7 +18,7 @@ import { createStepReportTool, REPORT_TOOL_ID } from "../../../tools/sandbox/rep
 import { createPubMedTool } from "../../../tools/bio/pubmed.js";
 import { searchGeneTool } from "../../../tools/bio/search-gene.js";
 import { equipAttachments } from "../../../catalog/equip.js";
-import { createInMemoryCatalog, createInMemorySkillStore, equipmentOf } from "../../../catalog/memory.js";
+import { createInMemoryCatalog, ownedCatalogOf, createInMemorySkillStore, equipmentOf } from "../../../catalog/memory.js";
 import { resolveCatalog } from "../../../catalog/resolve.js";
 
 import { makeFakeSandboxAgentDeps, makeFakeSandboxClient } from "../__fixtures__/deps.js";
@@ -247,7 +248,7 @@ describe("createSandboxAgent", () => {
         const resolved = await resolveCatalog(catalog);
         const attachments = { connectors: ["citations"], mcp: [], skills: [] };
         const scriptIdsOf = async (resolver: CitationResolver | undefined): Promise<string[]> => {
-            const equipment = await equipAttachments({ catalog, connectorBase: { citationResolver: resolver } }, resolved, attachments);
+            const equipment = await equipAttachments({ catalogs: singleCatalog(catalog), connectorBase: { citationResolver: resolver } }, ownedCatalogOf(catalog), resolved, attachments, "executor");
             return (createSandboxAgent(makeFakeSandboxAgentDeps(), { ...spec, equipment }).scriptTools ?? []).map((tool) => tool.id);
         };
 
@@ -257,11 +258,11 @@ describe("createSandboxAgent", () => {
 
     it("attaching the same connector twice does not duplicate its tool", async () => {
         const catalog = createInMemoryCatalog();
-        const equipment = await equipAttachments({ catalog, connectorBase: {} }, await resolveCatalog(catalog), {
+        const equipment = await equipAttachments({ catalogs: singleCatalog(catalog), connectorBase: {} }, ownedCatalogOf(catalog), await resolveCatalog(catalog), {
             connectors: ["pubmed", "pubmed"],
             mcp: [],
             skills: [],
-        });
+        }, "executor");
         const def = createSandboxAgent(makeFakeSandboxAgentDeps(), { ...spec, equipment });
         const matches = (def.scriptTools ?? []).filter((t) => t.id === "pubmed");
         expect(matches).toHaveLength(1);
@@ -541,20 +542,20 @@ describe("createSandboxAgent — the lineage of the workspace reads", () => {
         return collector.getTrackedInputs().map((ref) => ({ path: ref.path, hash: ref.hash, source: ref.source, stepId: ref.stepId }));
     }
 
-    it("a whole-file read_file of a data file records a data input with the hash of the bytes that it read", async () => {
+    it("a whole-file read_file of a data file records an analysis input with the hash of the bytes that it read", async () => {
         const { def, collector } = setup();
 
         await call(def, "read_file", { path: "/analysis-001/data/inputs/f1/counts.csv" });
 
-        expect(inputs(collector)).toEqual([{ path: "/analysis-001/data/inputs/f1/counts.csv", hash: computeSha256(Buffer.from(COUNTS)), source: "data" }]);
+        expect(inputs(collector)).toEqual([{ path: "/analysis-001/data/inputs/f1/counts.csv", hash: computeSha256(Buffer.from(COUNTS)), source: "input" }]);
     });
 
-    it("a window read of a declared dependency records an upstream input, and leaves its hash to the reconcile", async () => {
+    it("a window read of a declared dependency records an artifact input, and leaves its hash to the reconcile", async () => {
         const { def, collector } = setup();
 
         await call(def, "read_file", { path: "/analysis-001/runs/run-001/qc/output/qc.csv", headLines: 1 });
 
-        expect(inputs(collector)).toEqual([{ path: "/analysis-001/runs/run-001/qc/output/qc.csv", hash: "", source: "upstream", stepId: "qc" }]);
+        expect(inputs(collector)).toEqual([{ path: "/analysis-001/runs/run-001/qc/output/qc.csv", hash: "", source: "artifact", stepId: "qc" }]);
     });
 
     it("a read of an undeclared sibling returns its content and records no input", async () => {
@@ -571,7 +572,7 @@ describe("createSandboxAgent — the lineage of the workspace reads", () => {
 
         await call(def, "grep", { pattern: "TP53", path: "/analysis-001/data" });
 
-        expect(inputs(collector)).toEqual([{ path: "/analysis-001/data/inputs/f1/counts.csv", hash: computeSha256(Buffer.from(COUNTS)), source: "data" }]);
+        expect(inputs(collector)).toEqual([{ path: "/analysis-001/data/inputs/f1/counts.csv", hash: computeSha256(Buffer.from(COUNTS)), source: "input" }]);
     });
 
     it("a file that read_file and execute_command read is one input, under one key", async () => {
@@ -596,7 +597,7 @@ describe("createSandboxAgent — the lineage of the workspace reads", () => {
 
         readPdf.foldCallRecord?.({ reads: [{ path: "data/inputs/f1/paper.pdf", hash: computeSha256(Buffer.from("%PDF-1.4")) }] });
 
-        expect(inputs(collector)).toEqual([{ path: "/analysis-001/data/inputs/f1/paper.pdf", hash: computeSha256(Buffer.from("%PDF-1.4")), source: "data" }]);
+        expect(inputs(collector)).toEqual([{ path: "/analysis-001/data/inputs/f1/paper.pdf", hash: computeSha256(Buffer.from("%PDF-1.4")), source: "input" }]);
     });
 
     it("an agent with no collector attaches no read record", async () => {

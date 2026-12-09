@@ -21,9 +21,11 @@ import { z } from "zod";
 import { forSubAgent, type AgentSession, type RunSession } from "../auth/types.js";
 import { runOutside } from "../background/promote.js";
 import type { UsageRecorder } from "../billing/usage-recorder.js";
-import type { CatalogServices } from "../catalog/equip.js";
-import { requiredRoleSetup } from "../catalog/equip.js";
-import { resolveCatalog } from "../catalog/resolve.js";
+import { catalogOf, equipAgent, requiredRoleSetup, resolveOwned, type CatalogServices, type OwnedCatalog, type RoleSetup } from "../catalog/equip.js";
+import { builtinOfRole, type ResolvedAgent } from "../catalog/resolve.js";
+import { agentSnapshotOf, pinnedCatalog, RunSetupSnapshotSchema, type RunSetupSnapshot } from "../catalog/snapshot.js";
+import { ownerOf } from "../catalog/owner.js";
+import { buildPausing } from "../workflows/pause.js";
 import { loadStepSummariesFromDisk, persistSynthesis, formatSynthesisEmbeddingText } from "../execution/run-synthesis.js";
 import { readRunMethods, type RunStepMethods } from "../execution/run-methods.js";
 import { putItem } from "../inbox/items.js";
@@ -132,6 +134,7 @@ const RunInputSchema = z.looseObject({
     request: z.string().optional(),
     runnerBrief: RunnerBriefSchema.optional(),
     synthesisEnabled: z.boolean().optional(),
+    setup: RunSetupSnapshotSchema.optional(),
     // The run authorizer minted the session and DBOS serialized it, thus its shape holds. Its auth stays opaque.
     runSession: z.custom<RunSession>((value) => RunFrameHolderSchema.safeParse(value).success),
 });
@@ -139,12 +142,15 @@ const RunInputSchema = z.looseObject({
 const StoredInputSchema = z.tuple([RunInputSchema]);
 
 /** The run of a run agent and its session, from the input of the run workflow. The read is not durable: a replay reads it again. */
-export async function readRunOf(runId: string): Promise<{ readonly run: RunAgentRun; readonly session: RunSession }> {
+export async function readRunOf(
+    runId: string,
+): Promise<{ readonly run: RunAgentRun; readonly session: RunSession; readonly setup: RunSetupSnapshot | undefined }> {
     const status = await runOutside(() => DBOS.getWorkflowStatus(runId));
     if (status === null) throw new Error(`The run ${runId} has no workflow.`);
     const [input] = StoredInputSchema.parse(status.input);
     return {
         session: input.runSession,
+        setup: input.setup,
         run: {
             runId,
             analysisId: input.analysisId,
@@ -155,6 +161,14 @@ export async function readRunOf(runId: string): Promise<{ readonly run: RunAgent
             planSummary: input.planSummary,
         },
     };
+}
+
+/** The run agent from the snapshot of its run: the prompt and the attachments of the launch, over the live credentials. */
+async function snapshotRoleSetup(services: CatalogServices, owned: OwnedCatalog, setup: RunSetupSnapshot): Promise<RoleSetup> {
+    const pinned = await pinnedCatalog(owned, agentSnapshotOf(setup, setup.runAgent));
+    const { identity, attachments } = setup.runAgent;
+    const agent: ResolvedAgent = { ...builtinOfRole("run"), id: identity.id, name: identity.name, prompt: identity.prompt, builtin: identity.id === builtinOfRole("run").id, attachments };
+    return { agent, equipment: await equipAgent(services, pinned.owned, pinned.resolved, agent) };
 }
 
 /** The summaries of the completed steps and the method sources of the run, read at the call. */
@@ -276,7 +290,7 @@ export async function runRunAgentTurn(deps: RunAgentDeps, request: TurnRequest):
     const { instance } = turn;
     if (instance.runId === undefined) throw new Error(`The thread ${request.instanceThreadId} is no run agent.`);
     const runId = instance.runId;
-    const { run, session: runSession } = await readRunOf(runId);
+    const { run, session: runSession, setup: runSetup } = await readRunOf(runId);
     const logger = (deps.logger ?? createNoopLogger()).named("run-agent").with({ runId });
     // A run agent whose run has its outcome takes no turn of the run: the run ends, and a later message comes as a call.
     if (request.mode === "run" && (await durably("run-agent.outcome-known", () => runOutcomeOf(deps.pool, instance.threadId))) !== null) {
@@ -289,7 +303,17 @@ export async function runRunAgentTurn(deps: RunAgentDeps, request: TurnRequest):
         return composeRunAgentSeed(run, profile?.result ?? null);
     });
     const opening = turn.openingWith(seed, { keepItems: true });
-    const setup = requiredRoleSetup(deps.services, await resolveCatalog(deps.services.catalog), "run");
+    const owned = catalogOf(deps.services, ownerOf("run", { analysisId: run.analysisId, runId }), runSession);
+    // The run agent has no person: an attached credential that needs a sign-in pauses the turn under the run.
+    const setup = buildPausing({
+        pause: request.loop.pause,
+        owner: "project",
+        pauseOnSignIn: true,
+        build: async () => {
+            const built = runSetup === undefined ? await requiredRoleSetup(deps.services, owned, await resolveOwned(owned), "run") : await snapshotRoleSetup(deps.services, owned, runSetup);
+            return { agent: built, signInNeeded: built.equipment.signInNeeded };
+        },
+    });
     const lookedUp = new Set<string>();
     const agent = runAgentOf(
         {

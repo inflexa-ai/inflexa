@@ -442,6 +442,17 @@ describe("createSessionWorkspaceMutator (chat context)", () => {
         expect(events).toHaveLength(0);
     });
 
+    test("a write under imports is read_only with its reason, and lands nothing", async () => {
+        const { mutator, events } = buildSessionMutator();
+        const path = "imports/github/acme/pipelines@0a1b2c/x.R";
+        const result = await writeAndRecord(mutator, { path, content: "x", toolName: "write_file", invocationId: "inv-1", session: chatSession });
+
+        expect(result.status).toBe("read_only");
+        expect("reason" in result && typeof result.reason === "string" && result.reason.includes("imports/")).toBe(true);
+        expect(existsSync(join(basePath, ANALYSIS, "imports"))).toBe(false);
+        expect(events).toHaveLength(0);
+    });
+
     test("a symlinked ancestor that resolves into the staged inputs is read_only", async () => {
         const { mutator, events } = buildSessionMutator();
         const inputDir = join(basePath, ANALYSIS, "data", "inputs", "f1");

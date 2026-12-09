@@ -67,7 +67,7 @@ import { endCall, PROCESS_INCARNATION, promotedChildrenOf, readCall as readCallR
 import { createBackgroundCalls, runOutside, signalTargetOfCall, type BackgroundCalls } from "../background/promote.js";
 import { setSubAgentCalls } from "../loop/sub-agent.js";
 import { clearPausesOfWork } from "../state/paused-work.js";
-import { workPause } from "../workflows/pause.js";
+import { buildPausing, workPause } from "../workflows/pause.js";
 import type { AskReply } from "../tools/approval/contract.js";
 import type { AnswerOutcome } from "../tools/approval/queries.js";
 import { DEFAULT_ASK_WAIT_SECONDS, sendAskAnswer, workflowApproval } from "../tools/approval/workflow-approval.js";
@@ -517,7 +517,7 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             let threadType: ThreadType;
             try {
                 const opened = await openThread(deps, { ...request, userId: session.identity.user });
-                if (opened.kind === "not_found") return opened;
+                if (opened.kind !== "ok") return opened;
                 threadType = opened.threadType;
             } catch (cause) {
                 return { kind: "prepare_failed", cause };
@@ -805,10 +805,15 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
     }
     const turnAgent = deps.agents.forThread(input.threadType);
     if (turnAgent.isErr()) throw new Error(`No agent is registered for the thread type "${input.threadType}".`);
-    // The tools of the turn come from the catalog of the moment. A recovery builds them again from the catalog of
-    // its own moment, thus it uses the tools that are available then.
-    const agent = { value: await turnAgent.value.forTurn() };
-    const rootSource: EventSource = { agentId: agent.value.id, callPath: [agent.value.id] };
+    const session: ChatTurnSession = {
+        identity: { user: input.userId },
+        scope: { kind: "analysis", analysisId: input.analysisId, threadId: input.threadId },
+        // The credential comes at each read, also through a copy of the session, thus a call after a resume uses the
+        // credential that the resume put. A turn with no credential makes no model call, thus no adapter reads the
+        // empty value.
+        auth: liveAuth(() => turnCredentials.of({ threadId: input.threadId, turnId: input.turnId })),
+    };
+    const rootSource: EventSource = { agentId: turnAgent.value.id, callPath: [turnAgent.value.id] };
     const history = createThreadHistory(deps.pool, deps.logger);
 
     const opening = await DBOS.runStep(
@@ -838,7 +843,7 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
     const recorder = createConversationDisplayRecorder({
         userText,
         ...author,
-        agentId: agent.value.id,
+        agentId: turnAgent.value.id,
         sink: () => undefined,
         // The user message of a turn takes the id of its inbox item, thus a client merges the live frame and the stored row by that id.
         messageIds: { user: input.openingItemId ?? stepUuid(`${input.turnId}:user`), assistant: (index) => stepUuid(`${input.turnId}:assistant:${index}`) },
@@ -911,6 +916,20 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
         source: rootSource,
     });
 
+    const turnPause = workPause({
+        pool: deps.pool,
+        workId: input.turnId,
+        workKind: "turn",
+        waiter: { kind: "turn" },
+        analysisId: input.analysisId,
+        threadId: input.threadId,
+        userId: input.userId,
+        emit: async (part) => {
+            await writer.emit({ type: "data-pause", source: rootSource, data: part });
+        },
+        retryDelaysMs: deps.pauseRetryDelaysMs,
+        logger: deps.logger,
+    }).afterFailure;
     const transport: TurnTransport = {
         signal,
         emit: writer.emit,
@@ -944,29 +963,16 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
                       signal,
                       waitSeconds: deps.askWaitSeconds ?? DEFAULT_ASK_WAIT_SECONDS,
                   }),
-        pause: workPause({
-            pool: deps.pool,
-            workId: input.turnId,
-            workKind: "turn",
-            waiter: { kind: "turn" },
-            analysisId: input.analysisId,
-            threadId: input.threadId,
-            userId: input.userId,
-            emit: async (part) => {
-                await writer.emit({ type: "data-pause", source: rootSource, data: part });
-            },
-            retryDelaysMs: deps.pauseRetryDelaysMs,
-            logger: deps.logger,
-        }).afterFailure,
+        pause: turnPause,
     };
-    const session: ChatTurnSession = {
-        identity: { user: input.userId },
-        scope: { kind: "analysis", analysisId: input.analysisId, threadId: input.threadId },
-        // The credential comes at each read, also through a copy of the session, thus a call after a resume uses the
-        // credential that the resume put. A turn with no credential makes no model call, thus no adapter reads the
-        // empty value.
-        auth: liveAuth(() => turnCredentials.of({ threadId: input.threadId, turnId: input.turnId })),
-    };
+    // The tools of the turn come from the catalog of the moment. A recovery builds them again from the catalog of
+    // its own moment, thus it uses the tools that are available then. A refused host credential pauses the turn.
+    const agent = await buildPausing({
+        pause: turnPause,
+        owner: "user",
+        pauseOnSignIn: false,
+        build: async () => ({ agent: await turnAgent.value.forTurn({ analysisId: input.analysisId, userId: input.userId, session }), signInNeeded: [] }),
+    });
     const ran = await runOpenTurn(
         deps,
         { analysisId: input.analysisId, threadId: input.threadId, userInput: input.userText },
@@ -980,7 +986,7 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
             contextRecords: opening.contextRecords,
             opening: wakeOpening,
         },
-        agent.value,
+        agent,
         { session, author: input.author, startedAtMs: input.startedAtMs, promptCache: input.promptCache },
         transport,
     );

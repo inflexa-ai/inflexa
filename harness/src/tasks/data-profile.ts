@@ -38,7 +38,8 @@ import type { RunAuthorizer } from "../execution/run-authorizer.js";
 import type { RunLauncher } from "../execution/run-launcher.js";
 import type { StagedInputSummary } from "../execution/staged-input.js";
 import { buildProfilerAgent } from "../agents/sandbox/index.js";
-import type { CatalogServices } from "../catalog/equip.js";
+import { catalogOf, type CatalogServices } from "../catalog/equip.js";
+import { ownerOf } from "../catalog/owner.js";
 import type { SandboxAgentDeps } from "../agents/sandbox/shared.js";
 import { runWithSalvage, type LoopStep } from "../loop/run-loop.js";
 import { recordedInputOf } from "../loop/tool-adapter.js";
@@ -55,7 +56,7 @@ import type { ChatProvider, EmbeddingProvider } from "../providers/types.js";
 import type { ResourceSpec } from "../config/resource-limits.js";
 import { renderResources, renderWorkspace } from "../prompts/briefing.js";
 import type { BoundLease, SandboxLeases } from "../sandbox/leases.js";
-import { workPause } from "../workflows/pause.js";
+import { buildPausing, workPause } from "../workflows/pause.js";
 import { clearPausesOfWork } from "../state/paused-work.js";
 import type { WorkspaceFilesystem } from "../workspace/filesystem.js";
 import { STAGED_INPUT_ROOT, toSandboxPath, type ResolveWorkspaceRoot } from "../workspace/paths.js";
@@ -765,7 +766,13 @@ export async function runDataProfileBody(input: DataProfileWorkflowInput, deps: 
 
             const submitProfileTool = createSubmitProfileTool(detected, briefingMenu);
 
-            const baseAgent = await buildProfilerAgent(deps.services, sandboxAgentDeps);
+            const owned = catalogOf(deps.services, ownerOf("profiler", { analysisId }), runSession);
+            const baseAgent = await buildPausing({
+                pause: pause.afterFailure,
+                owner: "project",
+                pauseOnSignIn: true,
+                build: () => buildProfilerAgent(deps.services, owned, sandboxAgentDeps),
+            });
             const agentDef = { ...baseAgent, tools: [...baseAgent.tools, submitProfileTool] };
             const signal = new AbortController().signal;
 

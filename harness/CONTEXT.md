@@ -161,6 +161,15 @@ harness. The hard decisions and their reasons are in the OpenSpec specs under
     `notebooks`) MUST NOT be step ids. Plan validation rejects them, thus a step
     directory never collides with a subdir convention. Refer to
     [harness-workspace-tools](openspec/specs/harness-workspace-tools/spec.md).
+- **Agent catalogs** — The host gives one `AgentCatalog` for each owner through
+  `AgentCatalogs.for(owner, session)`. The role of an agent selects the owner
+  (`catalog/owner.ts`). The chat agent and the analogy agent read the catalog of
+  the person who owns the thread (`{ kind: "user" }`). The planner, the
+  executors, the profiler, the run agent, and the reporter read the catalog of the
+  analysis (`{ kind: "analysis" }`), because their output belongs to the analysis.
+  The session lets the host read its stores under the credential of the work. A
+  credential, a template, and an MCP connection come from the catalog of the owner
+  only, and the harness reads no catalog at the boot.
 - **Skills** — Runtime knowledge packs (`skills/<name>/SKILL.md` plus
   `references/`). Each agent attaches them in the agent catalog, and the
   `skill_search` and `skill_read` tools surface them to the agent through the

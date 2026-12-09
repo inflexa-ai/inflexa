@@ -1,3 +1,4 @@
+import { singleCatalog } from "../../../../catalog/owner.js";
 /**
  * The pause of a run (work-pause spec), against the real engine.
  *
@@ -121,7 +122,7 @@ function stepDeps(current: RunCase, stepId: string): SandboxStepDeps {
         workspaceFs: makeFakeWorkspaceFs(),
         resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot),
         model: "test-step-model",
-        services: { catalog: createInMemoryCatalog(), connectorBase: {} },
+        services: { catalogs: singleCatalog(createInMemoryCatalog()), connectorBase: {} },
         agentDeps: { provider: script.provider, pool: rig.pool, toolchainSource: "store", workspaceFs: makeFakeWorkspaceFs(), model: "test-step-model" },
         resolveStepDir: (input) => Promise.resolve(join(workspaceRoot, "runs", input.runId, input.stepId)),
     };

@@ -1,3 +1,9 @@
+import { createInMemoryTemplateCatalog } from "../../../catalog/memory.js";
+import { buildCustomTemplateVersion } from "../../../catalog/template-files.js";
+import { ownerOf } from "../../../catalog/owner.js";
+import { catalogOf } from "../../../catalog/equip.js";
+import { testCatalogSession } from "../../../catalog/memory.js";
+import { singleCatalog } from "../../../catalog/owner.js";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { createNoopLogger } from "../../../lib/console-logger.js";
 import { makeFakeChatProvider, makeFakeWorkspaceFs } from "../../../agents/sandbox/__fixtures__/deps.js";
@@ -49,7 +55,7 @@ import { createCallLock } from "../../../loop/call-lock.js";
 import { createAgentTools, type AgentRole } from "../../agents.js";
 
 /** The catalog services of the planner. An empty catalog gives the built-in agents, with no credential. */
-const TEST_SERVICES: CatalogServices = { catalog: createInMemoryCatalog(), connectorBase: {} };
+const TEST_SERVICES: CatalogServices = { catalogs: singleCatalog(createInMemoryCatalog()), connectorBase: {} };
 
 const TERMINAL_TOOLS = ["submit", "report"];
 
@@ -1681,7 +1687,7 @@ describe("buildPlannerSearchTools", () => {
             readPoolInventory: () =>
                 Promise.resolve({ kind: "sections", sections: [{ title: "R (Bioconductor)", track: "r", packages: [{ name: "DESeq2", version: "1.52.0" }] }] }),
         };
-        const setup = await plannerSetupOf(deps.services);
+        const setup = await plannerSetupOf(deps.services, catalogOf(deps.services, { kind: "analysis", analysisId: "analysis-1" }, testCatalogSession()));
         const recommend = presentFind(buildPlannerSearchTools(deps, setup.equipment), (tool) => tool.id === "knowledge_recommend");
 
         // The ok value carries its call record under a symbol key, thus a loose object reads it.
@@ -1707,7 +1713,7 @@ describe("plannerAgentOf", () => {
             services: TEST_SERVICES,
             workspace: { workspaceFs: makeFakeWorkspaceFs(), pool, resolveWorkspaceRoot: () => Promise.resolve("/workspace") },
         };
-        const setup = await plannerSetupOf(deps.services);
+        const setup = await plannerSetupOf(deps.services, catalogOf(deps.services, { kind: "analysis", analysisId: "analysis-1" }, testCatalogSession()));
         const agent = plannerAgentOf(deps, setup, buildPlannerSearchTools(deps, setup.equipment), plannerTerminalTools(createNoopLogger(), setup));
 
         const tools = agent.tools.map((tool) => tool.id);
@@ -1738,5 +1744,25 @@ describe("the outcome of an older planner call", () => {
             kind: "blocker",
             reason: "The planner needs an answer before it can plan: Which organism?",
         });
+    });
+});
+
+describe("the templates of the planner", () => {
+    it("reads the templates of the analysis, thus a personal template is not in the index of the planner", async () => {
+        const built = buildCustomTemplateVersion({
+            expectedId: "my-de",
+            version: 1,
+            templateMarkdown: ["---", "name: my-de", "description: A personal DE", "parameters:", "  - name: counts_path", "---"].join("\n"),
+            files: { "main.py": "COUNTS = {{counts_path}}\n" },
+        });
+        if (!built.ok) throw new Error(JSON.stringify(built.gaps));
+        const personal = createInMemoryCatalog({ templates: createInMemoryTemplateCatalog([built.template]) });
+        const analysis = createInMemoryCatalog();
+        const services: CatalogServices = { catalogs: { for: (owner) => (owner.kind === "user" ? personal : analysis) }, connectorBase: {} };
+
+        const setup = await plannerSetupOf(services, catalogOf(services, ownerOf("planner", { analysisId: "a1", userId: "u1" }), testCatalogSession("a1", "u1")));
+
+        expect(setup.templateSection).toBeUndefined();
+        expect(setup.templates).toBeUndefined();
     });
 });

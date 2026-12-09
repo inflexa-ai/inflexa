@@ -110,16 +110,7 @@ export async function bootHarness(deps: BootHarnessDeps): Promise<BootedHarness>
     await initCortexState(pool, logger);
     await assertConnectionBudget({ pool, logger, config: deps.connectionBudget });
 
-    // The citation resolver is one shared service with its own pacing and cache, thus it takes its keys one time.
-    const core: CoreRuntimeDeps = {
-        ...deps.core,
-        citationResolverConfig: {
-            ...deps.core.citationResolverConfig,
-            ncbiApiKey: deps.core.citationResolverConfig?.ncbiApiKey ?? (await deps.core.catalog.credential("ncbi")),
-            semanticScholarApiKey: deps.core.citationResolverConfig?.semanticScholarApiKey ?? (await deps.core.catalog.credential("semantic-scholar")),
-        },
-    };
-    const runtime = assembleCoreRuntime(core);
+    const runtime = assembleCoreRuntime(deps.core);
 
     await deps.beforeLaunch?.();
 

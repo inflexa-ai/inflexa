@@ -130,7 +130,7 @@ describe("reconcileManifestWithDisk — input content attestation", () => {
 
             await reconcileDeRun(root, manifest, collector);
 
-            const upstream = collector.getTrackedInputs().find((r) => r.source === "upstream");
+            const upstream = collector.getTrackedInputs().find((r) => r.source === "artifact");
             expect(upstream?.hash).toBe(expected);
         } finally {
             await rm(sessionPath, { recursive: true, force: true });
@@ -379,7 +379,7 @@ describe("reconcileManifestWithDisk — input content attestation", () => {
                 stepId: "de",
                 agentId: "agent-x",
                 path: `/${RID}/${upstreamRel}`,
-                source: "upstream",
+                source: "artifact",
                 dropSite: "input-enoent",
             });
             expect(logger.records.filter((r) => r.level === "error")).toHaveLength(0);
@@ -458,7 +458,7 @@ describe("reconcileManifestWithDisk — input hashes at scale", () => {
         const { sessionPath, root, upstreamRel, collector, manifest } = await setup({ writeUpstream: true });
         try {
             await reconcileDeRun(root, manifest, collector);
-            const upstream = collector.getTrackedInputs().find((r) => r.source === "upstream");
+            const upstream = collector.getTrackedInputs().find((r) => r.source === "artifact");
             expect(upstream?.size).toBe((await stat(join(root, upstreamRel))).size);
         } finally {
             await rm(sessionPath, { recursive: true, force: true });
@@ -608,7 +608,7 @@ describe("reconcileManifestWithDisk — undeclared sibling reads", () => {
 
             const collector = new ProvenanceCollector({ stepId: "de", runId: "run-001", dependsOn: ["qc"] });
             collector.trackInputAccess(`/${RID}`, scratchRel, null, {
-                source: "upstream",
+                source: "artifact",
                 stepId: "norm",
                 runId: "run-001",
             });

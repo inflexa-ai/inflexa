@@ -4,9 +4,9 @@
 
 Provenance input classification decides, for each file a sandbox exec read,
 whether the step may assert an input edge for it — and if so, how that file
-relates to the running step: `data` (analysis-level inputs), `artifacts` (the
-step's own outputs), `upstream` (another step in the same run), or `prior` (a
-file from an earlier run). The classification is explicit — `InputRef` carries
+relates to the running step: `input` (an analysis input), `artifact` (an
+output of another step of the same run or of an earlier run), or `own` (the
+step's own outputs). The classification is explicit — `InputRef` carries
 separate `stepId`/`runId` fields rather than overloading a single id — so
 downstream lineage and registration can tell a dependency edge from a self-read
 without re-parsing paths.
@@ -38,28 +38,27 @@ fail an exec.
 ### Requirement: InputRef carries explicit source, stepId, and runId
 
 `InputRef` SHALL classify each read with a `source` of
-`"data" | "upstream" | "prior" | "artifacts"` and explicit `stepId?`/`runId?`
+`"input" | "artifact" | "own"` and explicit `stepId?`/`runId?`
 fields (no overloaded `sourceId`):
 
-- `data` inputs: `stepId` and `runId` SHALL be absent (data inputs are analysis-level, not step-scoped).
-- `upstream` inputs: `stepId` SHALL be the producing step's id, `runId` the current run's id.
-- `prior` inputs: `stepId` and `runId` SHALL be the prior step's and run's ids.
-- `artifacts` inputs: `stepId` and `runId` SHALL be the current step's and run's ids.
+- `input` reads: `stepId` and `runId` SHALL be absent (analysis inputs are analysis-level, not step-scoped).
+- `artifact` reads: `stepId` and `runId` SHALL be the producing step's and run's ids — the current run for a declared dependency, an earlier run for a prior-run read.
+- `own` reads: `stepId` and `runId` SHALL be the current step's and run's ids.
 
 #### Scenario: Upstream input carries the producer step and current run
 
 - **WHEN** step `de` in run `run-002` reads `runs/run-002/qc/output/qc.csv` and `qc` is in `dependsOn`
-- **THEN** the InputRef has `source: "upstream"`, `stepId: "qc"`, `runId: "run-002"`
+- **THEN** the InputRef has `source: "artifact"`, `stepId: "qc"`, `runId: "run-002"`
 
 #### Scenario: Data input has no step or run
 
 - **WHEN** step `de` reads `data/inputs/Lab/counts.csv`
-- **THEN** the InputRef has `source: "data"`, `stepId: undefined`, `runId: undefined`
+- **THEN** the InputRef has `source: "input"`, `stepId: undefined`, `runId: undefined`
 
 #### Scenario: Prior-run input carries the prior step and run
 
 - **WHEN** step `de` in run `run-002` reads `runs/run-001/de/output/prior.csv`
-- **THEN** the InputRef has `source: "prior"`, `stepId: "de"`, `runId: "run-001"`
+- **THEN** the InputRef has `source: "artifact"`, `stepId: "de"`, `runId: "run-001"`
 
 ### Requirement: feedExecFrame classifies each exec read from structured step context
 
@@ -83,7 +82,7 @@ frame whose every read is refused still records its command, and it SHALL NOT th
 
 - **GIVEN** a collector for step `de` in run `run-002` with `dependsOn: ["qc"]`
 - **WHEN** a frame reports a read of `/{resourceId}/runs/run-002/qc/output/qc.csv`
-- **THEN** `trackInputAccess` is called with context `{ source: "upstream", stepId: "qc", runId: "run-002" }`
+- **THEN** `trackInputAccess` is called with context `{ source: "artifact", stepId: "qc", runId: "run-002" }`
 
 #### Scenario: Undeclared sibling read is dropped before the collector
 
@@ -109,10 +108,10 @@ frame whose every read is refused still records its command, and it SHALL NOT th
 its own `stepId`/`runId`/`dependsOn`, and SHALL track nothing when that fallback classifies the path as
 not admissible. Re-reading the same `mountPath:relativePath` SHALL return the already-tracked ref.
 
-#### Scenario: Caller provides upstream classification
+#### Scenario: Caller provides artifact classification
 
-- **WHEN** `trackInputAccess(mountPath, relativePath, null, { source: "upstream", stepId: "qc", runId: "run-002" })` is called
-- **THEN** the resulting InputRef has `source: "upstream"`, `stepId: "qc"`, `runId: "run-002"` and no path parsing occurs
+- **WHEN** `trackInputAccess(mountPath, relativePath, null, { source: "artifact", stepId: "qc", runId: "run-002" })` is called
+- **THEN** the resulting InputRef has `source: "artifact"`, `stepId: "qc"`, `runId: "run-002"` and no path parsing occurs
 
 #### Scenario: No context falls back to path classification
 
@@ -134,13 +133,13 @@ fields SHALL be present on every refusal.
 
 It SHALL resolve in order:
 
-1. path under `data/` or `dataprofile/` → admissible `{ source: "data" }`
-2. path under `runs/{ownRunId}/` whose first following segment equals `ownStepId` → admissible `{ source: "artifacts", stepId: ownStepId, runId: ownRunId }`
-3. path under `runs/{ownRunId}/` whose first following segment equals a `depStepId` in `dependsOn` → admissible `{ source: "upstream", stepId: depStepId, runId: ownRunId }`
+1. path under `data/` or `dataprofile/` → admissible `{ source: "input" }`
+2. path under `runs/{ownRunId}/` whose first following segment equals `ownStepId` → admissible `{ source: "own", stepId: ownStepId, runId: ownRunId }`
+3. path under `runs/{ownRunId}/` whose first following segment equals a `depStepId` in `dependsOn` → admissible `{ source: "artifact", stepId: depStepId, runId: ownRunId }`
 4. any other path under `runs/{ownRunId}/` with a non-empty first segment → a same-run step this one did not declare → **not admissible**, carrying that segment and `ownRunId`
-5. any other path under `runs/` → a prior run: extract the run and step ids from the path → admissible `{ source: "prior", stepId, runId }`
+5. any other path under `runs/` → a prior run: extract the run and step ids from the path → admissible `{ source: "artifact", stepId, runId }`
 
-Anything else SHALL classify as admissible `{ source: "data" }`.
+Anything else SHALL classify as admissible `{ source: "input" }`.
 
 Branches 2–4 SHALL compare the whole segment following `runs/{ownRunId}/`, not a `runs/{ownRunId}/{id}/`
 prefix. A trailing separator is not guaranteed to be present — an `opendir` of a step directory is reported
@@ -167,19 +166,19 @@ attested edge.
 
 - **GIVEN** step `de` in run `run-002`
 - **WHEN** classifying `runs/run-002/de/output/results.csv`
-- **THEN** the result is admissible with `{ source: "artifacts", stepId: "de", runId: "run-002" }`
+- **THEN** the result is admissible with `{ source: "own", stepId: "de", runId: "run-002" }`
 
-#### Scenario: dependsOn read classified as upstream
+#### Scenario: dependsOn read classified as artifact
 
 - **GIVEN** step `de` in run `run-002` with `dependsOn: ["qc"]`
 - **WHEN** classifying `runs/run-002/qc/output/qc.csv`
-- **THEN** the result is admissible with `{ source: "upstream", stepId: "qc", runId: "run-002" }`
+- **THEN** the result is admissible with `{ source: "artifact", stepId: "qc", runId: "run-002" }`
 
 #### Scenario: Same-run sibling outside dependsOn is not admissible
 
 - **GIVEN** step `de` in run `run-002` with `dependsOn: ["qc"]`
 - **WHEN** classifying `runs/run-002/norm/output/norm.csv` where `norm` is not in `dependsOn`
-- **THEN** the result is not admissible, and no `upstream` classification is produced
+- **THEN** the result is not admissible, and no `artifact` classification is produced
 
 #### Scenario: Refusal carries the producing step it names
 
@@ -197,7 +196,7 @@ attested edge.
 
 - **GIVEN** step `de` in run `run-002` with `dependsOn: ["qc"]`
 - **WHEN** classifying the directory names `runs/run-002/de`, `runs/run-002/qc`, and `runs/run-002/norm`
-- **THEN** they resolve to `artifacts`, `upstream`, and not-admissible respectively — the same verdicts their contained files receive
+- **THEN** they resolve to `own`, `artifact`, and not-admissible respectively — the same verdicts their contained files receive
 
 #### Scenario: A step id that only prefixes a declared one is not admitted
 
@@ -209,7 +208,7 @@ attested edge.
 
 - **GIVEN** step `de` in run `run-002`
 - **WHEN** classifying `runs/run-001/de/output/prior.csv`
-- **THEN** the result is admissible with `{ source: "prior", stepId: "de", runId: "run-001" }`
+- **THEN** the result is admissible with `{ source: "artifact", stepId: "de", runId: "run-001" }`
 
 ### Requirement: Prior-run classification is the one documented path-extraction fallback
 
@@ -217,7 +216,7 @@ The prior-run branch SHALL be the only place classification parses path segments
 and SHALL carry an in-code comment stating why the fallback exists: a read under
 `runs/{otherRunId}/…` that matches neither the step's own run nor a `dependsOn`
 entry carries no step metadata linking it, so the path segments are the only
-available source for the `{source: "prior", runId, stepId}` classification. The
+available source for the `{source: "artifact", runId, stepId}` classification. The
 comment SHALL describe only code that exists — it SHALL NOT reference
 declarations, types, or plumbing absent from the tree.
 

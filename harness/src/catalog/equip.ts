@@ -4,11 +4,12 @@
  */
 
 import { buildConnectorTools, type ConnectorBase } from "../connectors/build.js";
+import type { SignInNeed } from "./sign-in.js";
 import { KNOWLEDGE_CONNECTOR_ID } from "../connectors/registry.js";
 import type { Tool } from "../tools/define-tool.js";
 import { skillIndex } from "../tools/sandbox/skills.js";
-import { agentOfRole, builtinOfRole, resolveCatalog, type ResolvedAgent, type ResolvedCatalog } from "./resolve.js";
-import type { AgentAttachments, AgentCatalog, SingleAgentRole, SkillStore } from "./types.js";
+import { agentOfRole, builtinOfRole, canAnswerApproval, resolveCatalog, type ResolveOptions, type ResolvedAgent, type ResolvedCatalog } from "./resolve.js";
+import type { AgentAttachments, AgentCatalog, AgentRole, AgentCatalogs, CatalogOwner, CatalogSession, SingleAgentRole, SkillStore } from "./types.js";
 
 /** The MCP tools of an agent: each is a direct tool, and the tools of a scriptable server are also script tools. */
 export type McpAgentTools = {
@@ -21,8 +22,15 @@ export type McpAgentTools = {
 /** An MCP server that did not start or did not list its tools. */
 export type McpServerFailure = {
     readonly server: string;
+    /** The URL of the server, or the command of a local server. */
+    readonly target?: string;
     readonly at: Date;
+    /** Why the server is absent. It holds no error output of the server, thus a system prompt can show it. */
     readonly reason: string;
+    /** The sign-in that repairs the failure, when a new sign-in repairs it. */
+    readonly signIn?: SignInNeed;
+    /** The last error output of a local server, for the host and the log. It never reaches a prompt. */
+    readonly stderr?: string;
 };
 
 /**
@@ -42,15 +50,33 @@ export function mcpFailureNotice(unavailable: readonly McpServerFailure[]): stri
 
 /** The MCP side of the catalog services. The harness connects to each server at its first use. */
 export type McpToolSource = {
-    readonly toolsFor: (servers: readonly string[], resolved: ResolvedCatalog) => Promise<McpAgentTools>;
+    readonly toolsFor: (servers: readonly string[], resolved: ResolvedCatalog, owner: CatalogOwner) => Promise<McpAgentTools>;
 };
 
 /** What the harness needs to build an agent from the catalog. The assembly makes it one time. */
 export type CatalogServices = {
-    readonly catalog: AgentCatalog;
+    readonly catalogs: AgentCatalogs;
     readonly connectorBase: ConnectorBase;
     readonly mcp?: McpToolSource;
+    /** What the host permits in each catalog, for example no local MCP server. */
+    readonly resolve?: ResolveOptions;
 };
+
+/** The catalog of one owner, as the work of one session reads it. */
+export type OwnedCatalog = {
+    readonly owner: CatalogOwner;
+    readonly catalog: AgentCatalog;
+    readonly resolve?: ResolveOptions;
+};
+
+export function catalogOf(services: Pick<CatalogServices, "catalogs" | "resolve">, owner: CatalogOwner, session: CatalogSession): OwnedCatalog {
+    return { owner, catalog: services.catalogs.for(owner, session), resolve: services.resolve };
+}
+
+/** The resolution of the catalog of an owner, with what the host permits. */
+export function resolveOwned(owned: OwnedCatalog): Promise<ResolvedCatalog> {
+    return resolveCatalog(owned.catalog, owned.resolve);
+}
 
 export type AgentEquipment = {
     readonly connectorIds: readonly string[];
@@ -59,29 +85,40 @@ export type AgentEquipment = {
     readonly skillIndex: string | undefined;
     readonly skillStore: SkillStore;
     readonly mcp: McpAgentTools;
+    /** Each attached MCP server that needs a sign-in. */
+    readonly signInNeeded: readonly SignInNeed[];
 };
 
 const NO_MCP_TOOLS: McpAgentTools = { direct: [], script: [], unavailable: [] };
 
 /** The equipment of the attachments of one agent. */
-export async function equipAttachments(services: CatalogServices, resolved: ResolvedCatalog, attachments: AgentAttachments): Promise<AgentEquipment> {
+export async function equipAttachments(
+    services: CatalogServices,
+    owned: OwnedCatalog,
+    resolved: ResolvedCatalog,
+    attachments: AgentAttachments,
+    role: AgentRole,
+): Promise<AgentEquipment> {
     const [connectorTools, listed, mcp] = await Promise.all([
-        buildConnectorTools(services.catalog, resolved, attachments.connectors, services.connectorBase),
-        services.catalog.skills.list(),
-        attachments.mcp.length === 0 || services.mcp === undefined ? Promise.resolve(NO_MCP_TOOLS) : services.mcp.toolsFor(attachments.mcp, resolved),
+        buildConnectorTools(owned.catalog, resolved, attachments.connectors, services.connectorBase, canAnswerApproval(role)),
+        owned.catalog.skills.list(),
+        attachments.mcp.length === 0 || services.mcp === undefined
+            ? Promise.resolve(NO_MCP_TOOLS)
+            : services.mcp.toolsFor(attachments.mcp, resolved, owned.owner),
     ]);
     return {
         connectorIds: attachments.connectors,
         connectorTools,
         skills: attachments.skills,
         skillIndex: skillIndex(listed, attachments.skills),
-        skillStore: services.catalog.skills,
+        skillStore: owned.catalog.skills,
         mcp,
+        signInNeeded: mcp.unavailable.flatMap((failure): SignInNeed[] => (failure.signIn === undefined ? [] : [failure.signIn])),
     };
 }
 
-export function equipAgent(services: CatalogServices, resolved: ResolvedCatalog, agent: ResolvedAgent): Promise<AgentEquipment> {
-    return equipAttachments(services, resolved, agent.attachments);
+export function equipAgent(services: CatalogServices, owned: OwnedCatalog, resolved: ResolvedCatalog, agent: ResolvedAgent): Promise<AgentEquipment> {
+    return equipAttachments(services, owned, resolved, agent.attachments, agent.role);
 }
 
 /** The active agent of a role, with its prompt body and its equipment. */
@@ -91,23 +128,28 @@ export type RoleSetup = {
 };
 
 /** The setup of the active agent of `role` in a resolved catalog, or `undefined` when the role is off. */
-export async function roleSetupIn(services: CatalogServices, resolved: ResolvedCatalog, role: SingleAgentRole): Promise<RoleSetup | undefined> {
+export async function roleSetupIn(
+    services: CatalogServices,
+    owned: OwnedCatalog,
+    resolved: ResolvedCatalog,
+    role: SingleAgentRole,
+): Promise<RoleSetup | undefined> {
     const agent = agentOfRole(resolved, role);
-    return agent === undefined ? undefined : { agent, equipment: await equipAgent(services, resolved, agent) };
+    return agent === undefined ? undefined : { agent, equipment: await equipAgent(services, owned, resolved, agent) };
 }
 
 /**
  * The setup of the active agent of a role that cannot be off. The built-in agent of the role is the fallback of a
  * catalog that holds no agent of the role, for example an empty catalog of a test.
  */
-export async function requiredRoleSetup(services: CatalogServices, resolved: ResolvedCatalog, role: SingleAgentRole): Promise<RoleSetup> {
+export async function requiredRoleSetup(services: CatalogServices, owned: OwnedCatalog, resolved: ResolvedCatalog, role: SingleAgentRole): Promise<RoleSetup> {
     const agent = agentOfRole(resolved, role) ?? builtinOfRole(role);
-    return { agent, equipment: await equipAgent(services, resolved, agent) };
+    return { agent, equipment: await equipAgent(services, owned, resolved, agent) };
 }
 
-/** The setup of the active agent of `role` from the catalog now, or `undefined` when the role is off. */
-export async function roleSetupOf(services: CatalogServices, role: SingleAgentRole): Promise<RoleSetup | undefined> {
-    return roleSetupIn(services, await resolveCatalog(services.catalog), role);
+/** The setup of the active agent of `role` from the catalog of an owner now, or `undefined` when the role is off. */
+export async function roleSetupOf(services: CatalogServices, owned: OwnedCatalog, role: SingleAgentRole): Promise<RoleSetup | undefined> {
+    return roleSetupIn(services, owned, await resolveOwned(owned), role);
 }
 
 /** The knowledge connector is a gate: each agent builds the tools of the knowledge plane itself. */

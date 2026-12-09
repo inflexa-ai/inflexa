@@ -1,3 +1,4 @@
+import { singleCatalog } from "../../catalog/owner.js";
 /**
  * The body of the data profile, driven outside a workflow: a refused spawn
  * (data-profile-init spec), where the body cannot wait in a pause, the keys
@@ -84,7 +85,7 @@ function deps(pool: Querier, lease: BoundLease, revoked: string[]): DataProfileD
         ...workspaceOf(root),
         model: "test-model",
         runAuthorizer: runAuthorizerOf(revoked),
-        services: { catalog: createInMemoryCatalog(), connectorBase: {} },
+        services: { catalogs: singleCatalog(createInMemoryCatalog()), connectorBase: {} },
         embedding: { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [0, 0, 0])) },
     };
 }
@@ -275,11 +276,12 @@ describe("the data profile — the submission that it records", () => {
     });
 
     describe("on a recovery", () => {
-        const original = { isInWorkflow: DBOS.isInWorkflow.bind(DBOS), runStep: DBOS.runStep.bind(DBOS) };
+        const original = { isInWorkflow: DBOS.isInWorkflow.bind(DBOS), runStep: DBOS.runStep.bind(DBOS), patch: DBOS.patch.bind(DBOS) };
 
         afterEach(() => {
             Reflect.set(DBOS, "isInWorkflow", original.isInWorkflow);
             Reflect.set(DBOS, "runStep", original.runStep);
+            Reflect.set(DBOS, "patch", original.patch);
         });
 
         it("selects the same profile after a crash that follows the accepted submit", async () => {
@@ -288,6 +290,11 @@ describe("the data profile — the submission that it records", () => {
                 DBOS,
                 "isInWorkflow",
                 mock(() => true),
+            );
+            Reflect.set(
+                DBOS,
+                "patch",
+                mock(() => Promise.resolve(true)),
             );
             const recorded: Array<{ readonly name: string | undefined; readonly value: unknown }> = [];
             Reflect.set(
@@ -300,10 +307,10 @@ describe("the data profile — the submission that it records", () => {
                 }),
             );
             const first = await profile([submit("s1", claimsTheFile("the accepted profile")), reply([text("done")])]);
-            expect(recorded.map((step) => step.name)).toEqual(["data-profiler.model", "submit_profile.s1", "data-profiler.model"]);
+            expect(recorded.map((step) => step.name)).toEqual(["agent.credential", "data-profiler.model", "submit_profile.s1", "data-profiler.model"]);
 
-            // The crash comes after the checkpoint of the submit, thus the recovery gets the first two steps from their checkpoints, in order.
-            const checkpoints = recorded.slice(0, 2);
+            // The crash comes after the checkpoint of the submit, thus the recovery gets the steps up to it from their checkpoints, in order.
+            const checkpoints = recorded.slice(0, 3);
             let next = 0;
             Reflect.set(
                 DBOS,

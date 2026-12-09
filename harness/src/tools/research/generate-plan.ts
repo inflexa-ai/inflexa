@@ -49,9 +49,9 @@ import type { Pool } from "pg";
 import { z } from "zod";
 
 import { formatAgentCatalog, plannerCatalogOf, type PlannerAgentMeta } from "../../agents/sandbox-catalog.js";
-import { attachesKnowledge, requiredRoleSetup, type AgentEquipment, type CatalogServices } from "../../catalog/equip.js";
+import { attachesKnowledge, catalogOf, requiredRoleSetup, resolveOwned, type AgentEquipment, type CatalogServices, type OwnedCatalog } from "../../catalog/equip.js";
+import { ownerOf } from "../../catalog/owner.js";
 import type { TemplateCatalog } from "../../catalog/templates.js";
-import { resolveCatalog } from "../../catalog/resolve.js";
 import { createSkillTools } from "../sandbox/skills.js";
 import { composeSystemPrompt } from "../../agents/system-prompt.js";
 import { DEFAULT_SALVAGE_REQUESTS, runWithSalvage, type LoopStep, type SalvagedResult } from "../../loop/run-loop.js";
@@ -259,14 +259,16 @@ export type PlannerSetup = {
     readonly equipment: AgentEquipment;
     readonly templateSection?: string;
     readonly findTemplateTool?: Tool;
+    /** The custom templates of the analysis: the planner validates and pins the references of a plan in them. */
+    readonly templates?: TemplateCatalog;
 };
 
 /** The planner setup from the catalog now. A new executor, connector, skill, template, or planner reaches the next plan. */
-export async function plannerSetupOf(services: CatalogServices): Promise<PlannerSetup> {
-    const resolved = await resolveCatalog(services.catalog);
+export async function plannerSetupOf(services: CatalogServices, owned: OwnedCatalog): Promise<PlannerSetup> {
+    const resolved = await resolveOwned(owned);
     const [{ agent, equipment }, discovery] = await Promise.all([
-        requiredRoleSetup(services, resolved, "planner"),
-        buildTemplateDiscovery(services.catalog.templates),
+        requiredRoleSetup(services, owned, resolved, "planner"),
+        buildTemplateDiscovery(owned.catalog.templates),
     ]);
     return {
         prompt: agent.prompt,
@@ -274,6 +276,7 @@ export async function plannerSetupOf(services: CatalogServices): Promise<Planner
         equipment,
         templateSection: discovery.promptSection,
         findTemplateTool: discovery.tool,
+        templates: owned.catalog.templates,
     };
 }
 
@@ -976,7 +979,7 @@ export function plannerOfInvocation(
         census ??= readInventorySections(deps, analysisId).then((read) => (read.kind === "sections" ? censusResolver(read.sections) : undefined));
         return census;
     };
-    const { terminal } = buildInnerTools(logger, memory, executorIdsOf(setup), readPackages, deps.services.catalog.templates);
+    const { terminal } = buildInnerTools(logger, memory, executorIdsOf(setup), readPackages, setup.templates);
     const searchTools = buildPlannerSearchTools(deps, setup.equipment, {
         onRecommend: (answer) => rememberAnswer(memory, answer),
         onCheck: () => {
@@ -1700,7 +1703,12 @@ export function createPlannerRole(deps: GeneratePlanDeps, registerSubAgent: SubA
             // definitions are identical across invocations, thus the request prefix
             // that the cache keys on does not move.
             const instanceTools = turn?.tools ?? [];
-            const { agent: planner, searchTools, terminal, claimViews } = plannerOfInvocation(deps, logger, await plannerSetupOf(deps.services), instanceTools);
+            const { agent: planner, searchTools, terminal, claimViews } = plannerOfInvocation(
+                deps,
+                logger,
+                await plannerSetupOf(deps.services, catalogOf(deps.services, ownerOf("planner", { analysisId }), ctx.session)),
+                instanceTools,
+            );
 
             // A round of the turn runs the planner. A message that arrives before the end of the round opens the next round, which
             // revises the plan of the round before it under its own id.

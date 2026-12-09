@@ -150,8 +150,15 @@ export const CitationResolutionResultSchema = z.object({
 });
 export type CitationResolutionResult = z.infer<typeof CitationResolutionResultSchema>;
 
+/** The API keys of the keyed sources. A call gives the keys of its owner, thus one resolver serves each owner. */
+export type CitationKeys = {
+    readonly ncbi?: string;
+    readonly semanticScholar?: string;
+};
+
 export type CitationResolveOptions = {
     readonly signal?: AbortSignal;
+    readonly keys?: CitationKeys;
 };
 
 export type CitationResolver = {
@@ -204,6 +211,8 @@ export type CitationSourceRequest = {
     readonly normalized: NormalizedCitation;
     readonly plan: CitationSourcePlanItem;
     readonly registrationAgency: RegistrationAgencyEvidence;
+    /** The keys of the call that made the request. */
+    readonly keys?: CitationKeys;
 };
 
 export type CitationSourceClient = {

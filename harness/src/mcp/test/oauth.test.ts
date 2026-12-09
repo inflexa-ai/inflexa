@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it } from "bun:test";
 import type { OAuthClientProvider, StoredOAuthClientInformation, StoredOAuthTokens } from "@modelcontextprotocol/client";
 
 import { createInMemoryCatalog } from "../../catalog/memory.js";
+import { SignInRequired } from "../../catalog/sign-in.js";
+import type { CatalogOwner } from "../../catalog/types.js";
 import { resolveCatalog } from "../../catalog/resolve.js";
 import { makeToolContext } from "../../tools/__fixtures__/tool-context.js";
 import { createMcpConnections, type McpConnections } from "../connections.js";
@@ -42,6 +44,8 @@ function memoryProvider(redirectUrl: string, onCallback: (url: URL) => void): OA
     };
 }
 
+const OWNER: CatalogOwner = { kind: "user", userId: "u1", analysisId: "analysis-1" };
+
 let fixture: McpOAuthFixture | undefined;
 let connections: McpConnections | undefined;
 afterEach(async () => {
@@ -61,6 +65,53 @@ async function signedIn(server: McpOAuthFixture) {
     return { provider, result };
 }
 
+describe("an AuthProvider of the host", () => {
+    it("sends the token of the host and runs no flow of its own", async () => {
+        fixture = await startMcpOAuthFixture();
+        const { provider } = await signedIn(fixture);
+        const token = provider.stored()?.access_token;
+        connections = createMcpConnections();
+        const catalog = createInMemoryCatalog({
+            mcpServers: [
+                { name: "remote", transport: { kind: "http", url: fixture.url, headers: {}, auth: { token: () => Promise.resolve(token) } }, approval: "never", scriptable: false },
+            ],
+        });
+        const tools = await connections.toolsFor(["remote"], await resolveCatalog(catalog), OWNER);
+        const output = await tools.direct.find((tool) => tool.id === "mcp__remote__whoami")?.execute({}, makeToolContext().ctx);
+        expect(output?._unsafeUnwrap()).toMatchObject({ text: token });
+    });
+
+    it("gives the reason sign-in necessary when the host has no token", async () => {
+        fixture = await startMcpOAuthFixture();
+        connections = createMcpConnections();
+        const catalog = createInMemoryCatalog({
+            mcpServers: [
+                {
+                    name: "remote",
+                    transport: { kind: "http", url: fixture.url, headers: {}, auth: { token: () => Promise.reject(new SignInRequired()) } },
+                    approval: "never",
+                    scriptable: false,
+                },
+            ],
+        });
+        const tools = await connections.toolsFor(["remote"], await resolveCatalog(catalog), OWNER);
+        expect(tools.direct).toEqual([]);
+        expect(tools.unavailable).toMatchObject([{ server: "remote", reason: "sign-in necessary", target: fixture.url, signIn: { target: { kind: "mcp", url: fixture.url } } }]);
+    });
+
+    it("gives the reason sign-in necessary when the server refuses a request with no token", async () => {
+        fixture = await startMcpOAuthFixture();
+        connections = createMcpConnections();
+        const catalog = createInMemoryCatalog({
+            mcpServers: [
+                { name: "remote", transport: { kind: "http", url: fixture.url, headers: {}, auth: { token: () => Promise.resolve(undefined) } }, approval: "never", scriptable: false },
+            ],
+        });
+        const tools = await connections.toolsFor(["remote"], await resolveCatalog(catalog), OWNER);
+        expect(tools.unavailable).toMatchObject([{ server: "remote", signIn: { target: { kind: "mcp", url: fixture.url } } }]);
+    });
+});
+
 describe("the OAuth sign-in of an MCP server", () => {
     it("registers, signs in with PKCE, and the next tool call carries the access token", async () => {
         fixture = await startMcpOAuthFixture();
@@ -72,7 +123,7 @@ describe("the OAuth sign-in of an MCP server", () => {
         const catalog = createInMemoryCatalog({
             mcpServers: [{ name: "remote", transport: { kind: "http", url: fixture.url, headers: {}, auth: provider }, approval: "never", scriptable: false }],
         });
-        const tools = await connections.toolsFor(["remote"], await resolveCatalog(catalog));
+        const tools = await connections.toolsFor(["remote"], await resolveCatalog(catalog), OWNER);
         const whoami = tools.direct.find((tool) => tool.id === "mcp__remote__whoami");
         const output = await whoami?.execute({}, makeToolContext().ctx);
 

@@ -25,6 +25,9 @@ import type { AnalysisStep } from "../../schemas/workflow-state.js";
 import type { KnowledgeClient } from "../../tools/knowledge/client.js";
 import { contractAnswer, fakeKnowledgeClient } from "../../tools/knowledge/__fixtures__/fake-client.js";
 import { composeStepSeed } from "../execute-analysis.js";
+import { createInMemoryCatalog, createInMemoryTemplateCatalog } from "../../catalog/memory.js";
+import { buildCustomTemplateVersion } from "../../catalog/template-files.js";
+import type { AgentCatalogs, CatalogOwner } from "../../catalog/types.js";
 import type { ExecuteAnalysisDeps, ExecuteAnalysisInput } from "../execute-analysis.js";
 
 const ANALYSIS_ID = "an-1";
@@ -972,5 +975,36 @@ describe("composeStepSeed template contract", () => {
         const second = await composeStepSeed(args);
         expect(first.prompt).toBe(second.prompt);
         expect(first.template?.binding).toEqual(second.template?.binding);
+    });
+});
+
+describe("composeStepSeed with the custom templates of the analysis", () => {
+    function myDe(notes: string) {
+        const built = buildCustomTemplateVersion({
+            expectedId: "my-de",
+            version: 1,
+            templateMarkdown: ["---", "name: my-de", "description: Custom DE", "parameters:", "  - name: counts_path", "---", "", notes].join("\n"),
+            files: { "main.py": "COUNTS = {{counts_path}}\n" },
+        });
+        if (!built.ok) throw new Error(JSON.stringify(built.gaps));
+        return built.template;
+    }
+
+    it("reads custom/<id>@<n> in the catalog of the analysis of the run, thus two projects with one id stay apart", async () => {
+        const root = await makeWorkspace();
+        const owners: CatalogOwner[] = [];
+        const catalogs: AgentCatalogs = {
+            for: (owner) => {
+                owners.push(owner);
+                return createInMemoryCatalog({ templates: createInMemoryTemplateCatalog([myDe(owner.analysisId === ANALYSIS_ID ? "Notes of project one." : "Notes of project two.")]) });
+            },
+        };
+        const step: AnalysisStep = { ...planStep("T1S2"), kind: "template", template: "custom/my-de@1" };
+
+        const seed = await composeStepSeed({ input: input([step]), stepId: "T1S2", runId: RUN_ID, deps: { ...deps(root), catalogs } });
+
+        expect(seed.prompt).toContain("Notes of project one.");
+        expect(seed.prompt).not.toContain("Notes of project two.");
+        expect(owners).toEqual([{ kind: "analysis", analysisId: ANALYSIS_ID, runId: RUN_ID }]);
     });
 });

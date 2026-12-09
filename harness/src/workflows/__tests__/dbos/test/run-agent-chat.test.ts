@@ -1,3 +1,4 @@
+import { singleCatalog } from "../../../../catalog/owner.js";
 /**
  * `send_to_agent` of a chat to a run agent, against the real engine. During the run, the message goes into the inbox
  * of the run agent and wakes its thread, and the call returns at once. After the run, the message starts a turn of the
@@ -139,7 +140,7 @@ function sendTool(script: readonly ScriptStep[], instances: AgentInstances, woke
             provider: model.provider,
             embedding: { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [0, 0, 0])) },
             model: "claude-test",
-            services: { catalog: createInMemoryCatalog(), connectorBase: {} },
+            services: { catalogs: singleCatalog(createInMemoryCatalog()), connectorBase: {} },
             workspaceFs: makeFakeWorkspaceFs(),
             resolveWorkspaceRoot: () => Promise.resolve("/workspace"),
         },

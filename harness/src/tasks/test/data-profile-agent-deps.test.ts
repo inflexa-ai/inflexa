@@ -1,3 +1,4 @@
+import { singleCatalog } from "../../catalog/owner.js";
 /**
  * The farm-extension seam on the profile deps (the data-profile-init spec).
  * A bound seam must ride through the projection into the profiler roster,
@@ -11,7 +12,7 @@ import { makeFakeChatProvider, makeFakePool, makeFakeSandboxAgentDeps, makeFakeW
 import { buildProfilerAgent } from "../../agents/sandbox/index.js";
 import { createLocalRunAuthorizer } from "../../auth/local-run-authorizer.js";
 import type { CatalogServices } from "../../catalog/equip.js";
-import { createInMemoryCatalog } from "../../catalog/memory.js";
+import { createInMemoryCatalog, ownedCatalogOf } from "../../catalog/memory.js";
 import type { ToolOutputStore } from "../../loop/tool-output.js";
 import type { EmbeddingProvider } from "../../providers/types.js";
 
@@ -25,7 +26,12 @@ import type { ExtendAnalysisFarm } from "../../sandbox/types.js";
 import { profilerSandboxAgentDeps, type DataProfileDeps } from "../data-profile.js";
 import { fakeLeases } from "../../sandbox/__fixtures__/leases.js";
 
-const SERVICES: CatalogServices = { catalog: createInMemoryCatalog(), connectorBase: {} };
+const CATALOG = createInMemoryCatalog();
+const SERVICES: CatalogServices = { catalogs: singleCatalog(CATALOG), connectorBase: {} };
+
+async function buildProfiler(deps: Parameters<typeof buildProfilerAgent>[2]) {
+    return (await buildProfilerAgent(SERVICES, ownedCatalogOf(CATALOG), deps)).agent;
+}
 
 function makeProfileDeps(over: Partial<DataProfileDeps> = {}): DataProfileDeps {
     return {
@@ -49,14 +55,14 @@ describe("profilerSandboxAgentDeps — the farm-extension seam", () => {
     const extendAnalysisFarm: ExtendAnalysisFarm = () => okAsync([]);
 
     it("a bound farm extension gives the profiler roster link_packages, and the system prompt does not change", async () => {
-        const bound = await buildProfilerAgent(SERVICES, profilerSandboxAgentDeps(makeProfileDeps({ extendAnalysisFarm }), step));
-        const unbound = await buildProfilerAgent(SERVICES, profilerSandboxAgentDeps(makeProfileDeps(), step));
+        const bound = await buildProfiler(profilerSandboxAgentDeps(makeProfileDeps({ extendAnalysisFarm }), step));
+        const unbound = await buildProfiler(profilerSandboxAgentDeps(makeProfileDeps(), step));
         expect(bound.tools.map((t) => t.id)).toContain("link_packages");
         expect(bound.systemPrompt).toBe(unbound.systemPrompt);
     });
 
     it("with no farm extension bound, the profiler gets no link tool, and the composition does not throw", async () => {
-        const def = await buildProfilerAgent(SERVICES, profilerSandboxAgentDeps(makeProfileDeps(), step));
+        const def = await buildProfiler(profilerSandboxAgentDeps(makeProfileDeps(), step));
         expect(def.tools.map((t) => t.id)).not.toContain("link_packages");
     });
 });
@@ -67,8 +73,8 @@ describe("profilerSandboxAgentDeps — the tool output store", () => {
     it("a store gives the profiler roster read_tool_output, and no store gives none", async () => {
         const toolOutputStore: ToolOutputStore = { put: () => okAsync(undefined), get: () => okAsync(null) };
 
-        const withStore = await buildProfilerAgent(SERVICES, profilerSandboxAgentDeps(makeProfileDeps({ toolOutputStore }), step));
-        const withoutStore = await buildProfilerAgent(SERVICES, profilerSandboxAgentDeps(makeProfileDeps(), step));
+        const withStore = await buildProfiler(profilerSandboxAgentDeps(makeProfileDeps({ toolOutputStore }), step));
+        const withoutStore = await buildProfiler(profilerSandboxAgentDeps(makeProfileDeps(), step));
 
         expect(withStore.tools.map((t) => t.id)).toContain("read_tool_output");
         expect(withoutStore.tools.map((t) => t.id)).not.toContain("read_tool_output");

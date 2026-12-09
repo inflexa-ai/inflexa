@@ -17,6 +17,7 @@ import type { SourceHttpOptions } from "../literature/sources/http.js";
 import {
     CitationInputSchema,
     type CitationInput,
+    type CitationKeys,
     type CitationResolutionResult,
     type CitationResolveOptions,
     type CitationResolver,
@@ -56,8 +57,6 @@ export type CitationResolverConfig = {
         readonly mailto?: string;
         readonly userAgent?: string;
     };
-    readonly ncbiApiKey?: string;
-    readonly semanticScholarApiKey?: string;
 };
 
 export type CitationResolverDependencies = RateLimitRuntime & {
@@ -95,15 +94,9 @@ function createDefaultClients(config: CitationResolverConfig, deps: CitationReso
             mailto: config.crossref?.mailto,
             userAgent: config.crossref?.userAgent,
         }),
-        createPubmedCitationClient({
-            ...http("pubmed"),
-            apiKey: config.ncbiApiKey,
-        }),
+        createPubmedCitationClient(http("pubmed")),
         createArxivCitationClient(http("arxiv")),
-        createSemanticScholarCitationClient({
-            ...http("semantic_scholar"),
-            apiKey: config.semanticScholarApiKey,
-        }),
+        createSemanticScholarCitationClient(http("semantic_scholar")),
     ];
 }
 
@@ -198,7 +191,7 @@ export function createCitationResolver(config: CitationResolverConfig = {}, deps
 
     const keyFor = (input: CitationInput): string => `${SOURCE_PLAN_VERSION}:${citationLookupKey(input)}`;
 
-    async function resolveUncachedBatch(entries: readonly PendingCitation[], signal?: AbortSignal): Promise<CitationSourceOutcome[][]> {
+    async function resolveUncachedBatch(entries: readonly PendingCitation[], signal?: AbortSignal, keys?: CitationKeys): Promise<CitationSourceOutcome[][]> {
         const outcomes = entries.map(() => new Map<CitationSource, CitationSourceOutcome>());
         for (const source of SOURCE_ORDER) {
             const sourceConfig = config.sources?.[source];
@@ -225,6 +218,7 @@ export function createCitationResolver(config: CitationResolverConfig = {}, deps
                     normalized: entry.normalized,
                     plan,
                     registrationAgency: registrationAgencyEvidence(entryOutcomes.get("doi_registry")),
+                    keys,
                 });
                 requestIndices.push(index);
             }
@@ -283,6 +277,7 @@ export function createCitationResolver(config: CitationResolverConfig = {}, deps
             const batch = resolveUncachedBatch(
                 uncached.map(({ entry }) => entry),
                 options.signal,
+                options.keys,
             );
             for (let index = 0; index < uncached.length; index += 1) {
                 const { key } = presentAt(uncached, index, "the uncached entry");

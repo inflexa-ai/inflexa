@@ -1,3 +1,4 @@
+import { singleCatalog } from "../../catalog/owner.js";
 import { randomUUID } from "node:crypto";
 /**
  * The chat turn as a DBOS workflow: the open, the stream, the recovery from the checkpoints, a recovery with no
@@ -436,7 +437,7 @@ const plannerRole = createPlannerRole(
         get pool() {
             return rig.pool;
         },
-        services: { catalog: createInMemoryCatalog(), connectorBase: {} },
+        services: { catalogs: singleCatalog(createInMemoryCatalog()), connectorBase: {} },
         workspace: {
             workspaceFs: makeFakeWorkspaceFs(),
             get pool() {
@@ -1230,7 +1231,7 @@ describe("a chat turn as a workflow", () => {
         }
     });
 
-    it("records the person of the turn on the claim, keeps the person of the thread, and clears the claim at the end", async () => {
+    it("records the person of the turn on the claim, and clears the claim at the end", async () => {
         let hung = false;
         provider = scriptedModel([hanging(() => (hung = true)), hanging(() => {})]).provider;
         const threadId = `thread-${rig.nextWorkflowId()}`;
@@ -1249,14 +1250,30 @@ describe("a chat turn as a workflow", () => {
         await DBOS.retrieveWorkflow(first).getResult();
         expect(await claimOf()).toEqual({ user_id: "user-1", active_turn_id: null, active_turn_user_id: null });
 
-        const second = await turns.open(
-            { ...sessionWithSecret(), identity: { user: "user-2" } },
-            { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "again" },
-        );
+        const second = await turns.open(sessionWithSecret(), { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "again" });
         if (second.kind !== "started") throw new Error(`the turn did not start: ${second.kind}`);
-        expect(await claimOf()).toEqual({ user_id: "user-1", active_turn_id: second.turnId, active_turn_user_id: "user-2" });
+        expect(await claimOf()).toEqual({ user_id: "user-1", active_turn_id: second.turnId, active_turn_user_id: "user-1" });
         await turns.stop(second.turnId);
         await DBOS.retrieveWorkflow(second.turnId).getResult();
+    });
+
+    it("refuses a message of a person who is not the owner, and the running turn takes nothing", async () => {
+        let hung = false;
+        provider = scriptedModel([hanging(() => (hung = true))]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        const first = await startTurn(threadId);
+        await waitUntil(() => hung);
+
+        const other = await turns.open(
+            { ...sessionWithSecret(), identity: { user: "user-2" } },
+            { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "from another person" },
+        );
+
+        expect(other).toEqual({ kind: "not_thread_owner" });
+        const items = await rig.pool.query<{ n: number }>("SELECT count(*)::int AS n FROM cortex_inbox_items WHERE thread_id = $1", [threadId]);
+        expect(items.rows[0]?.n).toBe(1);
+        await turns.stop(first);
+        await DBOS.retrieveWorkflow(first).getResult();
     });
 
     it("writes the user of the turn on the row of a paused turn", async () => {
@@ -1430,16 +1447,13 @@ describe("the inbox of a chat turn workflow", () => {
 
         const turnId = await startTurn(threadId, "compare the groups");
         await waitUntil(() => gateRunning);
-        const queued = await turns.open(
-            { ...sessionWithSecret(), identity: { user: "user-2" } },
-            {
-                analysisId: ANALYSIS,
-                messageId: randomUUID(),
-                threadId,
-                userInput: "also the batch effect",
-                author: "bob",
-            },
-        );
+        const queued = await turns.open(sessionWithSecret(), {
+            analysisId: ANALYSIS,
+            messageId: randomUUID(),
+            threadId,
+            userInput: "also the batch effect",
+            author: "bob",
+        });
         expect(queued).toMatchObject({ kind: "queued", turnId });
         if (queued.kind !== "queued") throw new Error("the message was not queued");
         openGate();

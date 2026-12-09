@@ -24,10 +24,10 @@
  * across threads, and the provider cache reuses it.
  */
 
-import { mcpFailureNotice, requiredRoleSetup, type CatalogServices } from "../catalog/equip.js";
-import { resolveCatalog } from "../catalog/resolve.js";
+import { catalogOf, mcpFailureNotice, requiredRoleSetup, resolveOwned, type CatalogServices } from "../catalog/equip.js";
+import { ownerOf } from "../catalog/owner.js";
 import { createSkillTools } from "../tools/sandbox/skills.js";
-import type { TurnAgent } from "./turn-agent.js";
+import type { TurnAgent, TurnScope } from "./turn-agent.js";
 import type { Pool } from "pg";
 
 import type { AuthContext, Identity } from "../auth/types.js";
@@ -256,8 +256,9 @@ export function createReportSessionAgent(deps: ReportSessionAgentDeps): TurnAgen
         }),
     ];
 
-    const forTurn = async (): Promise<AgentDefinition> => {
-        const { agent: reporter, equipment } = await requiredRoleSetup(deps.services, await resolveCatalog(deps.services.catalog), "reporter");
+    const forTurn = async (turn: TurnScope): Promise<AgentDefinition> => {
+        const owned = catalogOf(deps.services, ownerOf("reporter", turn), turn.session);
+        const { agent: reporter, equipment } = await requiredRoleSetup(deps.services, owned, await resolveOwned(owned), "reporter");
         const prompt = [reporter.prompt, equipment.skillIndex, mcpFailureNotice(equipment.mcp.unavailable)].filter((part) => part !== undefined).join("\n\n");
         return {
             id: REPORT_SESSION_AGENT_ID,

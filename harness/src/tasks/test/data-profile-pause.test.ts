@@ -1,3 +1,4 @@
+import { singleCatalog } from "../../catalog/owner.js";
 /**
  * The pause of the data profile inside a DBOS workflow (data-profile-init and work-pause specs).
  *
@@ -113,7 +114,7 @@ function depsFor(provider: ChatProvider, revoked: string[]): DataProfileDeps {
         ...workspaceOf(root),
         model: "test-model",
         runAuthorizer: runAuthorizerOf(revoked),
-        services: { catalog: createInMemoryCatalog(), connectorBase: {} },
+        services: { catalogs: singleCatalog(createInMemoryCatalog()), connectorBase: {} },
         embedding: { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [1, 0, 0])) },
     };
 }

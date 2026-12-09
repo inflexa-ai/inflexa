@@ -50,7 +50,7 @@ import type { ProvenanceCollector } from "../../provenance/collector.js";
 import type { TemplateRender } from "../../provenance/types.js";
 import { bindSessionEmit, type ProvenanceSeam, type SessionProvenanceEvent } from "../../provenance/seam.js";
 import { syncWrittenFile, type SyncSessionFile } from "../../workspace/session-files.js";
-import { resolveForWrite, STAGED_INPUT_ROOT, type ResolveWorkspaceRoot } from "../../workspace/paths.js";
+import { resolveForWrite, IMPORTS_ROOT, STAGED_INPUT_ROOT, type ResolveWorkspaceRoot } from "../../workspace/paths.js";
 
 /** Outcome of a confined write. Expected outcomes are data variants — never throws on them. */
 export type WriteFileResult =
@@ -156,6 +156,12 @@ type ReadOnlyRefusal = { readonly status: "read_only"; readonly reason: string }
 const STAGED_INPUT_REFUSAL: ReadOnlyRefusal = {
     status: "read_only",
     reason: `${STAGED_INPUT_ROOT}/ holds the staged inputs of the analysis, and they are immutable. Write the file to a different directory.`,
+};
+
+/** The refusal of a write that lands under the copies of a clone. */
+const IMPORTS_REFUSAL: ReadOnlyRefusal = {
+    status: "read_only",
+    reason: `${IMPORTS_ROOT}/ holds the copies of repositories, and only a clone writes there. Write the file to a different directory.`,
 };
 
 /** A directory that takes no write, and the refusal of a write under it. */
@@ -355,6 +361,7 @@ export async function confinedWrite(args: {
     // the bare tail (the collector normalizes it step-relative itself).
     const relative = scoped.relative.split("\\").join("/");
     if (args.refuseStagedInputs && isUnderRelative(relative, STAGED_INPUT_ROOT)) return STAGED_INPUT_REFUSAL;
+    if (args.refuseStagedInputs && isUnderRelative(relative, IMPORTS_ROOT)) return IMPORTS_REFUSAL;
     const agentPath = `/${args.analysisId}/${relative}`;
     const bytes = typeof args.content === "string" ? Buffer.from(args.content, "utf8") : Buffer.from(args.content);
     const prefix = resolvePath(args.workingDir);
@@ -362,7 +369,10 @@ export async function confinedWrite(args: {
     const confined: ConfinedWriteOk = { status: "ok", relative, agentPath, bytes };
     const { beforeLand } = args;
     const readOnlyDirs: ReadOnlyDir[] = [];
-    if (args.refuseStagedInputs) readOnlyDirs.push({ dir: resolvePath(args.workspaceRoot, STAGED_INPUT_ROOT), refusal: STAGED_INPUT_REFUSAL });
+    if (args.refuseStagedInputs) {
+        readOnlyDirs.push({ dir: resolvePath(args.workspaceRoot, STAGED_INPUT_ROOT), refusal: STAGED_INPUT_REFUSAL });
+        readOnlyDirs.push({ dir: resolvePath(args.workspaceRoot, IMPORTS_ROOT), refusal: IMPORTS_REFUSAL });
+    }
     const landed = await landBytes(
         prefix,
         scoped.absolute,

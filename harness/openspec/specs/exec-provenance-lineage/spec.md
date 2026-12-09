@@ -81,7 +81,7 @@ indistinguishable from a command that touched no files.
 
 - **GIVEN** an `execute_command` whose argv is `["python3", "scripts/tmm.py"]`, whose cwd is `/{rid}/runs/{run}/{step}/work`, and whose `ExecResult.provenance` reads `/{rid}/data/inputs/Lab/counts.csv` and writes `/{rid}/runs/{run}/{step}/work/output/tmm.csv`
 - **WHEN** the tool feeds the frame via `feedExecFrame`
-- **THEN** `getRecords()` contains a record for `work/output/tmm.csv` with `producer.type: "command"`, `scriptPath: "runs/{run}/{step}/work/scripts/tmm.py"`, and an input with `source: "data"` for `data/inputs/Lab/counts.csv`
+- **THEN** `getRecords()` contains a record for `work/output/tmm.csv` with `producer.type: "command"`, `scriptPath: "runs/{run}/{step}/work/scripts/tmm.py"`, and an input with `source: "input"` for `data/inputs/Lab/counts.csv`
 
 #### Scenario: The script path is relative to the analysis root
 
@@ -99,13 +99,13 @@ indistinguishable from a command that touched no files.
 
 - **GIVEN** step `de` in run `run-002` with `dependsOn: ["qc"]` and an exec whose frame reads `/{rid}/runs/run-002/qc/output/qc.csv`
 - **WHEN** the read is classified and tracked
-- **THEN** the resulting `InputRef` has `source: "upstream"`, `stepId: "qc"`, `runId: "run-002"`
+- **THEN** the resulting `InputRef` has `source: "artifact"`, `stepId: "qc"`, `runId: "run-002"`
 
 #### Scenario: The collector is seeded with the step's declared dependencies
 
 - **GIVEN** a step whose durable workflow input declares `dependsOn: ["qc"]`
 - **WHEN** the sandbox-step body constructs its `ProvenanceCollector`
-- **THEN** the collector's `dependsOn` is `["qc"]`, and a frame read of `runs/{runId}/qc/output/qc.csv` produces an `upstream` edge
+- **THEN** the collector's `dependsOn` is `["qc"]`, and a frame read of `runs/{runId}/qc/output/qc.csv` produces an `artifact` edge
 
 #### Scenario: A workflow input without dependsOn fails closed
 
@@ -157,7 +157,7 @@ or a frame-less exec) SHALL still register through the seam.
 
 #### Scenario: Output with observed inputs registers with its lineage
 
-- **GIVEN** a step collector holding a command record for `output/tmm.csv` with one `source: "data"` input
+- **GIVEN** a step collector holding a command record for `output/tmm.csv` with one `source: "input"` input
 - **WHEN** `reconcileAndRegisterStepArtifacts` runs
 - **THEN** the `ArtifactRegistry.register` input for that step carries the collector with `output/tmm.csv`'s observed input edge
 
@@ -282,7 +282,7 @@ When a sandbox step has a collector, `read_file`, `grep`, and the `read_table`, 
 
 - **GIVEN** a step agent with a collector
 - **WHEN** the agent reads the whole file `/{analysisId}/data/inputs/f1/counts.csv` with `read_file`
-- **THEN** the collector tracks the input `/{analysisId}/data/inputs/f1/counts.csv` with `source: "data"` and the SHA-256 of the bytes that the tool read
+- **THEN** the collector tracks the input `/{analysisId}/data/inputs/f1/counts.csv` with `source: "input"` and the SHA-256 of the bytes that the tool read
 
 #### Scenario: An exec and a read tool give one input
 
@@ -307,7 +307,7 @@ A read of the whole file MUST carry the SHA-256 of the bytes that the tool read,
 
 - **GIVEN** a step with `dependsOn: ["qc"]`
 - **WHEN** the agent reads `runs/{runId}/qc/output/qc.csv` with `headLines`
-- **THEN** the collector tracks an `upstream` input for `qc` with an empty hash
+- **THEN** the collector tracks an `artifact` input for `qc` with an empty hash
 
 ### Requirement: A read tool records only the files whose content it gives
 

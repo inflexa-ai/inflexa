@@ -46,8 +46,8 @@ export type InputClassificationContext = {
  * The outcome of classifying one read: an input edge the step may assert, or
  * an explicit refusal naming the producing step it would have pointed at.
  *
- * A refusal is a value rather than a thrown error or a `data` classification.
- * Throwing would fail an exec over bookkeeping, and reclassifying as `data`
+ * A refusal is a value rather than a thrown error or an `input` classification.
+ * Throwing would fail an exec over bookkeeping, and reclassifying as `input`
  * would launder a sibling's scratch file into an attestable analysis-level
  * input — a different fabrication, not a fix. The scraped ids ride along
  * because they are the only thing that makes a drop attributable to a
@@ -70,7 +70,12 @@ export type ReadClassification =
  */
 export function classifyReadPath(relativePath: string, ownStepId: string, ownRunId: string, dependsOn?: string[]): ReadClassification {
     if (relativePath.startsWith("data/") || relativePath.startsWith("dataprofile/")) {
-        return { admissible: true, context: { source: "data" } };
+        return { admissible: true, context: { source: "input" } };
+    }
+
+    // A copy of a repository: the clone session event records its commit, thus the read names no step and no run.
+    if (relativePath.startsWith("imports/")) {
+        return { admissible: true, context: { source: "artifact" } };
     }
 
     // Everything under this run resolves off ONE segment — the first one after
@@ -88,10 +93,10 @@ export function classifyReadPath(relativePath: string, ownStepId: string, ownRun
         const head = slashIdx >= 0 ? afterRun.slice(0, slashIdx) : afterRun;
 
         if (head === ownStepId) {
-            return { admissible: true, context: { source: "artifacts", stepId: ownStepId, runId: ownRunId } };
+            return { admissible: true, context: { source: "own", stepId: ownStepId, runId: ownRunId } };
         }
         if (dependsOn?.includes(head)) {
-            return { admissible: true, context: { source: "upstream", stepId: head, runId: ownRunId } };
+            return { admissible: true, context: { source: "artifact", stepId: head, runId: ownRunId } };
         }
         // A same-run step this one never declared. It carries no ordering
         // guarantee relative to this step: its directory is mounted read-write in
@@ -117,18 +122,18 @@ export function classifyReadPath(relativePath: string, ownStepId: string, ownRun
     // Prior-run fallback: a read under `runs/{otherRunId}/...` that is neither
     // this step's own run nor a `dependsOn` entry carries no step metadata
     // linking it, so the path segments are the only source for the
-    // `{source: "prior", runId, stepId}` classification. This is the one place
+    // `{source: "artifact", runId, stepId}` classification. This is the one place
     // the provenance system extracts identity from path segments.
     if (relativePath.startsWith("runs/")) {
         const parts = relativePath.split("/");
         const priorRunId = parts[1];
         const priorStepId = parts[2];
         if (priorRunId && priorStepId) {
-            return { admissible: true, context: { source: "prior", stepId: priorStepId, runId: priorRunId } };
+            return { admissible: true, context: { source: "artifact", stepId: priorStepId, runId: priorRunId } };
         }
     }
 
-    return { admissible: true, context: { source: "data" } };
+    return { admissible: true, context: { source: "input" } };
 }
 
 // ── Collector ───────────────────────────────────────────────────────
@@ -136,7 +141,7 @@ export function classifyReadPath(relativePath: string, ownStepId: string, ownRun
 export type ProvenanceCollectorOptions = {
     stepId: string;
     runId: string;
-    /** Step IDs this step depends on (for upstream mount enumeration). */
+    /** Step IDs this step depends on: a read of their outputs is admissible, a read of another step of the run is refused. */
     dependsOn?: string[];
 };
 
@@ -242,9 +247,9 @@ export class ProvenanceCollector {
         // which fails the step) instead of an out-of-tree read (which it drops).
         const fullPath = relativePath.startsWith("/") ? relativePath : `${mountPath}/${relativePath}`;
 
-        // Resolve fileId for data-source inputs via materialized file metadata map
+        // Resolve fileId for analysis inputs via materialized file metadata map
         let fileId: string | undefined;
-        if (classification.source === "data" && this.inputFileIdMap) {
+        if (classification.source === "input" && this.inputFileIdMap) {
             fileId = this.inputFileIdMap.get(relativePath);
         }
 
@@ -323,7 +328,7 @@ export class ProvenanceCollector {
     ): void {
         // A read of a file of this step names the version on disk when the command ran: the latest version with a
         // known hash. The shared input ref holds no such hash, thus the read of each command gets its own copy.
-        const inputs = (commandReads ?? Array.from(this.inputAccesses.values())).map((ref) => (ref.source === "artifacts" ? this.versionedRead(ref) : ref));
+        const inputs = (commandReads ?? Array.from(this.inputAccesses.values())).map((ref) => (ref.source === "own" ? this.versionedRead(ref) : ref));
         const timestamp = new Date().toISOString();
 
         const producer: Producer = {
@@ -401,11 +406,9 @@ export class ProvenanceCollector {
         return [...this.supersededRecords];
     }
 
-    /**
-     * Get provenance inputs classified as `source: "data"` (input files read from /data mount).
-     */
-    getDataInputs(): InputRef[] {
-        return Array.from(this.inputAccesses.values()).filter((ref) => ref.source === "data");
+    /** The reads classified as `source: "input"`: the analysis inputs that the step read. */
+    getAnalysisInputs(): InputRef[] {
+        return Array.from(this.inputAccesses.values()).filter((ref) => ref.source === "input");
     }
 
     /**

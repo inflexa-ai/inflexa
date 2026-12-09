@@ -1,9 +1,10 @@
 import { ok } from "neverthrow";
 
-import { CitationInputSchema, type CitationResolver } from "../../citations/types.js";
+import { CitationInputSchema, type CitationKeys, type CitationResolver } from "../../citations/types.js";
 import { defineTool, type Tool } from "../define-tool.js";
 
-export function createResolveCitationTool(resolver: CitationResolver): Tool {
+/** The tool of one agent. `keys` are the keys of the owner of the agent, read when the agent is built. */
+export function createResolveCitationTool(resolver: CitationResolver, keys: CitationKeys = {}): Tool {
     return defineTool({
         id: "resolve_citation",
         concurrent: true,
@@ -20,6 +21,6 @@ export function createResolveCitationTool(resolver: CitationResolver): Tool {
         inputSchema: CitationInputSchema,
         view: "none",
         describeCall: ({ citation }) => `verify ${citation}`,
-        execute: async (input, ctx) => ok(await resolver.resolveOne(input, { signal: ctx.signal })),
+        execute: async (input, ctx) => ok(await resolver.resolveOne(input, { signal: ctx.signal, keys })),
     });
 }
