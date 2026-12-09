@@ -15,6 +15,7 @@ import type {
     ProvReportVersionRef,
     ProvRunOutcome,
     ProvRunRef,
+    ProvRepositoryCloneRef,
     ProvScriptRunRef,
     ProvSessionRef,
     ProvStepOutcome,
@@ -72,6 +73,7 @@ export type ProvEvent =
       }
     | { type: "input_used"; analysisId: string; actor: ProvActor; step: ProvStepRef; input: ProvUsedInputRef }
     | { type: "script_run"; analysisId: string; actor: ProvActor; model: ProvModelId; script: ProvScriptRunRef }
+    | { type: "repository_cloned"; analysisId: string; actor: ProvActor; model: ProvModelId; clone: ProvRepositoryCloneRef }
     | { type: "session_created"; analysisId: string; actor: ProvActor; model: ProvModelId; session: ProvSessionRef }
     | { type: "report_block_added"; analysisId: string; actor: ProvActor; model: ProvModelId; block: ProvReportBlockRef }
     | { type: "report_block_changed"; analysisId: string; actor: ProvActor; model: ProvModelId; block: ProvReportBlockRef }
@@ -145,6 +147,9 @@ export function applyProvEvent(model: ProvDocumentModel, doc: ProvDocument, even
             return;
         case "script_run":
             m.appendScriptRun(doc, event.analysisId, event.actor, event.script, event.model);
+            return;
+        case "repository_cloned":
+            m.appendRepositoryCloned(doc, event.analysisId, event.actor, event.clone, event.model);
             return;
         case "session_created":
             m.appendSessionCreated(doc, event.analysisId, event.actor, event.session, event.model);

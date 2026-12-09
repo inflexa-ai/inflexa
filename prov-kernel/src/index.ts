@@ -27,6 +27,7 @@ export type {
     ProvCommandRef,
     ProvCallRef,
     ProvTemplateRender,
+    ProvRepositoryCloneRef,
     ProvScriptRunRef,
     ProvSessionRef,
     ProvReportBlockRef,

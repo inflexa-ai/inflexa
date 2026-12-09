@@ -154,7 +154,7 @@ export type ProvStepOutcome = {
 
 /**
  * A file a step READ — an attested input consumed during execution. Recorded as a PROV **entity**
- * in the SAME `(path, hash)` QName space as {@link ProvFileRef} outputs, so a `source: "prior"`
+ * in the SAME `(path, hash)` QName space as {@link ProvFileRef} outputs, so a `source: "artifact"`
  * read of an earlier run's output resolves to the very entity that run's file write generated
  * (cross-run lineage merges for free under `unified()`).
  */
@@ -163,8 +163,8 @@ export type ProvUsedInputRef = {
     path: string;
     /** Content hash attested from disk — the other half of the deterministic file QName. */
     hash: string;
-    /** The read-classification, minus the step's own `"artifacts"` outputs. */
-    source: "data" | "upstream" | "prior";
+    /** The read-classification, minus the step's own `"own"` outputs. */
+    source: "input" | "artifact";
     /** The staged-input file id, when one was resolved. */
     fileId?: string;
 };
@@ -193,7 +193,7 @@ export type ProvFileKey = Pick<ProvFileRef, "path" | "hash">;
 
 /**
  * A file a COMMAND read — the command-scoped analogue of {@link ProvUsedInputRef}. It widens the
- * used-input source vocabulary with `"step"`: a resolved intra-step self-read (command B reading
+ * used-input source vocabulary with `"own"`: a resolved intra-step self-read (command B reading
  * command A's output within one step) — a chain edge the step-level vocabulary never carries,
  * because at STEP scope "the step read its own output" is noise, while at COMMAND scope it is
  * exactly the intra-step lineage signal.
@@ -203,8 +203,8 @@ export type ProvCommandInputRef = {
     path: string;
     /** Content hash attested from disk. */
     hash: string;
-    /** The read classification, plus `"step"` for a resolved intra-step self-read. */
-    source: "data" | "upstream" | "prior" | "step";
+    /** The read classification, plus `"own"` for a resolved intra-step self-read. */
+    source: "input" | "artifact" | "own";
     /** The staged-input file id, when one was resolved. */
     fileId?: string;
 };
@@ -299,6 +299,28 @@ export type ProvScriptRunRef = {
     tools: readonly string[];
     /** The script ran to its end. A failed script keeps the files it wrote before the failure. */
     ok: boolean;
+};
+
+/**
+ * One copy of a repository, or one directory of it, at one commit into the analysis tree. Recorded as a PROV
+ * **activity** that uses the commit entity and generates each copied file. Each file keys into the shared
+ * `(path, hash)` space, thus a later read of a copied file resolves to the entity that the copy generated.
+ */
+export type ProvRepositoryCloneRef = {
+    /** The loop's tool-call id of the clone — replay-stable, unique within one agent loop only. */
+    invocationId: string;
+    /** The thread of the session that cloned. Absent when the host scoped no thread. */
+    threadId?: string;
+    /** The host of the repository, for example `github.com`. */
+    host: string;
+    /** The repository as `<owner>/<repo>`. */
+    repository: string;
+    /** The full commit SHA. */
+    commit: string;
+    /** The directory of the repository that the clone copied. Empty for the whole repository. */
+    directory: string;
+    /** Each copied file, analysis-relative. */
+    files: readonly { path: string; hash: string; size: number }[];
 };
 
 /**
