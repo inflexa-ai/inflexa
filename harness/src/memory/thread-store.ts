@@ -42,6 +42,12 @@
  * to every thread in the subtree — unbind each from any live conversation —
  * before purging its root; this store cannot observe a host's in-flight turns,
  * so it does not enforce that.
+ *
+ * The artifact ledger has the same race. A session write that commits after the
+ * purge, or the purge of a replica of a release with no owner of an artifact,
+ * leaves a row that a thread id with no thread owns. No later purge of a thread
+ * reaches that row, and only the delete of its folder or the purge of its
+ * analysis removes it.
  */
 
 import { type ResultAsync, errAsync, okAsync } from "neverthrow";
@@ -219,8 +225,20 @@ export type ListRecentThreadsInput = {
     readonly userId?: string;
 };
 
+/**
+ * The page of a report session. `recorded` wins over `draft`, because a recorded report keeps its draft row.
+ * `recordedAt` is the time of the newest record of the version, or its `created_at` when no record stamped one.
+ */
+export type ReportPageState =
+    | { readonly state: "none" }
+    | { readonly state: "draft" }
+    | { readonly state: "recorded"; readonly versionId: string; readonly recordedAt: Date };
+
+/** A thread of a listing. `reportPage` is `null` for a thread that is not a `report`. */
+export type ListedThread = Thread & { readonly reportPage: ReportPageState | null };
+
 export type ThreadPage = {
-    readonly threads: Thread[];
+    readonly threads: ListedThread[];
     readonly total: number;
     readonly page: number;
     readonly perPage: number;
@@ -285,9 +303,12 @@ export type ThreadStore = {
     /**
      * Reclaim the subtree's whole footprint: the named thread, every descendant
      * reachable through `parent_thread_id` at any depth, and the `messages` rows
-     * and the turn records of every one of them, removed together in one transaction. Unrecoverable —
-     * nothing survives, and no tombstone marks that any of it existed. A
-     * `thread_id` with no row succeeds as a no-op.
+     * and the turn records of every one of them, removed together in one transaction. Unrecoverable — no
+     * thread row, message, or turn record survives. The ledger rows of the files that the threads own stay, with the
+     * analysis as their owner, because the store removes no file: a host that removes a folder of a session also deletes
+     * its rows. Until then, the path of each row under `conversation-sessions/<id>/` or `report-sessions/<id>/` keeps
+     * the erased thread id. A session write that commits after the purge can leave a row that an erased thread owns
+     * (see the race above). A `thread_id` with no row succeeds as a no-op.
      *
      * The value holds the id of each thread that the purge erased, the named one
      * and every descendant, in no promised order. A purge that erases nothing
@@ -365,6 +386,24 @@ const SUBTREE_CTE = `WITH RECURSIVE subtree(thread_id) AS (
        FROM cortex_analysis_threads child
        JOIN subtree ON child.parent_thread_id = subtree.thread_id
    )`;
+
+type ListedThreadRow = ThreadRow & {
+    readonly report_version_id: string | null;
+    readonly report_recorded_at: Date | null;
+    readonly report_has_draft: boolean;
+};
+
+function toListedThread(row: ListedThreadRow): ListedThread {
+    return { ...toThread(row), reportPage: reportPageOf(row) };
+}
+
+function reportPageOf(row: ListedThreadRow): ReportPageState | null {
+    if (row.thread_type !== "report") return null;
+    if (row.report_version_id !== null && row.report_recorded_at !== null) {
+        return { state: "recorded", versionId: row.report_version_id, recordedAt: row.report_recorded_at };
+    }
+    return row.report_has_draft ? { state: "draft" } : { state: "none" };
+}
 
 function toThread(row: ThreadRow): Thread {
     return {
@@ -764,6 +803,23 @@ export function createThreadStore(pool: ThreadStorePool): ThreadStore {
                         ),
                     ),
                 )
+                // The analysis takes each artifact row that a thread of the subtree owns, and the row stays: the host
+                // decides about the bytes, and a file can stay on disk after its session goes. The statement reads the
+                // rows of one analysis through an index that leads with `analysis_id`, because no index serves `owner_id`.
+                // A thread row that a replica of a release with no owner column gave a run reads as a run row, but its
+                // `owner_id` still names the thread, thus the statement does not narrow to the rows with no run.
+                .andThen(() =>
+                    tryMutation("thread-store.purgeThread.sessionArtifactThreads", () =>
+                        client.query(
+                            `${SUBTREE_CTE}
+         UPDATE cortex_artifacts SET owner_kind = 'analysis', owner_id = NULL
+          WHERE analysis_id = (SELECT analysis_id FROM cortex_analysis_threads WHERE thread_id = $1)
+            AND owner_kind = 'thread'
+            AND owner_id IN (SELECT thread_id FROM subtree)`,
+                            [threadId],
+                        ),
+                    ),
+                )
                 .andThen(() =>
                     tryMutation("thread-store.purgeThread.thread", () =>
                         client.query<{ thread_id: string }>(
@@ -828,17 +884,37 @@ export function createThreadStore(pool: ThreadStorePool): ThreadStore {
             ),
         ).andThen((totalResult) => {
             const total = Number(presentFirst(totalResult.rows, "the thread count row").count);
+            // Each lateral join reads one row of a report of the page through the unique key on `thread_id`, and never a
+            // JSONB document. `LIMIT 1` keeps the join lateral. A plain join lets the planner hash the whole
+            // `cortex_report_session_state` with a sequential scan when that scan costs less than one probe of the key
+            // for each row of the page, for example for a page of 200 rows over 50,000 drafts. Then the cost of the
+            // page grows with the drafts of every analysis.
+            // A join keeps no order of its subquery, thus the outer statement orders the page again.
+            // A version with no `recorded_at` has the time of its record in `created_at`.
             return tryQuery("thread-store.listThreads.page", () =>
-                pool.query<ThreadRow>(
-                    `SELECT ${THREAD_COLUMNS}
-           FROM cortex_analysis_threads
-           WHERE ${scope}
-           ORDER BY updated_at DESC, thread_id
-           LIMIT $${limitPlaceholder} OFFSET $${offsetPlaceholder}`,
+                pool.query<ListedThreadRow>(
+                    `SELECT page.*,
+                  version.version_id AS report_version_id,
+                  version.recorded_at AS report_recorded_at,
+                  COALESCE(session.has_draft, false) AS report_has_draft
+           FROM (SELECT ${THREAD_COLUMNS}
+                   FROM cortex_analysis_threads
+                  WHERE ${scope}
+                  ORDER BY updated_at DESC, thread_id
+                  LIMIT $${limitPlaceholder} OFFSET $${offsetPlaceholder}) AS page
+           LEFT JOIN LATERAL (SELECT v.version_id, COALESCE(v.recorded_at, v.created_at) AS recorded_at
+                                FROM cortex_report_versions v
+                               WHERE page.thread_type = 'report' AND v.thread_id = page.thread_id
+                               LIMIT 1) AS version ON true
+           LEFT JOIN LATERAL (SELECT s.document IS NOT NULL AS has_draft
+                                FROM cortex_report_session_state s
+                               WHERE page.thread_type = 'report' AND s.thread_id = page.thread_id
+                               LIMIT 1) AS session ON true
+           ORDER BY page.updated_at DESC, page.thread_id`,
                     [...scopeValues, perPage, offset],
                 ),
             ).map(({ rows }) => ({
-                threads: rows.map(toThread),
+                threads: rows.map(toListedThread),
                 total,
                 page,
                 perPage,

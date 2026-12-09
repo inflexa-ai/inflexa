@@ -191,7 +191,8 @@ type VersionRow = {
  *
  * The replace arm writes each given column, thus the stored row equals the input.
  * It writes neither `version_id` nor `created_at`: the version keeps its name, and
- * the row keeps the time of its first record.
+ * the row keeps the time of its first record. Each arm sets `recorded_at` to the
+ * time of this record.
  *
  * The returned id names the row that stands. It equals the given id on the insert
  * arm, and the stored id on the replace arm, thus the caller reads which arm ran. A
@@ -200,15 +201,16 @@ type VersionRow = {
  */
 const RECORD_SQL = `INSERT INTO cortex_report_versions
     (version_id, analysis_id, thread_id, parent_thread_id, parent_seq,
-     parent_version_id, document, snapshot)
-  VALUES ($1, $2, $3, $4, $5::bigint, $6, $7::jsonb, $8::jsonb)
+     parent_version_id, document, snapshot, recorded_at)
+  VALUES ($1, $2, $3, $4, $5::bigint, $6, $7::jsonb, $8::jsonb, now())
   ON CONFLICT ON CONSTRAINT ${THREAD_UNIQUE_CONSTRAINT} DO UPDATE SET
     analysis_id = EXCLUDED.analysis_id,
     parent_thread_id = EXCLUDED.parent_thread_id,
     parent_seq = EXCLUDED.parent_seq,
     parent_version_id = EXCLUDED.parent_version_id,
     document = EXCLUDED.document,
-    snapshot = EXCLUDED.snapshot
+    snapshot = EXCLUDED.snapshot,
+    recorded_at = EXCLUDED.recorded_at
   RETURNING version_id`;
 
 function rowToVersion(row: VersionRow): Result<RecordedVersion, VersionReadError> {

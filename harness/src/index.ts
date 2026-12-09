@@ -480,6 +480,8 @@ export type {
     ListThreadsInput,
     ListRecentThreadsInput,
     ThreadPage,
+    ListedThread,
+    ReportPageState,
 } from "./memory/thread-store.js";
 export { createThreadHistory, conversationRecordTurn } from "./memory/thread-history.js";
 export type {
@@ -736,6 +738,8 @@ export type { DataProfileSummary, EndedRunSummary, LatestRunSummary, RunProgress
 
 // The artifact ledger reads of one analysis: one page with an exact total, the origin of each path of a list, and the step-output count of each run of a list, each list in one statement.
 export { queryArtifactPage, queryArtifactOrigins, countArtifactsByRuns } from "./state/artifacts.js";
+// A host that removes the folders of a session deletes their ledger rows with the folders that it removed.
+export { deleteSessionArtifactsUnder } from "./state/artifacts.js";
 export type {
     ArtifactExtensionCount,
     ArtifactOrigin,

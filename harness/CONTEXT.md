@@ -346,8 +346,9 @@ harness does not read the values that the gates give:
   that a chat thread or a report session writes outside a run, with its bytes and
   its owner: the thread for a scratch file of the session, and the analysis for a
   `write_file` or `edit_file` write. The call runs inside the tool step of the
-  write. A host that keeps the files of an analysis in its own store binds it. If
-  the hook is absent, the files stay in the workspace tree alone.
+  write. A host that keeps the files of an analysis in its own store binds it.
+  The runtime of `assembleCoreRuntime` also writes a row of the artifact ledger
+  for each such file, with the same owner, also when the hook is absent. A GitHub clone copy reaches the hook and gets no row.
 
 ### Embedder and composition roots
 

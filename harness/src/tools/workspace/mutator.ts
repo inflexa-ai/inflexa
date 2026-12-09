@@ -444,7 +444,7 @@ export type SessionWorkspaceMutatorDeps = {
      * proceeds unchanged.
      */
     readonly provenance?: ProvenanceSeam;
-    /** The host copy of each file that lands, owned by the analysis: the path is anywhere in its tree. */
+    /** The notice of each file that lands, owned by the analysis: the path is anywhere in its tree. See `withSessionLedger`. */
     readonly syncSessionFile?: SyncSessionFile;
     readonly logger?: Logger;
 };

@@ -60,7 +60,7 @@ import type { ReferenceResolver } from "../report-model/reference-resolver.js";
 import { createReportVersionStore } from "../state/report-versions.js";
 import { createToolOutputStore } from "../state/tool-outputs.js";
 import type { ProvenanceSeam } from "../provenance/seam.js";
-import type { SyncSessionFile } from "../workspace/session-files.js";
+import { withSessionLedger, type SyncSessionFile } from "../workspace/session-files.js";
 import { createAskGateway, type AskGateway } from "../tools/approval/gateway.js";
 import type { MakeSessionPagePublisher, ResolvePageAsset, ResolvePageUrl } from "../tools/report-session/index.js";
 import type { CatalogServices, McpServerFailure } from "../catalog/equip.js";
@@ -287,7 +287,7 @@ export type CoreRuntimeDeps = {
      * The host copy of each file that a chat thread or a report session writes outside a run. A host that keeps the
      * files of an analysis in its own store binds it, and each write reaches it with its bytes and its owner: the
      * thread for the scratch files of a session, and the analysis for a `write_file` or `edit_file` write. Absent,
-     * the files stay in the workspace tree alone, which is the whole local path.
+     * the files stay in the workspace tree, with a row of the artifact ledger, which is the whole local path.
      */
     readonly syncSessionFile?: SyncSessionFile;
     /**
@@ -474,6 +474,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
     }
 
     const toolOutputStore = createToolOutputStore(conversation.pool);
+    const syncSessionFile = withSessionLedger(conversation.pool, conversation.logger ?? createNoopLogger(), deps.syncSessionFile);
     // One view of the catalog for each agent of the runtime: the same connectors, credentials, and MCP servers.
     const mcp = createMcpConnections({ logger: conversation.logger, maxConnections: deps.mcp.maxConnections });
     const services: CatalogServices = {
@@ -485,7 +486,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
             logger: conversation.logger,
             githubClone: {
                 resolveWorkspaceRoot: conversation.resolveWorkspaceRoot,
-                syncSessionFile: deps.syncSessionFile,
+                syncSessionFile,
                 provenance: deps.provenance,
                 limits: deps.githubClone,
             },
@@ -635,7 +636,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         // The start tool passes it to the spawn, which emits the creation of a
         // report session. The same seam reaches the report agent below.
         provenance: deps.provenance,
-        syncSessionFile: deps.syncSessionFile,
+        syncSessionFile,
         registerSubAgent: registerPausingSubAgent,
         resolveRefStores: deps.resolveRefStores ?? conversation.resolveRefStores,
         referenceDownloads,
@@ -686,7 +687,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         makeSessionPages: deps.makeSessionPagePublisher,
         resolvePageUrl: deps.resolveReportPageUrl,
         provenance: deps.provenance,
-        syncSessionFile: deps.syncSessionFile,
+        syncSessionFile,
         logger: conversation.logger,
         toolOutputStore,
         scriptRuntime: conversation.scriptRuntime,

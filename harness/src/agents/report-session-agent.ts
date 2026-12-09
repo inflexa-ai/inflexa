@@ -157,7 +157,7 @@ export type ReportSessionAgentDeps = {
      * document. An unbound member emits nothing, or gives absence, and every tool acts the same.
      */
     readonly provenance?: ProvenanceSeam;
-    /** The host copy of each file that the session writes. See `SyncSessionFile`. */
+    /** The notice of each file that the session writes: the ledger row in the assembled runtime, and the host copy. See `withSessionLedger`. */
     readonly syncSessionFile?: SyncSessionFile;
     /** Operational logging seam; omitted falls back to no-op. */
     readonly logger?: Logger;
@@ -225,6 +225,7 @@ export function createReportSessionAgent(deps: ReportSessionAgentDeps): TurnAgen
             gateway,
             store,
             threads,
+            pool,
             resolveWorkspaceRoot,
             makeResolver,
             ...observation,

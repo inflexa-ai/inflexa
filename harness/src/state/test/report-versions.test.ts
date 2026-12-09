@@ -283,8 +283,8 @@ describe("createReportVersionStore", () => {
 
         // A later ledger write must not reach a recorded snapshot.
         await pool.query({
-            text: `INSERT INTO cortex_artifacts (analysis_id, path, hash, size, role, created_at)
-                   VALUES ($1, 'runs/r2/output/b.csv', 'later-hash', 1, 'step_output', $2)`,
+            text: `INSERT INTO cortex_artifacts (analysis_id, path, hash, size, role, source_step, source_run, created_at)
+                   VALUES ($1, 'runs/r2/output/b.csv', 'later-hash', 1, 'step_output', 's1', 'r2', $2)`,
             values: [analysisId, new Date().toISOString()],
         });
 

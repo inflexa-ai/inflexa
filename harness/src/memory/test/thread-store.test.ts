@@ -9,6 +9,11 @@ import { createToolOutputStore } from "../../state/tool-outputs.js";
 import { createThreadStore, type ThreadStore, type ThreadType } from "../thread-store.js";
 import { createThreadHistory } from "../thread-history.js";
 import { presentAt, presentFind } from "../../lib/present.js";
+import { upsertAnalysis } from "../../state/analyses.js";
+import { upsertArtifacts, upsertSessionArtifact } from "../../state/artifacts.js";
+import { createReportSessionStateStore } from "../../state/report-session-state.js";
+import { createReportVersionStore } from "../../state/report-versions.js";
+import { citedSnapshot, validDocument, validDraftDocument } from "../../state/test/__fixtures__/report-docs.js";
 
 const ANALYSIS_A = "analysis-a";
 const ANALYSIS_B = "analysis-b";
@@ -585,7 +590,10 @@ describe("listRecentThreads", () => {
         expect(threads.map((t) => t.threadId)).toEqual(["a-late", "b-mid"]);
         const listed = (await store.listThreads({ analysisId: ANALYSIS_A }))._unsafeUnwrap().threads.find((t) => t.threadId === "a-late");
         if (listed === undefined) throw new Error("the listed thread is absent");
-        expect(threads[0]).toEqual(listed);
+        // Only the listing of one analysis reads the page state of a report.
+        const { reportPage, ...fields } = listed;
+        expect(reportPage).toBeNull();
+        expect(threads[0]).toEqual(fields);
     });
 
     it("breaks a tie of the update time with the thread id, ascending", async () => {
@@ -1336,5 +1344,244 @@ describe("purgeThread across a subtree", () => {
             expect(await keptCount(`to_${threadId}`)).toBe(1);
             expect(await messageIdCount(threadId)).toBe(2);
         }
+    });
+});
+
+describe("listThreads gives the page state of each report", () => {
+    const reports = () => createReportVersionStore({ pool });
+    const sessions = () => createReportSessionStateStore({ pool });
+
+    async function seedReport(threadId: string): Promise<void> {
+        (await store.createThread({ userId: "u-1", threadId, analysisId: ANALYSIS_A, type: "report" }))._unsafeUnwrap();
+    }
+
+    beforeEach(async () => {
+        (await upsertAnalysis(pool, ANALYSIS_A, null))._unsafeUnwrap();
+    });
+
+    it("gives none, draft, none for a pin with no draft, recorded, and null for a conversation", async () => {
+        (await store.createThread({ userId: "u-1", threadId: "conv", analysisId: ANALYSIS_A }))._unsafeUnwrap();
+        await seedReport("r-none");
+        await seedReport("r-draft");
+        await seedReport("r-pinned");
+        await seedReport("r-recorded");
+        (await sessions().writeSnapshot({ threadId: "r-draft", analysisId: ANALYSIS_A, snapshot: citedSnapshot }))._unsafeUnwrap();
+        expect((await sessions().persistDocument({ threadId: "r-draft", document: validDraftDocument, expected: null }))._unsafeUnwrap()).toBe("persisted");
+        (await sessions().writeSnapshot({ threadId: "r-pinned", analysisId: ANALYSIS_A, snapshot: citedSnapshot }))._unsafeUnwrap();
+        (await sessions().writeSnapshot({ threadId: "r-recorded", analysisId: ANALYSIS_A, snapshot: citedSnapshot }))._unsafeUnwrap();
+        expect((await sessions().persistDocument({ threadId: "r-recorded", document: validDraftDocument, expected: null }))._unsafeUnwrap()).toBe("persisted");
+        const version = (
+            await reports().record({
+                document: validDocument,
+                snapshot: citedSnapshot,
+                analysisId: ANALYSIS_A,
+                threadId: "r-recorded",
+                parentThreadId: null,
+                parentSeq: null,
+            })
+        )._unsafeUnwrap();
+        const recorded = (await reports().getThreadVersion("r-recorded"))._unsafeUnwrap();
+        if (recorded === null) throw new Error("the version of r-recorded is absent");
+
+        const page = (await store.listThreads({ analysisId: ANALYSIS_A }))._unsafeUnwrap();
+        const stateOf = (threadId: string) => presentFind(page.threads, (thread) => thread.threadId === threadId).reportPage;
+
+        expect(stateOf("conv")).toBeNull();
+        expect(stateOf("r-none")).toEqual({ state: "none" });
+        expect(stateOf("r-draft")).toEqual({ state: "draft" });
+        expect(stateOf("r-pinned")).toEqual({ state: "none" });
+        // A recorded report keeps its draft row, and the version wins over it.
+        expect(stateOf("r-recorded")).toEqual({ state: "recorded", versionId: version.versionId, recordedAt: recorded.createdAt });
+        const reportsOnly = (await store.listThreads({ analysisId: ANALYSIS_A, type: "report" }))._unsafeUnwrap();
+        expect(reportsOnly.threads.map((thread) => [thread.threadId, thread.reportPage?.state])).toEqual(
+            page.threads.filter((thread) => thread.threadType === "report").map((thread) => [thread.threadId, thread.reportPage?.state]),
+        );
+    });
+
+    it("keeps the version id and gives the time of the newest record when a record replaces the version", async () => {
+        await seedReport("r-amended");
+        const first = (
+            await reports().record({
+                document: validDocument,
+                snapshot: citedSnapshot,
+                analysisId: ANALYSIS_A,
+                threadId: "r-amended",
+                parentThreadId: null,
+                parentSeq: null,
+            })
+        )._unsafeUnwrap();
+        // The first record lands at a fixed past time, thus the second record has a time that differs at any clock resolution.
+        const past = new Date("2026-01-01T00:00:00.000Z");
+        await pool.query("UPDATE cortex_report_versions SET recorded_at = $2 WHERE thread_id = $1", ["r-amended", past]);
+        const before = (await store.listThreads({ analysisId: ANALYSIS_A, type: "report" }))._unsafeUnwrap().threads[0]?.reportPage;
+        expect(before).toEqual({ state: "recorded", versionId: first.versionId, recordedAt: past });
+
+        (
+            await reports().record({
+                document: validDocument,
+                snapshot: citedSnapshot,
+                analysisId: ANALYSIS_A,
+                threadId: "r-amended",
+                parentThreadId: null,
+                parentSeq: null,
+            })
+        )._unsafeUnwrap();
+
+        const after = (await store.listThreads({ analysisId: ANALYSIS_A, type: "report" }))._unsafeUnwrap().threads[0]?.reportPage;
+        if (after?.state !== "recorded") throw new Error("the report is not recorded");
+        expect(after.versionId).toBe(first.versionId);
+        expect(after.recordedAt.getTime()).toBeGreaterThan(past.getTime());
+    });
+
+    it("gives the creation time of a version that no record stamped", async () => {
+        await seedReport("r-old");
+        (
+            await reports().record({
+                document: validDocument,
+                snapshot: citedSnapshot,
+                analysisId: ANALYSIS_A,
+                threadId: "r-old",
+                parentThreadId: null,
+                parentSeq: null,
+            })
+        )._unsafeUnwrap();
+        await pool.query("UPDATE cortex_report_versions SET recorded_at = NULL WHERE thread_id = 'r-old'");
+        const version = (await reports().getThreadVersion("r-old"))._unsafeUnwrap();
+
+        const page = (await store.listThreads({ analysisId: ANALYSIS_A, type: "report" }))._unsafeUnwrap();
+
+        expect(page.threads[0]?.reportPage).toMatchObject({ state: "recorded", recordedAt: version?.createdAt });
+    });
+
+    it("keeps the order of the listing, newest-updated first", async () => {
+        await seedReport("r-1");
+        await seedReport("r-2");
+        await seedReport("r-3");
+        (await sessions().writeSnapshot({ threadId: "r-1", analysisId: ANALYSIS_A, snapshot: citedSnapshot }))._unsafeUnwrap();
+        (
+            await reports().record({
+                document: validDocument,
+                snapshot: citedSnapshot,
+                analysisId: ANALYSIS_A,
+                threadId: "r-2",
+                parentThreadId: null,
+                parentSeq: null,
+            })
+        )._unsafeUnwrap();
+        (await store.updateTitle("r-1", "touched"))._unsafeUnwrap();
+
+        const page = (await store.listThreads({ analysisId: ANALYSIS_A, type: "report" }))._unsafeUnwrap();
+
+        expect(page.threads.map((thread) => thread.threadId)).toEqual(["r-1", "r-3", "r-2"]);
+    });
+
+    it("sends two statements for a page of 50 reports, the same as for 50 conversations", async () => {
+        for (let i = 0; i < 50; i++) {
+            await seedReport(`r-${i}`);
+            (await store.createThread({ userId: "u-1", threadId: `c-${i}`, analysisId: ANALYSIS_A }))._unsafeUnwrap();
+            if (i % 2 === 0) (await sessions().writeSnapshot({ threadId: `r-${i}`, analysisId: ANALYSIS_A, snapshot: citedSnapshot }))._unsafeUnwrap();
+        }
+        const counted = countingQuerier(pool);
+        const countingPool = { ...counted.querier, connect: () => pool.connect() };
+        const countingStore = createThreadStore(countingPool);
+
+        const reportPage = (await countingStore.listThreads({ analysisId: ANALYSIS_A, type: "report", perPage: 50 }))._unsafeUnwrap();
+        const reportCalls = counted.calls();
+        (await countingStore.listThreads({ analysisId: ANALYSIS_A, type: "conversation", perPage: 50 }))._unsafeUnwrap();
+
+        expect(reportPage.threads).toHaveLength(50);
+        expect(reportCalls).toBe(2);
+        expect(counted.calls() - reportCalls).toBe(2);
+    });
+});
+
+describe("purgeThread gives the analysis each ledger row that the subtree owns", () => {
+    type OwnedRow = { path: string; role: string; owner_kind: string; owner_id: string | null; source_run: string | null };
+
+    async function sessionRows(): Promise<OwnedRow[]> {
+        const { rows } = await pool.query<OwnedRow>(
+            "SELECT path, role, owner_kind, owner_id, source_run FROM cortex_artifacts WHERE analysis_id = $1 ORDER BY path",
+            [ANALYSIS_A],
+        );
+        return rows;
+    }
+
+    async function seedSubtree(): Promise<void> {
+        (await upsertAnalysis(pool, ANALYSIS_A, null))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "c-1", analysisId: ANALYSIS_A }))._unsafeUnwrap();
+        (
+            await store.createThread({ userId: "u-1", threadId: "r-1", analysisId: ANALYSIS_A, type: "report", parentThreadId: "c-1", parentSeq: 0 })
+        )._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "c-2", analysisId: ANALYSIS_A }))._unsafeUnwrap();
+        for (const [threadId, path] of [
+            ["c-1", "conversation-sessions/c-1/scripts/a.js"],
+            ["c-1", "notes/summary.md"],
+            ["r-1", "report-sessions/r-1/derived/by_group.csv"],
+            ["c-2", "conversation-sessions/c-2/scripts/b.js"],
+        ] as const) {
+            (
+                await upsertSessionArtifact(pool, { analysisId: ANALYSIS_A, path, hash: `sha256:${threadId}`, size: 1, owner: { kind: "thread", threadId } })
+            )._unsafeUnwrap();
+        }
+        (
+            await upsertSessionArtifact(pool, { analysisId: ANALYSIS_A, path: "notes/shared.md", hash: "sha256:a", size: 1, owner: { kind: "analysis" } })
+        )._unsafeUnwrap();
+        (
+            await upsertArtifacts(pool, [
+                {
+                    resourceId: ANALYSIS_A,
+                    path: "runs/r/s/output/x.csv",
+                    hash: "sha256:x",
+                    size: 1,
+                    role: "step_output",
+                    sourceStep: "s",
+                    sourceRun: "r",
+                    fileType: null,
+                    template: null,
+                },
+            ])
+        )._unsafeUnwrap();
+    }
+
+    it("keeps each row of an erased thread with the analysis as its owner, and keeps the others", async () => {
+        await seedSubtree();
+
+        (await store.purgeThread("c-1"))._unsafeUnwrap();
+
+        expect(await sessionRows()).toEqual([
+            { path: "conversation-sessions/c-1/scripts/a.js", role: "step_output", owner_kind: "analysis", owner_id: null, source_run: null },
+            { path: "conversation-sessions/c-2/scripts/b.js", role: "step_output", owner_kind: "thread", owner_id: "c-2", source_run: null },
+            { path: "notes/shared.md", role: "step_output", owner_kind: "analysis", owner_id: null, source_run: null },
+            { path: "notes/summary.md", role: "step_output", owner_kind: "analysis", owner_id: null, source_run: null },
+            { path: "report-sessions/r-1/derived/by_group.csv", role: "step_output", owner_kind: "analysis", owner_id: null, source_run: null },
+            { path: "runs/r/s/output/x.csv", role: "step_output", owner_kind: "run", owner_id: null, source_run: "r" },
+        ]);
+    });
+
+    it("gives the analysis a thread row that a replica of a release with no owner column gave a run", async () => {
+        await seedSubtree();
+        const path = "report-sessions/r-1/derived/taken.csv";
+        await pool.query(
+            `INSERT INTO cortex_artifacts (analysis_id, path, hash, size, role, source_step, source_run, owner_kind, owner_id, created_at)
+             VALUES ($1, $2, 'sha256:old', 3, 'step_output', 's', 'r', 'thread', 'r-1', '2026-10-01T00:00:00.000Z')`,
+            [ANALYSIS_A, path],
+        );
+
+        (await store.purgeThread("c-1"))._unsafeUnwrap();
+
+        expect((await sessionRows()).filter((row) => row.path === path)).toEqual([
+            { path, role: "step_output", owner_kind: "analysis", owner_id: null, source_run: "r" },
+        ]);
+    });
+
+    it("keeps each session row when the purge fails partway", async () => {
+        await seedSubtree();
+        const before = await sessionRows();
+        await pool.query(`CREATE FUNCTION boom() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'simulated delete failure'; END; $$ LANGUAGE plpgsql`);
+        await pool.query("CREATE TRIGGER boom_trg BEFORE DELETE ON cortex_analysis_threads FOR EACH ROW EXECUTE FUNCTION boom()");
+
+        expect((await store.purgeThread("c-1"))._unsafeUnwrapErr()).toMatchObject({ op: "thread-store.purgeThread.thread" });
+
+        expect(await sessionRows()).toEqual(before);
     });
 });

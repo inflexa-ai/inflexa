@@ -207,8 +207,9 @@ export type ConversationAgentDeps = EnvironmentStorePaths & {
      */
     readonly provenance?: ProvenanceSeam;
     /**
-     * The host copy of each file that the agent writes: a derived file or a script of `run_script`, owned by the
-     * thread, and a `write_file` or `edit_file` write, owned by the analysis. See `SyncSessionFile`.
+     * The notice of each file that the agent writes: a derived file or a script of `run_script`, owned by the thread,
+     * and a `write_file` or `edit_file` write, owned by the analysis. In the assembled runtime it writes the ledger row,
+     * then it gives the host copy. See `SyncSessionFile` and `withSessionLedger`.
      */
     readonly syncSessionFile?: SyncSessionFile;
     /**

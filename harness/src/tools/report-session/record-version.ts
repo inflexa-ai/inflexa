@@ -48,6 +48,8 @@ import { finishDraft, type FinishGap, type SessionDerivation } from "../../repor
 import { computeDraftHash } from "../../report-model/draft-hash.js";
 import type { ReferenceResolver } from "../../report-model/reference-resolver.js";
 import { validateReport, type ResolutionFailure, type SchemaIssue } from "../../report-model/validate.js";
+import { deleteSessionArtifacts } from "../../state/artifacts.js";
+import type { Querier } from "../../state/db.js";
 import type { RecordVersionError, ReportVersionStore } from "../../state/report-versions.js";
 import { reportSessionDerivedDir, resolveWorkspacePath, type ResolveWorkspaceRoot } from "../../workspace/paths.js";
 import { defineTool, type Tool, type ToolError } from "../define-tool.js";
@@ -99,6 +101,8 @@ export type RecordVersionToolDeps = {
     readonly store: ReportVersionStore;
     readonly threads: Pick<ThreadStore, "getThread">;
     readonly resolveWorkspaceRoot: ResolveWorkspaceRoot;
+    /** The artifact ledger, where the prune deletes the row of each derived table that it removes. */
+    readonly pool: Querier;
     readonly makeResolver?: (scope: { analysisId: string; identity: Identity; auth: AuthContext }) => Promise<ReferenceResolver>;
     /** The provenance seam; an unbound session emit emits nothing and the record runs the same. */
     readonly provenance?: ProvenanceSeam;
@@ -138,6 +142,7 @@ function describeRecordFailure(error: RecordVersionError): string {
  * the root, because both builders throw and a throw here would read as a failure of a call that succeeded.
  */
 async function pruneUnusedDerivations(args: {
+    readonly pool: Querier;
     readonly resolveWorkspaceRoot: ResolveWorkspaceRoot;
     readonly analysisId: string;
     readonly threadId: string;
@@ -168,6 +173,7 @@ async function pruneUnusedDerivations(args: {
         return;
     }
 
+    const gone: string[] = [];
     for (const record of unused) {
         const resolved = resolveWorkspacePath({ workspaceRoot: root, analysisId: args.analysisId, path: record.outputPath });
         if (resolved.kind !== "ok" || !resolved.absolute.startsWith(derivedDir + sep)) {
@@ -182,7 +188,17 @@ async function pruneUnusedDerivations(args: {
         const removed = await tryFsWrite("record.rm", () => rm(resolved.absolute, { force: true }), { path: resolved.absolute });
         if (removed.isErr()) {
             args.logger.warn("an unused derivation did not go", { path: resolved.absolute, detail: describeFsError(removed.error) });
+            continue;
         }
+        gone.push(record.outputPath);
+    }
+    const forgotten = await deleteSessionArtifacts(args.pool, args.analysisId, gone);
+    if (forgotten.isErr()) {
+        args.logger.warn("the ledger rows of the pruned derivations did not go", {
+            threadId: args.threadId,
+            paths: gone,
+            ...args.logger.errorFields(forgotten.error.cause),
+        });
     }
 }
 
@@ -293,6 +309,7 @@ export function createRecordVersionTool(deps: RecordVersionToolDeps): Tool<Recor
                 // decides nothing about the outcome. It runs on each record, thus an output that an amend
                 // unbound goes at the next record.
                 await pruneUnusedDerivations({
+                    pool: deps.pool,
                     resolveWorkspaceRoot: deps.resolveWorkspaceRoot,
                     analysisId,
                     threadId,

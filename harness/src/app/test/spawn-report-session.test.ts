@@ -7,7 +7,7 @@ import { createThreadHistory } from "../../memory/thread-history.js";
 import { createThreadStore, type ThreadStore } from "../../memory/thread-store.js";
 import { createWorkingMemory, type WorkingMemoryStore } from "../../memory/working-memory.js";
 import { upsertAnalysis } from "../../state/analyses.js";
-import { upsertArtifact, type RegisterArtifactInput } from "../../state/artifacts.js";
+import { upsertArtifacts, type RegisterArtifactInput } from "../../state/artifacts.js";
 import type { SessionProvenanceEvent } from "../../provenance/seam.js";
 import { reportSessionSeeds } from "../__fixtures__/report-session-seeds.js";
 import { createReportSessionRuntime } from "../report-session-runtime.js";
@@ -99,7 +99,7 @@ async function seedAnalysisRow(analysisId: string): Promise<void> {
 
 /** One artifact of the ledger, which the pin reads into the snapshot. */
 function artifact(analysisId: string, path: string, hash: string): RegisterArtifactInput {
-    return { resourceId: analysisId, path, hash, size: 128, role: "step_output", fileType: "output" };
+    return { resourceId: analysisId, path, hash, size: 128, role: "step_output", fileType: "output", sourceRun: "r1", sourceStep: "s1" };
 }
 
 /**
@@ -441,7 +441,7 @@ describe("spawnReportSession pin", () => {
     it("pins the snapshot of the child before any turn of the child runs", async () => {
         await seedAnalysisRow(ANALYSIS_A);
         await seedConversation("p1", ANALYSIS_A, "Parent");
-        (await upsertArtifact(pool, artifact(ANALYSIS_A, EARLY, "sha256:aaa")))._unsafeUnwrap();
+        (await upsertArtifacts(pool, [artifact(ANALYSIS_A, EARLY, "sha256:aaa")]))._unsafeUnwrap();
 
         const child = (await pinningSpawn().spawnReportSession("p1", BRIEF, undefined, "u-1"))._unsafeUnwrap();
 
@@ -453,11 +453,11 @@ describe("spawnReportSession pin", () => {
     it("keeps an artifact that lands after the spawn out of the stored snapshot", async () => {
         await seedAnalysisRow(ANALYSIS_A);
         await seedConversation("p1", ANALYSIS_A, "Parent");
-        (await upsertArtifact(pool, artifact(ANALYSIS_A, EARLY, "sha256:aaa")))._unsafeUnwrap();
+        (await upsertArtifacts(pool, [artifact(ANALYSIS_A, EARLY, "sha256:aaa")]))._unsafeUnwrap();
         const child = (await pinningSpawn().spawnReportSession("p1", BRIEF, undefined, "u-1"))._unsafeUnwrap();
 
         // A run registers an artifact between the spawn and the first turn.
-        (await upsertArtifact(pool, artifact(ANALYSIS_A, LATE, "sha256:bbb")))._unsafeUnwrap();
+        (await upsertArtifacts(pool, [artifact(ANALYSIS_A, LATE, "sha256:bbb")]))._unsafeUnwrap();
         // The first turn anchors again. The operation is idempotent, thus it reads
         // the stored snapshot and it pins nothing.
         const firstTurn = await createReportSessionRuntime({ pool }).ensureSessionState(child.threadId);
@@ -471,7 +471,7 @@ describe("spawnReportSession pin", () => {
     it("keeps the child when the pin fails, and the next call pins", async () => {
         await seedAnalysisRow(ANALYSIS_A);
         await seedConversation("p1", ANALYSIS_A, "Parent");
-        (await upsertArtifact(pool, artifact(ANALYSIS_A, EARLY, "sha256:aaa")))._unsafeUnwrap();
+        (await upsertArtifacts(pool, [artifact(ANALYSIS_A, EARLY, "sha256:aaa")]))._unsafeUnwrap();
         // The anchor operation fails the same way a transient store fault fails it.
         const failing = createReportSessionSpawn({
             pool,

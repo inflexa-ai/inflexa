@@ -13,6 +13,7 @@ import type { ReportSnapshot } from "../../../report-model/reference-resolver.js
 import type { AppendDerivationOutcome, DerivationRecord } from "../../../state/report-session-state.js";
 import { createWorkspaceFilesystem } from "../../../workspace/filesystem.js";
 import { reportSessionDerivedDir } from "../../../workspace/paths.js";
+import type { SessionFileWrite, SyncSessionFile } from "../../../workspace/session-files.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import type { Tool, ToolContext } from "../../define-tool.js";
 import type { ReportSessionStateGateway, SessionStateLoad } from "../../report-authoring/authoring-tools.js";
@@ -49,7 +50,7 @@ function gateway(): ReportSessionStateGateway {
     };
 }
 
-function tools(): Tool[] {
+function tools(syncSessionFile?: SyncSessionFile): Tool[] {
     const resolveWorkspaceRoot = (): Promise<string> => Promise.resolve(root);
     return createReportScriptTools({
         gateway: gateway(),
@@ -63,6 +64,7 @@ function tools(): Tool[] {
             },
         },
         provenance: { emitSessionEvent: (event) => events.push(event) },
+        syncSessionFile,
     });
 }
 
@@ -121,6 +123,38 @@ describe("the script tools of a report session", () => {
         expect(again).toMatchObject({ ok: true, value: { path: `${reportSessionDerivedDir(THREAD)}/by_group.csv` } });
         expect(records).toHaveLength(1);
         expect(events).toHaveLength(2);
+    });
+
+    test("a rerun of the call gives the notice of the table again, because the notice of the first call can be lost", async () => {
+        await run(derive);
+        const notices: SessionFileWrite[] = [];
+        const sync: SyncSessionFile = (write) => {
+            notices.push(write);
+            return okAsync(undefined);
+        };
+
+        const again = (await createRunScriptTool(tools(sync)).execute({ code: derive }, ctx()))._unsafeUnwrap();
+
+        const outputPath = `${reportSessionDerivedDir(THREAD)}/by_group.csv`;
+        expect(again).toMatchObject({ ok: true, value: { path: outputPath } });
+        expect(notices).toMatchObject([
+            { owner: { kind: "thread", threadId: THREAD }, path: outputPath, hash: records[0]?.outputHash, size: Buffer.byteLength("group,n\na,5\nb,5\n") },
+        ]);
+    });
+
+    test("a rerun of the call whose rows differ from the record gives no notice, because the file holds the recorded bytes", async () => {
+        await run(derive);
+        const notices: SessionFileWrite[] = [];
+        const sync: SyncSessionFile = (write) => {
+            notices.push(write);
+            return okAsync(undefined);
+        };
+        const other = `await tools.read_table({ path: "${PINNED}" }); return await tools.write_derived({ name: "by_group.csv", rows: [{ group: "c", n: 1 }], inputs: ["${PINNED}"] });`;
+
+        const again = (await createRunScriptTool(tools(sync)).execute({ code: other }, ctx()))._unsafeUnwrap();
+
+        expect(again).toMatchObject({ ok: true, value: { path: `${reportSessionDerivedDir(THREAD)}/by_group.csv` } });
+        expect(notices).toEqual([]);
     });
 
     test("a name that the session holds is refused for a different call", async () => {
