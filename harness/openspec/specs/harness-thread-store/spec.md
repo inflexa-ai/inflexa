@@ -526,7 +526,8 @@ A versioned migration MUST give an owner to each thread that has none, and then 
 3. the person of its active turn
 4. the person of the newest run of its analysis
 5. the person of the data profile of its analysis
-6. else `unowned`, a user id of no person, thus nobody writes into the thread again.
+
+If no source names a person for a thread, the migration MUST stop with an error that names such threads, and it MUST NOT set `NOT NULL`.
 
 #### Scenario: A thread keeps the user of its first make
 

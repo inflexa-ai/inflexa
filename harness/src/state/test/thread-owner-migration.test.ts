@@ -3,7 +3,7 @@ import { Kysely, PostgresDialect } from "kysely";
 import type { Pool } from "pg";
 
 import { withSchema } from "../../__tests__/setup/postgres.js";
-import { giveEachThreadAnOwner, UNOWNED_THREAD_USER } from "../migrations/20261209120000_give_each_thread_an_owner.js";
+import { giveEachThreadAnOwner } from "../migrations/20261209120000_give_each_thread_an_owner.js";
 
 let pool: Pool;
 let drop: () => Promise<void>;
@@ -32,7 +32,7 @@ async function ownerOf(threadId: string): Promise<string | null | undefined> {
 }
 
 describe("the migration that gives each thread an owner", () => {
-    it("takes the author of the first user message, then the owner of the parent, then the person of the active turn, then no person", async () => {
+    it("takes the author of the first user message, then the owner of the parent, then the person of the active turn", async () => {
         await thread("chat");
         await pool.query(
             `INSERT INTO messages (thread_id, seq, role, content_jsonb, tokens, author) VALUES
@@ -41,7 +41,6 @@ describe("the migration that gives each thread an owner", () => {
         await thread("report", "chat");
         await thread("child-of-report", "report");
         await thread("busy", null, "u-busy");
-        await thread("orphan");
 
         const db = new Kysely<unknown>({ dialect: new PostgresDialect({ pool: { connect: () => pool.connect(), end: () => Promise.resolve(), options: pool.options } }) });
         try {
@@ -54,7 +53,19 @@ describe("the migration that gives each thread an owner", () => {
         expect(await ownerOf("report")).toBe("u-first");
         expect(await ownerOf("child-of-report")).toBe("u-first");
         expect(await ownerOf("busy")).toBe("u-busy");
-        expect(await ownerOf("orphan")).toBe(UNOWNED_THREAD_USER);
         await expect(pool.query("INSERT INTO cortex_analysis_threads (thread_id, analysis_id) VALUES ('new', 'a1')")).rejects.toThrow("user_id");
+    });
+
+    it("stops with the id of each thread that no source names, and leaves the column nullable", async () => {
+        await thread("orphan");
+
+        const db = new Kysely<unknown>({ dialect: new PostgresDialect({ pool: { connect: () => pool.connect(), end: () => Promise.resolve(), options: pool.options } }) });
+        try {
+            await expect(giveEachThreadAnOwner.up(db)).rejects.toThrow("1 threads have no source that names an owner: orphan.");
+        } finally {
+            await db.destroy();
+        }
+
+        expect(await ownerOf("orphan")).toBeNull();
     });
 });

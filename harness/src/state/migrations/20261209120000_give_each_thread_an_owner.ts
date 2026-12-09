@@ -9,7 +9,8 @@
  * 3. the person of its active turn
  * 4. the person of the newest run of its analysis
  * 5. the person of the data profile of its analysis
- * 6. else `unowned`, a user id of no person, thus nobody writes into the thread again, and each person still reads it.
+ *
+ * A thread that no source names stops the migration with the ids of such threads, because no owner is correct for it.
  */
 
 import { sql } from "kysely";
@@ -18,7 +19,8 @@ import type { Migration } from "kysely/migration";
 /** The most levels of parent threads that the backfill walks. A chain of threads is never deeper. */
 const MAX_PARENT_LEVELS = 32;
 
-export const UNOWNED_THREAD_USER = "unowned";
+/** The most thread ids that the failure names. */
+const MAX_NAMED_THREADS = 50;
 
 export const giveEachThreadAnOwner: Migration = {
     async up(db) {
@@ -41,7 +43,13 @@ export const giveEachThreadAnOwner: Migration = {
         await sql`UPDATE cortex_analysis_threads t SET user_id = s.data_profile_user_id
             FROM cortex_analysis_state s
            WHERE t.user_id IS NULL AND s.analysis_id = t.analysis_id AND s.data_profile_user_id IS NOT NULL`.execute(db);
-        await sql`UPDATE cortex_analysis_threads SET user_id = ${UNOWNED_THREAD_USER} WHERE user_id IS NULL`.execute(db);
+        const ownerless = await sql<{ thread_id: string; total: string }>`SELECT thread_id, count(*) OVER () AS total
+            FROM cortex_analysis_threads WHERE user_id IS NULL ORDER BY thread_id LIMIT ${MAX_NAMED_THREADS}`.execute(db);
+        const first = ownerless.rows[0];
+        if (first !== undefined) {
+            const ids = ownerless.rows.map((row) => row.thread_id).join(", ");
+            throw new Error(`${first.total} threads have no source that names an owner: ${ids}. Give each of them a user_id, then run the migration again.`);
+        }
         await sql`ALTER TABLE cortex_analysis_threads ALTER COLUMN user_id SET NOT NULL`.execute(db);
     },
 };
