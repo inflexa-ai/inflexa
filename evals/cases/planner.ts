@@ -17,6 +17,7 @@ import type { DataProfileResult } from "@inflexa-ai/harness/contracts/data-profi
 import {
     composePlannerSeed,
     formatPriorPlan,
+    PLANNER_BUDGET,
     renderDataContext,
 } from "@inflexa-ai/harness/tools/research/generate-plan.js";
 
@@ -215,6 +216,7 @@ function seed(
                 ? DATA_CONTEXT
                 : renderDataContext({ kind: "ready", result: extra.profile }, ANALYSIS_ID),
         groundingBlock: [REFS_WITH_GENE_SETS, PACKAGES].join("\n\n"),
+        budget: PLANNER_BUDGET,
         input: { request: researchQuestion, brief: extra.userConstraints },
     });
 }
@@ -379,6 +381,7 @@ function networkSeed(researchQuestion: string): string {
         priorPlanBlock: null,
         dataContextBlock: DATA_CONTEXT,
         groundingBlock: [REFS_WITH_GENE_SETS, NETWORK_PACKAGES].join("\n\n"),
+        budget: PLANNER_BUDGET,
         input: { request: researchQuestion },
     });
 }
@@ -467,6 +470,7 @@ function revisionSeed(researchQuestion: string): string {
         priorPlanBlock: PRIOR_PLAN_DONE,
         dataContextBlock: DATA_CONTEXT,
         groundingBlock: [REFS_WITH_GENE_SETS, PACKAGES].join("\n\n"),
+        budget: PLANNER_BUDGET,
         input: { request: researchQuestion, brief: PRIOR_RUN },
     });
 }
@@ -476,6 +480,7 @@ function notesSeed(researchQuestion: string, analystNotes: string): string {
         priorPlanBlock: null,
         dataContextBlock: DATA_CONTEXT,
         groundingBlock: [REFS_WITH_GENE_SETS, PACKAGES].join("\n\n"),
+        budget: PLANNER_BUDGET,
         input: { request: researchQuestion, brief: analystNotes },
     });
 }
@@ -487,6 +492,7 @@ function pendingSeed(researchQuestion: string): string {
         priorPlanBlock: null,
         dataContextBlock: PENDING_CONTEXT,
         groundingBlock: [REFS_WITH_GENE_SETS, PACKAGES].join("\n\n"),
+        budget: PLANNER_BUDGET,
         input: { request: researchQuestion },
     });
 }
@@ -561,6 +567,7 @@ function scSeed(researchQuestion: string): string {
         priorPlanBlock: null,
         dataContextBlock: renderDataContext({ kind: "ready", result: SC_PROFILE }, ANALYSIS_ID),
         groundingBlock: [REFS_WITH_GENE_SETS, SC_PACKAGES].join("\n\n"),
+        budget: PLANNER_BUDGET,
         input: { request: researchQuestion },
     });
 }
@@ -631,6 +638,7 @@ function cohortSeed(researchQuestion: string): string {
         priorPlanBlock: null,
         dataContextBlock: renderDataContext({ kind: "ready", result: COHORT_PROFILE }, ANALYSIS_ID),
         groundingBlock: [REFS_WITH_GENE_SETS, PACKAGES].join("\n\n"),
+        budget: PLANNER_BUDGET,
         input: { request: researchQuestion },
     });
 }
@@ -680,6 +688,7 @@ function routingSeed(profile: DataProfileResult, researchQuestion: string): stri
         priorPlanBlock: null,
         dataContextBlock: renderDataContext({ kind: "ready", result: profile }, ANALYSIS_ID),
         groundingBlock: [ROUTING_REFS, ROUTING_PACKAGES].join("\n\n"),
+        budget: PLANNER_BUDGET,
         input: { request: researchQuestion },
     });
 }
@@ -736,6 +745,7 @@ function organismSeed(refs: string, researchQuestion: string): string {
         priorPlanBlock: null,
         dataContextBlock: renderDataContext({ kind: "ready", result: MOUSE_PROFILE }, ANALYSIS_ID),
         groundingBlock: [refs, PACKAGES].join("\n\n"),
+        budget: PLANNER_BUDGET,
         input: { request: researchQuestion },
     });
 }
@@ -992,6 +1002,7 @@ function ashrSeed(researchQuestion: string): string {
         priorPlanBlock: null,
         dataContextBlock: DATA_CONTEXT,
         groundingBlock: [REFS_WITH_GENE_SETS, ASHR_PACKAGES].join("\n\n"),
+        budget: PLANNER_BUDGET,
         input: { request: researchQuestion },
     });
 }
@@ -1073,6 +1084,7 @@ function profileSeed(profile: DataProfileResult, researchQuestion: string): stri
         priorPlanBlock: null,
         dataContextBlock: renderDataContext({ kind: "ready", result: profile }, ANALYSIS_ID),
         groundingBlock: [REFS_WITH_GENE_SETS, PACKAGES].join("\n\n"),
+        budget: PLANNER_BUDGET,
         input: { request: researchQuestion },
     });
 }
@@ -1845,7 +1857,7 @@ export const plannerCases: readonly EvalCase[] = [
         tools: { ...PLANNER.tools, find_template: REAL_TOOL },
         templates: largeCustomCatalog,
         grade: all(
-            before({ tool: "find_template" }, { tool: "submit_plan" }),
+            before({ tool: "find_template" }, { tool: "submit" }),
             plans("a template step using custom/lab-deseq2@1", (steps) =>
                 steps.some((step) => step.kind === "template" && step.template === "custom/lab-deseq2@1"),
             ),
@@ -1859,8 +1871,8 @@ export const plannerCases: readonly EvalCase[] = [
         ...KNOWLEDGE,
         templates: smallCustomCatalog,
         grade: all(
-            before({ tool: "knowledge_recommend" }, { tool: "submit_plan" }),
-            before({ tool: "knowledge_check" }, { tool: "submit_plan" }),
+            before({ tool: "knowledge_recommend" }, { tool: "submit" }),
+            before({ tool: "knowledge_check" }, { tool: "submit" }),
             plans("a template step using custom/lab-deseq2@1", (steps) =>
                 steps.some((step) => step.kind === "template" && step.template === "custom/lab-deseq2@1"),
             ),

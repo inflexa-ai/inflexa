@@ -1463,6 +1463,9 @@ export function composePlannerSeed(parts: {
 /** The limits of one planner run. The loop enforces each one, thus the seed states them. */
 export type PlannerBudget = { readonly maxRequests: number; readonly timeoutMs: number; readonly guard: CallGuardPolicy };
 
+/** The limits of one planner run before a slow provider raises the time limit. */
+export const PLANNER_BUDGET: PlannerBudget = { maxRequests: PLANNER_MAX_ITERATIONS, timeoutMs: PLAN_TIMEOUT_MS, guard: DEFAULT_CALL_GUARD };
+
 function renderPlannerBudget({ maxRequests, timeoutMs, guard }: PlannerBudget): string {
     return [
         "## Budget",
@@ -1660,11 +1663,7 @@ export function createPlannerRole(deps: GeneratePlanDeps, registerSubAgent: SubA
                     priorPlanBlock,
                     dataContextBlock,
                     groundingBlock,
-                    budget: {
-                        maxRequests: PLANNER_MAX_ITERATIONS,
-                        timeoutMs: effectiveDeadlineMs(deps.conversation.provider, PLAN_TIMEOUT_MS),
-                        guard: DEFAULT_CALL_GUARD,
-                    },
+                    budget: { ...PLANNER_BUDGET, timeoutMs: effectiveDeadlineMs(deps.conversation.provider, PLAN_TIMEOUT_MS) },
                     input: { request: input.request ?? priorRequest ?? "", brief: input.brief },
                 });
                 return {

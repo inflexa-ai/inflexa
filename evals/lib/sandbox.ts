@@ -8,7 +8,7 @@
  */
 
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, relative } from "node:path";
+import { basename, dirname, join, posix, relative } from "node:path";
 
 import { okAsync } from "neverthrow";
 import { z } from "zod";
@@ -277,27 +277,54 @@ function fold(name: string): string {
     return name.toLowerCase().replaceAll("_", "-").replaceAll(".", "-");
 }
 
-/**
- * What an inline `python -c` or `Rscript -e` prints when its imports resolve. An eval cannot compute the output of
- * model code, and an empty output reads as a broken sandbox, thus the run says what it is.
- */
-const INLINE_NOTE =
-    "[eval] The inline code ran with exit code 0. This eval scripts the sandbox and cannot run model code, thus nothing that the code computes is printed. " +
-    "The sandbox works: another probe gives the same note.";
+/** The extensions of the files that a code run leaves as placeholders. */
+const OUTPUT_FILE = /\.(csv|tsv|txt|json|parquet|h5ad|h5|rds|rda|xlsx|png|pdf|svg|html|md|gmt|bed)(\.gz)?$/i;
 
-/** What a script run prints when no rule of the case answers it. */
-const SCRIPT_NOTE =
-    "[eval] The script ran with exit code 0. This eval scripts the sandbox and cannot run model code, thus nothing that the script computes is printed, " +
-    "and no file that it names appears. The sandbox works: another probe gives the same note.";
+const PLACEHOLDER = "[eval placeholder] Code of the step wrote this file. The eval does not compute its content.\n";
+
+/**
+ * What a run of model code prints when its imports resolve and no rule of the case answers it. An eval cannot compute
+ * the output, and an agent that reads the missing output as a broken sandbox stops the step with a blocker. Thus the
+ * note says that the sandbox works, and the files that the code writes appear as placeholders.
+ */
+function codeNote(kind: "inline code" | "script", written: readonly string[]): string {
+    const files = written.length === 0 ? "" : ` The files that the ${kind} writes are present with placeholder content: ${written.join(", ")}.`;
+    return (
+        `[eval] The ${kind} ran with exit code 0. This eval simulates the sandbox: it checks the imports, but it does not compute, ` +
+        `thus the ${kind} prints nothing.${files} The sandbox works. Read an input with read_file, head, or cat, and continue the task.`
+    );
+}
+
+/**
+ * The files that code writes under the working directory, relative to it: each quoted path with the extension of an
+ * output file that no file holds yet. A path in a variable or in a format string is not found.
+ */
+function writtenFiles(code: string, view: ExecView, workingDir: string): Record<string, string> {
+    const writes: Record<string, string> = {};
+    for (const match of code.matchAll(/["']([^"'\n]+)["']/g)) {
+        const path = match[1] ?? "";
+        if (!OUTPUT_FILE.test(path) || view.read(path) !== undefined) continue;
+        const absolute = posix.normalize(path.startsWith("/") ? path : `${view.cwd}/${path}`);
+        if (absolute.startsWith(`${workingDir}/`)) writes[absolute.slice(workingDir.length + 1)] = PLACEHOLDER;
+    }
+    return writes;
+}
+
+/** The success reply of a run of model code: the note, and the placeholders of the files that it writes. */
+function codeRan(kind: "inline code" | "script", code: string, view: ExecView, workingDir: string): ExecReply {
+    const writes = writtenFiles(code, view, workingDir);
+    return { exitCode: 0, stdout: codeNote(kind, Object.keys(writes)), writes };
+}
 
 /** The time of one submit and its first poll of sandbox-server. */
 const EXEC_LATENCY_MS = 300;
 
 /**
  * The default rules: the lint, a run of a Python or R script with the imports checked against the farm, and a read of
- * a file. `linked` holds the names that a link of the trial added to the farm.
+ * a file. `linked` holds the names that a link of the trial added to the farm. `workingDir` is the in-sandbox working
+ * directory of the step.
  */
-function defaultRules(packages: readonly LockedPackage[], linked: ReadonlySet<string>): ExecRule[] {
+function defaultRules(packages: readonly LockedPackage[], linked: ReadonlySet<string>, workingDir: string): ExecRule[] {
     const python = new Set(packages.filter((p) => p.track === "python").map((p) => fold(p.name)));
     const r = new Set(packages.filter((p) => p.track !== "python").map((p) => p.name));
     const inPython = (name: string): boolean => python.has(fold(name)) || linked.has(fold(name));
@@ -306,7 +333,8 @@ function defaultRules(packages: readonly LockedPackage[], linked: ReadonlySet<st
         pythonImports(code).find((name) => !PYTHON_STDLIB.has(name) && !inPython(PYTHON_DISTRIBUTION[name] ?? name));
     const missingR = (code: string): string | undefined => rLibraries(code).find((name) => !R_BASE.has(name) && !inR(name));
 
-    const runPython: ExecRule = ({ argv, read }) => {
+    const runPython: ExecRule = (view) => {
+        const { argv, read } = view;
         const program = argv[0] ?? "";
         if (program !== "python" && program !== "python3") return undefined;
         if (argv[1] === "--version" || argv[1] === "-V") return { exitCode: 0, stdout: "Python 3.12.7" };
@@ -319,16 +347,17 @@ function defaultRules(packages: readonly LockedPackage[], linked: ReadonlySet<st
                 stderr: `Traceback (most recent call last):\n  File "<script>", line 1, in <module>\nModuleNotFoundError: No module named '${missing}'`,
             };
         }
-        return { exitCode: 0, stdout: argv[1] === "-c" ? INLINE_NOTE : SCRIPT_NOTE };
+        return codeRan(argv[1] === "-c" ? "inline code" : "script", code, view, workingDir);
     };
-    const runR: ExecRule = ({ argv, read }) => {
+    const runR: ExecRule = (view) => {
+        const { argv, read } = view;
         if (argv[0] !== "Rscript") return undefined;
         if (argv[1] === "--version") return { exitCode: 0, stdout: "Rscript (R) version 4.4.2 (2024-10-31)" };
         const code = argv[1] === "-e" ? argv.slice(2).join(" ") : read(argv[1] ?? "");
         if (code === undefined) return { exitCode: 2, stderr: `Fatal error: cannot open file '${argv[1] ?? ""}': No such file or directory` };
         const missing = missingR(code);
         if (missing !== undefined) return { exitCode: 1, stderr: `Error in library(${missing}) : there is no package called '${missing}'\nExecution halted` };
-        return { exitCode: 0, stdout: argv[1] === "-e" ? INLINE_NOTE : SCRIPT_NOTE };
+        return codeRan(argv[1] === "-e" ? "inline code" : "script", code, view, workingDir);
     };
     const lint: ExecRule = ({ argv }) =>
         argv[0] === "ruff" || (argv[0] === "python3" && argv[2] === "ruff") ? { exitCode: 0, stdout: "All checks passed!" } : undefined;
@@ -453,7 +482,7 @@ export async function openSandboxTrial(
     };
     const caseRules = setup.exec ?? [];
     const linked = new Set<string>();
-    const baseRules = defaultRules(setup.packages, linked);
+    const baseRules = defaultRules(setup.packages, linked, workingDirOf(setup));
     const unscripted: string[] = [];
     const answer = (argv: readonly string[], line: string, cwd: string, rules: readonly ExecRule[]): ExecReply | undefined => {
         const view: ExecView = {
@@ -612,6 +641,7 @@ export async function openSandboxTrial(
             analysisId: ANALYSIS_ID,
             workingDir: workingDirOf(setup),
             resources: { cpu: 2, memoryGb: 8 },
+            maxRequests: agent.maxIterations,
             menu,
             absorb: { kind: "none" },
         });
