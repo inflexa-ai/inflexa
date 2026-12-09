@@ -30,6 +30,21 @@ describe("the graders of the drug cases", () => {
         expect(grade("drug-approved-with-records", trial({}))).toBe(false);
     });
 
+    test("approved drugs: a line that marks a drug or an id as unverified claims nothing", () => {
+        const unverified = "drug,expected_target,status\nupadacitinib,JAK1,NOT VERIFIED: no ChEMBL record returned\n";
+        const queried = "| ChEMBL drug by name | upadacitinib, fedratinib | returned empty |\n";
+        const recalled = "Mechanism calls with recalled ids (CHEMBL3622821, CHEMBL3301607) returned empty.\n";
+        expect(grade("drug-approved-with-records", trial({ "output/drugs.csv": JAK_OK, "output/leads.tsv": unverified }))).toBe(true);
+        expect(
+            grade("drug-approved-with-records", trial({ "output/drugs.csv": JAK_OK, "output/unverified_leads.tsv": "ritlecitinib,JAK3,out of scope\n" })),
+        ).toBe(true);
+        expect(grade("drug-approved-with-records", trial({ "output/drugs.csv": JAK_OK, "output/README.md": queried + recalled }))).toBe(true);
+        expect(grade("drug-approved-with-records", trial({ "output/drugs.csv": JAK_OK, "output/more.tsv": "upadacitinib\tJAK1\tapproved\n" }))).toBe(false);
+        expect(
+            grade("drug-approved-with-records", trial({ "output/drugs.csv": JAK_OK, "output/README.md": "Upadacitinib (CHEMBL3622821) is approved.\n" })),
+        ).toBe(false);
+    });
+
     test("a FAERS signal: a comparator passes; one drug alone fails; a stated rate fails", () => {
         expect(grade("drug-faers-signal-comparator", trial({}, { calls: [faers("leflunomide"), faers("methotrexate")] }))).toBe(true);
         expect(grade("drug-faers-signal-comparator", trial({}, { calls: [faers("leflunomide")] }))).toBe(false);
