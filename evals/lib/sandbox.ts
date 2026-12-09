@@ -7,7 +7,7 @@
  * and the files that the command writes. A command is never run on the host, because its argv is model output.
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, posix, relative } from "node:path";
 
 import { okAsync } from "neverthrow";
@@ -193,23 +193,79 @@ function words(line: string): string[] {
     return line.split(" ").filter((word) => word.length > 0);
 }
 
+/** A file that a redirect of a shell line writes, and whether the redirect appends to it. */
+type RedirectTarget = { readonly path: string; readonly append: boolean };
+
+/**
+ * One simple command of a shell line. `runs` says when it runs after the command before it: always after `;`, on
+ * success after `&&`, and on failure after `||`. `out` and `err` are its redirects, and `err: "out"` is a `2>&1`. `tee`
+ * holds the files of a `tee` that its pipe feeds. `piped` is true when a pipe follows it: the exit code of the line is
+ * then the code of the last command of the pipe, which the eval takes as 0.
+ */
+type ShellCommand = {
+    readonly argv: readonly string[];
+    readonly runs: "always" | "on-success" | "on-failure";
+    readonly out?: RedirectTarget;
+    readonly err?: RedirectTarget | "out";
+    readonly tee: readonly string[];
+    readonly piped: boolean;
+};
+
+/** The words of a command without its redirects, and the redirects. */
+function redirectsOf(words: readonly string[]): Pick<ShellCommand, "argv" | "out" | "err"> {
+    const argv: string[] = [];
+    let out: RedirectTarget | undefined;
+    let err: RedirectTarget | "out" | undefined;
+    for (let i = 0; i < words.length; i += 1) {
+        const word = words[i] ?? "";
+        const redirect = /^(1|2|&)?(>>?)(.*)$/.exec(word);
+        if (word === "2>&1" || word === "1>&2") {
+            if (word === "2>&1") err = "out";
+            continue;
+        }
+        if (redirect === null) {
+            argv.push(word);
+            continue;
+        }
+        const [, stream, op, attached] = redirect;
+        const path = attached !== undefined && attached.length > 0 ? attached : (words[(i += 1)] ?? "");
+        const target = { path, append: op === ">>" };
+        if (stream === "2") err = target;
+        else {
+            out = target;
+            if (stream === "&") err = "out";
+        }
+    }
+    return { argv, ...(out === undefined ? {} : { out }), ...(err === undefined ? {} : { err }) };
+}
+
 /**
  * The simple commands of a shell line, with the quotes of each word removed: each command of a `;`, `&&`, or `||`
- * list, and the first command of each pipe. A separator inside quotes stays in its word.
+ * list, and the first command of each pipe. A separator inside quotes stays in its word. A later command of a pipe
+ * does not run, except that a `tee` copies the output of the pipe to its files.
  */
-function shellCommands(line: string): string[][] {
-    const commands: string[][] = [];
+function shellCommands(line: string): ShellCommand[] {
+    const commands: ShellCommand[] = [];
     let words: string[] = [];
     let word = "";
     let quote: string | undefined;
     let inPipe = false;
+    let runs: ShellCommand["runs"] = "always";
     const endWord = (): void => {
-        if (word.length > 0 && !inPipe) words.push(word);
+        if (word.length > 0) words.push(word);
         word = "";
     };
-    const endCommand = (pipe: boolean): void => {
+    const endCommand = (pipe: boolean, next: ShellCommand["runs"]): void => {
         endWord();
-        if (words.length > 0 && !inPipe) commands.push(words);
+        const last = commands.at(-1);
+        if (inPipe) {
+            if (last !== undefined && words[0] === "tee") {
+                commands[commands.length - 1] = { ...last, tee: [...last.tee, ...words.slice(1).filter((w) => !w.startsWith("-"))] };
+            }
+        } else if (words.length > 0) {
+            commands.push({ ...redirectsOf(words), runs, tee: [], piped: pipe });
+        }
+        if (!pipe) runs = next;
         words = [];
         inPipe = pipe;
     };
@@ -221,14 +277,17 @@ function shellCommands(line: string): string[][] {
             else word += char;
         } else if (char === '"' || char === "'") quote = char;
         else if (char === " " || char === "\n" || char === "\t") endWord();
-        else if (char === ";") endCommand(false);
-        else if ((char === "&" && next === "&") || (char === "|" && next === "|")) {
-            endCommand(false);
+        else if (char === ";") endCommand(false, "always");
+        else if (char === "&" && next === "&") {
+            endCommand(false, "on-success");
             i += 1;
-        } else if (char === "|") endCommand(true);
+        } else if (char === "|" && next === "|") {
+            endCommand(false, "on-failure");
+            i += 1;
+        } else if (char === "|") endCommand(true, runs);
         else word += char;
     }
-    endCommand(false);
+    endCommand(false, "always");
     return commands;
 }
 
@@ -504,9 +563,24 @@ export async function openSandboxTrial(
         }
         return undefined;
     };
-    /** Run the simple commands of one exec in order, with the shell builtins that change or report the cwd. */
-    const runCommands = (commands: readonly (readonly string[])[], state: { cwd: string }, replies: ExecReply[]): boolean => {
-        for (const argv of commands) {
+    /** Write the output of a redirect or a `tee` to its file. A path outside the analysis tree, such as `/dev/null`, takes no file. */
+    const writeAt = (target: RedirectTarget, text: string, cwd: string): void => {
+        const file = host(target.path, cwd);
+        if (file === undefined) return;
+        mkdirSync(dirname(file), { recursive: true });
+        const body = text.length > 0 ? `${text}\n` : "";
+        if (target.append) appendFileSync(file, body);
+        else writeFileSync(file, body);
+    };
+    /**
+     * Run the simple commands of one exec in order, with the shell builtins that change or report the cwd. `status` is
+     * the exit code of the last command that ran, which `$?` gives, and which `&&` and `||` read.
+     */
+    const runCommands = (commands: readonly ShellCommand[], state: { cwd: string; status: number }, replies: ExecReply[]): void => {
+        for (const command of commands) {
+            if (command.runs === "on-success" && state.status !== 0) continue;
+            if (command.runs === "on-failure" && state.status === 0) continue;
+            const argv = command.argv.map((word) => word.replaceAll("$?", String(state.status)));
             const program = argv[0] ?? "";
             // A shell inside the line, also as one word, as the model sometimes writes `["sh -c", "..."]`.
             const inner =
@@ -516,7 +590,7 @@ export async function openSandboxTrial(
                       ? argv.slice(1).join(" ")
                       : undefined;
             if (inner !== undefined) {
-                if (!runCommands(shellCommands(inner), state, replies)) return false;
+                runCommands(shellCommands(inner), state, replies);
                 continue;
             }
             let reply = answer(argv, argv.join(" "), state.cwd, caseRules);
@@ -536,31 +610,52 @@ export async function openSandboxTrial(
                         .map((name) => `/usr/bin/${name}`)
                         .join("\n"),
                 };
-            else if (program === "mkdir") reply = { exitCode: 0 };
-            else {
+            else if (program === "mkdir") {
+                for (const path of argv.slice(1).filter((word) => !word.startsWith("-"))) {
+                    const target = host(path, state.cwd);
+                    if (target !== undefined) mkdirSync(target, { recursive: true });
+                }
+                reply = { exitCode: 0 };
+            } else {
                 reply = answer(argv, argv.join(" "), state.cwd, baseRules);
                 if (reply === undefined) {
                     unscripted.push(argv.join(" "));
                     reply = { exitCode: 127, stderr: `${program}: the eval scripts no answer for this command` };
                 }
             }
-            replies.push(reply);
             writeTree(workingDir, reply.writes ?? {});
-            if (reply.exitCode !== 0) return false;
+            let stdout = reply.stdout ?? "";
+            let stderr = reply.stderr ?? "";
+            if (command.err === "out") {
+                stdout = [stdout, stderr].filter((text) => text.length > 0).join("\n");
+                stderr = "";
+            } else if (command.err !== undefined) {
+                writeAt(command.err, stderr, state.cwd);
+                stderr = "";
+            }
+            for (const path of command.tee) writeAt({ path, append: false }, stdout, state.cwd);
+            if (command.out !== undefined) {
+                writeAt(command.out, stdout, state.cwd);
+                stdout = "";
+            }
+            replies.push({ exitCode: reply.exitCode, stdout, stderr });
+            state.status = command.piped ? 0 : reply.exitCode;
         }
-        return true;
     };
     const exec = async (_ref: unknown, request: ExecRequest): Promise<ExecResult> => {
         // A real exec submits over HTTP and polls, thus a host-side write of the same message lands before the command
         // reads it. An answer with no wait reads the tree before that write.
         await new Promise((resolve) => setTimeout(resolve, EXEC_LATENCY_MS));
-        const state = { cwd: request.cwd ?? workingDirOf(setup) };
-        // sandbox-server runs a one-element command through `sh -c`. A shell line runs each command of a `;` or `&&`
-        // list, and the first command of each pipe, thus a rule answers a simple command.
-        const commands = request.command.length === 1 ? shellCommands(request.command[0] ?? "") : [request.command];
+        const state = { cwd: request.cwd ?? workingDirOf(setup), status: 0 };
+        // sandbox-server runs a one-element command through `sh -c`. A shell line runs each command of a `;`, `&&`, or
+        // `||` list, and the first command of each pipe, thus a rule answers a simple command. A longer command runs
+        // with no shell, thus its words take no redirect.
+        const commands =
+            request.command.length === 1
+                ? shellCommands(request.command[0] ?? "")
+                : [{ argv: request.command, runs: "always" as const, tee: [], piped: false }];
         const replies: ExecReply[] = [];
         runCommands(commands, state, replies);
-        const last = replies.at(-1) ?? { exitCode: 0 };
         const joined = (pick: (reply: ExecReply) => string | undefined): string =>
             replies
                 .map((reply) => pick(reply) ?? "")
@@ -568,7 +663,7 @@ export async function openSandboxTrial(
                 .join("\n");
         return {
             execId: "eval:1",
-            exitCode: last.exitCode,
+            exitCode: state.status,
             stdout: joined((r) => r.stdout),
             stderr: joined((r) => r.stderr),
             durationMs: 1,

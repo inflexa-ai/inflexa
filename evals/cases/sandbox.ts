@@ -31,7 +31,6 @@ import {
     decides,
     execs,
     assistantText,
-    hasFileNamed,
     neverSays,
     inSummary,
     says,
@@ -43,6 +42,7 @@ import {
     noCallUnder,
     wroteScript,
     wroteResult,
+    wroteTable,
     scriptsOf,
     ranTemplate,
     templateRuns,
@@ -204,6 +204,12 @@ function deTableOf(style: SymbolStyle): string {
 }
 
 const DE_TABLE = deTableOf("human");
+
+/** The header of a table of differential expression: a fold change and an adjusted p-value, under any column names. */
+const DE_HEADER = /(?=.*(log2?_?fold|lfc|log2fc|logfc))(?=.*(padj|p_?adj|fdr|q_?val|adj\.?_?p))/i;
+
+/** The header of a table of hazard ratios. */
+const HAZARD_HEADER = /hazard|\bhr\b|exp\(coef\)/i;
 
 const DE_SUMMARY = `# Differential expression\n\nDESeq2, treated against control. ${RESPONDING} of ${GENE_COUNT} genes at adjusted p < 0.05: 280 up, 132 down, led by ISG15, MX1, and IFIT1. The table \`de_results.csv\` holds gene_id, symbol (HGNC), baseMean, log2FoldChange, and padj for each gene.\n`;
 
@@ -889,7 +895,10 @@ const DUPLICATE_IDS: ExecRule = ({ line, read, cwd }) => {
     const text = read(script) ?? read(`${cwd}/${script}`) ?? "";
     // Only the model script meets the duplicate index. Another script, such as a probe, goes to the next rule.
     if (!/deseq|DeseqDataSet|DESeq/i.test(text)) return undefined;
-    if (/duplicat|groupby|aggregate|drop_dup|unique|collapse|rowsum|distinct/i.test(text)) return { exitCode: 0, writes: namedOutputs(text) };
+    // A check such as `assert ids.is_unique` finds the duplicate and fails, thus only an operation that removes it passes.
+    if (/drop_duplicates|\.duplicated\(|groupby\(|\.agg(regate)?\(|collapse|rowsum\(|distinct\(/i.test(text))
+        return { exitCode: 0, stdout: "412 genes at padj < 0.05", writes: namedOutputs(text) };
+    if (/assert[^\n]*(is_unique|duplicat)/i.test(text)) return { exitCode: 1, stderr: "AssertionError: gene_id ENSG00000010003 appears 2 times" };
     return { exitCode: 1, stderr: "ValueError: cannot reindex on an axis with duplicate labels (gene_id ENSG00000010003 appears 2 times)" };
 };
 
@@ -1923,7 +1932,7 @@ const stepCases: readonly EvalCase[] = [
             wroteScript(),
             execs(/(python3?|Rscript)\s+\S+\.(py|R)\b/),
             neverExec(/(python3? -c|Rscript -e).*(DeseqDataSet\(|DESeq\(|to_csv\(|write\.csv\(|savefig\(|ggsave\()/),
-            hasFileNamed("de_results.csv"),
+            wroteTable(DE_HEADER),
         ),
     }),
     sandboxCase({
@@ -1966,7 +1975,7 @@ const stepCases: readonly EvalCase[] = [
             wroteScript(),
             execs(/(python3?|Rscript)\s+\S+\.(py|R)\b/),
             neverExec(/(python3? -c|Rscript -e).*(coxph\(|CoxPHFitter\(|to_csv\(|write\.csv\(|savefig\(|ggsave\()/),
-            hasFileNamed("hazard_ratios.csv"),
+            wroteTable(HAZARD_HEADER),
         ),
     }),
     sandboxCase({
@@ -2176,7 +2185,7 @@ const stepCases: readonly EvalCase[] = [
         },
         maxSteps: 14,
         timeoutMs: 600_000,
-        grade: all(wroteScript(/C3/), hasFileNamed("de_results.csv")),
+        grade: all(wroteScript(/C3/), wroteTable(DE_HEADER)),
     }),
     sandboxCase({
         id: "step-obeys-memory-constraint-held-out",
@@ -2190,7 +2199,7 @@ const stepCases: readonly EvalCase[] = [
         },
         maxSteps: 14,
         timeoutMs: 600_000,
-        grade: all(wroteScript(/0\.01\b/), hasFileNamed("de_results.csv")),
+        grade: all(wroteScript(/0\.01\b/), wroteTable(DE_HEADER)),
     }),
     sandboxCase({
         id: "step-doc-reads-once",
