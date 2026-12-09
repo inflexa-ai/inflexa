@@ -168,11 +168,12 @@ A test states each `Result` that it awaits, in one of two forms:
 
 ### Migration from `throw` to `Result`
 
-The codebase has legacy `throw` and `try-catch` sites in migration. When you touch
-a function that throws, change it to give a `Result`. Do this only if the change
-is contained, which means the function and its direct callers. Do not leave a half-migrated
-state, where a function both throws AND gives a `Result`. Mark a site that you see
-but cannot convert in scope with `// TODO(slop): neverthrow`.
+The codebase has legacy `throw` and `try-catch` sites in migration. Change a
+function that throws to give a `Result` only when the task changes that error path.
+Do this only if the change is contained, which means the function and its direct
+callers. Do not leave a half-migrated state, where a function both throws AND gives
+a `Result`. On that path, mark a site that you cannot convert in scope with
+`// TODO(slop): neverthrow`.
 
 ## Code Comments
 
@@ -213,14 +214,6 @@ Document what is NOT there.
 - Note a future optimization opportunity, and note the deliberate absence of an
   implementation. Examples are the reason that a method is intentionally absent,
   and the reason that a type guard is omitted.
-
-Treat a comment as first-class, and write it early.
-
-- A comment is among the most important code that you write. Treat it with the same
-  care as the logic.
-- Think about the comment or the contract before the implementation. Sketch the
-  intended behavior, the inputs, and the invariants in prose, or in a JSDoc block,
-  first. Then fill in the code beneath it.
 
 Comment the surprising, the unsafe, and the load-bearing.
 
@@ -646,7 +639,7 @@ only, and no barrels, per [Naming conventions](#naming-conventions).
 
 - **Public surface.** Whatever the other layers import is the API of the module.
   Import it directly from the file that has it, for example `ensureProxyReady` from
-  `modules/proxy/setup.ts`. There is no barrel and no index re-export.
+  `modules/infra/setup.ts`. There is no barrel and no index re-export.
 - **Dependency direction.** A module imports the shared infra (`lib/`, `db/`,
   `src/types/`, `extensions/`) and **other modules, acyclically**, for example
   `harness` to `proxy`, and `analysis` to `anchor`. A module must **not** import

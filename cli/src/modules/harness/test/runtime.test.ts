@@ -981,8 +981,8 @@ describe("bootHarnessRuntime", () => {
         };
         const result = await bootHarnessRuntime({ seams, config: testConfig() });
 
-        // `bootHarness` propagates its boot-step failures as throws (validate skills,
-        // state init, launch), which this root bridges to a Result. The failure path
+        // `bootHarness` propagates its boot-step failures as throws (state init,
+        // launch), which this root bridges to a Result. The failure path
         // has nothing to tear down but the (in-process-reclaimable) runtime lock.
         expect(result._unsafeUnwrapErr()).toMatchObject({ type: "runtime_boot_failed" });
         expect(calls).toContain("boot");

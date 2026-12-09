@@ -23,9 +23,10 @@ harness change is only observable by importing the freshly built package.
    `bun link @inflexa-ai/harness && bun install`. Run scripts with **node**
    (harness runtime is Node; bun is test-only).
 4. Import ONLY from `@inflexa-ai/harness` (the barrel). Useful exports:
-   `createPool`, `initCortexState(pool)`, `assembleCoreRuntime`, `runChatTurn`,
-   `defineTool`, `makeLocalAuth`, plus whatever seam is under test. The test
-   model is `scriptedModel` from `@inflexa-ai/harness/testing`.
+   `createPool`, `initCortexState(pool)`, `assembleCoreRuntime` (drive a turn
+   through `CoreRuntime.chatTurns`), `defineTool`, `makeLocalAuth`, plus whatever
+   seam is under test. The test kit `@inflexa-ai/harness/testing` gives
+   `scriptedModel` and `inProcessChatTurns` (a turn with no DBOS engine).
 
 ## Gotchas
 

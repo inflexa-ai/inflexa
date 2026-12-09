@@ -19,10 +19,7 @@ export function plannerCatalogOf(resolved: ResolvedCatalog): readonly PlannerAge
     return executorsOf(resolved).map((agent) => ({ id: agent.id, description: agent.description, liveSources: liveSourcesOf(agent.attachments.connectors) }));
 }
 
-/**
- * Render the catalog as the markdown block the planner prompt expects in
- * place of its `{{AGENT_CATALOG}}` placeholder.
- */
+/** Render the catalog as the markdown block that `plannerSystemPrompt` appends under `## Available Agents`. */
 export function formatAgentCatalog(catalog: readonly PlannerAgentMeta[]): string {
     return catalog
         .map((meta) => {

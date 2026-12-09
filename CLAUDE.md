@@ -12,7 +12,8 @@ Use STE in:
 - each GitHub issue: the title, the body, and a comment
 - each document in this project
 
-STE does not apply to a chat reply, or to a comment in the code.
+STE does not apply to a chat reply, to a comment in the code, or to a file in an
+`openspec/` directory.
 
 STE controls prose only. It does not control code, an identifier, a command, a
 tool name, or text that you copy from a file. Keep the copied text as it is.
@@ -369,10 +370,11 @@ Obey these rules:
 Layout is a detail of the installer. Content that holds a layout makes a private
 decision into a public interface.
 
-`validateAgentSkills` reads only if each `SKILL.md` is readable. It never reads
-the prose. Thus a skill can name a tool that has a different name, or a tool that
-does not exist. Such a skill stays green until an agent tries the call. Review
-against this section is the only control.
+The CI test `harness/src/catalog/test/builtin-content.test.ts` reads the name,
+the title, and the category of each `SKILL.md`, and the skills that an agent
+attaches. It never reads the prose. Thus a skill can name a tool that has a
+different name, or a tool that does not exist. Such a skill stays green until an
+agent tries the call. Review against this section is the only control.
 
 ## Specs
 
