@@ -5734,15 +5734,23 @@ describe("the Postgres steps that setup and the Postgres route share (provisionP
     test("`force` with `start: false` whose pull fails gives the step `images` with its message", async () => {
         stack({ call: "pull all", message: "the registry refused the pull" });
         const fault = (await provisionPostgresStack(container.runtimes.docker, "cliproxy", CONN, stackOpts({ force: true, start: false })))._unsafeUnwrapErr();
-        expect(fault).toEqual({ step: "images", message: "the registry refused the pull" });
+        expect(fault).toEqual({ step: "images", message: "the registry refused the pull", reason: null });
         expect(calls).toEqual(["available", "write 6000 cliproxy", "pull all"]);
     });
 
     test("no compose command fails the step `compose_file` with the remedy, and writes no compose file", async () => {
         stack(null, false);
         const fault = (await provisionPostgresStack(container.runtimes.docker, "cliproxy", CONN, stackOpts()))._unsafeUnwrapErr();
-        expect(fault).toEqual({ step: "compose_file", message: compose.composeMissingMessage(container.runtimes.docker) });
+        expect(fault).toEqual({ step: "compose_file", message: compose.composeMissingMessage(container.runtimes.docker), reason: null });
         expect(calls).toEqual(["available"]);
+    });
+
+    test("scenario: a port that a different program holds — the step `containers` gives the reason port_in_use", async () => {
+        const refused =
+            "Error response from daemon: driver failed programming external connectivity: Bind for 127.0.0.1:28432 failed: port is already allocated";
+        stack({ call: "up", message: refused });
+        const fault = (await provisionPostgresStack(container.runtimes.docker, "cliproxy", CONN, stackOpts()))._unsafeUnwrapErr();
+        expect(fault).toEqual({ step: "containers", message: refused, reason: "port_in_use" });
     });
 
     test.each([
@@ -5753,7 +5761,7 @@ describe("the Postgres steps that setup and the Postgres route share (provisionP
     ] as const)("a fault of `%s` fails the step `%s` with its message, and runs no later step", async (call, step, started) => {
         stack({ call, message: `the ${call} broke` });
         const fault = (await provisionPostgresStack(container.runtimes.docker, "cliproxy", CONN, stackOpts()))._unsafeUnwrapErr();
-        expect(fault).toEqual({ step, message: `the ${call} broke` });
+        expect(fault).toEqual({ step, message: `the ${call} broke`, reason: null });
         expect(steps).toEqual([...started]);
     });
 });

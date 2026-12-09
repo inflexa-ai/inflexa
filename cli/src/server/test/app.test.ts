@@ -472,6 +472,7 @@ describe("GET /api/v1/server", () => {
                     failedAt: "2026-10-02T00:00:04.000Z",
                     failedStep: "containers",
                     message: "the postgres container exited with code 1",
+                    reason: null,
                     done: [{ id: "settings", startedAt: "2026-10-02T00:00:01.000Z", endedAt: "2026-10-02T00:00:02.000Z" }],
                 },
             },

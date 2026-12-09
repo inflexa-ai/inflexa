@@ -457,6 +457,7 @@ describe("the setup state of the boot store", () => {
         failedAt: identity.startedAt,
         failedStep: "containers",
         message: "the postgres container exited with code 1",
+        reason: null,
         done: [],
     };
 
@@ -769,7 +770,15 @@ describe("the dialog that offers a setup step", () => {
         const failed: BootState = {
             phase: "setup",
             missing: ["postgres"],
-            job: { state: "failed", startedAt: identity.startedAt, failedAt: identity.startedAt, failedStep: "containers", message: "no", done: [] },
+            job: {
+                state: "failed",
+                startedAt: identity.startedAt,
+                failedAt: identity.startedAt,
+                failedStep: "containers",
+                message: "no",
+                reason: null,
+                done: [],
+            },
         };
         __setBootStateForTest(failed);
         expect(offerSetupAgain()).toBe(true);

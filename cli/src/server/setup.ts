@@ -9,6 +9,7 @@ import type {
     EngineProbe,
     EngineSetup,
     PostgresJob,
+    PostgresJobReason,
     PostgresSetup,
     PostgresStepDone,
     PostgresStepId,
@@ -100,7 +101,7 @@ export const DEFAULT_SETUP_SERVICE_OPTS: SetupServiceOpts = {
 export type SetupRefusal = { readonly type: "refused"; readonly message: string };
 
 /** The step of the Postgres job that failed, and why. */
-type JobFault = { readonly step: PostgresStepId; readonly message: string };
+type JobFault = { readonly step: PostgresStepId; readonly message: string; readonly reason: PostgresJobReason | null };
 
 /** The setup model of one server process: the gate of the boot, the status reads, and the setup steps. */
 export type SetupService = {
@@ -190,13 +191,13 @@ export function createSetupService(opts: SetupServiceOpts = DEFAULT_SETUP_SERVIC
                 return true;
             }
             // The failed step did not end, thus it is not in `done`.
-            job = { state: "failed", startedAt, failedAt: at, failedStep: fault.step, message: fault.message, done: running.done };
+            job = { state: "failed", startedAt, failedAt: at, failedStep: fault.step, message: fault.message, reason: fault.reason, done: running.done };
             return false;
         };
         try {
             onStep("settings");
             const conn = await opts.savePostgres(answered);
-            if (conn.isErr()) return finish({ step: "settings", message: `Could not save the Postgres settings: ${conn.error.type}.` });
+            if (conn.isErr()) return finish({ step: "settings", message: `Could not save the Postgres settings: ${conn.error.type}.`, reason: null });
             const stack = await opts.provisionStack(rt, opts.connection().mode, conn.value, {
                 force: false,
                 start: true,
@@ -209,7 +210,7 @@ export function createSetupService(opts: SetupServiceOpts = DEFAULT_SETUP_SERVIC
         } catch (cause) {
             // Each step gives a Result, thus a throw is a fault that nobody expects. The job must not stay `running`.
             getLogger("server").error({ err: cause }, "a Postgres setup job failed");
-            return finish({ step: running.step?.id ?? "settings", message: describeCause(cause) });
+            return finish({ step: running.step?.id ?? "settings", message: describeCause(cause), reason: null });
         } finally {
             postgresBusy = false;
         }

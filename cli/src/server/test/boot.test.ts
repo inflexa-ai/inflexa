@@ -338,6 +338,7 @@ describe("the setup gate of each boot attempt", () => {
         failedAt: at(4),
         failedStep: "containers",
         message: "the containers did not start",
+        reason: null,
         done: [{ id: "settings", startedAt: at(1), endedAt: at(2) }],
     };
 

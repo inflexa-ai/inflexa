@@ -269,7 +269,7 @@ describe("the Postgres job", () => {
         world.embedding = EMBEDDING_LOCAL;
         world.stack = (stackOpts) => {
             for (const id of ["compose_file", "images", "containers"] as const) stackOpts.onStep(id);
-            return Promise.resolve(err({ step: "containers", message: "the proxy container exited with code 1" }));
+            return Promise.resolve(err({ step: "containers", message: "the proxy container exited with code 1", reason: null }));
         };
 
         const job = (await service.startPostgres({}))._unsafeUnwrap();
@@ -281,6 +281,7 @@ describe("the Postgres job", () => {
             failedAt: at(5),
             failedStep: "containers",
             message: "the proxy container exited with code 1",
+            reason: null,
             done: [
                 { id: "settings", startedAt: at(1), endedAt: at(2) },
                 { id: "compose_file", startedAt: at(2), endedAt: at(3) },
@@ -291,6 +292,19 @@ describe("the Postgres job", () => {
         expect(await service.missing()).toEqual([]);
     });
 
+    test("scenario: a port that a different program holds — the failed job gives the reason of its step", async () => {
+        const { world, service } = setupMachine();
+        world.selected = runtimes.docker;
+        world.stack = (stackOpts) => {
+            stackOpts.onStep("containers");
+            return Promise.resolve(err({ step: "containers", message: "port is already allocated", reason: "port_in_use" }));
+        };
+
+        expect(await (await service.startPostgres({}))._unsafeUnwrap()).toBe(false);
+
+        expect(service.postgresJob()).toMatchObject({ state: "failed", failedStep: "containers", reason: "port_in_use" });
+    });
+
     test("a job that fails before its compose file keeps `postgres` missing", async () => {
         const { world, service } = setupMachine();
         world.selected = runtimes.docker;
@@ -298,7 +312,7 @@ describe("the Postgres job", () => {
         world.embedding = EMBEDDING_LOCAL;
         world.stack = (stackOpts) => {
             stackOpts.onStep("compose_file");
-            return Promise.resolve(err({ step: "compose_file", message: "docker compose is not installed" }));
+            return Promise.resolve(err({ step: "compose_file", message: "docker compose is not installed", reason: null }));
         };
 
         expect(await (await service.startPostgres({}))._unsafeUnwrap()).toBe(false);
@@ -318,6 +332,7 @@ describe("the Postgres job", () => {
             state: "failed",
             failedStep: "settings",
             message: "Could not save the Postgres settings: config_write_failed.",
+            reason: null,
             done: [],
         });
         expect(world.stackCalls).toEqual([]);
@@ -548,7 +563,7 @@ describe("the busy state of the setup service", () => {
     });
 
     test("a Postgres job is busy from the probe of its engine to the end of the job, also a job that fails", async () => {
-        for (const fault of [null, { step: "containers", message: "the stack did not start" }] as const) {
+        for (const fault of [null, { step: "containers", message: "the stack did not start", reason: null }] as const) {
             const probe = Promise.withResolvers<undefined>();
             const { world, service } = setupMachine({ probeEngine: () => probe.promise.then((): Result<void, EngineNotReadyError> => ok(undefined)) });
             world.selected = runtimes.docker;
