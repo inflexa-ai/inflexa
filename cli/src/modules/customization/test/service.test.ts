@@ -12,7 +12,7 @@ import { clearEnvVars } from "../../../test_support/env_vars.ts";
 import { customizationFixture, writeAgentFile, writeSkill, type CustomizationFixture } from "../../../test_support/customization.ts";
 import { awaitOk } from "../../../test_support/result.ts";
 import { createMcpOAuthProvider } from "../mcp_tokens.ts";
-import { createCustomizationService, PROMPT_FILE_LIMIT, readHostItem, type CustomizationService } from "../service.ts";
+import { createCustomizationService, PROMPT_FILE_LIMIT, type CustomizationService } from "../service.ts";
 
 let fixture: CustomizationFixture;
 let service: CustomizationService;
@@ -1065,24 +1065,5 @@ describe("MCP servers of other harnesses and of the registry", () => {
             type: "missing_input",
             name: "LIMS_SITE",
         });
-    });
-});
-
-describe("the read of an item at a path of the host", () => {
-    test("reads a folder and a file, and refuses a relative path and a link", async () => {
-        const folder = join(fixture.root, "host", "qc");
-        mkdirSync(join(folder, "references"), { recursive: true });
-        writeFileSync(join(folder, "SKILL.md"), "---\nname: qc\ndescription: Read before you check.\n---\n");
-        writeFileSync(join(folder, "references", "a.md"), "A");
-        writeFileSync(join(fixture.root, "host", "lab.md"), "---\nname: lab\ndescription: Lab.\n---\nWork.\n");
-        symlinkSync(folder, join(fixture.root, "host", "linked"));
-
-        const files = await awaitOk(readHostItem(folder));
-        const agent = await awaitOk(readHostItem("~/lab.md", join(fixture.root, "host")));
-
-        expect(Object.keys(files).sort()).toEqual(["SKILL.md", "references/a.md"]);
-        expect(Object.keys(agent)).toEqual(["lab.md"]);
-        expect((await readHostItem("host/qc"))._unsafeUnwrapErr()).toMatchObject({ type: "import_failed" });
-        expect((await readHostItem(join(fixture.root, "host", "linked")))._unsafeUnwrapErr()).toMatchObject({ type: "linked_entry" });
     });
 });

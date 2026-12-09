@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { cpSync, existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { opendir, readFile, readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import {
     AGENT_ROLES,
@@ -872,15 +872,13 @@ function isLink(path: string): boolean {
     )().unwrapOr(false);
 }
 
-/** The check of a folder before and after its copy: no link, no special file, and a bounded size. */
 /**
  * The check of the shared import pipeline over a folder: the limits of an item, relative paths, and UTF-8 text. The
  * count and the sizes come before each read, thus a large folder reads nothing.
  */
-/** The files of a folder inside the limits of an item. The count and the sizes come before each read, thus a large folder reads nothing. */
-function readItemFolder(directory: string, shown: string): ResultAsync<Record<string, Uint8Array>, CustomizationError> {
+function checkItemFolder(kind: "skill" | "template", directory: string, shown: string): ResultAsync<void, CustomizationError> {
     return ResultAsync.fromPromise(
-        (async (): Promise<Result<Record<string, Uint8Array>, CustomizationError>> => {
+        (async (): Promise<Result<void, CustomizationError>> => {
             const entries = (await readdir(directory, { recursive: true, withFileTypes: true })).filter((entry) => entry.isFile());
             if (entries.length > MAX_ITEM_FILES) return err({ type: "too_many_files", path: shown, limit: MAX_ITEM_FILES });
             const files: Record<string, Uint8Array> = {};
@@ -892,38 +890,15 @@ function readItemFolder(directory: string, shown: string): ResultAsync<Record<st
                 }
                 files[relativePath] = await readFile(full);
             }
-            return ok(files);
+            return parseCustomizationItem({ kind, files })
+                .map(() => undefined)
+                .mapErr((refusal): CustomizationError => ({ type: "import_failed", path: shown, detail: importRefusalMessage(refusal) }));
         })(),
         (cause): CustomizationError => ({ type: "io_failed", op: "read the folder", cause }),
-    ).andThen((read) => read);
+    ).andThen((checked) => checked);
 }
 
-/**
- * The check of the shared import pipeline over a folder: the limits of an item, relative paths, and UTF-8 text.
- */
-function checkItemFolder(kind: "skill" | "template", directory: string, shown: string): ResultAsync<void, CustomizationError> {
-    return readItemFolder(directory, shown).andThen((files) =>
-        parseCustomizationItem({ kind, files })
-            .map(() => undefined)
-            .mapErr((refusal): CustomizationError => ({ type: "import_failed", path: shown, detail: importRefusalMessage(refusal) })),
-    );
-}
-
-/**
- * The files of an item at a path of the host, for an import of the chat agent: the folder of a skill or a template, or
- * the file of an agent. The path is absolute or under `~`. A link is refused, as an import command refuses it.
- */
-export function readHostItem(path: string, home: string = homedir()): ResultAsync<Record<string, Uint8Array>, CustomizationError> {
-    const full = path === "~" ? home : path.startsWith("~/") ? join(home, path.slice(2)) : path;
-    if (!isAbsolute(full)) return errAsync({ type: "import_failed", path, detail: "the path of the host is not absolute" });
-    if (isLink(full)) return errAsync({ type: "linked_entry", path: dirname(full), entry: relative(dirname(full), full) });
-    return ResultAsync.fromPromise(stat(full), (cause): CustomizationError => ({ type: "import_failed", path, detail: messageOf(cause) })).andThen((info) => {
-        if (info.isDirectory()) return checkImportFolder(full, path).andThen(() => readItemFolder(full, path));
-        if (info.size > MAX_ITEM_FILE_BYTES) return errAsync<Record<string, Uint8Array>, CustomizationError>({ type: "import_failed", path, detail: `the file is over ${String(MAX_ITEM_FILE_BYTES)} bytes` });
-        return ResultAsync.fromPromise(readFile(full), (cause): CustomizationError => ({ type: "io_failed", op: "read the file", cause })).map((bytes) => ({ [basename(full)]: bytes }));
-    });
-}
-
+/** The check of a folder before and after its copy: no link, no special file, and a bounded size. */
 function checkImportFolder(directory: string, shown: string): ResultAsync<void, CustomizationError> {
     return ResultAsync.fromPromise(firstLinkedEntry(directory), (cause): CustomizationError => ({ type: "io_failed", op: "read the folder", cause })).andThen(
         (entry): Result<void, CustomizationError> => {

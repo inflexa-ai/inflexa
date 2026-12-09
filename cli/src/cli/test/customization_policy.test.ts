@@ -36,6 +36,15 @@ function blockedMessage(result: RunInflexaResult): string {
 }
 
 describe("run_inflexa — the customization commands", () => {
+    test("`mcp add` asks, and its approval grants only the exact command, because the host runs what the entry names", async () => {
+        const { asked, spawned } = await run(["mcp", "add", "lims", "--", "lims-mcp"]);
+
+        expect(asked.length).toBe(1);
+        expect(asked[0]?.command).toBe("inflexa mcp add lims -- lims-mcp");
+        expect(asked[0]?.grantKey).toBeUndefined();
+        expect(spawned.length).toBe(1);
+    });
+
     test("`credential set --env` runs with no prompt, and `--command` asks for the exact command", async () => {
         const fromEnv = await run(["credential", "set", "ncbi-key", "--env", "NCBI_API_KEY"]);
         const fromCommand = await run(["credential", "set", "ncbi-key", "--command", "op read op://lab/ncbi"]);
@@ -59,6 +68,47 @@ describe("run_inflexa — the customization commands", () => {
         expect(asked).toEqual([]);
         expect(spawned).toEqual([]);
         expect(blockedMessage(result)).toContain("a person at a browser");
+    });
+
+    test("`agent attach` runs with no prompt, because it changes only the state of Inflexa", async () => {
+        const { asked, spawned } = await run(["agent", "attach", "analyst", "skill", "lab-protocols"]);
+
+        expect(asked).toEqual([]);
+        expect(spawned.length).toBe(1);
+    });
+
+    test("`agent detach` with many skills is one call with no prompt", async () => {
+        const { asked, spawned } = await run(["agent", "detach", "analyst", "skill", "single-cell", "spatial-omics", "proteomics"]);
+
+        expect(asked).toEqual([]);
+        expect(spawned).toEqual([["/bin/bun", "/app/src/index.ts", "agent", "detach", "analyst", "skill", "single-cell", "spatial-omics", "proteomics"]]);
+    });
+
+    test("`mcp rm` with many servers asks one time for the whole command", async () => {
+        const { asked, spawned } = await run(["mcp", "rm", "lims", "notes"]);
+
+        expect(asked.map((request) => request.command)).toEqual(["inflexa mcp rm lims notes"]);
+        expect(spawned.length).toBe(1);
+    });
+
+    test("`agent rm` asks, and an approval can cover each later removal", async () => {
+        const { asked } = await run(["agent", "rm", "lipid-analyst"]);
+
+        expect(asked.map((request) => request.grantKey)).toEqual(["inflexa agent rm"]);
+    });
+
+    test("`skill import` of a relative path runs with no prompt, and the tool adds the analysis of the chat", async () => {
+        const { asked, spawned } = await run(["skill", "import", "skills/lipidomics-lcms"]);
+
+        expect(asked).toEqual([]);
+        expect(spawned).toEqual([["/bin/bun", "/app/src/index.ts", "skill", "import", "skills/lipidomics-lcms", "--analysis", "an-test"]]);
+    });
+
+    test("`skill import --analysis` with the analysis of the chat runs with no prompt, as the argv gives it", async () => {
+        const { asked, spawned } = await run(["skill", "import", "--analysis", "an-test", "skills/lipidomics-lcms"]);
+
+        expect(asked).toEqual([]);
+        expect(spawned).toEqual([["/bin/bun", "/app/src/index.ts", "skill", "import", "--analysis", "an-test", "skills/lipidomics-lcms"]]);
     });
 
     test("the name of the analysis of the chat counts as its own analysis", async () => {
@@ -91,54 +141,60 @@ describe("run_inflexa — the customization commands", () => {
         expect(asked.map((request) => request.grantKey)).toEqual([undefined]);
     });
 
-    test("`agent export` to the workspace runs with no prompt, and the tool adds the analysis of the chat", async () => {
-        const { asked, spawned } = await run(["agent", "export", "lipid-analyst", "agents/lipid-analyst.md"]);
+    test("`skill import --analysis` with a different analysis asks, because it reads a workspace that is not the one of the chat", async () => {
+        const { asked } = await run(["skill", "import", "--analysis", "other", "skills/x"]);
 
-        expect(asked).toEqual([]);
-        expect(spawned).toEqual([["/bin/bun", "/app/src/index.ts", "agent", "export", "lipid-analyst", "agents/lipid-analyst.md", "--analysis", "an-test"]]);
+        expect(asked.map((request) => request.command)).toEqual(["inflexa skill import --analysis other skills/x"]);
     });
 
-    test.each([["/home/u/agents/x.md"], ["~/agents/x.md"], ["../x.md"]])(
-        "`agent export lipid-analyst %s` asks for the exact command, because it names a folder of the host",
+    test.each([["/home/u/.claude/skills/x"], ["~/skills/x"], ["../x"]])(
+        "`skill import %s` asks for the exact command, because it names a folder of the host",
         async (path) => {
-            const { asked } = await run(["agent", "export", "lipid-analyst", path]);
+            const { asked } = await run(["skill", "import", path]);
 
             expect(asked.map((request) => request.grantKey)).toEqual([undefined]);
         },
     );
 
-    test("`skill export` to the workspace runs with no prompt", async () => {
-        const { asked } = await run(["skill", "export", "single-cell", "skills/single-cell"]);
+    test("`skill import --replace` and `agent import --replace` of a workspace path run with no prompt, because each keeps the replaced version", async () => {
+        const skill = await run(["skill", "import", "skills/x", "--replace"]);
+        const agent = await run(["agent", "import", "agents/x.md", "--replace"]);
 
-        expect(asked).toEqual([]);
+        expect(skill.asked).toEqual([]);
+        expect(agent.asked).toEqual([]);
     });
 
-    test.each([
-        [["agent", "clone", "inflexa", "inflexa-sketch", "--use"]],
-        [["agent", "set", "inflexa-sketch", "--prompt-file", "prompts/sketch.md"]],
-        [["agent", "use", "inflexa-sketch"]],
-        [["agent", "import", "agents/x.md", "--replace"]],
-        [["agent", "enable", "lipid-analyst"]],
-        [["agent", "disable", "lipid-analyst"]],
-        [["agent", "attach", "analyst", "skill", "lab-protocols"]],
-        [["agent", "detach", "analyst", "skill", "single-cell", "spatial-omics"]],
-        [["agent", "rm", "lipid-analyst"]],
-        [["skill", "import", "skills/lipidomics-lcms"]],
-        [["skill", "rm", "lab-protocols"]],
-        [["template", "import", "templates/qc"]],
-        [["template", "rm", "qc"]],
-        [["mcp", "add", "lims", "--", "lims-mcp"]],
-        [["mcp", "import", "/home/u/.claude.json", "lims"]],
-        [["mcp", "install", "lims"]],
-        [["mcp", "enable", "lims"]],
-        [["mcp", "disable", "lims"]],
-        [["mcp", "rm", "lims", "notes"]],
-    ])("`%p` is refused with the names of the customization tools", async (argv) => {
-        const { asked, spawned, result } = await run(argv);
+    test("`agent import --replace` of a host path asks for the exact command", async () => {
+        const { asked } = await run(["agent", "import", "/home/u/.claude/agents/x.md", "--replace"]);
 
-        expect(asked).toEqual([]);
-        expect(spawned).toEqual([]);
-        expect(blockedMessage(result)).toContain("write_customization, import_customization, publish_customization, remove_customization, and change_setup");
+        expect(asked.map((request) => request.grantKey)).toEqual([undefined]);
+    });
+
+    test("`agent export` to the workspace runs with no prompt, and `skill rm` asks", async () => {
+        const exported = await run(["agent", "export", "lipid-analyst", "agents/lipid-analyst.md"]);
+        const removed = await run(["skill", "rm", "lab-protocols"]);
+
+        expect(exported.asked).toEqual([]);
+        expect(removed.asked.length).toBe(1);
+    });
+
+    test("`agent set --prompt-file` of a workspace path runs with no prompt, and a host path asks", async () => {
+        const workspace = await run(["agent", "set", "inflexa-sketch", "--prompt-file", "prompts/sketch.md"]);
+        const host = await run(["agent", "set", "inflexa-sketch", "--prompt-file", "/etc/hosts"]);
+
+        expect(workspace.asked).toEqual([]);
+        expect(workspace.spawned).toEqual([
+            ["/bin/bun", "/app/src/index.ts", "agent", "set", "inflexa-sketch", "--prompt-file", "prompts/sketch.md", "--analysis", "an-test"],
+        ]);
+        expect(host.asked.map((request) => request.grantKey)).toEqual([undefined]);
+    });
+
+    test("`skill export` to the workspace runs with no prompt, and `agent clone --use` too", async () => {
+        const exported = await run(["skill", "export", "single-cell", "skills/single-cell"]);
+        const cloned = await run(["agent", "clone", "inflexa", "inflexa-sketch", "--use"]);
+
+        expect(exported.asked).toEqual([]);
+        expect(cloned.asked).toEqual([]);
     });
 
     test("`agent ls --json` runs with no prompt", async () => {

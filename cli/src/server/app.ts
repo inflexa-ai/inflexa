@@ -1,11 +1,12 @@
 import { timingSafeEqual } from "node:crypto";
 
+import type { McpServerFailure } from "@inflexa-ai/harness";
 import { Hono, type MiddlewareHandler } from "hono";
 import { getCookie } from "hono/cookie";
 
 import { getLogger } from "../lib/log.ts";
 import { isAsciiDigits } from "../lib/text.ts";
-import type { CustomizationService } from "../modules/customization/service.ts";
+import { createCustomizationService, defaultCustomizationOpts } from "../modules/customization/service.ts";
 import { createLicenseGate, type LicenseGateOpts } from "../modules/license/gate.ts";
 import type { ServerBoot } from "./boot.ts";
 import { SIGN_IN_AGAIN_MESSAGE, SIGN_IN_PATH, sessionCookieName, type BrowserSessionStore } from "./browser_session.ts";
@@ -48,8 +49,6 @@ export type AppDeps = {
     readonly setup: SetupService;
     /** The browser sessions of the server. A restart hands their digests to the successor. */
     readonly sessions: BrowserSessionStore;
-    /** The customization service of the server: the routes and the editor of the chat agent of the runtime share it. */
-    readonly customization: CustomizationService;
 };
 
 /** The license gate of the GUI in {@link buildApp}. A test replaces it. */
@@ -80,7 +79,9 @@ export function buildApp(deps: AppDeps, opts: AppOpts = DEFAULT_APP_OPTS): Hono<
     app.route("/api/v1/projects", projectRoutes());
     app.route("/api/v1", machineRoutes(deps.boot, deps.setup));
     app.route("/api/v1", storeRoutes());
-    app.route("/api/v1", customizationRoutes(deps.customization));
+    // The MCP connections live in the runtime, thus a server that is still booting reports no start failure.
+    const mcpFailures = (): ReadonlyMap<string, McpServerFailure> => deps.boot.runtime()?.mcpServerFailures() ?? new Map();
+    app.route("/api/v1", customizationRoutes(createCustomizationService(defaultCustomizationOpts(mcpFailures))));
     app.route("/api/v1/anchors", anchorRoutes(deps.boot, DEFAULT_ANCHOR_ROUTE_OPTS));
     app.route("/api/v1/analyses", analysisCollectionRoutes(deps.boot, DEFAULT_ANALYSIS_LIST_OPTS));
     app.route("/api/v1/attention", attentionRoutes(deps.boot, DEFAULT_ATTENTION_ROUTE_OPTS));

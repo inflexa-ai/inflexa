@@ -17,7 +17,7 @@ import { keysOf } from "../lib/types.ts";
 // the action runs. It is the shape of `setup`'s answer flags — see the batch options declared below.
 import type { SetupAnswerFlags } from "../modules/infra/setup_answers.ts";
 import type { AnalysisView } from "../api/analyses.ts";
-import { registerAction, terminalUiRegisterOpts, type AgentPolicy } from "./agent_policy.ts";
+import { registerAction, terminalUiRegisterOpts } from "./agent_policy.ts";
 
 /**
  * The Paths/Environment tables that `inflexa help env` prints. Built from `envDoc`
@@ -147,18 +147,6 @@ function joinOwnVersionValues(root: Command, argv: readonly string[]): string[] 
  * was built.
  */
 /** The groups of the root help, in the order of the help, with the top-level commands of each. A test fails for a command in no group. */
-/**
- * The policy of each command that changes an agent, a skill, a template, an MCP server, or the setup of an agent. A chat
- * changes them through the customization tools of the harness, which ask the person where the change needs it. Thus
- * `run_inflexa` never runs these commands.
- */
-const CUSTOMIZATION_WRITE_POLICY: AgentPolicy = {
-    kind: "blocked",
-    reason:
-        "This command changes the customization of Inflexa, and it is not available to you. " +
-        "Use the customization tools: write_customization, import_customization, publish_customization, remove_customization, and change_setup.",
-};
-
 const HELP_GROUPS: readonly (readonly [heading: string, commands: readonly string[]])[] = [
     ["Analyses:", ["new", "ls", "resume", "open", "status", "usage", "inputs", "profile", "run", "chat", "analysis", "project"]],
     ["Agents:", ["agent", "skill", "template", "connector", "credential", "mcp"]],
@@ -669,7 +657,7 @@ export function buildProgram(): Command {
     });
 
     // The customization commands. Each one is a client of the routes under `/api/v1` (client/commands/customization.ts).
-    // A read is `auto`, and its one option, `--json`, only shapes the output. A change is blocked for the agent.
+    // A read is `auto`, and its one option, `--json`, only shapes the output. A change is `approval`.
     const agent = cli.command("agent").description("Manage the agents: the built-in agents, your custom agents, and the drafts");
 
     registerAction(
@@ -705,7 +693,7 @@ export function buildProgram(): Command {
             .option("--description <text>", "The description of the new agent; the planner reads it to give steps to an executor")
             .option("--use", "Make the new agent the active agent of its role"),
         "instance",
-        CUSTOMIZATION_WRITE_POLICY,
+        { kind: "auto", safeFlags: ["description", "use"] },
         async (id: string, newId: string, options: { description?: string; use?: boolean }) => {
             const { agentClone } = await import("../client/commands/customization.ts");
             await agentClone(id, newId, options);
@@ -722,7 +710,7 @@ export function buildProgram(): Command {
             .option("--prompt-file <path>", "A file that holds the new prompt body")
             .option("--analysis <id|name>", "Read a relative --prompt-file path inside the workspace of this analysis"),
         "instance",
-        CUSTOMIZATION_WRITE_POLICY,
+        { kind: "auto", safeFlags: ["description", "prompt", "promptFile"], exactGrant: true, workspacePaths: true, workspacePathFlags: ["promptFile"] },
         async (id: string, options: { description?: string; prompt?: string; promptFile?: string; analysis?: string }) => {
             const { agentSet } = await import("../client/commands/customization.ts");
             await agentSet(id, options);
@@ -735,7 +723,7 @@ export function buildProgram(): Command {
             .description("Make an agent the active agent of its role, for example a clone of the planner")
             .argument("<id>", "The agent; the built-in agent of the role restores the default"),
         "instance",
-        CUSTOMIZATION_WRITE_POLICY,
+        { kind: "auto", safeFlags: [] },
         async (id: string) => {
             const { agentUse } = await import("../client/commands/customization.ts");
             await agentUse(id);
@@ -764,7 +752,8 @@ export function buildProgram(): Command {
             .option("--analysis <id|name>", "Read a relative path inside the workspace of this analysis")
             .option("--replace", "Overwrite a custom agent of the same id, and keep the replaced version; a built-in agent stays refused"),
         "instance",
-        CUSTOMIZATION_WRITE_POLICY,
+        // `--replace` keeps the replaced version, which an import of it restores, thus it runs with no prompt.
+        { kind: "auto", safeFlags: ["role", "replace"], exactGrant: true, workspacePaths: true },
         async (files: string[], options: { role?: string; analysis?: string; replace?: boolean }) => {
             const { agentImport } = await import("../client/commands/customization.ts");
             await agentImport(files, options);
@@ -790,7 +779,7 @@ export function buildProgram(): Command {
     registerAction(
         agent.command("enable").description("Turn agents on").argument("<id...>", "The agents to turn on"),
         "instance",
-        CUSTOMIZATION_WRITE_POLICY,
+        { kind: "auto", safeFlags: [] },
         async (ids: string[]) => {
             const { agentSetEnabled } = await import("../client/commands/customization.ts");
             await agentSetEnabled(ids, true);
@@ -800,7 +789,7 @@ export function buildProgram(): Command {
     registerAction(
         agent.command("disable").description("Turn agents off").argument("<id...>", "The agents to turn off"),
         "instance",
-        CUSTOMIZATION_WRITE_POLICY,
+        { kind: "auto", safeFlags: [] },
         async (ids: string[]) => {
             const { agentSetEnabled } = await import("../client/commands/customization.ts");
             await agentSetEnabled(ids, false);
@@ -815,7 +804,7 @@ export function buildProgram(): Command {
             .argument("<kind>", "connector, mcp, or skill")
             .argument("<name...>", "The connector ids, the MCP server names, or the skill names"),
         "instance",
-        CUSTOMIZATION_WRITE_POLICY,
+        { kind: "auto", safeFlags: [] },
         async (id: string, kind: string, names: string[]) => {
             const { agentAttach } = await import("../client/commands/customization.ts");
             await agentAttach(id, kind, names, true);
@@ -830,7 +819,7 @@ export function buildProgram(): Command {
             .argument("<kind>", "connector, mcp, or skill")
             .argument("<name...>", "The connector ids, the MCP server names, or the skill names"),
         "instance",
-        CUSTOMIZATION_WRITE_POLICY,
+        { kind: "auto", safeFlags: [] },
         async (id: string, kind: string, names: string[]) => {
             const { agentAttach } = await import("../client/commands/customization.ts");
             await agentAttach(id, kind, names, false);
@@ -840,7 +829,7 @@ export function buildProgram(): Command {
     registerAction(
         agent.command("rm").description("Delete custom agent files").argument("<id...>", "The custom agents to delete"),
         "instance",
-        CUSTOMIZATION_WRITE_POLICY,
+        { kind: "approval" },
         async (ids: string[]) => {
             const { agentRm } = await import("../client/commands/customization.ts");
             await agentRm(ids);
@@ -911,7 +900,8 @@ export function buildProgram(): Command {
             .option("--analysis <id|name>", "Read a relative path inside the workspace of this analysis")
             .option("--replace", "Overwrite a custom skill of the same name, and keep the replaced version; a built-in skill stays refused"),
         "instance",
-        CUSTOMIZATION_WRITE_POLICY,
+        // `--replace` keeps the replaced version, which an import of it restores, thus it runs with no prompt.
+        { kind: "auto", safeFlags: ["replace"], exactGrant: true, workspacePaths: true },
         async (dirs: string[], options: { analysis?: string; replace?: boolean }) => {
             const { skillImport } = await import("../client/commands/customization.ts");
             await skillImport(dirs, options);
@@ -921,7 +911,7 @@ export function buildProgram(): Command {
     registerAction(
         skill.command("rm").description("Delete custom skills").argument("<name...>", "The custom skills to delete"),
         "instance",
-        CUSTOMIZATION_WRITE_POLICY,
+        { kind: "approval" },
         async (names: string[]) => {
             const { skillRm } = await import("../client/commands/customization.ts");
             await skillRm(names);
@@ -997,7 +987,7 @@ export function buildProgram(): Command {
             .option("--analysis <id|name>", "Read a relative path inside the workspace of this analysis")
             .option("--replace", "Update an unpinned template in place, or create the next version when pinned"),
         "instance",
-        CUSTOMIZATION_WRITE_POLICY,
+        { kind: "auto", safeFlags: ["replace"], exactGrant: true, workspacePaths: true },
         async (dirs: string[], options: { analysis?: string; replace?: boolean }) => {
             const { templateImport } = await import("../client/commands/customization.ts");
             await templateImport(dirs, options);
@@ -1012,7 +1002,7 @@ export function buildProgram(): Command {
             .option("--version <n>", "Delete only this integer version")
             .option("--force", "Delete even if a plan pinned the version"),
         "instance",
-        CUSTOMIZATION_WRITE_POLICY,
+        { kind: "approval" },
         async (ids: string[], options: { version?: string; force?: boolean }) => {
             const { templateRm } = await import("../client/commands/customization.ts");
             await templateRm(ids, options);
@@ -1100,6 +1090,7 @@ export function buildProgram(): Command {
         },
     );
 
+    // `blocked`: the entry makes the host run a command, or send requests to a URL, that the caller wrote.
     registerAction(
         mcp
             .command("add")
@@ -1114,7 +1105,7 @@ export function buildProgram(): Command {
             .option("--scriptable", "Also give the tools to scripts (needs --approval never)")
             .option("--disabled", "Add the server turned off"),
         "instance",
-        CUSTOMIZATION_WRITE_POLICY,
+        { kind: "approval", exactGrant: true },
         async (
             name: string,
             command: string[],
@@ -1143,7 +1134,7 @@ export function buildProgram(): Command {
             .argument("<name>", "The server name in that file")
             .option("--as <name>", "The name in this config"),
         "instance",
-        CUSTOMIZATION_WRITE_POLICY,
+        { kind: "approval", exactGrant: true },
         async (sourcePath: string, name: string, options: { as?: string }) => {
             const { mcpImport } = await import("../client/commands/customization.ts");
             await mcpImport(sourcePath, name, options);
@@ -1173,7 +1164,7 @@ export function buildProgram(): Command {
             .option("--option <id>", "The install option that `inflexa mcp search` lists (default: the first)")
             .option("--input <key=value...>", "A value that the server asks for; a secret is typed in a masked prompt"),
         "instance",
-        CUSTOMIZATION_WRITE_POLICY,
+        { kind: "approval", exactGrant: true },
         async (registryName: string, options: { as?: string; option?: string; input?: string[] }) => {
             const { mcpInstall } = await import("../client/commands/customization.ts");
             await mcpInstall(registryName, options);
@@ -1183,7 +1174,7 @@ export function buildProgram(): Command {
     registerAction(
         mcp.command("enable").description("Turn MCP servers on").argument("<name...>", "The servers"),
         "instance",
-        CUSTOMIZATION_WRITE_POLICY,
+        { kind: "auto", safeFlags: [] },
         async (names: string[]) => {
             const { mcpSetEnabled } = await import("../client/commands/customization.ts");
             await mcpSetEnabled(names, true);
@@ -1193,7 +1184,7 @@ export function buildProgram(): Command {
     registerAction(
         mcp.command("disable").description("Turn MCP servers off").argument("<name...>", "The servers"),
         "instance",
-        CUSTOMIZATION_WRITE_POLICY,
+        { kind: "auto", safeFlags: [] },
         async (names: string[]) => {
             const { mcpSetEnabled } = await import("../client/commands/customization.ts");
             await mcpSetEnabled(names, false);
@@ -1203,7 +1194,7 @@ export function buildProgram(): Command {
     registerAction(
         mcp.command("rm").description("Remove MCP servers, with their tokens").argument("<name...>", "The servers"),
         "instance",
-        CUSTOMIZATION_WRITE_POLICY,
+        { kind: "approval" },
         async (names: string[]) => {
             const { mcpRm } = await import("../client/commands/customization.ts");
             await mcpRm(names);

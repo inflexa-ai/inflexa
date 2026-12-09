@@ -68,31 +68,22 @@ const mcpCommonFields = {
  * One MCP server. A `stdio` server is a local command. An `http` server is a URL, and it can sign in with OAuth. A
  * secret in `env` or `headers` is a `${cred:<name>}` reference, never a value.
  */
-/**
- * An MCP server entry of the config. An HTTP server names its auth, as the `McpServerAuth` of the harness does: `oauth`,
- * `headers`, or `none`. An entry that an earlier version wrote names no auth, thus the parse gives it the auth of its
- * headers, and the next write of the entry keeps that value.
- */
-export const mcpServerEntrySchema = z
-    .discriminatedUnion("type", [
-        z.object({
-            type: z.literal("stdio"),
-            command: z.string().min(1),
-            args: z.array(z.string()).default([]),
-            env: z.record(z.string(), z.string()).default({}),
-            ...mcpCommonFields,
-        }),
-        z.object({
-            type: z.literal("http"),
-            url: z.string().min(1),
-            headers: z.record(z.string(), z.string()).default({}),
-            auth: z.enum(["oauth", "headers", "none"]).optional(),
-            ...mcpCommonFields,
-        }),
-    ])
-    .transform((entry) =>
-        entry.type === "stdio" ? entry : { ...entry, auth: entry.auth ?? (Object.keys(entry.headers).length > 0 ? ("headers" as const) : ("none" as const)) },
-    );
+export const mcpServerEntrySchema = z.discriminatedUnion("type", [
+    z.object({
+        type: z.literal("stdio"),
+        command: z.string().min(1),
+        args: z.array(z.string()).default([]),
+        env: z.record(z.string(), z.string()).default({}),
+        ...mcpCommonFields,
+    }),
+    z.object({
+        type: z.literal("http"),
+        url: z.string().min(1),
+        headers: z.record(z.string(), z.string()).default({}),
+        auth: z.literal("oauth").optional(),
+        ...mcpCommonFields,
+    }),
+]);
 
 /** An MCP server entry of the config. */
 export type McpServerEntry = z.infer<typeof mcpServerEntrySchema>;
