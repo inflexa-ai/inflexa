@@ -33,7 +33,7 @@ import { createLocalRunAuthorizer } from "../../../../auth/local-run-authorizer.
 import { createWork } from "../../../../app/work.js";
 import { makeLocalAuth } from "../../../../auth/local-auth-context.js";
 import type { RunChargeOutcome } from "../../../../billing/run-charge.js";
-import { createInMemoryCatalog } from "../../../../catalog/memory.js";
+import { createInMemoryCatalog, testCatalogServices, testRunSetup } from "../../../../catalog/memory.js";
 import type { ArtifactRegistry } from "../../../../execution/artifact-registry.js";
 import { createRunCanceler } from "../../../../execution/run-canceler.js";
 import { RUN_AGENT_OUTCOME_TOPIC } from "../../../../agents/run-agent-turn.js";
@@ -122,7 +122,7 @@ function stepDeps(current: RunCase, stepId: string): SandboxStepDeps {
         workspaceFs: makeFakeWorkspaceFs(),
         resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot),
         model: "test-step-model",
-        services: { catalogs: singleCatalog(createInMemoryCatalog()), connectorBase: {} },
+        services: testCatalogServices(createInMemoryCatalog()),
         agentDeps: { provider: script.provider, pool: rig.pool, toolchainSource: "store", workspaceFs: makeFakeWorkspaceFs(), model: "test-step-model" },
         resolveStepDir: (input) => Promise.resolve(join(workspaceRoot, "runs", input.runId, input.stepId)),
     };
@@ -152,7 +152,7 @@ async function wakeRunAgent(threadId: string): Promise<void> {
 }
 
 function parentDeps(current: RunCase): ExecuteAnalysisDeps {
-    return {
+    return { catalogs: singleCatalog(createInMemoryCatalog()),
         runItems: { kinds, wake: wakeRunAgent },
         pool: rig.pool,
         provider: unusedChatProvider(),
@@ -198,7 +198,7 @@ const parent = DBOS.registerWorkflow(
         if (runId === undefined) throw new Error("the run has no workflow id");
         const current = caseOf(runId);
         return runExecuteAnalysisBody(
-            {
+            { setup: testRunSetup([AGENT_ID]),
                 analysisId: input.analysisId,
                 planId: input.planId,
                 planSummary: "test plan",

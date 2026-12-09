@@ -212,7 +212,7 @@ describe("createReportVersionStore", () => {
         const threadId = "thread-survive";
         // A real thread row to delete. The versions table has no foreign key to it.
         await pool.query({
-            text: `INSERT INTO cortex_analysis_threads (thread_id, analysis_id, title) VALUES ($1, $2, 'a thread')`,
+            text: `INSERT INTO cortex_analysis_threads (thread_id, analysis_id, title, user_id) VALUES ($1, $2, 'a thread', 'u-1')`,
             values: [threadId, analysisId],
         });
 

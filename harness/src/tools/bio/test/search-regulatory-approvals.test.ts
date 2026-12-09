@@ -57,7 +57,7 @@ function stubFetch(routes: Array<[string, (request: SeenRequest) => Response]>):
     return seen;
 }
 
-const tool = createSearchRegulatoryApprovalsTool({ apiKey: "amass_test" });
+const tool = createSearchRegulatoryApprovalsTool({ apiKey: () => Promise.resolve("amass_test") });
 
 /** Parse the input the way the loop does, thus the defaults of the schema apply. */
 async function run(input: Record<string, unknown>) {
@@ -84,7 +84,7 @@ describe("search_regulatory_approvals — the key", () => {
 
     it("throws terminally with no key, before a request goes to Amass", async () => {
         const seen = stubFetch([]);
-        const keyless = createSearchRegulatoryApprovalsTool({ apiKey: "" });
+        const keyless = createSearchRegulatoryApprovalsTool({ apiKey: () => Promise.resolve("") });
         const { ctx } = makeToolContext();
         // `parse` hands back `unknown` (`Tool` erases the schema generic); the input type and the schema share one declaration.
         await expect(keyless.execute(keyless.inputSchema.parse({ query: "imatinib" }), ctx)).rejects.toThrow("AMASS_API_KEY");

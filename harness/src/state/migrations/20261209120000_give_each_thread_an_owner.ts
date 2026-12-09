@@ -1,0 +1,47 @@
+/**
+ * Give each thread its owner, then make the owner required. Only the owner of a thread writes into it, thus a thread
+ * with no owner is a state that the harness no longer has.
+ *
+ * The owner of a thread that has none comes from the first source that names a person:
+ *
+ * 1. the author of its first user message
+ * 2. the owner of its parent thread, level by level
+ * 3. the person of its active turn
+ * 4. the person of the newest run of its analysis
+ * 5. the person of the data profile of its analysis
+ * 6. else `unowned`, a user id of no person, thus nobody writes into the thread again, and each person still reads it.
+ */
+
+import { sql } from "kysely";
+import type { Migration } from "kysely/migration";
+
+/** The most levels of parent threads that the backfill walks. A chain of threads is never deeper. */
+const MAX_PARENT_LEVELS = 32;
+
+export const UNOWNED_THREAD_USER = "unowned";
+
+export const giveEachThreadAnOwner: Migration = {
+    async up(db) {
+        await sql`UPDATE cortex_analysis_threads t SET user_id = m.author
+            FROM (SELECT DISTINCT ON (thread_id) thread_id, author FROM messages
+                   WHERE role = 'user' AND author IS NOT NULL ORDER BY thread_id, seq) m
+           WHERE t.user_id IS NULL AND m.thread_id = t.thread_id`.execute(db);
+        for (let level = 0; level < MAX_PARENT_LEVELS; level += 1) {
+            const filled = await sql`UPDATE cortex_analysis_threads child SET user_id = parent.user_id
+                FROM cortex_analysis_threads parent
+               WHERE child.user_id IS NULL AND child.parent_thread_id = parent.thread_id AND parent.user_id IS NOT NULL`.execute(db);
+            if ((filled.numAffectedRows ?? 0n) === 0n) break;
+        }
+        await sql`UPDATE cortex_analysis_threads SET user_id = active_turn_user_id
+           WHERE user_id IS NULL AND active_turn_user_id IS NOT NULL`.execute(db);
+        await sql`UPDATE cortex_analysis_threads t SET user_id = r.user_id
+            FROM (SELECT DISTINCT ON (analysis_id) analysis_id, user_id FROM cortex_runs
+                   WHERE user_id IS NOT NULL ORDER BY analysis_id, started_at DESC) r
+           WHERE t.user_id IS NULL AND r.analysis_id = t.analysis_id`.execute(db);
+        await sql`UPDATE cortex_analysis_threads t SET user_id = s.data_profile_user_id
+            FROM cortex_analysis_state s
+           WHERE t.user_id IS NULL AND s.analysis_id = t.analysis_id AND s.data_profile_user_id IS NOT NULL`.execute(db);
+        await sql`UPDATE cortex_analysis_threads SET user_id = ${UNOWNED_THREAD_USER} WHERE user_id IS NULL`.execute(db);
+        await sql`ALTER TABLE cortex_analysis_threads ALTER COLUMN user_id SET NOT NULL`.execute(db);
+    },
+};

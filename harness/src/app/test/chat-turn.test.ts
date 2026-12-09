@@ -63,6 +63,8 @@ function toolResultParts(message: ModelMessage): ToolResultPart[] {
 }
 
 const ANALYSIS_A = "analysis-a";
+/** The person of each turn of a test: the owner of each thread that a test makes. */
+const PERSON = { identity: { user: "user-001" } };
 
 /** The turn params of the conversation suites: one analysis-scoped thread, no emit, and an unlatched signal. */
 function turnParams(threadId: string, overrides: Partial<InProcessTurnParams> = {}): InProcessTurnParams {
@@ -110,14 +112,14 @@ describe("prepareChatTurn", () => {
     it("returns not_found when the thread is owned by a different analysis", async () => {
         const store = createThreadStore(pool);
         (
-            await store.createThread({
+            await store.createThread({ userId: "user-001",
                 threadId: "t1",
                 analysisId: ANALYSIS_B,
                 title: "Owned by B",
             })
         )._unsafeUnwrap();
 
-        const result = await prepareChatTurn({ pool }, { analysisId: ANALYSIS_A, threadId: "t1", userInput: "hello" });
+        const result = await prepareChatTurn({ pool }, { analysisId: ANALYSIS_A, threadId: "t1", userInput: "hello" }, PERSON);
 
         expect(result.kind).toBe("not_found");
         // Ownership untouched — the foreign thread still belongs to B.
@@ -147,7 +149,7 @@ describe("prepareChatTurn", () => {
                 analysisId: ANALYSIS_A,
                 threadId: "t-new",
                 userInput: "run a differential expression analysis please",
-            },
+            }, PERSON,
         );
 
         expect(result.kind).toBe("ok");
@@ -174,7 +176,7 @@ describe("prepareChatTurn", () => {
     it("leaves an existing non-empty title unchanged", async () => {
         const store = createThreadStore(pool);
         (
-            await store.createThread({
+            await store.createThread({ userId: "user-001",
                 threadId: "t-titled",
                 analysisId: ANALYSIS_A,
                 title: "My Existing Title",
@@ -187,7 +189,7 @@ describe("prepareChatTurn", () => {
                 analysisId: ANALYSIS_A,
                 threadId: "t-titled",
                 userInput: "a brand new message that would derive a different title",
-            },
+            }, PERSON,
         );
 
         expect(result.kind).toBe("ok");
@@ -198,10 +200,10 @@ describe("prepareChatTurn", () => {
 
     it("keeps an empty title that a person set", async () => {
         const store = createThreadStore(pool);
-        (await store.createThread({ threadId: "t-cleared", analysisId: ANALYSIS_A, title: "Old title" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "user-001", threadId: "t-cleared", analysisId: ANALYSIS_A, title: "Old title" }))._unsafeUnwrap();
         (await store.updateTitle("t-cleared", ""))._unsafeUnwrap();
 
-        const result = await prepareChatTurn({ pool }, { analysisId: ANALYSIS_A, threadId: "t-cleared", userInput: "compare the two batches" });
+        const result = await prepareChatTurn({ pool }, { analysisId: ANALYSIS_A, threadId: "t-cleared", userInput: "compare the two batches" }, PERSON);
 
         expect(result.kind).toBe("ok");
         const cleared = (await store.getThread("t-cleared"))._unsafeUnwrap();
@@ -218,7 +220,7 @@ describe("prepareChatTurn", () => {
             [runId, ANALYSIS_A],
             ["4b0a2d3f-0000-4000-8000-00000000dead", ANALYSIS_A],
         ] as const)
-            unwrapOrThrow(await withTransaction(pool, "test.runAgent", (client) => insertRunAgent(client, { runId: id, analysisId, userId: null })));
+            unwrapOrThrow(await withTransaction(pool, "test.runAgent", (client) => insertRunAgent(client, { runId: id, analysisId, userId: "user-001" })));
         unwrapOrThrow(
             await seedStepExecutions(
                 pool,
@@ -227,7 +229,7 @@ describe("prepareChatTurn", () => {
         );
         await pool.query("UPDATE cortex_step_executions SET status = 'completed' WHERE run_id = $1 AND step_id = 'S1'", [runId]);
 
-        const result = await prepareChatTurn({ pool }, { analysisId: ANALYSIS_A, threadId: "current-thread", userInput: "status?" });
+        const result = await prepareChatTurn({ pool }, { analysisId: ANALYSIS_A, threadId: "current-thread", userInput: "status?" }, PERSON);
         if (result.kind !== "ok") throw new Error("unreachable");
 
         const joined = result.contextRecords.map((message) => contentText(message.content)).join("\n");
@@ -241,14 +243,14 @@ describe("prepareChatTurn", () => {
     it("carries the stored conversation type on an existing thread", async () => {
         const store = createThreadStore(pool);
         (
-            await store.createThread({
+            await store.createThread({ userId: "user-001",
                 threadId: "t-conv",
                 analysisId: ANALYSIS_A,
                 title: "A conversation",
             })
         )._unsafeUnwrap();
 
-        const result = await prepareChatTurn({ pool }, { analysisId: ANALYSIS_A, threadId: "t-conv", userInput: "hello" });
+        const result = await prepareChatTurn({ pool }, { analysisId: ANALYSIS_A, threadId: "t-conv", userInput: "hello" }, PERSON);
 
         expect(result.kind).toBe("ok");
         if (result.kind !== "ok") throw new Error("unreachable");
@@ -256,7 +258,7 @@ describe("prepareChatTurn", () => {
     });
 
     it("carries the conversation type on a first-turn thread it creates", async () => {
-        const result = await prepareChatTurn({ pool }, { analysisId: ANALYSIS_A, threadId: "t-first", userInput: "hello" });
+        const result = await prepareChatTurn({ pool }, { analysisId: ANALYSIS_A, threadId: "t-first", userInput: "hello" }, PERSON);
 
         expect(result.kind).toBe("ok");
         if (result.kind !== "ok") throw new Error("unreachable");
@@ -271,7 +273,7 @@ describe("prepareChatTurn", () => {
     it("carries the stored report type on a report thread", async () => {
         // No production path creates a report thread yet — write one directly.
         (
-            await createThreadStore(pool).createThread({
+            await createThreadStore(pool).createThread({ userId: "user-001",
                 threadId: "t-report",
                 analysisId: ANALYSIS_A,
                 title: "A report",
@@ -279,7 +281,7 @@ describe("prepareChatTurn", () => {
             })
         )._unsafeUnwrap();
 
-        const result = await prepareChatTurn({ pool }, { analysisId: ANALYSIS_A, threadId: "t-report", userInput: "hello" });
+        const result = await prepareChatTurn({ pool }, { analysisId: ANALYSIS_A, threadId: "t-report", userInput: "hello" }, PERSON);
 
         expect(result.kind).toBe("ok");
         if (result.kind !== "ok") throw new Error("unreachable");
@@ -289,7 +291,7 @@ describe("prepareChatTurn", () => {
     it("assembles no working-memory render on a report thread", async () => {
         (await createWorkingMemory(pool).updateSection(ANALYSIS_A, "goal", { text: "Find the driver genes." }))._unsafeUnwrap();
         (
-            await createThreadStore(pool).createThread({
+            await createThreadStore(pool).createThread({ userId: "user-001",
                 threadId: "t-report-tail",
                 analysisId: ANALYSIS_A,
                 title: "A report",
@@ -297,7 +299,7 @@ describe("prepareChatTurn", () => {
             })
         )._unsafeUnwrap();
 
-        const result = await prepareChatTurn({ pool }, { analysisId: ANALYSIS_A, threadId: "t-report-tail", userInput: "draft the summary" });
+        const result = await prepareChatTurn({ pool }, { analysisId: ANALYSIS_A, threadId: "t-report-tail", userInput: "draft the summary" }, PERSON);
 
         expect(result.kind).toBe("ok");
         if (result.kind !== "ok") throw new Error("unreachable");
@@ -314,7 +316,7 @@ describe("prepareChatTurn", () => {
 
         const result = await prepareChatTurn(
             { pool, provenance: { emitSessionEvent: (event) => events.push(event) } },
-            { analysisId: ANALYSIS_A, threadId: "t-observed", userInput: "hello" },
+            { analysisId: ANALYSIS_A, threadId: "t-observed", userInput: "hello" }, PERSON,
         );
 
         expect(result.kind).toBe("ok");
@@ -323,11 +325,11 @@ describe("prepareChatTurn", () => {
 
     it("emits nothing on a turn over a thread that the store already holds", async () => {
         const events: SessionProvenanceEvent[] = [];
-        (await createThreadStore(pool).createThread({ threadId: "t-already", analysisId: ANALYSIS_A, title: "Already here" }))._unsafeUnwrap();
+        (await createThreadStore(pool).createThread({ userId: "user-001", threadId: "t-already", analysisId: ANALYSIS_A, title: "Already here" }))._unsafeUnwrap();
 
         const result = await prepareChatTurn(
             { pool, provenance: { emitSessionEvent: (event) => events.push(event) } },
-            { analysisId: ANALYSIS_A, threadId: "t-already", userInput: "hello again" },
+            { analysisId: ANALYSIS_A, threadId: "t-already", userInput: "hello again" }, PERSON,
         );
 
         expect(result.kind).toBe("ok");
@@ -337,12 +339,12 @@ describe("prepareChatTurn", () => {
     it("gives not_found for an archived thread of the same analysis, and writes nothing into it", async () => {
         const events: SessionProvenanceEvent[] = [];
         const store = createThreadStore(pool);
-        (await store.createThread({ threadId: "t-archived", analysisId: ANALYSIS_A, title: "A report", type: "report" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "user-001", threadId: "t-archived", analysisId: ANALYSIS_A, title: "A report", type: "report" }))._unsafeUnwrap();
         (await store.archiveThread("t-archived"))._unsafeUnwrap();
 
         const result = await prepareChatTurn(
             { pool, provenance: { emitSessionEvent: (event) => events.push(event) } },
-            { analysisId: ANALYSIS_A, threadId: "t-archived", userInput: "hello again" },
+            { analysisId: ANALYSIS_A, threadId: "t-archived", userInput: "hello again" }, PERSON,
         );
 
         expect(result).toEqual({ kind: "not_found" });
@@ -359,12 +361,12 @@ describe("prepareChatTurn", () => {
     it("gives not_found for an archived thread of a different analysis, and writes nothing into it", async () => {
         const events: SessionProvenanceEvent[] = [];
         const store = createThreadStore(pool);
-        (await store.createThread({ threadId: "t-archived-b", analysisId: ANALYSIS_B, title: "Owned by B" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "user-001", threadId: "t-archived-b", analysisId: ANALYSIS_B, title: "Owned by B" }))._unsafeUnwrap();
         (await store.archiveThread("t-archived-b"))._unsafeUnwrap();
 
         const result = await prepareChatTurn(
             { pool, provenance: { emitSessionEvent: (event) => events.push(event) } },
-            { analysisId: ANALYSIS_A, threadId: "t-archived-b", userInput: "hello" },
+            { analysisId: ANALYSIS_A, threadId: "t-archived-b", userInput: "hello" }, PERSON,
         );
 
         expect(result).toEqual({ kind: "not_found" });
@@ -387,7 +389,7 @@ describe("prepareChatTurn", () => {
             connect: () => pool.connect(),
         };
 
-        const rejection = await prepareChatTurn({ pool: insertFailing }, { analysisId: ANALYSIS_A, threadId: "t-no-insert", userInput: "hello" }).then(
+        const rejection = await prepareChatTurn({ pool: insertFailing }, { analysisId: ANALYSIS_A, threadId: "t-no-insert", userInput: "hello" }, PERSON).then(
             () => null,
             (cause: unknown) => cause,
         );
@@ -399,11 +401,11 @@ describe("prepareChatTurn", () => {
 
     it("emits nothing for a thread that another analysis owns", async () => {
         const events: SessionProvenanceEvent[] = [];
-        (await createThreadStore(pool).createThread({ threadId: "t-foreign", analysisId: ANALYSIS_B, title: "Owned by B" }))._unsafeUnwrap();
+        (await createThreadStore(pool).createThread({ userId: "user-001", threadId: "t-foreign", analysisId: ANALYSIS_B, title: "Owned by B" }))._unsafeUnwrap();
 
         const result = await prepareChatTurn(
             { pool, provenance: { emitSessionEvent: (event) => events.push(event) } },
-            { analysisId: ANALYSIS_A, threadId: "t-foreign", userInput: "hello" },
+            { analysisId: ANALYSIS_A, threadId: "t-foreign", userInput: "hello" }, PERSON,
         );
 
         expect(result.kind).toBe("not_found");
@@ -413,14 +415,14 @@ describe("prepareChatTurn", () => {
     it("assembles the working-memory render on a conversation thread", async () => {
         (await createWorkingMemory(pool).updateSection(ANALYSIS_A, "goal", { text: "Find the driver genes." }))._unsafeUnwrap();
         (
-            await createThreadStore(pool).createThread({
+            await createThreadStore(pool).createThread({ userId: "user-001",
                 threadId: "t-conv-tail",
                 analysisId: ANALYSIS_A,
                 title: "A conversation",
             })
         )._unsafeUnwrap();
 
-        const result = await prepareChatTurn({ pool }, { analysisId: ANALYSIS_A, threadId: "t-conv-tail", userInput: "draft the summary" });
+        const result = await prepareChatTurn({ pool }, { analysisId: ANALYSIS_A, threadId: "t-conv-tail", userInput: "draft the summary" }, PERSON);
 
         expect(result.kind).toBe("ok");
         if (result.kind !== "ok") throw new Error("unreachable");
@@ -478,26 +480,20 @@ function sentToolOutputs(message: LanguageModelV4Message): LanguageModelV4ToolRe
 }
 
 describe("the person of the thread that a turn opens", () => {
-    it("gives a thread that the open makes the user of the turn", async () => {
-        const result = await prepareChatTurn({ pool }, { analysisId: ANALYSIS_A, threadId: "t-person", userInput: "hello", userId: "u1" });
+    it("gives a thread that the open makes the person of the session", async () => {
+        const result = await prepareChatTurn({ pool }, { analysisId: ANALYSIS_A, threadId: "t-person", userInput: "hello" }, { identity: { user: "u1" } });
 
         expect(result.kind).toBe("ok");
         expect((await createThreadStore(pool).getThread("t-person"))._unsafeUnwrap()?.userId).toBe("u1");
     });
 
     it("refuses a turn of a second person, and keeps the person of the thread", async () => {
-        await prepareChatTurn({ pool }, { analysisId: ANALYSIS_A, threadId: "t-two", userInput: "hello", userId: "u1" });
+        await prepareChatTurn({ pool }, { analysisId: ANALYSIS_A, threadId: "t-two", userInput: "hello" }, { identity: { user: "u1" } });
 
-        const second = await prepareChatTurn({ pool }, { analysisId: ANALYSIS_A, threadId: "t-two", userInput: "and then", userId: "u2" });
+        const second = await prepareChatTurn({ pool }, { analysisId: ANALYSIS_A, threadId: "t-two", userInput: "and then" }, { identity: { user: "u2" } });
 
         expect(second.kind).toBe("not_thread_owner");
         expect((await createThreadStore(pool).getThread("t-two"))._unsafeUnwrap()?.userId).toBe("u1");
-    });
-
-    it("leaves a thread with no person when the open names no user", async () => {
-        await prepareChatTurn({ pool }, { analysisId: ANALYSIS_A, threadId: "t-anon", userInput: "hello" });
-
-        expect((await createThreadStore(pool).getThread("t-anon"))._unsafeUnwrap()?.userId).toBeNull();
     });
 
     it("takes the person of a turn in process from the identity of its session", async () => {
@@ -734,7 +730,7 @@ describe("the run of a chat turn", () => {
         }
 
         it("starts a turn on the model of its thread", async () => {
-            (await createThreadStore(pool).createThread({ threadId: THREAD, analysisId: ANALYSIS_A }))._unsafeUnwrap();
+            (await createThreadStore(pool).createThread({ userId: "user-001", threadId: THREAD, analysisId: ANALYSIS_A }))._unsafeUnwrap();
             (await createThreadStore(pool).setModel(THREAD, FALLBACK))._unsafeUnwrap();
             const primary = scriptedModel([], { modelId: PRIMARY });
             const fallback = scriptedModel([reply([text("the groups differ")])], { modelId: FALLBACK });
@@ -1075,7 +1071,7 @@ describe("the run of a chat turn", () => {
     });
 
     it("writes no row and no record when the resolver refuses the thread type", async () => {
-        (await createThreadStore(pool).createThread({ threadId: THREAD, analysisId: ANALYSIS_A, title: "A report", type: "report" }))._unsafeUnwrap();
+        (await createThreadStore(pool).createThread({ userId: "user-001", threadId: THREAD, analysisId: ANALYSIS_A, title: "A report", type: "report" }))._unsafeUnwrap();
         const model = scriptedModel([]);
 
         const result = await runInProcessTurn(depsFor(resolverFor(agentWith([echoTool()])), model), params());
@@ -1115,7 +1111,7 @@ describe("the run of a chat turn", () => {
     });
 
     it("opens a report thread with the report agent, and runs it under the provenance of that agent", async () => {
-        (await createThreadStore(pool).createThread({ threadId: THREAD, analysisId: ANALYSIS_A, title: "A report", type: "report" }))._unsafeUnwrap();
+        (await createThreadStore(pool).createThread({ userId: "user-001", threadId: THREAD, analysisId: ANALYSIS_A, title: "A report", type: "report" }))._unsafeUnwrap();
         const { usageRecorder, records } = recordingUsage();
         const report: AgentDefinition = { ...agentWith([echoTool()]), id: "report-session-agent" };
         const agents: ThreadAgentResolver = { forThread: (type) => ok(fixedTurnAgent(type === "report" ? report : agentWith([echoTool()]))) };
@@ -1133,7 +1129,7 @@ describe("the run of a chat turn", () => {
     });
 
     it("refuses a thread of a different analysis at the open, before any row of the turn", async () => {
-        (await createThreadStore(pool).createThread({ threadId: THREAD, analysisId: ANALYSIS_B, title: "Owned by B" }))._unsafeUnwrap();
+        (await createThreadStore(pool).createThread({ userId: "user-001", threadId: THREAD, analysisId: ANALYSIS_B, title: "Owned by B" }))._unsafeUnwrap();
 
         const { provenance: _provenance, ...session } = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS_A, threadId: THREAD } });
         const opened = await openInProcessTurn(
@@ -1163,25 +1159,9 @@ describe("the run of a chat turn", () => {
         expect((await createThreadStore(pool).getThread(THREAD))._unsafeUnwrap()?.userId).toBe("u-owner");
     });
 
-    it("gives a thread with no owner the first person who opens a turn on it", async () => {
-        (await createThreadStore(pool).createThread({ threadId: THREAD, analysisId: ANALYSIS_A, title: "No owner" }))._unsafeUnwrap();
-        const deps = depsFor(resolverFor(agentWith([echoTool()])), scriptedModel([]));
-        const sessionOf = (user: string) => {
-            const { provenance: _provenance, ...session } = makeSession({ user, scope: { kind: "analysis", analysisId: ANALYSIS_A, threadId: THREAD } });
-            return session;
-        };
-
-        const first = await openInProcessTurn(deps, { analysisId: ANALYSIS_A, threadId: THREAD, userInput: "hi" }, sessionOf("u-first"));
-        const second = await openInProcessTurn(deps, { analysisId: ANALYSIS_A, threadId: THREAD, userInput: "hi" }, sessionOf("u-second"));
-
-        expect(first.kind).toBe("ready");
-        expect(second).toEqual({ kind: "not_thread_owner" });
-        expect((await createThreadStore(pool).getThread(THREAD))._unsafeUnwrap()?.userId).toBe("u-first");
-    });
-
     it("gives not_found for a turn on a thread of a different analysis, and the thread does not change", async () => {
         const store = createThreadStore(pool);
-        (await store.createThread({ threadId: THREAD, analysisId: ANALYSIS_B, title: "Owned by B" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "user-001", threadId: THREAD, analysisId: ANALYSIS_B, title: "Owned by B" }))._unsafeUnwrap();
         const before = (await store.getThread(THREAD))._unsafeUnwrap();
         const model = scriptedModel([]);
 
@@ -1195,7 +1175,7 @@ describe("the run of a chat turn", () => {
 
     it("gives not_found for a turn on an archived thread, sends no model request, and leaves the thread archived", async () => {
         const store = createThreadStore(pool);
-        (await store.createThread({ threadId: THREAD, analysisId: ANALYSIS_A, title: "Archived" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "user-001", threadId: THREAD, analysisId: ANALYSIS_A, title: "Archived" }))._unsafeUnwrap();
         (await store.archiveThread(THREAD))._unsafeUnwrap();
         const model = scriptedModel([]);
 
@@ -1619,7 +1599,7 @@ describe("the compaction of a chat turn", () => {
 
     it("keeps the seed and the summary marker first on a report turn, runs no tool in the exchange, and adds no working-memory record", async () => {
         const store = createThreadStore(pool);
-        (await store.createThread({ threadId: THREAD, analysisId: ANALYSIS_A, title: "A report", type: "report" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "user-001", threadId: THREAD, analysisId: ANALYSIS_A, title: "A report", type: "report" }))._unsafeUnwrap();
         (await createThreadHistory(pool).appendTurn(THREAD, conversationRecordTurn("[Report Brief]\nDraft the methods section.")))._unsafeUnwrap();
         const model = compactingModel([overCall("tu-1"), answer("done")], [callTools(toolCall("tu-x", "echo", { label: "x" })), answer(SUMMARY)]);
 
@@ -1821,7 +1801,7 @@ describe("the compaction of a chat turn", () => {
 
     it("runs no turn-start compaction on a report thread, and compacts before the first request with the user message in the view", async () => {
         const store = createThreadStore(pool);
-        (await store.createThread({ threadId: THREAD, analysisId: ANALYSIS_A, title: "A report", type: "report" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "user-001", threadId: THREAD, analysisId: ANALYSIS_A, title: "A report", type: "report" }))._unsafeUnwrap();
         (await createThreadHistory(pool).appendTurn(THREAD, conversationRecordTurn("[Report Brief]\nDraft the methods section.")))._unsafeUnwrap();
         await storeMeasuredTurn(OVER);
         const model = compactingModel([answer("done")], [answer(SUMMARY)]);

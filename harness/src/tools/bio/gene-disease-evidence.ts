@@ -36,6 +36,7 @@ import { getSomaticMutationFrequencies, type MutationFrequency } from "../lib/cb
 import { filterInformative, searchClinvar, type ClinvarVariant } from "../lib/clinvar-client.js";
 import { DISGENET_SOURCES, searchDisgenet, type Gda } from "../lib/disgenet-client.js";
 import { searchGwasCatalog, type GwasAssociation, type GwasSearchType } from "../lib/gwas-catalog-client.js";
+import type { CredentialRead } from "../lib/credential.js";
 
 const SOURCES = ["gwas", "disgenet", "clinvar", "cbioportal"] as const;
 type Source = (typeof SOURCES)[number];
@@ -203,8 +204,8 @@ async function runSource<T>(source: Source, fetch: () => Promise<{ records: T[];
 }
 
 export function createGeneDiseaseEvidenceTool(deps: {
-    ncbiApiKey?: string;
-    disgenetApiKey: string;
+    ncbiApiKey: CredentialRead;
+    disgenetApiKey: CredentialRead;
     logger?: Logger;
 }): Tool<z.infer<typeof inputSchema>, GeneDiseaseEvidenceOutput> {
     return defineTool({
@@ -260,9 +261,10 @@ export function createGeneDiseaseEvidenceTool(deps: {
                     : null,
                 selected.includes("disgenet")
                     ? runSource<Gda>("disgenet", async () => {
-                          if (!deps.disgenetApiKey) throw new Error("DISGENET_API_KEY is not configured");
+                          const disgenetApiKey = await deps.disgenetApiKey();
+                          if (disgenetApiKey === undefined || disgenetApiKey.length === 0) throw new Error("DISGENET_API_KEY is not configured");
                           return await searchDisgenet(
-                              deps.disgenetApiKey,
+                              disgenetApiKey,
                               input.query,
                               input.queryType === "gene" ? "gene" : "disease",
                               {
@@ -276,7 +278,7 @@ export function createGeneDiseaseEvidenceTool(deps: {
                     : null,
                 selected.includes("clinvar")
                     ? runSource<ClinvarVariant>("clinvar", async () => {
-                          const res = await searchClinvar(deps.ncbiApiKey, input.query, {
+                          const res = await searchClinvar(await deps.ncbiApiKey(), input.query, {
                               limit,
                               clinicalSignificance: input.clinicalSignificance,
                           });

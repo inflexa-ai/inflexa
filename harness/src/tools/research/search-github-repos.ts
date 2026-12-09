@@ -17,6 +17,7 @@ import { defineTool, type Tool, type ToolError } from "../define-tool.js";
 import { apiFetchValidated, describeApiError } from "../lib/api-utils.js";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 import { isUnknownArray } from "../../lib/unknown-array.js";
+import type { CredentialRead } from "../lib/credential.js";
 
 const BASE_URL = "https://api.github.com/search/repositories";
 
@@ -92,7 +93,7 @@ const SearchGithubReposInputSchema = z.object({
     limit: z.number().int().min(1).max(20).default(10).describe("Maximum results (1–20, default 10)."),
 });
 
-export function createSearchGithubReposTool(deps: { githubToken?: string }): Tool<z.infer<typeof SearchGithubReposInputSchema>, SearchGithubReposOutput> {
+export function createSearchGithubReposTool(deps: { githubToken: CredentialRead }): Tool<z.infer<typeof SearchGithubReposInputSchema>, SearchGithubReposOutput> {
     return defineTool({
         id: "search_github_repos",
         concurrent: true,
@@ -124,9 +125,8 @@ export function createSearchGithubReposTool(deps: { githubToken?: string }): Too
                 Accept: "application/vnd.github+json",
                 "X-GitHub-Api-Version": "2022-11-28",
             };
-            if (deps.githubToken) {
-                headers.Authorization = `Bearer ${deps.githubToken}`;
-            }
+            const githubToken = await deps.githubToken();
+            if (githubToken !== undefined && githubToken.length > 0) headers.Authorization = `Bearer ${githubToken}`;
             const res = await apiFetchValidated(`${BASE_URL}?${params}`, GithubReposResponseSchema, { headers });
             if (res.isErr()) {
                 return ok({ success: false as const, error: describeApiError(res.error), repos: [] });

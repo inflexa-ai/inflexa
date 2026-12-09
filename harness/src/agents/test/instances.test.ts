@@ -1,4 +1,3 @@
-import { singleCatalog } from "../../catalog/owner.js";
 /**
  * The planner as an agent instance of a thread: `start_agent` makes a numbered instance, `send_to_agent` continues
  * its history, the reports count their generations, a message answers a blocking ask, a progress coalesces, the sends
@@ -16,7 +15,7 @@ import { withSchema } from "../../__tests__/setup/postgres.js";
 import { makeFakeWorkspaceFs } from "../sandbox/__fixtures__/deps.js";
 import { readTurnContext } from "../../app/chat-turn.js";
 import { createThreadWatches, readThread, type ThreadEvent } from "../../app/thread-stream.js";
-import { createInMemoryCatalog } from "../../catalog/memory.js";
+import { createInMemoryCatalog, testCatalogServices } from "../../catalog/memory.js";
 import { defaultKindRegistry, renderItems } from "../../inbox/kinds.js";
 import { createSignalListener, type SignalListener } from "../../inbox/signals.js";
 import { chunkOfFrame, type ChatStreamSource } from "../../loop/chat-stream.js";
@@ -59,7 +58,7 @@ async function conversation(): Promise<{ analysisId: string; threadId: string }>
     const threadId = `chat-inst-${counter}`;
     const now = new Date().toISOString();
     await pool.query("INSERT INTO cortex_analysis_state (analysis_id, status, created_at, updated_at) VALUES ($1, 'active', $2, $2)", [analysisId, now]);
-    await pool.query("INSERT INTO cortex_analysis_threads (thread_id, analysis_id) VALUES ($1, $2)", [threadId, analysisId]);
+    await pool.query("INSERT INTO cortex_analysis_threads (thread_id, analysis_id, user_id) VALUES ($1, $2, 'u-1')", [threadId, analysisId]);
     return { analysisId, threadId };
 }
 
@@ -95,7 +94,7 @@ function plannerTools(script: readonly ScriptStep[], instances: AgentInstances, 
         {
             conversation: { provider: model.provider, model: "claude-test" },
             pool,
-            services: { catalogs: singleCatalog(createInMemoryCatalog()), connectorBase: {} },
+            services: testCatalogServices(createInMemoryCatalog()),
             workspace: { workspaceFs: makeFakeWorkspaceFs(), pool, resolveWorkspaceRoot: () => Promise.resolve("/workspace") },
             instances,
         },

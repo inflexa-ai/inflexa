@@ -42,7 +42,8 @@ fail an exec.
 fields (no overloaded `sourceId`):
 
 - `input` reads: `stepId` and `runId` SHALL be absent (analysis inputs are analysis-level, not step-scoped).
-- `artifact` reads: `stepId` and `runId` SHALL be the producing step's and run's ids — the current run for a declared dependency, an earlier run for a prior-run read.
+- `artifact` reads of a step output: `stepId` and `runId` SHALL be the producing step's and run's ids — the current run for a declared dependency, an earlier run for a prior-run read.
+- `artifact` reads under `imports/`: `stepId` and `runId` MUST be absent. The clone session event of the file records its source.
 - `own` reads: `stepId` and `runId` SHALL be the current step's and run's ids.
 
 #### Scenario: Upstream input carries the producer step and current run
@@ -59,6 +60,11 @@ fields (no overloaded `sourceId`):
 
 - **WHEN** step `de` in run `run-002` reads `runs/run-001/de/output/prior.csv`
 - **THEN** the InputRef has `source: "artifact"`, `stepId: "de"`, `runId: "run-001"`
+
+#### Scenario: A cloned file has no step or run
+
+- **WHEN** step `de` reads `imports/github/acme/pipelines@0a1b2c/rnaseq/de.R`
+- **THEN** the InputRef has `source: "artifact"`, `stepId: undefined`, `runId: undefined`
 
 ### Requirement: feedExecFrame classifies each exec read from structured step context
 
@@ -124,7 +130,7 @@ not admissible. Re-reading the same `mountPath:relativePath` SHALL return the al
 - **WHEN** `trackInputAccess(mountPath, "runs/run-002/norm/output/norm.csv", null)` is called without a context
 - **THEN** no `InputRef` is tracked and the tracked-input set is unchanged
 
-### Requirement: classifyReadPath resolves five classification branches in order
+### Requirement: classifyReadPath resolves six classification branches in order
 
 `classifyReadPath(relativePath, ownStepId, ownRunId, dependsOn?)` SHALL return a discriminated outcome:
 either an **admissible** classification carrying an `InputClassificationContext`, or an explicit
@@ -134,26 +140,27 @@ fields SHALL be present on every refusal.
 It SHALL resolve in order:
 
 1. path under `data/` or `dataprofile/` → admissible `{ source: "input" }`
-2. path under `runs/{ownRunId}/` whose first following segment equals `ownStepId` → admissible `{ source: "own", stepId: ownStepId, runId: ownRunId }`
-3. path under `runs/{ownRunId}/` whose first following segment equals a `depStepId` in `dependsOn` → admissible `{ source: "artifact", stepId: depStepId, runId: ownRunId }`
-4. any other path under `runs/{ownRunId}/` with a non-empty first segment → a same-run step this one did not declare → **not admissible**, carrying that segment and `ownRunId`
-5. any other path under `runs/` → a prior run: extract the run and step ids from the path → admissible `{ source: "artifact", stepId, runId }`
+2. path under `imports/` → admissible `{ source: "artifact" }`, with no `stepId` and no `runId`
+3. path under `runs/{ownRunId}/` whose first following segment equals `ownStepId` → admissible `{ source: "own", stepId: ownStepId, runId: ownRunId }`
+4. path under `runs/{ownRunId}/` whose first following segment equals a `depStepId` in `dependsOn` → admissible `{ source: "artifact", stepId: depStepId, runId: ownRunId }`
+5. any other path under `runs/{ownRunId}/` with a non-empty first segment → a same-run step this one did not declare → **not admissible**, carrying that segment and `ownRunId`
+6. any other path under `runs/` → a prior run: extract the run and step ids from the path → admissible `{ source: "artifact", stepId, runId }`
 
 Anything else SHALL classify as admissible `{ source: "input" }`.
 
-Branches 2–4 SHALL compare the whole segment following `runs/{ownRunId}/`, not a `runs/{ownRunId}/{id}/`
+Branches 3–5 SHALL compare the whole segment following `runs/{ownRunId}/`, not a `runs/{ownRunId}/{id}/`
 prefix. A trailing separator is not guaranteed to be present — an `opendir` of a step directory is reported
 by the capture layers as the bare name — so a prefix test sends every such directory read past its own
 branch and onto the refusal, making a step refuse an edge to itself or to a dependency it did declare.
 Segment equality also keeps a step id that merely prefixes another (`qc` against `qc2`) from borrowing its
 verdict.
 
-Branch 4 refuses because an undeclared sibling has no ordering guarantee relative to this step. Its
+Branch 5 refuses because an undeclared sibling has no ordering guarantee relative to this step. Its
 directory is mounted read-write in its own container and may be mid-write, or hold a scratch file that is
 deleted before this step reconciles, so nothing observed there is a stable artifact this step can be said
 to have consumed. Declaration is the available proof of stability: the scheduler admits a step only when
 every `depends_on` entry has completed, and a completed step never writes into its tree again. The step id
-extracted in branch 4 SHALL be used only to attribute the refusal in diagnostics — it feeds no
+extracted in branch 5 SHALL be used only to attribute the refusal in diagnostics — it feeds no
 classification. That attribution is exact for a path descending into a subtree and a best guess for a bare
 name, which the run directory also admits for its own run-scoped files (`runs/{runId}/synthesis.json`):
 those are indistinguishable from a step directory by path alone, and refused either way.
@@ -209,6 +216,12 @@ attested edge.
 - **GIVEN** step `de` in run `run-002`
 - **WHEN** classifying `runs/run-001/de/output/prior.csv`
 - **THEN** the result is admissible with `{ source: "artifact", stepId: "de", runId: "run-001" }`
+
+#### Scenario: A read under imports is an artifact
+
+- **GIVEN** step `de` in run `run-002`
+- **WHEN** classifying `imports/github/acme/pipelines@0a1b2c/rnaseq/de.R`
+- **THEN** the result is admissible with `{ source: "artifact" }` and no step id or run id
 
 ### Requirement: Prior-run classification is the one documented path-extraction fallback
 

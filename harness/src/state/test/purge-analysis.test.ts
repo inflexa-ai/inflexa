@@ -181,8 +181,8 @@ describe("createAnalysisPurge", () => {
         const threadIds = [`thread-a-${analysisId}`, `thread-b-${analysisId}`];
         for (const [index, threadId] of threadIds.entries()) {
             await rig.pool.query({
-                text: `INSERT INTO cortex_analysis_threads (thread_id, analysis_id, title, deleted_at)
-                       VALUES ($1, $2, 'a thread', $3)`,
+                text: `INSERT INTO cortex_analysis_threads (thread_id, analysis_id, title, deleted_at, user_id)
+                       VALUES ($1, $2, 'a thread', $3, 'u-1')`,
                 // The second thread is archived — a tombstoned thread is still the
                 // analysis's, and the purge takes it and its messages too.
                 values: [threadId, analysisId, index === 1 ? new Date() : null],
@@ -512,12 +512,12 @@ describe("createAnalysisPurge", () => {
         const grandchild = `hierarchy-grandchild-${run}`;
         const threadIds = [root, child, grandchild];
 
-        (await threads.createThread({ threadId: root, analysisId, title: "The conversation" }))._unsafeUnwrap();
+        (await threads.createThread({ userId: "u-1", threadId: root, analysisId, title: "The conversation" }))._unsafeUnwrap();
         (
-            await threads.createThread({ threadId: child, analysisId, title: "A report session", type: "report", parentThreadId: root, parentSeq: 2 })
+            await threads.createThread({ userId: "u-1", threadId: child, analysisId, title: "A report session", type: "report", parentThreadId: root, parentSeq: 2 })
         )._unsafeUnwrap();
         (
-            await threads.createThread({
+            await threads.createThread({ userId: "u-1",
                 threadId: grandchild,
                 analysisId,
                 title: "Spawned from the report",
@@ -612,7 +612,7 @@ describe("createAnalysisPurge", () => {
         const doomed = await seedAnalysis(`purge-turns-${run}`, { vectorIndex: false });
         const child = `turns-child-${run}`;
         (
-            await createThreadStore(rig.pool).createThread({
+            await createThreadStore(rig.pool).createThread({ userId: "u-1",
                 threadId: child,
                 analysisId: doomed.analysisId,
                 title: "A report session",

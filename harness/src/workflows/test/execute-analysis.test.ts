@@ -79,6 +79,8 @@ import { type CapturingLogger, createCapturingLogger } from "../../__tests__/set
 import { RUN_END_EVENT_KEY } from "../../execution/run-end-record.js";
 import { captureMetrics } from "../../__tests__/setup/metrics.js";
 import { presentAt, presentFind, presentGet } from "../../lib/present.js";
+import { singleCatalog } from "../../catalog/owner.js";
+import { testRunSetup, createInMemoryCatalog } from "../../catalog/memory.js";
 
 // ── Fake DBOS surface ────────────────────────────────────────────────
 
@@ -551,7 +553,7 @@ function makeDeps(opts: {
         threadWrites: [],
     };
 
-    const deps: ExecuteAnalysisDeps = {
+    const deps: ExecuteAnalysisDeps = { catalogs: singleCatalog(createInMemoryCatalog()),
         pool: opts.pool.pool,
         provider: unusedChatProvider(),
         embedding: { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [0, 0, 0])) },
@@ -616,9 +618,12 @@ function planStep(id: string, dependsOn: readonly string[]): AnalysisStep {
     };
 }
 
+/** The agent of each step of `input`, as the setup of the run names it in a step event. */
+const STEP_AGENT = { agentId: "agent-x", name: "Analyst", promptHash: "sha256:test" };
+
 function input(steps: Array<{ id: string; depends_on?: readonly string[] }>, synthesisEnabled?: boolean): ExecuteAnalysisInput {
     const ids = steps.map((s) => s.id);
-    return {
+    return { setup: testRunSetup(["agent-x"]),
         analysisId: "a1",
         planId: "p1",
         planSummary: "test plan",
@@ -1540,6 +1545,7 @@ describe("executeAnalysis body", () => {
                 stepId: "A",
                 status: "completed",
                 durationMs: 1,
+                agent: STEP_AGENT,
                 atMs: FAKE_CLOCK_BASE_MS + 2 * FAKE_CLOCK_STEP_MS,
             },
             {
@@ -1574,6 +1580,7 @@ describe("executeAnalysis body", () => {
                 runId: "run-test",
                 stepId: "A",
                 status: "failed",
+                agent: STEP_AGENT,
                 durationMs: 1,
                 atMs: FAKE_CLOCK_BASE_MS + 2 * FAKE_CLOCK_STEP_MS,
             },

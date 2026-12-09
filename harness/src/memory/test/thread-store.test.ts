@@ -132,16 +132,16 @@ async function readStamps(threadId: string): Promise<{ createdAt: string; update
 const GENERATIONS = ["root", "child", "grandchild"] as const;
 
 async function seedGenerations(): Promise<void> {
-    (await store.createThread({ threadId: "root", analysisId: ANALYSIS_A, title: "Root" }))._unsafeUnwrap();
-    (await store.createThread({ threadId: "child", analysisId: ANALYSIS_A, title: "Child", parentThreadId: "root", parentSeq: 2 }))._unsafeUnwrap();
-    (await store.createThread({ threadId: "grandchild", analysisId: ANALYSIS_A, title: "Grandchild", parentThreadId: "child", parentSeq: 4 }))._unsafeUnwrap();
-    (await store.createThread({ threadId: "unrelated", analysisId: ANALYSIS_A, title: "Unrelated" }))._unsafeUnwrap();
+    (await store.createThread({ userId: "u-1", threadId: "root", analysisId: ANALYSIS_A, title: "Root" }))._unsafeUnwrap();
+    (await store.createThread({ userId: "u-1", threadId: "child", analysisId: ANALYSIS_A, title: "Child", parentThreadId: "root", parentSeq: 2 }))._unsafeUnwrap();
+    (await store.createThread({ userId: "u-1", threadId: "grandchild", analysisId: ANALYSIS_A, title: "Grandchild", parentThreadId: "child", parentSeq: 4 }))._unsafeUnwrap();
+    (await store.createThread({ userId: "u-1", threadId: "unrelated", analysisId: ANALYSIS_A, title: "Unrelated" }))._unsafeUnwrap();
 }
 
 describe("createThread + getThread", () => {
     it("round-trips a thread by id (2.1)", async () => {
         const created = (
-            await store.createThread({
+            await store.createThread({ userId: "u-1",
                 threadId: "t1",
                 analysisId: ANALYSIS_A,
                 title: "Run PCA",
@@ -165,7 +165,7 @@ describe("createThread + getThread", () => {
 
     it("is idempotent on thread_id and preserves created_at (2.2)", async () => {
         const first = (
-            await store.createThread({
+            await store.createThread({ userId: "u-1",
                 threadId: "t1",
                 analysisId: ANALYSIS_A,
                 title: "Original",
@@ -173,7 +173,7 @@ describe("createThread + getThread", () => {
         )._unsafeUnwrap();
 
         const second = (
-            await store.createThread({
+            await store.createThread({ userId: "u-1",
                 threadId: "t1",
                 analysisId: ANALYSIS_A,
                 title: "Different title",
@@ -206,18 +206,11 @@ describe("the person of a thread", () => {
         const { rows } = await pool.query<{ user_id: string | null }>("SELECT user_id FROM cortex_analysis_threads WHERE thread_id = 't-keep'");
         expect(rows).toEqual([{ user_id: "u1" }]);
     });
-
-    it("gives a null user for a thread that no person made", async () => {
-        const created = (await store.createThread({ threadId: "t-nobody", analysisId: ANALYSIS_A }))._unsafeUnwrap();
-
-        expect(created.userId).toBeNull();
-        expect((await store.getThread("t-nobody"))._unsafeUnwrap()?.userId).toBeNull();
-    });
 });
 
 describe("updateTitle", () => {
     it("changes only the title and bumps updated_at (2.2)", async () => {
-        (await store.createThread({ threadId: "t1", analysisId: ANALYSIS_A, title: "Old" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A, title: "Old" }))._unsafeUnwrap();
         const before = await readStamps("t1");
         expect(before.deletedAt).toBeNull();
 
@@ -242,7 +235,7 @@ describe("updateTitle", () => {
     });
 
     it("leaves a stamp fresher than its own clock unmoved while still renaming", async () => {
-        (await store.createThread({ threadId: "t1", analysisId: ANALYSIS_A, title: "Old" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A, title: "Old" }))._unsafeUnwrap();
         // Put the row's activity clock an hour past anything this statement can
         // read, standing in for the fresher stamp a turn append leaves behind when
         // it commits between this rename's start and its write. A bump that
@@ -270,14 +263,14 @@ describe("updateTitle", () => {
 
 describe("setAutoTitle", () => {
     it("sets the title, and a later automatic title replaces it", async () => {
-        (await store.createThread({ threadId: "t1", analysisId: ANALYSIS_A, title: "Report 1" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A, title: "Report 1" }))._unsafeUnwrap();
 
         expect((await store.setAutoTitle("t1", "Working title"))._unsafeUnwrap()?.title).toBe("Working title");
         expect((await store.setAutoTitle("t1", "Findings"))._unsafeUnwrap()?.title).toBe("Findings");
     });
 
     it("changes nothing after a person renames the thread", async () => {
-        (await store.createThread({ threadId: "t1", analysisId: ANALYSIS_A, title: "Report 1" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A, title: "Report 1" }))._unsafeUnwrap();
         (await store.updateTitle("t1", "QC summary"))._unsafeUnwrap();
 
         expect((await store.setAutoTitle("t1", "Findings"))._unsafeUnwrap()).toBeNull();
@@ -285,7 +278,7 @@ describe("setAutoTitle", () => {
     });
 
     it("is a no-op on a missing or archived thread", async () => {
-        (await store.createThread({ threadId: "t1", analysisId: ANALYSIS_A, title: "Report 1" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A, title: "Report 1" }))._unsafeUnwrap();
         (await store.archiveThread("t1"))._unsafeUnwrap();
 
         expect((await store.setAutoTitle("missing", "Findings"))._unsafeUnwrap()).toBeNull();
@@ -295,13 +288,13 @@ describe("setAutoTitle", () => {
 
 describe("setModel", () => {
     it("starts a thread on the model of the host", async () => {
-        const created = (await store.createThread({ threadId: "t1", analysisId: ANALYSIS_A }))._unsafeUnwrap();
+        const created = (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A }))._unsafeUnwrap();
 
         expect(created.model).toBeNull();
     });
 
     it("sets the model and leaves the activity clock", async () => {
-        (await store.createThread({ threadId: "t1", analysisId: ANALYSIS_A }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A }))._unsafeUnwrap();
         const before = await readStamps("t1");
 
         expect((await store.setModel("t1", "claude-opus-5"))._unsafeUnwrap()?.model).toBe("claude-opus-5");
@@ -311,7 +304,7 @@ describe("setModel", () => {
     });
 
     it("clears the model with null", async () => {
-        (await store.createThread({ threadId: "t1", analysisId: ANALYSIS_A }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A }))._unsafeUnwrap();
         (await store.setModel("t1", "claude-opus-5"))._unsafeUnwrap();
 
         (await store.setModel("t1", null))._unsafeUnwrap();
@@ -320,7 +313,7 @@ describe("setModel", () => {
     });
 
     it("changes no missing or archived thread", async () => {
-        (await store.createThread({ threadId: "t1", analysisId: ANALYSIS_A }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A }))._unsafeUnwrap();
         (await store.archiveThread("t1"))._unsafeUnwrap();
 
         expect((await store.setModel("missing", "claude-opus-5"))._unsafeUnwrap()).toBeNull();
@@ -332,7 +325,7 @@ describe("setModel", () => {
 
 describe("archiveThread (soft delete)", () => {
     it("excludes the thread from get/list while the row and messages persist (2.2, 2.3)", async () => {
-        (await store.createThread({ threadId: "t1", analysisId: ANALYSIS_A, title: "Archived" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A, title: "Archived" }))._unsafeUnwrap();
         (await appendTwoMessageTurn("t1"))._unsafeUnwrap();
 
         (await store.archiveThread("t1"))._unsafeUnwrap();
@@ -351,7 +344,7 @@ describe("archiveThread (soft delete)", () => {
     });
 
     it("preserves the original tombstone when archived twice", async () => {
-        (await store.createThread({ threadId: "t1", analysisId: ANALYSIS_A, title: "Archived" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A, title: "Archived" }))._unsafeUnwrap();
         (await store.archiveThread("t1"))._unsafeUnwrap();
         const first = await readTombstone("t1");
         expect(first).not.toBeNull();
@@ -370,7 +363,7 @@ describe("archiveThread (soft delete)", () => {
 describe("unarchiveThread", () => {
     it("returns the thread to get/list with its messages readable", async () => {
         const history = createThreadHistory(pool);
-        (await store.createThread({ threadId: "t1", analysisId: ANALYSIS_A, title: "Back" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A, title: "Back" }))._unsafeUnwrap();
         (await appendTwoMessageTurn("t1"))._unsafeUnwrap();
         const before = (await history.loadRecent("t1"))._unsafeUnwrap();
         (await store.archiveThread("t1"))._unsafeUnwrap();
@@ -387,7 +380,7 @@ describe("unarchiveThread", () => {
     });
 
     it("is a no-op on a live thread", async () => {
-        (await store.createThread({ threadId: "t1", analysisId: ANALYSIS_A, title: "Live" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A, title: "Live" }))._unsafeUnwrap();
         const before = (await store.getThread("t1"))._unsafeUnwrap();
 
         (await store.unarchiveThread("t1"))._unsafeUnwrap();
@@ -404,8 +397,8 @@ describe("unarchiveThread", () => {
 
 describe("purgeThread (hard delete)", () => {
     it("removes the inbox, the wake records, the subscriptions, and the dead letters of each thread of the subtree", async () => {
-        (await store.createThread({ threadId: "t1", analysisId: ANALYSIS_A, title: "Doomed" }))._unsafeUnwrap();
-        (await store.createThread({ threadId: "t2", analysisId: ANALYSIS_A, title: "Spared" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A, title: "Doomed" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "t2", analysisId: ANALYSIS_A, title: "Spared" }))._unsafeUnwrap();
         for (const threadId of ["t1", "t2"]) {
             await pool.query(
                 "INSERT INTO cortex_inbox_items (item_id, thread_id, kind, source, wake, priority, payload) VALUES ($1 || ':i', $1, 'call.done', 'call', true, 1, '{}')",
@@ -441,8 +434,8 @@ describe("purgeThread (hard delete)", () => {
     });
 
     it("removes the thread row and every one of its messages", async () => {
-        (await store.createThread({ threadId: "t1", analysisId: ANALYSIS_A, title: "Doomed" }))._unsafeUnwrap();
-        (await store.createThread({ threadId: "t2", analysisId: ANALYSIS_A, title: "Spared" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A, title: "Doomed" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "t2", analysisId: ANALYSIS_A, title: "Spared" }))._unsafeUnwrap();
         (await appendTwoMessageTurn("t1"))._unsafeUnwrap();
         (await appendTwoMessageTurn("t2"))._unsafeUnwrap();
 
@@ -465,7 +458,7 @@ describe("purgeThread (hard delete)", () => {
     });
 
     it("makes no claim on a turn that commits after it", async () => {
-        (await store.createThread({ threadId: "t1", analysisId: ANALYSIS_A, title: "Raced" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A, title: "Raced" }))._unsafeUnwrap();
         (await appendTwoMessageTurn("t1"))._unsafeUnwrap();
 
         (await store.purgeThread("t1"))._unsafeUnwrap();
@@ -480,7 +473,7 @@ describe("purgeThread (hard delete)", () => {
     });
 
     it("leaves the row and its messages intact when the purge fails partway", async () => {
-        (await store.createThread({ threadId: "t1", analysisId: ANALYSIS_A, title: "Survivor" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A, title: "Survivor" }))._unsafeUnwrap();
         (await appendTwoMessageTurn("t1"))._unsafeUnwrap();
 
         // Fail the metadata-row delete only, so the messages delete has already
@@ -500,9 +493,9 @@ describe("purgeThread (hard delete)", () => {
 
 describe("listThreads", () => {
     it("is scoped to one analysis, newest-updated first (2.3)", async () => {
-        (await store.createThread({ threadId: "a1", analysisId: ANALYSIS_A, title: "A1" }))._unsafeUnwrap();
-        (await store.createThread({ threadId: "a2", analysisId: ANALYSIS_A, title: "A2" }))._unsafeUnwrap();
-        (await store.createThread({ threadId: "b1", analysisId: ANALYSIS_B, title: "B1" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "a1", analysisId: ANALYSIS_A, title: "A1" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "a2", analysisId: ANALYSIS_A, title: "A2" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "b1", analysisId: ANALYSIS_B, title: "B1" }))._unsafeUnwrap();
 
         // Touch a1 last so it sorts first.
         (await store.updateTitle("a1", "A1 updated"))._unsafeUnwrap();
@@ -516,8 +509,8 @@ describe("listThreads", () => {
 
     it("reorders on an appended turn, listing the freshly-active thread first", async () => {
         const history = createThreadHistory(pool);
-        (await store.createThread({ threadId: "a1", analysisId: ANALYSIS_A, title: "A1" }))._unsafeUnwrap();
-        (await store.createThread({ threadId: "a2", analysisId: ANALYSIS_A, title: "A2" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "a1", analysisId: ANALYSIS_A, title: "A1" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "a2", analysisId: ANALYSIS_A, title: "A2" }))._unsafeUnwrap();
 
         // Creation order puts a2 on top; only activity on a1 can flip that.
         const before = (await store.listThreads({ analysisId: ANALYSIS_A }))._unsafeUnwrap();
@@ -540,7 +533,7 @@ describe("listThreads", () => {
     it("paginates with total and hasMore (2.3)", async () => {
         for (let i = 0; i < 5; i++) {
             (
-                await store.createThread({
+                await store.createThread({ userId: "u-1",
                     threadId: `t${i}`,
                     analysisId: ANALYSIS_A,
                     title: `T${i}`,
@@ -564,7 +557,7 @@ describe("listThreads narrowed to one person", () => {
         (await store.createThread({ threadId: "own-1", analysisId: ANALYSIS_A, userId: "u1" }))._unsafeUnwrap();
         (await store.createThread({ threadId: "own-2", analysisId: ANALYSIS_A, userId: "u1" }))._unsafeUnwrap();
         (await store.createThread({ threadId: "other", analysisId: ANALYSIS_A, userId: "u2" }))._unsafeUnwrap();
-        (await store.createThread({ threadId: "nobody", analysisId: ANALYSIS_A }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "nobody", analysisId: ANALYSIS_A }))._unsafeUnwrap();
 
         const page = (await store.listThreads({ analysisId: ANALYSIS_A, userId: "u1" }))._unsafeUnwrap();
         const unfiltered = (await store.listThreads({ analysisId: ANALYSIS_A }))._unsafeUnwrap();
@@ -588,7 +581,7 @@ describe("listThreads narrowed to one person", () => {
 });
 
 describe("listRecentThreads", () => {
-    async function seedAt(threadId: string, analysisId: string, updatedAt: string, type: ThreadType = "conversation", userId?: string): Promise<void> {
+    async function seedAt(threadId: string, analysisId: string, updatedAt: string, type: ThreadType = "conversation", userId = "u-1"): Promise<void> {
         (await store.createThread({ threadId, analysisId, title: threadId, type, userId }))._unsafeUnwrap();
         await pool.query("UPDATE cortex_analysis_threads SET updated_at = $2 WHERE thread_id = $1", [threadId, updatedAt]);
     }
@@ -725,8 +718,8 @@ describe("listRecentThreads", () => {
 describe("listThreads includeArchived", () => {
     /** One live thread and one archived thread under the same analysis. */
     async function seedLiveAndArchived(): Promise<void> {
-        (await store.createThread({ threadId: "live", analysisId: ANALYSIS_A, title: "Live" }))._unsafeUnwrap();
-        (await store.createThread({ threadId: "archived", analysisId: ANALYSIS_A, title: "Archived" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "live", analysisId: ANALYSIS_A, title: "Live" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "archived", analysisId: ANALYSIS_A, title: "Archived" }))._unsafeUnwrap();
         (await store.archiveThread("archived"))._unsafeUnwrap();
     }
 
@@ -755,10 +748,10 @@ describe("listThreads includeArchived", () => {
 
     it("counts and pages the whole widened set", async () => {
         for (let i = 0; i < 3; i++) {
-            (await store.createThread({ threadId: `live-${i}`, analysisId: ANALYSIS_A, title: `Live ${i}` }))._unsafeUnwrap();
+            (await store.createThread({ userId: "u-1", threadId: `live-${i}`, analysisId: ANALYSIS_A, title: `Live ${i}` }))._unsafeUnwrap();
         }
         for (let i = 0; i < 2; i++) {
-            (await store.createThread({ threadId: `arch-${i}`, analysisId: ANALYSIS_A, title: `Archived ${i}` }))._unsafeUnwrap();
+            (await store.createThread({ userId: "u-1", threadId: `arch-${i}`, analysisId: ANALYSIS_A, title: `Archived ${i}` }))._unsafeUnwrap();
             (await store.archiveThread(`arch-${i}`))._unsafeUnwrap();
         }
 
@@ -783,8 +776,8 @@ describe("listThreads includeArchived", () => {
     });
 
     it("restores a thread reached through the widened listing", async () => {
-        (await store.createThread({ threadId: "kept", analysisId: ANALYSIS_A, title: "Kept" }))._unsafeUnwrap();
-        (await store.createThread({ threadId: "restore-me", analysisId: ANALYSIS_A, title: "Restore me" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "kept", analysisId: ANALYSIS_A, title: "Kept" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "restore-me", analysisId: ANALYSIS_A, title: "Restore me" }))._unsafeUnwrap();
         (await store.archiveThread("restore-me"))._unsafeUnwrap();
 
         // The id handed to the restore comes out of the listing rather than from
@@ -807,7 +800,7 @@ describe("listThreads includeArchived", () => {
 
 describe("createThread type and parent edge", () => {
     it("defaults an unqualified create to a conversation standing on its own", async () => {
-        const created = (await store.createThread({ threadId: "t1", analysisId: ANALYSIS_A, title: "Plain" }))._unsafeUnwrap();
+        const created = (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A, title: "Plain" }))._unsafeUnwrap();
 
         expect(created.threadType).toBe("conversation");
         expect(created.parentThreadId).toBeNull();
@@ -820,10 +813,10 @@ describe("createThread type and parent edge", () => {
     });
 
     it("round-trips a type, a parent and its anchor", async () => {
-        (await store.createThread({ threadId: "root", analysisId: ANALYSIS_A, title: "Root" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "root", analysisId: ANALYSIS_A, title: "Root" }))._unsafeUnwrap();
 
         const created = (
-            await store.createThread({
+            await store.createThread({ userId: "u-1",
                 threadId: "spawned",
                 analysisId: ANALYSIS_A,
                 title: "Spawned report",
@@ -849,7 +842,7 @@ describe("createThread type and parent edge", () => {
 
     it("round-trips every member of the closed type set", async () => {
         for (const threadType of THREAD_TYPES) {
-            (await store.createThread({ threadId: `t-${threadType}`, analysisId: ANALYSIS_A, type: threadType }))._unsafeUnwrap();
+            (await store.createThread({ userId: "u-1", threadId: `t-${threadType}`, analysisId: ANALYSIS_A, type: threadType }))._unsafeUnwrap();
 
             expect((await storedThread(`t-${threadType}`)).threadType).toBe(threadType);
             const row = await readRow(`t-${threadType}`);
@@ -861,9 +854,9 @@ describe("createThread type and parent edge", () => {
 
 describe("createThread integrity rules", () => {
     it("refuses a parent belonging to another analysis", async () => {
-        (await store.createThread({ threadId: "b-root", analysisId: ANALYSIS_B, title: "Other analysis" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "b-root", analysisId: ANALYSIS_B, title: "Other analysis" }))._unsafeUnwrap();
 
-        const failed = (await store.createThread({ threadId: "child", analysisId: ANALYSIS_A, parentThreadId: "b-root", parentSeq: 1 }))._unsafeUnwrapErr();
+        const failed = (await store.createThread({ userId: "u-1", threadId: "child", analysisId: ANALYSIS_A, parentThreadId: "b-root", parentSeq: 1 }))._unsafeUnwrapErr();
 
         expect(failed).toEqual({
             type: "parent_analysis_mismatch",
@@ -879,9 +872,9 @@ describe("createThread integrity rules", () => {
     });
 
     it("refuses a parent supplied without its anchor", async () => {
-        (await store.createThread({ threadId: "root", analysisId: ANALYSIS_A, title: "Root" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "root", analysisId: ANALYSIS_A, title: "Root" }))._unsafeUnwrap();
 
-        const failed = (await store.createThread({ threadId: "child", analysisId: ANALYSIS_A, parentThreadId: "root" }))._unsafeUnwrapErr();
+        const failed = (await store.createThread({ userId: "u-1", threadId: "child", analysisId: ANALYSIS_A, parentThreadId: "root" }))._unsafeUnwrapErr();
 
         expect(failed).toEqual({
             type: "parent_anchor_unpaired",
@@ -894,7 +887,7 @@ describe("createThread integrity rules", () => {
     });
 
     it("refuses an anchor supplied without its parent", async () => {
-        const failed = (await store.createThread({ threadId: "child", analysisId: ANALYSIS_A, parentSeq: 7 }))._unsafeUnwrapErr();
+        const failed = (await store.createThread({ userId: "u-1", threadId: "child", analysisId: ANALYSIS_A, parentSeq: 7 }))._unsafeUnwrapErr();
 
         expect(failed).toEqual({
             type: "parent_anchor_unpaired",
@@ -913,7 +906,7 @@ describe("createThread integrity rules", () => {
         // type admits that caller, and the store refuses the value itself.
         const outOfSet: string = "chronicle";
 
-        const failed = (await store.createThread({ threadId: "t1", analysisId: ANALYSIS_A, type: outOfSet }))._unsafeUnwrapErr();
+        const failed = (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A, type: outOfSet }))._unsafeUnwrapErr();
 
         expect(failed).toEqual({
             type: "unknown_thread_type",
@@ -925,7 +918,7 @@ describe("createThread integrity rules", () => {
     });
 
     it("surfaces a parent that names no row as a constraint violation", async () => {
-        const failed = (await store.createThread({ threadId: "child", analysisId: ANALYSIS_A, parentThreadId: "ghost", parentSeq: 1 }))._unsafeUnwrapErr();
+        const failed = (await store.createThread({ userId: "u-1", threadId: "child", analysisId: ANALYSIS_A, parentThreadId: "ghost", parentSeq: 1 }))._unsafeUnwrapErr();
         if (failed.type !== "constraint_violation") throw new Error(`the insert refused as ${failed.type}`);
 
         // Absence is the foreign key's verdict, not a rule the store pre-empts
@@ -937,10 +930,10 @@ describe("createThread integrity rules", () => {
     });
 
     it("accepts an archived parent in the same analysis", async () => {
-        (await store.createThread({ threadId: "root", analysisId: ANALYSIS_A, title: "Root" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "root", analysisId: ANALYSIS_A, title: "Root" }))._unsafeUnwrap();
         (await store.archiveThread("root"))._unsafeUnwrap();
 
-        const created = (await store.createThread({ threadId: "spawned", analysisId: ANALYSIS_A, parentThreadId: "root", parentSeq: 3 }))._unsafeUnwrap();
+        const created = (await store.createThread({ userId: "u-1", threadId: "spawned", analysisId: ANALYSIS_A, parentThreadId: "root", parentSeq: 3 }))._unsafeUnwrap();
 
         // An archived parent is a real row holding a real transcript, so the
         // anchor still describes a place — the scope lookup must not filter on
@@ -950,7 +943,7 @@ describe("createThread integrity rules", () => {
     });
 
     it("writes a create naming neither a parent nor an anchor untouched", async () => {
-        (await store.createThread({ threadId: "t1", analysisId: ANALYSIS_A, title: "Plain" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A, title: "Plain" }))._unsafeUnwrap();
 
         // Every rule this suite covers is gated on a value being supplied, so a
         // create naming neither half of the edge reaches none of them and lands
@@ -962,14 +955,14 @@ describe("createThread integrity rules", () => {
 
 describe("createThread idempotency over the parent edge", () => {
     it("returns the existing row when a repeat create names a parent that does not exist", async () => {
-        const first = (await store.createThread({ threadId: "t1", analysisId: ANALYSIS_A, title: "Original" }))._unsafeUnwrap();
+        const first = (await store.createThread({ userId: "u-1", threadId: "t1", analysisId: ANALYSIS_A, title: "Original" }))._unsafeUnwrap();
 
         // `ON CONFLICT DO NOTHING` short-circuits before any constraint is
         // evaluated and reads none of what was supplied, so the foreign key
         // never sees the parent that would have refused a first create.
         // Idempotency outranks every rule the insert would otherwise face.
         const second = (
-            await store.createThread({
+            await store.createThread({ userId: "u-1",
                 threadId: "t1",
                 analysisId: ANALYSIS_A,
                 title: "Ignored",
@@ -993,10 +986,10 @@ describe("listThreads type and parent filters", () => {
      * subtree would return it too.
      */
     async function seedMixedTypes(): Promise<void> {
-        (await store.createThread({ threadId: "root", analysisId: ANALYSIS_A, title: "Root" }))._unsafeUnwrap();
-        (await store.createThread({ threadId: "root-report", analysisId: ANALYSIS_A, title: "Standalone report", type: "report" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "root", analysisId: ANALYSIS_A, title: "Root" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "root-report", analysisId: ANALYSIS_A, title: "Standalone report", type: "report" }))._unsafeUnwrap();
         (
-            await store.createThread({
+            await store.createThread({ userId: "u-1",
                 threadId: "child-report",
                 analysisId: ANALYSIS_A,
                 title: "Spawned report",
@@ -1006,7 +999,7 @@ describe("listThreads type and parent filters", () => {
             })
         )._unsafeUnwrap();
         (
-            await store.createThread({
+            await store.createThread({ userId: "u-1",
                 threadId: "child-convo",
                 analysisId: ANALYSIS_A,
                 title: "Spawned conversation",
@@ -1015,7 +1008,7 @@ describe("listThreads type and parent filters", () => {
             })
         )._unsafeUnwrap();
         (
-            await store.createThread({
+            await store.createThread({ userId: "u-1",
                 threadId: "grandchild",
                 analysisId: ANALYSIS_A,
                 title: "Grandchild",
@@ -1291,9 +1284,9 @@ describe("purgeThread across a subtree", () => {
     });
 
     it("gives back the parent and both of its children", async () => {
-        (await store.createThread({ threadId: "parent", analysisId: ANALYSIS_A, title: "Parent" }))._unsafeUnwrap();
-        (await store.createThread({ threadId: "left", analysisId: ANALYSIS_A, title: "Left", parentThreadId: "parent", parentSeq: 2 }))._unsafeUnwrap();
-        (await store.createThread({ threadId: "right", analysisId: ANALYSIS_A, title: "Right", parentThreadId: "parent", parentSeq: 4 }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "parent", analysisId: ANALYSIS_A, title: "Parent" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "left", analysisId: ANALYSIS_A, title: "Left", parentThreadId: "parent", parentSeq: 2 }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "right", analysisId: ANALYSIS_A, title: "Right", parentThreadId: "parent", parentSeq: 4 }))._unsafeUnwrap();
 
         const erased = (await store.purgeThread("parent"))._unsafeUnwrap();
 

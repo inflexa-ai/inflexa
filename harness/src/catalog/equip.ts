@@ -57,7 +57,7 @@ export type McpToolSource = {
 export type CatalogServices = {
     readonly catalogs: AgentCatalogs;
     readonly connectorBase: ConnectorBase;
-    readonly mcp?: McpToolSource;
+    readonly mcp: McpToolSource;
     /** What the host permits in each catalog, for example no local MCP server. */
     readonly resolve?: ResolveOptions;
 };
@@ -99,12 +99,10 @@ export async function equipAttachments(
     attachments: AgentAttachments,
     role: AgentRole,
 ): Promise<AgentEquipment> {
-    const [connectorTools, listed, mcp] = await Promise.all([
-        buildConnectorTools(owned.catalog, resolved, attachments.connectors, services.connectorBase, canAnswerApproval(role)),
+    const connectorTools = buildConnectorTools(owned.catalog, resolved, attachments.connectors, services.connectorBase, canAnswerApproval(role));
+    const [listed, mcp] = await Promise.all([
         owned.catalog.skills.list(),
-        attachments.mcp.length === 0 || services.mcp === undefined
-            ? Promise.resolve(NO_MCP_TOOLS)
-            : services.mcp.toolsFor(attachments.mcp, resolved, owned.owner),
+        attachments.mcp.length === 0 ? Promise.resolve(NO_MCP_TOOLS) : services.mcp.toolsFor(attachments.mcp, resolved, owned.owner),
     ]);
     return {
         connectorIds: attachments.connectors,

@@ -17,7 +17,7 @@ afterEach(() => {
     globalThis.fetch = realFetch;
 });
 
-const tool = createPubMedTool({});
+const tool = createPubMedTool({ ncbiApiKey: () => Promise.resolve(undefined) });
 
 /**
  * Route the NCBI E-utilities endpoints by URL and record every request, so a

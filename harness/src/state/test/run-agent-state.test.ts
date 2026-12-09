@@ -45,7 +45,7 @@ async function runOf(runId: string): Promise<{ analysisId: string; threadId: str
     const threadId = `chat-run-agent-${counter}`;
     const now = new Date().toISOString();
     await pool.query("INSERT INTO cortex_analysis_state (analysis_id, status, created_at, updated_at) VALUES ($1, 'active', $2, $2)", [analysisId, now]);
-    await pool.query("INSERT INTO cortex_analysis_threads (thread_id, analysis_id) VALUES ($1, $2)", [threadId, analysisId]);
+    await pool.query("INSERT INTO cortex_analysis_threads (thread_id, analysis_id, user_id) VALUES ($1, $2, 'u-1')", [threadId, analysisId]);
     unwrapOrThrow(await withTransaction(pool, "test.runAgent", (client) => insertRunAgent(client, { runId, analysisId, userId: "u-1" })));
     return { analysisId, threadId, runThreadId: runAgentThreadIdOf(runId) };
 }

@@ -1,5 +1,4 @@
-import { testTurnScope } from "../../catalog/memory.js";
-import { singleCatalog } from "../../catalog/owner.js";
+import { testTurnScope, createInMemoryCatalog, testCatalogServices, TEST_RUN_MODELS } from "../../catalog/memory.js";
 import { describe, test, expect } from "bun:test";
 import { inProcessSubAgent } from "../../loop/sub-agent.js";
 import { collapseWhitespace } from "../../lib/text.js";
@@ -25,7 +24,6 @@ import type { ExecuteAnalysisResult } from "../../workflows/execute-analysis.js"
 import type { EnsureSessionStateResult } from "../../app/report-session-runtime.js";
 import type { WebSearchEngine } from "../../tools/research/web-search.js";
 import { presentFind } from "../../lib/present.js";
-import { createInMemoryCatalog } from "../../catalog/memory.js";
 import type { CatalogEditor } from "../../catalog/editor.js";
 import type { AgentCatalog, AgentEntry, CatalogOwner } from "../../catalog/types.js";
 
@@ -84,8 +82,8 @@ function makeAgentDeps(
         resolveWorkspaceRoot: (id: string) => Promise.resolve(join("/sessions", id)),
         runAuthorizer: createLocalRunAuthorizer(),
         runLauncher: refuseRunLauncher,
-        chrome: {},
-        services: { catalogs: singleCatalog(catalog), connectorBase: { citationResolver: unusedCitationResolver, toolOutputStore, webSearch } },
+        chrome: {}, runModels: TEST_RUN_MODELS,
+        services: testCatalogServices(catalog, { citationResolver: unusedCitationResolver, toolOutputStore, webSearch }),
         hostTools,
         toolOutputStore,
     };

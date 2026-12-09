@@ -20,7 +20,7 @@ function explodingPool(onUse: () => void): Querier & Pick<Pool, "connect" | "end
 
 function bootDeps(overrides: Partial<BootHarnessDeps>): BootHarnessDeps {
     return {
-        core: {
+        core: { mcp: { stdio: "allow" },
             conversation: conversationDeps(),
             workflows: constructionWorkflows(),
             sandbox: constructionSandbox(),

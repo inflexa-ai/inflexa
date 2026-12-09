@@ -1,4 +1,3 @@
-import { singleCatalog } from "../../../catalog/owner.js";
 import { describe, expect, it } from "bun:test";
 
 import { sandboxAnalysisStepStandardsPrompt, sandboxOrientCorePrompt } from "../../../prompts/sandbox-standards.js";
@@ -6,7 +5,7 @@ import { analystPrompt } from "../../../prompts/sandbox/analyst.js";
 import { dataProfilerPrompt } from "../../../prompts/sandbox/data-profiler.js";
 import { BUILTIN_AGENTS, builtinAgent } from "../../../catalog/builtins.js";
 import type { CatalogServices } from "../../../catalog/equip.js";
-import { createInMemoryCatalog, createInMemorySkillStore, ownedCatalogOf } from "../../../catalog/memory.js";
+import { createInMemoryCatalog, createInMemorySkillStore, ownedCatalogOf, testCatalogServices } from "../../../catalog/memory.js";
 import { agentIdentityOf, resolveCatalog } from "../../../catalog/resolve.js";
 import { buildConnectorTools } from "../../../connectors/build.js";
 import type { AgentDefinition } from "../../../loop/types.js";
@@ -14,6 +13,8 @@ import type { AgentDefinition } from "../../../loop/types.js";
 import { makeFakeSandboxAgentDeps } from "../__fixtures__/deps.js";
 import { buildProfilerAgent, buildStepAgent, SANDBOX_AGENT_DEFAULT_MAX_ITERATIONS } from "../index.js";
 import { presentGet } from "../../../lib/present.js";
+import { agentOrThrow } from "../../../catalog/sign-in.js";
+import type { StepSetupSnapshot } from "../../../catalog/snapshot.js";
 
 const SANDBOX_AGENT_IDS = ["analyst", "drug-analyst", "data-profiler"] as const;
 
@@ -24,14 +25,20 @@ const skills = createInMemorySkillStore(
     [...new Set(BUILTIN_AGENTS.flatMap((agent) => agent.defaults.skills))].map((name) => ({ name, description: `The ${name} skill.` })),
 );
 const catalog = createInMemoryCatalog({ skills });
-const services: CatalogServices = { catalogs: singleCatalog(catalog), connectorBase: {} };
+const services: CatalogServices = testCatalogServices(catalog);
 const owned = ownedCatalogOf(catalog);
 const deps = makeFakeSandboxAgentDeps();
 
+/** The setup of an executor of the catalog, as the launch of a run snapshots it. */
+async function setupOf(id: string, over: Partial<StepSetupSnapshot> = {}): Promise<StepSetupSnapshot> {
+    const agent = presentGet(Object.fromEntries((await resolveCatalog(catalog)).agents), id);
+    return { identity: agentIdentityOf(agent), attachments: agent.attachments, skills: {}, model: "claude-opus-4-7", templates: {}, ...over };
+}
+
 const agents: Record<string, AgentDefinition> = {
-    analyst: (await buildStepAgent(services, owned, deps, "analyst", undefined)).agent,
-    "drug-analyst": (await buildStepAgent(services, owned, deps, "drug-analyst", undefined)).agent,
-    "data-profiler": (await buildProfilerAgent(services, owned, deps)).agent,
+    analyst: agentOrThrow(await buildStepAgent(services, owned, deps, await setupOf("analyst"))),
+    "drug-analyst": agentOrThrow(await buildStepAgent(services, owned, deps, await setupOf("drug-analyst"))),
+    "data-profiler": agentOrThrow(await buildProfilerAgent(services, owned, deps)),
 };
 
 describe("the sandbox agents of the catalog", () => {
@@ -61,7 +68,7 @@ describe("the sandbox agents of the catalog", () => {
         for (const id of SANDBOX_AGENT_IDS) {
             const def = presentGet(agents, id);
             const connectorIds = presentGet(Object.fromEntries(resolved.agents), id).attachments.connectors;
-            const connectorTools = (await buildConnectorTools(catalog, resolved, connectorIds, services.connectorBase)).map((tool) => tool.id);
+            const connectorTools = buildConnectorTools(catalog, resolved, connectorIds, services.connectorBase).map((tool) => tool.id);
 
             // The fixture deps wire no blocker, embedding, store, seam, or template step, thus the
             // direct surface is exactly the role tools, with no run_template.
@@ -170,54 +177,45 @@ describe("the sandbox agents of the catalog", () => {
         }
     });
 
-    it("a step on the profiler runs on the analyst, because the profiler is not an executor", async () => {
-        expect(builtinAgent("data-profiler").role).toBe("profiler");
-        const def = (await buildStepAgent(services, owned, deps, "data-profiler", undefined)).agent;
-        expect(def.id).toBe("analyst");
-        expect(def.tools.map((t) => t.id)).not.toContain("scan_inputs");
-    });
-});
-
-describe("buildStepAgent with the identity of the workflow input", () => {
-    it("keeps the prompt of the identity, and takes the tools from the catalog of the moment", async () => {
-        const resolved = await resolveCatalog(catalog);
-        const identity = {
-            ...agentIdentityOf(presentGet(Object.fromEntries(resolved.agents), "analyst")),
-            prompt: "# Kept prompt\n\nThe prompt of the start.",
-        };
-
-        const def = (await buildStepAgent(services, owned, deps, "analyst", identity)).agent;
-
-        expect(def.systemPrompt).toContain("# Kept prompt");
-        expect(def.systemPrompt).not.toContain(analystPrompt.trim());
-        expect((def.scriptTools ?? []).map((t) => t.id)).toEqual((presentGet(agents, "analyst").scriptTools ?? []).map((t) => t.id));
-    });
-
-    it("runs an agent that the catalog no longer holds with no attachments", async () => {
-        const identity = { id: "lipid-analyst", name: "Lipid analyst", role: "executor" as const, prompt: "You analyze lipids.", promptHash: "x" };
-
-        const def = (await buildStepAgent(services, owned, deps, "lipid-analyst", identity)).agent;
-
-        expect(def.id).toBe("lipid-analyst");
-        expect(new Set((def.scriptTools ?? []).map((t) => t.id))).toEqual(new Set(READ_SCRIPT_TOOLS));
-    });
 });
 
 describe("buildStepAgent with the setup of the run", () => {
-    it("takes the prompt and the attachments of the snapshot, not of the catalog of the moment", async () => {
-        const resolved = await resolveCatalog(catalog);
-        const analyst = presentGet(Object.fromEntries(resolved.agents), "analyst");
-        const setup = {
-            agent: { identity: { ...agentIdentityOf(analyst), prompt: "# Launch prompt" }, attachments: { connectors: ["chembl"], mcp: [], skills: [] } },
-            skills: {},
-            mcpServers: {},
-            connectors: { chembl: {} },
-            templates: {},
-        };
+    it("takes the prompt, the attachments, and the model of the snapshot, not of the catalog of the moment", async () => {
+        const analyst = await setupOf("analyst");
+        const setup = await setupOf("analyst", {
+            identity: { ...analyst.identity, prompt: "# Launch prompt" },
+            attachments: { connectors: ["chembl"], mcp: [], skills: [] },
+            model: "launch-model",
+        });
 
-        const { agent } = await buildStepAgent(services, owned, deps, "analyst", undefined, setup);
+        const agent = agentOrThrow(await buildStepAgent(services, owned, deps, setup));
 
         expect(agent.systemPrompt).toContain("# Launch prompt");
+        expect(agent.systemPrompt).not.toContain(analystPrompt.trim());
+        expect(agent.model).toBe("launch-model");
         expect(new Set((agent.scriptTools ?? []).map((tool) => tool.id))).toEqual(new Set(["chembl", ...READ_SCRIPT_TOOLS]));
+    });
+
+    it("builds an agent that the catalog no longer holds from its setup", async () => {
+        const setup = await setupOf("analyst", {
+            identity: { id: "lipid-analyst", name: "Lipid analyst", role: "executor", prompt: "You analyze lipids.", promptHash: "x" },
+            attachments: { connectors: [], mcp: [], skills: [] },
+        });
+
+        const agent = agentOrThrow(await buildStepAgent(services, owned, deps, setup));
+
+        expect(agent.id).toBe("lipid-analyst");
+        expect(new Set((agent.scriptTools ?? []).map((t) => t.id))).toEqual(new Set(READ_SCRIPT_TOOLS));
+    });
+
+    it("gives the need of an attached MCP server that needs a sign-in, and no agent", async () => {
+        const need = { target: { kind: "mcp" as const, url: "https://lims.example/mcp" }, owner: "analysis" as const };
+        const signingIn: CatalogServices = {
+            ...services,
+            mcp: { toolsFor: () => Promise.resolve({ direct: [], script: [], unavailable: [{ server: "lims", at: new Date(), reason: "sign-in necessary", signIn: need }] }) },
+        };
+        const setup = await setupOf("analyst", { attachments: { connectors: [], mcp: ["lims"], skills: [] } });
+
+        expect(await buildStepAgent(signingIn, owned, deps, setup)).toEqual({ need });
     });
 });

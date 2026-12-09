@@ -2,9 +2,10 @@ import { ok } from "neverthrow";
 
 import { CitationInputSchema, type CitationKeys, type CitationResolver } from "../../citations/types.js";
 import { defineTool, type Tool } from "../define-tool.js";
+import type { CredentialRead } from "../lib/credential.js";
 
-/** The tool of one agent. `keys` are the keys of the owner of the agent, read when the agent is built. */
-export function createResolveCitationTool(resolver: CitationResolver, keys: CitationKeys = {}): Tool {
+/** The tool of one agent. `keys` read the keys of the owner of the agent at each call. */
+export function createResolveCitationTool(resolver: CitationResolver, keys: { readonly ncbi: CredentialRead; readonly semanticScholar: CredentialRead }): Tool {
     return defineTool({
         id: "resolve_citation",
         concurrent: true,
@@ -21,6 +22,9 @@ export function createResolveCitationTool(resolver: CitationResolver, keys: Cita
         inputSchema: CitationInputSchema,
         view: "none",
         describeCall: ({ citation }) => `verify ${citation}`,
-        execute: async (input, ctx) => ok(await resolver.resolveOne(input, { signal: ctx.signal, keys })),
+        execute: async (input, ctx) => {
+            const read: CitationKeys = { ncbi: await keys.ncbi(), semanticScholar: await keys.semanticScholar() };
+            return ok(await resolver.resolveOne(input, { signal: ctx.signal, keys: read }));
+        },
     });
 }

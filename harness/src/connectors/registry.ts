@@ -38,6 +38,7 @@ import { queryDocsTool, resolveLibraryIdTool } from "../tools/research/context7-
 import { createResolveCitationTool } from "../tools/research/resolve-citation.js";
 import { searchArxivTool } from "../tools/research/search-arxiv.js";
 import { createCloneGithubRepoTool, type GithubCloneBase } from "../tools/research/clone-github-repo.js";
+import { requiredCredential, type CredentialRead } from "../tools/lib/credential.js";
 import { createSearchGithubReposTool } from "../tools/research/search-github-repos.js";
 import { createSearchSemanticScholarTool } from "../tools/research/search-semantic-scholar.js";
 import { createSearxngEngine } from "../tools/research/searxng-engine.js";
@@ -48,14 +49,15 @@ export type { ConnectorCategory, ConnectorLinks, ConnectorMetadata, CredentialSl
 
 /** What a connector reads when an agent that attaches it is built. */
 export type ConnectorContext = {
-    /** The value of a credential slot, already read from the catalog. */
-    readonly credential: (slot: string) => string | undefined;
-    /** The value of a credential slot, read from the catalog at the call: for a tool whose token can expire during a step. */
-    readonly readCredential: (slot: string) => Promise<string | undefined>;
+    /**
+     * The value of a credential slot, read from the catalog at each call of a tool. A key that the owner sets or changes
+     * reaches the next call. A required slot reads it through `requiredCredential`, thus no value pauses the work.
+     */
+    readonly credential: (slot: string) => Promise<string | undefined>;
     /** True when a person answers the approval of a call of the agent. A tool that always asks exists only then. */
     readonly personAnswers: boolean;
-    /** What the clone of a GitHub repository needs from the composition. Absent, the github connector gives no clone tool. */
-    readonly githubClone?: GithubCloneBase;
+    /** What the clone of a GitHub repository needs from the composition. */
+    readonly githubClone: GithubCloneBase;
     /** The endpoint of the connector: the override of the host, else the default of the connector. */
     readonly endpoint: string | undefined;
     readonly logger?: Logger;
@@ -79,19 +81,22 @@ export type ConnectorDefinition = ConnectorMetadata & {
 export const KNOWLEDGE_CONNECTOR_ID = "knowledge";
 
 /** The tools of each connector, by id. Each id of the metadata has one entry, and a test holds the two equal. */
+/** The read of one slot of a connector at each call. */
+function slot(ctx: ConnectorContext, name: string): CredentialRead {
+    return () => ctx.credential(name);
+}
+
 export const CONNECTOR_TOOLS: Readonly<Record<string, (ctx: ConnectorContext) => readonly Tool[]>> = {
-    pubmed: (ctx) => [createPubMedTool({ ncbiApiKey: ctx.credential("ncbi") })],
+    pubmed: (ctx) => [createPubMedTool({ ncbiApiKey: slot(ctx, "ncbi") })],
     citations: (ctx) =>
         ctx.citationResolver === undefined
             ? []
-            : [createResolveCitationTool(ctx.citationResolver, { ncbi: ctx.credential("ncbi"), semanticScholar: ctx.credential("semantic-scholar") })],
-    "semantic-scholar": (ctx) => [createSearchSemanticScholarTool({ apiKey: ctx.credential("semantic-scholar") })],
+            : [createResolveCitationTool(ctx.citationResolver, { ncbi: slot(ctx, "ncbi"), semanticScholar: slot(ctx, "semantic-scholar") })],
+    "semantic-scholar": (ctx) => [createSearchSemanticScholarTool({ apiKey: slot(ctx, "semantic-scholar") })],
     arxiv: () => [searchArxivTool],
     github: (ctx) => [
-        createSearchGithubReposTool({ githubToken: ctx.credential("github") }),
-        ...(ctx.githubClone === undefined || !ctx.personAnswers
-            ? []
-            : [createCloneGithubRepoTool({ ...ctx.githubClone, logger: ctx.logger, token: () => ctx.readCredential("github") })]),
+        createSearchGithubReposTool({ githubToken: slot(ctx, "github") }),
+        ...(ctx.personAnswers ? [createCloneGithubRepoTool({ ...ctx.githubClone, logger: ctx.logger, token: slot(ctx, "github") })] : []),
     ],
     context7: () => [resolveLibraryIdTool, queryDocsTool],
     "web-search": (ctx) => {
@@ -118,12 +123,12 @@ export const CONNECTOR_TOOLS: Readonly<Record<string, (ctx: ConnectorContext) =>
     faers: () => [searchFaersTool],
     "clinical-trials": () => [searchClinicalTrialsTool],
     "gene-disease-evidence": (ctx) => [
-        createGeneDiseaseEvidenceTool({ disgenetApiKey: ctx.credential("disgenet") ?? "", ncbiApiKey: ctx.credential("ncbi"), logger: ctx.logger }),
+        createGeneDiseaseEvidenceTool({ disgenetApiKey: slot(ctx, "disgenet"), ncbiApiKey: slot(ctx, "ncbi"), logger: ctx.logger }),
     ],
-    "drug-gene-interactions": (ctx) => [createDrugGeneInteractionsTool({ drugbankApiKey: ctx.credential("drugbank") ?? "", logger: ctx.logger })],
-    comptox: (ctx) => [createComptoxTool({ apiKey: ctx.credential("epa-ccte") ?? "" })],
-    "regulatory-approvals": (ctx) => [createSearchRegulatoryApprovalsTool({ apiKey: ctx.credential("amass") ?? "" })],
-    patents: (ctx) => [createSearchPatentsTool({ apiKey: ctx.credential("amass") ?? "" })],
+    "drug-gene-interactions": (ctx) => [createDrugGeneInteractionsTool({ drugbankApiKey: slot(ctx, "drugbank"), logger: ctx.logger })],
+    comptox: (ctx) => [createComptoxTool({ apiKey: requiredCredential(slot(ctx, "epa-ccte"), "epa-ccte") })],
+    "regulatory-approvals": (ctx) => [createSearchRegulatoryApprovalsTool({ apiKey: requiredCredential(slot(ctx, "amass"), "amass") })],
+    patents: (ctx) => [createSearchPatentsTool({ apiKey: requiredCredential(slot(ctx, "amass"), "amass") })],
 };
 
 const CONNECTOR_LIST: readonly ConnectorDefinition[] = CONNECTOR_METADATA.map((metadata) => {

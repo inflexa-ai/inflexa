@@ -7,11 +7,11 @@ The agent catalog is the input through which a host gives the harness its agents
 
 ### Requirement: The agent catalog is a required boot dependency
 
-`bootHarness` MUST take an `AgentCatalog`. The catalog gives the agent entries, the `SkillStore`, the MCP server configs, the connector settings and the credentials. The harness MUST NOT read a path, a file or a database of the host to get agents, skills, MCP servers or credentials.
+`bootHarness` MUST take `catalogs: AgentCatalogs`. `catalogs.for(owner, session)` MUST give an `AgentCatalog` for each owner. The session lets a host call its stores under the credential of the work. Each catalog gives the agent entries, the `SkillStore`, the MCP server configs, the connector settings and the credentials of its owner. The harness MUST NOT read a path, a file or a database of the host to get agents, skills, MCP servers or credentials.
 
 #### Scenario: A boot without a catalog does not typecheck
 
-- **WHEN** an embedder calls `bootHarness` with no `catalog`
+- **WHEN** an embedder calls `bootHarness` with no `catalogs`
 - **THEN** the typecheck refuses the call
 
 #### Scenario: Two hosts give the same entries
@@ -19,6 +19,12 @@ The agent catalog is the input through which a host gives the harness its agents
 - **GIVEN** a file-backed catalog and a database-backed catalog that give equal entries
 - **WHEN** each catalog resolves
 - **THEN** the two resolved agents are equal
+
+#### Scenario: A host with one catalog
+
+- **GIVEN** a host whose `catalogs.for` gives the same catalog for each owner
+- **WHEN** a chat turn and a step each build their agent
+- **THEN** each agent resolves from that catalog
 
 ### Requirement: Each agent has one role
 
@@ -151,17 +157,17 @@ The resolution MUST check each attachment against the catalog: each connector ag
 
 ### Requirement: The harness reads the catalog when it uses it
 
-The harness MUST read the catalog when the planner makes a plan, when a run starts, and when a chat turn starts. It MUST NOT keep catalog state between these reads. Thus a change to the catalog applies at the next read, with no restart.
+The harness MUST read the catalog of the owner when the planner makes a plan, when a run starts, and when a chat turn starts. It MUST NOT keep catalog state between these reads. Thus a change to the catalog applies at the next read, with no restart. A run in progress MUST use its snapshot, not a new read of its content.
 
 #### Scenario: A new executor reaches the next plan
 
-- **GIVEN** a catalog that gains a custom executor after the boot
+- **GIVEN** a catalog of the analysis that gains a custom executor after the boot
 - **WHEN** the planner makes the next plan
 - **THEN** the planner catalog lists the new executor
 
 ### Requirement: A workflow keeps the identity of each agent
 
-When a workflow starts an agent, the harness MUST write the identity of the agent into the workflow input: `id`, `name`, `role`, `prompt` and `promptHash`. The identity MUST NOT hold the attachments, a credential or a server config. A recovery MUST use the prompt of the identity.
+When a workflow starts an agent, the harness MUST write the identity of the agent into the setup of the run: `id`, `name`, `role`, `prompt` and `promptHash`. The identity MUST NOT hold the attachments, a credential or a server config. The setup holds the attachments apart from the identity. A recovery MUST use the prompt of the identity.
 
 #### Scenario: An edit during a run does not change the prompt
 
@@ -175,27 +181,45 @@ When a workflow starts an agent, the harness MUST write the identity of the agen
 - **WHEN** the workflow input of a run is read
 - **THEN** it holds no credential value, no MCP header value and no MCP env value
 
-### Requirement: A recovery uses the tools that are available
+### Requirement: A recovery uses the snapshot of the run
 
-A recovery MUST resolve the tools of each agent from the catalog at the time of the recovery. A connector, an MCP server or a skill that is no longer available MUST be absent, and the recovery MUST continue. A recorded call of a tool that is no longer available MUST replay its recorded result. A new call of such a tool MUST return `unavailable`.
+A step and the run agent MUST take the identity, the attachments, the skill versions, and the model of their setup in the snapshot. A recovery of either MUST do the same. They MUST read each pinned skill and each pinned template by its version reference. They MUST read the MCP servers, the connector settings, and the credentials from the live catalog at each build. Thus an MCP server that the live catalog does not give is absent, and a connector that the live catalog turns off is absent. A recorded call MUST replay its recorded result. A new call of an unavailable tool MUST return `unavailable`.
 
 #### Scenario: An MCP server removed during a run
 
-- **GIVEN** a step that called a tool of the MCP server `lims`, and the user removes `lims`
+- **GIVEN** a step that called a tool of the MCP server `lims`, and the analysis removes `lims`
 - **WHEN** the step recovers after a crash
 - **THEN** the recorded call replays its recorded result, and the recovery completes
 
 #### Scenario: A new call to a removed tool
 
-- **GIVEN** a recovered step whose agent no longer has the `lims` server
+- **GIVEN** a recovered step whose setup attaches `lims`, and the catalog no longer gives `lims`
 - **WHEN** the model calls a tool of `lims` after the recovery
 - **THEN** the call returns `unavailable`
 
 #### Scenario: A connector added during a run
 
-- **GIVEN** a run whose executor gets a new connector during the run
+- **GIVEN** a run whose executor gets a new connector in the analysis during the run
 - **WHEN** a step recovers after a crash
-- **THEN** the recovered step agent holds the new connector
+- **THEN** the recovered step agent does not hold the new connector
+
+#### Scenario: An org turns off a connector during a run
+
+- **GIVEN** a run whose setup attaches the connector `web-search`, and the host then turns off `web-search`
+- **WHEN** the next step of the run builds its agent
+- **THEN** the step agent does not hold `web-search`
+
+#### Scenario: A skill edited during a run
+
+- **GIVEN** a run whose setup pins version `v3` of the skill `qc`, and the analysis publishes `v4`
+- **WHEN** the next step of the run reads `qc`
+- **THEN** the step reads version `v3`
+
+#### Scenario: A change of the model of the host during a run
+
+- **GIVEN** a run whose setup holds the model `m1` for its executors, and the host then serves `m2`
+- **WHEN** a step of the run recovers after a crash
+- **THEN** the step runs on `m1`
 
 ### Requirement: A launch refuses a step whose agent is not available
 
@@ -223,3 +247,70 @@ Each step MUST record the agent id, the agent name and the SHA-256 hash of the p
 - **GIVEN** a custom executor whose prompt changes between two runs
 - **WHEN** the step rows of the two runs are read
 - **THEN** the prompt hashes differ
+
+### Requirement: The role selects the owner of the catalog
+
+The customization has two levels: the person (`user`) and the analysis (`analysis`). The harness MUST read each agent from `catalogs.for(owner, session)`, with the session of the work that builds the agent. `ownerOf(role, session)` MUST select the owner from the role and build it from the session. The roles `chat` and `analogy` MUST use `{ kind: "user", userId, analysisId }`, with the person of the session as the user. Each other role MUST use `{ kind: "analysis", analysisId, runId? }`, with the run of the session when the session has a run. A host and a caller MUST NOT name the ids of an owner.
+
+#### Scenario: A chat turn reads the catalog of the person
+
+- **GIVEN** a thread that `u1` owns in the analysis `a1`
+- **WHEN** a turn of the thread builds the chat agent
+- **THEN** the harness reads `catalogs.for({ kind: "user", userId: "u1", analysisId: "a1" }, session)` with the session of the turn
+
+#### Scenario: The planner reads the catalog of the analysis
+
+- **GIVEN** a chat turn of `u1` in the analysis `a1`
+- **WHEN** the chat agent starts the planner
+- **THEN** the planner reads `catalogs.for({ kind: "analysis", analysisId: "a1" }, session)` with the session of the planner
+
+#### Scenario: A step reads the catalog of the run
+
+- **WHEN** a step of the run `r1` in the analysis `a1` builds its agent
+- **THEN** the harness reads `catalogs.for({ kind: "analysis", analysisId: "a1", runId: "r1" }, session)` with the run session of the step
+
+### Requirement: A credential comes from the catalog of the owner
+
+The harness MUST read each credential value through `credential(name)` of the catalog of the owner of the agent that uses it. The harness MUST NOT read a credential at boot. The harness MUST NOT use the credential of one owner for the agent of a different owner.
+
+#### Scenario: Two owners with two keys
+
+- **GIVEN** a catalog of `u1` that gives the `ncbi` value `k1`, and a catalog of the analysis that gives `k2`
+- **WHEN** the chat agent of `u1` and a step of the analysis each call PubMed
+- **THEN** the request of the chat agent carries `k1`, and the request of the step carries `k2`
+
+### Requirement: A run keeps a snapshot of its setup
+
+At the launch, the harness MUST write the setup of the run into the workflow input. The setup MUST hold what is mutable and defines an agent, and it MUST reference each content that is immutable for each version:
+
+- each executor of the plan and the run agent: the identity, the attachments, and the model that the host serves at the launch
+- each attached skill that the host versions, as a version reference: the version id, else the content hash
+- each custom template of the plan that the host versions, as the version id of its `custom/<id>@<version>`.
+
+The setup MUST NOT hold an unversioned skill, an MCP server, a connector setting, a credential value, or a header value. `ExecuteAnalysisInput.setup` and `SandboxStepInput.setup` MUST be required. A step input MUST hold the setup of its agent. A step of an agent that the setup does not hold MUST fail.
+
+#### Scenario: The snapshot holds no secret and no server
+
+- **GIVEN** an MCP server whose headers carry a token
+- **WHEN** the workflow input of the run is read
+- **THEN** it holds no URL of the server and no header value
+
+#### Scenario: A step holds the setup of its agent
+
+- **WHEN** the input of a step is read
+- **THEN** it holds the identity, the attachments, the skill versions, and the model of the agent of the step
+
+### Requirement: The catalog reads a skill and a template by version
+
+The `SkillStore` and the `TemplateCatalog` MUST give a read by a `VersionRef`: `{ versionId }` or `{ hash }`. A host that keeps no versions of an item MUST give no version id and no hash for it. A read by a reference that the host cannot give MUST give no item.
+
+#### Scenario: A read of an older skill version
+
+- **GIVEN** a host that keeps the versions `v3` and `v4` of the skill `qc`
+- **WHEN** the harness reads `qc` at the version id `v3`
+- **THEN** it gets the files of `v3`
+
+#### Scenario: A hash that the host does not hold
+
+- **WHEN** the harness reads a template by a hash that no version of the host has
+- **THEN** the read gives no template

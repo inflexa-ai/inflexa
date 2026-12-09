@@ -38,6 +38,7 @@ import {
     type BoundedFullText,
     type PubMedSummary,
 } from "../lib/pubmed-client.js";
+import type { CredentialRead } from "../lib/credential.js";
 
 const DEFAULTS = { searchResults: 10, maxAuthors: 5, maxMeshTerms: 10, maxChars: 12_000 } as const;
 
@@ -178,7 +179,7 @@ type PubMedOutput =
     | { pmcId: string; available: false }
     | ({ pmcId: string; available: true } & Omit<BoundedFullText, "sections">);
 
-export function createPubMedTool(deps: { ncbiApiKey?: string }): Tool<z.infer<typeof inputSchema>, PubMedOutput> {
+export function createPubMedTool(deps: { ncbiApiKey: CredentialRead }): Tool<z.infer<typeof inputSchema>, PubMedOutput> {
     return defineTool({
         id: "pubmed",
         concurrent: true,
@@ -214,12 +215,13 @@ export function createPubMedTool(deps: { ncbiApiKey?: string }): Tool<z.infer<ty
             }
         },
         execute: async (input, context): Promise<Result<PubMedOutput, ToolError>> => {
+            const ncbiApiKey = await deps.ncbiApiKey();
             switch (input.action) {
                 case "search":
                     if (input.query === undefined) throw new Error("search requires query");
                     return ok(
                         await searchPubmed(
-                            deps.ncbiApiKey,
+                            ncbiApiKey,
                             input.query,
                             {
                                 maxResults: input.maxResults ?? DEFAULTS.searchResults,
@@ -231,7 +233,7 @@ export function createPubMedTool(deps: { ncbiApiKey?: string }): Tool<z.infer<ty
                     );
                 case "details": {
                     if (input.pmids === undefined) throw new Error("details requires pmids");
-                    const { articles, notFound } = await getArticleDetails(deps.ncbiApiKey, input.pmids, context.signal);
+                    const { articles, notFound } = await getArticleDetails(ncbiApiKey, input.pmids, context.signal);
                     return ok({
                         articles: boundArticleDetails(articles, {
                             maxAuthors: input.maxAuthors ?? DEFAULTS.maxAuthors,
@@ -243,7 +245,7 @@ export function createPubMedTool(deps: { ncbiApiKey?: string }): Tool<z.infer<ty
                 case "fulltext": {
                     if (input.pmcId === undefined) throw new Error("fulltext requires pmcId");
                     const parsed = await getArticleFullText(
-                        deps.ncbiApiKey,
+                        ncbiApiKey,
                         input.pmcId,
                         {
                             sections: input.sections ? input.sections : undefined,

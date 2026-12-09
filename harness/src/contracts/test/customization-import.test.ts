@@ -53,7 +53,7 @@ describe("the shared import pipeline", () => {
 
     it("converts a Claude Code subagent: drops the role tools and maps the MCP tools to their server", () => {
         const subagent = "---\nname: Lab Reviewer\ndescription: Reviews lab data.\ntools: Read, Bash, mcp__lims__query\nmodel: opus\n---\nYou review lab data.\n";
-        const draft = parseCustomizationItem({ kind: "agent", format: "foreign", role: "executor", known: KNOWN, files: { "lab-reviewer.md": subagent } })._unsafeUnwrap();
+        const draft = parseCustomizationItem({ kind: "agent", format: "foreign", known: KNOWN, files: { "lab-reviewer.md": subagent } })._unsafeUnwrap();
         expect(draft).toMatchObject({ kind: "agent", id: "lab-reviewer", gaps: [] });
         if (draft.kind !== "agent") throw new Error("not an agent draft");
         expect(draft.definition).toMatchObject({ role: "executor", mcp: ["lims"], prompt: "You review lab data." });

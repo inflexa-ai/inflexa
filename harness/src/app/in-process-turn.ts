@@ -59,14 +59,14 @@ export async function openInProcessTurn(deps: RunChatTurnDeps, params: OpenChatT
     const openedAtMs = Date.now();
     let prepared: PrepareChatTurnResult;
     try {
-        prepared = await prepareChatTurn(deps, { ...params, userId: params.userId ?? session.identity.user });
+        prepared = await prepareChatTurn(deps, params, session);
     } catch (cause) {
         return { kind: "prepare_failed", cause };
     }
     if (prepared.kind !== "ok") return prepared;
     const turnAgent = deps.agents.forThread(prepared.threadType);
     if (turnAgent.isErr()) return { kind: "agent_unresolved", threadType: prepared.threadType };
-    const agent = { value: await turnAgent.value.forTurn({ analysisId: params.analysisId, userId: session.identity.user, session }) };
+    const agent = { value: await turnAgent.value.forTurn({ analysisId: params.analysisId, session }) };
     const ready = prepared;
     return {
         kind: "ready",
@@ -101,7 +101,7 @@ export async function openInProcessTurn(deps: RunChatTurnDeps, params: OpenChatT
 /** Open a turn in process and run it. */
 export async function runInProcessTurn(deps: RunChatTurnDeps, params: InProcessTurnParams): Promise<InProcessTurnResult> {
     const { analysisId, threadId, userInput, ...run } = params;
-    const opened = await openInProcessTurn(deps, { analysisId, threadId, userInput, userId: run.session.identity.user }, run.session);
+    const opened = await openInProcessTurn(deps, { analysisId, threadId, userInput }, run.session);
     if (opened.kind !== "ready") return opened;
     return opened.run(run);
 }
@@ -157,7 +157,6 @@ export function inProcessChatTurns(deps: RunChatTurnDeps): ChatTurns {
                 analysisId: request.analysisId,
                 threadId: request.threadId,
                 userInput: request.userInput,
-                userId: session.identity.user,
             }, session);
             if (opened.kind !== "ready") return opened;
             const turnId = randomUUID();

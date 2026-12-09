@@ -1,0 +1,60 @@
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { Kysely, PostgresDialect } from "kysely";
+import type { Pool } from "pg";
+
+import { withSchema } from "../../__tests__/setup/postgres.js";
+import { giveEachThreadAnOwner, UNOWNED_THREAD_USER } from "../migrations/20261209120000_give_each_thread_an_owner.js";
+
+let pool: Pool;
+let drop: () => Promise<void>;
+
+beforeEach(async () => {
+    ({ pool, drop } = await withSchema("thread-owner-migration"));
+    // The state of a database before the migration: the owner column takes no value.
+    await pool.query("ALTER TABLE cortex_analysis_threads ALTER COLUMN user_id DROP NOT NULL");
+});
+
+afterEach(async () => {
+    await drop();
+});
+
+async function thread(threadId: string, parent: string | null = null, activeTurnUser: string | null = null): Promise<void> {
+    await pool.query("INSERT INTO cortex_analysis_threads (thread_id, analysis_id, parent_thread_id, active_turn_user_id) VALUES ($1, 'a1', $2, $3)", [
+        threadId,
+        parent,
+        activeTurnUser,
+    ]);
+}
+
+async function ownerOf(threadId: string): Promise<string | null | undefined> {
+    const { rows } = await pool.query<{ user_id: string | null }>("SELECT user_id FROM cortex_analysis_threads WHERE thread_id = $1", [threadId]);
+    return rows[0]?.user_id;
+}
+
+describe("the migration that gives each thread an owner", () => {
+    it("takes the author of the first user message, then the owner of the parent, then the person of the active turn, then no person", async () => {
+        await thread("chat");
+        await pool.query(
+            `INSERT INTO messages (thread_id, seq, role, content_jsonb, tokens, author) VALUES
+               ('chat', 1, 'user', '{}'::jsonb, 1, 'u-first'), ('chat', 2, 'user', '{}'::jsonb, 1, 'u-later')`,
+        );
+        await thread("report", "chat");
+        await thread("child-of-report", "report");
+        await thread("busy", null, "u-busy");
+        await thread("orphan");
+
+        const db = new Kysely<unknown>({ dialect: new PostgresDialect({ pool: { connect: () => pool.connect(), end: () => Promise.resolve(), options: pool.options } }) });
+        try {
+            await giveEachThreadAnOwner.up(db);
+        } finally {
+            await db.destroy();
+        }
+
+        expect(await ownerOf("chat")).toBe("u-first");
+        expect(await ownerOf("report")).toBe("u-first");
+        expect(await ownerOf("child-of-report")).toBe("u-first");
+        expect(await ownerOf("busy")).toBe("u-busy");
+        expect(await ownerOf("orphan")).toBe(UNOWNED_THREAD_USER);
+        await expect(pool.query("INSERT INTO cortex_analysis_threads (thread_id, analysis_id) VALUES ('new', 'a1')")).rejects.toThrow("user_id");
+    });
+});

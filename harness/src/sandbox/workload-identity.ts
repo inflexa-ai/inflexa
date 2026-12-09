@@ -14,7 +14,7 @@ const IMAGE_USER_ID = 1000;
 export type ExecutorUser = {
     readonly uid: number;
     readonly gid: number;
-    /** The supplementary gids. A project group gives its data to the sandbox only through this list. */
+    /** The supplementary gids. A shared group of the host gives its data to the sandbox only through this list. */
     readonly groups: readonly number[];
 };
 
@@ -36,7 +36,7 @@ export type ExecutorUser = {
  *   - `user-and-groups` (Podman 5.1 and later): `keep-id:uid=,gid=` maps the user onto the
  *     image user, and the compat API reads the annotation that keeps the groups of the user.
  *   - `user` (Podman 4.3 to 5.0): the same mapping, but the compat API ignores the annotation,
- *     thus the workload gets no project group.
+ *     thus the workload gets no supplementary group.
  *   - `unsupported` (before Podman 4.3): no mapping. The workload is a stranger to the files
  *     of the user, as on a VM engine that shows the host owner.
  *

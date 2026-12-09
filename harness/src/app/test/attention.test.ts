@@ -21,7 +21,7 @@ const CHILD = "turn-1-p1";
 
 beforeEach(async () => {
     ({ pool, drop } = await withSchema("attention-work"));
-    await pool.query("INSERT INTO cortex_analysis_threads (thread_id, analysis_id) VALUES ($1, 'a-1')", [THREAD]);
+    await pool.query("INSERT INTO cortex_analysis_threads (thread_id, analysis_id, user_id) VALUES ($1, 'a-1', 'u-1')", [THREAD]);
     unwrapOrThrow(
         await insertChildCall(pool, {
             callId: "turn-1:p1",

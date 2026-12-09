@@ -1,4 +1,3 @@
-import { singleCatalog } from "../../catalog/owner.js";
 import { randomUUID } from "node:crypto";
 /**
  * The chat turn as a DBOS workflow: the open, the stream, the recovery from the checkpoints, a recovery with no
@@ -57,7 +56,7 @@ import { createSignalListener, sendSignal, type SignalListener } from "../../inb
 import { createLocalRunAuthorizer } from "../../auth/local-run-authorizer.js";
 import { AGENT_INSTANCES_PATCH, createAgentInstances, type AgentInstances } from "../../agents/instances.js";
 import { makeFakeWorkspaceFs } from "../../agents/sandbox/__fixtures__/deps.js";
-import { createInMemoryCatalog } from "../../catalog/memory.js";
+import { createInMemoryCatalog, testCatalogServices } from "../../catalog/memory.js";
 import { createPlannerRole } from "../../tools/research/generate-plan.js";
 import { createAgentTools } from "../../tools/agents.js";
 import { createCallLock } from "../../loop/call-lock.js";
@@ -437,7 +436,7 @@ const plannerRole = createPlannerRole(
         get pool() {
             return rig.pool;
         },
-        services: { catalogs: singleCatalog(createInMemoryCatalog()), connectorBase: {} },
+        services: testCatalogServices(createInMemoryCatalog()),
         workspace: {
             workspaceFs: makeFakeWorkspaceFs(),
             get pool() {
@@ -931,7 +930,7 @@ describe("a chat turn as a workflow", () => {
             },
         };
         const threadId = `thread-${rig.nextWorkflowId()}`;
-        (await createThreadStore(rig.pool).createThread({ threadId, analysisId: ANALYSIS }))._unsafeUnwrap();
+        (await createThreadStore(rig.pool).createThread({ userId: "user-1", threadId, analysisId: ANALYSIS }))._unsafeUnwrap();
         (await createThreadStore(rig.pool).setModel(threadId, PINNED))._unsafeUnwrap();
 
         const turnId = await startTurn(threadId);

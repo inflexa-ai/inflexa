@@ -1,5 +1,4 @@
-import { testCatalogSession } from "../../../../catalog/memory.js";
-import { singleCatalog } from "../../../../catalog/owner.js";
+import { testCatalogSession, createInMemoryCatalog, testCatalogServices, TEST_RUN_MODELS } from "../../../../catalog/memory.js";
 /**
  * A rerun of an `execute_analysis` call inside a workflow, against the real engine.
  *
@@ -20,7 +19,6 @@ import { createLocalRunAuthorizer } from "../../../../auth/local-run-authorizer.
 import { makeLocalAuth } from "../../../../auth/local-auth-context.js";
 import { plannerCatalogOf } from "../../../../agents/sandbox-catalog.js";
 import type { CatalogServices } from "../../../../catalog/equip.js";
-import { createInMemoryCatalog } from "../../../../catalog/memory.js";
 import { resolveCatalog } from "../../../../catalog/resolve.js";
 import { createDbosRunLauncher } from "../../../../execution/dbos-run-launcher.js";
 import { dbosClientFor } from "../../../../execution/dbos-workflow-purger.js";
@@ -117,11 +115,11 @@ beforeAll(async () => {
     };
     (await upsertPlan(rig.pool, { planId: PLAN_ID, analysisId: ANALYSIS_ID, plan }))._unsafeUnwrap();
     (await upsertPlan(rig.pool, { planId: SECOND_PLAN_ID, analysisId: ANALYSIS_ID, plan }))._unsafeUnwrap();
-    const services: CatalogServices = { catalogs: singleCatalog(createInMemoryCatalog()), connectorBase: {} };
+    const services: CatalogServices = testCatalogServices(createInMemoryCatalog());
     tool = createExecuteAnalysisTool(
         {
             pool: rig.pool,
-            services,
+            services, runModels: TEST_RUN_MODELS,
             executeAnalysisWorkflow: runWorkflow,
             runAuthorizer: createLocalRunAuthorizer(),
             runLauncher: createDbosRunLauncher({ pool: rig.pool }),

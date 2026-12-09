@@ -31,6 +31,8 @@ import { subscribeThread, watchStep, type StepWatchEvent } from "../../../../sta
 import { stepSummaryPaths } from "../../../../workspace/paths.js";
 import { runExecuteAnalysisBody, type ExecuteAnalysisDeps, type ExecuteAnalysisResult } from "../../../execute-analysis.js";
 import type { SandboxStepInput, SandboxStepResult } from "../../../sandbox-step.js";
+import { singleCatalog } from "../../../../catalog/owner.js";
+import { testRunSetup, createInMemoryCatalog } from "../../../../catalog/memory.js";
 
 if (DBOS.isInitialized()) {
     await DBOS.shutdown();
@@ -82,7 +84,7 @@ const sandboxStep = DBOS.registerWorkflow(
 );
 
 function parentDeps(current: RunCase): ExecuteAnalysisDeps {
-    return {
+    return { catalogs: singleCatalog(createInMemoryCatalog()),
         pool: rig.pool,
         provider: unusedChatProvider(),
         embedding: { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [0, 0, 0])) },
@@ -137,7 +139,7 @@ const parent = DBOS.registerWorkflow(
         const current = caseOf(runId);
         const stepIds = Object.keys(current.outcomes);
         return runExecuteAnalysisBody(
-            {
+            { setup: testRunSetup(),
                 analysisId: input.analysisId,
                 planId: input.planId,
                 planSummary: "test plan",

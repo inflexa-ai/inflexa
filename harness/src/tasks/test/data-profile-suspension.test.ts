@@ -1,4 +1,3 @@
-import { singleCatalog } from "../../catalog/owner.js";
 /**
  * The body of the data profile, driven outside a workflow: a refused spawn
  * (data-profile-init spec), where the body cannot wait in a pause, the keys
@@ -17,7 +16,7 @@ import { z } from "zod";
 
 import { makeFakeSandboxClient } from "../../agents/sandbox/__fixtures__/deps.js";
 import { makeLocalAuth } from "../../auth/local-auth-context.js";
-import { createInMemoryCatalog } from "../../catalog/memory.js";
+import { createInMemoryCatalog, testCatalogServices } from "../../catalog/memory.js";
 import type { RunSession } from "../../auth/types.js";
 import type { Querier } from "../../state/db.js";
 import type { LlmUsageRecord } from "../../billing/usage-recorder.js";
@@ -85,7 +84,7 @@ function deps(pool: Querier, lease: BoundLease, revoked: string[]): DataProfileD
         ...workspaceOf(root),
         model: "test-model",
         runAuthorizer: runAuthorizerOf(revoked),
-        services: { catalogs: singleCatalog(createInMemoryCatalog()), connectorBase: {} },
+        services: testCatalogServices(createInMemoryCatalog()),
         embedding: { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [0, 0, 0])) },
     };
 }

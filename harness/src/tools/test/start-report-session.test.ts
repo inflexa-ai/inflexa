@@ -250,7 +250,7 @@ describe("the eyes gate", () => {
         const blind = createStartReportSessionTool({ pool, chrome: {} });
         // The detail comes from the spawn, thus the test reads the one line from
         // there and no literal drifts between the two modules.
-        const refusal = (await createReportSessionSpawn({ pool, chrome: {} }).spawnReportSession("p1", INPUT))._unsafeUnwrapErr();
+        const refusal = (await createReportSessionSpawn({ pool, chrome: {} }).spawnReportSession("p1", INPUT, undefined, "u-1"))._unsafeUnwrapErr();
 
         const result = (await blind.execute(INPUT, ctxForThread("p1")))._unsafeUnwrap();
 
@@ -402,7 +402,7 @@ describe("the refusals of the spawn", () => {
     });
 
     it("passes parent_not_a_conversation through, and names the type of the thread", async () => {
-        (await store.createThread({ threadId: "r1", analysisId: ANALYSIS, title: "A report", type: "report" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "r1", analysisId: ANALYSIS, title: "A report", type: "report" }))._unsafeUnwrap();
 
         const result = await run(INPUT, ctxForThread("r1"));
 
@@ -414,7 +414,7 @@ describe("the refusals of the spawn", () => {
     });
 
     it("starts a session on a conversation that holds no messages", async () => {
-        (await store.createThread({ threadId: "p1", analysisId: ANALYSIS, title: "Empty" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "p1", analysisId: ANALYSIS, title: "Empty" }))._unsafeUnwrap();
 
         const result = await run(INPUT, ctxForThread("p1"));
 

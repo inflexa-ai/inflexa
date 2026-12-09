@@ -258,8 +258,8 @@ describe("createRecordVersionTool", () => {
 
     /** Anchor one report thread and its parent conversation, thus the record reaches the store. */
     async function anchorThread(threadId: string, parentId: string): Promise<void> {
-        (await threads.createThread({ threadId: parentId, analysisId: ANALYSIS_ID }))._unsafeUnwrap();
-        (await threads.createThread({ threadId, analysisId: ANALYSIS_ID, type: "report", parentThreadId: parentId, parentSeq: 1 }))._unsafeUnwrap();
+        (await threads.createThread({ userId: "u-1", threadId: parentId, analysisId: ANALYSIS_ID }))._unsafeUnwrap();
+        (await threads.createThread({ userId: "u-1", threadId, analysisId: ANALYSIS_ID, type: "report", parentThreadId: parentId, parentSeq: 1 }))._unsafeUnwrap();
     }
 
     it("records nothing and names the block when an assert fails", async () => {
@@ -363,8 +363,8 @@ describe("createRecordVersionTool", () => {
     it("records one version and returns its id after a clean look", async () => {
         const parentId = "parent-conv";
         const threadId = "thread-record";
-        (await threads.createThread({ threadId: parentId, analysisId: ANALYSIS_ID }))._unsafeUnwrap();
-        (await threads.createThread({ threadId, analysisId: ANALYSIS_ID, type: "report", parentThreadId: parentId, parentSeq: 7 }))._unsafeUnwrap();
+        (await threads.createThread({ userId: "u-1", threadId: parentId, analysisId: ANALYSIS_ID }))._unsafeUnwrap();
+        (await threads.createThread({ userId: "u-1", threadId, analysisId: ANALYSIS_ID, type: "report", parentThreadId: parentId, parentSeq: 7 }))._unsafeUnwrap();
 
         const doc = metricDoc();
         const tool = makeTool(gatewayFor(threadId, doc, metricSnapshot, computeDraftHash(doc)));
@@ -635,8 +635,8 @@ describe("createRecordVersionTool", () => {
     it("serves the preview and the record gate through one resolver factory on the same reference", async () => {
         const parentId = "parent-shared";
         const threadId = "thread-shared";
-        (await threads.createThread({ threadId: parentId, analysisId: ANALYSIS_ID }))._unsafeUnwrap();
-        (await threads.createThread({ threadId, analysisId: ANALYSIS_ID, type: "report", parentThreadId: parentId, parentSeq: 3 }))._unsafeUnwrap();
+        (await threads.createThread({ userId: "u-1", threadId: parentId, analysisId: ANALYSIS_ID }))._unsafeUnwrap();
+        (await threads.createThread({ userId: "u-1", threadId, analysisId: ANALYSIS_ID, type: "report", parentThreadId: parentId, parentSeq: 3 }))._unsafeUnwrap();
 
         const doc = metricDoc();
         const gateway = gatewayFor(threadId, doc, metricSnapshot, computeDraftHash(doc));
@@ -693,8 +693,8 @@ describe("createRecordVersionTool", () => {
         it("names the version that landed", async () => {
             const parentId = "parent-detail";
             const threadId = "thread-detail";
-            (await threads.createThread({ threadId: parentId, analysisId: ANALYSIS_ID }))._unsafeUnwrap();
-            (await threads.createThread({ threadId, analysisId: ANALYSIS_ID, type: "report", parentThreadId: parentId, parentSeq: 1 }))._unsafeUnwrap();
+            (await threads.createThread({ userId: "u-1", threadId: parentId, analysisId: ANALYSIS_ID }))._unsafeUnwrap();
+            (await threads.createThread({ userId: "u-1", threadId, analysisId: ANALYSIS_ID, type: "report", parentThreadId: parentId, parentSeq: 1 }))._unsafeUnwrap();
             const doc = metricDoc();
             const tool = makeTool(gatewayFor(threadId, doc, metricSnapshot, computeDraftHash(doc)));
 

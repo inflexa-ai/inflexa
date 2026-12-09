@@ -9,8 +9,12 @@ import type { Result } from "neverthrow";
 import type { ImportDraft, ImportGap } from "../contracts/customization-import.js";
 import type { CatalogSession, SingleAgentRole } from "./types.js";
 
-/** The library that a change goes to: the personal library of a person, or the project of an analysis. */
-export type CatalogTarget = { readonly kind: "user"; readonly userId: string } | { readonly kind: "project"; readonly analysisId: string };
+/**
+ * The library that a change goes to: one of the two levels of the customization (`catalog/owner.ts`). `user` is the
+ * library of the person of the session, and `analysis` is the library of the analysis of the session. The session
+ * names the ids, thus a target cannot name a library of a different person or a different analysis.
+ */
+export type CatalogTarget = { readonly kind: "user" } | { readonly kind: "analysis" };
 
 export type CatalogItemKind = "agent" | "skill" | "template" | "mcp-server";
 
@@ -36,8 +40,17 @@ export type ItemView = CatalogItemSummary & {
     /** The URL of an MCP server. */
     readonly url?: string;
     /** True when the item needs a sign-in or a key before it works. */
-    readonly needsCredential?: boolean;
+    readonly needsCredential: boolean;
 };
+
+/**
+ * How an HTTP MCP server authenticates: an OAuth sign-in of its owner, headers whose values can reference stored
+ * credentials as `${cred:<name>}`, or nothing.
+ */
+export type McpServerAuth =
+    | { readonly auth: "oauth" }
+    | { readonly auth: "headers"; readonly headers: Readonly<Record<string, string>> }
+    | { readonly auth: "none" };
 
 /** A new MCP server of a library. The host checks the URL against the org policy. */
 export type McpServerDraft = {
@@ -45,7 +58,7 @@ export type McpServerDraft = {
     readonly id: string;
     readonly url: string;
     readonly approval: "always" | "never";
-};
+} & McpServerAuth;
 
 export type EditorDraft = ImportDraft | McpServerDraft;
 
@@ -77,18 +90,19 @@ export type EditorRefusal = {
 };
 
 export type CatalogEditor = {
-    /** The targets that the thread owner can change in the analysis of the turn. The host decides them from its grants. */
-    readonly targets: (session: CatalogSession, owner: { readonly userId: string; readonly analysisId: string }) => Promise<readonly CatalogTarget[]>;
+    /** The targets that the person of the session can change in the analysis of the session. The host decides them from its grants. */
+    readonly targets: (session: CatalogSession) => Promise<readonly CatalogTarget[]>;
     readonly list: (session: CatalogSession, target: CatalogTarget, kind?: CatalogItemKind) => Promise<Result<readonly CatalogItemSummary[], EditorRefusal>>;
     readonly read: (session: CatalogSession, target: CatalogTarget, item: ItemRef) => Promise<Result<ItemView, EditorRefusal>>;
     /** Write a draft, with its gaps. `source` records where an import came from, as text. */
     readonly writeDraft: (session: CatalogSession, target: CatalogTarget, draft: EditorDraft, source?: string) => Promise<Result<ItemView, EditorRefusal>>;
     readonly publish: (session: CatalogSession, target: CatalogTarget, item: ItemRef) => Promise<Result<ItemView, EditorRefusal>>;
-    /** Copy an item from one library into another. The copy records its source. */
+    /** Copy an item from one library into a library, under `id` when it is given. The copy records its source. */
     readonly copy: (
         session: CatalogSession,
         from: { readonly target: CatalogTarget; readonly item: ItemRef },
         to: CatalogTarget,
+        id?: string,
     ) => Promise<Result<ItemView, EditorRefusal>>;
     readonly remove: (session: CatalogSession, target: CatalogTarget, item: ItemRef, mode: "delete" | "archive") => Promise<Result<void, EditorRefusal>>;
     readonly editSetup: (session: CatalogSession, target: CatalogTarget, change: SetupChange) => Promise<Result<SetupView, EditorRefusal>>;

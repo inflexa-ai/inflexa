@@ -71,10 +71,12 @@ afterEach(async () => {
 });
 
 describe("the person columns", () => {
-    it("are nullable with no default on a freshly initialized schema", async () => {
-        // A NOT NULL or a DEFAULT would put a person on each row, including the rows that no person made.
+    it("are nullable with no default on a freshly initialized schema, except the owner of a thread", async () => {
+        // A NOT NULL or a DEFAULT would put a person on each row, including the rows that no person made. A thread always
+        // has its owner, thus its column is NOT NULL with no default.
         for (const spec of COLUMNS) {
-            expect(await columnOf(spec)).toEqual({ data_type: spec.dataType, is_nullable: "YES", column_default: null });
+            const owner = spec.table === "cortex_analysis_threads" && spec.column === "user_id";
+            expect(await columnOf(spec)).toEqual({ data_type: spec.dataType, is_nullable: owner ? "NO" : "YES", column_default: null });
         }
     });
 
@@ -105,7 +107,7 @@ describe("the person columns", () => {
             `INSERT INTO cortex_runs (run_id, analysis_id, workflow_name, status, started_at)
              VALUES ('r1', 'a1', 'executeAnalysis', 'running', '2026-01-01T00:00:00.000Z')`,
         );
-        await pool.query("INSERT INTO cortex_analysis_threads (thread_id, analysis_id) VALUES ('t1', 'a1')");
+        await pool.query("INSERT INTO cortex_analysis_threads (thread_id, analysis_id, user_id) VALUES ('t1', 'a1', 'u-1')");
         await pool.query(
             `INSERT INTO cortex_paused_work (workflow_id, work_id, work_kind, analysis_id, state, cause, attempt, topic, paused_at)
              VALUES ('w1', 'r1', 'run', 'a1', 'paused', '{}'::jsonb, 0, 'resume', '2026-01-01T00:00:00.000Z')`,
@@ -139,7 +141,8 @@ describe("the person columns", () => {
         const thread = await pool.query<{ user_id: string | null; active_turn_user_id: string | null }>(
             "SELECT user_id, active_turn_user_id FROM cortex_analysis_threads WHERE thread_id = 't1'",
         );
-        expect(thread.rows[0]).toEqual({ user_id: null, active_turn_user_id: null });
+        // No source names a person for the thread, thus the backfill gives it the user of no person.
+        expect(thread.rows[0]).toEqual({ user_id: "unowned", active_turn_user_id: null });
         const state = await pool.query<{ data_profile_user_id: string | null }>(
             "SELECT data_profile_user_id FROM cortex_analysis_state WHERE analysis_id = 'a1'",
         );

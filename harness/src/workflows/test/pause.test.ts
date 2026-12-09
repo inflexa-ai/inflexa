@@ -33,10 +33,10 @@ describe("the cause of a pause", () => {
         expect(pauseCauseOf(new TurnCredentialMissingError())).toEqual({ kind: "credential" });
         expect(pauseCauseOf(new Error("wrapped", { cause: new TurnCredentialMissingError() }))).toEqual({ kind: "credential" });
         expect(pauseCauseOf(new CredentialRefused())).toEqual({ kind: "credential" });
-        expect(pauseCauseOf(new CredentialSignInNeeded({ kind: "mcp", url: "https://lims.example/mcp" }, "project"))).toEqual({
-            kind: "credential",
+        expect(pauseCauseOf(new CredentialSignInNeeded({ target: { kind: "mcp", url: "https://lims.example/mcp" }, owner: "analysis" }))).toEqual({
+            kind: "sign-in",
             target: { kind: "mcp", url: "https://lims.example/mcp" },
-            owner: "project",
+            owner: "analysis",
         });
     });
 
@@ -116,7 +116,10 @@ describe("the build of an agent in a workflow body", () => {
         return recorded;
     }
 
-    it("pauses an agent with no person for a sign-in, and builds again after the resume", async () => {
+    const LIMS = { target: { kind: "mcp" as const, url: "https://lims.example/mcp" }, owner: "analysis" as const };
+    const signal = new AbortController().signal;
+
+    it("pauses on the need of a build, and builds again after the resume", async () => {
         const recorded = inBody();
         const causes: unknown[] = [];
         let builds = 0;
@@ -125,45 +128,19 @@ describe("the build of an agent in a workflow body", () => {
                 causes.push(pauseCauseOf(failure));
                 return Promise.resolve("resume");
             },
-            owner: "project",
-            pauseOnSignIn: true,
+            signal,
             build: () => {
                 builds += 1;
-                return Promise.resolve({
-                    agent: `agent-${builds}`,
-                    signInNeeded: builds === 1 ? [{ target: { kind: "mcp" as const, url: "https://lims.example/mcp" } }] : [],
-                });
+                return Promise.resolve(builds === 1 ? { need: LIMS } : { agent: `agent-${builds}` });
             },
         });
 
         expect(agent).toBe("agent-2");
-        expect(causes).toEqual([{ kind: "credential", target: { kind: "mcp", url: "https://lims.example/mcp" }, owner: "project" }]);
+        expect(causes).toEqual([{ kind: "sign-in", ...LIMS }]);
         expect(recorded.map((step) => step.name)).toEqual(["agent.credential", "agent.credential"]);
     });
 
-    it("keeps the owner that the host named for the sign-in", async () => {
-        inBody();
-        const causes: unknown[] = [];
-        let builds = 0;
-        await buildPausing({
-            pause: (failure) => {
-                causes.push(pauseCauseOf(failure));
-                return Promise.resolve("resume");
-            },
-            owner: "project",
-            pauseOnSignIn: true,
-            build: () => {
-                builds += 1;
-                return Promise.resolve({
-                    agent: "agent",
-                    signInNeeded: builds === 1 ? [{ target: { kind: "mcp" as const, url: "https://lims.example/mcp" }, owner: "user" as const }] : [],
-                });
-            },
-        });
-        expect(causes).toEqual([{ kind: "credential", target: { kind: "mcp", url: "https://lims.example/mcp" }, owner: "user" }]);
-    });
-
-    it("builds an agent that a person answers with its sign-in gaps, and pauses only for a refused host credential", async () => {
+    it("pauses on a refused host credential with the cause credential", async () => {
         inBody();
         const causes: unknown[] = [];
         let builds = 0;
@@ -172,29 +149,24 @@ describe("the build of an agent in a workflow body", () => {
                 causes.push(pauseCauseOf(failure));
                 return Promise.resolve("resume");
             },
-            owner: "user",
-            pauseOnSignIn: false,
+            signal,
             build: () => {
                 builds += 1;
                 if (builds === 1) return Promise.reject(new CredentialRefused());
-                return Promise.resolve({ agent: "chat", signInNeeded: [{ target: { kind: "mcp" as const, url: "https://lims.example/mcp" } }] });
+                return Promise.resolve({ agent: "chat" });
             },
         });
         expect(agent).toBe("chat");
         expect(causes).toEqual([{ kind: "credential" }]);
     });
 
-    it("builds once with no check outside a workflow", async () => {
-        let builds = 0;
-        const agent = await buildPausing({
+    it("fails a build with a need outside a workflow, because nothing can pause there", async () => {
+        const built = buildPausing({
             pause: () => Promise.reject(new Error("no pause outside a workflow")),
-            owner: "project",
-            pauseOnSignIn: true,
-            build: () => {
-                builds += 1;
-                return Promise.resolve({ agent: "step", signInNeeded: [{ target: { kind: "mcp" as const, url: "https://lims.example/mcp" } }] });
-            },
+            signal,
+            build: () => Promise.resolve({ need: LIMS }),
         });
-        expect([agent, builds]).toEqual(["step", 1]);
+        await expect(built).rejects.toBeInstanceOf(CredentialSignInNeeded);
     });
+
 });

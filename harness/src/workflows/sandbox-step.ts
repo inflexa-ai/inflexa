@@ -43,11 +43,10 @@ import { createNoopLogger } from "../lib/console-logger.js";
 import { deliverNotice } from "../lib/hooks.js";
 import type { Logger } from "../lib/logger.js";
 import type { UsageRecorder } from "../billing/usage-recorder.js";
-import { buildStepAgent, stepAgentIdentity, type SandboxAgentDeps } from "../agents/sandbox/index.js";
+import { buildStepAgent, type SandboxAgentDeps } from "../agents/sandbox/index.js";
 import { catalogOf, type CatalogServices, type OwnedCatalog } from "../catalog/equip.js";
 import { ownerOf } from "../catalog/owner.js";
 import type { StepSetupSnapshot } from "../catalog/snapshot.js";
-import type { AgentIdentity } from "../catalog/types.js";
 import { unwrapOrThrow } from "../lib/result.js";
 import type { AgentDefinition, EmitFn, LoopMessage } from "../loop/types.js";
 import { maskExcept } from "../loop/call-policy.js";
@@ -68,7 +67,7 @@ import {
 } from "../sandbox/sandbox-step-translate.js";
 import { sandboxWaitActivity } from "../tools/sandbox/lease-tools.js";
 import { modelFailureClass } from "../providers/errors.js";
-import type { ChatProvider, EmbeddingProvider } from "../providers/types.js";
+import { providerOfModel, type ChatProvider, type EmbeddingProvider } from "../providers/types.js";
 import { forSubAgent, type RunSession, type SpawnSession } from "../auth/types.js";
 import type { RunAuthorizer } from "../execution/run-authorizer.js";
 import type { FileMetadataEntry } from "../execution/artifact-metadata.js";
@@ -103,8 +102,8 @@ import { workflowApproval } from "../tools/approval/workflow-approval.js";
 import { buildPausing, pauseAtGate, workPause } from "./pause.js";
 
 /** The catalog of the analysis of a step, read under the session of its run. */
-function stepCatalogOf(deps: Pick<SandboxStepDeps, "services">, input: Pick<SandboxStepInput, "analysisId" | "runId" | "runSession">): OwnedCatalog {
-    return catalogOf(deps.services, ownerOf("executor", { analysisId: input.analysisId, runId: input.runId }), input.runSession);
+function stepCatalogOf(deps: Pick<SandboxStepDeps, "services">, input: Pick<SandboxStepInput, "runSession">): OwnedCatalog {
+    return catalogOf(deps.services, ownerOf("executor", input.runSession), input.runSession);
 }
 
 // ── Workflow input/output shapes ─────────────────────────────────────
@@ -119,16 +118,10 @@ export type SandboxStepInput = {
     readonly stepId: string;
     readonly agentId: string;
     /**
-     * The identity of the agent of the step, from the catalog when the run started. The step keeps its prompt, and
-     * it takes its tools from the catalog of the moment. Optional because this is durable input: a step started
-     * before identities existed recovers without it and runs on the agent of the catalog.
+     * The setup of the agent of the step in the snapshot of its run: the identity with the prompt, the attachments, the
+     * skill versions, the model, and the template versions. A recovery builds the same agent again.
      */
-    readonly agent?: AgentIdentity;
-    /**
-     * The part of the setup of the run that the agent of the step builds from: its attachments, and the versions of
-     * its skills and templates. Absent for a step of a run that started before the snapshot.
-     */
-    readonly setup?: StepSetupSnapshot;
+    readonly setup: StepSetupSnapshot;
     /**
      * Step ids this step declared as dependencies. Load-bearing for lineage:
      * classification admits a same-run sibling edge only on declaration, so a
@@ -435,7 +428,7 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
     // and child_workflow_id (cortex_step_executions.child_workflow_id).
     await DBOS.runStep(
         async () => {
-            const identity = await stepAgentIdentity(stepCatalogOf(deps, input), input.agentId, input.agent);
+            const { identity } = input.setup;
             unwrapOrThrow(
                 await insertStepExecution(deps.pool, {
                     runId: input.runId,
@@ -444,8 +437,8 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
                     wave: input.level,
                     agentId: input.agentId,
                     childWorkflowId,
-                    agentName: identity?.name ?? null,
-                    promptHash: identity?.promptHash ?? null,
+                    agentName: identity.name,
+                    promptHash: identity.promptHash,
                 }),
             );
         },
@@ -540,11 +533,13 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
         },
     };
     // A step has no person: an attached credential that needs a sign-in pauses the step, and a resume builds again.
+    // DBOS exposes no JS AbortSignal that fires on `cancelWorkflow` — cancellation
+    // is enforced at DBOS checkpoint (step) boundaries, not cooperatively in-loop.
+    const neverAbort = new AbortController().signal;
     const agent = await buildPausing({
         pause: pause.afterFailure,
-        owner: "project",
-        pauseOnSignIn: true,
-        build: () => buildStepAgent(deps.services, stepCatalogOf(deps, input), stepAgentDeps, input.agentId, input.agent, input.setup),
+        signal: neverAbort,
+        build: () => buildStepAgent(deps.services, stepCatalogOf(deps, input), stepAgentDeps, input.setup),
     });
 
     const declared = withRunScript(agent).tools;
@@ -681,10 +676,6 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
 
     await emitActivity("executing", `Running ${input.agentId}`);
 
-    // DBOS exposes no JS AbortSignal that fires on `cancelWorkflow` — cancellation
-    // is enforced at DBOS checkpoint (step) boundaries, not cooperatively in-loop.
-    const neverAbort = new AbortController().signal;
-
     // A template step runs its template, thus an agent with no `run_template` cannot do the step, and it runs no loop.
     const templateUnrunnable = input.template !== undefined && !agent.tools.some((tool) => tool.id === RUN_TEMPLATE_TOOL_ID);
 
@@ -696,7 +687,8 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
     let stepUsage: TokenUsageRollup | undefined;
     if (!templateUnrunnable) {
         const loopOptions = {
-            provider: deps.provider,
+            // The model of the launch: a recovery after a change of the model of the host keeps the model of the run.
+            provider: providerOfModel(deps.provider, input.setup.model),
             signal: neverAbort,
             emit,
             usageRecorder: deps.usageRecorder,

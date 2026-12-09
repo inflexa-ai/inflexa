@@ -1,5 +1,4 @@
-import { testTurnScope } from "../../catalog/memory.js";
-import { singleCatalog } from "../../catalog/owner.js";
+import { testTurnScope, createInMemoryCatalog, createInMemorySkillStore, testCatalogServices } from "../../catalog/memory.js";
 import { describe, test, expect } from "bun:test";
 import { collapseWhitespace } from "../../lib/text.js";
 import { join } from "node:path";
@@ -19,7 +18,6 @@ import type { ReportSessionStateStore } from "../../state/report-session-state.j
 import type { ReportVersionStore } from "../../state/report-versions.js";
 import type { ReportSessionStateGateway } from "../../tools/report-authoring/authoring-tools.js";
 import { makeFakeWorkspaceFs } from "../sandbox/__fixtures__/deps.js";
-import { createInMemoryCatalog, createInMemorySkillStore } from "../../catalog/memory.js";
 import type { AgentCatalog } from "../../catalog/types.js";
 
 // The composition root closes over its deps but never touches them at
@@ -83,7 +81,7 @@ function buildAgent(toolOutputStore?: ToolOutputStore, catalog: AgentCatalog = c
         chrome: {},
         derivations: refuseDerivations,
         toolOutputStore,
-        services: { catalogs: singleCatalog(catalog), connectorBase: {} },
+        services: testCatalogServices(catalog),
     }).forTurn(testTurnScope());
 }
 

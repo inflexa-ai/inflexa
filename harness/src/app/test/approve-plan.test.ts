@@ -1,4 +1,3 @@
-import { singleCatalog } from "../../catalog/owner.js";
 // oxlint-disable-next-line eslint-js/no-restricted-syntax -- the assertion is about formatted date and clock text, whose shape is a pattern
 const DATE_OR_CLOCK_TEXT = /\d{4}-\d{2}-\d{2}|\d{2}:\d{2}/;
 
@@ -13,7 +12,7 @@ import type { Querier } from "../../state/db.js";
 import { createCapturingLogger } from "../../__tests__/setup/logger.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { makeLocalAuth } from "../../auth/local-auth-context.js";
-import { createInMemoryCatalog } from "../../catalog/memory.js";
+import { createInMemoryCatalog, testCatalogServices, TEST_RUN_MODELS } from "../../catalog/memory.js";
 import type { AuthorizeRunInput, RunAuthorizer } from "../../execution/run-authorizer.js";
 import type { RunLauncher } from "../../execution/run-launcher.js";
 import { storedMessagesToChat } from "../../memory/conversation-display-replay.js";
@@ -53,7 +52,7 @@ beforeEach(async () => {
     ({ pool, drop } = await withSchema("approve_plan"));
     (await upsertAnalysis(pool, ANALYSIS_ID, null))._unsafeUnwrap();
     (await upsertAnalysis(pool, OTHER_ANALYSIS_ID, null))._unsafeUnwrap();
-    (await createThreadStore(pool).createThread({ threadId: THREAD_ID, analysisId: ANALYSIS_ID }))._unsafeUnwrap();
+    (await createThreadStore(pool).createThread({ userId: "u-1", threadId: THREAD_ID, analysisId: ANALYSIS_ID }))._unsafeUnwrap();
     (await upsertPlan(pool, { planId: PLAN_ID, analysisId: ANALYSIS_ID, plan }))._unsafeUnwrap();
 });
 
@@ -101,8 +100,8 @@ function depsOf(d: ReturnType<typeof doubles>, over: Partial<ApprovePlanDeps> = 
         },
         runAuthorizer: d.runAuthorizer,
         runLauncher: d.runLauncher,
-        provenance: d.provenance,
-        services: { catalogs: singleCatalog(createInMemoryCatalog()), connectorBase: {} },
+        provenance: d.provenance, runModels: TEST_RUN_MODELS,
+        services: testCatalogServices(createInMemoryCatalog()),
         ...over,
     };
 }
@@ -225,9 +224,9 @@ describe("approvePlan", () => {
 
     it("refuses an archived thread, an unknown thread, and a thread of another analysis with thread_not_found", async () => {
         const store = createThreadStore(pool);
-        (await store.createThread({ threadId: "thread-archived", analysisId: ANALYSIS_ID }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "thread-archived", analysisId: ANALYSIS_ID }))._unsafeUnwrap();
         (await store.archiveThread("thread-archived"))._unsafeUnwrap();
-        (await store.createThread({ threadId: "thread-foreign", analysisId: OTHER_ANALYSIS_ID }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "thread-foreign", analysisId: OTHER_ANALYSIS_ID }))._unsafeUnwrap();
         const d = doubles();
 
         for (const threadId of ["thread-archived", "thread-missing", "thread-foreign"]) {

@@ -7,13 +7,12 @@ inspect, and read scientific articles via the NCBI E-utilities. Its `action` is
 `search`, `details`, or `fulltext`. The tool is a `defineTool` factory closure
 (`createPubMedTool`) over the shared pure-async PubMed client
 (`harness/src/tools/lib/pubmed-client.ts`); XML parsing lives in
-`harness/src/tools/lib/ncbi-utils.ts`. The factory is assembled by
-`createNcbiTools(keys)` in `harness/src/tools/bio/keys.ts`.
+`harness/src/tools/lib/ncbi-utils.ts`. The `pubmed` connector builds the tool.
 
 There is no `config/env.ts` and no `NCBI_API_KEY` env read inside the harness.
-The optional NCBI key is threaded in as `BioToolKeys.ncbi` from the embedder's
-composition root, captured by the factory as `deps.ncbiApiKey`, and appended as
-the `api_key` query parameter by `ncbiUrl(apiKey, …)` only when present —
+The optional NCBI key is the `ncbi` slot of the connector. The tool reads it at
+each call through `deps.ncbiApiKey`, and `ncbiUrl(apiKey, …)` appends it as the
+`api_key` query parameter only when present —
 absent, the tool still functions at NCBI's lower anonymous rate limit.
 
 The tools follow the harness tool-error contract: expected outcomes are returned
@@ -27,7 +26,7 @@ upstream failures are thrown out of `execute` so the agent loop wraps them as
 
 ### Requirement: The search action of the pubmed tool
 
-The system MUST give `createPubMedTool({ ncbiApiKey })` (`harness/src/tools/bio/pubmed.ts`), with the on-wire id `pubmed`, built with `defineTool`. `createNcbiTools(keys)` in `harness/src/tools/bio/keys.ts` builds it. The input is a flat object with an `action` of `search`, `details`, or `fulltext`. The schema refuses a call that does not give the argument of its action, before `execute` runs.
+The system MUST give `createPubMedTool({ ncbiApiKey })` (`harness/src/tools/bio/pubmed.ts`), with the on-wire id `pubmed`, built with `defineTool`. The `pubmed` connector builds it. The input is a flat object with an `action` of `search`, `details`, or `fulltext`. The schema refuses a call that does not give the argument of its action, before `execute` runs.
 
 The `search` action searches PubMed through the E-utilities `esearch` and `esummary` endpoints. It takes `query` (PubMed syntax: MeSH terms, field tags, and Boolean operators), `maxResults` (default 10, max 50), `sort` (`relevance` or `date`, default `relevance`), and an optional `dateRange` of `{ from, to }` in the YYYY/MM/DD form. It MUST return `ok({ totalFound, results })`, where each result carries `pmid`, `title`, `journal`, `year`, and `authors`. The description of `query` MUST teach the PubMed query syntax (MeSH, `[Title/Abstract]`, `[Author]`, `[Gene]`, and the Boolean operators), thus the model writes an effective query.
 
@@ -111,26 +110,26 @@ When the article is not available, the action MUST return `ok({ pmcId, available
 - **THEN** `fullText` holds only the sections whose heading contains "methods"
 - **AND** `outline` lists each section of the article, with `included: false` for each other section
 
-### Requirement: NCBI API key is threaded from the embedder
+### Requirement: The NCBI API key comes from the slot of the connector
 
-The harness SHALL NOT read `NCBI_API_KEY` from the environment. The optional key
-SHALL be supplied by the embedder as `BioToolKeys.ncbi`, captured by each tool
-factory as `deps.ncbiApiKey`, and applied as the `api_key` query parameter by
-`ncbiUrl` only when present.
+The harness MUST NOT read `NCBI_API_KEY` from the environment. The optional key
+MUST be the `ncbi` slot of the `pubmed` connector. The tool MUST read it at each
+call through `deps.ncbiApiKey`, and `ncbiUrl` MUST apply it as the `api_key`
+query parameter only when present.
 
 #### Scenario: API key present
 
-- **WHEN** the embedder supplies `BioToolKeys.ncbi`
+- **WHEN** the owner of the agent has an `ncbi` credential
 - **THEN** every E-utilities request includes `api_key={value}`
 
 #### Scenario: API key absent
 
-- **WHEN** `BioToolKeys.ncbi` is undefined
+- **WHEN** the owner of the agent has no `ncbi` credential
 - **THEN** requests omit `api_key` and the tools function at the lower anonymous rate limit
 
 ### Requirement: Literature tools available to the conversation agent, sub-agents, and sandbox agents
 
-The literature tool `pubmed` (`createNcbiTools`) MUST be a script tool of the
+The literature tool `pubmed` MUST be a script tool of the
 conversation agent (`harness/src/agents/conversation-agent.ts`), which calls it
 from `run_script` (refer to the script-tools capability). It MUST be a declared
 tool of the lookups of the run synthesizer

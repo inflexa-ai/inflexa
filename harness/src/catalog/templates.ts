@@ -51,8 +51,6 @@ export type CustomTemplateSummary = {
     readonly notes?: string;
     /** The id of the version, from a host that keeps versions apart from the number. */
     readonly versionId?: string;
-    /** The content hash of the version, from a host that gives one. */
-    readonly hash?: string;
 };
 
 export type CustomTemplateVersion = CustomTemplateSummary & {

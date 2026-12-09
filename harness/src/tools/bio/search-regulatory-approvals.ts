@@ -122,7 +122,7 @@ function failure(e: AmassError): Result<never, ToolError> {
     throw new Error(describeAmassError(e));
 }
 
-export function createSearchRegulatoryApprovalsTool(deps: { apiKey: string }): Tool<z.infer<typeof inputSchema>, RegulatoryApprovalsOutput> {
+export function createSearchRegulatoryApprovalsTool(deps: { apiKey: () => Promise<string> }): Tool<z.infer<typeof inputSchema>, RegulatoryApprovalsOutput> {
     return defineTool({
         id: "search_regulatory_approvals",
         concurrent: true,
@@ -147,7 +147,7 @@ export function createSearchRegulatoryApprovalsTool(deps: { apiKey: string }): T
         view: "none",
         describeCall: "none",
         execute: async (input): Promise<Result<RegulatoryApprovalsOutput, ToolError>> => {
-            const headers = getAmassHeaders(deps.apiKey);
+            const headers = getAmassHeaders(await deps.apiKey());
 
             if (input.action === "search") {
                 if (input.query === undefined) throw new Error("search requires query");

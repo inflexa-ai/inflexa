@@ -145,11 +145,11 @@ describe("createMcpConnections", () => {
         expect(failed.unavailable[0]?.reason).not.toContain("missing module mermaid-cli");
         expect(failed.unavailable[0]?.stderr).toContain("missing module mermaid-cli");
         expect(mcpFailureNotice(failed.unavailable)).not.toContain("missing module mermaid-cli");
-        expect(connections.failures(OWNER).get("crashing")?.stderr).toContain("missing module mermaid-cli");
+        expect(connections.failuresOf(OWNER).get("crashing")?.stderr).toContain("missing module mermaid-cli");
 
         const fixed = await connections.toolsFor(["crashing"], await resolveCatalog(createInMemoryCatalog({ mcpServers: [stdio("crashing", "one")] })), OWNER);
         expect(fixed.unavailable).toEqual([]);
-        expect(connections.failures(OWNER).has("crashing")).toBe(false);
+        expect(connections.failuresOf(OWNER).has("crashing")).toBe(false);
     });
 
     it("gives the notice of the servers that did not start, and no notice when each started", () => {

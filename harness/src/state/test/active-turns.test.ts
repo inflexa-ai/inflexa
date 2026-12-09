@@ -19,8 +19,8 @@ afterAll(async () => {
 
 async function thread(threadId: string, analysisId: string, turnId: string | null, deleted = false, turnUserId: string | null = null): Promise<void> {
     await pool.query(
-        `INSERT INTO cortex_analysis_threads (thread_id, analysis_id, active_turn_id, active_turn_user_id, deleted_at)
-         VALUES ($1, $2, $3, $4, ${deleted ? "NOW()" : "NULL"})`,
+        `INSERT INTO cortex_analysis_threads (thread_id, analysis_id, active_turn_id, active_turn_user_id, deleted_at, user_id)
+         VALUES ($1, $2, $3, $4, ${deleted ? "NOW()" : "NULL"}, 'u-1')`,
         [threadId, analysisId, turnId, turnUserId],
     );
 }

@@ -1,4 +1,3 @@
-import { singleCatalog } from "../../catalog/owner.js";
 /**
  * The settle notice of the data-profile deps, driven through the workflow body
  * against a real ledger (data-profile-observation spec): one call for each
@@ -16,7 +15,7 @@ import { withSchema } from "../../__tests__/setup/postgres.js";
 import { makeFakeSandboxClient } from "../../agents/sandbox/__fixtures__/deps.js";
 import { silentLogger } from "../../__tests__/setup/logger.js";
 import { makeLocalAuth } from "../../auth/local-auth-context.js";
-import { createInMemoryCatalog } from "../../catalog/memory.js";
+import { createInMemoryCatalog, testCatalogServices } from "../../catalog/memory.js";
 import type { RunSession } from "../../auth/types.js";
 import { defaultKindRegistry } from "../../inbox/kinds.js";
 import { unusedChatProvider } from "../../providers/__fixtures__/chat-provider.js";
@@ -94,7 +93,7 @@ describe("the settle notice of the data profile", () => {
                 suspend: () => okAsync(undefined),
                 renew: () => okAsync(undefined),
             },
-            services: { catalogs: singleCatalog(createInMemoryCatalog()), connectorBase: {} },
+            services: testCatalogServices(createInMemoryCatalog()),
             // The embedder is read only when the body indexes a profile, which no case here reaches.
             embedding: { dimensions: 3, embed: () => okAsync([]) },
             notifyDataProfileSettled,

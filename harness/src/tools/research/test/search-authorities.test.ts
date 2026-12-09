@@ -67,7 +67,7 @@ describe("shared authority discovery adapters", () => {
             );
         });
 
-        const result = (await createSearchSemanticScholarTool().execute({ query: "shared client", limit: 4 }, makeToolContext().ctx))._unsafeUnwrap();
+        const result = (await createSearchSemanticScholarTool({ apiKey: () => Promise.resolve(undefined) }).execute({ query: "shared client", limit: 4 }, makeToolContext().ctx))._unsafeUnwrap();
 
         expect(result).toEqual({
             success: true,

@@ -14,8 +14,7 @@ export type TurnAgent = {
 /** The turn that builds an agent: its analysis, the owner of its thread, and its session. */
 export type TurnScope = {
     readonly analysisId: string;
-    /** The owner of the thread. A chat turn reads the catalog of this person. */
-    readonly userId: string;
+    /** The session of the turn. Its person owns the thread, and a chat turn reads the catalog of this person. */
     readonly session: CatalogSession;
 };
 

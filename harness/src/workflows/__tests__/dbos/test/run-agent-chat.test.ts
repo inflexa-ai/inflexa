@@ -1,4 +1,3 @@
-import { singleCatalog } from "../../../../catalog/owner.js";
 /**
  * `send_to_agent` of a chat to a run agent, against the real engine. During the run, the message goes into the inbox
  * of the run agent and wakes its thread, and the call returns at once. After the run, the message starts a turn of the
@@ -20,7 +19,7 @@ import { createSuggestAnswerTool, openRunAsksOf } from "../../../../agents/run-a
 import { createRunAgentRole } from "../../../../agents/run-agent-turn.js";
 import { makeFakeWorkspaceFs } from "../../../../agents/sandbox/__fixtures__/deps.js";
 import { createThreadWatches } from "../../../../app/thread-stream.js";
-import { createInMemoryCatalog } from "../../../../catalog/memory.js";
+import { createInMemoryCatalog, testCatalogServices, testRunSetup } from "../../../../catalog/memory.js";
 import { defaultKindRegistry } from "../../../../inbox/kinds.js";
 import { createSignalListener, type SignalListener } from "../../../../inbox/signals.js";
 import { withTransaction } from "../../../../lib/db-result.js";
@@ -63,7 +62,7 @@ async function runOf(ended: boolean): Promise<{ runId: string; analysisId: strin
     const analysisId = `a-${runId}`;
     const chat = `chat-${runId}`;
     unwrapOrThrow(await upsertAnalysis(rig.pool, analysisId, null));
-    await rig.pool.query("INSERT INTO cortex_analysis_threads (thread_id, analysis_id) VALUES ($1, $2)", [chat, analysisId]);
+    await rig.pool.query("INSERT INTO cortex_analysis_threads (thread_id, analysis_id, user_id) VALUES ($1, $2, 'u-1')", [chat, analysisId]);
     unwrapOrThrow(await insertRun(rig.pool, { runId, analysisId, planId: null, workflowName: "executeAnalysis" }));
     unwrapOrThrow(await withTransaction(rig.pool, "test.runAgent", (client) => insertRunAgent(client, { runId, analysisId, userId: "u-1" })));
     const runThreadId = runAgentThreadIdOf(runId);
@@ -73,6 +72,7 @@ async function runOf(ended: boolean): Promise<{ runId: string; analysisId: strin
     }
     const input = {
         analysisId,
+        setup: testRunSetup(),
         planSummary: "A DE analysis of treated against control.",
         steps: [{ id: "T2S1", depends_on: [] }],
         planStepById: {
@@ -140,9 +140,9 @@ function sendTool(script: readonly ScriptStep[], instances: AgentInstances, woke
             provider: model.provider,
             embedding: { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [0, 0, 0])) },
             model: "claude-test",
-            services: { catalogs: singleCatalog(createInMemoryCatalog()), connectorBase: {} },
+            services: testCatalogServices(createInMemoryCatalog()),
             workspaceFs: makeFakeWorkspaceFs(),
-            resolveWorkspaceRoot: () => Promise.resolve("/workspace"),
+            resolveWorkspaceRoot: () => Promise.resolve("/workspace"), pauseOf: () => undefined,
         },
         inProcessSubAgent,
     );

@@ -82,8 +82,8 @@ import { textOf } from "../lib/unknown-text.js";
 import { DBOS, type WorkflowHandle } from "@dbos-inc/dbos-sdk";
 import { DEFAULT_EXECUTOR_ID } from "../catalog/builtins.js";
 import { ownerOf } from "../catalog/owner.js";
-import { agentSnapshotOf, type RunSetupSnapshot, type StepSetupSnapshot } from "../catalog/snapshot.js";
-import type { AgentCatalogs, AgentIdentity } from "../catalog/types.js";
+import { agentSnapshotOf, pinnedTemplatesOf, type RunSetupSnapshot, type StepSetupSnapshot } from "../catalog/snapshot.js";
+import type { AgentCatalogs } from "../catalog/types.js";
 import { createTemplateRouter } from "../tools/knowledge/template-router.js";
 import { isWorkflowCancellation } from "../runtime/dbos.js";
 import { err, ok, type Result, type ResultAsync } from "neverthrow";
@@ -184,20 +184,14 @@ export type ExecuteAnalysisInput = {
      * field existed: the seed then renders the claim ids only.
      */
     readonly claims?: readonly ClaimView[];
-    /** Per-step agent id: an executor of the agent catalog. */
+    /** Per-step agent id: an executor of the setup of the run. */
     readonly agentByStepId: Readonly<Record<string, string>>;
     /**
-     * The identity of each agent of the run, from the catalog when the run started. A recovery keeps the prompt of
-     * the identity. Absent for a run that started before identities existed: its steps take the agent of the
-     * catalog.
+     * The setup of the run at its launch: each executor and the run agent with its prompt, its attachments, its skill
+     * versions, and its model, and the versions of the custom templates of the plan. Each step and the run agent build
+     * from it.
      */
-    readonly agents?: Readonly<Record<string, AgentIdentity>>;
-    /**
-     * The setup of the run at its launch: the agents with their attachments, and the versions of their skills and
-     * templates. Each step and the run agent build from it. Absent for a run that started before the snapshot: its
-     * agents read the catalog of the analysis.
-     */
-    readonly setup?: RunSetupSnapshot;
+    readonly setup: RunSetupSnapshot;
     /**
      * Replay-stable run-level synthesis decision. Absent preserves the legacy
      * behavior for workflows persisted before this field existed.
@@ -324,8 +318,8 @@ export type ExecuteAnalysisDeps = {
      * contract was not retrieved.
      */
     readonly templateSource?: TemplateSource;
-    /** The catalogs of the host. A step reads the custom templates of the catalog of its analysis. */
-    readonly catalogs?: AgentCatalogs;
+    /** The catalogs of the host. A step reads the custom templates of the catalog of its analysis, at the versions of the launch. */
+    readonly catalogs: AgentCatalogs;
 
     /**
      * The provenance seam of the composition. The body reads its run emit member,
@@ -656,7 +650,6 @@ export function buildChildInput(args: {
         runId,
         stepId,
         agentId: input.agentByStepId[stepId] ?? DEFAULT_EXECUTOR_ID,
-        agent: input.agents?.[input.agentByStepId[stepId] ?? DEFAULT_EXECUTOR_ID],
         setup: stepSetupOf(input, input.agentByStepId[stepId] ?? DEFAULT_EXECUTOR_ID),
         // Carried into the child because lineage classification admits a same-run
         // sibling edge only when the sibling was declared here — the scheduler's
@@ -723,10 +716,11 @@ export type StepPackage = {
  * A read failure throws (house rules): a swallowed error would be frozen into
  * the checkpointed seed and served to every replay of this step.
  */
-/** The part of the setup of the run that the agent of a step builds from. Absent for a run with no snapshot. */
-function stepSetupOf(input: Pick<ExecuteAnalysisInput, "setup">, agentId: string): StepSetupSnapshot | undefined {
-    const agent = input.setup?.agents[agentId];
-    return input.setup === undefined || agent === undefined ? undefined : agentSnapshotOf(input.setup, agent);
+/** The part of the setup of the run that the agent of a step builds from. The launch snapshots each agent of the plan. */
+function stepSetupOf(input: Pick<ExecuteAnalysisInput, "setup">, agentId: string): StepSetupSnapshot {
+    const agent = input.setup.agents[agentId];
+    if (agent === undefined) throw new Error(`executeAnalysis: the setup of the run holds no agent "${agentId}"`);
+    return agentSnapshotOf(input.setup, agent);
 }
 
 export async function gatherStepPackage(args: { input: ExecuteAnalysisInput; stepId: string; runId: string; deps: ExecuteAnalysisDeps }): Promise<StepPackage> {
@@ -775,7 +769,7 @@ export async function gatherStepPackage(args: { input: ExecuteAnalysisInput; ste
     const ref = stepTemplateOf(step);
     const templateSource = createTemplateRouter({
         knowledge: deps.templateSource,
-        custom: deps.catalogs?.for(ownerOf("executor", { analysisId, runId }), input.runSession).templates,
+        custom: pinnedTemplatesOf(deps.catalogs.for(ownerOf("executor", input.runSession), input.runSession).templates, input.setup.templates),
     });
     const contract = isTemplateStep(step) ? await resolveTemplateContract(step, templateSource) : { briefing: {} };
 
@@ -1698,7 +1692,7 @@ async function runSchedulerLoop(args: SchedulerLoopArgs): Promise<SchedulerLoopO
         // timestamp replay-stable. Never-dispatched steps reach no settlement, so
         // they emit nothing by design.
         const settledAtMs = await DBOS.now();
-        const stepAgent = input.agents?.[input.agentByStepId[settled.stepId] ?? DEFAULT_EXECUTOR_ID];
+        const stepAgent = input.setup.agents[input.agentByStepId[settled.stepId] ?? DEFAULT_EXECUTOR_ID]?.identity;
         emitProvenanceGuarded(
             deps,
             {

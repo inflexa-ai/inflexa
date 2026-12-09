@@ -47,8 +47,8 @@ import type { KnowledgeClient } from "../tools/knowledge/index.js";
 import { plannerCatalogOf } from "./sandbox-catalog.js";
 import { catalogOf, mcpFailureNotice, requiredRoleSetup, resolveOwned, type CatalogServices } from "../catalog/equip.js";
 import { ownerOf } from "../catalog/owner.js";
-import type { CatalogEditor } from "../catalog/editor.js";
-import { createCustomizationTools } from "../tools/customization.js";
+import type { RunModels } from "../catalog/snapshot.js";
+import { createCustomizationTools, type CustomizationToolDeps } from "../tools/customization.js";
 import { agentOfRole } from "../catalog/resolve.js";
 import { createSkillTools } from "../tools/sandbox/skills.js";
 import type { TurnAgent, TurnScope } from "./turn-agent.js";
@@ -112,6 +112,9 @@ const CONVERSATION_COMPACTION: CompactionRules = { turnStartBudget: 200_000, bud
  * what is importable that a sandbox agent has — read host-side, so answering
  * "does this environment have X?" costs a lookup rather than a container.
  */
+/** The customization of a host: the editor of its libraries, and the reader of a path of the host when it has one. */
+export type CustomizationDeps = Pick<CustomizationToolDeps, "editor" | "hostItems">;
+
 export type ConversationAgentDeps = EnvironmentStorePaths & {
     /** Operational logging seam; omitted falls back to no-op. */
     readonly logger?: Logger;
@@ -129,7 +132,9 @@ export type ConversationAgentDeps = EnvironmentStorePaths & {
      */
     readonly services: CatalogServices;
     /** The customization of the host. With an editor and a policy that permits it, the agent gets the customization tools. */
-    readonly customization?: { readonly editor: CatalogEditor };
+    readonly customization?: CustomizationDeps;
+    /** The model of the step agents and of the run agent that the host serves now. A launch keeps them in the setup of its run. */
+    readonly runModels: RunModels;
     /** The LLM seam every loop-driving tool runs its sub-agent on. */
     readonly provider: ChatProvider;
     /**
@@ -331,19 +336,20 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
         readPoolInventory,
         extendAnalysisFarm: deps.extendAnalysisFarm,
         logger: deps.logger,
+        runModels: deps.runModels,
     };
 
     const forTurn = async (turn: TurnScope): Promise<AgentDefinition> => {
         // The chat and the analogy agent come from the catalog of the thread owner. The executors that an ad hoc run can
         // take come from the catalog of the analysis, because a run belongs to the analysis.
-        const personal = catalogOf(services, ownerOf("chat", turn), turn.session);
-        const analysis = catalogOf(services, ownerOf("executor", turn), turn.session);
+        const personal = catalogOf(services, ownerOf("chat", turn.session), turn.session);
+        const analysis = catalogOf(services, ownerOf("executor", turn.session), turn.session);
         const [resolved, resolvedAnalysis] = await Promise.all([resolveOwned(personal), resolveOwned(analysis)]);
         const { agent: chat, equipment } = await requiredRoleSetup(services, personal, resolved, "chat");
-        const editor = deps.customization?.editor;
+        const { customization } = deps;
         const customizationTools =
-            editor !== undefined && (await personal.catalog.policy()).selfCustomization
-                ? createCustomizationTools({ editor, catalogs: services.catalogs, workspaceFs, userId: turn.userId, analysisId: turn.analysisId })
+            customization !== undefined && (await personal.catalog.policy()).selfCustomization
+                ? createCustomizationTools({ editor: customization.editor, hostItems: customization.hostItems, catalogs: services.catalogs, workspaceFs })
                 : [];
         const analogyOn = agentOfRole(resolved, "analogy") !== undefined;
         // The agents of this conversation: a new one with `start_agent`, and a message to one with `send_to_agent`.

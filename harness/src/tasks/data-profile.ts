@@ -766,15 +766,14 @@ export async function runDataProfileBody(input: DataProfileWorkflowInput, deps: 
 
             const submitProfileTool = createSubmitProfileTool(detected, briefingMenu);
 
-            const owned = catalogOf(deps.services, ownerOf("profiler", { analysisId }), runSession);
+            const owned = catalogOf(deps.services, ownerOf("profiler", runSession), runSession);
+            const signal = new AbortController().signal;
             const baseAgent = await buildPausing({
                 pause: pause.afterFailure,
-                owner: "project",
-                pauseOnSignIn: true,
+                signal,
                 build: () => buildProfilerAgent(deps.services, owned, sandboxAgentDeps),
             });
             const agentDef = { ...baseAgent, tools: [...baseAgent.tools, submitProfileTool] };
-            const signal = new AbortController().signal;
 
             // Covers the gap between a ready sandbox and the agent's first tool call, which would
             // otherwise still read as `Starting sandbox` long after the container was up. The run

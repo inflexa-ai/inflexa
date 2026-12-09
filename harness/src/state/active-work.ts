@@ -8,10 +8,10 @@ import { okAsync, type ResultAsync } from "neverthrow";
 import { z } from "zod";
 
 import type { WorkKind } from "../contracts/chat-parts.js";
-import { PauseWaiterSchema } from "../contracts/schemas/chat-parts.js";
+import { PauseWaiterSchema, PauseCauseSchema } from "../contracts/schemas/chat-parts.js";
 import { tryQuery, type DbError } from "../lib/db-result.js";
 import type { Querier } from "./db.js";
-import { PauseCauseSchema, type PauseRecord } from "./paused-work.js";
+import type { PauseRecord } from "./paused-work.js";
 
 /** The source row that names a work. A work that no claim, run, or profile row names has `pause` as its source. */
 export type WorkSource = "turn" | "run" | "profile" | "pause";

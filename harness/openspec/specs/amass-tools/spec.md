@@ -31,29 +31,20 @@ The file-top comment of the client MUST name the absence policy of Amass. A base
 - **WHEN** a RegulatoryCore search record carries no `fdaDetails` key and no `emaDetails` key
 - **THEN** the schema parses the record
 
-### Requirement: The Amass key is optional, and a call with no key fails terminally
+### Requirement: The Amass key is required, and a call with no key pauses the work
 
-`BioToolKeys` MUST have an optional `amass` field. `createAmassTools(keys)` in `src/tools/bio/keys.ts` MUST build the two Amass tools. It MUST give `keys.amass ?? ""` to each factory.
-
-The harness MUST register each tool when the key is undefined or empty. With an empty key, `getAmassHeaders` in `src/tools/lib/amass-config.ts` MUST throw before a request goes to Amass. The error MUST name `AMASS_API_KEY` and `https://platform.amass.tech/api-keys`.
-
-The description of each tool MUST give the key contract. With no key, the agent does not call again, tells the user, and continues without Amass data.
-
-#### Scenario: An embedder omits the key
-
-- **WHEN** an embedder gives a `BioToolKeys` value with no `amass` field
-- **THEN** the harness compiles, and the conversation agent has the two Amass tools
+The `amass` slot of the `regulatory-approvals` and the `patents` connectors is required. Each Amass tool MUST read the key at each call, through `requiredCredential` (`src/tools/lib/credential.ts`). A call with no key MUST throw `CredentialRefused` before a request goes to Amass, and the work pauses with the cause `credential` (see the connectors capability). The harness MUST register each tool when the key is absent.
 
 #### Scenario: A call with no key
 
-- **GIVEN** a tool built with an empty key
+- **GIVEN** an Amass tool whose owner has no `amass` credential
 - **WHEN** its `execute` runs
-- **THEN** it throws an error that names `AMASS_API_KEY`
+- **THEN** it throws `CredentialRefused`
 - **AND** no request goes to Amass
 
 ### Requirement: search_regulatory_approvals searches the FDA and EMA authorizations
 
-`createSearchRegulatoryApprovalsTool({ apiKey })` in `src/tools/bio/search-regulatory-approvals.ts` MUST make a tool with the id `search_regulatory_approvals`. Its input MUST be a flat object with an `action` field. The values of `action` MUST be `search`, `details`, and `section`, and the default MUST be `search`.
+`createSearchRegulatoryApprovalsTool({ apiKey })`, where `apiKey` reads the key at the call, in `src/tools/bio/search-regulatory-approvals.ts` MUST make a tool with the id `search_regulatory_approvals`. Its input MUST be a flat object with an `action` field. The values of `action` MUST be `search`, `details`, and `section`, and the default MUST be `search`.
 
 The `search` action MUST take `query` and these optional filters:
 

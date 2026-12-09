@@ -5,8 +5,11 @@
 import type { Tool } from "../tools/define-tool.js";
 import { skillIndex } from "../tools/sandbox/skills.js";
 import type { TurnScope } from "../agents/turn-agent.js";
-import type { AgentEquipment, OwnedCatalog, RoleSetup } from "./equip.js";
-import { builtinOfRole } from "./resolve.js";
+import type { ConnectorBase } from "../connectors/build.js";
+import type { AgentEquipment, CatalogServices, McpToolSource, OwnedCatalog, RoleSetup } from "./equip.js";
+import { singleCatalog } from "./owner.js";
+import type { RunModels, RunSetupSnapshot, StepSetupSnapshot } from "./snapshot.js";
+import { agentIdentityOf, builtinOfRole } from "./resolve.js";
 import type { CustomTemplateSummary, CustomTemplateVersion, TemplateCatalog } from "./templates.js";
 import type {
     AgentCatalog,
@@ -141,10 +144,47 @@ export function testCatalogSession(analysisId = "analysis-1", userId = "user-1")
 
 /** The turn of a test that builds a chat agent. */
 export function testTurnScope(analysisId = "analysis-1", userId = "user-1"): TurnScope {
-    return { analysisId, userId, session: testCatalogSession(analysisId, userId) };
+    return { analysisId, session: testCatalogSession(analysisId, userId) };
 }
 
 /** The catalog of a test as the catalog of the analysis, or of `owner`. */
 export function ownedCatalogOf(catalog: AgentCatalog, owner: CatalogOwner = { kind: "analysis", analysisId: "analysis-1" }): OwnedCatalog {
     return { owner, catalog };
 }
+
+/** The MCP side of the services of a test: no server starts. */
+export const NO_MCP_SERVERS: McpToolSource = { toolsFor: () => Promise.resolve({ direct: [], script: [], unavailable: [] }) };
+
+/** The connector base of a test: a clone has no workspace, thus a test that clones gives its own base. */
+export const TEST_CONNECTOR_BASE: ConnectorBase = { githubClone: { resolveWorkspaceRoot: () => Promise.reject(new Error("a test clones nothing")) } };
+
+/** The services of a test over one catalog: no MCP server, the connector base of a test with `base` over it, and each local server permitted. */
+export function testCatalogServices(catalog: AgentCatalog = createInMemoryCatalog(), base: Partial<ConnectorBase> = {}): CatalogServices {
+    return { catalogs: singleCatalog(catalog), connectorBase: { ...TEST_CONNECTOR_BASE, ...base }, mcp: NO_MCP_SERVERS, resolve: { stdio: "allow" } };
+}
+
+/** The setup of a step of a test: an executor with no attachment and no pinned version, on the model of a test. */
+export function testStepSetup(over: Partial<StepSetupSnapshot> = {}): StepSetupSnapshot {
+    return {
+        identity: { id: "analyst", name: "Analyst", role: "executor", prompt: "You analyze the data of a test.", promptHash: "sha256:test" },
+        attachments: { connectors: [], mcp: [], skills: [] },
+        skills: {},
+        model: "test-model",
+        templates: {},
+        ...over,
+    };
+}
+
+/** The setup of a run of a test: one step setup for each agent id, and the built-in run agent. */
+export function testRunSetup(agentIds: readonly string[] = ["analyst"]): RunSetupSnapshot {
+    const step = testStepSetup();
+    const runner = builtinOfRole("run");
+    return {
+        agents: Object.fromEntries(agentIds.map((id) => [id, { ...step, identity: { ...step.identity, id } }])),
+        runAgent: { identity: agentIdentityOf(runner), attachments: runner.attachments, skills: {}, model: step.model },
+        templates: {},
+    };
+}
+
+/** The models of a run of a test. */
+export const TEST_RUN_MODELS: RunModels = { executor: "test-model", run: "test-model" };

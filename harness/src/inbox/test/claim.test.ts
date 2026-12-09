@@ -30,7 +30,7 @@ afterEach(async () => {
 let threads = 0;
 async function newThread(): Promise<string> {
     const threadId = `t-${threads++}`;
-    await pool.query("INSERT INTO cortex_analysis_threads (thread_id, analysis_id) VALUES ($1, 'a-1')", [threadId]);
+    await pool.query("INSERT INTO cortex_analysis_threads (thread_id, analysis_id, user_id) VALUES ($1, 'a-1', 'u-1')", [threadId]);
     return threadId;
 }
 

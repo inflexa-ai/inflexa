@@ -31,7 +31,7 @@ function stubFetch(routes: Array<[string, () => Response]>): void {
     });
 }
 
-const comptox = createComptoxTool({ apiKey: "test-key" });
+const comptox = createComptoxTool({ apiKey: () => Promise.resolve("test-key") });
 const DTXSID = "DTXSID7020182"; // used directly — resolveDtxsid skips the search endpoint
 
 describe("comptox tool — dataset 'toxcast'", () => {
@@ -291,7 +291,7 @@ describe("comptox tool — chemical resolution", () => {
 
 describe("comptox tool — missing EPA key", () => {
     it("throws terminally when the key is empty", async () => {
-        const keyless = createComptoxTool({ apiKey: "" });
+        const keyless = createComptoxTool({ apiKey: () => Promise.resolve("") });
         const { ctx } = makeToolContext();
         await expect(keyless.execute({ dataset: "chemical", query: DTXSID }, ctx)).rejects.toThrow("EPA_CCTE_API_KEY");
     });

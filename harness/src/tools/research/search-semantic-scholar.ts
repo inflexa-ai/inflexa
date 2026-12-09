@@ -5,6 +5,7 @@ import { z } from "zod";
 
 import { createSemanticScholarSource, type SemanticScholarSearchPaper } from "../../literature/sources/semantic-scholar.js";
 import { defineTool, type Tool, type ToolError } from "../define-tool.js";
+import type { CredentialRead } from "../lib/credential.js";
 
 export { parseSemanticScholarResponse } from "../../literature/sources/semantic-scholar.js";
 export type SemanticScholarPaper = SemanticScholarSearchPaper;
@@ -31,13 +32,7 @@ type SearchSemanticScholarOutput =
     | { success: false; error: string; papers: SemanticScholarSearchPaper[] }
     | { success: true; papers: SemanticScholarSearchPaper[] };
 
-export function createSearchSemanticScholarTool(options: { readonly apiKey?: string } = {}): Tool {
-    const source = createSemanticScholarSource({
-        maxRetries: 3,
-        retryDelayMs: 1_000,
-        timeoutMs: 90_000,
-        apiKey: options.apiKey,
-    });
+export function createSearchSemanticScholarTool(options: { readonly apiKey: CredentialRead }): Tool {
     return defineTool({
         id: "search_semantic_scholar",
         concurrent: true,
@@ -65,6 +60,7 @@ export function createSearchSemanticScholarTool(options: { readonly apiKey?: str
         view: "none",
         describeCall: "none",
         execute: async ({ query, limit }, context): Promise<Result<SearchSemanticScholarOutput, ToolError>> => {
+            const source = createSemanticScholarSource({ maxRetries: 3, retryDelayMs: 1_000, timeoutMs: 90_000, apiKey: await options.apiKey() });
             const result = await source.search(query, limit, context.signal);
             if (result.status !== "ok") return ok({ success: false as const, error: result.detail, papers: [] });
             return ok({ success: true as const, papers: result.value });

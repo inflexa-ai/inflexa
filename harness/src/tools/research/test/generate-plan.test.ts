@@ -1,9 +1,7 @@
-import { createInMemoryTemplateCatalog } from "../../../catalog/memory.js";
+import { createInMemoryTemplateCatalog, testCatalogSession, createInMemoryCatalog, testCatalogServices } from "../../../catalog/memory.js";
 import { buildCustomTemplateVersion } from "../../../catalog/template-files.js";
 import { ownerOf } from "../../../catalog/owner.js";
 import { catalogOf } from "../../../catalog/equip.js";
-import { testCatalogSession } from "../../../catalog/memory.js";
-import { singleCatalog } from "../../../catalog/owner.js";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { createNoopLogger } from "../../../lib/console-logger.js";
 import { makeFakeChatProvider, makeFakeWorkspaceFs } from "../../../agents/sandbox/__fixtures__/deps.js";
@@ -22,7 +20,6 @@ import { join } from "node:path";
 import { createCapturingLogger, type CapturedLog, type CapturingLogger } from "../../../__tests__/setup/logger.js";
 import { withSchema } from "../../../__tests__/setup/postgres.js";
 import type { CatalogServices } from "../../../catalog/equip.js";
-import { createInMemoryCatalog } from "../../../catalog/memory.js";
 import { TOOL_RESULT_CAP, type ToolOutputStore } from "../../../loop/tool-output.js";
 import type { LoopStep } from "../../../loop/run-loop.js";
 import { makeSession } from "../../../providers/__fixtures__/session.js";
@@ -55,7 +52,7 @@ import { createCallLock } from "../../../loop/call-lock.js";
 import { createAgentTools, type AgentRole } from "../../agents.js";
 
 /** The catalog services of the planner. An empty catalog gives the built-in agents, with no credential. */
-const TEST_SERVICES: CatalogServices = { catalogs: singleCatalog(createInMemoryCatalog()), connectorBase: {} };
+const TEST_SERVICES: CatalogServices = testCatalogServices(createInMemoryCatalog());
 
 const TERMINAL_TOOLS = ["submit", "report"];
 
@@ -1758,9 +1755,10 @@ describe("the templates of the planner", () => {
         if (!built.ok) throw new Error(JSON.stringify(built.gaps));
         const personal = createInMemoryCatalog({ templates: createInMemoryTemplateCatalog([built.template]) });
         const analysis = createInMemoryCatalog();
-        const services: CatalogServices = { catalogs: { for: (owner) => (owner.kind === "user" ? personal : analysis) }, connectorBase: {} };
+        const services: CatalogServices = { ...testCatalogServices(analysis), catalogs: { for: (owner) => (owner.kind === "user" ? personal : analysis) } };
 
-        const setup = await plannerSetupOf(services, catalogOf(services, ownerOf("planner", { analysisId: "a1", userId: "u1" }), testCatalogSession("a1", "u1")));
+        const session = testCatalogSession("a1", "u1");
+        const setup = await plannerSetupOf(services, catalogOf(services, ownerOf("planner", session), session));
 
         expect(setup.templateSection).toBeUndefined();
         expect(setup.templates).toBeUndefined();

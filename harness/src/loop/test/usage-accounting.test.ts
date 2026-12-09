@@ -1,4 +1,3 @@
-import { singleCatalog } from "../../catalog/owner.js";
 /**
  * Per-call usage records + finish rollups (the llm-usage-accounting capability).
  *
@@ -16,7 +15,7 @@ import { errAsync, ok, okAsync } from "neverthrow";
 import { z } from "zod";
 
 import { forSubAgent, type AgentSession } from "../../auth/types.js";
-import { createInMemoryCatalog } from "../../catalog/memory.js";
+import { createInMemoryCatalog, testCatalogServices } from "../../catalog/memory.js";
 import type { LlmUsageRecord, UsageRecorder } from "../../billing/usage-recorder.js";
 import { presentFirst } from "../../lib/present.js";
 import { createCapturingLogger } from "../../__tests__/setup/logger.js";
@@ -458,7 +457,7 @@ describe("runLoop usage — sub-agent runs", () => {
                     {
                         provider: childProvider,
                         model: "claude-test",
-                        services: { catalogs: singleCatalog(createInMemoryCatalog()), connectorBase: {} },
+                        services: testCatalogServices(createInMemoryCatalog()),
                         usageRecorder: recorder,
                     },
                     inProcessSubAgent,
