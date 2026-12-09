@@ -645,7 +645,7 @@ function renderSbom(document: Record<string, unknown>): string {
 // here, so directories (none expected) are left untouched.
 function sweepLlamaCache(): void {
     if (!existsSync(LLAMA_CACHE_DIR)) return;
-    // Widen to Set<string>: LLAMA_PINS is `as const`, so the artifact
+    // Widen to Set<string>: LLAMA_PINS is `as const` (and MODEL_ARTIFACT is a literal too), so the artifact
     // names infer a literal union that would reject a plain-string `.has(entry.name)` membership test.
     const currentArtifacts = new Set<string>([...Object.values(LLAMA_PINS).map((pin) => pin.artifact), MODEL_ARTIFACT, BUN_LICENSE_ARTIFACT]);
     for (const entry of readdirSync(LLAMA_CACHE_DIR, { withFileTypes: true })) {

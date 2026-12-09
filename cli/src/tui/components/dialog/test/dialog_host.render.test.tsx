@@ -521,6 +521,8 @@ describe("config screen over the dialog host (the swallowed-keystroke regression
             localDimensions: 384,
             builtinModelPath: "/models/bge-small.gguf",
             builtinModelName: "bge-small-en-v1.5",
+            builtinModelPublisher: "BAAI",
+            builtinModelBytes: null,
         },
         dataDir: "/data/inflexa",
         serverLogPath: "/data/inflexa/logs/server.log",

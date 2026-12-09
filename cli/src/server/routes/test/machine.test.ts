@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, onTestFinished, test } from "bun:test";
 import { randomUUIDv7 } from "bun";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -295,8 +295,21 @@ describe("the settings", () => {
                 localDimensions: 384,
                 builtinModelPath: env.embeddingModelPath,
                 builtinModelName: "bge-small-en-v1.5",
+                builtinModelPublisher: "BAAI",
+                builtinModelBytes: null,
             },
         });
+    });
+
+    test("scenario: the settings give the size of an installed model — the size of the file, and null with no file", async () => {
+        assertTestSandbox(env.embeddingModelPath);
+        mkdirSync(dirname(env.embeddingModelPath), { recursive: true });
+        writeFileSync(env.embeddingModelPath, new Uint8Array(1234));
+        onTestFinished(() => rmSync(env.embeddingModelPath, { force: true }));
+
+        expect(await jsonBody(routesWith().request("/settings"))).toMatchObject({ embeddingDefaults: { builtinModelBytes: 1234 } });
+        rmSync(env.embeddingModelPath);
+        expect(await jsonBody(routesWith().request("/settings"))).toMatchObject({ embeddingDefaults: { builtinModelBytes: null } });
     });
 
     test("GET gives the data folder and the server log as absolute paths", async () => {
