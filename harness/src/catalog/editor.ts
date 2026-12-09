@@ -78,7 +78,13 @@ export type SetupChange =
 
 export type SetupView = {
     readonly roles: Readonly<Partial<Record<SingleAgentRole, string>>>;
-    readonly agents: readonly { readonly id: string; readonly enabled: boolean; readonly connectors: readonly string[]; readonly mcp: readonly string[]; readonly skills: readonly string[] }[];
+    readonly agents: readonly {
+        readonly id: string;
+        readonly enabled: boolean;
+        readonly connectors: readonly string[];
+        readonly mcp: readonly string[];
+        readonly skills: readonly string[];
+    }[];
 };
 
 export type EditorRefusalReason = "not_found" | "forbidden" | "policy" | "conflict" | "invalid" | "unavailable";
@@ -107,5 +113,5 @@ export type CatalogEditor = {
     readonly remove: (session: CatalogSession, target: CatalogTarget, item: ItemRef, mode: "delete" | "archive") => Promise<Result<void, EditorRefusal>>;
     readonly editSetup: (session: CatalogSession, target: CatalogTarget, change: SetupChange) => Promise<Result<SetupView, EditorRefusal>>;
     /** The page where a person signs in or sets a key for the target, when the host has one. */
-    readonly setupLink: (target: CatalogTarget) => string | undefined;
+    readonly setupLink: (session: CatalogSession, target: CatalogTarget) => string | undefined;
 };

@@ -17,7 +17,10 @@ import type { Tool } from "../define-tool.js";
 type Write = { readonly target: CatalogTarget; readonly draft: EditorDraft; readonly source?: string };
 
 /** An editor over memory. It records each write, and it gives the targets of the test. */
-function memoryEditor(targets: readonly CatalogTarget["kind"][], opts: { readonly needsCredential?: boolean; readonly current?: Readonly<Record<string, string>> } = {}) {
+function memoryEditor(
+    targets: readonly CatalogTarget["kind"][],
+    opts: { readonly needsCredential?: boolean; readonly current?: Readonly<Record<string, string>> } = {},
+) {
     const writes: Write[] = [];
     const setups: SetupChange[] = [];
     const viewOf = (draft: EditorDraft): ItemView => ({
@@ -49,7 +52,7 @@ function memoryEditor(targets: readonly CatalogTarget["kind"][], opts: { readonl
             setups.push(change);
             return Promise.resolve(ok({ roles: {}, agents: [] }));
         },
-        setupLink: () => "https://lumen.example/setup",
+        setupLink: (session, target) => `https://lumen.example/${session.scope.analysisId}/setup/${target.kind}`,
     };
     return { editor, writes, setups };
 }
@@ -131,8 +134,12 @@ describe("the customization tools", () => {
         const write = toolOf(toolsWith(editor), "write_customization");
         const input = { target: "user" as const, item: { kind: "mcp-server" as const, id: "lims", url: "https://lims.example/mcp", auth: "oauth" as const } };
         const ask = await write.approval?.(input, approvalCtx);
-        expect(ask).toMatchObject({ command: "add MCP server lims at https://lims.example/mcp", grantKey: "customize-mcp:https://lims.example/mcp", grantScope: "user" });
-        expect((await write.execute(input, ctx))._unsafeUnwrap()).toMatchObject({ setupLink: "https://lumen.example/setup" });
+        expect(ask).toMatchObject({
+            command: "add MCP server lims at https://lims.example/mcp",
+            grantKey: "customize-mcp:https://lims.example/mcp",
+            grantScope: "user",
+        });
+        expect((await write.execute(input, ctx))._unsafeUnwrap()).toMatchObject({ setupLink: "https://lumen.example/a1/setup/user" });
         expect(writes[0]?.draft).toEqual({ kind: "mcp-server", id: "lims", url: "https://lims.example/mcp", approval: "always", auth: "oauth" });
     });
 
@@ -141,7 +148,13 @@ describe("the customization tools", () => {
         const write = toolOf(toolsWith(editor), "write_customization");
         const input = {
             target: "analysis" as const,
-            item: { kind: "mcp-server" as const, id: "lims", url: "https://lims.example/mcp", auth: "headers" as const, headers: { authorization: "Bearer ${cred:lims}" } },
+            item: {
+                kind: "mcp-server" as const,
+                id: "lims",
+                url: "https://lims.example/mcp",
+                auth: "headers" as const,
+                headers: { authorization: "Bearer ${cred:lims}" },
+            },
         };
         const ask = await write.approval?.(input, approvalCtx);
         expect(ask?.detail).toBe("url: https://lims.example/mcp\napproval: always\nauth: headers\nheader: authorization: Bearer ${cred:lims}");

@@ -56,7 +56,11 @@ function refusalError(refusal: EditorRefusal): ToolError {
 }
 
 /** The target, when the person can change it. A refused target makes no call of the editor. */
-async function allowedTarget(deps: CustomizationToolDeps, session: AgentSession, name: z.infer<typeof TargetSchema>): Promise<Result<CatalogTarget, ToolError>> {
+async function allowedTarget(
+    deps: CustomizationToolDeps,
+    session: AgentSession,
+    name: z.infer<typeof TargetSchema>,
+): Promise<Result<CatalogTarget, ToolError>> {
     const targets = await deps.editor.targets(session);
     if (targets.length === 0) return err({ error: "The person of this chat can change no setup.", retryable: false });
     if (!targets.some((target) => target.kind === name)) return err({ error: `The person of this chat cannot change the target ${name}.`, retryable: false });
@@ -122,7 +126,12 @@ function analysisAsk(title: string, command: string, detail: string): AskRequest
 
 /** The ask of a new personal MCP server: `always` covers the same URL in each analysis of the person. */
 function mcpAsk(url: string, id: string): AskRequest {
-    return { title: `Add the MCP server ${id} to your personal library`, command: `add MCP server ${id} at ${url}`, grantKey: `customize-mcp:${url}`, grantScope: "user" };
+    return {
+        title: `Add the MCP server ${id} to your personal library`,
+        command: `add MCP server ${id} at ${url}`,
+        grantKey: `customize-mcp:${url}`,
+        grantScope: "user",
+    };
 }
 
 function fieldList(change: SetupChange): string {
@@ -218,7 +227,13 @@ const importInput = z.object({
     id: z.string().min(1).optional().describe("The id of the new item. Absent: the id of its files."),
 });
 const publishInput = z.object({ target: TargetSchema, kind: KindSchema, id: z.string().min(1) });
-const removeInput = z.object({ target: TargetSchema, kind: KindSchema, id: z.string().min(1), version: z.number().int().positive().optional(), archive: z.boolean().optional() });
+const removeInput = z.object({
+    target: TargetSchema,
+    kind: KindSchema,
+    id: z.string().min(1),
+    version: z.number().int().positive().optional(),
+    archive: z.boolean().optional(),
+});
 const setupInput = z.object({
     target: TargetSchema,
     change: z.discriminatedUnion("edit", [
@@ -265,7 +280,13 @@ async function draftOf(deps: CustomizationToolDeps, session: AgentSession, input
 }
 
 /** The diff of each file of `after` against the item of the library, or the file list of a new item. */
-async function changeDetail(deps: CustomizationToolDeps, session: AgentSession, target: CatalogTarget, item: ItemRef, after: Readonly<Record<string, string>>): Promise<string> {
+async function changeDetail(
+    deps: CustomizationToolDeps,
+    session: AgentSession,
+    target: CatalogTarget,
+    item: ItemRef,
+    after: Readonly<Record<string, string>>,
+): Promise<string> {
     const current = await deps.editor.read(session, target, item);
     const before = current.isOk() ? current.value.files : {};
     const paths = [...new Set([...Object.keys(before), ...Object.keys(after)])].sort();
@@ -283,7 +304,12 @@ async function writeAsk(deps: CustomizationToolDeps, session: AgentSession, inpu
     if (draft.isErr()) return undefined;
     if (draft.value.kind === "mcp-server") {
         const server = draft.value;
-        const headers = server.auth === "headers" ? Object.keys(server.headers).sort().map((name) => `header: ${name}: ${server.headers[name] ?? ""}`) : [];
+        const headers =
+            server.auth === "headers"
+                ? Object.keys(server.headers)
+                      .sort()
+                      .map((name) => `header: ${name}: ${server.headers[name] ?? ""}`)
+                : [];
         return analysisAsk(
             `Add the MCP server ${server.id} to the analysis`,
             `write_customization analysis mcp-server ${server.id}`,
@@ -295,9 +321,14 @@ async function writeAsk(deps: CustomizationToolDeps, session: AgentSession, inpu
     return analysisAsk(`Write the ${ref.kind} ${ref.id} into the analysis`, `write_customization analysis ${ref.kind} ${ref.id}`, detail);
 }
 
-function withLink<T extends { readonly needsCredential: boolean }>(deps: CustomizationToolDeps, target: CatalogTarget, view: T): T & { readonly setupLink?: string } {
+function withLink<T extends { readonly needsCredential: boolean }>(
+    deps: CustomizationToolDeps,
+    session: AgentSession,
+    target: CatalogTarget,
+    view: T,
+): T & { readonly setupLink?: string } {
     if (!view.needsCredential) return view;
-    const link = deps.editor.setupLink(target);
+    const link = deps.editor.setupLink(session, target);
     return link === undefined ? view : { ...view, setupLink: link };
 }
 
@@ -310,7 +341,8 @@ async function importFilesOf(
 ): Promise<Result<ImportFiles, ToolError>> {
     const path = trimSlashes(source.path);
     if (source.from === "host") {
-        if (deps.hostItems === undefined) return err({ error: "This host gives no path of the host to an import. Import from the workspace.", retryable: false });
+        if (deps.hostItems === undefined)
+            return err({ error: "This host gives no path of the host to an import. Import from the workspace.", retryable: false });
         const read = await deps.hostItems(path);
         return read.mapErr((error): ToolError => ({ error, retryable: false }));
     }
@@ -388,7 +420,7 @@ export function createCustomizationTools(deps: CustomizationToolDeps): Tool[] {
             const target = await allowedTarget(deps, ctx.session, input.target);
             if (target.isErr()) return err(target.error);
             const view = await deps.editor.read(ctx.session, target.value, { kind: input.kind, id: input.id, version: input.version });
-            return view.isErr() ? err(refusalError(view.error)) : ok(withLink(deps, target.value, view.value));
+            return view.isErr() ? err(refusalError(view.error)) : ok(withLink(deps, ctx.session, target.value, view.value));
         },
     });
 
@@ -412,7 +444,7 @@ export function createCustomizationTools(deps: CustomizationToolDeps): Tool[] {
             const draft = await draftOf(deps, ctx.session, input);
             if (draft.isErr()) return err(draft.error);
             const written = await deps.editor.writeDraft(ctx.session, target.value, draft.value);
-            return written.isErr() ? err(refusalError(written.error)) : ok(withLink(deps, target.value, written.value));
+            return written.isErr() ? err(refusalError(written.error)) : ok(withLink(deps, ctx.session, target.value, written.value));
         },
     });
 
@@ -431,8 +463,13 @@ export function createCustomizationTools(deps: CustomizationToolDeps): Tool[] {
             if (target.isErr()) return err(target.error);
             const { source } = input;
             if (source.from === "library") {
-                const copied = await deps.editor.copy(ctx.session, { target: targetOf(source.library), item: { kind: input.kind, id: source.id } }, target.value, input.id);
-                return copied.isErr() ? err(refusalError(copied.error)) : ok(withLink(deps, target.value, copied.value));
+                const copied = await deps.editor.copy(
+                    ctx.session,
+                    { target: targetOf(source.library), item: { kind: input.kind, id: source.id } },
+                    target.value,
+                    input.id,
+                );
+                return copied.isErr() ? err(refusalError(copied.error)) : ok(withLink(deps, ctx.session, target.value, copied.value));
             }
             const files = await importFilesOf(deps, ctx.session, input, source);
             if (files.isErr()) return err(files.error);
@@ -449,7 +486,7 @@ export function createCustomizationTools(deps: CustomizationToolDeps): Tool[] {
                     : parseCustomizationItem({ kind: input.kind, id: input.id ?? path.slice(path.lastIndexOf("/") + 1), files: files.value });
             if (parsed.isErr()) return err({ error: importRefusalMessage(parsed.error), retryable: false });
             const written = await deps.editor.writeDraft(ctx.session, target.value, parsed.value, sourceText(source));
-            return written.isErr() ? err(refusalError(written.error)) : ok(withLink(deps, target.value, written.value));
+            return written.isErr() ? err(refusalError(written.error)) : ok(withLink(deps, ctx.session, target.value, written.value));
         },
     });
 
@@ -464,7 +501,7 @@ export function createCustomizationTools(deps: CustomizationToolDeps): Tool[] {
             const target = await allowedTarget(deps, ctx.session, input.target);
             if (target.isErr()) return err(target.error);
             const published = await deps.editor.publish(ctx.session, target.value, { kind: input.kind, id: input.id });
-            return published.isErr() ? err(refusalError(published.error)) : ok(withLink(deps, target.value, published.value));
+            return published.isErr() ? err(refusalError(published.error)) : ok(withLink(deps, ctx.session, target.value, published.value));
         },
     });
 
@@ -485,7 +522,12 @@ export function createCustomizationTools(deps: CustomizationToolDeps): Tool[] {
         execute: async (input, ctx) => {
             const target = await allowedTarget(deps, ctx.session, input.target);
             if (target.isErr()) return err(target.error);
-            const removed = await deps.editor.remove(ctx.session, target.value, { kind: input.kind, id: input.id, version: input.version }, input.archive === true ? "archive" : "delete");
+            const removed = await deps.editor.remove(
+                ctx.session,
+                target.value,
+                { kind: input.kind, id: input.id, version: input.version },
+                input.archive === true ? "archive" : "delete",
+            );
             return removed.isErr() ? err(refusalError(removed.error)) : ok({ removed: true });
         },
     });

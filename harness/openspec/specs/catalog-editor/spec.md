@@ -109,7 +109,7 @@ The model provider accepts only an object at the top level of the input schema o
 
 ### Requirement: The agent never signs in
 
-No customization tool MUST start a sign-in, read a token, or set a credential value. When a change needs a sign-in or a key, the tool result MUST give the link of the setup page. The host gives that link. `ItemView.needsCredential` MUST be a boolean.
+No customization tool MUST start a sign-in, read a token, or set a credential value. When a change needs a sign-in or a key, the tool result MUST give the link of the setup page. The host gives that link from the session of the call and the target. `ItemView.needsCredential` MUST be a boolean.
 
 #### Scenario: A new server that needs a sign-in
 
