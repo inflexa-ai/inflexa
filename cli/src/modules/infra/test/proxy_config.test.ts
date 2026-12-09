@@ -6,6 +6,7 @@ import { z } from "zod";
 
 import { generateApiKey, isCredentialFileName, managementKeyPath, proxyConfig, writeProxyConfig } from "../proxy_config.ts";
 import { formatInfraStateError } from "../mount_source.ts";
+import { readApiKey } from "../../proxy/models.ts";
 import { env } from "../../../lib/env.ts";
 import { parsedJson } from "../../../test_support/json.ts";
 import { assertTestSandbox } from "../../../test_support/sandbox.ts";
@@ -308,6 +309,23 @@ describe("writeProxyConfig damaged-state matrix", () => {
             expect(outcome).toEqual({ created: false, managementAdded: false });
             expect(readFileSync(configPath, "utf8")).toBe(config);
             expect(keyOnDisk()).toBe("held-key");
+        });
+
+        test("a config that CLIProxyAPI v8.1.18 rewrote at its start keeps the config and the key, and its client key reads", async () => {
+            // The bytes of a live v8.1.18 rewrite of a fresh config: the secret-key became a bcrypt hash, and a `server`
+            // block came at the end.
+            const rewritten =
+                'host: ""\nport: 8318\nauth-dir: "/root/.cli-proxy-api"\napi-keys:\n  - "sk-client"\ndebug: false\nremote-management:\n' +
+                '  allow-remote: false\n  secret-key: "$2a$10$mdkR1ZhK9ktIWfqZc/9hmOEm4vBWqegd/OgVRTQwiNPH6I9NFeR6i"\n  disable-control-panel: true\n' +
+                "server:\n  server-id: 4b482524-11b6-4520-a21e-c4fa2a66f5b0\n";
+            seed(rewritten, "held-key");
+
+            const outcome = (await writeProxyConfig())._unsafeUnwrap();
+
+            expect(outcome).toEqual({ created: false, managementAdded: false });
+            expect(readFileSync(configPath, "utf8")).toBe(rewritten);
+            expect(keyOnDisk()).toBe("held-key");
+            expect((await readApiKey())._unsafeUnwrap()).toBe("sk-client");
         });
 
         test("a block with no key file gets a new key", async () => {

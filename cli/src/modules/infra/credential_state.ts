@@ -37,12 +37,15 @@ export type CredentialStateError =
     { type: "no_key" } | { type: "no_runtime"; message: string } | { type: "exec_failed"; detail: string } | { type: "bad_response"; detail: string };
 
 /**
- * The status messages that CLIProxyAPI v7.3.17 writes when a credential cannot recover without a login:
- * a refresh that got a 401 (`unauthorized`), a Claude refresh that got `invalid_grant` on a 400 and left
- * an expired token (`token expired`), and the request-side `invalid_grant`. The `payment_required` state
- * is left out, because a new login does not fix an account that the provider refuses to bill.
+ * The status messages that CLIProxyAPI v8.1.18 writes when a credential with no valid access token cannot recover
+ * without a login (sdk/cliproxy/auth/conductor_refresh.go): a refresh that got a 401 (`unauthorized`), a terminal
+ * refresh error or an invalid grant with a rejected access token (`unauthorized (refresh token invalid)`), an
+ * `invalid_grant` that the proxy retries with a backoff (`invalid grant (retrying)`), and the request-side
+ * `invalid_grant`. `token expired` is left out: v8 writes it only for a refresh that failed for another reason, for
+ * example a network error, which recovers with no login. The `payment_required` state is left out, because a new
+ * login does not fix an account that the provider refuses to bill.
  */
-const DEAD_LOGIN_MESSAGES: ReadonlySet<string> = new Set(["unauthorized", "invalid_grant", "token expired"]);
+const DEAD_LOGIN_MESSAGES: ReadonlySet<string> = new Set(["unauthorized", "unauthorized (refresh token invalid)", "invalid grant (retrying)", "invalid_grant"]);
 const DEAD_LOGIN_REASONS: ReadonlySet<string> = new Set(["unauthorized", "invalid_grant"]);
 const QUOTA_REASONS: ReadonlySet<string> = new Set(["quota", "credential_quota"]);
 

@@ -94,6 +94,76 @@ describe("readCredentialVerdict — the status line of the management API", () =
     });
 });
 
+// An entry of `/v0/management/auth-files` as CLIProxyAPI v8.1.18 writes it for a Claude credential: the fields of
+// buildAuthFileEntryLocked (internal/api/handlers/management/auth_files.go), with the status that its refresh left.
+function v8Entry(fields: { status: string; status_message: string; disabled?: boolean; cooldowns?: { reason: string; retry_at: string }[] }) {
+    return {
+        id: "claude-user@example.com.json",
+        name: "claude-user@example.com.json",
+        type: "claude",
+        provider: "claude",
+        label: "user@example.com",
+        disabled: false,
+        unavailable: fields.status === "error",
+        runtime_only: false,
+        source: "file",
+        ...fields,
+    };
+}
+
+/** The result of a read when the proxy lists `files`. */
+async function readFiles(files: readonly object[]) {
+    return readAnswer(
+        `HTTP/1.0 200 OK\r\nContent-Type: application/json; charset=utf-8\r\n\r\n${JSON.stringify({ files, observed_at: "2026-12-09T10:24:46Z" })}`,
+    );
+}
+
+describe("readCredentialVerdict — the dead-login status messages of CLIProxyAPI v8.1.18", () => {
+    test.each(["unauthorized (refresh token invalid)", "invalid grant (retrying)", "unauthorized", "invalid_grant"])(
+        "scenario: A rejected refresh token is a dead login — `%s`",
+        async (message) => {
+            expect((await readFiles([v8Entry({ status: "error", status_message: message })]))._unsafeUnwrap()).toEqual({ kind: "login_dead" });
+        },
+    );
+
+    test("scenario: A transient refresh failure is not a dead login — `token expired`", async () => {
+        expect((await readFiles([v8Entry({ status: "error", status_message: "token expired" })]))._unsafeUnwrap()).toEqual({ kind: "unknown" });
+    });
+
+    test("scenario: One live credential keeps the verdict open", async () => {
+        const files = [v8Entry({ status: "error", status_message: "unauthorized (refresh token invalid)" }), v8Entry({ status: "active", status_message: "" })];
+        expect((await readFiles(files))._unsafeUnwrap()).toEqual({ kind: "unknown" });
+    });
+
+    test("a disabled credential with a dead status gives no verdict", async () => {
+        const files = [v8Entry({ status: "error", status_message: "unauthorized", disabled: true })];
+        expect((await readFiles(files))._unsafeUnwrap()).toEqual({ kind: "unknown" });
+    });
+
+    test("a disabled live credential beside a dead one does not keep the verdict open", async () => {
+        const files = [v8Entry({ status: "active", status_message: "", disabled: true }), v8Entry({ status: "error", status_message: "unauthorized" })];
+        expect((await readFiles(files))._unsafeUnwrap()).toEqual({ kind: "login_dead" });
+    });
+
+    test.each(["unauthorized", "invalid_grant"])("a dead-login cooldown `%s` on a credential that is not in error is a dead login", async (reason) => {
+        const files = [v8Entry({ status: "active", status_message: "", cooldowns: [{ reason, retry_at: "2026-12-09T12:00:00Z" }] })];
+        expect((await readFiles(files))._unsafeUnwrap()).toEqual({ kind: "login_dead" });
+    });
+
+    test("a dead-login message on a credential that is not in error gives no verdict", async () => {
+        const files = [v8Entry({ status: "active", status_message: "unauthorized (refresh token invalid)" })];
+        expect((await readFiles(files))._unsafeUnwrap()).toEqual({ kind: "unknown" });
+    });
+
+    test("scenario: A rate limit gives the earliest retry time", async () => {
+        const files = [
+            v8Entry({ status: "active", status_message: "", cooldowns: [{ reason: "quota", retry_at: "2026-12-09T12:00:00Z" }] }),
+            v8Entry({ status: "active", status_message: "", cooldowns: [{ reason: "credential_quota", retry_at: "2026-12-09T11:30:00Z" }] }),
+        ];
+        expect((await readFiles(files))._unsafeUnwrap()).toEqual({ kind: "rate_limited", retryAt: new Date("2026-12-09T11:30:00Z") });
+    });
+});
+
 // The probe runs inside the container of the proxy, which listens on the port of the channel default whatever host port
 // a variable names. A fake docker records the arguments of `exec`, which hold the script and the container name.
 describe("readCredentialVerdict — the probe of the container", () => {
