@@ -14,12 +14,11 @@
  * A gate that denies on a guess teaches people to route around it, so the blocking
  * set is deliberately the narrow one and grows only if a rule proves deterministic.
  *
- * Two entry points share one checker. As a hook it reads the event on stdin and
- * answers with the hook protocol: a tool event gates the payload of the call,
- * `UserPromptSubmit` injects the reply contract out of CLAUDE.md, and `Stop` gates
- * the reply itself against the contract budget. As `ste-check.ts --file <path>` it
- * prints a plain report and exits 1 on a hard finding, so a person and a CI job
- * get the same verdict.
+ * Two entry points share one checker. As a hook it reads a tool event on stdin and
+ * gates the payload of the call with the hook protocol. As `ste-check.ts --file
+ * <path>` it prints a plain report and exits 1 on a hard finding, so a person and a
+ * CI job get the same verdict. CLAUDE.md scopes STE out of a chat reply and out of
+ * a file under `openspec/`, thus neither entry point reads them.
  */
 
 type Severity = "hard" | "soft";
@@ -46,7 +45,6 @@ const MAX_SENTENCES_PER_PARAGRAPH = 6;
  * selection, and only a total budget does that. The numbers are repository
  * policy, not STE.
  */
-const MAX_WORDS_REPLY = 300;
 const MAX_WORDS_GH_PROSE = 300;
 const MAX_WORDS_COMMIT_BODY = 300;
 
@@ -106,14 +104,7 @@ async function loadTraps(): Promise<Trap[]> {
   return traps;
 }
 
-/** Reads one `## <title>` section of CLAUDE.md, so the contract text lives in one place. */
-async function claudeMdSection(title: string): Promise<string> {
-  const path = `${projectDir()}/CLAUDE.md`;
-  const text = await Bun.file(path).text();
-  const section = text.split(new RegExp(`^## ${title}$`, "m"))[1];
-  if (!section) throw new Error(`no "## ${title}" section in ${path}`);
-  return `## ${title}\n${(section.split(/\n## /)[0] ?? "").trim()}`;
-}
+const OPENSPEC_PATH = /(^|\/)openspec\//;
 
 /** A checkbox line comes from the pull request template, and the author does not write it. */
 const CHECKBOX = /^[-*+]\s+\[[ xX]\]/;
@@ -126,36 +117,6 @@ function budgetFinding(where: string, blocks: string[], cap: number, hint: strin
   const words = blocks.reduce((n, b) => n + countWords(b), 0);
   if (words <= cap) return null;
   return { rule: "document-budget", severity: "hard", where, quote: `${words} words`, hint };
-}
-
-/**
- * The last text of the assistant in the transcript is the reply that `Stop`
- * examines. A sidechain entry comes from a subagent, and its text is not the
- * reply, thus the scan skips it. The transcript is external JSON with no schema
- * of ours, so each line is read as an unknown shape and only the narrow fields
- * are touched.
- */
-async function lastReplyText(path: string): Promise<string> {
-  if (!path) return "";
-  let last = "";
-  for (const line of (await Bun.file(path).text()).split("\n")) {
-    if (!line.trim()) continue;
-    let entry: any;
-    try {
-      entry = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (entry?.type !== "assistant" || entry?.isSidechain) continue;
-    const content = entry?.message?.content;
-    if (!Array.isArray(content)) continue;
-    const text = content
-      .filter((c: any) => c?.type === "text" && typeof c.text === "string")
-      .map((c: any) => c.text)
-      .join("\n\n");
-    if (text.trim()) last = text;
-  }
-  return last;
 }
 
 const CONTRACTIONS =
@@ -515,8 +476,12 @@ function report(findings: Finding[], subject: string): string {
  * Exit 0 for a clean file or a soft finding. Exit 1 for a hard finding.
  */
 async function checkFile(path: string): Promise<number> {
-  const traps = await loadTraps();
   const where = path.replace(`${projectDir()}/`, "");
+  if (OPENSPEC_PATH.test(path)) {
+    console.log(`Repository gate — ${where}: outside the scope of STE.`);
+    return 0;
+  }
+  const traps = await loadTraps();
   const source = await Bun.file(path).text();
   const findings = checkText(where, traps, MAX_WORDS_DESCRIPTIVE, markdownProse(source));
   if (findings.length === 0) {
@@ -544,45 +509,7 @@ async function main() {
   const tool: string = input.tool_name ?? "";
   const event: string = input.hook_event_name ?? (input.tool_response ? "PostToolUse" : "PreToolUse");
 
-  if (event === "UserPromptSubmit") {
-    // The contract beside the prompt is the near instruction, and the model obeys
-    // the near instruction before the far rule at the top of the context.
-    console.log(
-      JSON.stringify({
-        hookSpecificOutput: {
-          hookEventName: "UserPromptSubmit",
-          additionalContext: await claudeMdSection("The shape of a reply"),
-        },
-      }),
-    );
-    process.exit(0);
-  }
-
   const traps = await loadTraps();
-
-  if (event === "Stop") {
-    // One correction for each turn. When the model already continues because of
-    // this hook, a second block can make a loop with no end.
-    if (input.stop_hook_active) process.exit(0);
-    const blocks = markdownProse(await lastReplyText(input.transcript_path ?? ""));
-    const findings = checkText("the reply", traps, MAX_WORDS_DESCRIPTIVE, blocks);
-    const budget = budgetFinding(
-      "the reply",
-      blocks,
-      MAX_WORDS_REPLY,
-      `Write a maximum of ${MAX_WORDS_REPLY} words (CLAUDE.md, "The shape of a reply")`,
-    );
-    if (budget) findings.push(budget);
-    const hard = findings.filter((f) => f.severity === "hard");
-    if (hard.length === 0) process.exit(0);
-    console.log(
-      JSON.stringify({
-        decision: "block",
-        reason: `${report(hard, "the reply")}\n\nWrite the reply again. Obey "The shape of a reply" in CLAUDE.md.`,
-      }),
-    );
-    process.exit(0);
-  }
 
   let findings: Finding[] = [];
   let subject = "";
@@ -651,7 +578,7 @@ async function main() {
     }
   } else if (tool === "Write" || tool === "Edit" || tool === "MultiEdit") {
     const file: string = input.tool_input?.file_path ?? "";
-    if (file.endsWith(".md")) {
+    if (file.endsWith(".md") && !OPENSPEC_PATH.test(file)) {
       const source = await Bun.file(file).text();
       subject = file.replace(`${projectDir()}/`, "");
       findings = checkText(subject, traps, MAX_WORDS_DESCRIPTIVE, markdownProse(source));

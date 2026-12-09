@@ -6,7 +6,7 @@
  */
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -75,5 +75,15 @@ describe("sentence split", () => {
 
     expect(result.stdout).toContain('[hard] sentence-length: "30 words:');
     expect(result.exitCode).toBe(1);
+  });
+});
+
+describe("scope", () => {
+  test("the gate skips a file under openspec/", () => {
+    mkdirSync(join(dir, "openspec"), { recursive: true });
+    const result = check("openspec/spec", "Don't utilize the cache.\n");
+
+    expect(result.stdout).toContain("outside the scope of STE");
+    expect(result.exitCode).toBe(0);
   });
 });
