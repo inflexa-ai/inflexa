@@ -360,8 +360,13 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
 
         // The lookups and the light work on tables run in a script (`run_script`). Each tool asks no approval.
         const scriptTools: Tool[] = [
-            // Tables of the workspace in, derived files and chart files out.
-            ...createScriptFileTools({ workspaceFs, resolveWorkspaceRoot: deps.resolveWorkspaceRoot, scratch: scriptScratch }),
+            // Tables of the workspace and of the reference stores in, derived files and chart files out.
+            ...createScriptFileTools({
+                workspaceFs,
+                resolveWorkspaceRoot: deps.resolveWorkspaceRoot,
+                scratch: scriptScratch,
+                refStores: { refStorePath, resolveRefStores },
+            }),
             writeFileTool,
             // The attached connectors: by default the identifier, annotation, network, structure, literature, web,
             // compound, target, variant, safety, trial, and dataset lookups.

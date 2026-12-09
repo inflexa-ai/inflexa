@@ -20,6 +20,7 @@ import { readToolCallRecord, type Tool, type ToolContext } from "../../define-to
 import { ProvenanceCollector } from "../../../provenance/collector.js";
 import { createWorkspaceReadLineage } from "../../../provenance/workspace-reads.js";
 import { createReadPdfTool, createScriptFileTools } from "../file-tools.js";
+import type { RefStoreDeps } from "../../sandbox/ref-mounts.js";
 import { createRunScriptTool } from "../run-script.js";
 import { createScriptScratch, type ScriptScratch } from "../scratch.js";
 import type { SessionFileWrite } from "../../../workspace/session-files.js";
@@ -151,6 +152,17 @@ describe("read_table", () => {
         expect(foreign._unsafeUnwrapErr().error).toContain("is outside this analysis");
     });
 
+    test("reads a .tab and a .txt table as TSV", async () => {
+        writeFileSync(join(root, "runs/r1/s1/output/counts.tab"), "gene\tGSM1\nCNR1\t3\n");
+        writeFileSync(join(root, "runs/r1/s1/output/counts.txt"), "gene\tGSM1\nTRPV1\t0\n");
+
+        const tab = (await tool("read_table").execute({ path: "runs/r1/s1/output/counts.tab" }, ctx()))._unsafeUnwrap();
+        const txt = (await tool("read_table").execute({ path: "runs/r1/s1/output/counts.txt" }, ctx()))._unsafeUnwrap();
+
+        expect(tab).toMatchObject({ columns: ["gene", "GSM1"], rows: [{ gene: "CNR1", GSM1: 3 }] });
+        expect(txt).toMatchObject({ columns: ["gene", "GSM1"], rows: [{ gene: "TRPV1", GSM1: 0 }] });
+    });
+
     test("reads a page of rows with offset and limit, and gives the rows of the whole table", async () => {
         const lines = Array.from({ length: 1000 }, (_, i) => `G${String(i + 1)},${String(i + 1)}`);
         writeFileSync(join(root, "runs/r1/s1/output/page.csv"), `gene,rank\n${lines.join("\n")}\n`);
@@ -253,6 +265,96 @@ describe("a compressed file", () => {
     test("list_archive refuses a file that is not compressed", async () => {
         const result = await tool("list_archive").execute({ path: "runs/r1/s1/output/de.csv" }, ctx());
         expect(result._unsafeUnwrapErr().error).toBe("runs/r1/s1/output/de.csv is not a compressed file that a script opens (zip, tar, tar.gz, gz)");
+    });
+});
+
+describe("a reference file", () => {
+    const COUNTS = "gene,GSM1,GSM2\nCNR1,3,5\nTRPV1,0,1\n";
+    let refs: string;
+
+    function refTool(refStores: RefStoreDeps, id: string): Tool {
+        const resolveWorkspaceRoot = (): Promise<string> => Promise.resolve(root);
+        const list = createScriptFileTools({ workspaceFs: createWorkspaceFilesystem({ resolveWorkspaceRoot }), resolveWorkspaceRoot, scratch, refStores });
+        const found = list.find((t) => t.id === id);
+        if (found === undefined) throw new Error(`no tool ${id}`);
+        return found;
+    }
+
+    function stores(): RefStoreDeps {
+        return {
+            resolveRefStores: () =>
+                Promise.resolve({
+                    writable: { mountName: "org-1", hostPath: join(refs, "org-1") },
+                    readOnly: [{ mountName: "catalog", hostPath: join(refs, "catalog") }],
+                }),
+        };
+    }
+
+    beforeEach(() => {
+        refs = mkdtempSync(join(tmpdir(), "script-refs-"));
+        mkdirSync(join(refs, "org-1/ftp.ncbi.nlm.nih.gov/geo"), { recursive: true });
+        mkdirSync(join(refs, "org-1/.inflexa"), { recursive: true });
+        mkdirSync(join(refs, "catalog/genesets"), { recursive: true });
+        writeFileSync(join(refs, "org-1/ftp.ncbi.nlm.nih.gov/geo/GSE1_RawCountsTable.txt.gz"), gzipSync(Buffer.from(COUNTS.replaceAll(",", "\t"))));
+        writeFileSync(join(refs, "org-1/.inflexa/sources.csv"), "url\nx\n");
+        writeFileSync(join(refs, "catalog/genesets/hallmark.csv"), "set,gene\nHALLMARK_APOPTOSIS,TP53\n");
+        writeFileSync(join(refs, "catalog/genesets/paper.pdf"), buildPdf(1));
+        writeFileSync(join(root, "secret.csv"), "a\n1\n");
+        symlinkSync(join(root, "secret.csv"), join(refs, "catalog/genesets/link.csv"));
+        symlinkSync(root, join(refs, "catalog/escape"));
+    });
+
+    afterEach(() => {
+        rmSync(refs, { recursive: true, force: true });
+    });
+
+    test("read_table reads a file of the writable store and of a read-only store, and records the /mnt/refs path", async () => {
+        const path = "/mnt/refs/org-1/ftp.ncbi.nlm.nih.gov/geo/GSE1_RawCountsTable.txt.gz";
+
+        const counts = (await refTool(stores(), "read_table").execute({ path }, ctx()))._unsafeUnwrap();
+        const sets = (await refTool(stores(), "read_table").execute({ path: "/mnt/refs/catalog/genesets/hallmark.csv" }, ctx()))._unsafeUnwrap();
+        const pdf = (await refTool(stores(), "read_pdf").execute({ path: "/mnt/refs/catalog/genesets/paper.pdf" }, ctx()))._unsafeUnwrap();
+
+        expect(counts).toMatchObject({ path, columns: ["gene", "GSM1", "GSM2"], rows: [{ gene: "CNR1", GSM1: 3, GSM2: 5 }, { gene: "TRPV1" }] });
+        const bytes = readFileSync(join(refs, "org-1/ftp.ncbi.nlm.nih.gov/geo/GSE1_RawCountsTable.txt.gz"));
+        expect(readToolCallRecord(counts)).toEqual({ reads: [{ path, hash: computeSha256(bytes), size: bytes.length }] });
+        expect(sets).toMatchObject({ path: "/mnt/refs/catalog/genesets/hallmark.csv", rows: [{ set: "HALLMARK_APOPTOSIS", gene: "TP53" }] });
+        expect(pdf).toMatchObject({ path: "/mnt/refs/catalog/genesets/paper.pdf", totalPages: 1 });
+    });
+
+    test("reads the flat store at /mnt/refs from refStorePath when no resolver is bound", async () => {
+        const flat = refTool({ refStorePath: join(refs, "catalog") }, "read_table");
+
+        const result = (await flat.execute({ path: "/mnt/refs/genesets/hallmark.csv" }, ctx()))._unsafeUnwrap();
+
+        expect(result).toMatchObject({ path: "/mnt/refs/genesets/hallmark.csv", rowCount: 1 });
+    });
+
+    test("refuses a symbolic link, a path through one, store metadata, a traversal, and a store that does not exist", async () => {
+        const read = refTool(stores(), "read_table");
+        const error = async (path: string): Promise<string> => (await read.execute({ path }, ctx()))._unsafeUnwrapErr().error;
+
+        expect(await error("/mnt/refs/catalog/genesets/link.csv")).toBe(
+            "/mnt/refs/catalog/genesets/link.csv is outside the reference stores, or crosses a symbolic link",
+        );
+        expect(await error("/mnt/refs/catalog/escape/secret.csv")).toBe(
+            "/mnt/refs/catalog/escape/secret.csv is outside the reference stores, or crosses a symbolic link",
+        );
+        expect(await error("/mnt/refs/org-1/.inflexa/sources.csv")).toBe(
+            "/mnt/refs/org-1/.inflexa/sources.csv is outside the reference stores, or crosses a symbolic link",
+        );
+        expect(await error("/mnt/refs/catalog/../org-1/x.csv")).toBe(
+            "/mnt/refs/catalog/../org-1/x.csv is outside the reference stores, or crosses a symbolic link",
+        );
+        expect(await error("/mnt/refs/other/genesets/hallmark.csv")).toBe(
+            "/mnt/refs/other/genesets/hallmark.csv does not exist; find the path with list_available_refs",
+        );
+    });
+
+    test("with no reference stores bound, a /mnt/refs path is outside the analysis", async () => {
+        const result = await tool("read_table").execute({ path: "/mnt/refs/catalog/genesets/hallmark.csv" }, ctx());
+
+        expect(result._unsafeUnwrapErr().error).toBe("/mnt/refs/catalog/genesets/hallmark.csv is outside this analysis");
     });
 });
 

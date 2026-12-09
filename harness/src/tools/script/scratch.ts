@@ -38,7 +38,7 @@ export type ScratchFile = {
     readonly size: number;
 };
 
-/** A file that a script read: the analysis-relative path, and the hash and the size of the bytes that it read. */
+/** A file that a script read: the analysis-relative path, or the `/mnt/refs` path of a reference file, and the hash and the size of the bytes that it read. */
 export type ScriptRead = {
     readonly path: string;
     readonly hash: string;

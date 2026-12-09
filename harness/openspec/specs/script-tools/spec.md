@@ -181,7 +181,7 @@ Inside a workflow, a `run_script` call MUST be one durable step of the loop, the
 
 ### Requirement: A script reads a table through read_table
 
-`read_table` MUST read one table through the guarded read of the workspace, thus a path outside the analysis and a symbolic link are refused. It MUST read CSV, TSV, a JSON array of flat objects, and parquet, up to 16 MiB. It MUST give each row as an object keyed by column. A plain decimal number MUST read as a number, and a cell with a leading zero MUST stay text. A larger table and a format with no parser MUST be an error that names an analysis run.
+`read_table` MUST read one table through the guarded read of the workspace, thus a path outside the analysis and a symbolic link are refused. Where the host binds the reference stores, a `/mnt/refs` path MUST read a file of those stores through the guarded read of the reference stores (`ref-store`). It MUST read CSV, TSV, a JSON array of flat objects, and parquet, up to 16 MiB. A `.txt` or `.tab` file MUST read as TSV, because public data portals such as GEO publish their count tables under those names. It MUST give each row as an object keyed by column. A plain decimal number MUST read as a number, and a cell with a leading zero MUST stay text. A larger table and a format with no parser MUST be an error that names an analysis run.
 
 `read_table` MUST take `columns`, `offset`, and `limit`. It MUST give only the named columns and only the rows from `offset`, up to `limit` rows. `rowCount` MUST give the rows of the read, and `totalRows` the rows of the whole table. A parquet read MUST decode only the named columns and rows. A read whose cells pass 500,000 MUST be an error that names the cell count, the budget, the columns of the table, and the ways to read less. A parquet read MUST refuse before it decodes a page.
 
@@ -190,6 +190,12 @@ Inside a workflow, a `run_script` call MUST be one durable step of the loop, the
 - **GIVEN** a CSV with the rows `TP53,0.001,007` and `FLT3,0.2,12` under the header `gene,padj,id`
 - **WHEN** a script reads it
 - **THEN** the rows are `{ gene: "TP53", padj: 0.001, id: "007" }` and `{ gene: "FLT3", padj: 0.2, id: 12 }`
+
+#### Scenario: A GEO count table reads as TSV
+
+- **GIVEN** a tab-delimited file named `GSE1_RawCountsTable.txt.gz`
+- **WHEN** a script reads it with `read_table`
+- **THEN** the rows are keyed by the columns of its header
 
 #### Scenario: A table over the cap
 
