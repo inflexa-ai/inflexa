@@ -4,6 +4,10 @@ import { isMember, keysOf } from "../../lib/types.ts";
 export type OAuthAccount = {
     /** The display name of the account kind, for a person. */
     readonly label: string;
+    /** The kind of account at the vendor, for a person. */
+    readonly account: string;
+    /** The `type` of the credential file that the proxy writes for this account kind. */
+    readonly credentialType: string;
     /** The login flag of the binary in the pinned proxy image. */
     readonly loginFlag: string;
     /** The fixed loopback port of the OAuth redirect of the vendor. The login container publishes it. */
@@ -23,8 +27,8 @@ export type OAuthAccount = {
  * The table is a leaf: `setup_answers.ts` reads the kinds, and it cannot import `setup.ts`, which imports it.
  */
 export const OAUTH_ACCOUNTS = {
-    openai: { label: "OpenAI (Codex/GPT)", loginFlag: "--codex-login", callbackPort: 1455, slug: "openai" },
-    claude: { label: "Claude (Anthropic)", loginFlag: "--claude-login", callbackPort: 54545, slug: "anthropic" },
+    openai: { label: "OpenAI", account: "ChatGPT account", credentialType: "codex", loginFlag: "--codex-login", callbackPort: 1455, slug: "openai" },
+    claude: { label: "Claude", account: "Anthropic account", credentialType: "claude", loginFlag: "--claude-login", callbackPort: 54545, slug: "anthropic" },
 } as const satisfies Record<string, OAuthAccount>;
 
 /** A cliproxy OAuth account kind: the `--provider` vocabulary in cliproxy mode, and the id of a sign-in. */

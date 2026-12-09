@@ -40,6 +40,7 @@ import {
     executorReadout,
     probeOnce,
     ProxyError,
+    providerAccountEmail,
     providerKindForSlug,
     readClaudeSettings,
     recordCliproxyProvider,
@@ -2214,7 +2215,7 @@ esac
             await loginProvider(engine({ login: "echo 'error: token exchange failed: invalid_grant' >&2; exit 1" }), "claude", { onAuthorize: () => undefined })
         )._unsafeUnwrapErr();
 
-        expect(e.message).toStartWith("Claude (Anthropic) login failed (exit code 1).");
+        expect(e.message).toStartWith("Claude login failed (exit code 1).");
         expect(e.message).toContain("error: token exchange failed: invalid_grant");
     });
 
@@ -2226,7 +2227,7 @@ esac
             await loginProvider(engine({ login: "exec sleep 30" }), "claude", { onAuthorize: () => controller.abort(), signal: controller.signal })
         )._unsafeUnwrapErr();
 
-        expect(e).toEqual({ message: "The Claude (Anthropic) login stopped." });
+        expect(e).toEqual({ message: "The Claude login stopped." });
         // The sleep of 30 s ran in the process that the abort killed.
         expect(Date.now() - started).toBeLessThan(10_000);
     });
@@ -2242,7 +2243,7 @@ esac
             })
         )._unsafeUnwrapErr();
 
-        expect(e).toEqual({ message: "The Claude (Anthropic) login stopped." });
+        expect(e).toEqual({ message: "The Claude login stopped." });
         expect(Date.now() - started).toBeLessThan(10_000);
         const run = present(engineCalls().find((call) => call.startsWith("run ")));
         const name = containerName(run);
@@ -2264,7 +2265,7 @@ esac
             })
         )._unsafeUnwrapErr();
 
-        expect(e).toEqual({ message: "The Claude (Anthropic) login stopped." });
+        expect(e).toEqual({ message: "The Claude login stopped." });
         // The sleep of 30 s ignores SIGTERM, and the engine removed nothing: only the SIGKILL of the client ends it.
         expect(Date.now() - started).toBeLessThan(10_000);
         const name = containerName(present(engineCalls().find((call) => call.startsWith("run "))));
@@ -2275,7 +2276,7 @@ esac
     test("a login that fails with no abort calls no removal", async () => {
         const e = (await loginProvider(engine({ login: "exit 1" }), "claude", { onAuthorize: () => undefined }))._unsafeUnwrapErr();
 
-        expect(e.message).toStartWith("Claude (Anthropic) login failed (exit code 1).");
+        expect(e.message).toStartWith("Claude login failed (exit code 1).");
         expect(engineCalls().filter((call) => call.startsWith("rm "))).toEqual([]);
     });
 
@@ -2296,7 +2297,7 @@ esac
 
         const e = (await loginProvider(engine({ login: "exit 0" }), "claude", { onAuthorize: () => undefined, signal: controller.signal }))._unsafeUnwrapErr();
 
-        expect(e).toEqual({ message: "The Claude (Anthropic) login stopped before it started." });
+        expect(e).toEqual({ message: "The Claude login stopped before it started." });
         expect(engineCalls()).toEqual([]);
     });
 
@@ -2335,8 +2336,8 @@ esac
 
         const e = (await loginProvider({ ...container.runtimes.docker, bin }, "claude", { onAuthorize: () => undefined }))._unsafeUnwrapErr();
 
-        expect(e.message).toStartWith(`The Claude (Anthropic) login could not start ${bin}: `);
-        expect(e.message.length).toBeGreaterThan(`The Claude (Anthropic) login could not start ${bin}: `.length);
+        expect(e.message).toStartWith(`The Claude login could not start ${bin}: `);
+        expect(e.message.length).toBeGreaterThan(`The Claude login could not start ${bin}: `.length);
     });
 
     test("scenario: a sign-in through the server reaches the running proxy — the proxy restarts, and the connection and the cloak are recorded", async () => {
@@ -2380,7 +2381,7 @@ esac
         )._unsafeUnwrapErr();
 
         expect(e).toEqual({
-            message: `The Claude (Anthropic) login succeeded, and its credential is saved, but the connection is not recorded: ${reason} Then sign in again.`,
+            message: `The Claude login succeeded, and its credential is saved, but the connection is not recorded: ${reason} Then sign in again.`,
             changed: false,
         });
         expect(readFileSync(env.configPath, "utf8")).toBe(before);
@@ -2444,7 +2445,7 @@ esac
 
         expect(parsedJson(readFileSync(CLAUDE_CREDENTIAL, "utf8"), z.looseObject({ cloak_mode: z.string().optional() })).cloak_mode).toBe("always");
         expect(e).toEqual({
-            message: "The Claude (Anthropic) login succeeded, but the model connection could not be saved: config_write_failed.",
+            message: "The Claude login succeeded, but the model connection could not be saved: config_write_failed.",
             changed: false,
         });
         expect(readFileSync(env.configPath, "utf8")).toBe(before);
@@ -2536,9 +2537,7 @@ esac
             )
         )._unsafeUnwrapErr();
 
-        expect(e.message).toStartWith(
-            "The Claude (Anthropic) login succeeded, but the engine did not say if the proxy runs: Could not read the proxy container state.",
-        );
+        expect(e.message).toStartWith("The Claude login succeeded, but the engine did not say if the proxy runs: Could not read the proxy container state.");
         expect(e.message).toContain("Cannot connect to the Docker daemon");
         expect(e.message).toEndWith(` ${RESTART_REMEDY}`);
         expect(e.changed).toBe(true);
@@ -2585,7 +2584,7 @@ esac
         expect(processExists(hungPid())).toBe(false);
         expect(e).toEqual({
             message:
-                "The Claude (Anthropic) login succeeded, but the engine did not say if the proxy runs: Could not read the proxy container state.\n" +
+                "The Claude login succeeded, but the engine did not say if the proxy runs: Could not read the proxy container state.\n" +
                 `  ${rt.bin} ps --filter name=${compose.PROXY_CONTAINER_NAME} --filter status=running --format {{.Names}} did not end within ${String(container.ENGINE_QUERY_TIMEOUT_MS)} ms. ${RESTART_REMEDY}`,
             changed: true,
         });
@@ -2617,7 +2616,7 @@ esac
         expect(processExists(hungPid())).toBe(false);
         expect(e).toEqual({
             message:
-                "The Claude (Anthropic) login succeeded, but the proxy did not restart to load it: Failed to restart the proxy container.\n" +
+                "The Claude login succeeded, but the proxy did not restart to load it: Failed to restart the proxy container.\n" +
                 `  ${rt.bin} compose -f ${env.composeFilePath} restart ${compose.PROXY_CONTAINER_NAME} did not end within 60000 ms. ${RESTART_REMEDY}`,
             changed: true,
         });
@@ -2649,9 +2648,7 @@ esac
             )
         )._unsafeUnwrapErr();
 
-        expect(e.message).toStartWith(
-            "The Claude (Anthropic) login succeeded, but the proxy did not restart to load it: Failed to restart the proxy container.",
-        );
+        expect(e.message).toStartWith("The Claude login succeeded, but the proxy did not restart to load it: Failed to restart the proxy container.");
         expect(e.message).toContain("Error: the restart of the proxy failed");
         expect(e.message).toEndWith(` ${RESTART_REMEDY}`);
         expect(e.changed).toBe(true);
@@ -2672,7 +2669,7 @@ esac
             )
         )._unsafeUnwrapErr();
 
-        expect(e.message).toStartWith("OpenAI (Codex/GPT) login failed (exit code 1).");
+        expect(e.message).toStartWith("OpenAI login failed (exit code 1).");
         expect(e.changed).toBe(false);
         expect(readFileSync(env.configPath, "utf8")).toBe(before);
         expect(memory.removed).toEqual([]);
@@ -2720,7 +2717,7 @@ esac
             )
         )._unsafeUnwrapErr();
 
-        expect(e.message).toStartWith("Claude (Anthropic) login failed (exit code 1).");
+        expect(e.message).toStartWith("Claude login failed (exit code 1).");
         expect(events).toEqual(["authorize", "login ended after: run"]);
         expect(engineCommands()).toEqual(["run"]);
     });
@@ -2866,6 +2863,22 @@ describe("hasProviderCredential", () => {
         writeFileSync(join(dir, ".hidden.json"), "{}");
         writeFileSync(join(dir, "readme.txt"), "hi");
         expect(await hasProviderCredential(dir)).toBe(false);
+    });
+});
+
+describe("providerAccountEmail", () => {
+    test("the email of the first enabled credential file of the type of the account kind, and null when none names one", async () => {
+        const dir = mkdtempSync(join(tmpdir(), "auth-"));
+        onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+        writeFileSync(join(dir, "a-claude-off.json"), JSON.stringify({ type: "claude", email: "old@lab.org", disabled: true }));
+        writeFileSync(join(dir, "b-claude.json"), JSON.stringify({ type: "claude", email: "dana@lab.org", access_token: "x" }));
+        writeFileSync(join(dir, "c-codex.json"), JSON.stringify({ type: "codex", access_token: "y" }));
+        writeFileSync(join(dir, "d-broken.json"), "{not json");
+        writeFileSync(join(dir, ".hidden.json"), JSON.stringify({ type: "codex", email: "hidden@lab.org" }));
+
+        expect(await providerAccountEmail(dir, "claude")).toBe("dana@lab.org");
+        expect(await providerAccountEmail(dir, "openai")).toBeNull();
+        expect(await providerAccountEmail(join(dir, "absent"), "claude")).toBeNull();
     });
 });
 
@@ -5221,15 +5234,15 @@ describe("describeLoginFailure", () => {
         const output = [
             "docker: Error response from daemon: driver failed programming external connectivity on endpoint x: Bind for 127.0.0.1:1455 failed: port is already allocated.",
         ];
-        const message = describeLoginFailure("OpenAI (Codex/GPT)", 125, output, 1455);
-        expect(message).toContain("OpenAI (Codex/GPT) login failed (exit code 125).");
+        const message = describeLoginFailure("OpenAI", 125, output, 1455);
+        expect(message).toContain("OpenAI login failed (exit code 125).");
         expect(message).toContain("The callback port 1455 is in use on this machine.");
         expect(message).toContain("port is already allocated");
     });
 
     test("each other failure prints the tail of the output, and names no port", () => {
         const output = Array.from({ length: 60 }, (_, i) => `line ${i}`);
-        const message = describeLoginFailure("Claude (Anthropic)", 1, output, 54545);
+        const message = describeLoginFailure("Claude", 1, output, 54545);
         expect(message).not.toContain("is in use");
         expect(message).toContain("line 59");
         expect(message).not.toContain("line 19\n");

@@ -46,7 +46,7 @@ export function setupRoutes(boot: ServerBoot<unknown>, setup: SetupService, lice
             postgres: setup.postgres(),
             connection,
             embedding: setup.embedding(),
-            signInProviders: OAUTH_ACCOUNT_KINDS.map((id) => ({ id, label: OAUTH_ACCOUNTS[id].label })),
+            signInProviders: OAUTH_ACCOUNT_KINDS.map((id) => ({ id, label: OAUTH_ACCOUNTS[id].label, account: OAUTH_ACCOUNTS[id].account })),
             images,
             // The setup status never asks Nexus: only the GUI starts an activation.
             license: gate.state === "idle" ? null : licenseState(gate),
