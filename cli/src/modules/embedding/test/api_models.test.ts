@@ -34,6 +34,11 @@ describe("listEmbeddingModels", () => {
         expect(result._unsafeUnwrap()).toEqual(["nomic-embed-text", "text-embedding-3-small"]);
     });
 
+    test("drops each id that is not printable ASCII, thus the picker prints no escape sequence and no bidi mark", async () => {
+        stubFetch({ data: [{ id: "text-embedding-3-small\u001b[2J" }, { id: "nomic-embed-\u202etext" }, { id: "text-embedding-3-large" }] });
+        expect((await listEmbeddingModels("https://api.openai.com/v1", "sk-test"))._unsafeUnwrap()).toEqual(["text-embedding-3-large"]);
+    });
+
     test("requests {baseURL}/models with a bearer key, tolerating a trailing slash", async () => {
         const spy = stubFetch({ data: [{ id: "text-embedding-3-small" }] });
         await awaitOk(listEmbeddingModels("https://gw.corp/v1/", "sk-abc"));

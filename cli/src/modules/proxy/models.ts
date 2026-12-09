@@ -2,6 +2,7 @@ import { type Result, ok, err } from "neverthrow";
 import { z } from "zod";
 
 import { env } from "../../lib/env.ts";
+import { isPrintableAscii } from "../../lib/text.ts";
 import { messageOf } from "../../lib/cause.ts";
 
 // CLIProxyAPI (provisioned by `inflexa setup`) exposes an OpenAI-compatible endpoint that routes to
@@ -176,8 +177,24 @@ export async function listModelCandidates(apiKey: string, signal?: AbortSignal):
     if (res.status === 503 && (await isProxyCooldown(res))) return err({ type: "cooling_down" });
     if (!res.ok) return err({ type: "proxy_unreachable", detail: `HTTP ${res.status}` });
     const models = await res.jsonWith(modelsSchema);
-    if (!models || models.data.length === 0) return err({ type: "no_models" });
-    return ok(models.data.map((m) => ({ id: m.id, created: releaseTimeOf(m) })));
+    const candidates = listedCandidates(models?.data ?? []);
+    if (candidates.length === 0) return err({ type: "no_models" });
+    return ok(candidates);
+}
+
+/**
+ * True for a listed model id of printable ASCII. A picker prints an id, and a request sends it back as it was listed,
+ * thus a listing cannot clean an id: it keeps the id or drops it. The rule is stricter than `visibleText`, which keeps
+ * a visible letter outside ASCII: a real catalog names its models in ASCII, thus the strict rule drops no real model,
+ * and it needs no list of the characters that a terminal acts on. A person who needs a dropped id types it.
+ */
+export function isListableModelId(id: string): boolean {
+    return Array.from(id).every(isPrintableAscii);
+}
+
+/** The candidates of the entries of a `/models` listing, with each id that {@link isListableModelId} refuses dropped. */
+export function listedCandidates(data: readonly { id: string; created?: unknown; created_at?: unknown }[]): ModelCandidate[] {
+    return data.filter((m) => isListableModelId(m.id)).map((m) => ({ id: m.id, created: releaseTimeOf(m) }));
 }
 
 /**
