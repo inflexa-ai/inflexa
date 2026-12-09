@@ -10,6 +10,8 @@ import { CONNECTORS } from "../connectors/registry.js";
 import { BUILTIN_AGENTS, BUILTIN_AGENT_IDS, type BuiltinAgent } from "./builtins.js";
 import type { AgentAttachments, AgentCatalog, AgentEntry, AgentIdentity, AgentRole, ConnectorSettings, McpServerConfig, SingleAgentRole } from "./types.js";
 
+export { AGENT_ROLES } from "./types.js";
+
 export type ResolvedAgent = {
     readonly id: string;
     readonly name: string;
@@ -31,7 +33,8 @@ export type CatalogGapReason =
     | "cannot_disable"
     | "scriptable_needs_no_approval"
     | "approval_needs_a_person"
-    | "role_agent_unavailable";
+    | "role_agent_unavailable"
+    | "stdio_refused";
 
 export type CatalogGap = {
     readonly reason: CatalogGapReason;
@@ -114,7 +117,12 @@ function withoutDisabledConnectors(agent: ResolvedAgent, disabled: ReadonlySet<s
     return { ...agent, attachments: { ...agent.attachments, connectors: agent.attachments.connectors.filter((id) => !disabled.has(id)) } };
 }
 
-export async function resolveCatalog(catalog: AgentCatalog): Promise<ResolvedCatalog> {
+/** What the host permits. A host that runs the code of many tenants refuses a local (`stdio`) MCP server. */
+export type ResolveOptions = {
+    readonly stdio?: "allow" | "refuse";
+};
+
+export async function resolveCatalog(catalog: AgentCatalog, options: ResolveOptions = {}): Promise<ResolvedCatalog> {
     const [entries, servers, settings, skills, assignments] = await Promise.all([
         catalog.agents(),
         catalog.mcpServers(),
@@ -126,6 +134,10 @@ export async function resolveCatalog(catalog: AgentCatalog): Promise<ResolvedCat
 
     const mcpServers = new Map<string, McpServerConfig>();
     for (const server of servers) {
+        if (options.stdio === "refuse" && server.transport.kind === "stdio") {
+            gaps.push({ reason: "stdio_refused", subject: server.name });
+            continue;
+        }
         if (server.scriptable && server.approval === "always") {
             gaps.push({ reason: "scriptable_needs_no_approval", subject: server.name });
             mcpServers.set(server.name, { ...server, scriptable: false });
@@ -196,8 +208,6 @@ export async function resolveCatalog(catalog: AgentCatalog): Promise<ResolvedCat
 }
 
 export const SINGLE_AGENT_ROLES: readonly SingleAgentRole[] = ["chat", "planner", "profiler", "run", "analogy", "reporter"];
-
-export const AGENT_ROLES: readonly AgentRole[] = ["chat", "planner", "executor", "profiler", "run", "analogy", "reporter"];
 
 /**
  * The active agent of each role that one agent fills: the agent that the host chose, when it is on and has that role,

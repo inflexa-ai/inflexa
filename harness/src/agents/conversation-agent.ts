@@ -45,10 +45,13 @@ import { composeSystemPrompt } from "./system-prompt.js";
 
 import type { KnowledgeClient } from "../tools/knowledge/index.js";
 import { plannerCatalogOf } from "./sandbox-catalog.js";
-import { mcpFailureNotice, requiredRoleSetup, type CatalogServices } from "../catalog/equip.js";
-import { agentOfRole, resolveCatalog } from "../catalog/resolve.js";
+import { catalogOf, mcpFailureNotice, requiredRoleSetup, resolveOwned, type CatalogServices } from "../catalog/equip.js";
+import { ownerOf } from "../catalog/owner.js";
+import type { CatalogEditor } from "../catalog/editor.js";
+import { createCustomizationTools } from "../tools/customization.js";
+import { agentOfRole } from "../catalog/resolve.js";
 import { createSkillTools } from "../tools/sandbox/skills.js";
-import type { TurnAgent } from "./turn-agent.js";
+import type { TurnAgent, TurnScope } from "./turn-agent.js";
 
 // Dependency-bearing tool factories.
 import { createAnalogyRole, createInspectDataProfileTool, createInspectRunTool, createPlannerRole } from "../tools/research/index.js";
@@ -125,6 +128,8 @@ export type ConversationAgentDeps = EnvironmentStorePaths & {
      * executors of `execute_analysis`, and whether the analogy reasoner is on.
      */
     readonly services: CatalogServices;
+    /** The customization of the host. With an editor and a policy that permits it, the agent gets the customization tools. */
+    readonly customization?: { readonly editor: CatalogEditor };
     /** The LLM seam every loop-driving tool runs its sub-agent on. */
     readonly provider: ChatProvider;
     /**
@@ -328,9 +333,18 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
         logger: deps.logger,
     };
 
-    const forTurn = async (): Promise<AgentDefinition> => {
-        const resolved = await resolveCatalog(services.catalog);
-        const { agent: chat, equipment } = await requiredRoleSetup(services, resolved, "chat");
+    const forTurn = async (turn: TurnScope): Promise<AgentDefinition> => {
+        // The chat and the analogy agent come from the catalog of the thread owner. The executors that an ad hoc run can
+        // take come from the catalog of the analysis, because a run belongs to the analysis.
+        const personal = catalogOf(services, ownerOf("chat", turn), turn.session);
+        const analysis = catalogOf(services, ownerOf("executor", turn), turn.session);
+        const [resolved, resolvedAnalysis] = await Promise.all([resolveOwned(personal), resolveOwned(analysis)]);
+        const { agent: chat, equipment } = await requiredRoleSetup(services, personal, resolved, "chat");
+        const editor = deps.customization?.editor;
+        const customizationTools =
+            editor !== undefined && (await personal.catalog.policy()).selfCustomization
+                ? createCustomizationTools({ editor, catalogs: services.catalogs, workspaceFs, userId: turn.userId, analysisId: turn.analysisId })
+                : [];
         const analogyOn = agentOfRole(resolved, "analogy") !== undefined;
         // The agents of this conversation: a new one with `start_agent`, and a message to one with `send_to_agent`.
         const agentTools = createAgentTools({
@@ -383,7 +397,7 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
             ...agentTools,
             // The run agent asks the person. The chat helps on request with a suggestion that the person sends.
             ...(deps.instances === undefined ? [] : [createSuggestAnswerTool({ pool })]),
-            createExecuteAnalysisTool(executeAnalysisDeps, plannerCatalogOf(resolved)),
+            createExecuteAnalysisTool(executeAnalysisDeps, plannerCatalogOf(resolvedAnalysis)),
             // The one report path. The tool starts a report thread as a child of the
             // conversation, and the user composes the report there with the Report
             // Builder.
@@ -418,6 +432,7 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
             createUpdateWorkingMemoryTool(workingMemory, pool),
             ...Object.values(createSkillTools({ store: equipment.skillStore, skills: equipment.skills })),
             ...equipment.mcp.direct,
+            ...customizationTools,
             // Host-contributed tools ride the same context and dispatch path as the
             // built-ins; appended last so the built-in roster order stays fixed.
             ...(hostTools ?? []),

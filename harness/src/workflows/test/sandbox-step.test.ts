@@ -1,3 +1,4 @@
+import { singleCatalog } from "../../catalog/owner.js";
 // oxlint-disable-next-line eslint-js/no-restricted-syntax -- the ISO instant shape of a recorded activity timestamp
 const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T.*Z$/;
 
@@ -101,7 +102,7 @@ describe("createLineageCollector", () => {
 
         expect(declared.admissible).toBe(true);
         if (!declared.admissible) throw new Error("unreachable");
-        expect(declared.context).toEqual({ source: "upstream", stepId: "T1S1", runId: RUN });
+        expect(declared.context).toEqual({ source: "artifact", stepId: "T1S1", runId: RUN });
         expect(sibling.admissible).toBe(false);
     });
 });
@@ -150,7 +151,15 @@ async function mockDbos(): Promise<void> {
         isInWorkflow: dbos.DBOS.isInWorkflow.bind(dbos.DBOS),
         recv: dbos.DBOS.recv.bind(dbos.DBOS),
         randomUUID: dbos.DBOS.randomUUID.bind(dbos.DBOS),
+        patch: dbos.DBOS.patch.bind(dbos.DBOS),
     };
+
+    // A step that started after each patch of the body takes each new path.
+    Reflect.set(
+        dbos.DBOS,
+        "patch",
+        mock(() => Promise.resolve(true)),
+    );
 
     // The body runs outside a workflow, thus the loop calls the model and each tool directly.
     Reflect.set(
@@ -321,7 +330,8 @@ function usageStepInput(): SandboxStepInput {
 /** A catalog that holds the step agent as a custom executor. The step agent gets `tools` as direct tools. */
 function stepServices(tools: readonly Tool[] = [], prompt = STEP_AGENT_PROMPT): CatalogServices {
     return {
-        catalog: createInMemoryCatalog({
+        catalogs: singleCatalog(
+            createInMemoryCatalog({
             agents: [
                 {
                     kind: "custom",
@@ -339,7 +349,7 @@ function stepServices(tools: readonly Tool[] = [], prompt = STEP_AGENT_PROMPT): 
                 },
             ],
             mcpServers: [{ name: TEST_TOOLS_SERVER, transport: { kind: "stdio", command: "unused", args: [], env: {} }, approval: "never", scriptable: false }],
-        }),
+        })),
         connectorBase: {},
         mcp: { toolsFor: () => Promise.resolve({ direct: tools, script: [], unavailable: [] }) },
     };

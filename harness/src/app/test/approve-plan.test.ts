@@ -1,3 +1,4 @@
+import { singleCatalog } from "../../catalog/owner.js";
 // oxlint-disable-next-line eslint-js/no-restricted-syntax -- the assertion is about formatted date and clock text, whose shape is a pattern
 const DATE_OR_CLOCK_TEXT = /\d{4}-\d{2}-\d{2}|\d{2}:\d{2}/;
 
@@ -101,7 +102,7 @@ function depsOf(d: ReturnType<typeof doubles>, over: Partial<ApprovePlanDeps> = 
         runAuthorizer: d.runAuthorizer,
         runLauncher: d.runLauncher,
         provenance: d.provenance,
-        services: { catalog: createInMemoryCatalog(), connectorBase: {} },
+        services: { catalogs: singleCatalog(createInMemoryCatalog()), connectorBase: {} },
         ...over,
     };
 }

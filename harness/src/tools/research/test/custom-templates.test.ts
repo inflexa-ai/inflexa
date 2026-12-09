@@ -113,6 +113,12 @@ describe("validateCustomTemplates and pinCustomTemplates", () => {
         await pinCustomTemplates(planWith("custom/lab-de@2"), catalog);
         expect(catalog.pinned.has("lab-de@2")).toBe(true);
     });
+
+    it("accepts a plan of a catalog with no pin, because its published versions never change", async () => {
+        const { pin: _pin, ...immutable } = createInMemoryTemplateCatalog([makeTemplate("lab-de", "DE")]);
+        expect(await validateCustomTemplates(planWith("custom/lab-de@2"), immutable)).toEqual([]);
+        await pinCustomTemplates(planWith("custom/lab-de@2"), immutable);
+    });
 });
 
 describe("SkeletonStep method identity", () => {

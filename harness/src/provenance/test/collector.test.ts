@@ -81,22 +81,26 @@ describe("classifyReadPath", () => {
         return result.context;
     }
 
-    test("data and dataprofile reads classify as data with no step or run", () => {
-        expect(contextOf(classifyReadPath("data/inputs/Lab/counts.csv", OWN_STEP, OWN_RUN, DEPS))).toEqual({ source: "data" });
-        expect(contextOf(classifyReadPath("dataprofile/summary.json", OWN_STEP, OWN_RUN, DEPS))).toEqual({ source: "data" });
+    test("a read under imports classifies as artifact with no step or run", () => {
+        expect(contextOf(classifyReadPath("imports/github/acme/pipelines@0a1b2c/rnaseq/de.R", OWN_STEP, OWN_RUN, DEPS))).toEqual({ source: "artifact" });
     });
 
-    test("the step's own tree classifies as artifacts", () => {
+    test("data and dataprofile reads classify as input with no step or run", () => {
+        expect(contextOf(classifyReadPath("data/inputs/Lab/counts.csv", OWN_STEP, OWN_RUN, DEPS))).toEqual({ source: "input" });
+        expect(contextOf(classifyReadPath("dataprofile/summary.json", OWN_STEP, OWN_RUN, DEPS))).toEqual({ source: "input" });
+    });
+
+    test("the step's own tree classifies as own", () => {
         expect(contextOf(classifyReadPath(`runs/${OWN_RUN}/${OWN_STEP}/output/results.csv`, OWN_STEP, OWN_RUN, DEPS))).toEqual({
-            source: "artifacts",
+            source: "own",
             stepId: OWN_STEP,
             runId: OWN_RUN,
         });
     });
 
-    test("a declared dependency classifies as upstream", () => {
+    test("a declared dependency classifies as artifact", () => {
         expect(contextOf(classifyReadPath(`runs/${OWN_RUN}/qc/output/qc.csv`, OWN_STEP, OWN_RUN, DEPS))).toEqual({
-            source: "upstream",
+            source: "artifact",
             stepId: "qc",
             runId: OWN_RUN,
         });
@@ -109,7 +113,7 @@ describe("classifyReadPath", () => {
         // same-run edge would silently become a refusal.
         const result = classifyReadPath(`runs/${OWN_RUN}/qc/logs/run.log`, OWN_STEP, OWN_RUN, DEPS);
         expect(result.admissible).toBe(true);
-        expect(contextOf(result).source).toBe("upstream");
+        expect(contextOf(result).source).toBe("artifact");
     });
 
     test("an undeclared same-run sibling is refused and names the producing step", () => {
@@ -130,8 +134,8 @@ describe("classifyReadPath", () => {
         // are ordinary reads. Deciding them off the segment rather than a
         // `runs/{runId}/{id}/` prefix is what keeps a step from refusing an edge
         // to itself, or to a dependency it did declare, on every `ls`.
-        expect(contextOf(classifyReadPath(`runs/${OWN_RUN}/${OWN_STEP}`, OWN_STEP, OWN_RUN, DEPS)).source).toBe("artifacts");
-        expect(contextOf(classifyReadPath(`runs/${OWN_RUN}/qc`, OWN_STEP, OWN_RUN, DEPS)).source).toBe("upstream");
+        expect(contextOf(classifyReadPath(`runs/${OWN_RUN}/${OWN_STEP}`, OWN_STEP, OWN_RUN, DEPS)).source).toBe("own");
+        expect(contextOf(classifyReadPath(`runs/${OWN_RUN}/qc`, OWN_STEP, OWN_RUN, DEPS)).source).toBe("artifact");
         expect(classifyReadPath(`runs/${OWN_RUN}/norm`, OWN_STEP, OWN_RUN, DEPS).admissible).toBe(false);
     });
 
@@ -144,16 +148,16 @@ describe("classifyReadPath", () => {
         expect(result.refStepId).toBe("qc2");
     });
 
-    test("another run's step classifies as prior via path extraction", () => {
+    test("another run's step classifies as artifact via path extraction", () => {
         expect(contextOf(classifyReadPath("runs/run-001/de/output/prior.csv", OWN_STEP, OWN_RUN, DEPS))).toEqual({
-            source: "prior",
+            source: "artifact",
             stepId: "de",
             runId: "run-001",
         });
     });
 
-    test("an unrecognized path falls back to data", () => {
-        expect(contextOf(classifyReadPath("reports/r1/index.html", OWN_STEP, OWN_RUN, DEPS))).toEqual({ source: "data" });
+    test("an unrecognized path falls back to input", () => {
+        expect(contextOf(classifyReadPath("reports/r1/index.html", OWN_STEP, OWN_RUN, DEPS))).toEqual({ source: "input" });
     });
 });
 
@@ -165,7 +169,7 @@ describe("ProvenanceCollector.trackInputAccess without an explicit context", () 
 
         if (ref === null) throw new Error("expected a declared dependency to be tracked");
         expect(collector.getTrackedInputs()).toHaveLength(1);
-        expect(ref.source).toBe("upstream");
+        expect(ref.source).toBe("artifact");
     });
 
     test("a read with content gives the ref its hash and its size", () => {
@@ -173,7 +177,7 @@ describe("ProvenanceCollector.trackInputAccess without an explicit context", () 
 
         const ref = collector.trackInputAccess("/a1", "data/inputs/f1/seqs.fasta", { hash: `sha256:${"a".repeat(64)}`, size: 9 });
 
-        expect(ref).toMatchObject({ hash: `sha256:${"a".repeat(64)}`, size: 9, source: "data" });
+        expect(ref).toMatchObject({ hash: `sha256:${"a".repeat(64)}`, size: 9, source: "input" });
     });
 
     test("tracks nothing when the path classifies as inadmissible", () => {
@@ -239,7 +243,7 @@ describe("ProvenanceCollector versions of a step file", () => {
 
     test("a command read of a step file names the hash of the version on disk when the command ran", () => {
         const collector = new ProvenanceCollector({ stepId: STEP, runId: RUN });
-        const read = { path: `/an-1/${STEP_PREFIX}work/qc.R`, hash: "", source: "artifacts" as const, stepId: STEP, runId: RUN };
+        const read = { path: `/an-1/${STEP_PREFIX}work/qc.R`, hash: "", source: "own" as const, stepId: STEP, runId: RUN };
 
         collector.recordFileToolWrite({
             path: `${STEP_PREFIX}work/qc.R`,

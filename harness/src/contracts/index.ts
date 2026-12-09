@@ -44,6 +44,8 @@ export type {
     ReportRenderedPart,
     CompactionPart,
     PauseCause,
+    CredentialTarget,
+    CredentialOwnerLevel,
     PauseWaiter,
     PauseEnd,
     WorkKind,

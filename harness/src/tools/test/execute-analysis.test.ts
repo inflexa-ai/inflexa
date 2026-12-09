@@ -1,3 +1,5 @@
+import { RunSetupSnapshotSchema } from "../../catalog/snapshot.js";
+import { singleCatalog } from "../../catalog/owner.js";
 /**
  * execute_analysis tool — unit-level coverage for the validation gate and the
  * dedup recovery contract. The Postgres-testcontainer end-to-end coverage
@@ -78,13 +80,14 @@ import { resolveCatalog } from "../../catalog/resolve.js";
 import type { AgentCatalog } from "../../catalog/types.js";
 
 /** The catalog services over a catalog that holds the built-in agents only. */
-const SERVICES: CatalogServices = { catalog: createInMemoryCatalog(), connectorBase: {} };
+const BUILTIN_CATALOG = createInMemoryCatalog();
+const SERVICES: CatalogServices = { catalogs: singleCatalog(BUILTIN_CATALOG), connectorBase: {} };
 
 async function executorsOf(catalog: AgentCatalog): Promise<readonly PlannerAgentMeta[]> {
     return plannerCatalogOf(await resolveCatalog(catalog));
 }
 
-const EXECUTORS = await executorsOf(SERVICES.catalog);
+const EXECUTORS = await executorsOf(BUILTIN_CATALOG);
 
 /** A catalog with one custom executor beside the built-in agents, and the drug analyst turned off. */
 const CUSTOM_CATALOG = createInMemoryCatalog({
@@ -736,7 +739,7 @@ describe("the input of execute_analysis", () => {
         const custom = executeAnalysisTool(
             {
                 pool: statefulAdHocPool().pool,
-                services: { catalog: CUSTOM_CATALOG, connectorBase: {} },
+                services: { catalogs: singleCatalog(CUSTOM_CATALOG), connectorBase: {} },
                 runAuthorizer: throwingAuthorizer,
                 runLauncher: fakeLauncher().launcher,
                 executeAnalysisWorkflow: () => Promise.reject(new Error("should not be called")),
@@ -1349,7 +1352,7 @@ describe("the launch of a stored plan, over a real database", () => {
             });
 
             const refusal = (
-                await launchPlanRun(deps({ services: { catalog: CUSTOM_CATALOG, connectorBase: {} }, runAuthorizer: throwingAuthorizer }), {
+                await launchPlanRun(deps({ services: { catalogs: singleCatalog(CUSTOM_CATALOG), connectorBase: {} }, runAuthorizer: throwingAuthorizer }), {
                     session: session(),
                     planId: PLAN_ID,
                 })
@@ -1371,7 +1374,7 @@ describe("the launch of a stored plan, over a real database", () => {
             const { launcher, inputs } = fakeLauncher();
 
             (
-                await launchPlanRun(deps({ services: { catalog: CUSTOM_CATALOG, connectorBase: {} }, runLauncher: launcher }), {
+                await launchPlanRun(deps({ services: { catalogs: singleCatalog(CUSTOM_CATALOG), connectorBase: {} }, runLauncher: launcher }), {
                     session: session(),
                     planId: PLAN_ID,
                 })
@@ -1380,6 +1383,10 @@ describe("the launch of a stored plan, over a real database", () => {
             expect(launchedInput(inputs[0]).agentByStepId).toEqual({ "step-a": "flow-cytometry" });
             const { agents } = z.object({ agents: z.record(z.string(), z.object({ id: z.string(), role: z.string(), prompt: z.string() })) }).parse(inputs[0]);
             expect(agents).toEqual({ "flow-cytometry": { id: "flow-cytometry", role: "executor", prompt: "You analyze flow cytometry data." } });
+            // The run keeps the setup of its launch: the agent of the step with its attachments, and the run agent.
+            const { setup } = z.object({ setup: RunSetupSnapshotSchema }).parse(inputs[0]);
+            expect(setup.agents["flow-cytometry"]?.identity.prompt).toBe("You analyze flow cytometry data.");
+            expect(setup.runAgent.identity.role).toBe("run");
         });
 
         it("refuses a plan that fails the schema as malformed, and a plan that fails the validation with its errors", async () => {

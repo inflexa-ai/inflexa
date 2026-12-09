@@ -1,4 +1,5 @@
 import type { TemplateContract } from "../tools/knowledge/client.js";
+import type { VersionRef } from "./types.js";
 
 export const CUSTOM_TEMPLATE_PREFIX = "custom/";
 
@@ -48,6 +49,10 @@ export type CustomTemplateSummary = {
     readonly realizes: readonly string[];
     readonly packages: readonly string[];
     readonly notes?: string;
+    /** The id of the version, from a host that keeps versions apart from the number. */
+    readonly versionId?: string;
+    /** The content hash of the version, from a host that gives one. */
+    readonly hash?: string;
 };
 
 export type CustomTemplateVersion = CustomTemplateSummary & {
@@ -57,14 +62,17 @@ export type CustomTemplateVersion = CustomTemplateSummary & {
     readonly files: Readonly<Record<string, string>>;
 };
 
+/**
+ * The custom templates of one owner. `get` with a `VersionRef` gives that version of `id@version`, and nothing when the
+ * host does not hold it. A host whose published versions never change gives no `pin`.
+ */
 export type TemplateCatalog = {
     readonly list: () => Promise<readonly CustomTemplateSummary[]>;
-    readonly get: (id: string, version: number) => Promise<CustomTemplateVersion | undefined>;
-    readonly pin: (id: string, version: number) => Promise<void>;
+    readonly get: (id: string, version: number, at?: VersionRef) => Promise<CustomTemplateVersion | undefined>;
+    readonly pin?: (id: string, version: number) => Promise<void>;
 };
 
 export const EMPTY_TEMPLATE_CATALOG: TemplateCatalog = {
     list: () => Promise.resolve([]),
     get: () => Promise.resolve(undefined),
-    pin: () => Promise.resolve(),
 };

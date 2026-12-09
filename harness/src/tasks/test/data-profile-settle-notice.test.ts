@@ -1,3 +1,4 @@
+import { singleCatalog } from "../../catalog/owner.js";
 /**
  * The settle notice of the data-profile deps, driven through the workflow body
  * against a real ledger (data-profile-observation spec): one call for each
@@ -93,7 +94,7 @@ describe("the settle notice of the data profile", () => {
                 suspend: () => okAsync(undefined),
                 renew: () => okAsync(undefined),
             },
-            services: { catalog: createInMemoryCatalog(), connectorBase: {} },
+            services: { catalogs: singleCatalog(createInMemoryCatalog()), connectorBase: {} },
             // The embedder is read only when the body indexes a profile, which no case here reaches.
             embedding: { dimensions: 3, embed: () => okAsync([]) },
             notifyDataProfileSettled,

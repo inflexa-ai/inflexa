@@ -10,6 +10,7 @@ export { assembleCoreRuntime } from "./runtime/assemble.js";
 export type {
     CoreRuntime,
     CoreRuntimeDeps,
+    McpRuntimeOptions,
     CoreSandboxDeps,
     CoreWorkflowDeps,
     RegisteredWorkflows,
@@ -86,19 +87,66 @@ export type { TurnAgent } from "./agents/turn-agent.js";
 export type {
     AgentAttachments,
     AgentCatalog,
+    AgentCatalogs,
     AgentEntry,
     AgentIdentity,
     AgentRole,
     BuiltinAgentId,
+    CatalogOwner,
+    CatalogPolicy,
+    CatalogSession,
     ConnectorSettings,
     CustomAgent,
+    McpAuth,
     McpServerConfig,
     McpTransportConfig,
     RoleAssignments,
     SingleAgentRole,
     SkillInfo,
     SkillStore,
+    VersionRef,
 } from "./catalog/types.js";
+export { ownerOf, singleCatalog } from "./catalog/owner.js";
+export type { OwnerScope } from "./catalog/owner.js";
+export { CredentialRefused, SignInRequired } from "./catalog/sign-in.js";
+export type { SignInNeed } from "./catalog/sign-in.js";
+// The write interface of the customization: the host realizes it, and the chat agent writes through it.
+export type {
+    CatalogEditor,
+    CatalogItemKind,
+    CatalogItemSummary,
+    CatalogTarget,
+    EditorDraft,
+    EditorRefusal,
+    EditorRefusalReason,
+    ItemRef,
+    ItemView,
+    McpServerDraft,
+    SetupChange,
+    SetupView,
+} from "./catalog/editor.js";
+// The shared import pipeline. `@inflexa-ai/harness/contracts/customization-import` gives the same module to a browser.
+export {
+    MAX_ITEM_FILE_BYTES,
+    MAX_ITEM_FILES,
+    agentGapMessage,
+    importRefusalMessage,
+    itemMetadataOf,
+    parseCustomizationItem,
+} from "./contracts/customization-import.js";
+export type { ImportDraft, ImportFiles, ImportGap, ImportInput, ImportItemKind, ImportRefusal, ItemMetadata } from "./contracts/customization-import.js";
+export {
+    agentIdOf,
+    checkAgentFile,
+    convertForeignAgent,
+    mcpServerNamesOf,
+    mcpServerOfToolName,
+    parseAgentFrontmatter,
+    renderAgentFile,
+    splitFrontmatter,
+    toolNamesOf,
+} from "./catalog/agent-files.js";
+export type { AgentFile, AgentFileGap, ImportedAgent, ImportError, KnownReferences, ParsedAgentFile } from "./catalog/agent-files.js";
 export { BUILTIN_AGENTS, BUILTIN_AGENT_IDS, DEFAULT_EXECUTOR_ID } from "./catalog/builtins.js";
 export type { BuiltinAgent } from "./catalog/builtins.js";
 export {
@@ -138,7 +186,12 @@ export { createInMemoryTemplateCatalog } from "./catalog/memory.js";
 export type { InMemoryTemplateCatalog } from "./catalog/memory.js";
 export type { ScannedSkill, SkillFrontmatterProblem, SkillRootProblem } from "./catalog/skill-files.js";
 export { CONNECTOR_IDS, describeConnectors } from "./connectors/registry.js";
-export type { ConnectorCategory, CredentialSlot } from "./connectors/registry.js";
+export { CONNECTOR_METADATA } from "./contracts/connectors.js";
+export { CLONE_GITHUB_REPO_TOOL_ID, DEFAULT_GITHUB_CLONE_LIMITS } from "./tools/research/clone-github-repo.js";
+export type { GithubCloneLimits } from "./tools/research/clone-github-repo.js";
+export { RunSetupSnapshotSchema, StepSetupSnapshotSchema, TemplateVersionChanged } from "./catalog/snapshot.js";
+export type { RunSetupSnapshot, StepSetupSnapshot } from "./catalog/snapshot.js";
+export type { ConnectorCategory, ConnectorLinks, ConnectorMetadata, CredentialSlot } from "./contracts/connectors.js";
 
 // Seam: run authorization.
 export { createLocalRunAuthorizer } from "./auth/local-run-authorizer.js";
@@ -544,6 +597,8 @@ export type {
     RunFailedPart,
     CompactionPart,
     PauseCause,
+    CredentialTarget,
+    CredentialOwnerLevel,
     PauseWaiter,
     PauseEnd,
     WorkKind,
@@ -860,8 +915,8 @@ export { pipeFoldedRunEvents } from "./execution/run-event-parts.js";
 // outside a run builds it with the same functions.
 export { buildProfilerAgent, buildStepAgent, createSandboxAgent } from "./agents/sandbox/index.js";
 export type { SandboxAgentDeps, SandboxAgentSpec, SandboxStepCoords } from "./agents/sandbox/index.js";
-export { requiredRoleSetup, roleSetupOf } from "./catalog/equip.js";
-export type { AgentEquipment, CatalogServices, McpAgentTools, McpServerFailure, McpToolSource, RoleSetup } from "./catalog/equip.js";
+export { catalogOf, requiredRoleSetup, roleSetupOf } from "./catalog/equip.js";
+export type { AgentEquipment, CatalogServices, McpAgentTools, McpServerFailure, McpToolSource, OwnedCatalog, RoleSetup } from "./catalog/equip.js";
 export { mcpFailureNotice } from "./catalog/equip.js";
 // The OAuth sign-in of an MCP server. The host stores the tokens and opens the browser; the harness runs the protocol.
 export { revokeMcpSignIn, signInToMcpServer } from "./mcp/oauth.js";

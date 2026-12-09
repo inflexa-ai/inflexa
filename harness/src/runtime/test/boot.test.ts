@@ -1,3 +1,4 @@
+import { singleCatalog } from "../../catalog/owner.js";
 import { describe, expect, it } from "bun:test";
 import { silentLogger } from "../../__tests__/setup/logger.js";
 import { Pool } from "pg";
@@ -23,7 +24,7 @@ function bootDeps(overrides: Partial<BootHarnessDeps>): BootHarnessDeps {
             conversation: conversationDeps(),
             workflows: constructionWorkflows(),
             sandbox: constructionSandbox(),
-            catalog: createInMemoryCatalog(),
+            catalogs: singleCatalog(createInMemoryCatalog()),
         },
         pool: explodingPool(() => {}),
         dbos: {

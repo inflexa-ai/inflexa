@@ -15,7 +15,7 @@ import { presentAt } from "../../lib/present.js";
 const MOUNT = "/a1";
 
 describe("feedExecFrame", () => {
-    test("data read + output write yields a command record with a data input + script", () => {
+    test("data read + output write yields a command record with an analysis input + script", () => {
         const collector = new ProvenanceCollector({ stepId: "tmm", runId: "run-001" });
         collector.setInputFileIdMap(new Map([["data/inputs/Lab/counts.csv", "uuid-1"]]));
 
@@ -43,10 +43,10 @@ describe("feedExecFrame", () => {
         expect(rec.producer.type).toBe("command");
         expect(rec.scriptPath).toBe("runs/run-001/tmm/scripts/tmm.py");
         expect(rec.inputs).toHaveLength(1);
-        expect(presentAt(rec.inputs, 0).source).toBe("data");
+        expect(presentAt(rec.inputs, 0).source).toBe("input");
         expect(presentAt(rec.inputs, 0).path).toBe("/a1/data/inputs/Lab/counts.csv");
 
-        const dataInputs = collector.getDataInputs();
+        const dataInputs = collector.getAnalysisInputs();
         expect(dataInputs).toHaveLength(1);
         expect(presentAt(dataInputs, 0).fileId).toBe("uuid-1");
     });
@@ -66,7 +66,7 @@ describe("feedExecFrame", () => {
         expect(presentAt(collector.getRecords(), 0).scriptPath).toBeNull();
     });
 
-    test("upstream read is classified by step metadata", () => {
+    test("a read of a dependency is classified by step metadata", () => {
         const collector = new ProvenanceCollector({
             stepId: "de",
             runId: "run-002",
@@ -88,7 +88,7 @@ describe("feedExecFrame", () => {
         });
 
         const rec = presentAt(collector.getRecords(), 0);
-        expect(presentAt(rec.inputs, 0).source).toBe("upstream");
+        expect(presentAt(rec.inputs, 0).source).toBe("artifact");
         expect(presentAt(rec.inputs, 0).stepId).toBe("qc");
         expect(presentAt(rec.inputs, 0).runId).toBe("run-002");
     });
@@ -137,7 +137,7 @@ describe("feedExecFrame", () => {
         const refs = collector.getTrackedInputs();
         expect(refs).toHaveLength(1);
         expect(presentAt(refs, 0).path).toBe("/a1/data/inputs/Lab/counts.csv");
-        expect(presentAt(refs, 0).source).toBe("data");
+        expect(presentAt(refs, 0).source).toBe("input");
     });
 
     test("missing frame degrades to no inputs without throwing", () => {
@@ -153,7 +153,7 @@ describe("feedExecFrame", () => {
         ).not.toThrow();
         // No writes in the frame → no output records, and no inputs tracked.
         expect(collector.getRecords()).toHaveLength(0);
-        expect(collector.getDataInputs()).toHaveLength(0);
+        expect(collector.getAnalysisInputs()).toHaveLength(0);
     });
 
     test("disabled frame degrades to no inputs", () => {
@@ -166,7 +166,7 @@ describe("feedExecFrame", () => {
             durationMs: 10,
             provenance: { disabled: true, reads: [{ path: "/a1/data/x.csv", layers: [] }], writes: [], deletes: [] },
         });
-        expect(collector.getDataInputs()).toHaveLength(0);
+        expect(collector.getAnalysisInputs()).toHaveLength(0);
     });
 
     test("a disabled frame is reported, not silently emptied", () => {
@@ -362,7 +362,7 @@ describe("feedExecFrame — undeclared same-run siblings", () => {
 
         const inputs = presentAt(collector.getRecords(), 0).inputs;
         expect(inputs).toHaveLength(1);
-        expect(presentAt(inputs, 0).source).toBe("upstream");
+        expect(presentAt(inputs, 0).source).toBe("artifact");
         expect(presentAt(inputs, 0).stepId).toBe("qc");
         expect(presentAt(inputs, 0).path).toBe("/a1/runs/run-9/qc/output/qc.csv");
     });

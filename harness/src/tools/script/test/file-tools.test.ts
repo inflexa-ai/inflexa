@@ -109,7 +109,7 @@ describe("read_pdf", () => {
 
         expect(result).toMatchObject({ ok: true, value: 1 });
         expect(collector.getTrackedInputs().map(({ path, hash, size, source }) => ({ path, hash, size, source }))).toEqual([
-            { path: `/${ANALYSIS}/data/inputs/f1/paper.pdf`, hash: computeSha256(bytes), size: bytes.length, source: "data" },
+            { path: `/${ANALYSIS}/data/inputs/f1/paper.pdf`, hash: computeSha256(bytes), size: bytes.length, source: "input" },
         ]);
     });
 });

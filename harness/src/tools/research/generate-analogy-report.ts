@@ -8,8 +8,8 @@
  * request, then an `extraction-failed` envelope, so the frontend never renders raw prose.
  */
 
-import { requiredRoleSetup, type CatalogServices, type RoleSetup } from "../../catalog/equip.js";
-import { resolveCatalog } from "../../catalog/resolve.js";
+import { catalogOf, requiredRoleSetup, resolveOwned, type CatalogServices, type RoleSetup } from "../../catalog/equip.js";
+import { ownerOf } from "../../catalog/owner.js";
 import { createSkillTools } from "../sandbox/skills.js";
 import { errorMessageOf } from "../../lib/thrown.js";
 import { textOf } from "../../lib/unknown-text.js";
@@ -299,7 +299,9 @@ export function createAnalogyRole(deps: GenerateAnalogyReportDeps, registerSubAg
                           durably,
                           readInstance: async (threadId) => unwrapOrThrow(await readInstance(pool, threadId)),
                       });
-            const agent = analogyAgentOf(deps, await requiredRoleSetup(deps.services, await resolveCatalog(deps.services.catalog), "analogy"), turn?.tools);
+            // The analogy agent is personal: it reads the catalog of the person of the turn, the owner of the thread.
+            const owned = catalogOf(deps.services, ownerOf("analogy", { analysisId: ctx.session.scope.analysisId, userId: ctx.session.identity.user }), ctx.session);
+            const agent = analogyAgentOf(deps, await requiredRoleSetup(deps.services, owned, await resolveOwned(owned), "analogy"), turn?.tools);
             const history = turn?.history ?? [];
             const opening: readonly LoopMessage[] =
                 turn === undefined ? [{ role: "user", content: buildResearchPrompt(input) }] : turn.openingWith(buildResearchPrompt(input));

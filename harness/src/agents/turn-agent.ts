@@ -1,3 +1,4 @@
+import type { CatalogSession } from "../catalog/types.js";
 import type { AgentDefinition } from "../loop/types.js";
 
 /**
@@ -7,7 +8,15 @@ import type { AgentDefinition } from "../loop/types.js";
  */
 export type TurnAgent = {
     readonly id: string;
-    readonly forTurn: () => Promise<AgentDefinition>;
+    readonly forTurn: (turn: TurnScope) => Promise<AgentDefinition>;
+};
+
+/** The turn that builds an agent: its analysis, the owner of its thread, and its session. */
+export type TurnScope = {
+    readonly analysisId: string;
+    /** The owner of the thread. A chat turn reads the catalog of this person. */
+    readonly userId: string;
+    readonly session: CatalogSession;
 };
 
 /** A turn agent whose definition does not change: a test, or a thread type with no catalog attachments. */

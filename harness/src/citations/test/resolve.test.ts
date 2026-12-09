@@ -383,3 +383,27 @@ describe("CitationResolver canonical outcome fixtures", () => {
         expect(result.verdict).not.toBe("not_found");
     });
 });
+
+describe("the keys of a call", () => {
+    it("sends the NCBI key of each call, thus two owners with two keys share one resolver", async () => {
+        const urls: string[] = [];
+        const resolver = createCitationResolver(
+            { sources: { doi_registry: { enabled: false }, crossref: { enabled: false }, arxiv: { enabled: false }, semantic_scholar: { enabled: false } } },
+            {
+                fetch: fetchDouble((input) => {
+                    urls.push(input instanceof Request ? input.url : input.toString());
+                    return Promise.resolve(new Response("unavailable", { status: 503 }));
+                }),
+                sleep: () => Promise.resolve(),
+            },
+        );
+
+        await resolver.resolveOne({ citation: "PMID: 22745249" }, { keys: { ncbi: "k1" } });
+        await resolver.resolveOne({ citation: "PMID: 22745249" }, { keys: { ncbi: "k2" } });
+
+        const keys = urls.map((url) => new URL(url).searchParams.get("api_key"));
+        expect(keys).toContain("k1");
+        expect(keys).toContain("k2");
+        expect(keys.indexOf("k1")).toBeLessThan(keys.indexOf("k2"));
+    });
+});

@@ -485,12 +485,12 @@ describe("the person of the thread that a turn opens", () => {
         expect((await createThreadStore(pool).getThread("t-person"))._unsafeUnwrap()?.userId).toBe("u1");
     });
 
-    it("keeps the person of the thread when a turn of a second person opens on it", async () => {
+    it("refuses a turn of a second person, and keeps the person of the thread", async () => {
         await prepareChatTurn({ pool }, { analysisId: ANALYSIS_A, threadId: "t-two", userInput: "hello", userId: "u1" });
 
         const second = await prepareChatTurn({ pool }, { analysisId: ANALYSIS_A, threadId: "t-two", userInput: "and then", userId: "u2" });
 
-        expect(second.kind).toBe("ok");
+        expect(second.kind).toBe("not_thread_owner");
         expect((await createThreadStore(pool).getThread("t-two"))._unsafeUnwrap()?.userId).toBe("u1");
     });
 
@@ -1123,7 +1123,7 @@ describe("the run of a chat turn", () => {
         const model = scriptedModel([reply([text("drafted")], "stop", { inputTokens: 5, outputTokens: 1 })]);
         const { analysisId, threadId, userInput, ...run } = params({ session });
 
-        const opened = await openInProcessTurn(depsFor(agents, model, { usageRecorder }), { analysisId, threadId, userInput });
+        const opened = await openInProcessTurn(depsFor(agents, model, { usageRecorder }), { analysisId, threadId, userInput }, session);
         if (opened.kind !== "ready") throw new Error(`expected an open turn, got ${opened.kind}`);
         const result = await opened.run(run);
 
@@ -1135,15 +1135,48 @@ describe("the run of a chat turn", () => {
     it("refuses a thread of a different analysis at the open, before any row of the turn", async () => {
         (await createThreadStore(pool).createThread({ threadId: THREAD, analysisId: ANALYSIS_B, title: "Owned by B" }))._unsafeUnwrap();
 
-        const opened = await openInProcessTurn(depsFor(resolverFor(agentWith([echoTool()])), scriptedModel([])), {
-            analysisId: ANALYSIS_A,
-            threadId: THREAD,
-            userInput: "hi",
-        });
+        const { provenance: _provenance, ...session } = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS_A, threadId: THREAD } });
+        const opened = await openInProcessTurn(
+            depsFor(resolverFor(agentWith([echoTool()])), scriptedModel([])),
+            {
+                analysisId: ANALYSIS_A,
+                threadId: THREAD,
+                userInput: "hi",
+            },
+            session,
+        );
 
         expect(opened).toEqual({ kind: "not_found" });
         expect(await storedRows()).toEqual([]);
         expect(await turnRecords()).toEqual([]);
+    });
+
+    it("refuses a turn of a person who is not the owner of the thread, before any write", async () => {
+        (await createThreadStore(pool).createThread({ threadId: THREAD, analysisId: ANALYSIS_A, title: "Of u-owner", userId: "u-owner" }))._unsafeUnwrap();
+
+        const { provenance: _provenance, ...session } = makeSession({ user: "u-other", scope: { kind: "analysis", analysisId: ANALYSIS_A, threadId: THREAD } });
+        const opened = await openInProcessTurn(depsFor(resolverFor(agentWith([echoTool()])), scriptedModel([])), { analysisId: ANALYSIS_A, threadId: THREAD, userInput: "hi" }, session);
+
+        expect(opened).toEqual({ kind: "not_thread_owner" });
+        expect(await storedRows()).toEqual([]);
+        expect(await turnRecords()).toEqual([]);
+        expect((await createThreadStore(pool).getThread(THREAD))._unsafeUnwrap()?.userId).toBe("u-owner");
+    });
+
+    it("gives a thread with no owner the first person who opens a turn on it", async () => {
+        (await createThreadStore(pool).createThread({ threadId: THREAD, analysisId: ANALYSIS_A, title: "No owner" }))._unsafeUnwrap();
+        const deps = depsFor(resolverFor(agentWith([echoTool()])), scriptedModel([]));
+        const sessionOf = (user: string) => {
+            const { provenance: _provenance, ...session } = makeSession({ user, scope: { kind: "analysis", analysisId: ANALYSIS_A, threadId: THREAD } });
+            return session;
+        };
+
+        const first = await openInProcessTurn(deps, { analysisId: ANALYSIS_A, threadId: THREAD, userInput: "hi" }, sessionOf("u-first"));
+        const second = await openInProcessTurn(deps, { analysisId: ANALYSIS_A, threadId: THREAD, userInput: "hi" }, sessionOf("u-second"));
+
+        expect(first.kind).toBe("ready");
+        expect(second).toEqual({ kind: "not_thread_owner" });
+        expect((await createThreadStore(pool).getThread(THREAD))._unsafeUnwrap()?.userId).toBe("u-first");
     });
 
     it("gives not_found for a turn on a thread of a different analysis, and the thread does not change", async () => {

@@ -1,3 +1,4 @@
+import { singleCatalog } from "../../catalog/owner.js";
 /**
  * One assertion per shipped `describeCall`, on the exact string it produces.
  *
@@ -78,7 +79,7 @@ const notDrivenEmbedding: EmbeddingProvider = {
     embed: () => refuse("embedding.embed"),
 };
 
-const notDrivenServices: CatalogServices = { catalog: createInMemoryCatalog(), connectorBase: {} };
+const notDrivenServices: CatalogServices = { catalogs: singleCatalog(createInMemoryCatalog()), connectorBase: {} };
 
 const notDriven = (name: string) => (): never => {
     throw new Error(`describeCall reached AgentInstances.${name}`);

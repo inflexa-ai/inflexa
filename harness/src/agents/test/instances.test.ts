@@ -1,3 +1,4 @@
+import { singleCatalog } from "../../catalog/owner.js";
 /**
  * The planner as an agent instance of a thread: `start_agent` makes a numbered instance, `send_to_agent` continues
  * its history, the reports count their generations, a message answers a blocking ask, a progress coalesces, the sends
@@ -94,7 +95,7 @@ function plannerTools(script: readonly ScriptStep[], instances: AgentInstances, 
         {
             conversation: { provider: model.provider, model: "claude-test" },
             pool,
-            services: { catalog: createInMemoryCatalog(), connectorBase: {} },
+            services: { catalogs: singleCatalog(createInMemoryCatalog()), connectorBase: {} },
             workspace: { workspaceFs: makeFakeWorkspaceFs(), pool, resolveWorkspaceRoot: () => Promise.resolve("/workspace") },
             instances,
         },

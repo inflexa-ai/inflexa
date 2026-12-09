@@ -44,7 +44,9 @@ import { deliverNotice } from "../lib/hooks.js";
 import type { Logger } from "../lib/logger.js";
 import type { UsageRecorder } from "../billing/usage-recorder.js";
 import { buildStepAgent, stepAgentIdentity, type SandboxAgentDeps } from "../agents/sandbox/index.js";
-import type { CatalogServices } from "../catalog/equip.js";
+import { catalogOf, type CatalogServices, type OwnedCatalog } from "../catalog/equip.js";
+import { ownerOf } from "../catalog/owner.js";
+import type { StepSetupSnapshot } from "../catalog/snapshot.js";
 import type { AgentIdentity } from "../catalog/types.js";
 import { unwrapOrThrow } from "../lib/result.js";
 import type { AgentDefinition, EmitFn, LoopMessage } from "../loop/types.js";
@@ -98,7 +100,12 @@ import { createFileMetadataCell, SUBMIT_FILE_METADATA_TOOL_ID, type FileMetadata
 import { hasSuccessfulTemplateRun, RUN_TEMPLATE_TOOL_ID, type StepTemplate } from "../tools/knowledge/run-template.js";
 import type { AskGateway } from "../tools/approval/gateway.js";
 import { workflowApproval } from "../tools/approval/workflow-approval.js";
-import { pauseAtGate, workPause } from "./pause.js";
+import { buildPausing, pauseAtGate, workPause } from "./pause.js";
+
+/** The catalog of the analysis of a step, read under the session of its run. */
+function stepCatalogOf(deps: Pick<SandboxStepDeps, "services">, input: Pick<SandboxStepInput, "analysisId" | "runId" | "runSession">): OwnedCatalog {
+    return catalogOf(deps.services, ownerOf("executor", { analysisId: input.analysisId, runId: input.runId }), input.runSession);
+}
 
 // ── Workflow input/output shapes ─────────────────────────────────────
 
@@ -117,6 +124,11 @@ export type SandboxStepInput = {
      * before identities existed recovers without it and runs on the agent of the catalog.
      */
     readonly agent?: AgentIdentity;
+    /**
+     * The part of the setup of the run that the agent of the step builds from: its attachments, and the versions of
+     * its skills and templates. Absent for a step of a run that started before the snapshot.
+     */
+    readonly setup?: StepSetupSnapshot;
     /**
      * Step ids this step declared as dependencies. Load-bearing for lineage:
      * classification admits a same-run sibling edge only on declaration, so a
@@ -423,7 +435,7 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
     // and child_workflow_id (cortex_step_executions.child_workflow_id).
     await DBOS.runStep(
         async () => {
-            const identity = await stepAgentIdentity(deps.services, input.agentId, input.agent);
+            const identity = await stepAgentIdentity(stepCatalogOf(deps, input), input.agentId, input.agent);
             unwrapOrThrow(
                 await insertStepExecution(deps.pool, {
                     runId: input.runId,
@@ -513,25 +525,27 @@ export async function runSandboxStepBody(input: SandboxStepInput, deps: SandboxS
 
     // (3) runLoop — the harness loop, each call a durable step.
     const fileMetadata = createFileMetadataCell();
-    const agent = await buildStepAgent(
-        deps.services,
-        {
-            ...deps.agentDeps,
-            lineageCollector,
-            stepTools: await stepToolsOf(deps, input, stepInstance, childWorkflowId),
-            fileMetadata,
-            toolOutputStore: deps.toolOutputStore,
-            step: {
-                lease,
-                workspaceRoot: await deps.resolveWorkspaceRoot(input.analysisId),
-                analysisId: input.analysisId,
-                allowedWritePrefix: writePrefix,
-                template: input.template,
-            },
+    const stepAgentDeps: SandboxAgentDeps = {
+        ...deps.agentDeps,
+        lineageCollector,
+        stepTools: await stepToolsOf(deps, input, stepInstance, childWorkflowId),
+        fileMetadata,
+        toolOutputStore: deps.toolOutputStore,
+        step: {
+            lease,
+            workspaceRoot: await deps.resolveWorkspaceRoot(input.analysisId),
+            analysisId: input.analysisId,
+            allowedWritePrefix: writePrefix,
+            template: input.template,
         },
-        input.agentId,
-        input.agent,
-    );
+    };
+    // A step has no person: an attached credential that needs a sign-in pauses the step, and a resume builds again.
+    const agent = await buildPausing({
+        pause: pause.afterFailure,
+        owner: "project",
+        pauseOnSignIn: true,
+        build: () => buildStepAgent(deps.services, stepCatalogOf(deps, input), stepAgentDeps, input.agentId, input.agent, input.setup),
+    });
 
     const declared = withRunScript(agent).tools;
 

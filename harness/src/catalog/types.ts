@@ -3,11 +3,14 @@
  * and credentials. The harness owns these types and never reads a file or a database of the host.
  */
 
-import type { OAuthClientProvider } from "@modelcontextprotocol/client";
+import type { AuthProvider, OAuthClientProvider } from "@modelcontextprotocol/client";
 
+import type { AuthContext, Identity, Scope } from "../auth/types.js";
 import type { TemplateCatalog } from "./templates.js";
 
 export type AgentRole = "chat" | "planner" | "executor" | "profiler" | "run" | "analogy" | "reporter";
+
+export const AGENT_ROLES: readonly AgentRole[] = ["chat", "planner", "executor", "profiler", "run", "analogy", "reporter"];
 
 /** A role that one agent fills at a time. The executors are many, and a plan chooses one for each step. */
 export type SingleAgentRole = Exclude<AgentRole, "executor">;
@@ -47,9 +50,15 @@ export type AgentEntry =
       }
     | { readonly kind: "custom"; readonly enabled: boolean; readonly definition: CustomAgent };
 
+/**
+ * The auth of an HTTP server. An `AuthProvider` gives the current access token of the host and runs no flow. An
+ * `OAuthClientProvider` lets the SDK refresh and sign in, for a host that owns a browser.
+ */
+export type McpAuth = AuthProvider | OAuthClientProvider;
+
 export type McpTransportConfig =
     | { readonly kind: "stdio"; readonly command: string; readonly args: readonly string[]; readonly env: Readonly<Record<string, string>> }
-    | { readonly kind: "http"; readonly url: string; readonly headers: Readonly<Record<string, string>>; readonly auth?: OAuthClientProvider };
+    | { readonly kind: "http"; readonly url: string; readonly headers: Readonly<Record<string, string>>; readonly auth?: McpAuth };
 
 /** An MCP server, with each credential reference already resolved by the host. */
 export type McpServerConfig = {
@@ -68,6 +77,8 @@ export type ConnectorSettings = {
     readonly endpoint?: string;
     /** The credential name of each slot. A slot with no name reads the credential of the same name. */
     readonly credentials?: Readonly<Record<string, string>>;
+    /** The tools of the connector that the host turns off, by tool id. The other tools of the connector stay. */
+    readonly disabledTools?: readonly string[];
 };
 
 export type SkillInfo = {
@@ -80,17 +91,33 @@ export type SkillInfo = {
     readonly category?: string;
     /** `metadata.tags`. */
     readonly tags?: readonly string[];
+    /** The id of the current version, from a host that keeps versions. A run keeps it and reads that version again. */
+    readonly versionId?: string;
+    /** The content hash of the current version, from a host that gives one. */
+    readonly hash?: string;
 };
 
-/** A reader of skill files. The harness never takes a skills directory. */
+/** One version of a skill or a template, by its version id or by its content hash. */
+export type VersionRef = { readonly versionId?: string; readonly hash?: string };
+
+/**
+ * A reader of skill files. The harness never takes a skills directory. A read with a `VersionRef` gives that version,
+ * and nothing when the host does not hold it. A read with no `VersionRef` gives the current version.
+ */
 export type SkillStore = {
     readonly list: () => Promise<readonly SkillInfo[]>;
     /** The relative paths of the text files of a skill, with `/` separators. Empty for an unknown skill. */
-    readonly files: (skill: string) => Promise<readonly string[]>;
+    readonly files: (skill: string, at?: VersionRef) => Promise<readonly string[]>;
     /** The text of one file of a skill, or `undefined` when the skill or the file does not exist. */
-    readonly read: (skill: string, path: string) => Promise<string | undefined>;
+    readonly read: (skill: string, path: string, at?: VersionRef) => Promise<string | undefined>;
     /** The size of one file in bytes, or `undefined` when it does not exist. */
-    readonly size: (skill: string, path: string) => Promise<number | undefined>;
+    readonly size: (skill: string, path: string, at?: VersionRef) => Promise<number | undefined>;
+};
+
+/** The org policy that the catalog of an owner carries. */
+export type CatalogPolicy = {
+    /** The chat agent can change the setup of its owner through the customization tools. */
+    readonly selfCustomization: boolean;
 };
 
 export type AgentCatalog = {
@@ -102,6 +129,27 @@ export type AgentCatalog = {
     readonly roles: () => Promise<RoleAssignments>;
     /** The value of a credential, or `undefined` when the host has none. */
     readonly credential: (name: string) => Promise<string | undefined>;
+    readonly policy: () => Promise<CatalogPolicy>;
+};
+
+/**
+ * The owner of a catalog. The role of an agent selects it (`ownerOf`): the person of a chat, or the analysis of a
+ * plan and a run. A host maps the analysis to its project.
+ */
+export type CatalogOwner =
+    | { readonly kind: "user"; readonly userId: string; readonly analysisId: string }
+    | { readonly kind: "analysis"; readonly analysisId: string; readonly runId?: string };
+
+/** The session of the work that reads a catalog. A host calls its stores under its credential. */
+export type CatalogSession = {
+    readonly identity: Identity;
+    readonly scope: Scope;
+    readonly auth: AuthContext;
+};
+
+/** The catalogs of a host: one catalog for each owner. */
+export type AgentCatalogs = {
+    readonly for: (owner: CatalogOwner, session: CatalogSession) => AgentCatalog;
 };
 
 /** The identity of an agent that a workflow keeps in its input. */

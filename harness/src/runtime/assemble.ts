@@ -59,13 +59,14 @@ import { configureHostWorkers } from "../lib/host-workers.js";
 import type { ReferenceResolver } from "../report-model/reference-resolver.js";
 import { createReportVersionStore } from "../state/report-versions.js";
 import { createToolOutputStore } from "../state/tool-outputs.js";
-import { createTemplateRouter } from "../tools/knowledge/template-router.js";
 import type { ProvenanceSeam } from "../provenance/seam.js";
 import type { SyncSessionFile } from "../workspace/session-files.js";
 import { createAskGateway, type AskGateway } from "../tools/approval/gateway.js";
 import type { MakeSessionPagePublisher, ResolvePageAsset, ResolvePageUrl } from "../tools/report-session/index.js";
 import type { CatalogServices, McpServerFailure } from "../catalog/equip.js";
-import type { AgentCatalog } from "../catalog/types.js";
+import type { CatalogEditor } from "../catalog/editor.js";
+import type { GithubCloneLimits } from "../tools/research/clone-github-repo.js";
+import type { AgentCatalogs, CatalogOwner } from "../catalog/types.js";
 import type { TurnAgent } from "../agents/turn-agent.js";
 import { createMcpConnections } from "../mcp/connections.js";
 import type { WebSearchEngine } from "../tools/research/web-search.js";
@@ -169,12 +170,32 @@ export type ReportResolverScope = {
  */
 export type MakeReportReferenceResolver = (scope: ReportResolverScope) => Promise<ReferenceResolver>;
 
+export type McpRuntimeOptions = {
+    /** Absent: `allow`. */
+    readonly stdio?: "allow" | "refuse";
+    /** Absent: `DEFAULT_MCP_MAX_CONNECTIONS`. */
+    readonly maxConnections?: number;
+};
+
 export type CoreRuntimeDeps = {
     /**
-     * The agent catalog of the host: the agents, the skills, the connector settings, the MCP servers, and the
-     * credentials. The harness reads it when it uses it, thus a change reaches the next plan, run, or turn.
+     * The agent catalogs of the host: one catalog for each owner, with the agents, the skills, the templates, the
+     * connector settings, the MCP servers, and the credentials of that owner. The harness reads a catalog when it uses
+     * it, thus a change reaches the next plan, run, or turn.
      */
-    readonly catalog: AgentCatalog;
+    readonly catalogs: AgentCatalogs;
+    /**
+     * The MCP policy of the host. `stdio: "refuse"` drops each local (`stdio`) server with the gap `stdio_refused`, thus
+     * no tenant code runs in the process of the host. `maxConnections` bounds the idle connections of the pool.
+     */
+    readonly mcp?: McpRuntimeOptions;
+    /**
+     * The customization of the host. With an editor, the chat agent gets the customization tools, and they write
+     * through it. Absent, the chat agent has no customization tool.
+     */
+    readonly customization?: { readonly editor: CatalogEditor };
+    /** Lower limits of the GitHub clone than the defaults of the harness. */
+    readonly githubClone?: Partial<GithubCloneLimits>;
     readonly conversation: ConversationAssemblyDeps;
     readonly workflows: CoreWorkflowDeps;
     readonly sandbox: CoreSandboxDeps;
@@ -398,8 +419,8 @@ export type CoreRuntime = {
         /** Claim each thread whose items wait for a wake turn. Gives the count of the threads. */
         readonly wakeWaiting: () => Promise<number>;
     };
-    /** The last start failure of each MCP server, by name, for a host that shows the state of each server. */
-    readonly mcpServerFailures: () => ReadonlyMap<string, McpServerFailure>;
+    /** The last start failure of each MCP server of an owner, by name. Absent owner: the last failure of each name. */
+    readonly mcpServerFailures: (owner?: CatalogOwner) => ReadonlyMap<string, McpServerFailure>;
     /**
      * The runs of the runtime: the decisions of a run in their order, the open asks of the run agents of an analysis,
      * and the answer of a person to one of them. The first answer wins.
@@ -455,11 +476,23 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
 
     const toolOutputStore = createToolOutputStore(conversation.pool);
     // One view of the catalog for each agent of the runtime: the same connectors, credentials, and MCP servers.
-    const mcp = createMcpConnections({ logger: conversation.logger });
+    const mcp = createMcpConnections({ logger: conversation.logger, maxConnections: deps.mcp?.maxConnections });
     const services: CatalogServices = {
-        catalog: deps.catalog,
-        connectorBase: { citationResolver, toolOutputStore, webSearch: conversation.webSearch, logger: conversation.logger },
+        catalogs: deps.catalogs,
+        connectorBase: {
+            citationResolver,
+            toolOutputStore,
+            webSearch: conversation.webSearch,
+            logger: conversation.logger,
+            githubClone: {
+                resolveWorkspaceRoot: conversation.resolveWorkspaceRoot,
+                syncSessionFile: deps.syncSessionFile,
+                provenance: deps.provenance,
+                limits: deps.githubClone,
+            },
+        },
         mcp,
+        resolve: { stdio: deps.mcp?.stdio ?? "allow" },
     };
     const pauseRetryDelaysMs = deps.pauseRetryDelaysMs;
     // Each child of a sub-agent pauses with the work of its caller, thus a resume of the turn or of the run ends its wait.
@@ -505,16 +538,11 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
                   ...deps.referenceDownloads,
                   resolveRefStores: deps.referenceDownloads.resolveRefStores ?? deps.resolveRefStores,
               };
-    const sandboxTemplateSource =
-        deps.catalog.templates === undefined
-            ? wf.sandboxStep.agentDeps.templateSource
-            : createTemplateRouter({ knowledge: wf.sandboxStep.agentDeps.templateSource, custom: deps.catalog.templates });
     const sandboxStep = registerSandboxStep({
         ...wf.sandboxStep,
         agentDeps: {
             ...wf.sandboxStep.agentDeps,
             resolveRefStores: deps.resolveRefStores ?? wf.sandboxStep.agentDeps.resolveRefStores,
-            templateSource: sandboxTemplateSource,
             referenceDownloads,
         },
         askGateway,
@@ -527,14 +555,10 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         instances,
     });
     const executeAnalysisDeps = wf.buildExecuteAnalysis(sandboxStep);
-    const analysisTemplateSource =
-        deps.catalog.templates === undefined
-            ? executeAnalysisDeps.templateSource
-            : createTemplateRouter({ knowledge: executeAnalysisDeps.templateSource, custom: deps.catalog.templates });
     const executeAnalysis = registerExecuteAnalysis({
         runItems: { kinds: inboxKinds, wake },
         ...executeAnalysisDeps,
-        templateSource: analysisTemplateSource,
+        catalogs: deps.catalogs,
         workingMemory: createWorkingMemory(conversation.pool),
         pauseRetryDelaysMs,
     });
@@ -605,6 +629,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         usageRecorder,
         toolOutputStore,
         services,
+        customization: deps.customization,
         eyes,
         // The start tool passes it to the spawn, which emits the creation of a
         // report session. The same seam reaches the report agent below.
@@ -722,7 +747,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         closeSignals: async () => {
             await signalListener?.close();
         },
-        mcpServerFailures: () => mcp.failures(),
+        mcpServerFailures: (owner) => mcp.failures(owner),
         askGateway,
         chatTurns,
         work: createWork({

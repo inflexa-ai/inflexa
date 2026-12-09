@@ -1,3 +1,4 @@
+import { singleCatalog } from "../../catalog/owner.js";
 /**
  * Per-call usage records + finish rollups (the llm-usage-accounting capability).
  *
@@ -457,7 +458,7 @@ describe("runLoop usage — sub-agent runs", () => {
                     {
                         provider: childProvider,
                         model: "claude-test",
-                        services: { catalog: createInMemoryCatalog(), connectorBase: {} },
+                        services: { catalogs: singleCatalog(createInMemoryCatalog()), connectorBase: {} },
                         usageRecorder: recorder,
                     },
                     inProcessSubAgent,

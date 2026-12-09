@@ -21,9 +21,13 @@ function pubmedRecord(article: ArticleDetail): CitationRecord {
 }
 
 export function createPubmedCitationClient(options: PubmedCitationClientOptions = {}): CitationSourceClient {
-    const source = createPubmedSource(options);
+    const base = createPubmedSource(options);
+    // The key of a call belongs to the owner of the call. A source with a key is a set of closures, thus one for each
+    // call costs nothing, and the rate schedule of the options stays shared.
+    const sourceFor = (key: string | undefined): typeof base => (key === undefined ? base : createPubmedSource({ ...options, apiKey: key }));
 
     async function resolve(request: CitationSourceRequest, signal?: AbortSignal): Promise<CitationSourceOutcome> {
+        const source = sourceFor(request.keys?.ncbi);
         if (!request.plan.applicable) return sourceOutcome("pubmed", request.plan.operation, "not_applicable", 0, [], request.plan.reason);
         let requestCount = 0;
         let pmids: string[];
@@ -64,6 +68,7 @@ export function createPubmedCitationClient(options: PubmedCitationClientOptions 
     }
 
     async function resolveMany(requests: readonly CitationSourceRequest[], signal?: AbortSignal): Promise<CitationSourceOutcome[]> {
+        const source = sourceFor(requests[0]?.keys?.ncbi);
         const results: Array<CitationSourceOutcome | undefined> = Array.from({ length: requests.length });
         const exact = requests.flatMap((request, index) =>
             request.plan.applicable && request.plan.operation === "pubmed_exact" && request.normalized.identifiers.pmid !== undefined

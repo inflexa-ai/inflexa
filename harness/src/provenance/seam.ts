@@ -101,7 +101,7 @@ type BlockAct = {
  *
  * The union names one event for each act: the start of a session, the four block operations, the title,
  * the derivation, the preview, the record, the file write of a conversation turn, a script that read or wrote a
- * file, and the approval of a plan. Each event carries
+ * file, the approval of a plan, and the clone of a repository. Each event carries
  * the analysis and the thread, thus a consumer places it with no lookup. The title sits on the document,
  * thus the title event names no block.
  *
@@ -197,6 +197,29 @@ export type SessionProvenanceEvent =
           tools: readonly string[];
           /** The script ran to its end. A failed script keeps the files that it wrote before the failure. */
           ok: boolean;
+      }
+    | {
+          /**
+           * One clone of a repository, or of one directory of it, at one commit into `imports/`. Each copied file carries
+           * the hash of its exact bytes, thus a step that reads a copied file chains to the clone and the commit. The
+           * tool emits it after the files land, and a replay of the call emits it again with the same values.
+           */
+          type: "clone-repository";
+          analysisId: string;
+          /** The thread whose turn cloned. Absent when the scope carries none. */
+          threadId?: string;
+          /** The loop's tool-call id of the clone. */
+          invocationId: string;
+          /** The host of the repository, for example `github.com`. */
+          host: string;
+          /** The repository as `<owner>/<repo>`. */
+          repository: string;
+          /** The full commit SHA. */
+          commit: string;
+          /** The directory of the repository that the clone copied. Empty for the whole repository. */
+          directory: string;
+          /** Each copied file, analysis-root-relative. */
+          files: ReadonlyArray<{ path: string; hash: string; size: number }>;
       };
 
 /**

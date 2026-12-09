@@ -51,6 +51,8 @@ that an embedder faces:
 - `RunLauncher`/`createDbosRunLauncher`
 - the `Logger` seam and its realizations (`createConsoleLogger`,
   `createNoopLogger`, `defaultErrorFields`)
+- the agent catalogs: `AgentCatalogs` gives one `AgentCatalog` for each owner, and
+  the role of an agent selects the owner (`ownerOf`)
 - `defineTool`, and the types of the chat turns (`ChatTurns`, `CoreRuntime.chatTurns`)
 - the public types of the loop, the session, and the provider.
 
@@ -620,6 +622,7 @@ bind mount decouples the two.
 +-- reports/{reportId}/          # Report output
 +-- report-sessions/{threadId}/  # The page of a report session
 +-- conversation-sessions/{threadId}/  # The scripts of a conversation, and their derived files
++-- imports/github/<owner>/<repo>@<sha>/  # The copies of a clone (only the clone writes here)
 +-- .sandbox/decision-records/   # The host copy of each decision record, at the path of its copy in a step (no agent writes it)
 ```
 

@@ -1,3 +1,5 @@
+import { testTurnScope } from "../../catalog/memory.js";
+import { singleCatalog } from "../../catalog/owner.js";
 import { describe, test, expect } from "bun:test";
 import { collapseWhitespace } from "../../lib/text.js";
 import { join } from "node:path";
@@ -81,8 +83,8 @@ function buildAgent(toolOutputStore?: ToolOutputStore, catalog: AgentCatalog = c
         chrome: {},
         derivations: refuseDerivations,
         toolOutputStore,
-        services: { catalog, connectorBase: {} },
-    }).forTurn();
+        services: { catalogs: singleCatalog(catalog), connectorBase: {} },
+    }).forTurn(testTurnScope());
 }
 
 // The read surface toward the analysis. The roster roams the tree read-only.

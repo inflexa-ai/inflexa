@@ -31,7 +31,6 @@ function liveResolver(enabled: readonly CitationSource[]) {
         timeoutMs: 15_000,
         sources,
         crossref: { mailto: process.env.CROSSREF_MAILTO },
-        ncbiApiKey: process.env.NCBI_API_KEY,
     });
 }
 

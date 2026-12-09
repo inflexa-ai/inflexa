@@ -81,7 +81,10 @@ import { errorMessageOf } from "../lib/thrown.js";
 import { textOf } from "../lib/unknown-text.js";
 import { DBOS, type WorkflowHandle } from "@dbos-inc/dbos-sdk";
 import { DEFAULT_EXECUTOR_ID } from "../catalog/builtins.js";
-import type { AgentIdentity } from "../catalog/types.js";
+import { ownerOf } from "../catalog/owner.js";
+import { agentSnapshotOf, type RunSetupSnapshot, type StepSetupSnapshot } from "../catalog/snapshot.js";
+import type { AgentCatalogs, AgentIdentity } from "../catalog/types.js";
+import { createTemplateRouter } from "../tools/knowledge/template-router.js";
 import { isWorkflowCancellation } from "../runtime/dbos.js";
 import { err, ok, type Result, type ResultAsync } from "neverthrow";
 import { mkdir } from "node:fs/promises";
@@ -189,6 +192,12 @@ export type ExecuteAnalysisInput = {
      * catalog.
      */
     readonly agents?: Readonly<Record<string, AgentIdentity>>;
+    /**
+     * The setup of the run at its launch: the agents with their attachments, and the versions of their skills and
+     * templates. Each step and the run agent build from it. Absent for a run that started before the snapshot: its
+     * agents read the catalog of the analysis.
+     */
+    readonly setup?: RunSetupSnapshot;
     /**
      * Replay-stable run-level synthesis decision. Absent preserves the legacy
      * behavior for workflows persisted before this field existed.
@@ -315,6 +324,8 @@ export type ExecuteAnalysisDeps = {
      * contract was not retrieved.
      */
     readonly templateSource?: TemplateSource;
+    /** The catalogs of the host. A step reads the custom templates of the catalog of its analysis. */
+    readonly catalogs?: AgentCatalogs;
 
     /**
      * The provenance seam of the composition. The body reads its run emit member,
@@ -646,6 +657,7 @@ export function buildChildInput(args: {
         stepId,
         agentId: input.agentByStepId[stepId] ?? DEFAULT_EXECUTOR_ID,
         agent: input.agents?.[input.agentByStepId[stepId] ?? DEFAULT_EXECUTOR_ID],
+        setup: stepSetupOf(input, input.agentByStepId[stepId] ?? DEFAULT_EXECUTOR_ID),
         // Carried into the child because lineage classification admits a same-run
         // sibling edge only when the sibling was declared here — the scheduler's
         // ordering guarantee attaches to this list and nothing else. Read from the
@@ -711,6 +723,12 @@ export type StepPackage = {
  * A read failure throws (house rules): a swallowed error would be frozen into
  * the checkpointed seed and served to every replay of this step.
  */
+/** The part of the setup of the run that the agent of a step builds from. Absent for a run with no snapshot. */
+function stepSetupOf(input: Pick<ExecuteAnalysisInput, "setup">, agentId: string): StepSetupSnapshot | undefined {
+    const agent = input.setup?.agents[agentId];
+    return input.setup === undefined || agent === undefined ? undefined : agentSnapshotOf(input.setup, agent);
+}
+
 export async function gatherStepPackage(args: { input: ExecuteAnalysisInput; stepId: string; runId: string; deps: ExecuteAnalysisDeps }): Promise<StepPackage> {
     const { input, stepId, runId, deps } = args;
 
@@ -755,7 +773,11 @@ export async function gatherStepPackage(args: { input: ExecuteAnalysisInput; ste
 
     // Only a template step runs a template, thus only its seed carries the contract.
     const ref = stepTemplateOf(step);
-    const contract = isTemplateStep(step) ? await resolveTemplateContract(step, deps.templateSource) : { briefing: {} };
+    const templateSource = createTemplateRouter({
+        knowledge: deps.templateSource,
+        custom: deps.catalogs?.for(ownerOf("executor", { analysisId, runId }), input.runSession).templates,
+    });
+    const contract = isTemplateStep(step) ? await resolveTemplateContract(step, templateSource) : { briefing: {} };
 
     return {
         briefing: {

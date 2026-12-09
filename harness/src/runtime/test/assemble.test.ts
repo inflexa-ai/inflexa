@@ -1,3 +1,5 @@
+import { testTurnScope } from "../../catalog/memory.js";
+import { singleCatalog } from "../../catalog/owner.js";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import { inProcessSubAgent } from "../../loop/sub-agent.js";
 import { z } from "zod";
@@ -41,7 +43,7 @@ import { createInMemoryCatalog } from "../../catalog/memory.js";
 import type { CatalogServices } from "../../catalog/equip.js";
 import type { ThreadStore, ThreadType } from "../../memory/thread-store.js";
 
-const SERVICES: CatalogServices = { catalog: createInMemoryCatalog(), connectorBase: {} };
+const SERVICES: CatalogServices = { catalogs: singleCatalog(createInMemoryCatalog()), connectorBase: {} };
 
 // A fixed turn agent over a bare `AgentDefinition` stands in for the assembled conversation agent: the
 // resolver only ever hands back the object the registry holds, so its internals
@@ -269,7 +271,7 @@ function reportAgentOver(eyes: AcquireEyes | undefined, chrome: ChromeConfig, ro
         chrome,
         eyes,
         services: SERVICES,
-    }).forTurn();
+    }).forTurn(testTurnScope());
 }
 
 /** Look at the page of one thread through the eyes tool of a built agent. */
@@ -400,10 +402,10 @@ function conversationAgentOver(eyes: AcquireEyes | undefined, chrome: ChromeConf
         resolveWorkspaceRoot: (id: string) => Promise.resolve(join("/sessions", id)),
         runAuthorizer: createLocalRunAuthorizer(),
         runLauncher: refuseRunLauncher(),
-        services: { catalog: createInMemoryCatalog(), connectorBase: { citationResolver: unusedCitationResolver } },
+        services: { catalogs: singleCatalog(createInMemoryCatalog()), connectorBase: { citationResolver: unusedCitationResolver } },
         chrome,
         eyes,
-    }).forTurn();
+    }).forTurn(testTurnScope());
 }
 
 /**
@@ -527,7 +529,7 @@ describe("the tool output store of the composition", () => {
             conversation: conversationDeps(),
             workflows: constructionWorkflows(),
             sandbox: constructionSandbox(),
-            catalog: createInMemoryCatalog(),
+            catalogs: singleCatalog(createInMemoryCatalog()),
         };
     }
 
@@ -540,9 +542,32 @@ describe("the tool output store of the composition", () => {
             const runtime = assembleCoreRuntime(coreDeps());
 
             for (const type of ["conversation", "report"] as const) {
-                const agent = await runtime.agents.forThread(type)._unsafeUnwrap().forTurn();
+                const agent = await runtime.agents.forThread(type)._unsafeUnwrap().forTurn(testTurnScope());
                 expect(agent.tools.map((tool) => tool.id)).toContain("read_tool_output");
             }
+        } finally {
+            Reflect.set(dbos.DBOS, "registerWorkflow", register);
+        }
+    });
+});
+
+describe("the catalogs of the composition", () => {
+    it("reads no catalog and no credential at the assembly, thus a host needs no session at the boot", async () => {
+        const dbos = await import("@dbos-inc/dbos-sdk");
+        const register = dbos.DBOS.registerWorkflow.bind(dbos.DBOS);
+        Reflect.set(dbos.DBOS, "registerWorkflow", (workflow: unknown) => workflow);
+        try {
+            const runtime = assembleCoreRuntime({
+                conversation: conversationDeps(),
+                workflows: constructionWorkflows(),
+                sandbox: constructionSandbox(),
+                catalogs: {
+                    for: () => {
+                        throw new Error("the assembly read a catalog");
+                    },
+                },
+            });
+            expect(runtime.agents.forThread("conversation").isOk()).toBe(true);
         } finally {
             Reflect.set(dbos.DBOS, "registerWorkflow", register);
         }
@@ -555,7 +580,7 @@ describe("the chat turns of the composition", () => {
             conversation: conversationDeps(),
             workflows: constructionWorkflows(),
             sandbox: constructionSandbox(),
-            catalog: createInMemoryCatalog(),
+            catalogs: singleCatalog(createInMemoryCatalog()),
         };
     }
 
@@ -685,7 +710,7 @@ describe("the approval of the composition", () => {
             },
             workflows: constructionWorkflows(),
             sandbox: constructionSandbox(),
-            catalog: createInMemoryCatalog(),
+            catalogs: singleCatalog(createInMemoryCatalog()),
         };
         const dbos = await import("@dbos-inc/dbos-sdk");
         const register = dbos.DBOS.registerWorkflow.bind(dbos.DBOS);

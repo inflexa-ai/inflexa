@@ -34,10 +34,12 @@ function semanticRecord(paper: SemanticScholarPaper): CitationRecord {
 }
 
 export function createSemanticScholarCitationClient(options: SemanticScholarCitationClientOptions = {}): CitationSourceClient {
-    const source = createSemanticScholarSource(options);
+    const base = createSemanticScholarSource(options);
+    const sourceFor = (key: string | undefined): typeof base => (key === undefined ? base : createSemanticScholarSource({ ...options, apiKey: key }));
     return {
         source: "semantic_scholar",
         async resolve(request: CitationSourceRequest, signal?: AbortSignal): Promise<CitationSourceOutcome> {
+            const source = sourceFor(request.keys?.semanticScholar);
             if (!request.plan.applicable) return sourceOutcome("semantic_scholar", request.plan.operation, "not_applicable", 0, [], request.plan.reason);
             const identifier = request.normalized.identifiers.doi
                 ? `DOI:${request.normalized.identifiers.doi}`

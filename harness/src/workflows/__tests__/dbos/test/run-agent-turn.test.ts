@@ -1,3 +1,4 @@
+import { singleCatalog } from "../../../../catalog/owner.js";
 /**
  * The wake turn of a run agent, against the real engine and a scripted model. A stub workflow holds the input of each
  * run and waits for the outcome of its run agent, as the run body does. The tests read the tool results in the model
@@ -96,7 +97,7 @@ const turns = registerRunAgentTurns({
     provider,
     embedding: { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [0, 0, 0])) },
     model: "claude-test",
-    services: { catalog: createInMemoryCatalog(), connectorBase: {} },
+    services: { catalogs: singleCatalog(createInMemoryCatalog()), connectorBase: {} },
     workspaceFs: makeFakeWorkspaceFs(),
     resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot),
     pauseOf: () => pause,

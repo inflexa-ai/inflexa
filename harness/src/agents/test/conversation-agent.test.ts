@@ -1,3 +1,5 @@
+import { testTurnScope } from "../../catalog/memory.js";
+import { singleCatalog } from "../../catalog/owner.js";
 import { describe, test, expect } from "bun:test";
 import { inProcessSubAgent } from "../../loop/sub-agent.js";
 import { collapseWhitespace } from "../../lib/text.js";
@@ -24,7 +26,8 @@ import type { EnsureSessionStateResult } from "../../app/report-session-runtime.
 import type { WebSearchEngine } from "../../tools/research/web-search.js";
 import { presentFind } from "../../lib/present.js";
 import { createInMemoryCatalog } from "../../catalog/memory.js";
-import type { AgentCatalog, AgentEntry } from "../../catalog/types.js";
+import type { CatalogEditor } from "../../catalog/editor.js";
+import type { AgentCatalog, AgentEntry, CatalogOwner } from "../../catalog/types.js";
 
 // Composition never calls the engine — a bare stub shapes the deps bag.
 const unusedWebSearchEngine: WebSearchEngine = {
@@ -82,14 +85,14 @@ function makeAgentDeps(
         runAuthorizer: createLocalRunAuthorizer(),
         runLauncher: refuseRunLauncher,
         chrome: {},
-        services: { catalog, connectorBase: { citationResolver: unusedCitationResolver, toolOutputStore, webSearch } },
+        services: { catalogs: singleCatalog(catalog), connectorBase: { citationResolver: unusedCitationResolver, toolOutputStore, webSearch } },
         hostTools,
         toolOutputStore,
     };
 }
 
 function buildAgent(hostTools?: readonly Tool[], toolOutputStore?: ToolOutputStore, webSearch?: WebSearchEngine, catalog?: AgentCatalog) {
-    return makeAgent(hostTools, toolOutputStore, webSearch, catalog).forTurn();
+    return makeAgent(hostTools, toolOutputStore, webSearch, catalog).forTurn(testTurnScope());
 }
 
 const disabled = (id: "analogy" | "drug-analyst"): AgentEntry => ({ kind: "builtin", id, enabled: false, add: {}, remove: {} });
@@ -137,7 +140,7 @@ describe("createConversationAgent", () => {
 
     test("an agent with the inbox lists wait and watch, and an agent with no inbox does not", async () => {
         const watches = { watch: () => Promise.reject(new Error("not used at composition time")) };
-        const withInbox = await createConversationAgent({ ...makeAgentDeps(), inbox: { kinds: defaultKindRegistry(), watches } }).forTurn();
+        const withInbox = await createConversationAgent({ ...makeAgentDeps(), inbox: { kinds: defaultKindRegistry(), watches } }).forTurn(testTurnScope());
         const withInboxIds = withInbox.tools.map((tool) => tool.id);
         expect(withInboxIds).toContain("wait");
         expect(withInboxIds).toContain("watch");
@@ -388,5 +391,49 @@ describe("createConversationAgent", () => {
         const { ctx } = makeToolContext();
 
         expect(await wired.approval?.({}, { invocationId: "c1", session: ctx.session })).toEqual({ title: "Host action", command: "do the thing" });
+    });
+});
+
+describe("the catalogs of a chat turn", () => {
+    test("reads the chat from the catalog of the thread owner, and the executors from the catalog of the analysis", async () => {
+        const owners: CatalogOwner[] = [];
+        const catalog = createInMemoryCatalog();
+        const deps = makeAgentDeps();
+        await createConversationAgent({
+            ...deps,
+            services: {
+                ...deps.services,
+                catalogs: {
+                    for: (owner) => {
+                        owners.push(owner);
+                        return catalog;
+                    },
+                },
+            },
+        }).forTurn(testTurnScope("a1", "u1"));
+
+        expect(owners).toEqual([
+            { kind: "user", userId: "u1", analysisId: "a1" },
+            { kind: "analysis", analysisId: "a1" },
+        ]);
+    });
+});
+
+describe("the customization tools of the chat agent", () => {
+    // The build of the tools calls no member of the editor.
+    const unused = (): never => {
+        throw new Error("the build called the editor");
+    };
+    const editor: CatalogEditor = { targets: unused, list: unused, read: unused, writeDraft: unused, publish: unused, copy: unused, remove: unused, editSetup: unused, setupLink: unused };
+    const idsOf = async (deps: ConversationAgentDeps) => (await createConversationAgent(deps).forTurn(testTurnScope())).tools.map((tool) => tool.id);
+
+    test("come with an editor and a policy that permits self-customization", async () => {
+        expect(await idsOf({ ...makeAgentDeps(), customization: { editor } })).toContain("write_customization");
+    });
+
+    test("are absent with no editor, and with a policy that turns self-customization off", async () => {
+        expect(await idsOf(makeAgentDeps())).not.toContain("write_customization");
+        const closed = makeAgentDeps(undefined, undefined, undefined, createInMemoryCatalog({ policy: { selfCustomization: false } }));
+        expect(await idsOf({ ...closed, customization: { editor } })).not.toContain("write_customization");
     });
 });

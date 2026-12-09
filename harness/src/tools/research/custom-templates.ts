@@ -172,7 +172,8 @@ export async function validateCustomTemplates(plan: PlannerPlan, catalog: Templa
 }
 
 export async function pinCustomTemplates(plan: PlannerPlan, catalog: TemplateCatalog | undefined): Promise<void> {
-    if (catalog === undefined) return;
+    const pin = catalog?.pin;
+    if (pin === undefined) return;
     const seen = new Set<string>();
     for (const step of plan.steps) {
         const ref = stepTemplateOf(step);
@@ -180,7 +181,7 @@ export async function pinCustomTemplates(plan: PlannerPlan, catalog: TemplateCat
         seen.add(ref);
         const parsed = parseCustomTemplateRef(ref);
         if (parsed !== undefined) {
-            await catalog.pin(parsed.id, parsed.version);
+            await pin(parsed.id, parsed.version);
         }
     }
 }
