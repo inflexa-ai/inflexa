@@ -50,6 +50,50 @@ The session layer SHALL read the body of each Auth0 answer (device code, token p
 
 ## MODIFIED Requirements
 
+### Requirement: Transparent access token refresh
+
+`getValidAccessToken()` SHALL be the sole public read path for the access token. It SHALL return the stored token when it has more than 60 seconds of validity left; otherwise it SHALL exchange the refresh token via `POST /oauth/token` with `grant_type=refresh_token` and persist the full response — including the newly rotated refresh token — before returning the new access token. Because refresh tokens rotate, refreshes SHALL be serialized across concurrent processes by a cross-process advisory lock, and a process that waited on the lock SHALL re-read the stored token and reuse it when it is now valid rather than presenting its own already-rotated refresh token (which would trip Auth0 reuse-detection and revoke the grant family). The lock SHALL record its holder process, and a contender SHALL reclaim it only when that process is gone, never for the age of a live holder, because a holder that sleeps with the machine is alive. A lock file that holds no holder record SHALL be reclaimed when it is older than the bounded lifetime of a holder. A save of the refreshed tokens SHALL make sure, right before it writes `auth.json`, that the lock still holds its record; a refused save SHALL return `refresh_failed` and SHALL revoke the rotated refresh token, best-effort.
+
+#### Scenario: Token still valid
+
+- **WHEN** the stored access token expires more than 60 seconds from now
+- **THEN** it is returned with no network request
+
+#### Scenario: Token expired, refresh succeeds
+
+- **WHEN** the stored access token is within 60 seconds of expiry and the refresh request succeeds
+- **THEN** the new access token is returned and `auth.json` now contains the new access token, new expiry, and the rotated refresh token from the response
+
+#### Scenario: Refresh fails
+
+- **WHEN** the refresh request is rejected (revoked, expired by inactivity, or reuse-detected)
+- **THEN** a typed `refresh_failed` error is returned whose message tells the user to run `inflexa auth login`
+
+#### Scenario: Never logged in
+
+- **WHEN** `getValidAccessToken()` is called with no stored tokens
+- **THEN** a typed `not_authenticated` error is returned
+
+#### Scenario: Concurrent refresh across processes
+
+- **WHEN** two inflexa processes both find the stored access token within 60 seconds of expiry at the same time
+- **THEN** one acquires the refresh lock and rotates the token while the other waits, and the waiter then re-reads the freshly persisted token and returns it without a second refresh request — so the rotated refresh token is never replayed and the grant family is not revoked
+
+#### Scenario: Crashed lock holder
+
+- **WHEN** a refresh lock file is left behind by a process that died mid-refresh
+- **THEN** a later refresh or sign-out reclaims the lock at once, because its holder process is gone, rather than waiting forever or failing
+
+#### Scenario: A holder that sleeps
+
+- **WHEN** a refresh holds the lock and waits for Auth0 past the bounded lifetime of a holder (the machine sleeps), and a sign-out starts
+- **THEN** the sign-out does not reclaim the lock of the live holder: it waits, then revokes the rotated refresh token that the refresh saved, and deletes `auth.json`
+
+#### Scenario: A refresh loses its lock
+
+- **WHEN** a refresh waits for Auth0, and a reclaim takes its lock and a sign-out deletes `auth.json`
+- **THEN** the refresh does not write `auth.json`, revokes the rotated refresh token, returns `refresh_failed`, and leaves no token file on disk
+
 ### Requirement: Schema-validated JSON boundaries
 
 Every JSON payload entering the auth layer from outside the process SHALL be validated against a zod schema before any field is used: Auth0 wire responses (device-code, token, error bodies), the stored `auth.json`, and decoded ID-token claims. TypeScript types for these shapes SHALL be derived from their schemas (`z.infer`), and validation failure SHALL map to the operation's typed error — never an exception or a blindly cast object. An error detail SHALL carry the `error_description` of Auth0, else its `error` code, else the HTTP status, and SHALL NOT carry the raw body, because a page and a log show the detail. A body that does not parse gives its HTTP status.

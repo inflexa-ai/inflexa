@@ -22,3 +22,14 @@
 - [x] 4.1 Load `auth.json` before the lock, and return with no lock when it does not exist. Remove the folder make of the lock. Map the error of the stale reclaim. Verify with the logout tests of no config folder and of a file at the config folder.
 - [x] 4.2 Give each failed Auth0 answer one detail shape. Verify with the revoke and device code tests.
 - [x] 4.3 Add tests: the lock wait that ends, a delete that fails, five bound answers to the poll, the lock gone after the race. Cap the endless fake body at 1 MiB.
+
+## 5. A refresh that loses its lock
+
+- [x] 5.1 Write the test of a refresh whose lock goes stale while it waits for Auth0, and a sign-out that reclaims it. Record its failure on 53fa4142.
+- [x] 5.2 Pass the lock to `refreshAccessToken` and `saveAuth`, and refuse the save when the lock file does not carry its token. Verify with the test of 5.1 and the auth tests.
+
+## 6. Process liveness for the lock
+
+- [x] 6.1 Record the holder identity and a token in the lock file, and reclaim only a lock whose holder process is gone (`isProcessAlive`). Verify with the race test of a refresh that sleeps.
+- [x] 6.2 Add `readLockFile` and `reclaimDeadLock` to `lib/lock.ts`, and use the reclaim for the instance locks too. Verify with `lock.test.ts`.
+- [x] 6.3 Revoke the rotated token of a refused save, treat only a missing lock file as a lost lock, and assert that no tmp file stays. Verify with the race test of a lost lock.
