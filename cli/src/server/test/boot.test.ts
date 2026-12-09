@@ -926,4 +926,12 @@ describe("the production boot", () => {
         }
         expect(cause.bootError.detailLines.join("\n")).toContain("missing");
     });
+
+    test("an environment key that a request header cannot carry fails the boot with the code `model_api_key_unusable`, and the 503 names the variable", async () => {
+        const unusable = await failedBoot({
+            harness: { type: "model_api_key_unusable", cause: { type: "model_api_key_not_header_safe", var: "OPENAI_API_KEY" } },
+        });
+        expect(unusable.bootError.code).toBe("model_api_key_unusable");
+        expect(unusable.message).toContain("the key in OPENAI_API_KEY holds a space");
+    });
 });

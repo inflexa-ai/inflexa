@@ -507,41 +507,67 @@ describe("resolveModelApiKey — direct-connection key precedence (env only)", (
     test("the explicit INFLEXA_MODEL_API_KEY override wins over the provider variable", () => {
         process.env.INFLEXA_MODEL_API_KEY = "sk-override";
         process.env.ANTHROPIC_API_KEY = "sk-ant";
-        expect(resolveModelApiKey("anthropic")).toBe("sk-override");
+        expect(resolveModelApiKey("anthropic")._unsafeUnwrap()).toBe("sk-override");
     });
 
     test("provider anthropic falls back to ANTHROPIC_API_KEY when the override is unset", () => {
         process.env.ANTHROPIC_API_KEY = "sk-ant";
-        expect(resolveModelApiKey("anthropic")).toBe("sk-ant");
+        expect(resolveModelApiKey("anthropic")._unsafeUnwrap()).toBe("sk-ant");
     });
 
     test("every other provider falls back to OPENAI_API_KEY (the openai-compatible long tail)", () => {
         process.env.OPENAI_API_KEY = "sk-openai";
-        expect(resolveModelApiKey("openai")).toBe("sk-openai");
-        expect(resolveModelApiKey("deepseek")).toBe("sk-openai");
+        expect(resolveModelApiKey("openai")._unsafeUnwrap()).toBe("sk-openai");
+        expect(resolveModelApiKey("deepseek")._unsafeUnwrap()).toBe("sk-openai");
     });
 
     test("anthropic ignores OPENAI_API_KEY", () => {
         process.env.OPENAI_API_KEY = "sk-openai";
-        expect(resolveModelApiKey("anthropic")).toBeUndefined();
+        expect(resolveModelApiKey("anthropic")._unsafeUnwrap()).toBeUndefined();
     });
 
     test("a non-anthropic provider ignores ANTHROPIC_API_KEY", () => {
         process.env.ANTHROPIC_API_KEY = "sk-ant";
-        expect(resolveModelApiKey("openai")).toBeUndefined();
+        expect(resolveModelApiKey("openai")._unsafeUnwrap()).toBeUndefined();
     });
 
     test("nothing set → undefined", () => {
-        expect(resolveModelApiKey("anthropic")).toBeUndefined();
-        expect(resolveModelApiKey("openai")).toBeUndefined();
+        expect(resolveModelApiKey("anthropic")._unsafeUnwrap()).toBeUndefined();
+        expect(resolveModelApiKey("openai")._unsafeUnwrap()).toBeUndefined();
+    });
+
+    test.each([
+        ["a line break inside", "sk-ant\n0123"],
+        ["a space inside", "sk-ant 0123"],
+        ["a character past U+00FF", "sk-ant\u01000123"],
+        ["a letter outside ASCII", "sk-ant\u00e90123"],
+        ["only white space", " \t "],
+    ])("a key with %s is refused with the name of its variable and no text of the key", (_name, key) => {
+        process.env.ANTHROPIC_API_KEY = key;
+        const resolved = resolveModelApiKey("anthropic");
+        expect(JSON.stringify(resolved)).not.toContain("sk-ant");
+        expect(resolved._unsafeUnwrapErr()).toEqual({ type: "model_api_key_not_header_safe", var: "ANTHROPIC_API_KEY" });
+    });
+
+    test("an override that a header cannot carry is refused, and the provider variable does not take its place", () => {
+        process.env.INFLEXA_MODEL_API_KEY = "sk-over\nride";
+        process.env.ANTHROPIC_API_KEY = "sk-ant";
+        const resolved = resolveModelApiKey("anthropic");
+        expect(JSON.stringify(resolved)).not.toContain("sk-over");
+        expect(resolved._unsafeUnwrapErr()).toEqual({ type: "model_api_key_not_header_safe", var: "INFLEXA_MODEL_API_KEY" });
+    });
+
+    test("the white space at the ends of a key is removed, as a header does", () => {
+        process.env.ANTHROPIC_API_KEY = "  sk-ant\r\n";
+        expect(resolveModelApiKey("anthropic")._unsafeUnwrap()).toBe("sk-ant");
     });
 
     test("an empty variable counts as unset: an empty override falls back to the provider variable", () => {
         process.env.INFLEXA_MODEL_API_KEY = "";
         process.env.ANTHROPIC_API_KEY = "sk-ant";
-        expect(resolveModelApiKey("anthropic")).toBe("sk-ant");
+        expect(resolveModelApiKey("anthropic")._unsafeUnwrap()).toBe("sk-ant");
         process.env.ANTHROPIC_API_KEY = "";
-        expect(resolveModelApiKey("anthropic")).toBeUndefined();
+        expect(resolveModelApiKey("anthropic")._unsafeUnwrap()).toBeUndefined();
     });
 });
 

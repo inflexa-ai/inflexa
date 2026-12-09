@@ -1,7 +1,7 @@
 import { type Result, ok, err } from "neverthrow";
 import { z } from "zod";
 
-import { env, resolveModelApiKey } from "../../lib/env.ts";
+import { env, modelApiKeyRefusalReason, resolveModelApiKey, type ModelApiKeyRefusal } from "../../lib/env.ts";
 import { trimTrailing, withoutSuffix } from "../../lib/text.ts";
 import { createCredentialSource, type Credential, type CredentialError } from "../../lib/credential.ts";
 import { readApiKey, checkModelAccess, byRecencyThenId, isListableModelId, releaseTimeOf, type ChatSetupError, type ModelAccess } from "../proxy/models.ts";
@@ -99,6 +99,7 @@ const ANTHROPIC_VERSION = "2023-06-01";
  * - `connection_invalid` — the `models` config block failed validation (the same fields boot reports);
  * - `key_missing` — no credential to authenticate the listing request (the cliproxy client key is
  *   absent, or `INFLEXA_MODEL_API_KEY` is unset in direct mode);
+ * - `key_unusable` — the environment key of direct mode is not a header token (`cause` names its variable);
  * - `unreachable` — the endpoint threw or answered non-2xx (`detail` carries the reason);
  * - `timed_out` — the endpoint gave no full answer within `afterMs`;
  * - `too_large` — a page of the answer was longer than `maxBytes`;
@@ -107,6 +108,7 @@ const ANTHROPIC_VERSION = "2023-06-01";
 export type ListModelsError =
     | { type: "connection_invalid"; issues: string }
     | { type: "key_missing" }
+    | { type: "key_unusable"; cause: ModelApiKeyRefusal }
     | { type: "unreachable"; detail: string; request: ListingRequest }
     | { type: "timed_out"; afterMs: number; request: ListingRequest }
     | { type: "too_large"; maxBytes: number; request: ListingRequest }
@@ -119,6 +121,8 @@ function describeListModelsError(e: ListModelsError): string {
             return `the \`models\` config is not valid: ${e.issues}`;
         case "key_missing":
             return "the server has no credential for the model endpoint";
+        case "key_unusable":
+            return modelApiKeyRefusalReason(e.cause);
         case "unreachable":
             return `the model endpoint did not answer (${e.detail})`;
         case "timed_out":
@@ -174,7 +178,7 @@ export type ListModelsSeams = {
      * The direct-mode secret from the environment, resolved for the connection's configured provider
      * (INFLEXA_MODEL_API_KEY, else the provider-conventional variable). Real: {@link resolveModelApiKey}.
      */
-    readonly readModelApiKey: (provider: string) => string | undefined;
+    readonly readModelApiKey: (provider: string) => Result<string | undefined, ModelApiKeyRefusal>;
     /** Resolve the configured `auth` block of the connection on `endpoint` to a wire credential. Real: `createCredentialSource(auth, modelKeySourceOpts(endpoint)).get()`. */
     readonly resolveAuthCredential: (auth: ModelAuthConfig, endpoint: DirectEndpoint) => Promise<Result<Credential, CredentialError>>;
     /** Issue the GET request with the mode-specific headers, aborted by `signal`. Real: {@link fetchModelEndpoint}. */
@@ -221,8 +225,10 @@ async function requestFor(
         if (cred.isErr()) return err({ type: "key_missing" });
         return ok({ url: `${connection.baseURL}/models`, headers: credentialHeaders(cred.value, connection.protocol) });
     }
-    const key = seams.readModelApiKey(connection.provider);
-    if (!key) return err({ type: "key_missing" });
+    const read = seams.readModelApiKey(connection.provider);
+    if (read.isErr()) return err({ type: "key_unusable", cause: read.error });
+    const key = read.value;
+    if (key === undefined) return err({ type: "key_missing" });
     if (connection.protocol === "anthropic") {
         // The configured `baseURL` is the `/v1`-terminated protocol root — the `@ai-sdk/anthropic`
         // convention the chat path already relies on (it POSTs to `{baseURL}/messages`). Listing derives
@@ -323,7 +329,7 @@ export function listEndpointModels(
     return listConnectionModels({
         resolveConnection: () => ({ mode: "direct", ...endpoint, auth, agents: {} }),
         resolveAuthCredential: () => Promise.resolve(ok(credential)),
-        readModelApiKey: () => undefined,
+        readModelApiKey: () => ok(undefined),
         readProxyKey: () => Promise.resolve(err({ type: "proxy_key_missing" })),
         fetch: (url, headers, timeout) => fetchModelEndpoint(url, { headers, signal: AbortSignal.any([timeout, signal]) }),
     });
@@ -425,7 +431,7 @@ export type ValidateSelectionSeams = {
     /** Discover the cliproxy client key from the proxy config. Real: {@link readApiKey}. */
     readonly readProxyKey: () => Promise<Result<string, ChatSetupError>>;
     /** The direct-mode secret for the connection's provider. Real: {@link resolveModelApiKey}. */
-    readonly readModelApiKey: (provider: string) => string | undefined;
+    readonly readModelApiKey: (provider: string) => Result<string | undefined, ModelApiKeyRefusal>;
     /** Resolve the configured `auth` block of the connection on `endpoint` to a wire credential. Real: `createCredentialSource(auth, modelKeySourceOpts(endpoint)).get()`. */
     readonly resolveAuthCredential: (auth: ModelAuthConfig, endpoint: DirectEndpoint) => Promise<Result<Credential, CredentialError>>;
     /** The cliproxy accessibility verdict — request + mapping owned by proxy/models.ts. Real: {@link checkModelAccess}. */
@@ -482,8 +488,9 @@ export async function validateModelSelection(modelId: string, seams: ValidateSel
         if (cred.isErr()) return "inconclusive";
         authHeaders = credentialHeaders(cred.value, "anthropic");
     } else {
-        const key = seams.readModelApiKey(connection.provider);
-        if (!key) return "inconclusive";
+        // A key that a header cannot carry is no credential: the check is inconclusive, as for no key.
+        const key = seams.readModelApiKey(connection.provider).unwrapOr(undefined);
+        if (key === undefined) return "inconclusive";
         authHeaders = { "x-api-key": key, "anthropic-version": ANTHROPIC_VERSION };
     }
 
@@ -599,8 +606,8 @@ export async function probeContextWindow(modelId: string, opts: ContextWindowOpt
         const cred = await opts.resolveAuthCredential(connection.auth, connection);
         if (cred.isOk()) headers = credentialHeaders(cred.value, connection.protocol);
     } else {
-        const key = opts.readModelApiKey(connection.provider);
-        if (key) headers = { Authorization: `Bearer ${key}` };
+        const key = opts.readModelApiKey(connection.provider).unwrapOr(undefined);
+        if (key !== undefined) headers = { Authorization: `Bearer ${key}` };
     }
     const tokens = await readContextWindow(connection.baseURL, headers, modelId, opts.fetch);
     if (tokens === null) return { type: "unknown" };

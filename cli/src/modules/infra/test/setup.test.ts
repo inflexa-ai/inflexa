@@ -4367,6 +4367,45 @@ describe("setup() — batch orchestration", () => {
         expect(text).not.toContain("export INFLEXA_MODEL_API_KEY with your provider key");
     });
 
+    test("an env key that a request header cannot carry fails the answered run before a request, with its variable and no text of the key", async () => {
+        const { authCommand: _command, authScheme: _scheme, ...keyFlags } = directFlags;
+        onTestFinished(clearEnvVars(Bun.env, [MODEL_API_KEY_VAR, "ANTHROPIC_API_KEY"]));
+        Bun.env[MODEL_API_KEY_VAR] = "sk-env-key\n0123456789";
+        const requests: string[] = [];
+        globalThis.fetch = fakeFetch((url) => {
+            requests.push(fetchInputUrl(url));
+            return Promise.resolve(Response.json({ type: "message" }));
+        });
+
+        const output = await runSetup(batch({ ...keyFlags }));
+
+        expect(process.exitCode).toBe(1);
+        expect(requests).toEqual([]);
+        expect(output).not.toContain("sk-env-key");
+        expect(output).toContain(`the key in ${MODEL_API_KEY_VAR} holds a space`);
+        expect(models()?.connection).toBeUndefined();
+    });
+
+    // `--no-validate` sends no request with the key, thus the boot reports the key, as it reports a missing one.
+    test("an env key that a request header cannot carry does not fail an answered run under --no-validate", async () => {
+        const { authCommand: _command, authScheme: _scheme, ...keyFlags } = directFlags;
+        onTestFinished(clearEnvVars(Bun.env, [MODEL_API_KEY_VAR, "ANTHROPIC_API_KEY"]));
+        Bun.env[MODEL_API_KEY_VAR] = "sk-env-key\n0123456789";
+        const requests: string[] = [];
+        globalThis.fetch = fakeFetch((url) => {
+            requests.push(fetchInputUrl(url));
+            return Promise.resolve(Response.json({ type: "message" }));
+        });
+
+        const output = await runSetup(batch({ ...keyFlags }, { validate: false }));
+
+        expect(process.exitCode).toBe(0);
+        expect(requests).toEqual([]);
+        expect(output).not.toContain("sk-env-key");
+        expect(output).toContain("recorded UNVALIDATED");
+        expect(models()?.connection).toEqual({ mode: "direct", provider: "anthropic", baseURL: "https://gw.corp/v1" });
+    });
+
     test("the next steps of a direct connection with no credential source say to export INFLEXA_MODEL_API_KEY", async () => {
         const { authCommand: _command, authScheme: _scheme, ...keyFlags } = directFlags;
 
@@ -5026,6 +5065,28 @@ describe("setup() — batch orchestration", () => {
             await runDirectWithListing(listing);
 
             expect(models()?.agents).toEqual({ conversation: pinned, sandbox: pinned, utility: pinned });
+        });
+
+        test("a key that a request header cannot carry goes into no request, and the run says so with no text of the key", async () => {
+            Bun.env[MODEL_API_KEY_VAR] = "sk-env-key 0123456789";
+            const authorizations: (string | null)[] = [];
+            globalThis.fetch = fakeFetch((_url, init) => {
+                authorizations.push(new Headers(init?.headers).get("authorization"));
+                return Promise.resolve(Response.json({ data: [{ id: "gw-model-1" }] }));
+            });
+            const output = await runSetup({
+                auth: false,
+                start: false,
+                force: false,
+                postgres: false,
+                flags: { connection: "direct", baseUrl: "https://gw.corp/v1", provider: "corp-gw", protocol: "openai-compatible" },
+            });
+
+            expect(process.exitCode).toBe(0);
+            expect(authorizations.every((authorization) => authorization === null)).toBe(true);
+            expect(output).not.toContain("sk-env-key");
+            expect(output).toContain(`the key in ${MODEL_API_KEY_VAR} holds a space`);
+            expect(models()?.agents).toEqual({ conversation: "openai", sandbox: "openai", utility: "openai" });
         });
 
         test("a listing with no end reads as no listing, thus no pre-fill, and the read stops at its bound of 8 MiB", async () => {

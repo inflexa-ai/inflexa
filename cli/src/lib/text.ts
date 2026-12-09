@@ -97,6 +97,20 @@ export function consistsOf(text: string, rest: string, first: string = rest): bo
     return true;
 }
 
+/**
+ * True when an HTTP header can carry `token` as it is: each character is visible ASCII. A token never needs a
+ * different character, and `fetch` refuses a header value with a line break or a character past U+00FF in an error
+ * that quotes the whole value. Thus a token is checked before the first request, and the error holds no text of it.
+ */
+export function isHeaderToken(token: string): boolean {
+    if (token === "") return false;
+    for (let i = 0; i < token.length; i++) {
+        const code = token.charCodeAt(i);
+        if (code < 0x21 || code > 0x7e) return false;
+    }
+    return true;
+}
+
 /** True when `char` is one printable ASCII character, from the space to `~`. It replaces `/[\x20-\x7e]/.test(char)` for one character. */
 export function isPrintableAscii(char: string): boolean {
     return char.length === 1 && char >= " " && char <= "~";

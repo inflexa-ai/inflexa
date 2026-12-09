@@ -136,7 +136,7 @@ function recordingSeams(calls: string[]): BootSeams {
         readKey: recorded(calls, "readKey", () => ok("proxy-key")),
         readModelApiKey: () => {
             calls.push("readModelApiKey");
-            return "direct-model-key";
+            return ok("direct-model-key");
         },
         readStoredModelKey: () => {
             calls.push("readStoredModelKey");
@@ -721,7 +721,7 @@ describe("bootHarnessRuntime", () => {
             ...recordingSeams(calls),
             readModelApiKey: () => {
                 calls.push("readModelApiKey");
-                return undefined;
+                return ok(undefined);
             },
         };
         // The default direct connection is provider `deepseek` (openai-compatible), so the tried fallback
@@ -737,12 +737,29 @@ describe("bootHarnessRuntime", () => {
         const calls: string[] = [];
         const seams: BootSeams = {
             ...recordingSeams(calls),
-            readModelApiKey: () => undefined,
+            readModelApiKey: () => ok(undefined),
         };
         const connection = directConnection({ provider: "anthropic", baseURL: "https://api.anthropic.com/v1", protocol: "anthropic" });
         const result = await bootHarnessRuntime({ seams, config: testConfig({ model: "some-alias-v2" }), connection });
 
         expect(result._unsafeUnwrapErr()).toEqual({ type: "model_api_key_missing", providerVar: "ANTHROPIC_API_KEY" });
+    });
+
+    test("direct mode with an env key that a request header cannot carry is refused where it is read: the boot names its variable and the restart", async () => {
+        const calls: string[] = [];
+        const seams: BootSeams = {
+            ...recordingSeams(calls),
+            readModelApiKey: () => err({ type: "model_api_key_not_header_safe", var: "OPENAI_API_KEY" }),
+        };
+        const result = await bootHarnessRuntime({ seams, config: testConfig({ model: "some-alias-v2" }), connection: directConnection() });
+
+        const e = result._unsafeUnwrapErr();
+        expect(e).toEqual({ type: "model_api_key_unusable", cause: { type: "model_api_key_not_header_safe", var: "OPENAI_API_KEY" } });
+        const message = describeBootError(e);
+        expect(message).toContain("cannot use its API key: the key in OPENAI_API_KEY holds a space");
+        expect(message).toContain("Export the key again with no such character.");
+        expect(message).toContain("run `inflexa server stop`");
+        expect(calls).not.toContain("postgres");
     });
 
     test("a configured auth source overrides the env key — readModelApiKey is never consulted", async () => {
@@ -767,7 +784,7 @@ describe("bootHarnessRuntime", () => {
             ...recordingSeams(calls),
             readModelApiKey: () => {
                 calls.push("readModelApiKey");
-                return undefined;
+                return ok(undefined);
             },
             readStoredModelKey: () => Promise.resolve(modelKeyValue({ provider: "anthropic", baseURL: "https://api.anthropic.com/v1" }, "sk-stored-1")),
         };
@@ -800,7 +817,7 @@ describe("bootHarnessRuntime", () => {
     function storeReads(store: { value: string | undefined; reads: number }): Pick<BootSeams, "readKey" | "readModelApiKey" | "readStoredModelKey"> {
         return {
             readKey: () => Promise.reject(new Error("the test did not expect a read of the proxy key")),
-            readModelApiKey: () => undefined,
+            readModelApiKey: () => ok(undefined),
             readStoredModelKey: () => {
                 store.reads += 1;
                 return Promise.resolve(store.value);

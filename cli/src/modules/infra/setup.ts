@@ -48,6 +48,7 @@ import {
     isReservedPostgresPort,
     reservedPostgresPorts,
     providerApiKeyVar,
+    modelApiKeyRefusalReason,
     resolveModelApiKey,
     terminalEnv,
     visibleText,
@@ -55,10 +56,10 @@ import {
     type ProviderEnvSnapshot,
 } from "../../lib/env.ts";
 import { formatIecBytes } from "../../lib/bytes.ts";
-import { createCredentialSource, credentialErrorMessage, isHeaderToken, type Credential, type CredentialScheme } from "../../lib/credential.ts";
+import { createCredentialSource, credentialErrorMessage, type Credential, type CredentialScheme } from "../../lib/credential.ts";
 import { select, promptText, promptTextOptional, confirm, stdinIsTTY } from "../../lib/cli.ts";
 import { recordOrEmpty, unknownRecordSchema } from "../../lib/json_record.ts";
-import { isAsciiDigits, isPrintableAscii, trimTrailing, withoutSuffix } from "../../lib/text.ts";
+import { isAsciiDigits, isHeaderToken, trimTrailing, withoutSuffix } from "../../lib/text.ts";
 import { isMember } from "../../lib/types.ts";
 import type { ModelList } from "../../api/machine.ts";
 import type { ConnectionModelsBody, DirectConnectionBody, DirectCredentialBody } from "../../api/setup.ts";
@@ -1045,7 +1046,7 @@ export async function setup(options: SetupOptions): Promise<void> {
                 // Tailor the key guidance to what is actually resolvable now: an adopted ecosystem env already
                 // carries the key (ANTHROPIC_API_KEY/OPENAI_API_KEY), so tell the user it is being read rather
                 // than instruct a redundant re-export. `resolveModelApiKey` reads the env only — nothing is copied.
-                const resolvedVar = resolveModelApiKey(direct.provider) ? providerApiKeyVar(direct.provider) : undefined;
+                const resolvedVar = resolveModelApiKey(direct.provider).unwrapOr(undefined) !== undefined ? providerApiKeyVar(direct.provider) : undefined;
                 note(
                     resolvedVar !== undefined && resolvedVar !== MODEL_API_KEY_VAR
                         ? `Using ${resolvedVar} from your environment for the model key.\n` +
@@ -2810,6 +2811,18 @@ async function fetchDirectListing(baseURL: string, protocol: ModelWireProtocol, 
 }
 
 /**
+ * The static environment key of `direct` under the conventional header of its protocol (`x-api-key` on the anthropic
+ * wire, bearer on openai-compatible: what the SDK sends at chat time), or `null` when no variable holds a key. A key
+ * that a header cannot carry gives the message of the refusal.
+ */
+function envKeyCredential(direct: DirectConnectionInput): Result<Credential | null, string> {
+    const scheme: CredentialScheme = effectiveProtocol(direct) === "anthropic" ? "x-api-key" : "bearer";
+    return resolveModelApiKey(direct.provider)
+        .map((token) => (token === undefined ? null : { token, scheme }))
+        .mapErr((refusal) => `Setup cannot use the key of the environment: ${modelApiKeyRefusalReason(refusal)}. Export the key again with no such character.`);
+}
+
+/**
  * Production assembly of {@link collectDirectModel} for the interactive direct path. The validation
  * credential is the probe's minted token when an auth block was configured (no second helper run), else
  * the static env key under the protocol's conventional header (`x-api-key` on the anthropic wire, bearer
@@ -2820,8 +2833,9 @@ async function fetchDirectListing(baseURL: string, protocol: ModelWireProtocol, 
  */
 async function collectDirectModelAtSetup(direct: DirectConnectionInput, probe: CredentialProbeResult | null): Promise<void> {
     const protocol = effectiveProtocol(direct);
-    const envKey = resolveModelApiKey(direct.provider);
-    const cred: Credential | null = probe?.cred ?? (envKey !== undefined ? { token: envKey, scheme: protocol === "anthropic" ? "x-api-key" : "bearer" } : null);
+    const envCred = probe === null ? envKeyCredential(direct) : ok(null);
+    if (envCred.isErr()) log.warn(envCred.error);
+    const cred: Credential | null = probe?.cred ?? envCred.unwrapOr(null);
 
     let listed = probe !== null && probe.outcome === "pass" ? probe.listedModels : null;
     if (listed === null && probe === null && cred !== null) {
@@ -2916,14 +2930,17 @@ async function validateAnsweredDirectModel(
     probe: CredentialProbeResult | null,
     validate: boolean,
 ): Promise<Result<void, ProxyError>> {
-    const protocol = effectiveProtocol(direct);
-    const envKey = resolveModelApiKey(direct.provider);
-    const cred: Credential | null = probe?.cred ?? (envKey !== undefined ? { token: envKey, scheme: protocol === "anthropic" ? "x-api-key" : "bearer" } : null);
-    const alreadyValidated = probe !== null && probe.outcome === "pass" && probe.validatedModel === model;
-
     if (!validate) {
         log.warn(`Skipping the model validation (--no-validate): "${model}" is recorded UNVALIDATED — boot and the first chat remain the gate.`);
-    } else if (cred === null) {
+        return ok(undefined);
+    }
+    const protocol = effectiveProtocol(direct);
+    const envCred = probe === null ? envKeyCredential(direct) : ok(null);
+    if (envCred.isErr()) return err(new ProxyError(envCred.error));
+    const cred: Credential | null = probe?.cred ?? envCred.value;
+    const alreadyValidated = probe !== null && probe.outcome === "pass" && probe.validatedModel === model;
+
+    if (cred === null) {
         // Today's documented contract for a connection with no resolvable credential: the pick persists
         // and the actionable failure lands at boot, where the user can act on it.
         log.warn(

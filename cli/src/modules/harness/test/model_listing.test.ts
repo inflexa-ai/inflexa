@@ -13,6 +13,7 @@ import {
     COUNT_TOKENS_ERROR_MAX_BYTES,
     listConnectionModels,
     MAX_LISTED_MODELS,
+    modelListOf,
     probeContextWindow,
     probedContextWindow,
     readContextWindow,
@@ -22,7 +23,7 @@ import {
     type ValidateSelectionSeams,
 } from "../model_listing.ts";
 import { present } from "../../../lib/present.ts";
-import { env } from "../../../lib/env.ts";
+import { env, type ModelApiKeyRefusal } from "../../../lib/env.ts";
 import type { ListingRequest } from "../../../api/machine.ts";
 import { respondWith } from "../../../test_support/fake_fetch.ts";
 import { awaitOk } from "../../../test_support/result.ts";
@@ -57,13 +58,14 @@ function seamsFor(opts: {
     // the test hands back a reader whose Result is in RETURN position.
     readProxyKey?: () => Promise<Result<string, ChatSetupError>>;
     modelApiKey?: string | undefined;
+    modelApiKeyRefusal?: ModelApiKeyRefusal;
     resolveAuthCredential?: ListModelsSeams["resolveAuthCredential"];
     fetch: ListModelsSeams["fetch"];
 }): ListModelsSeams {
     return {
         resolveConnection: () => opts.connection,
         readProxyKey: opts.readProxyKey ?? (() => Promise.resolve(ok("sk-proxy"))),
-        readModelApiKey: () => opts.modelApiKey,
+        readModelApiKey: () => (opts.modelApiKeyRefusal !== undefined ? err(opts.modelApiKeyRefusal) : ok(opts.modelApiKey)),
         resolveAuthCredential:
             opts.resolveAuthCredential ??
             (() => {
@@ -280,6 +282,23 @@ describe("listConnectionModels — expected failures degrade on the Result chann
         expect(rec.calls).toHaveLength(0);
     });
 
+    test("direct mode with an env key that a header cannot carry is key_unusable, names its variable, and issues no request", async () => {
+        const rec = recordingFetch(() => Promise.reject(new Error("must not fetch")));
+        const refusal: ModelApiKeyRefusal = { type: "model_api_key_not_header_safe", var: "OPENAI_API_KEY" };
+        const result = await listConnectionModels(
+            seamsFor({
+                connection: { mode: "direct", provider: "openai", baseURL: "https://api.example.com/v1", protocol: "openai-compatible", agents: {} },
+                modelApiKeyRefusal: refusal,
+                fetch: rec.fetch,
+            }),
+        );
+
+        expect(result._unsafeUnwrapErr()).toEqual({ type: "key_unusable", cause: refusal });
+        const list = modelListOf(result);
+        expect(list.models === null ? list.reason : null).toContain("the key in OPENAI_API_KEY holds a space");
+        expect(rec.calls).toHaveLength(0);
+    });
+
     test("a dead endpoint (fetch throws) is unreachable carrying the throw's message", async () => {
         const rec = recordingFetch(() => Promise.reject(new Error("connect ECONNREFUSED")));
         const result = await listConnectionModels(seamsFor({ connection: { mode: "cliproxy", provider: "anthropic", agents: {} }, fetch: rec.fetch }));
@@ -445,7 +464,7 @@ function validateSeamsFor(opts: {
     return {
         resolveConnection: () => opts.connection,
         readProxyKey: opts.readProxyKey ?? (() => Promise.resolve(ok("sk-proxy"))),
-        readModelApiKey: () => opts.modelApiKey,
+        readModelApiKey: () => ok(opts.modelApiKey),
         resolveAuthCredential:
             opts.resolveAuthCredential ??
             (() => {
@@ -1001,7 +1020,7 @@ describe("probeContextWindow — the window of the chat model", () => {
     function windowOptsFor(connection: ResolvedModelConnection, fetch: ContextWindowOpts["fetch"]): ContextWindowOpts {
         return {
             resolveConnection: () => connection,
-            readModelApiKey: () => undefined,
+            readModelApiKey: () => ok(undefined),
             resolveAuthCredential: () => {
                 throw new Error("resolveAuthCredential must not be called without an auth block");
             },
@@ -1061,7 +1080,7 @@ describe("probeContextWindow — the window of the chat model", () => {
             headers,
             opts: {
                 resolveConnection: () => ({ ...DIRECT_OLLAMA, auth: { kind: "stored", scheme: "bearer" } }),
-                readModelApiKey: () => undefined,
+                readModelApiKey: () => ok(undefined),
                 resolveAuthCredential: (auth, endpoint) =>
                     createCredentialSource(
                         auth,
