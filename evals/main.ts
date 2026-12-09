@@ -3,7 +3,7 @@
  * The command line of the decision evals.
  *
  *   bun run evals run [--provider <file> | --model <id>] [--set dev|held-out|all] [--case <id>]... [--trials 5] [--k 3]
- *                     [--concurrency 4] [--timeout 180] [--exposure base] [--sandbox-agent <agent-id>] [--exec scripted|docker] [--out <file>]
+ *                     [--concurrency 4] [--timeout 180] [--exposure base] [--sandbox-agent <agent-id>] [--exec docker|scripted] [--out <file>]
  *   bun run evals compare <baseline.json> <candidate.json> [--fail-on-regression]
  *
  * Each trial makes real model calls, thus the evals never run under `bun test`.
@@ -26,7 +26,7 @@ import { evalRun } from "./lib/runner.js";
 import { evalAgents, exposed, runnerAgent, TOOL_EXPOSURES, type StaticAgentKind, type ToolExposure } from "./lib/agent.js";
 import type { EvalCase } from "./lib/case.js";
 import { cliProvider, identityOf, providerOf, readProviderFile } from "./lib/provider.js";
-import { buildReport, compareReports, comparisonTable, regressions, reportTable, ReportSchema, type Report } from "./lib/report.js";
+import { buildReport, compareReports, comparisonTable, regressions, reportTable, ReportSchema, partialReport, type Report, type ReportMeta } from "./lib/report.js";
 import { promptDigest, runCases } from "./lib/run.js";
 import { openSandboxTrial } from "./lib/sandbox.js";
 import { overrideAgentIds, overrideSandboxAgent, type OverriddenCase } from "./lib/sandbox-agent.js";
@@ -38,12 +38,14 @@ import { okAsync } from "neverthrow";
 const DIGEST_RUN = evalRun({ planSummary: "", brief: { goal: "digest", matters: [], limits: [], latitude: "fixed" }, steps: [] });
 
 const USAGE = `usage:
-  bun run evals run [--provider <file> | --model <id>] [--set dev|held-out|all] [--case <id>]... [--trials 5] [--k 3] [--concurrency 4] [--timeout 180] [--exposure base|read-both|read-write-both|read-script] [--sandbox-agent <agent-id>] [--exec scripted|docker] [--out <file>]
+  bun run evals run [--provider <file> | --model <id>] [--set dev|held-out|all] [--case <id>]... [--trials 5] [--k 3] [--concurrency 4] [--timeout 180] [--exposure base|read-both|read-write-both|read-script] [--sandbox-agent <agent-id>] [--exec docker|scripted] [--out <file>]
   bun run evals compare <baseline.json> <candidate.json> [--fail-on-regression]
 
 With no --provider, the run uses the conversation model that the CLI configures.
 --sandbox-agent runs each selected step case (not a case of the data profiler) with that step agent.
---exec docker runs each command of a sandbox case in a container of the sandbox image, with no network, over a farm of the package store.
+--exec docker (the default) runs each command of a sandbox case in a container of the sandbox image, with no network, over a farm of the package store.
+--exec scripted answers each command from the rules of the case, with no container. A case with scriptedOnly runs scripted in each mode.
+The report is written again after each trial, thus a run that stops keeps a partial report of the trials that finished.
 A provider file holds an AiSdkProviderConfig: kind, model, baseURL, reasoning, and apiKey or apiKeyEnv.`;
 
 function fail(message: string): never {
@@ -95,7 +97,7 @@ async function run(args: readonly string[]): Promise<void> {
             out: { type: "string" },
             exposure: { type: "string", default: "base" },
             "sandbox-agent": { type: "string" },
-            exec: { type: "string", default: "scripted" },
+            exec: { type: "string", default: "docker" },
         },
     });
     const exposure = TOOL_EXPOSURES.find((name) => name === values.exposure);
@@ -107,8 +109,8 @@ async function run(args: readonly string[]): Promise<void> {
     const override = values["sandbox-agent"];
     if (override !== undefined && !overrideAgentIds().includes(override)) fail(`--sandbox-agent must be one of ${overrideAgentIds().join(", ")}`);
     const exec = values.exec === "docker" ? "docker" : values.exec === "scripted" ? "scripted" : fail("--exec must be scripted or docker");
-    if (exec === "docker") await assertSandboxImage();
     const cases = override !== undefined ? reported(await overrideSandboxAgent(selected, override), override) : selected;
+    if (exec === "docker" && cases.some((c) => c.sandbox !== undefined && c.sandbox.scriptedOnly !== true)) await assertSandboxImage();
 
     // EVALS_LOG=1 shows the log of the harness, for example the retries of a provider that stalls.
     const logger = process.env["EVALS_LOG"] === "1" ? createConsoleLogger() : createNoopLogger();
@@ -131,6 +133,20 @@ async function run(args: readonly string[]): Promise<void> {
     process.stderr.write(
         `${cases.length} cases x ${trials} trials on ${identity.model}${sandbox === undefined ? "" : ` (sandbox ${sandbox.identity.model})`}, prompt ${digest}\n`,
     );
+    const meta: ReportMeta = {
+        startedAt,
+        commit,
+        promptDigest: digest,
+        provider: identity,
+        sandboxProvider: sandbox?.identity,
+        exec: exec === "docker" ? { mode: exec, image: SANDBOX_IMAGE } : undefined,
+        trialsPerCase: trials,
+        k,
+    };
+    // Kept beside the cases under the commit that ran, thus a later measure reuses the report of a commit.
+    const out = values.out ?? join(import.meta.dirname, "results", `${commit ?? "unknown"}-${startedAt.replaceAll(":", "-")}-${digest}-${randomUUID().slice(0, 8)}.json`);
+    await mkdir(dirname(out), { recursive: true });
+    const partial = partialReport(out, (finished) => buildReport({ ...meta, complete: false }, cases.filter((c) => finished.has(c.id)), finished));
     const results = await runCases(cases, {
         agents,
         provider,
@@ -140,27 +156,15 @@ async function run(args: readonly string[]): Promise<void> {
         trialTimeoutMs: positiveInt(values.timeout, 180, "timeout") * 1000,
         exposure,
         exec,
-        onTrial: (_case, result) => process.stderr.write(result.kind === "error" ? "E" : result.pass ? "." : "F"),
+        onTrial: (evalCase, result) => {
+            process.stderr.write(result.kind === "error" ? "E" : result.pass ? "." : "F");
+            partial.add(evalCase, result);
+        },
     });
     process.stderr.write("\n");
+    await partial.settled();
 
-    const report = buildReport(
-        {
-            startedAt,
-            commit,
-            promptDigest: digest,
-            provider: identity,
-            sandboxProvider: sandbox?.identity,
-            exec: exec === "docker" ? { mode: exec, image: SANDBOX_IMAGE } : undefined,
-            trialsPerCase: trials,
-            k,
-        },
-        cases,
-        results,
-    );
-    // Kept beside the cases under the commit that ran, thus a later measure reuses the report of a commit.
-    const out = values.out ?? join(import.meta.dirname, "results", `${report.commit ?? "unknown"}-${startedAt.replaceAll(":", "-")}-${digest}-${randomUUID().slice(0, 8)}.json`);
-    await mkdir(dirname(out), { recursive: true });
+    const report = buildReport(meta, cases, results);
     await writeFile(out, `${JSON.stringify(report, null, 2)}\n`);
     process.stdout.write(`${reportTable(report)}\n\nreport: ${out}\n`);
 }
@@ -208,6 +212,8 @@ async function compare(args: readonly string[]): Promise<void> {
     if (baselinePath === undefined || candidatePath === undefined) fail("compare needs a baseline report and a candidate report");
     const baseline = await readReport(baselinePath);
     const candidate = await readReport(candidatePath);
+    for (const [name, report] of [["baseline", baseline], ["candidate", candidate]] as const)
+        if (report.complete === false) process.stdout.write(`the ${name} is a partial report: its run stopped before each trial ran\n`);
     const comparison = compareReports(baseline, candidate);
     process.stdout.write(`${comparisonTable(comparison, baseline, candidate)}\n`);
     const failures = regressions(comparison);

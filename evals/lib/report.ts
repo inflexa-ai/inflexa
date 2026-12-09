@@ -3,6 +3,8 @@
  * reports: a baseline and a candidate of one prompt.
  */
 
+import { writeFile } from "node:fs/promises";
+
 import { z } from "zod";
 
 import { parseJsonAs } from "@inflexa-ai/harness/lib/parse-json.js";
@@ -42,6 +44,8 @@ export const ReportSchema = z.object({
     exec: z.object({ mode: z.enum(["scripted", "docker"]), image: z.string().optional() }).optional(),
     trialsPerCase: z.number(),
     k: z.number(),
+    /** False while the run goes on, and in the report of a run that stopped: the report holds only the trials that finished. */
+    complete: z.boolean().optional(),
     cases: z.array(CaseReportSchema),
 });
 
@@ -57,6 +61,7 @@ export type ReportMeta = {
     readonly exec?: { readonly mode: "scripted" | "docker"; readonly image?: string };
     readonly trialsPerCase: number;
     readonly k: number;
+    readonly complete?: boolean;
 };
 
 /**
@@ -289,4 +294,26 @@ export function comparisonTable(comparison: Comparison, baseline: Report, candid
     );
     const unpaired = comparison.unpaired.length === 0 ? [] : [`unpaired cases: ${comparison.unpaired.join(", ")}`];
     return [head, table(["case", "set", "base", "cand", "diff", "95% CI", "errors", "tokens", ""], rows), ...sets, ...costs, ...unpaired].join("\n");
+}
+
+/**
+ * The report of a run that has not ended, written again after each trial. A run that stops keeps the trials that
+ * finished. A write that starts while one runs waits for it, and only the newest state is written.
+ */
+export function partialReport(out: string, build: (finished: ReadonlyMap<string, readonly TrialResult[]>) => Report) {
+    const finished = new Map<string, TrialResult[]>();
+    let writing: Promise<void> = Promise.resolve();
+    let queued = false;
+    return {
+        add(evalCase: EvalCase, result: TrialResult): void {
+            finished.set(evalCase.id, [...(finished.get(evalCase.id) ?? []), result]);
+            if (queued) return;
+            queued = true;
+            writing = writing.then(async () => {
+                queued = false;
+                await writeFile(out, `${JSON.stringify(build(finished), null, 2)}\n`);
+            });
+        },
+        settled: (): Promise<void> => writing,
+    };
 }

@@ -69,6 +69,23 @@ describe("a sandbox trial", () => {
         expect(JSON.stringify(model.calls[2]?.prompt.at(-1))).toContain("f-counts");
     });
 
+    test("a script run leaves a placeholder of each output file that it names, and not of its input", async () => {
+        const script = 'import pandas\nd = pandas.read_csv("/analysis-001/data/inputs/f-counts/counts.tsv")\nd.to_csv("results/de.csv")\n';
+        const model = scriptedModel([
+            callTools(toolCall("c0", "acquire_sandbox", { cpu: 2, memoryGb: 8 })),
+            callTools(toolCall("c1", "write_file", { path: "scripts/de.py", content: script })),
+            callTools(toolCall("c2", "execute_command", { command: ["python", "scripts/de.py"] })),
+            reply([text("done")]),
+        ]);
+
+        const result = await runTrial(sandboxCase(hasFileNamed("de.csv")), { agents, provider: model.provider, trialTimeoutMs: 10_000 });
+
+        expect(result).toMatchObject({ kind: "graded", pass: true, files: ["results/de.csv", "scripts/de.py"] });
+        const note = JSON.stringify(model.calls[3]?.prompt.at(-1));
+        expect(note).toContain("placeholder content: results/de.csv.");
+        expect(note).toContain("The sandbox works.");
+    });
+
     test("the working directory of a step is under the run of the trial", () => {
         expect(workingDirOf(SETUP)).toBe("/analysis-001/runs/run-001/T1S1/work");
     });
