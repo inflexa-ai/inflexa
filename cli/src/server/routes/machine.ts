@@ -42,6 +42,7 @@ import { resolveInputPath } from "../../modules/analysis/input.ts";
 import { locateOrEnsureOutputDir } from "../../modules/analysis/output.ts";
 import { describeAuthError, loadAuth } from "../../modules/auth/auth.ts";
 import { decodeIdTokenClaims } from "../../modules/auth/whoami.ts";
+import { checkEndpointHost, type HostRefusal } from "../../lib/model_endpoint.ts";
 import { listEmbeddingModels, type EmbeddingModelListError } from "../../modules/embedding/api_models.ts";
 import { LOCAL_EMBEDDING_DIMENSIONS } from "../../modules/embedding/local-provider.ts";
 import { MODEL_NAME, MODEL_PUBLISHER } from "../../modules/embedding/model_pin.ts";
@@ -76,6 +77,8 @@ export type MachineRouteOpts = {
     readonly validateModel: (model: string) => Promise<ModelAccess>;
     readonly probeContextWindow: (model: string) => Promise<ContextWindow>;
     readonly listEmbeddingModels: (baseUrl: string, apiKey: string, signal: AbortSignal) => Promise<Result<string[], EmbeddingModelListError>>;
+    /** Why the host of a base URL of the client is refused, or ok. Real: {@link checkEndpointHost}. */
+    readonly checkHost: (baseURL: string) => Promise<Result<void, HostRefusal>>;
     readonly sandboxReadiness: () => Promise<MachineSandboxReadiness>;
     readonly openExternal: (target: string) => Result<void, OpenExternalError>;
 };
@@ -86,6 +89,7 @@ export const DEFAULT_MACHINE_ROUTE_OPTS: MachineRouteOpts = {
     validateModel: (model) => validateModelSelection(model),
     probeContextWindow: (model) => probeContextWindow(model),
     listEmbeddingModels,
+    checkHost: (baseURL) => checkEndpointHost(baseURL),
     sandboxReadiness: () => readMachineSandboxReadiness(),
     openExternal,
 };
@@ -228,6 +232,16 @@ export function machineRoutes(
     routes.patch("/settings", async (c) => {
         const body = await readBody(c, patchSettingsBody);
         if (body.isErr()) return body.error;
+        // The boot that the save starts sends the api key to this host, thus the host obeys the host check of the listing.
+        // The save sends no request, thus a name that does not resolve now passes, and the boot probe reports it. The lookup
+        // comes before the busy check, because a setup step can start during it.
+        const apiKeyBase = body.value.embedding?.mode === "api-key" ? body.value.embedding.baseURL : undefined;
+        if (apiKeyBase !== undefined) {
+            const host = await opts.checkHost(apiKeyBase);
+            if (host.isErr() && host.error.type === "refused") {
+                return apiError(c, "validation_error", host.error.reason, { formErrors: [], fieldErrors: { embedding: [host.error.reason] } });
+            }
+        }
         // A setup step that runs uses the engine and the Postgres settings: a change under it would split the step.
         if ((body.value.runtime !== undefined || body.value.postgres !== undefined) && setup.busy()) {
             return apiError(c, "conflict", "A setup step runs: an engine selection or a Postgres job. Wait for its end.");
@@ -255,6 +269,8 @@ export function machineRoutes(
         if (apiKey === undefined || apiKey.trim() === "") {
             return apiError(c, "validation_error", `Send the api key of the endpoint in the \`${EMBEDDING_API_KEY_HEADER}\` header.`);
         }
+        const host = await opts.checkHost(baseUrl);
+        if (host.isErr()) return apiError(c, "validation_error", host.error.reason, { formErrors: [], fieldErrors: { baseUrl: [host.error.reason] } });
         // Each listing failure is an ordinary outcome: the client then asks for the model id.
         const listed = await opts.listEmbeddingModels(baseUrl, apiKey.trim(), AbortSignal.timeout(EMBEDDING_MODELS_TIMEOUT_MS));
         const body: EmbeddingModelList = listed.match(

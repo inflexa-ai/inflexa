@@ -81,7 +81,8 @@ import {
     type ResolvedModelConnection,
 } from "../harness/config.ts";
 import { impliedWireProtocol, type ModelWireProtocol } from "../harness/config.ts";
-import { contextWarning, fetchModelEndpoint, LISTING_BODY_MAX_BYTES, listEndpointModels, modelListOf, readContextWindow } from "../harness/model_listing.ts";
+import { contextWarning, LISTING_BODY_MAX_BYTES, listEndpointModels, modelListOf, readContextWindow } from "../harness/model_listing.ts";
+import { fetchModelEndpoint } from "../../lib/model_endpoint.ts";
 import {
     checkModelAccess,
     conventionalDefaultModel,

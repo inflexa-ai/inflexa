@@ -10,6 +10,7 @@ import { modelKeySourceOpts } from "../customization/credentials.ts";
 import { resolveModelConnection, type AgentEffort, type DirectEndpoint, type ModelWireProtocol, type ResolvedModelConnection } from "./config.ts";
 import { messageOf } from "../../lib/cause.ts";
 import { formatIecBytes, readPrefix } from "../../lib/bytes.ts";
+import { fetchModelEndpoint } from "../../lib/model_endpoint.ts";
 import type { ListingRequest, ModelList } from "../../api/machine.ts";
 
 // Live model listing for the agent-model picker. Deliberately DISTINCT from
@@ -179,16 +180,6 @@ export type ListModelsSeams = {
     /** Issue the GET request with the mode-specific headers, aborted by `signal`. Real: {@link fetchModelEndpoint}. */
     readonly fetch: (url: string, headers: Record<string, string>, signal: AbortSignal) => Promise<Response>;
 };
-
-/**
- * `fetch` for each request that carries the credential of the model connection to its endpoint. A redirect is not
- * followed, because `fetch` keeps a custom header such as `x-api-key` on a redirect to a different host. The 3xx is
- * then the answer, and each caller reads it as an endpoint that did not give the answer. A base URL that redirects,
- * also from `http` to `https`, must be written as its target.
- */
-export function fetchModelEndpoint(url: string, init: RequestInit = {}): Promise<Response> {
-    return fetch(url, { ...init, redirect: "manual" });
-}
 
 const realSeams: ListModelsSeams = {
     resolveConnection: resolveModelConnection,

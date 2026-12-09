@@ -14,6 +14,7 @@ import type { ContainerRuntime } from "../../../lib/container.ts";
 import { runtimes } from "../../../lib/container.ts";
 import { readConfig, writeConfig } from "../../../lib/config.ts";
 import { env } from "../../../lib/env.ts";
+import { checkEndpointHost, type ResolveHost } from "../../../lib/model_endpoint.ts";
 import { recordOrEmpty } from "../../../lib/json_record.ts";
 import { present } from "../../../lib/present.ts";
 import { MODEL_KEY_ACCOUNT } from "../../../modules/customization/credentials.ts";
@@ -166,12 +167,19 @@ function loggedCause(lines: readonly string[], msg: string): z.infer<typeof logL
     return lines.map((line) => parsedJson(line, logLine)).find((entry) => entry.msg === msg)?.err;
 }
 
-/** Each work fails the request, except `onShutdown`: the routes register their stop hook when they are built. */
+/** A resolver of the host check that gives a public address for each name, thus only an IP literal can be refused. */
+const PUBLIC_NAMES: ResolveHost = () => Promise.resolve(["93.184.215.14"]);
+
+/**
+ * Each work fails the request, except `onShutdown` and `checkHost`: the routes register their stop hook when they are
+ * built, and each body passes the host check. The check is the real one over {@link PUBLIC_NAMES}.
+ */
 const UNEXPECTED: SetupConnectionRouteOpts = {
     engine: unexpected("engine"),
     signIn: unexpected("signIn"),
     write: unexpected("write"),
     listModels: unexpected("listModels"),
+    checkHost: (baseURL) => checkEndpointHost(baseURL, PUBLIC_NAMES),
     deliver: unexpected("deliver"),
     onShutdown: () => undefined,
 };
@@ -2308,5 +2316,192 @@ describe("the production engine read and connection step", () => {
             signIn: "claude",
             email: "user@example.com",
         });
+    });
+});
+
+describe("the host policy of the connection routes", () => {
+    const REFUSAL_TAIL = "The server sends no request to a link-local, unspecified, multicast, broadcast, reserved, or cloud metadata address.";
+    const LINK_LOCAL_REMEDY = " For a machine on the local network, write its IPv4 address in the base URL.";
+
+    beforeEach(() => {
+        assertTestSandbox(env.configPath);
+        rmSync(env.configPath, { force: true });
+    });
+    afterEach(() => {
+        assertTestSandbox(env.configPath);
+        rmSync(env.configPath, { force: true });
+    });
+
+    test("scenario: an IP literal of each refused class is refused — the write answers 400 validation_error that names the address and its class, and writes nothing", async () => {
+        const cases: ReadonlyArray<readonly [string, string]> = [
+            ["169.254.169.254", "The host 169.254.169.254 is a link-local address."],
+            ["[fe80::1]", "The host fe80::1 is a link-local address."],
+            ["0.0.0.0", "The host 0.0.0.0 is an unspecified address."],
+            ["[::]", "The host :: is an unspecified address."],
+            ["224.0.0.1", "The host 224.0.0.1 is a multicast address."],
+            ["[ff02::1]", "The host ff02::1 is a multicast address."],
+            ["255.255.255.255", "The host 255.255.255.255 is the broadcast address."],
+            ["240.0.0.1", "The host 240.0.0.1 is a reserved address."],
+            ["100.100.100.200", "The host 100.100.100.200 is a cloud metadata address."],
+            ["[fd00:ec2::254]", "The host fd00:ec2::254 is a cloud metadata address."],
+            ["[fd20:ce::254]", "The host fd20:ce::254 is a cloud metadata address."],
+            ["[::ffff:169.254.169.254]", "The host ::ffff:a9fe:a9fe is a link-local address."],
+        ];
+        // The write is UNEXPECTED: a call of it, thus a helper command or a probe, fails the request with 500.
+        const routes = setupConnectionRoutes(bootIn("setup_required").boot, NO_SETUP, NO_RESTART, UNEXPECTED);
+        for (const [host, reason] of cases) {
+            const response = await send(routes, "PUT", "/", keyBody({ baseURL: `http://${host}/v1` }));
+            const remedy = host.includes("fe80") ? LINK_LOCAL_REMEDY : "";
+            expect(await errorBody(response), host).toEqual({
+                error: "validation_error",
+                message: `${reason} ${REFUSAL_TAIL}${remedy}`,
+                details: { formErrors: [], fieldErrors: { baseURL: [`${reason} ${REFUSAL_TAIL}${remedy}`] } },
+            });
+        }
+        expect(existsSync(env.configPath)).toBe(false);
+    });
+
+    test("a refused write frees the lock: a write after it runs", async () => {
+        const routes = setupConnectionRoutes(bootIn("setup_required").boot, NO_SETUP, NO_RESTART, {
+            ...UNEXPECTED,
+            write: () => Promise.resolve(err({ type: "rejected", message: "probe" })),
+        });
+        expect((await send(routes, "PUT", "/", keyBody({ baseURL: "http://169.254.169.254/v1" }))).status).toBe(400);
+        expect(await errorBody(send(routes, "PUT", "/", keyBody()))).toEqual({ error: "validation_error", message: "probe" });
+    });
+
+    test("scenario: a name that resolves to a refused address is refused — the listing answers 400 validation_error, runs no command, and sends no request", async () => {
+        const runs = join(mkdtempSync(join(tmpdir(), "helper-")), "runs");
+        onTestFinished(() => rmSync(dirname(runs), { recursive: true, force: true }));
+        const resolve: ResolveHost = (name) => Promise.resolve(name === "llm-gateway.example.com" ? ["93.184.215.14", "169.254.169.254"] : []);
+        const routes = setupConnectionRoutes(bootIn("failed").boot, NO_SETUP, NO_RESTART, {
+            ...UNEXPECTED,
+            listModels: listDirectConnectionModels,
+            checkHost: (baseURL) => checkEndpointHost(baseURL, resolve),
+        });
+
+        const response = await send(routes, "POST", "/models", {
+            provider: "openai",
+            baseURL: "https://llm-gateway.example.com/v1",
+            credential: { kind: "command", command: `echo run >> '${runs}'; printf tok`, scheme: "bearer" },
+        });
+
+        expect(await errorBody(response)).toEqual({
+            error: "validation_error",
+            message: `The host llm-gateway.example.com resolves to 169.254.169.254, which is a link-local address. ${REFUSAL_TAIL}`,
+            details: {
+                formErrors: [],
+                fieldErrors: {
+                    baseURL: [`The host llm-gateway.example.com resolves to 169.254.169.254, which is a link-local address. ${REFUSAL_TAIL}`],
+                },
+            },
+        });
+        // The refusal frees the lock of the listing: the next listing gets its own refusal, not 409.
+        const next = send(routes, "POST", "/models", {
+            provider: "openai",
+            baseURL: "https://other-gateway.example.com/v1",
+            credential: { kind: "key", key: KEY },
+        });
+        expect(await errorBody(next)).toMatchObject({
+            error: "validation_error",
+            message: "The host other-gateway.example.com did not resolve: it has no address.",
+        });
+        expect(existsSync(runs)).toBe(false);
+    });
+
+    test("scenario: a stop during the resolution refuses the listing — 409 conflict, no command, and a listing after it runs", async () => {
+        const lookup = gate();
+        let stopping: ShutdownMode | null = null;
+        let asked = false;
+        let listed = 0;
+        const routes = setupConnectionRoutes(
+            bootIn("ready").boot,
+            NO_SETUP,
+            { ...NO_RESTART, stopping: () => stopping },
+            {
+                ...UNEXPECTED,
+                listModels: () => {
+                    listed += 1;
+                    return Promise.resolve(ok({ models: [] }));
+                },
+                checkHost: async () => {
+                    asked = true;
+                    await lookup.wait;
+                    return ok(undefined);
+                },
+            },
+        );
+
+        const pending = send(routes, "POST", "/models", {
+            provider: "openai",
+            baseURL: "https://llm-gateway.example.com/v1",
+            credential: { kind: "key", key: KEY },
+        });
+        // The stop starts after the check of the stop before the lookup.
+        await until(() => asked);
+        stopping = "drain";
+        lookup.open();
+
+        expect(await errorBody(pending)).toEqual({ error: "conflict", message: "The server stops. List the models after its next start." });
+        expect(listed).toBe(0);
+        stopping = null;
+        expect(
+            (
+                await send(routes, "POST", "/models", {
+                    provider: "openai",
+                    baseURL: "https://llm-gateway.example.com/v1",
+                    credential: { kind: "key", key: KEY },
+                })
+            ).status,
+        ).toBe(200);
+        expect(listed).toBe(1);
+    });
+
+    test("a stop that starts during the lookup refuses the write before its helper command: 409 conflict, and no write", async () => {
+        const lookup = gate();
+        let stopping: ShutdownMode | null = null;
+        let asked = false;
+        const routes = setupConnectionRoutes(
+            bootIn("setup_required").boot,
+            NO_SETUP,
+            { ...NO_RESTART, stopping: () => stopping },
+            {
+                ...UNEXPECTED,
+                checkHost: async () => {
+                    asked = true;
+                    await lookup.wait;
+                    return ok(undefined);
+                },
+            },
+        );
+        const pending = send(routes, "PUT", "/", keyBody());
+        await until(() => asked);
+        stopping = "drain";
+        lookup.open();
+        expect(await errorBody(pending)).toEqual({
+            error: "conflict",
+            message: "The model connection cannot change while the server stops. Try again after its next start.",
+        });
+    });
+
+    test("a check that throws frees each lock: a write and a listing after it run", async () => {
+        let throws = true;
+        const routes = setupConnectionRoutes(bootIn("setup_required").boot, NO_SETUP, NO_RESTART, {
+            ...UNEXPECTED,
+            write: () => Promise.resolve(err({ type: "rejected", message: "probe" })),
+            listModels: () => Promise.resolve(ok({ models: [] })),
+            checkHost: (baseURL) => (throws ? Promise.reject(new Error("the resolver broke")) : checkEndpointHost(baseURL, PUBLIC_NAMES)),
+        });
+        const listBody = { provider: "openai", baseURL: "https://llm-gateway.example.com/v1", credential: { kind: "key", key: KEY } };
+        expect((await send(routes, "PUT", "/", keyBody())).status).toBe(500);
+        expect((await send(routes, "POST", "/models", listBody)).status).toBe(500);
+        throws = false;
+        expect(await errorBody(send(routes, "PUT", "/", keyBody()))).toEqual({ error: "validation_error", message: "probe" });
+        expect((await send(routes, "POST", "/models", listBody)).status).toBe(200);
+    });
+
+    test("the production routes check the host with the policy", async () => {
+        expect((await DEFAULT_SETUP_CONNECTION_ROUTE_OPTS.checkHost("http://169.254.169.254/v1"))._unsafeUnwrapErr().reason).toContain("link-local");
+        expect((await DEFAULT_SETUP_CONNECTION_ROUTE_OPTS.checkHost("http://127.0.0.1:11434/v1")).isOk()).toBe(true);
     });
 });
