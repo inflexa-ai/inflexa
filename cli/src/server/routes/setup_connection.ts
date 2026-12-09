@@ -12,13 +12,12 @@ import type {
     DirectConnectionBody,
 } from "../../api/setup.ts";
 import { ensureReady, type ContainerRuntime } from "../../lib/container.ts";
-import { isHeaderToken } from "../../lib/credential.ts";
 import { selectedRuntime, wireProtocolSchema } from "../../lib/config.ts";
 import type { FsError } from "../../lib/fs.ts";
 import { getLogger } from "../../lib/log.ts";
 import { checkEndpointHost, type HostRefusal } from "../../lib/model_endpoint.ts";
 import { onShutdown } from "../../lib/shutdown.ts";
-import { isWhitespace } from "../../lib/text.ts";
+import { isHeaderToken, isWhitespace } from "../../lib/text.ts";
 import { endpointRoot } from "../../modules/harness/config.ts";
 import { deliverCallback, pastedCallbackUrl } from "../../lib/oauth_callback.ts";
 import {

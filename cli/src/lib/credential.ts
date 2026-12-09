@@ -5,6 +5,7 @@ import { readEnvCredentialVar } from "./env.ts";
 import { unknownRecordSchema } from "./json_record.ts";
 import { messageOf } from "./cause.ts";
 import { readPrefix, type StreamPrefix } from "./bytes.ts";
+import { isHeaderToken } from "./text.ts";
 import { withinDeadline } from "./timer.ts";
 
 // A `direct` connection's wire credential, generalized from "a static key read once at boot" to a cached,
@@ -75,20 +76,6 @@ export function credentialErrorMessage(e: CredentialError, output: "show" | "hid
         case "token_not_header_safe":
             return "the token is empty, or holds a character that is not visible ASCII, for example a space or a line break inside it";
     }
-}
-
-/**
- * True when an HTTP header can carry `token` as it is: each character is visible ASCII. A token never needs a
- * different character, and `fetch` refuses a header value with a line break or a character past U+00FF in an error
- * that quotes the whole value. Thus a token is checked before the first request, and the error holds no text of it.
- */
-export function isHeaderToken(token: string): boolean {
-    if (token === "") return false;
-    for (let i = 0; i < token.length; i++) {
-        const code = token.charCodeAt(i);
-        if (code < 0x21 || code > 0x7e) return false;
-    }
-    return true;
 }
 
 /** Refresh a credential slightly ahead of its stated expiry, never in its final moments. */

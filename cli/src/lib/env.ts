@@ -2,11 +2,11 @@ import { readFileSync } from "node:fs";
 import { availableParallelism, cpus, homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 
-import { Result } from "neverthrow";
+import { err, ok, Result } from "neverthrow";
 import { z } from "zod";
 
 import type { ServerBootError } from "../api/server.ts";
-import { ASCII_DIGITS, ASCII_LOWERCASE, consistsOf, isAsciiDigits, isPrintableAscii } from "./text.ts";
+import { ASCII_DIGITS, ASCII_LOWERCASE, consistsOf, isAsciiDigits, isHeaderToken, isPrintableAscii } from "./text.ts";
 
 /**
  * True when this process is a `bun test` run whose sandbox preload never executed — the one condition
@@ -863,15 +863,33 @@ export function providerApiKeyVar(provider: string): string {
  * reader), parameterized by the connection's `provider`. Precedence: `INFLEXA_MODEL_API_KEY` (the explicit
  * override), then the provider-conventional variable ({@link providerApiKeyVar}) so a machine already
  * provisioned for Claude Code / the SDKs works unchanged. An empty value counts as unset, as for
- * {@link readEnvCredentialVar}. Read at call time (not frozen at import) so it reflects the live environment. The resolved value is NEVER written to config, telemetry, logs, or
- * provenance — it READS an existing secret, never copies it. Ignored in `cliproxy` mode (its own client key).
+ * {@link readEnvCredentialVar}. Read at call time (not frozen at import) so it reflects the live environment.
+ * The resolved value is NEVER written to config, telemetry, logs, or provenance — it READS an existing secret,
+ * never copies it. Ignored in `cliproxy` mode (its own client key).
+ *
+ * The key goes into a request header, thus it obeys the rule of each credential source: the white space at its
+ * ends goes, and a key that is not a header token ({@link isHeaderToken}) is refused with the name of its variable
+ * and no text of it. `fetch` refuses such a value in an error that quotes the whole key. A refused override does not
+ * fall back to the provider variable: the person named the override.
  *
  * This is the DEFAULT credential path; a configured `auth` block instead supplies a refreshing source that
  * supersedes it (including the `ANTHROPIC_AUTH_TOKEN` bearer case — see lib/credential.ts). Bedrock/Vertex
  * stay out of scope (no direct-mode HTTP `/v1` signer).
  */
-export function resolveModelApiKey(provider: string): string | undefined {
-    return readEnvCredentialVar(modelApiKeyVar) ?? readEnvCredentialVar(providerApiKeyVar(provider));
+export function resolveModelApiKey(provider: string): Result<string | undefined, ModelApiKeyRefusal> {
+    const name = readEnvCredentialVar(modelApiKeyVar) !== undefined ? modelApiKeyVar : providerApiKeyVar(provider);
+    const value = readEnvCredentialVar(name);
+    if (value === undefined) return ok(undefined);
+    const key = value.trim();
+    return isHeaderToken(key) ? ok(key) : err({ type: "model_api_key_not_header_safe", var: name });
+}
+
+/** Why {@link resolveModelApiKey} refuses the key of `var`: a request header cannot carry it. It holds no text of the key. */
+export type ModelApiKeyRefusal = { readonly type: "model_api_key_not_header_safe"; readonly var: string };
+
+/** The reason of a {@link ModelApiKeyRefusal}, as one clause for each reader of the key: setup, the boot, and the listing. */
+export function modelApiKeyRefusalReason(refusal: ModelApiKeyRefusal): string {
+    return `the key in ${refusal.var} holds a space, a line break, or a character that is not visible ASCII, which a request header cannot carry`;
 }
 
 /**

@@ -57,7 +57,7 @@ import {
     type DetectedExecutor,
     type EngineCapacity,
 } from "../../lib/container.ts";
-import { env, KNOWLEDGE_API_KEY_VAR, providerApiKeyVar, resolveModelApiKey } from "../../lib/env.ts";
+import { env, KNOWLEDGE_API_KEY_VAR, modelApiKeyRefusalReason, providerApiKeyVar, resolveModelApiKey, type ModelApiKeyRefusal } from "../../lib/env.ts";
 import { createCredentialSource, credentialErrorMessage, type Credential, type CredentialSource } from "../../lib/credential.ts";
 import { acquireInstanceLock, HARNESS_RUNTIME_LOCK_KEY, instanceLockPath, releaseInstanceLock } from "../../lib/lock.ts";
 import { harnessLogger } from "../../lib/log.ts";
@@ -234,6 +234,9 @@ export type HarnessRuntime = {
     readonly connection: ModelConnectionIdentity;
 };
 
+const RESTART_AFTER_EXPORT =
+    "The background server keeps the environment of its start. Thus after the export, run `inflexa server stop`. The next inflexa command in that shell starts a server that reads the key.";
+
 /** Why the runtime could not boot — each variant maps to one actionable user message. */
 export type HarnessBootError =
     | { type: "harness_config_invalid"; issues: string }
@@ -246,6 +249,7 @@ export type HarnessBootError =
     | { type: "refs_dir_invalid"; cause: RefsDirError }
     | { type: "proxy_key_missing"; cause: ChatSetupError }
     | { type: "model_api_key_missing"; providerVar: string }
+    | { type: "model_api_key_unusable"; cause: ModelApiKeyRefusal }
     | { type: "model_unresolved"; cause: ChatSetupError }
     | { type: "model_provider_mismatch"; provider: string; model: string }
     | { type: "model_required"; agents: readonly AgentName[] }
@@ -301,7 +305,12 @@ export function describeBootError(e: HarnessBootError): string {
             return [
                 `A direct model connection needs its API key, but neither \`INFLEXA_MODEL_API_KEY\` nor \`${e.providerVar}\` (the provider-conventional variable) is set.`,
                 `Export one (e.g. \`export ${e.providerVar}=…\`) — the key is read from the environment only, never from ${env.configPath}.`,
-                "The background server keeps the environment of its start. Thus after the export, run `inflexa server stop`. The next inflexa command in that shell starts a server that reads the key.",
+                RESTART_AFTER_EXPORT,
+            ].join("\n");
+        case "model_api_key_unusable":
+            return [
+                `A direct model connection cannot use its API key: ${modelApiKeyRefusalReason(e.cause)}.`,
+                `Export the key again with no such character. ${RESTART_AFTER_EXPORT}`,
             ].join("\n");
         case "model_unresolved":
             // `cooling_down` is a temporary all-credential block the proxy recovers from on its own —
@@ -454,9 +463,9 @@ export type BootSeams = {
     /**
      * The `direct`-connection secret from the environment, resolved for the connection's configured
      * provider (INFLEXA_MODEL_API_KEY, else the provider-conventional variable); `undefined` when the
-     * whole chain resolves nothing. Real: {@link resolveModelApiKey}.
+     * whole chain resolves nothing, and a refusal for a key that a header cannot carry. Real: {@link resolveModelApiKey}.
      */
-    readonly readModelApiKey: (provider: string) => string | undefined;
+    readonly readModelApiKey: (provider: string) => Result<string | undefined, ModelApiKeyRefusal>;
     /** The value of the model key account of the credential store ({@link modelKeySourceOpts}). Real: the read of the store. */
     readonly readStoredModelKey: () => Promise<string | undefined>;
     readonly resolveModel: (apiKey: string) => Promise<Result<string, ChatSetupError>>;
@@ -606,9 +615,11 @@ export async function resolveChatCredential(
             apiKey: CREDENTIAL_PLACEHOLDER_API_KEY,
             source: createCredentialSource(connection.auth, modelKeySourceOpts(connection, seams.readStoredModelKey)),
         });
-    const key = seams.readModelApiKey(connection.provider);
+    const read = seams.readModelApiKey(connection.provider);
+    if (read.isErr()) return err({ type: "model_api_key_unusable", cause: read.error });
+    const key = read.value;
     // Name the provider-conventional variable tried alongside the override, so the failure names both env vars.
-    if (!key)
+    if (key === undefined)
         return err({
             type: "model_api_key_missing",
             providerVar: providerApiKeyVar(connection.provider),
@@ -1439,13 +1450,13 @@ async function bootHarnessRuntimeOnce(
         // The agent catalog of the user: the agent files, the built-in and the custom skills, and the `agents`, `mcp`,
         // `connectors`, and `credentials` blocks of the config, read again at each use.
         const catalog = createFileCatalog({
-                builtinSkillsDir,
-                userSkillsDir: env.userSkillsDir,
-                agentsDir: env.agentsDir,
-                templatesDir: env.templatesDir,
-                credentials: createCredentialReader(),
-                mcpAuth: (server, url) => createMcpOAuthProvider({ server, url, store: createMcpTokenStore() }),
-            });
+            builtinSkillsDir,
+            userSkillsDir: env.userSkillsDir,
+            agentsDir: env.agentsDir,
+            templatesDir: env.templatesDir,
+            credentials: createCredentialReader(),
+            mcpAuth: (server, url) => createMcpOAuthProvider({ server, url, store: createMcpTokenStore() }),
+        });
         // Hand the harness the resolved inputs and let it own the ordered boot
         // tail — init state → assert the connection budget →
         // assemble the durable cohort → `beforeLaunch` → launch — plus the

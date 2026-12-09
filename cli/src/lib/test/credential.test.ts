@@ -8,7 +8,7 @@ import { endlessLoop } from "../../test_support/endless_loop.ts";
 import { awaitOk } from "../../test_support/result.ts";
 import { faultyBody } from "../../test_support/stream.ts";
 import { until } from "../../test_support/until.ts";
-import { createCredentialSource, credentialErrorMessage, isHeaderToken, type CredentialError, type CredentialSourceOpts } from "../credential.ts";
+import { createCredentialSource, credentialErrorMessage, type CredentialError, type CredentialSourceOpts } from "../credential.ts";
 
 /** The store of a source whose kind reads no store, for a token that goes into a header. */
 const NO_STORE: CredentialSourceOpts = { readStored: () => Promise.reject(new Error("the test did not expect a read of the store")), forHeader: true };
@@ -652,28 +652,6 @@ describe("createCredentialSource — the reads of a command end with the call", 
             expect(kills).toEqual([{ phase: "before the return", of: killedBeforeTheReturn }]);
         },
     );
-});
-
-describe("isHeaderToken", () => {
-    test.each([
-        ["a key of letters, digits, and dashes", "sk-ant-secret-0123456789abcdef", true],
-        ["one character", "a", true],
-        ["the lowest visible character `!` (0x21)", "!", true],
-        ["the highest visible character `~` (0x7e)", "~", true],
-        ["the characters of a JWT", "eyJhbGciOiJub25lIn0.eyJzdWIiOiJ1In0.sig_-", true],
-        ["no character", "", false],
-        ["a space (0x20) inside", "sk ant", false],
-        ["a trailing space", "sk-ant ", false],
-        ["a line break inside", "sk-ant\nsecret", false],
-        ["a carriage return", "sk-ant\r", false],
-        ["a tab", "sk-ant\tsecret", false],
-        ["DEL (0x7f)", "sk-ant\u007f", false],
-        ["a Latin-1 character (U+00E9)", "sk-ant-\u00e9", false],
-        ["a trailing zero-width space (U+200B)", "sk-ant\u200b", false],
-        ["a character past U+FFFF, as a surrogate pair", "sk-ant-\u{1f511}", false],
-    ])("%s gives %p", (_name, token, expected) => {
-        expect(isHeaderToken(token)).toBe(expected);
-    });
 });
 
 describe("createCredentialSource — a token that a header cannot carry", () => {
