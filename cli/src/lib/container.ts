@@ -609,16 +609,16 @@ const manifestSchema = z.looseObject({
 
 /**
  * The total bytes of an image, summed over the layer sizes of its registry
- * manifest — resolved BEFORE the pull, thus the meter has its total from the
- * first byte. A reference that pins a digest reads the manifest of that
- * digest. An index resolves through the entry of this host architecture.
- * `null` when the manifest cannot answer, and the caller then renders the
- * moved bytes alone.
+ * manifest. A reference that pins a digest reads the manifest of that digest.
+ * An index resolves through the entry of this host architecture. Each read has
+ * the deadline of an engine query, because a registry that does not answer
+ * must not hold the caller. `null` when the manifest cannot answer, and the
+ * caller then renders the moved bytes alone.
  */
 export async function resolveImageTotalBytes(rt: ContainerRuntime, image: string): Promise<number | null> {
     const probe = async (ref: string): Promise<{ code: number; stdout: string } | null> => {
         try {
-            return await capture(rt, ["manifest", "inspect", ref]);
+            return await capture(rt, ["manifest", "inspect", ref], { timeoutMs: ENGINE_QUERY_TIMEOUT_MS });
         } catch {
             return null;
         }

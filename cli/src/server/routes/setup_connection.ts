@@ -2,7 +2,15 @@ import { Hono } from "hono";
 import { err, ok, ResultAsync, type Result } from "neverthrow";
 import { z } from "zod";
 
-import type { ConnectionCallbackBody, ConnectionSignInBody, ConnectionSignInFrame, ConnectionWritten, DirectConnectionBody } from "../../api/setup.ts";
+import type { ModelList } from "../../api/machine.ts";
+import type {
+    ConnectionCallbackBody,
+    ConnectionModelsBody,
+    ConnectionSignInBody,
+    ConnectionSignInFrame,
+    ConnectionWritten,
+    DirectConnectionBody,
+} from "../../api/setup.ts";
 import { ensureReady, type ContainerRuntime } from "../../lib/container.ts";
 import { isHeaderToken } from "../../lib/credential.ts";
 import { selectedRuntime, wireProtocolSchema } from "../../lib/config.ts";
@@ -12,8 +20,9 @@ import { onShutdown } from "../../lib/shutdown.ts";
 import { isWhitespace } from "../../lib/text.ts";
 import { endpointRoot } from "../../modules/harness/config.ts";
 import { deliverCallback, pastedCallbackUrl } from "../../lib/oauth_callback.ts";
-import { providerCallbackUrl, signInProvider, writeProbedDirectConnection } from "../../modules/infra/setup.ts";
-import { isVendorSlug, OAUTH_ACCOUNT_KINDS, type OAuthAccountKind } from "../../modules/infra/setup_answers.ts";
+import { listDirectConnectionModels, providerCallbackUrl, signInProvider, writeProbedDirectConnection } from "../../modules/infra/setup.ts";
+import { isVendorSlug } from "../../modules/infra/setup_answers.ts";
+import { OAUTH_ACCOUNT_KINDS, type OAuthAccountKind } from "../../modules/infra/oauth_accounts.ts";
 import type { ServerBoot } from "../boot.ts";
 import type { ServerLifecycle } from "../lifecycle.ts";
 import type { SetupService } from "../setup.ts";
@@ -25,6 +34,7 @@ export type SetupConnectionRouteOpts = {
     readonly engine: () => Promise<Result<ContainerRuntime, string>>;
     readonly signIn: typeof signInProvider;
     readonly write: typeof writeProbedDirectConnection;
+    readonly listModels: typeof listDirectConnectionModels;
     readonly deliver: typeof deliverCallback;
     /** Run `hook` at the stop of the server. Real: `onShutdown`. */
     readonly onShutdown: (hook: () => Promise<void>) => void;
@@ -35,6 +45,7 @@ export const DEFAULT_SETUP_CONNECTION_ROUTE_OPTS: SetupConnectionRouteOpts = {
     engine: selectedEngine,
     signIn: signInProvider,
     write: writeProbedDirectConnection,
+    listModels: listDirectConnectionModels,
     deliver: (url) => deliverCallback(url),
     onShutdown,
 };
@@ -82,6 +93,8 @@ const directConnectionBody = z.object({
     ]),
 }) satisfies z.ZodType<DirectConnectionBody>;
 
+const connectionModelsBody = directConnectionBody.omit({ model: true }) satisfies z.ZodType<ConnectionModelsBody>;
+
 const signInBody = z.object({ provider: z.enum(OAUTH_ACCOUNT_KINDS) }) satisfies z.ZodType<ConnectionSignInBody>;
 
 const callbackBody = z.object({ url: z.string().max(MAX_FIELD_LENGTH) }) satisfies z.ZodType<ConnectionCallbackBody>;
@@ -98,11 +111,11 @@ async function selectedEngine(): Promise<Result<ContainerRuntime, string>> {
 type SignInLock = { readonly kind: "sign_in"; readonly provider: OAuthAccountKind; callbackOpen: boolean };
 
 /**
- * The connection routes of the setup, under `/api/v1/setup/connection`: the write of a direct connection, the provider
- * sign-in, and the delivery of a pasted callback. A change is refused while a boot runs, because the boot reads the
- * connection, and while the server stops. One change runs at a time: the callback port of a provider is fixed, and a
- * write during a sign-in would lose to the record of the sign-in. A change that succeeds starts a boot attempt, or
- * restarts a `ready` server.
+ * The connection routes of the setup, under `/api/v1/setup/connection`: the write of a direct connection, the models of
+ * a direct connection before its write, the provider sign-in, and the delivery of a pasted callback. A change is refused
+ * while a boot runs, because the boot reads the connection, and while the server stops. One change runs at a time:
+ * the callback port of a provider is fixed, and a write during a sign-in would lose to the record of the sign-in. A
+ * change that succeeds starts a boot attempt, or restarts a `ready` server.
  */
 export function setupConnectionRoutes<R>(
     boot: ServerBoot<R>,
@@ -121,7 +134,10 @@ export function setupConnectionRoutes<R>(
     let unapplied = false;
     // Stops the sign-in that runs now, and settles at its end.
     let stopLogin: (() => Promise<void>) | null = null;
+    // A stop ends the requests of a listing that runs. A helper command of the listing stops at its own limit.
+    const listingStop = new AbortController();
     opts.onShutdown(async () => {
+        listingStop.abort();
         await stopLogin?.();
     });
 
@@ -191,6 +207,26 @@ export function setupConnectionRoutes<R>(
         const applied = apply(written.value);
         if (applied.isErr()) return internalError(c, applied.error.cause, "start the successor of the server after a connection change");
         return c.json<ConnectionWritten>({ connection: await setup.connection(), restarting: applied.value });
+    });
+
+    // The listing writes nothing, thus it takes no connection lock, and a boot does not refuse it. It runs a helper
+    // command of the client and reaches a host of the client, thus one listing runs at a time, and a stop refuses it: a
+    // command that starts in a stop outlives the server. The command and the requests can take more than 10 s.
+    let listing = false;
+    routes.post("/models", async (c) => {
+        holdConnection(c);
+        const body = await readBody(c, connectionModelsBody);
+        if (body.isErr()) return body.error;
+        if (lifecycle.stopping() !== null) return apiError(c, "conflict", "The server stops. List the models after its next start.");
+        if (listing) return apiError(c, "conflict", "A different listing of the models runs now. Wait for it to end.");
+        listing = true;
+        const listed = await opts.listModels(body.value, AbortSignal.any([c.req.raw.signal, listingStop.signal])).finally(() => {
+            listing = false;
+        });
+        return listed.match(
+            (models) => c.json<ModelList>(models),
+            (refused) => apiError(c, "validation_error", refused),
+        );
     });
 
     // The response waits for the person at the browser. It streams, because the client must show the authorization

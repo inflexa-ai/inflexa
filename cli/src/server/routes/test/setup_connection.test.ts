@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, onTestFinished, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -18,10 +18,11 @@ import { recordOrEmpty } from "../../../lib/json_record.ts";
 import { present } from "../../../lib/present.ts";
 import { MODEL_KEY_ACCOUNT } from "../../../modules/customization/credentials.ts";
 import type { SecretStore } from "../../../modules/customization/secret_store.ts";
-import type { DirectConnectionBody } from "../../../api/setup.ts";
+import type { ConnectionModelsBody, DirectConnectionBody } from "../../../api/setup.ts";
 import { writeAgentModel } from "../../../modules/harness/config.ts";
-import { writeProbedDirectConnection, type ProviderLoginOpts, type SignInError } from "../../../modules/infra/setup.ts";
-import type { OAuthAccountKind } from "../../../modules/infra/setup_answers.ts";
+import { LISTING_BODY_MAX_BYTES } from "../../../modules/harness/model_listing.ts";
+import { listDirectConnectionModels, writeProbedDirectConnection, type ProviderLoginOpts, type SignInError } from "../../../modules/infra/setup.ts";
+import type { OAuthAccountKind } from "../../../modules/infra/oauth_accounts.ts";
 import { createPageGrantStore } from "../../report_page_grants.ts";
 import { parsedJson } from "../../../test_support/json.ts";
 import { captureLog } from "../../../test_support/log_capture.ts";
@@ -164,6 +165,7 @@ const UNEXPECTED: SetupConnectionRouteOpts = {
     engine: unexpected("engine"),
     signIn: unexpected("signIn"),
     write: unexpected("write"),
+    listModels: unexpected("listModels"),
     deliver: unexpected("deliver"),
     onShutdown: () => undefined,
 };
@@ -1513,6 +1515,331 @@ describe("POST /sign-in/callback", () => {
     });
 });
 
+// The listing runs for real over a local endpoint that records each request, thus the headers, the pages, and the
+// answer are the ones that a GUI gets.
+describe("POST /models — the models of a direct connection before its write", () => {
+    type Seen = { path: string; headers: Record<string, string> };
+    let seen: Seen[] = [];
+    let answer: (url: URL) => Response = () => Response.json({ data: [] });
+    let endpoint: ReturnType<typeof Bun.serve> | null = null;
+
+    beforeEach(() => {
+        assertTestSandbox(env.configPath);
+        rmSync(env.configPath, { force: true });
+        seen = [];
+        endpoint = Bun.serve({
+            hostname: "127.0.0.1",
+            port: 0,
+            fetch: (request) => {
+                const url = new URL(request.url);
+                seen.push({ path: `${url.pathname}${url.search}`, headers: Object.fromEntries(request.headers) });
+                return answer(url);
+            },
+        });
+    });
+    afterEach(async () => {
+        await present(endpoint).stop(true);
+        assertTestSandbox(env.configPath);
+        rmSync(env.configPath, { force: true });
+    });
+
+    function root(): string {
+        return `http://127.0.0.1:${String(present(endpoint).port)}/v1`;
+    }
+
+    function listRoutes(phase: ServerBootState["phase"] = "failed"): Hono<ServerEnv> {
+        return setupConnectionRoutes(bootIn(phase).boot, NO_SETUP, NO_RESTART, { ...UNEXPECTED, listModels: listDirectConnectionModels });
+    }
+
+    function anthropicBody(over: Partial<ConnectionModelsBody> = {}): ConnectionModelsBody {
+        return { provider: "anthropic", baseURL: root(), credential: { kind: "key", key: KEY }, ...over };
+    }
+
+    test("scenario: an Anthropic endpoint lists its models — page by page, with x-api-key and anthropic-version, newest first", async () => {
+        answer = (url) =>
+            url.searchParams.get("after_id") === null
+                ? Response.json({ data: [{ id: "claude-sonnet-5", created_at: "2026-03-01T00:00:00Z" }], has_more: true, last_id: "claude-sonnet-5" })
+                : Response.json({ data: [{ id: "claude-opus-5", created_at: "2026-06-01T00:00:00Z" }], has_more: false, last_id: "claude-opus-5" });
+
+        const response = await send(listRoutes(), "POST", "/models", anthropicBody());
+
+        expect(response.status).toBe(200);
+        expect(await jsonBody(response)).toEqual({
+            models: [
+                { id: "claude-opus-5", efforts: ["low", "medium", "high", "xhigh"], releasedAt: "2026-06-01T00:00:00.000Z" },
+                { id: "claude-sonnet-5", efforts: ["low", "medium", "high", "xhigh"], releasedAt: "2026-03-01T00:00:00.000Z" },
+            ],
+        });
+        expect(seen.map((request) => request.path)).toEqual(["/v1/models?limit=1000", "/v1/models?limit=1000&after_id=claude-sonnet-5"]);
+        expect(seen.map((request) => [request.headers["x-api-key"], request.headers["anthropic-version"]])).toEqual([
+            [KEY, "2023-06-01"],
+            [KEY, "2023-06-01"],
+        ]);
+    });
+
+    test("scenario: an OpenAI-compatible endpoint lists its models — the helper command runs one time, and its token goes as a bearer", async () => {
+        answer = () => Response.json({ data: [{ id: "gpt-6", created: 1_780_000_000 }, { id: "local-coder" }] });
+        const runs = join(mkdtempSync(join(tmpdir(), "helper-")), "runs");
+        onTestFinished(() => rmSync(dirname(runs), { recursive: true, force: true }));
+
+        const response = await send(listRoutes(), "POST", "/models", {
+            provider: "openai",
+            baseURL: root(),
+            credential: { kind: "command", command: `echo run >> '${runs}'; printf 'tok-%s' helper`, scheme: "bearer" },
+        });
+
+        expect(response.status).toBe(200);
+        expect(await jsonBody(response)).toEqual({
+            models: [
+                { id: "gpt-6", efforts: [], releasedAt: "2026-05-28T20:26:40.000Z" },
+                { id: "local-coder", efforts: [], releasedAt: null },
+            ],
+        });
+        expect(seen.map((request) => [request.path, request.headers.authorization])).toEqual([["/v1/models", "Bearer tok-helper"]]);
+        expect(readFileSync(runs, "utf8")).toBe("run\n");
+    });
+
+    test("an explicit bearer scheme on an Anthropic endpoint sends the key as a bearer", async () => {
+        answer = () => Response.json({ data: [{ id: "claude-sonnet-5" }] });
+
+        await send(listRoutes(), "POST", "/models", anthropicBody({ credential: { kind: "key", key: KEY, scheme: "bearer" } }));
+
+        expect(seen.map((request) => [request.headers.authorization, request.headers["x-api-key"]])).toEqual([[`Bearer ${KEY}`, undefined]]);
+    });
+
+    test.each([
+        ["refuses the credential", () => new Response(`{"error":"invalid key ${KEY}"}`, { status: 401 }), "the model endpoint did not answer (HTTP 401)"],
+        ["lists no model", () => Response.json({ data: [] }), "the model endpoint listed no models"],
+        ["answers a body of a different shape", () => Response.json({ models: ["claude-sonnet-5"] }), "the model endpoint listed no models"],
+    ] as const)("scenario: an endpoint that %s gives models: null and the reason, with no text of the key", async (_case, endpointAnswer, reason) => {
+        answer = endpointAnswer;
+
+        const response = await send(listRoutes(), "POST", "/models", anthropicBody());
+
+        expect(response.status).toBe(200);
+        const text = await response.text();
+        expect(parsedJson(text, z.json())).toEqual({ models: null, reason });
+        expect(text).not.toContain(KEY);
+    });
+
+    test("scenario: an endpoint that does not answer gives models: null and the reason, with no text of the key", async () => {
+        const baseURL = root();
+        await present(endpoint).stop(true);
+
+        const response = await send(listRoutes(), "POST", "/models", anthropicBody({ baseURL }));
+
+        expect(response.status).toBe(200);
+        const text = await response.text();
+        expect(parsedJson(text, z.object({ models: z.null(), reason: z.string() })).reason).toStartWith("the model endpoint did not answer (");
+        expect(text).not.toContain(KEY);
+    });
+
+    test("scenario: a failed helper command is refused — 400 validation_error with the reason of the write, and no text that the command printed", async () => {
+        const response = await send(listRoutes(), "POST", "/models", {
+            provider: "openai",
+            baseURL: root(),
+            // The text of the command does not hold the text that it prints.
+            credential: { kind: "command", command: "printf 'out-%s' secret; exit 3", scheme: "bearer" },
+        });
+
+        expect(response.status).toBe(400);
+        const text = await response.text();
+        const refused = parsedJson(text, z.object({ error: z.string(), message: z.string() }));
+        expect(refused.error).toBe("validation_error");
+        expect(refused.message).toStartWith("The credential command did not produce a token:");
+        expect(text).not.toContain("out-secret");
+        expect(seen).toEqual([]);
+    });
+
+    test.each([
+        ["baseURL", { baseURL: "https://llm-gateway.example.com/v1?tenant=a" }],
+        ["baseURL", { baseURL: "https://user:s3cret-pass@llm-gateway.example.com/v1" }],
+        ["credential", { credential: { kind: "key", key: "sk ant" } }],
+        ["provider", { provider: "Anthropic" }],
+    ] as const)("scenario: a bad field is refused by name — %s of %j gives 400 validation_error, and no request", async (field, over) => {
+        const response = await send(listRoutes(), "POST", "/models", { ...anthropicBody(), ...over });
+
+        expect(response.status).toBe(400);
+        const text = await response.text();
+        const refused = parsedJson(text, z.object({ error: z.string(), details: z.object({ fieldErrors: z.record(z.string(), z.array(z.string())) }) }));
+        expect(refused.error).toBe("validation_error");
+        expect(Object.keys(refused.details.fieldErrors)).toEqual([field]);
+        expect(text).not.toContain("s3cret-pass");
+        expect(seen).toEqual([]);
+    });
+
+    test("one listing runs at a time — a second listing while one runs gives 409 conflict, and a listing after its end runs", async () => {
+        const release = gate();
+        const reached = gate();
+        answer = () => {
+            reached.open();
+            return new Response(
+                new ReadableStream({
+                    async start(controller) {
+                        await release.wait;
+                        controller.enqueue(new TextEncoder().encode(JSON.stringify({ data: [{ id: "claude-sonnet-5" }] })));
+                        controller.close();
+                    },
+                }),
+            );
+        };
+        const routes = listRoutes();
+
+        const first = send(routes, "POST", "/models", anthropicBody());
+        await reached.wait;
+        const second = await send(routes, "POST", "/models", anthropicBody());
+        release.open();
+
+        expect(await errorBody(second)).toEqual({ error: "conflict", message: "A different listing of the models runs now. Wait for it to end." });
+        expect((await first).status).toBe(200);
+        expect((await send(routes, "POST", "/models", anthropicBody())).status).toBe(200);
+        expect(seen).toHaveLength(2);
+    });
+
+    test("a stop of the server ends the requests of a listing that runs", async () => {
+        const reached = gate();
+        answer = () => {
+            reached.open();
+            // The answer never ends: only the stop ends the listing.
+            return new Response(new ReadableStream({ start: () => undefined }));
+        };
+        const hooks: (() => Promise<void>)[] = [];
+        const routes = setupConnectionRoutes(bootIn("ready").boot, NO_SETUP, NO_RESTART, {
+            ...UNEXPECTED,
+            listModels: listDirectConnectionModels,
+            onShutdown: (hook) => hooks.push(hook),
+        });
+
+        const listed = send(routes, "POST", "/models", anthropicBody());
+        await reached.wait;
+        await Promise.all(hooks.map((hook) => hook()));
+
+        expect(await jsonBody(await listed)).toEqual({ models: null, reason: "the model endpoint did not answer (The operation was aborted.)" });
+    });
+
+    test("a redirect of the endpoint is not followed, and gives its status as the reason", async () => {
+        answer = (url) =>
+            url.pathname === "/v1/models"
+                ? new Response(null, { status: 302, headers: { Location: "/elsewhere/models" } })
+                : Response.json({ data: [{ id: "leaked" }] });
+
+        const response = await send(listRoutes(), "POST", "/models", anthropicBody());
+
+        expect(await jsonBody(response)).toEqual({ models: null, reason: "the model endpoint did not answer (HTTP 302)" });
+        expect(seen.map((request) => request.path)).toEqual(["/v1/models?limit=1000"]);
+    });
+
+    test("a listing while the server stops gives 409 conflict, and runs no command and no request", async () => {
+        const runs = join(mkdtempSync(join(tmpdir(), "helper-")), "runs");
+        onTestFinished(() => rmSync(dirname(runs), { recursive: true, force: true }));
+        const routes = setupConnectionRoutes(
+            bootIn("ready").boot,
+            NO_SETUP,
+            { ...NO_RESTART, stopping: () => "drain" },
+            { ...UNEXPECTED, listModels: listDirectConnectionModels },
+        );
+
+        const response = await send(routes, "POST", "/models", {
+            provider: "openai",
+            baseURL: root(),
+            credential: { kind: "command", command: `echo run >> '${runs}'; printf tok`, scheme: "bearer" },
+        });
+
+        expect(await errorBody(response)).toEqual({ error: "conflict", message: "The server stops. List the models after its next start." });
+        expect(existsSync(runs)).toBe(false);
+        expect(seen).toEqual([]);
+    });
+
+    test.each([
+        [
+            "at the bound is read",
+            LISTING_BODY_MAX_BYTES,
+            { models: [{ id: "claude-sonnet-5", efforts: ["low", "medium", "high", "xhigh"], releasedAt: null }] },
+        ],
+        [
+            "one byte past the bound is refused",
+            LISTING_BODY_MAX_BYTES + 1,
+            { models: null, reason: "the answer of the model endpoint was longer than 8.0 MiB" },
+        ],
+    ] as const)("a page of the answer %s", async (_case, size, expected) => {
+        const head = '{"data":[{"id":"claude-sonnet-5"}],"pad":"';
+        const tail = '"}';
+        answer = () => new Response(head + "x".repeat(size - head.length - tail.length) + tail);
+
+        const response = await send(listRoutes(), "POST", "/models", anthropicBody());
+
+        expect(response.status).toBe(200);
+        expect(await jsonBody(response)).toEqual(expected);
+    });
+
+    test("a listing while the server boots is not refused, because the boot reads nothing that it does", async () => {
+        answer = () => Response.json({ data: [{ id: "claude-sonnet-5" }] });
+
+        const response = await send(listRoutes("starting"), "POST", "/models", anthropicBody());
+
+        expect(response.status).toBe(200);
+        expect(await jsonBody(response)).toMatchObject({ models: [{ id: "claude-sonnet-5" }] });
+    });
+
+    test("the base URL goes to the endpoint in its URL form with no trailing slash", async () => {
+        answer = () => Response.json({ data: [{ id: "claude-sonnet-5" }] });
+
+        await send(listRoutes(), "POST", "/models", anthropicBody({ baseURL: `${root()}/` }));
+
+        expect(seen.map((request) => request.path)).toEqual(["/v1/models?limit=1000"]);
+    });
+
+    test("scenario: the listing writes nothing — config.json does not change, and a write while it runs is not refused", async () => {
+        const saved = JSON.stringify({
+            telemetry: false,
+            models: {
+                connection: { mode: "direct", provider: "anthropic", baseURL: "https://api.anthropic.com/v1", auth: { kind: "stored", scheme: "x-api-key" } },
+            },
+        });
+        mkdirSync(dirname(env.configPath), { recursive: true });
+        writeFileSync(env.configPath, saved);
+        const listing = gate();
+        const reached = gate();
+        answer = () => {
+            reached.open();
+            return new Response(
+                new ReadableStream({
+                    async start(controller) {
+                        await listing.wait;
+                        controller.enqueue(new TextEncoder().encode(JSON.stringify({ data: [{ id: "claude-sonnet-5" }] })));
+                        controller.close();
+                    },
+                }),
+                { headers: { "Content-Type": "application/json" } },
+            );
+        };
+        const written: DirectConnectionBody[] = [];
+        const routes = setupConnectionRoutes(
+            bootIn("failed").boot,
+            { connection: () => Promise.resolve({ mode: "direct", provider: "anthropic", ready: true }) },
+            NO_RESTART,
+            {
+                ...UNEXPECTED,
+                listModels: listDirectConnectionModels,
+                write: (input) => {
+                    written.push(input);
+                    return Promise.resolve(ok(true));
+                },
+            },
+        );
+
+        const listed = send(routes, "POST", "/models", anthropicBody({ credential: { kind: "key", key: "sk-ant-other-key-0123456789" } }));
+        await reached.wait;
+        const write = await send(routes, "PUT", "/", keyBody());
+        listing.open();
+
+        expect((await listed).status).toBe(200);
+        expect(write.status).toBe(200);
+        expect(written).toHaveLength(1);
+        expect(readFileSync(env.configPath, "utf8")).toBe(saved);
+    });
+});
+
 describe("the length limit of a body field", () => {
     const LIMIT = 8192;
     const longKey = `sk-${"k".repeat(LIMIT - 2)}`;
@@ -1806,6 +2133,14 @@ describe("the paths of the app", () => {
         expect(await jsonBody(app.request("/api/v1/setup/connection/sign-in", { ...init({ provider: "claude" }), method: "POST" }))).toMatchObject({
             error: "conflict",
         });
+        expect(
+            await jsonBody(
+                app.request("/api/v1/setup/connection/models", {
+                    ...init({ ...keyBody(), baseURL: "https://llm-gateway.example.com/v1?tenant=a" }),
+                    method: "POST",
+                }),
+            ),
+        ).toMatchObject({ error: "validation_error" });
     });
 });
 

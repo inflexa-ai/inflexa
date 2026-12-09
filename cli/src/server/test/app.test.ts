@@ -71,6 +71,18 @@ describe("the credential check", () => {
             ["/api/v1/setup", {}],
             ["/api/v1/setup/engine", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ runtime: "docker" }) }],
             ["/api/v1/setup/postgres", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }],
+            [
+                "/api/v1/setup/connection/models",
+                {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        provider: "openai",
+                        baseURL: "http://127.0.0.1:9/v1",
+                        credential: { kind: "command", command: "true", scheme: "bearer" },
+                    }),
+                },
+            ],
         ];
         for (const [path, init] of requests) {
             const response = await setupApp.request(path, init);

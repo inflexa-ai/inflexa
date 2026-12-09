@@ -50,7 +50,7 @@ export type ListedModelView = {
 };
 
 /**
- * The body of `GET /api/v1/models`. A listing that failed is `models: null` with `reason`, a clause for a person,
+ * The body of `GET /api/v1/models` and of `POST /api/v1/setup/connection/models`. A listing that failed is `models: null` with `reason`, a clause for a person,
  * and the client offers a free-text id.
  */
 export type ModelList = { models: ListedModelView[] } | { models: null; reason: string };
@@ -123,6 +123,8 @@ export type EmbeddingDefaults = {
     localDimensions: number;
     /** The path of the built-in local model on the server machine. */
     builtinModelPath: string;
+    /** The display name of the built-in local model. */
+    builtinModelName: string;
 };
 
 /**

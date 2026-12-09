@@ -6,8 +6,9 @@ import { runtimeIds } from "../../lib/container.ts";
 import { EMBEDDING_API_KEY_VAR, isReservedPostgresPort, reservedPostgresPorts, resolveEmbeddingApiKey } from "../../lib/env.ts";
 import { unknownRecordSchema } from "../../lib/json_record.ts";
 import { ASCII_DIGITS, ASCII_LOWERCASE, consistsOf, isAsciiDigits } from "../../lib/text.ts";
-import { isMember, keysOf } from "../../lib/types.ts";
+import { keysOf } from "../../lib/types.ts";
 import { type ConnectionMode } from "./compose.ts";
+import { isOAuthAccountKind, OAUTH_ACCOUNT_KINDS } from "./oauth_accounts.ts";
 import { messageOf } from "../../lib/cause.ts";
 
 // The setup ANSWERS layer: one schema for every interactive decision point of `inflexa setup`, two
@@ -36,19 +37,6 @@ import { messageOf } from "../../lib/cause.ts";
 // already stores.
 
 // --- the answer model ------------------------------------------------------
-
-/**
- * The OAuth account kinds a `provider` answer names in CLIPROXY mode — the vocabulary of the accounts the
- * proxy can log into, disjoint in meaning (though overlapping in spelling) from the open vendor slug the
- * same answer carries in DIRECT mode. It lives here rather than in modules/infra/setup.ts's `Provider`
- * union because the orchestrator consumes this module, not the reverse: importing setup.ts from here would
- * close an import cycle. setup.ts's own `resolveProvider` re-validates the value at the command boundary,
- * so a drift between the two lists surfaces there as well; setup_answers.test.ts pins them together.
- */
-export const OAUTH_ACCOUNT_KINDS = ["openai", "claude"] as const;
-
-/** A cliproxy OAuth account kind — the `--provider` vocabulary in cliproxy mode. */
-export type OAuthAccountKind = (typeof OAUTH_ACCOUNT_KINDS)[number];
 
 /** A direct-mode vendor slug: lowercase, digits, and `-`/`_`/`.` — an OPEN vocabulary (only its shape is checked). */
 const VENDOR_SLUG_FIRST = ASCII_LOWERCASE + ASCII_DIGITS;
@@ -1039,10 +1027,6 @@ function mergeAnswers(file: SetupAnswers, flags: SetupAnswers): { readonly answe
     for (const [block, leaves] of blocks) merged[block] = pruned(leaves);
 
     return { answers: merged, notes };
-}
-
-function isOAuthAccountKind(value: string): boolean {
-    return isMember(OAUTH_ACCOUNT_KINDS, value);
 }
 
 /**

@@ -729,8 +729,9 @@ spec is the contract.
   reason `sign_in_required`. `inflexa up` in a terminal signs in. Then it asks the
   server to boot again (`POST /api/v1/server/boot`). The TUI offers the sign-in in a
   dialog, and it runs `inflexa up` in its own terminal. A GUI uses the routes under
-  `/api/v1/setup/connection`: the provider sign-in, and the write of a direct
-  connection with a stored key or a helper command. The routes, `inflexa setup`,
+  `/api/v1/setup/connection`. They do the provider sign-in and the write of a
+  direct connection with a stored key or a helper command. They also list the
+  models of a direct connection before its write. The routes, `inflexa setup`,
   and `inflexa up` share one login core and one set of probes in `modules/infra/setup.ts`.
 - **The chat routes.** `POST {T}/chat` takes `{ messageId, message }` and answers
   202 with `{ messageId, turnId, disposition }`. It gives no frame. `GET {T}/stream`

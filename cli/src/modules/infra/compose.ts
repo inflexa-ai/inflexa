@@ -12,6 +12,7 @@ import { formatInfraStateError, type InfraStateError } from "./mount_source.ts";
 import { writeProxyConfig } from "./proxy_config.ts";
 import { writeSearxngSettings } from "./searxng_config.ts";
 import { messageOf } from "../../lib/cause.ts";
+import { getLogger } from "../../lib/log.ts";
 import { errnoCode } from "../../lib/fs.ts";
 
 // Docker Compose orchestration for the inflexa infrastructure stack. Generates
@@ -555,10 +556,10 @@ export async function composePullInteractive(rt: ContainerRuntime): Promise<Resu
  * Pull any compose images that are not already present locally. Skips the network round-trip entirely when
  * every image is cached.
  *
- * When the engine socket resolves, each missing image pulls through the engine API, so `onProgress` gets
- * the summed moved bytes with the summed total. A report with a sum of 0 bytes is not a byte report, thus
- * `onProgress` does not run for it. Else (a stopped Podman machine, a remote Docker daemon) the pull is
- * `compose pull` with inherited stdio, and `onProgress` never runs.
+ * `onProgress` runs at the start of a pull, with 0 bytes and no total. When the engine socket resolves, each
+ * missing image pulls through the engine API, so `onProgress` gets the summed moved bytes, and the summed total
+ * once each size is known. Else (a stopped Podman machine, a remote Docker daemon) the pull is `compose pull`
+ * with inherited stdio, and `onProgress` runs no more.
  *
  * An error event, or a broken stream, of the engine fails the pull. An engine that cannot start the pull,
  * and an image that the engine does not hold under its compose reference after a completed pull, go to
@@ -594,23 +595,40 @@ async function pullMissingImages(
     missing: string[],
     onProgress: (progress: BootPullProgress) => void,
 ): Promise<Result<void, PostgresError>> {
+    const moved = new Map<string, number>();
+    let totalBytes: number | null = null;
+    let pulling = true;
+    const report = (): void => {
+        if (pulling) onProgress({ doneBytes: [...moved.values()].reduce((sum, bytes) => sum + bytes, 0), totalBytes });
+    };
+    // A client shows the pull from its start, before the socket, the sizes, and the first byte.
+    report();
     const socket = await resolveEngineApiSocket(rt);
     if (socket === undefined) return composePullInteractive(rt);
 
-    const sizes = await Promise.all(missing.map((image) => resolveImageTotalBytes(rt, image)));
-    const totalBytes = sizes.every((size) => size !== null) ? sizes.reduce<number>((sum, size) => sum + size, 0) : null;
-    const moved = new Map<string, number>();
+    // The sizes come from a `manifest inspect` of each image, which can take seconds, thus the pull does not wait for
+    // them. A size that comes after the end of the pull reports nothing. The total is only a readout, thus a fault of
+    // the read or of `onProgress` costs the total and never the pull. A read that outlives the pull ends at its deadline,
+    // and a command that exits when its event loop drains waits for it.
+    void Promise.all(missing.map((image) => resolveImageTotalBytes(rt, image)))
+        .then((sizes) => {
+            if (!sizes.every((size) => size !== null)) return;
+            totalBytes = sizes.reduce<number>((sum, size) => sum + size, 0);
+            report();
+        })
+        .catch((cause: unknown) => getLogger("compose").warn({ err: cause }, "the total of the image pull could not be reported"));
     // Every pull settles before the outcome is read, so no pull reports after the gate moved on.
     const results = await Promise.all(
         missing.map(async (image) => ({
             image,
             outcome: await pullImageThroughEngine(socket, image, (progress) => {
                 moved.set(image, progress.doneBytes);
-                const doneBytes = [...moved.values()].reduce((sum, bytes) => sum + bytes, 0);
-                if (doneBytes > 0) onProgress({ doneBytes, totalBytes });
+                report();
             }),
         })),
-    );
+    ).finally(() => {
+        pulling = false;
+    });
 
     for (const { image, outcome } of results) {
         if (outcome.kind === "failed") return err({ type: "image_pull_failed", image, message: `Failed to pull ${image}: ${outcome.message}` });

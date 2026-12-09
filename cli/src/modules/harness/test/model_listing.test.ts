@@ -10,6 +10,7 @@ import type { ResolvedModelConnection } from "../config.ts";
 import {
     contextWarning,
     listConnectionModels,
+    MAX_LISTED_MODELS,
     probeContextWindow,
     probedContextWindow,
     readContextWindow,
@@ -459,6 +460,17 @@ describe("listConnectionModels — the pages of the direct Anthropic listing", (
                 fetch: rec.fetch,
             }),
         );
+
+    test("a listing stops at the cap of models, also when the page says that more come", async () => {
+        const ids = Array.from({ length: MAX_LISTED_MODELS + 1 }, (_, i) => `model-${String(i).padStart(5, "0")}`);
+        const rec = pagedFetch([new Response(JSON.stringify({ data: ids.map((id) => ({ id })), has_more: true, last_id: ids.at(-1) }))]);
+
+        const listing = (await listWith(DIRECT_ANTHROPIC, rec))._unsafeUnwrap();
+
+        expect(listing).toHaveLength(MAX_LISTED_MODELS);
+        expect(listing.map((m) => m.id)).not.toContain(ids.at(-1));
+        expect(rec.calls).toHaveLength(1);
+    });
 
     test("the first request asks for 1000 models, and the next request carries the last_id of the page", async () => {
         const rec = pagedFetch([

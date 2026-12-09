@@ -282,14 +282,20 @@ describe("GET /api/v1/models", () => {
 });
 
 describe("the settings", () => {
-    test("GET gives the server keys with the Postgres connection resolved and the embedding defaults", async () => {
+    test("GET gives the server keys with the Postgres connection resolved and the embedding defaults (scenario: The settings give the model name)", async () => {
         const settings = await jsonBody(routesWith().request("/settings"));
         expect(settings).toMatchObject({
             telemetry: false,
             runtime: null,
             postgres: { host: "localhost", port: env.postgresPort, database: "inflexa", user: "inflexa", passwordSet: false },
             embedding: { mode: "off", apiKeySet: false },
-            embeddingDefaults: { apiBaseUrl: "https://api.openai.com/v1", apiDimensions: 1536, localDimensions: 384, builtinModelPath: env.embeddingModelPath },
+            embeddingDefaults: {
+                apiBaseUrl: "https://api.openai.com/v1",
+                apiDimensions: 1536,
+                localDimensions: 384,
+                builtinModelPath: env.embeddingModelPath,
+                builtinModelName: "bge-small-en-v1.5",
+            },
         });
     });
 
