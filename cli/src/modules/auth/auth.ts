@@ -1,9 +1,12 @@
 import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { randomUUIDv7 } from "bun";
 import { err, ok, okAsync, Result, ResultAsync } from "neverthrow";
 import { z } from "zod";
 
+import { formatIecBytes, readPrefix } from "../../lib/bytes.ts";
 import { bakedEnv, env } from "../../lib/env.ts";
+import { isProcessAlive, ownProcessIdentity, readLockFile, reclaimDeadLock } from "../../lib/lock.ts";
 import { errnoCode } from "../../lib/fs.ts";
 import { describeCause } from "../../lib/cause.ts";
 
@@ -23,9 +26,10 @@ const EXPIRY_BUFFER_MS = 60_000;
 
 /**
  * A login the user may already be approving in the browser shouldn't die on one
- * network blip. Tolerate this many *consecutive* failed polls (a thrown request
- * or an unparsable body) before giving up; any valid response resets the
- * count, and the device-code deadline still bounds the overall wait.
+ * network blip. Tolerate this many *consecutive* failed polls (a failed request,
+ * an answer past the size bound, or an unparsable body) before giving up; any
+ * valid response resets the count, and the device-code deadline still bounds
+ * the overall wait.
  */
 const MAX_CONSECUTIVE_POLL_FAILURES = 5;
 
@@ -33,18 +37,23 @@ const MAX_CONSECUTIVE_POLL_FAILURES = 5;
  * Concurrent-refresh guard. Rotating refresh tokens make a concurrent refresh
  * dangerous: two processes presenting the same refresh token trip Auth0's
  * reuse-detection, which revokes the entire grant family and silently logs the
- * user out. A cross-process advisory lock serializes renewals. A healthy holder
- * is bounded by the 15s request timeout, so a lock older than this belongs to a
- * crashed process and may be reclaimed.
+ * user out. A cross-process advisory lock serializes renewals. The lock file
+ * records the holder process; a contender reclaims it only when that process is
+ * gone (`isProcessAlive` of lib/lock.ts), never for its age, because a holder
+ * that sleeps with the machine is alive and its save comes when it wakes. A file
+ * that is not a lock record (a crash in the write of the lock, or the plain
+ * text of an older inflexa) is reclaimed when it is older than this.
  */
 const LOCK_STALE_MS = 30_000;
 /**
  * How long a waiting process spins for the lock before erroring — above the max
- * healthy hold time so it never abandons a live refresh, yet below the staleness
- * threshold so a crashed holder's lock is always reclaimed first.
+ * healthy hold time (the 15s request timeout) so it never abandons a live refresh.
  */
 const LOCK_WAIT_MS = 20_000;
 const LOCK_POLL_MS = 150;
+
+/** The most bytes of an Auth0 answer that the session layer reads: more than ten times a token answer (two JWTs and a refresh token). */
+const AUTH0_ANSWER_MAX_BYTES = 64 * 1024;
 
 export type Auth0Config = {
     domain: string;
@@ -217,19 +226,32 @@ export function loadAuth(): Result<StoredAuth, AuthError> {
     return ok(parsed);
 }
 
-export function saveAuth(auth: StoredAuth): Result<void, AuthError> {
-    return Result.fromThrowable(
-        () => {
-            mkdirSync(dirname(env.authPath), { recursive: true });
-            // Write-then-rename keeps the update atomic: with refresh token
-            // rotation, a partially written file would strand a dead token
-            // and force a re-login.
-            const tmpPath = env.authPath + ".tmp";
-            writeFileSync(tmpPath, JSON.stringify(auth, null, 4) + "\n", { mode: 0o600 });
-            renameSync(tmpPath, env.authPath);
-        },
-        (cause): AuthError => ({ type: "token_write_failed", cause }),
-    )();
+/**
+ * Write `auth.json`. `owner` is the refresh lock that the write holds; a login holds none and passes none. A write that
+ * holds a lock makes sure, right before the rename, that the lock file still holds its record: a holder whose lock was
+ * taken (a reclaim that judged it dead, or a hand that removed the file) is refused, and the sign-in stays as the new
+ * holder left it. The refused write gives `refresh_failed`. The check and the rename are two system calls with no
+ * await between them, thus the window is one read and one rename; a different process can still act inside it,
+ * because no file operation joins the two.
+ */
+export function saveAuth(auth: StoredAuth, owner?: RefreshLock): Result<void, AuthError> {
+    const tmpPath = env.authPath + ".tmp";
+    const writeFailed = (cause: unknown): AuthError => ({ type: "token_write_failed", cause });
+    return Result.fromThrowable(() => {
+        mkdirSync(dirname(env.authPath), { recursive: true });
+        // Write-then-rename keeps the update atomic: with refresh token
+        // rotation, a partially written file would strand a dead token
+        // and force a re-login.
+        writeFileSync(tmpPath, JSON.stringify(auth, null, 4) + "\n", { mode: 0o600 });
+    }, writeFailed)()
+        .andThen(() => (owner === undefined ? ok(true) : holdsRefreshLock(owner).mapErr(writeFailed)))
+        .andThen((held): Result<void, AuthError> => {
+            if (held) return Result.fromThrowable(() => renameSync(tmpPath, env.authPath), writeFailed)();
+            // The refused tokens must not stay on disk: the tmp file holds a live refresh token.
+            return Result.fromThrowable(() => rmSync(tmpPath, { force: true }), writeFailed)().andThen((): Result<void, AuthError> =>
+                err({ type: "refresh_failed", detail: "a different inflexa process took over the lock of the session while this refresh waited for Auth0" }),
+            );
+        });
 }
 
 export function deleteAuth(): Result<void, AuthError> {
@@ -241,27 +263,21 @@ export function deleteAuth(): Result<void, AuthError> {
 }
 
 export async function requestDeviceCode(config: Auth0Config): Promise<Result<DeviceCodeResponse, AuthError>> {
-    let response: Response;
-    let raw: string;
-    try {
-        response = await postForm(`https://${config.domain}/oauth/device/code`, {
-            client_id: config.clientId,
-            scope: AUTH_SCOPE,
-            audience: config.audience,
-        });
-        raw = await response.text();
-    } catch (cause) {
-        return err({ type: "device_code_request_failed", detail: describeCause(cause) });
+    const answer = await postForm(`https://${config.domain}/oauth/device/code`, {
+        client_id: config.clientId,
+        scope: AUTH_SCOPE,
+        audience: config.audience,
+    });
+    if (answer.isErr()) return err({ type: "device_code_request_failed", detail: answer.error });
+    const { status, body } = answer.value;
+
+    if (!answer.value.ok) {
+        return err({ type: "device_code_request_failed", detail: failureDetail(JSON.parseWith(body, tokenWireSchema), status) });
     }
 
-    if (!response.ok) {
-        const failure = JSON.parseWith(raw, tokenWireSchema);
-        return err({ type: "device_code_request_failed", detail: failure?.error_description ?? `HTTP ${response.status}: ${raw}` });
-    }
-
-    const wire = JSON.parseWith(raw, deviceCodeWireSchema);
+    const wire = JSON.parseWith(body, deviceCodeWireSchema);
     if (wire === null) {
-        return err({ type: "device_code_request_failed", detail: `unexpected response: ${raw}` });
+        return err({ type: "device_code_request_failed", detail: `unexpected response (HTTP ${status})` });
     }
 
     return ok({
@@ -282,31 +298,28 @@ export async function pollForToken(config: Auth0Config, device: DeviceCodeRespon
     while (Date.now() < deadline) {
         await Promise.sleep(intervalSeconds * 1000);
 
-        let raw: string;
-        try {
-            const response = await postForm(`https://${config.domain}/oauth/token`, {
-                grant_type: "urn:ietf:params:oauth:grant-type:device_code",
-                device_code: device.deviceCode,
-                client_id: config.clientId,
-            });
-            raw = await response.text();
-        } catch (cause) {
-            // A transient blip (or the 15s request timeout) shouldn't abort a
-            // login the user may already have approved — retry within budget.
-            // The loop sleeps `interval` before the next attempt, so retries are
-            // already paced.
+        const answer = await postForm(`https://${config.domain}/oauth/token`, {
+            grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+            device_code: device.deviceCode,
+            client_id: config.clientId,
+        });
+        if (answer.isErr()) {
+            // A transient blip (the 15s request timeout, or an answer past the
+            // size bound) shouldn't abort a login the user may already have
+            // approved — retry within budget. The loop sleeps `interval` before
+            // the next attempt, so retries are already paced.
             if (++consecutiveFailures >= MAX_CONSECUTIVE_POLL_FAILURES) {
-                return err({ type: "token_poll_failed", detail: describeCause(cause) });
+                return err({ type: "token_poll_failed", detail: answer.error });
             }
             continue;
         }
 
-        const wire = JSON.parseWith(raw, tokenWireSchema);
+        const wire = JSON.parseWith(answer.value.body, tokenWireSchema);
         if (wire === null) {
             // An unparsable body is the same class of transient failure (e.g. a
             // proxy's HTML error page mid-outage) — count it, don't bail.
             if (++consecutiveFailures >= MAX_CONSECUTIVE_POLL_FAILURES) {
-                return err({ type: "token_poll_failed", detail: `unexpected response: ${raw}` });
+                return err({ type: "token_poll_failed", detail: `unexpected response (HTTP ${answer.value.status})` });
             }
             continue;
         }
@@ -327,41 +340,41 @@ export async function pollForToken(config: Auth0Config, device: DeviceCodeRespon
             case "access_denied":
                 return err({ type: "authorization_denied" });
             default:
-                return err({ type: "token_poll_failed", detail: wire.error_description ?? wire.error });
+                return err({ type: "token_poll_failed", detail: failureDetail(wire, answer.value.status) });
         }
     }
 
     return err({ type: "authorization_expired" });
 }
 
-export async function refreshAccessToken(config: Auth0Config, current: StoredAuth): Promise<Result<StoredAuth, AuthError>> {
-    let response: Response;
-    let raw: string;
-    try {
-        response = await postForm(`https://${config.domain}/oauth/token`, {
-            grant_type: "refresh_token",
-            client_id: config.clientId,
-            refresh_token: current.refreshToken,
-        });
-        raw = await response.text();
-    } catch (cause) {
-        return err({ type: "refresh_failed", detail: describeCause(cause) });
-    }
+/** Exchange the refresh token of `current` at Auth0, and save the rotated tokens as the holder of `lock`. */
+export async function refreshAccessToken(config: Auth0Config, current: StoredAuth, lock: RefreshLock): Promise<Result<StoredAuth, AuthError>> {
+    const answer = await postForm(`https://${config.domain}/oauth/token`, {
+        grant_type: "refresh_token",
+        client_id: config.clientId,
+        refresh_token: current.refreshToken,
+    });
+    if (answer.isErr()) return err({ type: "refresh_failed", detail: answer.error });
+    const { status, body } = answer.value;
 
-    const wire = JSON.parseWith(raw, tokenWireSchema);
-    if (wire === null) return err({ type: "refresh_failed", detail: `unexpected response: ${raw}` });
-    if (!response.ok || wire.error) {
-        const detail = wire.error_description ?? wire.error ?? `HTTP ${response.status}`;
+    const wire = JSON.parseWith(body, tokenWireSchema);
+    if (wire === null) return err({ type: "refresh_failed", detail: `unexpected response (HTTP ${status})` });
+    if (!answer.value.ok || wire.error) {
+        const detail = failureDetail(wire, status);
         // A 400, 401, or 403 is the verdict of Auth0 on the grant (`invalid_grant`, a revoked or reused refresh token). A
         // 429 or a 5xx is temporary, the same as a network fault.
-        return err([400, 401, 403].includes(response.status) ? { type: "refresh_rejected", detail } : { type: "refresh_failed", detail });
+        return err([400, 401, 403].includes(status) ? { type: "refresh_rejected", detail } : { type: "refresh_failed", detail });
     }
 
     // Persist before returning: rotation invalidated the refresh token we just
     // used, so the rotated one must hit disk before anyone acts on the result.
-    return tokenWireToStoredAuth(wire, current)
-        .mapErr((detail): AuthError => ({ type: "refresh_failed", detail }))
-        .andThen((next) => saveAuth(next).map(() => next));
+    const next = tokenWireToStoredAuth(wire, current).mapErr((detail): AuthError => ({ type: "refresh_failed", detail }));
+    if (next.isErr()) return err(next.error);
+    const saved = saveAuth(next.value, lock);
+    // `refresh_failed` from the save is a lost lock: a sign-out can have revoked the token that this refresh used and
+    // deleted the sign-in. The rotated token is then known to this process only, thus it goes too, best-effort.
+    if (saved.isErr() && saved.error.type === "refresh_failed") await revokeRefreshToken(config, next.value.refreshToken).then((r) => r.isOk());
+    return saved.map(() => next.value);
 }
 
 export async function getValidAccessToken(): Promise<Result<string, AuthError>> {
@@ -381,35 +394,53 @@ export async function getValidAccessToken(): Promise<Result<string, AuthError>> 
  * wrote rather than replay its own now-stale one.
  */
 async function refreshUnderLock(config: Auth0Config): Promise<Result<string, AuthError>> {
+    const refreshed = await withRefreshLock((lock) =>
+        loadAuth().asyncAndThen((fresh) =>
+            isExpiring(fresh)
+                ? new ResultAsync(refreshAccessToken(config, fresh, lock)).map((next) => next.accessToken)
+                : okAsync<string, AuthError>(fresh.accessToken),
+        ),
+    );
+    return refreshed
+        .mapErr((error): AuthError =>
+            error.type === "timed_out"
+                ? { type: "refresh_failed", detail: "timed out waiting for another inflexa process to finish renewing the session" }
+                : { type: "token_write_failed", cause: error.cause },
+        )
+        .andThen((result) => result);
+}
+
+/** One acquisition of the lock of `auth.json`. Its record is the text of the lock file while the acquisition holds the lock. */
+export type RefreshLock = { readonly record: string };
+
+/** Why the lock of `auth.json` was not taken: a live holder kept it past {@link LOCK_WAIT_MS}, or the lock file could not be made. */
+export type RefreshLockError = { readonly type: "timed_out" } | { readonly type: "io_failed"; readonly cause: unknown };
+
+/**
+ * Run `fn` under the cross-process lock of `auth.json`, and release the lock when `fn` settles. Each change of
+ * `auth.json` that depends on a read of it takes this lock: the refresh, and the sign-out. Without it, a refresh that
+ * loaded the tokens before a sign-out saves the rotated tokens after the delete, and the sign-in comes back.
+ */
+export async function withRefreshLock<T>(fn: (lock: RefreshLock) => PromiseLike<T>): Promise<Result<T, RefreshLockError>> {
     const lock = await acquireRefreshLock();
     if (lock.isErr()) return err(lock.error);
-    const token = lock.value;
     try {
-        // `return await` so the lock is held until the refresh resolves, not
-        // released the moment the promise is created.
-        return await loadAuth().asyncAndThen((fresh) =>
-            isExpiring(fresh)
-                ? new ResultAsync(refreshAccessToken(config, fresh)).map((next) => next.accessToken)
-                : okAsync<string, AuthError>(fresh.accessToken),
-        );
+        return ok(await fn(lock.value));
     } finally {
-        releaseRefreshLock(token);
+        releaseRefreshLock(lock.value);
     }
 }
 
 export async function revokeRefreshToken(config: Auth0Config, refreshToken: string): Promise<Result<void, AuthError>> {
-    let response: Response;
-    try {
-        response = await postForm(`https://${config.domain}/oauth/revoke`, {
-            client_id: config.clientId,
-            token: refreshToken,
-        });
-    } catch (cause) {
-        return err({ type: "revoke_failed", detail: describeCause(cause) });
-    }
+    const answer = await postForm(`https://${config.domain}/oauth/revoke`, {
+        client_id: config.clientId,
+        token: refreshToken,
+    });
+    if (answer.isErr()) return err({ type: "revoke_failed", detail: answer.error });
+    const { status, body } = answer.value;
 
-    if (!response.ok) {
-        return err({ type: "revoke_failed", detail: `HTTP ${response.status}: ${await response.text()}` });
+    if (!answer.value.ok) {
+        return err({ type: "revoke_failed", detail: failureDetail(JSON.parseWith(body, tokenWireSchema), status) });
     }
     return ok(undefined);
 }
@@ -428,71 +459,72 @@ function refreshLockPath(): string {
 
 /**
  * Acquires an exclusive advisory lock by atomically creating the lock file
- * (`wx` = O_EXCL). On contention, a lock older than LOCK_STALE_MS belongs to a
- * crashed holder and is reclaimed; otherwise we spin until it frees up or the
- * wait budget elapses. getValidAccessToken only locks after a successful
- * loadAuth, so the parent directory is guaranteed to exist. Returns a token
- * identifying this acquisition (written into the file) so release can confirm
- * we still own the lock before deleting it.
+ * (`wx` = O_EXCL). On contention, a lock whose holder process is gone is
+ * reclaimed; otherwise we spin until it frees up or the wait budget elapses. Each caller locks only after loadAuth found auth.json or
+ * could not read it, thus a missing parent folder is an `io_failed`, not a wait.
+ * The record is the identity of this process plus a fresh token, unique for each
+ * acquisition, also for two in one process; the save and the release compare it
+ * to confirm we still own the lock.
  */
-async function acquireRefreshLock(): Promise<Result<string, AuthError>> {
+async function acquireRefreshLock(): Promise<Result<RefreshLock, RefreshLockError>> {
     const path = refreshLockPath();
-    // pid + high-resolution timestamp: unique per acquisition, so a process that
-    // reclaimed our lock as stale writes a different token and we won't delete it.
-    const token = `${process.pid} ${new Date().toISOString()}`;
+    const record = JSON.stringify({ ...ownProcessIdentity(), token: randomUUIDv7() }) + "\n";
     const giveUpAt = Date.now() + LOCK_WAIT_MS;
     for (;;) {
         try {
-            writeFileSync(path, token + "\n", { flag: "wx", mode: 0o600 });
-            return ok(token);
+            writeFileSync(path, record, { flag: "wx", mode: 0o600 });
+            return ok({ record });
         } catch (cause) {
             if (errnoCode(cause) !== "EEXIST") {
-                return err({ type: "token_write_failed", cause });
+                return err({ type: "io_failed", cause });
             }
         }
 
-        if (lockAgeMs(path) > LOCK_STALE_MS) {
-            // Reclaim a crashed holder's lock, then loop to re-create our own.
-            rmSync(path, { force: true });
+        if (Date.now() >= giveUpAt) {
+            return err({ type: "timed_out" });
+        }
+
+        // A lock that cannot be read or moved is not a wait: no holder releases it, thus the acquisition fails at once.
+        const read = readLockFile(path);
+        if (read.isErr()) return err({ type: "io_failed", cause: read.error });
+        const file = read.value;
+        // Gone between the create and the read: the holder just released it, thus try the create at once.
+        if (file === null) continue;
+        const dead = file.holder === null ? lockAgeMs(path) > LOCK_STALE_MS : !isProcessAlive(file.holder);
+        if (dead) {
+            const reclaimed = reclaimDeadLock(path, file.raw);
+            if (reclaimed.isErr()) return err({ type: "io_failed", cause: reclaimed.error });
             continue;
         }
 
-        if (Date.now() >= giveUpAt) {
-            return err({ type: "refresh_failed", detail: "timed out waiting for another inflexa process to finish renewing the session" });
-        }
         await Promise.sleep(LOCK_POLL_MS);
     }
 }
 
-/**
- * Age of the lock from its mtime; Infinity if it has vanished (holder just
- * released it), so the caller retries creation immediately.
- */
+/** Age of the lock file from its mtime; 0 if it has vanished, so the caller's next create decides. */
 function lockAgeMs(path: string): number {
     try {
         return Date.now() - statSync(path).mtimeMs;
     } catch {
-        return Infinity;
+        return 0;
     }
 }
 
 /**
- * Releases the lock only if we still hold it. A healthy holder's window (≤15s
- * request timeout) is well under LOCK_STALE_MS, so this practically always
- * matches; but if our refresh somehow overran and another process reclaimed the
- * lock as stale, its token differs and we must not delete the lock it now owns.
+ * Whether the lock file holds the record of `lock`. A missing file is `false`: nothing holds the lock. Another read
+ * error is an err, because it does not tell who holds the lock.
  */
-function releaseRefreshLock(token: string): void {
-    let current: string;
+function holdsRefreshLock(lock: RefreshLock): Result<boolean, unknown> {
     try {
-        current = readFileSync(refreshLockPath(), "utf8");
-    } catch {
-        return; // already gone — nothing to release
+        return ok(readFileSync(refreshLockPath(), "utf8") === lock.record);
+    } catch (cause) {
+        return errnoCode(cause) === "ENOENT" ? ok(false) : err(cause);
     }
-    // Compare ignoring the trailing newline we wrote with the token.
-    if (current.trim() === token) {
-        rmSync(refreshLockPath(), { force: true });
-    }
+}
+
+/** Release the lock only if we still hold it: a lock that is no longer ours belongs to a different holder now. */
+function releaseRefreshLock(lock: RefreshLock): void {
+    if (holdsRefreshLock(lock).unwrapOr(false)) rmSync(refreshLockPath(), { force: true });
 }
 
 /**
@@ -520,11 +552,35 @@ export function tokenWireToStoredAuth(wire: TokenWire, previous: StoredAuth | nu
     });
 }
 
-async function postForm(url: string, fields: Record<string, string>): Promise<Response> {
-    return fetch(url, {
-        method: "POST",
-        body: new URLSearchParams(fields),
-        // A hung request should fail the command, not freeze it forever.
-        signal: AbortSignal.timeout(15_000),
-    });
+/** The detail of a failed Auth0 answer: the parsed `error_description`, else the `error` code, else the HTTP status. Never the raw body. */
+function failureDetail(wire: TokenWire | null, status: number): string {
+    return wire?.error_description ?? wire?.error ?? `HTTP ${status}`;
+}
+
+/** An answer of Auth0 whose body was read whole within {@link AUTH0_ANSWER_MAX_BYTES}. */
+type Auth0Answer = { readonly ok: boolean; readonly status: number; readonly body: string };
+
+/**
+ * Post `fields` to `url`, and read the body of the answer within {@link AUTH0_ANSWER_MAX_BYTES} and the request
+ * timeout. The failure text names the fault or the bound, never the body, because a page and a log show it.
+ */
+async function postForm(url: string, fields: Record<string, string>): Promise<Result<Auth0Answer, string>> {
+    // A hung request should fail the command, not freeze it forever. The same signal stops a body that stalls.
+    const signal = AbortSignal.timeout(15_000);
+    // No redirect: a 307 or a 308 posts the form again, with the refresh token, to an origin that the request did not name.
+    const response = await ResultAsync.fromPromise(
+        Promise.try(() => fetch(url, { method: "POST", body: new URLSearchParams(fields), redirect: "error", signal })),
+        describeCause,
+    );
+    if (response.isErr()) return err(response.error);
+    const { status } = response.value;
+    const body = await readPrefix(response.value.body, AUTH0_ANSWER_MAX_BYTES, { signal });
+    switch (body.end) {
+        case "whole":
+            return ok({ ok: response.value.ok, status, body: body.text });
+        case "bound":
+            return err(`the answer of Auth0 is larger than ${formatIecBytes(AUTH0_ANSWER_MAX_BYTES)} (HTTP ${status})`);
+        case "fault":
+            return err(describeCause(body.cause));
+    }
 }

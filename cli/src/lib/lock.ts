@@ -1,7 +1,9 @@
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 
+import { randomUUIDv7 } from "bun";
+import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
 import { env } from "./env.ts";
@@ -9,14 +11,14 @@ import { errnoCode } from "./fs.ts";
 import { isAsciiDigits } from "./text.ts";
 import { getLogger } from "./log.ts";
 
-// A keyed advisory instance lock so a resource is held by at most one `inflexa` process at a time.
-// Modeled on the auth refresh lock (src/modules/auth/auth.ts) — an O_EXCL lock file under the data dir —
-// but with one deliberate divergence: liveness is PID-based, not time-based. The auth lock is held
-// for ~seconds during one token refresh, so an age threshold is a fine "crashed holder" proxy. These
-// locks are held for a long time (an interactive chat session, a data-profile run — possibly hours,
-// mostly idle), where an age threshold would falsely free a live, idle instance and let a second one
-// in. So a held lock records its holder's identity (the pid, the host, and the start of the process) and
-// a contender reclaims only when that process is gone (isProcessAlive). Two keys are in use today: an analysis id (one analysis open per
+// A keyed advisory instance lock so a resource is held by at most one `inflexa` process at a time: an
+// O_EXCL lock file under the data dir. Liveness is PID-based, not time-based: these locks are held for a
+// long time (an interactive chat session, a data-profile run — possibly hours, mostly idle), where an age
+// threshold would falsely free a live, idle instance and let a second one in. So a held lock records its
+// holder's identity (the pid, the host, and the start of the process) and a contender reclaims only when
+// that process is gone (isProcessAlive). The auth refresh lock (src/modules/auth/auth.ts) uses the same
+// liveness and reclaim, and adds a token for each acquisition, because one process can wait on itself
+// there; it uses an age only for a file that holds no record. Two keys are in use today: an analysis id (one analysis open per
 // instance) and a fixed sentinel for the embedded harness runtime (one DBOS engine — executor "local"
 // — per machine, or a second process's launch-time recovery would adopt this one's in-flight
 // workflows). The key is any collision-free string; analysis ids are UUIDv7, so they never collide
@@ -255,15 +257,63 @@ function isOwnRecord(holder: ProcessIdentity): boolean {
     return holder.pid === process.pid && !isForeignMachine(holder);
 }
 
-/** Read the holder from a lock file, or null if it is missing or its contents aren't a lock record (a truncated/corrupt write counts as no live holder, so it gets reclaimed). A bare pid reads through {@link plainPidRecord}. */
-function readHolder(path: string): ProcessIdentity | null {
+/**
+ * A lock file as a contender reads it: its exact text, which {@link reclaimDeadLock} compares, and its holder. The
+ * holder is null when the text is not a lock record. A bare pid reads through {@link plainPidRecord}. Fields past the
+ * identity, such as the acquisition token of the auth lock, do not change the holder.
+ */
+export type LockFile = { readonly raw: string; readonly holder: ProcessIdentity | null };
+
+/** Read the lock file at `path`: null when it is missing, and an err with the cause for each other read error. */
+export function readLockFile(path: string): Result<LockFile | null, unknown> {
     let raw: string;
     try {
         raw = readFileSync(path, "utf8");
-    } catch {
-        return null; // ENOENT (gone) or any read error → treat as no holder
+    } catch (cause) {
+        return errnoCode(cause) === "ENOENT" ? ok(null) : err(cause);
     }
-    return JSON.parseWith(raw, lockRecordSchema) ?? plainPidRecord(raw);
+    return ok({ raw, holder: JSON.parseWith(raw, lockRecordSchema) ?? plainPidRecord(raw) });
+}
+
+/** Read the holder from a lock file, or null if it is missing, unreadable, or its contents aren't a lock record (a truncated/corrupt write counts as no live holder, so it gets reclaimed). */
+function readHolder(path: string): ProcessIdentity | null {
+    return readLockFile(path).unwrapOr(null)?.holder ?? null;
+}
+
+/**
+ * Remove the lock file at `path` when it still holds `judged`, the text whose holder the caller found dead. The
+ * caller then makes its own lock with an exclusive create.
+ *
+ * A remove by path is not safe here: between the read that judged the holder and the remove, a second contender can
+ * reclaim the same dead lock and make its own, and a remove would delete that live lock, so that both contenders
+ * hold. Thus the file moves aside under a name of its own first, which is atomic, and only a file whose text is still
+ * `judged` is removed. A live lock that moved aside goes back to its place with a link, which fails when a newer
+ * lock already took the place; then that live holder lost the lock, and a holder that makes sure of its own record
+ * before it writes (the auth lock) refuses the write.
+ */
+export function reclaimDeadLock(path: string, judged: string): Result<void, unknown> {
+    const aside = `${path}.reclaim-${randomUUIDv7()}`;
+    try {
+        renameSync(path, aside);
+    } catch (cause) {
+        // ENOENT: a different contender reclaimed it first. Any other error leaves the dead lock in place.
+        return errnoCode(cause) === "ENOENT" ? ok(undefined) : err(cause);
+    }
+    let moved: string | null;
+    try {
+        moved = readFileSync(aside, "utf8");
+    } catch {
+        moved = null;
+    }
+    if (moved !== judged) {
+        try {
+            linkSync(aside, path);
+        } catch {
+            // EEXIST: a newer lock holds the place. The moved holder lost the lock (see above).
+        }
+    }
+    rmSync(aside, { force: true });
+    return ok(undefined);
 }
 
 /**
@@ -309,7 +359,8 @@ export function acquireInstanceLock(key: string): LockOutcome {
         }
     }
 
-    const holder = readHolder(path);
+    const file = readLockFile(path).unwrapOr(null);
+    const holder = file?.holder ?? null;
     if (holder !== null && isOwnRecord(holder)) {
         heldKeys.add(key); // already ours (re-entrant)
         return { acquired: true };
@@ -319,10 +370,16 @@ export function acquireInstanceLock(key: string): LockOutcome {
         return holderHost === null ? { acquired: false, holderPid: holder.pid } : { acquired: false, holderPid: holder.pid, holderHost };
     }
 
-    // Dead, reused, or corrupt holder: reclaim. Remove then re-create exclusively so that, in the narrow
+    // Dead, reused, or corrupt holder: reclaim, then re-create exclusively so that, in the narrow
     // window after a holder crash where two contenders race, the loser sees EEXIST and yields
     // instead of both believing they won.
-    rmSync(path, { force: true });
+    if (file !== null) {
+        // A reclaim that fails leaves the dead lock in place; the create below then sees EEXIST and yields.
+        reclaimDeadLock(path, file.raw).match(
+            () => undefined,
+            (cause) => getLogger("lock").warn({ err: cause, key }, "lock reclaim failed"),
+        );
+    }
     try {
         writeFileSync(path, mine, { flag: "wx" });
         heldKeys.add(key);

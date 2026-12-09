@@ -1,14 +1,15 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { Buffer } from "node:buffer";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 import {
     audienceInvalidReason,
     describeAuthError,
     isExpiring,
-    refreshAccessToken,
+    pollForToken,
     requestDeviceCode,
+    revokeRefreshToken,
     resolveAuth0ConfigFrom,
     tokenWireToStoredAuth,
     type AuthError,
@@ -16,6 +17,7 @@ import {
 } from "../auth.ts";
 import { currentUserEmail, decodeIdTokenClaims } from "../whoami.ts";
 import { env } from "../../../lib/env.ts";
+import { refreshHoldingLock } from "../../../test_support/auth0_child.ts";
 import { fakeFetch, fetchInputUrl } from "../../../test_support/fake_fetch.ts";
 import { replaceProperty } from "../../../test_support/replace_property.ts";
 
@@ -279,14 +281,18 @@ describe("currentUserEmail", () => {
 describe("the calls to Auth0", () => {
     const CONFIG = { domain: "tenant.auth0.test", clientId: "client-1", audience: "https://api.inflexa.ai" };
 
-    /** Answer each Auth0 call with `answer`, and keep the URL and the form of each call. */
-    function auth0(answer: () => Promise<Response>): { url: string; form: URLSearchParams }[] {
-        const calls: { url: string; form: URLSearchParams }[] = [];
+    /** Answer each Auth0 call with `answer`, and keep the URL, the form, and the redirect mode of each call. */
+    function auth0(answer: () => Promise<Response>): { url: string; form: URLSearchParams; redirect: RequestRedirect | undefined }[] {
+        const calls: { url: string; form: URLSearchParams; redirect: RequestRedirect | undefined }[] = [];
         replaceProperty(
             globalThis,
             "fetch",
             fakeFetch(async (input, init) => {
-                calls.push({ url: fetchInputUrl(input), form: new URLSearchParams(init?.body instanceof URLSearchParams ? init.body : undefined) });
+                calls.push({
+                    url: fetchInputUrl(input),
+                    form: new URLSearchParams(init?.body instanceof URLSearchParams ? init.body : undefined),
+                    redirect: init?.redirect,
+                });
                 return answer();
             }),
         );
@@ -311,10 +317,17 @@ describe("the calls to Auth0", () => {
         expect(calls[0]?.form.get("scope")?.split(" ")).toEqual(["openid", "profile", "email", "offline_access", "read:license"]);
     });
 
+    test("no call to Auth0 follows a redirect: a redirect would post the token to an origin that the request did not name", async () => {
+        const calls = auth0(() => Promise.resolve(new Response(null, { status: 200 })));
+        expect((await refreshHoldingLock(CONFIG, storedAuth()))._unsafeUnwrapErr()).toMatchObject({ type: "refresh_failed" });
+        expect((await revokeRefreshToken(CONFIG, "RT1")).isOk()).toBe(true);
+        expect(calls.map((c) => c.redirect)).toEqual(["error", "error"]);
+    });
+
     test("a refresh that Auth0 refuses with 400, 401, or 403 is refresh_rejected", async () => {
         for (const status of [400, 401, 403]) {
             auth0(() => Promise.resolve(Response.json({ error: "invalid_grant", error_description: "Unknown or invalid refresh token." }, { status })));
-            const error = (await refreshAccessToken(CONFIG, storedAuth()))._unsafeUnwrapErr();
+            const error = (await refreshHoldingLock(CONFIG, storedAuth()))._unsafeUnwrapErr();
             expect(error).toEqual({ type: "refresh_rejected", detail: "Unknown or invalid refresh token." });
         }
     });
@@ -322,7 +335,7 @@ describe("the calls to Auth0", () => {
     test("a refresh that gets 429 or a 5xx stays refresh_failed: it is temporary, not a verdict on the grant", async () => {
         for (const status of [429, 500, 503]) {
             auth0(() => Promise.resolve(Response.json({ error: "temporarily_unavailable" }, { status })));
-            expect({ status, error: (await refreshAccessToken(CONFIG, storedAuth()))._unsafeUnwrapErr() }).toEqual({
+            expect({ status, error: (await refreshHoldingLock(CONFIG, storedAuth()))._unsafeUnwrapErr() }).toEqual({
                 status,
                 error: { type: "refresh_failed", detail: "temporarily_unavailable" },
             });
@@ -331,11 +344,149 @@ describe("the calls to Auth0", () => {
 
     test("a refresh that does not reach Auth0, or gets a body that does not parse, is refresh_failed", async () => {
         auth0(() => Promise.reject(new TypeError("fetch failed")));
-        expect((await refreshAccessToken(CONFIG, storedAuth()))._unsafeUnwrapErr()).toMatchObject({ type: "refresh_failed" });
+        expect((await refreshHoldingLock(CONFIG, storedAuth()))._unsafeUnwrapErr()).toMatchObject({ type: "refresh_failed" });
         auth0(() => Promise.resolve(new Response("<html>bad gateway</html>", { status: 400 })));
-        expect((await refreshAccessToken(CONFIG, storedAuth()))._unsafeUnwrapErr()).toEqual({
+        expect((await refreshHoldingLock(CONFIG, storedAuth()))._unsafeUnwrapErr()).toEqual({
             type: "refresh_failed",
-            detail: "unexpected response: <html>bad gateway</html>",
+            detail: "unexpected response (HTTP 400)",
         });
+    });
+});
+
+describe("bounded Auth0 answers", () => {
+    const CONFIG = { domain: "tenant.auth0.test", clientId: "client-1", audience: "https://api.inflexa.ai" };
+    const MAX_BYTES = 64 * 1024;
+    /** A text that each answer below carries, so that a test can find any part of a body in a detail. */
+    const MARK = "BODY-MARK-";
+
+    afterEach(() => rmSync(env.authPath, { force: true }));
+
+    function answerWith(answer: () => Response): void {
+        replaceProperty(
+            globalThis,
+            "fetch",
+            fakeFetch(() => Promise.resolve(answer())),
+        );
+    }
+
+    /** A token answer whose JSON text is exactly `bytes` long: a valid answer with a padding field. */
+    function tokenAnswerOf(bytes: number): string {
+        const head = JSON.stringify({ access_token: "AT2", refresh_token: "RT2", expires_in: 3600, padding: "" });
+        return head.replace('"padding":""', `"padding":"${MARK.repeat(bytes).slice(0, bytes - head.length)}"`);
+    }
+
+    /**
+     * A body that sends `chunk` on each read and does not end. Past 1 MiB, far past the bound, it errors: a read with no
+     * bound then fails the assertion, and does not grow the memory of the test process without end.
+     */
+    function endless(chunk: string): ReadableStream<Uint8Array> {
+        const bytes = new TextEncoder().encode(chunk);
+        let sent = 0;
+        return new ReadableStream({
+            pull: (controller) => {
+                if (sent > 1024 * 1024) return controller.error(new Error("the fake body passed 1 MiB"));
+                sent += bytes.byteLength;
+                controller.enqueue(bytes);
+            },
+        });
+    }
+
+    function writeStoredSession(): string {
+        mkdirSync(dirname(env.authPath), { recursive: true });
+        const text = JSON.stringify(storedAuth({ refreshToken: "RT1" }));
+        writeFileSync(env.authPath, text);
+        return text;
+    }
+
+    test("a token answer of exactly 64 KiB is read whole, and the refresh succeeds", async () => {
+        writeStoredSession();
+        const body = tokenAnswerOf(MAX_BYTES);
+        expect(Buffer.byteLength(body)).toBe(MAX_BYTES);
+        answerWith(() => new Response(body, { headers: { "content-type": "application/json" } }));
+
+        const next = (await refreshHoldingLock(CONFIG, storedAuth({ refreshToken: "RT1" })))._unsafeUnwrap();
+
+        expect(next).toMatchObject({ accessToken: "AT2", refreshToken: "RT2" });
+    });
+
+    test("a token answer one byte past 64 KiB is refresh_failed, with no part of the body, and auth.json does not change", async () => {
+        const before = writeStoredSession();
+        answerWith(() => new Response(tokenAnswerOf(MAX_BYTES + 1), { headers: { "content-type": "application/json" } }));
+
+        const error = (await refreshHoldingLock(CONFIG, storedAuth({ refreshToken: "RT1" })))._unsafeUnwrapErr();
+
+        expect(error).toEqual({ type: "refresh_failed", detail: "the answer of Auth0 is larger than 64.0 KiB (HTTP 200)" });
+        expect(readFileSync(env.authPath, "utf8")).toBe(before);
+    });
+
+    test("a token answer with no end stops at the bound: refresh_failed with no part of the body", async () => {
+        const before = writeStoredSession();
+        answerWith(() => new Response(endless(MARK.repeat(100)), { status: 502 }));
+
+        const error = (await refreshHoldingLock(CONFIG, storedAuth({ refreshToken: "RT1" })))._unsafeUnwrapErr();
+
+        expect(error).toEqual({ type: "refresh_failed", detail: "the answer of Auth0 is larger than 64.0 KiB (HTTP 502)" });
+        expect(readFileSync(env.authPath, "utf8")).toBe(before);
+    });
+
+    test("a token answer whose body stalls ends at the request timeout: refresh_failed with no part of the body", async () => {
+        const before = writeStoredSession();
+        // The clock of the request: the timeout of 15 s becomes 50 ms, so that the test does not wait 15 s.
+        const timeout = AbortSignal.timeout.bind(AbortSignal);
+        replaceProperty(AbortSignal, "timeout", () => timeout(50));
+        const stalled = new ReadableStream<Uint8Array>({ start: (controller) => controller.enqueue(new TextEncoder().encode(`{"error":"${MARK}`)) });
+        answerWith(() => new Response(stalled, { status: 200 }));
+
+        const error = (await refreshHoldingLock(CONFIG, storedAuth({ refreshToken: "RT1" })))._unsafeUnwrapErr();
+
+        expect(error).toMatchObject({ type: "refresh_failed" });
+        expect(error.type === "refresh_failed" && error.detail).toStartWith("TimeoutError");
+        expect(JSON.stringify(error)).not.toContain(MARK);
+        expect(readFileSync(env.authPath, "utf8")).toBe(before);
+    });
+
+    test("a device-code answer that does not parse gives the HTTP status, and no part of the body", async () => {
+        answerWith(() => new Response(`<html>${MARK}</html>`, { status: 200 }));
+        expect((await requestDeviceCode(CONFIG))._unsafeUnwrapErr()).toEqual({ type: "device_code_request_failed", detail: "unexpected response (HTTP 200)" });
+        answerWith(() => new Response(`<html>${MARK}</html>`, { status: 502 }));
+        expect((await requestDeviceCode(CONFIG))._unsafeUnwrapErr()).toEqual({ type: "device_code_request_failed", detail: "HTTP 502" });
+    });
+
+    test("a revocation that fails gives the error_description of Auth0, else the HTTP status, and no raw body", async () => {
+        answerWith(() => new Response(`<html>${MARK}</html>`, { status: 503 }));
+        expect((await revokeRefreshToken(CONFIG, "RT1"))._unsafeUnwrapErr()).toEqual({ type: "revoke_failed", detail: "HTTP 503" });
+        answerWith(() => Response.json({ error: "invalid_request", error_description: "Missing token." }, { status: 400 }));
+        expect((await revokeRefreshToken(CONFIG, "RT1"))._unsafeUnwrapErr()).toEqual({ type: "revoke_failed", detail: "Missing token." });
+    });
+
+    test("a token poll counts an answer past the bound as one transient failure, and the login still succeeds", async () => {
+        replaceProperty(Promise, "sleep", () => Promise.resolve());
+        let polls = 0;
+        answerWith(() =>
+            polls++ === 0
+                ? new Response(endless(MARK.repeat(100)), { status: 200 })
+                : Response.json({ access_token: "AT", refresh_token: "RT", id_token: "IT", expires_in: 3600 }),
+        );
+        const device = { deviceCode: "dc", userCode: "ABCD", verificationUriComplete: "https://tenant.auth0.test/activate", expiresIn: 900, interval: 1 };
+
+        const auth = (await pollForToken(CONFIG, device))._unsafeUnwrap();
+
+        expect(auth).toMatchObject({ accessToken: "AT", refreshToken: "RT" });
+        expect(polls).toBe(2);
+    });
+
+    test("a token poll ends after five answers past the bound in a row: token_poll_failed with the detail of the bound", async () => {
+        replaceProperty(Promise, "sleep", () => Promise.resolve());
+        let polls = 0;
+        answerWith(() => {
+            polls++;
+            return new Response(endless(MARK.repeat(100)), { status: 200 });
+        });
+        const device = { deviceCode: "dc", userCode: "ABCD", verificationUriComplete: "https://tenant.auth0.test/activate", expiresIn: 900, interval: 1 };
+
+        const error = (await pollForToken(CONFIG, device))._unsafeUnwrapErr();
+
+        expect(error).toEqual({ type: "token_poll_failed", detail: "the answer of Auth0 is larger than 64.0 KiB (HTTP 200)" });
+        expect(polls).toBe(5);
     });
 });
