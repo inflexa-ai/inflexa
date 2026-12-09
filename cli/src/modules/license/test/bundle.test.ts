@@ -5,6 +5,7 @@ import { join, relative, resolve, dirname, isAbsolute } from "node:path";
 
 import { randomUUIDv7 } from "bun";
 
+import type { DownloadProgress } from "../../../lib/download.ts";
 import { fakeHttp, fixtureArchive, TEST_BUCKET_URL, type FakeHttp } from "../../../test_support/license.ts";
 import { awaitOk } from "../../../test_support/result.ts";
 import { installBundle, installedBundle, isReleaseTag, type BundleOpts } from "../bundle.ts";
@@ -229,6 +230,38 @@ describe("installBundle", () => {
         const error = (await installBundle(offerOf("v1.2.3", sha256Of(bytes)), opts(bucket(bytes))))._unsafeUnwrapErr();
         expect(error.type).toBe("extract_failed");
         expect(readdirSync(guiDir)).toEqual([]);
+    });
+
+    test("the download reports its progress: the declared size, each chunk, and the end", async () => {
+        const archive = await fixtureArchive(FILES);
+        const events: DownloadProgress[] = [];
+        const http = fakeHttp(() => new Response(archive.bytes, { headers: { "content-length": String(archive.bytes.length) } }));
+        await awaitOk(installBundle(offerOf("v1.2.3", archive.sha256), opts(http), (event) => events.push(event)));
+        expect(events[0]).toEqual({ type: "started", declaredBytes: archive.bytes.length });
+        expect(events.at(-1)).toEqual({ type: "completed", bytes: archive.bytes.length });
+        const chunks = events.filter((event) => event.type === "bytes");
+        expect(chunks.reduce((sum, event) => sum + event.bytes, 0)).toBe(archive.bytes.length);
+    });
+
+    test("an HTTP error of the bucket reports no progress", async () => {
+        const events: DownloadProgress[] = [];
+        const error = (
+            await installBundle(offerOf("v1.2.3", "a".repeat(64)), opts(fakeHttp(() => new Response("expired", { status: 403 }))), (event) =>
+                events.push(event),
+            )
+        )._unsafeUnwrapErr();
+        expect(error.type).toBe("download_failed");
+        expect(events).toEqual([]);
+    });
+
+    test("an observer of the progress that throws does not stop the install", async () => {
+        const archive = await fixtureArchive(FILES);
+        const root = await awaitOk(
+            installBundle(offerOf("v1.2.3", archive.sha256), opts(bucket(archive.bytes)), () => {
+                throw new Error("the observer broke");
+            }),
+        );
+        expect(root).toBe(join(guiDir, "v1.2.3"));
     });
 
     test("an HTTP error of the bucket, and a network failure, install nothing", async () => {

@@ -7,8 +7,8 @@ export type LicenseState =
     | { state: "signed_out"; notice: string | null }
     /** A device flow runs: the person confirms `userCode` at `verificationUri`. */
     | { state: "signing_in"; userCode: string; verificationUri: string; expiresAt: string }
-    /** The server asks Nexus for the license, or it downloads the bundle. */
-    | { state: "checking" }
+    /** The server asks Nexus for the license, or it downloads the bundle. `download` is present only during the download. */
+    | { state: "checking"; download?: BundleDownload }
     /** Nexus says that the credential has no license. */
     | { state: "unlicensed" }
     /**
@@ -17,6 +17,12 @@ export type LicenseState =
      */
     | { state: "ready"; version: string; source?: LicenseSource }
     | { state: "failed"; message: string };
+
+/** The progress of the bundle download. `totalBytes` is `null` when the bucket declared no size that the server can trust. */
+export type BundleDownload = {
+    bytes: number;
+    totalBytes: number | null;
+};
 
 /** An organization of Nexus that gives the license. */
 export type LicenseOrganization = {

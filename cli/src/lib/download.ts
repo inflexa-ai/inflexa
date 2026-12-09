@@ -159,7 +159,7 @@ export function createLivenessWatch(windowMs: number = LIVENESS_WINDOW_MS): Live
 const SINGLE_ATTEMPT: DownloadRetry = { attempts: 1, baseMs: 0, shouldRetry: () => false };
 
 /** Deliver a progress event, swallowing observer throws — progress is decoration and must never abort a live transfer. */
-function reportProgress(onProgress: ((event: DownloadProgress) => void) | undefined, event: DownloadProgress): void {
+export function reportProgress(onProgress: ((event: DownloadProgress) => void) | undefined, event: DownloadProgress): void {
     if (onProgress === undefined) return;
     try {
         onProgress(event);

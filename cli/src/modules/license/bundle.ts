@@ -6,6 +6,7 @@ import { randomUUIDv7 } from "bun";
 import { err, ok, ResultAsync, type Result } from "neverthrow";
 
 import { describeCause } from "../../lib/cause.ts";
+import { declaredContentLength, reportProgress, type DownloadProgress } from "../../lib/download.ts";
 import { env } from "../../lib/env.ts";
 import { mkdirResult } from "../../lib/fs.ts";
 import { ASCII_DIGITS, ASCII_LOWERCASE, ASCII_UPPERCASE, consistsOf, isAsciiDigits, isHttpsUrl } from "../../lib/text.ts";
@@ -63,9 +64,13 @@ export function installedBundle(version: string, opts: Pick<BundleOpts, "guiDir"
  * Download the archive of `offer`, compare its SHA-256 with the offer, and extract it to `<guiDir>/<version>/`. The
  * archive and the extract go to staging paths in `guiDir` first, and a rename on one file system puts the folder in
  * place. Thus a failure at any step leaves no bundle at the final path. After the install, each other entry of
- * `guiDir` goes: the server serves one bundle, and the folder stays bounded.
+ * `guiDir` goes: the server serves one bundle, and the folder stays bounded. `onProgress` gets the events of the download.
  */
-export async function installBundle(offer: BundleOffer, opts: BundleOpts = DEFAULT_BUNDLE_OPTS): Promise<Result<string, BundleError>> {
+export async function installBundle(
+    offer: BundleOffer,
+    opts: BundleOpts = DEFAULT_BUNDLE_OPTS,
+    onProgress?: (event: DownloadProgress) => void,
+): Promise<Result<string, BundleError>> {
     // A presigned URL of the bundle bucket is always `https:`, and it carries its signature, which clear text would show on the wire.
     if (!isReleaseTag(offer.version) || offer.sha256.length !== 64 || !consistsOf(offer.sha256, HEX_LOWERCASE) || !isHttpsUrl(offer.url)) {
         return err({ type: "invalid_offer", message: "Nexus offered a bundle with a version, a SHA-256, or a URL that is not valid." });
@@ -82,7 +87,7 @@ export async function installBundle(offer: BundleOffer, opts: BundleOpts = DEFAU
         await rm(stagePath, { recursive: true, force: true }).catch(() => undefined);
     };
 
-    const installed = await download(offer, archivePath, opts)
+    const installed = await download(offer, archivePath, opts, onProgress)
         .andThen(() => extract(archivePath, stagePath))
         .andThen(() =>
             ResultAsync.fromPromise(
@@ -100,7 +105,12 @@ export async function installBundle(offer: BundleOffer, opts: BundleOpts = DEFAU
 }
 
 /** Stream the archive to `path` with a running SHA-256, and stop at the byte limit. */
-function download(offer: BundleOffer, path: string, opts: BundleOpts): ResultAsync<void, BundleError> {
+function download(
+    offer: BundleOffer,
+    path: string,
+    opts: BundleOpts,
+    onProgress: ((event: DownloadProgress) => void) | undefined,
+): ResultAsync<void, BundleError> {
     return ResultAsync.fromPromise(
         (async (): Promise<Result<void, BundleError>> => {
             // A presigned URL names the object itself. A redirect would leave the origin that the check above passed.
@@ -111,6 +121,8 @@ function download(offer: BundleOffer, path: string, opts: BundleOpts): ResultAsy
                 await response.body?.cancel().catch(() => undefined);
                 return err({ type: "download_failed", message: `The download of Inflexa Pro ${offer.version} failed: HTTP ${response.status}.` });
             }
+            const declared = declaredContentLength(response);
+            reportProgress(onProgress, declared === undefined ? { type: "started" } : { type: "started", declaredBytes: declared });
             const hasher = new Bun.CryptoHasher("sha256");
             const writer = Bun.file(path).writer();
             let bytes = 0;
@@ -122,6 +134,7 @@ function download(offer: BundleOffer, path: string, opts: BundleOpts): ResultAsy
                     }
                     hasher.update(chunk);
                     await writer.write(chunk);
+                    reportProgress(onProgress, { type: "bytes", bytes: chunk.byteLength });
                 }
             } finally {
                 await writer.end();
@@ -133,6 +146,7 @@ function download(offer: BundleOffer, path: string, opts: BundleOpts): ResultAsy
                     message: `The bundle of Inflexa Pro ${offer.version} failed the integrity check (SHA-256 ${digest}, expected ${offer.sha256}). Nothing was installed.`,
                 });
             }
+            reportProgress(onProgress, { type: "completed", bytes });
             return ok(undefined);
         })(),
         (cause): BundleError => ({ type: "download_failed", message: `The download of Inflexa Pro ${offer.version} failed: ${describeCause(cause)}` }),

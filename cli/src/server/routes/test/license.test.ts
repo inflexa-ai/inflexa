@@ -677,7 +677,7 @@ describe("the sign-in of the production gate", () => {
             async () => {
                 writeAuthFile(childAuthPath(home), EXPIRED);
                 const outcome = await runChild("token", { "/oauth/token": { status: 503, body: { error: "temporarily_unavailable" } } });
-                expect(outcome).toEqual({ kind: "no_answer", detail: "Could not renew the session (temporarily_unavailable) — run `inflexa auth login`." });
+                expect(outcome).toEqual({ kind: "no_answer", detail: "the renewal of the sign-in failed: temporarily_unavailable" });
             },
             AUTH0_CHILD_TEST_TIMEOUT_MS,
         );

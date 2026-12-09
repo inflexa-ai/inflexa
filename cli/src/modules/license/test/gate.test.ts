@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -57,6 +57,8 @@ afterEach(() => {
 type Script = {
     license: () => Response | Promise<Response>;
     bundle: () => Response | Promise<Response>;
+    /** The answer of the bucket to the download of the archive. */
+    archive: () => Response | Promise<Response>;
 };
 
 function offer(version = "v1.2.3"): Response {
@@ -80,9 +82,9 @@ type World = {
 function makeWorld(o: { signIn?: FakeSignIn; noBaseUrl?: boolean; script?: Partial<Script> } = {}): World {
     let now = START;
     let ended = 0;
-    const script: Script = { license: () => json({ licensed: true }), bundle: () => offer(), ...o.script };
+    const script: Script = { license: () => json({ licensed: true }), bundle: () => offer(), archive: () => new Response(archive.bytes), ...o.script };
     const http = fakeHttp((url) => {
-        if (url.origin === TEST_BUCKET_URL) return new Response(archive.bytes);
+        if (url.origin === TEST_BUCKET_URL) return script.archive();
         return url.pathname.endsWith("/bundle") ? script.bundle() : script.license();
     });
     const timer = manualTimer();
@@ -998,6 +1000,120 @@ describe("the device flow", () => {
         expect(world.gate.state()).toMatchObject({ state: "ready", version: "v1.2.3" });
         await held.end("The sign-in code expired before it was confirmed. Select Sign in again.");
         expect(world.gate.state()).toMatchObject({ state: "ready", version: "v1.2.3" });
+    });
+});
+
+describe("the progress of the bundle download", () => {
+    /** A bucket that sends the first `split` bytes of the archive at the first read, then waits for `rest()`. */
+    function heldArchive(split: number, headers: Record<string, string>): { readonly answer: () => Response; readonly read: Promise<undefined>; rest(): void } {
+        let controller: ReadableStreamDefaultController<Uint8Array> | null = null;
+        const read = Promise.withResolvers<undefined>();
+        return {
+            answer: () =>
+                new Response(
+                    new ReadableStream<Uint8Array>(
+                        {
+                            pull(c) {
+                                if (controller !== null) return;
+                                controller = c;
+                                // Two chunks of different lengths: the state must give their sum.
+                                c.enqueue(archive.bytes.slice(0, 3));
+                                c.enqueue(archive.bytes.slice(3, split));
+                                read.resolve(undefined);
+                            },
+                        },
+                        // With no buffer, `pull` runs only when the gate reads the body, which is after the `started` event.
+                        { highWaterMark: 0 },
+                    ),
+                    { headers },
+                ),
+            read: read.promise,
+            rest() {
+                controller?.enqueue(archive.bytes.slice(split));
+                controller?.close();
+            },
+        };
+    }
+
+    /** Wait until `done` is true. The download does I/O, thus a microtask wait does not reach it. */
+    async function until(done: () => boolean): Promise<void> {
+        for (let tries = 0; !done(); tries++) {
+            if (tries > 1000) throw new Error("the state did not come");
+            await Promise.sleep(1);
+        }
+    }
+
+    function downloaded(state: GateState): number | null {
+        return state.state === "checking" && state.download !== undefined ? state.download.bytes : null;
+    }
+
+    test("scenario: a download with a known size gives the bytes that arrived and the total", async () => {
+        const held = heldArchive(10, { "content-length": String(archive.bytes.length) });
+        const world = makeWorld({ signIn: signedInAs("at"), script: { archive: held.answer } });
+        const run = world.gate.activate();
+        await until(() => downloaded(world.gate.state()) === 10);
+        expect(world.gate.state()).toEqual({ state: "checking", download: { bytes: 10, totalBytes: archive.bytes.length } });
+        held.rest();
+        await run;
+        expect(world.gate.state()).toMatchObject({ state: "ready", version: "v1.2.3" });
+    });
+
+    test("scenario: a download with no known size gives a null total", async () => {
+        const held = heldArchive(10, {});
+        const world = makeWorld({ signIn: signedInAs("at"), script: { archive: held.answer } });
+        const run = world.gate.activate();
+        await until(() => downloaded(world.gate.state()) === 10);
+        expect(world.gate.state()).toEqual({ state: "checking", download: { bytes: 10, totalBytes: null } });
+        held.rest();
+        await run;
+    });
+
+    test("scenario: no download: the extract after the download gives checking with no download", async () => {
+        const extract = Promise.withResolvers<undefined>();
+        let calls = 0;
+        const held = spyOn(Bun.Archive.prototype, "extract").mockImplementation(async function (this: Bun.Archive, ...args) {
+            calls += 1;
+            await extract.promise;
+            // The restore puts the real method back on the prototype, thus this call extracts.
+            held.mockRestore();
+            return this.extract(...args);
+        });
+        try {
+            const world = makeWorld({ signIn: signedInAs("at") });
+            const run = world.gate.activate();
+            await until(() => calls === 1);
+            expect(world.gate.state()).toEqual({ state: "checking" });
+            extract.resolve(undefined);
+            await run;
+            expect(world.gate.state()).toMatchObject({ state: "ready", version: "v1.2.3" });
+        } finally {
+            held.mockRestore();
+        }
+    });
+
+    test("scenario: a late progress event: a sign-out before the bucket answers stays: the late download does not bring back checking", async () => {
+        let signedIn = true;
+        const signIn = fakeSignIn(
+            () => (signedIn ? { kind: "token", token: "at" } : { kind: "none", notice: null }),
+            undefined,
+            () => {
+                signedIn = false;
+                return ok(undefined);
+            },
+        );
+        const answer = Promise.withResolvers<Response>();
+        const held = heldArchive(10, { "content-length": String(archive.bytes.length) });
+        const world = makeWorld({ signIn, script: { archive: () => answer.promise } });
+        const run = world.gate.activate();
+        await until(() => world.http.requests.some((request) => request.url.origin === TEST_BUCKET_URL));
+        await awaitOk(world.gate.signOut());
+        answer.resolve(held.answer());
+        // The gate reads the first chunk only after the `started` event, thus this wait passes that event.
+        await held.read;
+        expect(world.gate.state()).toEqual({ state: "signed_out", notice: null });
+        held.rest();
+        await run;
+        expect(world.gate.state()).toEqual({ state: "signed_out", notice: null });
     });
 });
 

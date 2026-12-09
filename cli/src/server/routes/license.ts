@@ -37,7 +37,8 @@ async function accessToken(): Promise<TokenOutcome> {
             return { kind: "none", notice: "Your sign-in expired. Sign in again." };
         // A refresh that did not reach Auth0 is offline, and the offline limit applies.
         case "refresh_failed":
-            return { kind: "no_answer", detail: describeAuthError(token.error) };
+            // The detail goes to the activation page, and `describeAuthError` adds a terminal command to it.
+            return { kind: "no_answer", detail: `the renewal of the sign-in failed: ${token.error.detail}` };
         case "missing_config":
         case "invalid_audience":
         case "device_code_request_failed":
