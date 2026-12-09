@@ -376,6 +376,68 @@ describe("pingMessagesEndpoint — only a recognizable not-found body names the 
             excerpt: "bad key <the credential>, and again <the credential>",
         });
     });
+
+    test("an escape sequence, a C1 control, and a bidi mark of an error body do not reach the excerpt (scenario: An escape sequence in an error body does not reach the terminal)", async () => {
+        expect(await pingKey("bad\u001b[2J gateway\u009b31m \u202erorre\nend \u00fcber")).toEqual({
+            kind: "ambiguous",
+            status: 500,
+            excerpt: "bad[2J gateway31m rorreend über",
+        });
+    });
+
+    test("an echo of the key that a control character or a zero-width space divides shows <the credential> (scenario: A key that a control character divides is redacted)", async () => {
+        const outcome = await pingKey(`bad key ${KEY.slice(0, 10)}\u0000${KEY.slice(10)} and ${KEY.slice(0, 5)}\u200b${KEY.slice(5)}`);
+
+        expect(JSON.stringify(outcome)).not.toContain(KEY.slice(10));
+        expect(outcome).toEqual({ kind: "ambiguous", status: 500, excerpt: "bad key <the credential> and <the credential>" });
+    });
+
+    test("an echo of the key that a visible character outside ASCII divides shows <the credential>", async () => {
+        const outcome = await pingKey(`bad key ${KEY.slice(0, 10)}\u00a0${KEY.slice(10)} and ${KEY.slice(0, 5)}é${KEY.slice(5)} end`);
+
+        expect(JSON.stringify(outcome)).not.toContain(KEY.slice(10));
+        expect(outcome).toEqual({ kind: "ambiguous", status: 500, excerpt: "bad key <the credential> and <the credential> end" });
+    });
+
+    test.each([
+        ["a space", `${KEY.slice(0, 10)} ${KEY.slice(10)}`],
+        ["a line break and an indentation", `${KEY.slice(0, 10)}\n    ${KEY.slice(10)}`],
+    ])("an echo of the key that %s divides shows <the credential>", async (_name, copy) => {
+        const outcome = await pingKey(`bad key ${copy} end`);
+
+        expect(JSON.stringify(outcome)).not.toContain(KEY.slice(10));
+        expect(outcome).toEqual({ kind: "ambiguous", status: 500, excerpt: "bad key <the credential> end" });
+    });
+
+    test.each([
+        ["a letter outside ASCII", "sk-t\u00ebst-0123456789"],
+        ["a space", "sk test 0123456789"],
+    ])("a key with %s is not a header token, thus an echo of it gives no excerpt", async (_name, token) => {
+        const outcome = await pingMessagesEndpoint(
+            "https://gw.corp/v1",
+            "anthropic",
+            { token, scheme: "x-api-key" },
+            "m-1",
+            respondWith(`bad key ${token}`, { status: 500 }),
+        );
+        expect(outcome).toEqual({ kind: "ambiguous", status: 500, excerpt: "" });
+    });
+
+    test("an empty key gives no excerpt, and the excerpt ends", async () => {
+        const outcome = await pingMessagesEndpoint(
+            "https://gw.corp/v1",
+            "anthropic",
+            { token: "", scheme: "x-api-key" },
+            "m-1",
+            respondWith("bad key", { status: 500 }),
+        );
+        expect(outcome).toEqual({ kind: "ambiguous", status: 500, excerpt: "" });
+    });
+
+    test("a model-not-found body longer than the excerpt still names the model, and the excerpt is cut", async () => {
+        const body = JSON.stringify({ error: { type: "not_found_error", message: `Model: m-1 ${"is not served here. ".repeat(20)}` } });
+        expect(await ping(body)).toEqual({ kind: "model_not_found", excerpt: body.slice(0, 300) });
+    });
 });
 
 describe("detectedGatewayURL", () => {
@@ -451,6 +513,25 @@ describe("probeCredentialSource", () => {
                 { id: "claude-3-haiku-20240307" },
                 { id: "claude-bad-date" },
             ]);
+        }
+    });
+
+    test("a listed id that is not printable ASCII is dropped, and the pre-fill reads only the clean ids (scenario: A listed model id that is not printable is dropped)", async () => {
+        const { doFetch } = routeFetch({
+            "/models": () =>
+                Response.json({ data: [{ id: "claude-\u001b[2Jopus", created: 1_800_000_000 }, { id: "claude-\u202esonnet" }, { id: "claude-haiku-4-5" }] }),
+        });
+        const result = await probeCredentialSource(
+            { provider: "anthropic", baseURL: "https://api.anthropic.com/v1", protocol: "anthropic" },
+            { kind: "command", command: "printf tok-123", scheme: "x-api-key" },
+            "claude-sonnet-5",
+            doFetch,
+        );
+        const value = result._unsafeUnwrap();
+        expect(value.outcome).toBe("pass");
+        if (value.outcome === "pass") {
+            expect(value.listedModels).toEqual([{ id: "claude-haiku-4-5" }]);
+            expect(directModelPrefill(value.listedModels, "anthropic")).toBe("claude-haiku-4-5");
         }
     });
 
@@ -715,10 +796,11 @@ describe("the bound of an endpoint body that a probe reads", () => {
         expect(outcome).toEqual({ kind: "ambiguous", status: 500, excerpt: "bad key <the credential> at über" });
     });
 
-    test("an error answer whose read fails gives the bytes before the fault with the key replaced, less as many characters at its end as the key less one", async () => {
+    test("an error answer whose read fails gives the bytes before the fault with the key replaced, less as many characters of the key alphabet at its end as the key less one", async () => {
         // A cut of one character more takes the `>` of the marker, and a cut of one character less keeps the `,` of the tail.
-        const tail = ", then the gateway closed it.";
-        expect(tail).toHaveLength(KEY.length - 1);
+        // The cut counts no space, because a space can divide a copy of the key.
+        const tail = ", then the gateway closed it early.";
+        expect(tail.replaceAll(" ", "")).toHaveLength(KEY.length - 1);
 
         const outcome = await pingMessagesEndpoint("https://gw.corp/v1", "anthropic", KEY_CRED, "m-1", () =>
             Promise.resolve(new Response(faultyBody(`upstream reset ${KEY}${tail}`, new Error("connection reset")), { status: 502 })),
@@ -734,6 +816,15 @@ describe("the bound of an endpoint body that a probe reads", () => {
 
         expect(JSON.stringify(outcome)).not.toContain(KEY.slice(0, 12));
         expect(outcome).toEqual({ kind: "ambiguous", status: 500, excerpt: "invalid x-api-key: " });
+    });
+
+    test("an error answer whose read fails inside an echo of the key that letters outside ASCII follow gives an excerpt with no prefix of the key", async () => {
+        const outcome = await pingMessagesEndpoint("https://gw.corp/v1", "anthropic", KEY_CRED, "m-1", () =>
+            Promise.resolve(new Response(faultyBody(`upstream reset ${KEY.slice(0, -1)}ééé`, new Error("connection reset")), { status: 500 })),
+        );
+
+        expect(JSON.stringify(outcome)).not.toContain(KEY.slice(0, 12));
+        expect(outcome).toEqual({ kind: "ambiguous", status: 500, excerpt: "upstream reset " });
     });
 
     test("an error answer whose read fails after fewer characters than the key less one gives an empty excerpt", async () => {

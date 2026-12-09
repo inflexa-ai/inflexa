@@ -535,6 +535,14 @@ describe("resolveModelApiKey — direct-connection key precedence (env only)", (
         expect(resolveModelApiKey("anthropic")).toBeUndefined();
         expect(resolveModelApiKey("openai")).toBeUndefined();
     });
+
+    test("an empty variable counts as unset: an empty override falls back to the provider variable", () => {
+        process.env.INFLEXA_MODEL_API_KEY = "";
+        process.env.ANTHROPIC_API_KEY = "sk-ant";
+        expect(resolveModelApiKey("anthropic")).toBe("sk-ant");
+        process.env.ANTHROPIC_API_KEY = "";
+        expect(resolveModelApiKey("anthropic")).toBeUndefined();
+    });
 });
 
 describe("providerApiKeyVar", () => {

@@ -862,8 +862,8 @@ export function providerApiKeyVar(provider: string): string {
  * Resolve the `direct`-connection chat API key from the environment ONLY (env.ts is the sole `process.env`
  * reader), parameterized by the connection's `provider`. Precedence: `INFLEXA_MODEL_API_KEY` (the explicit
  * override), then the provider-conventional variable ({@link providerApiKeyVar}) so a machine already
- * provisioned for Claude Code / the SDKs works unchanged. Read at call time (not frozen at import) so it
- * reflects the live environment. The resolved value is NEVER written to config, telemetry, logs, or
+ * provisioned for Claude Code / the SDKs works unchanged. An empty value counts as unset, as for
+ * {@link readEnvCredentialVar}. Read at call time (not frozen at import) so it reflects the live environment. The resolved value is NEVER written to config, telemetry, logs, or
  * provenance — it READS an existing secret, never copies it. Ignored in `cliproxy` mode (its own client key).
  *
  * This is the DEFAULT credential path; a configured `auth` block instead supplies a refreshing source that
@@ -871,7 +871,7 @@ export function providerApiKeyVar(provider: string): string {
  * stay out of scope (no direct-mode HTTP `/v1` signer).
  */
 export function resolveModelApiKey(provider: string): string | undefined {
-    return process.env[modelApiKeyVar] ?? process.env[providerApiKeyVar(provider)];
+    return readEnvCredentialVar(modelApiKeyVar) ?? readEnvCredentialVar(providerApiKeyVar(provider));
 }
 
 /**
