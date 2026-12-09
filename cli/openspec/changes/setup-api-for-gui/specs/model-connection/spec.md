@@ -38,7 +38,7 @@
 
 ### Requirement: The listing of a direct connection is bounded
 
-`POST /api/v1/setup/connection/models` runs a helper command of the client and reaches a host of the client. Thus one listing MUST run at a time, and a second listing MUST get 409 `conflict` while one runs. A stop of the server MUST refuse a listing with 409 `conflict`, because a command that starts in a stop outlives the server. A boot MUST NOT refuse it. A stop MUST end the requests of a listing that runs. The server MUST read at most 8 MiB of one page, MUST keep at most 10,000 models, and MUST NOT follow a redirect.
+`POST /api/v1/setup/connection/models` runs a helper command of the client and reaches a host of the client. Thus one listing MUST run at a time, and a second listing MUST get 409 `conflict` while one runs. A stop of the server MUST refuse a listing with 409 `conflict`, because a command that starts in a stop outlives the server. A boot MUST NOT refuse it. A stop MUST end the requests of a listing that runs. The listing MUST have the bounds of the listing of `GET /api/v1/models`: at most 8 MiB of one page, at most 10,000 models, and no redirect.
 
 #### Scenario: A second listing waits for no one
 
@@ -59,3 +59,33 @@
 
 - **WHEN** the endpoint answers the listing with a redirect
 - **THEN** the server sends no request to the target of the redirect, and answers 200 with `models: null` and the status of the redirect as the reason
+
+### Requirement: No request of a direct connection follows a redirect
+
+Each request of the cli that carries the credential of a direct connection to its endpoint MUST NOT follow a redirect, because `fetch` keeps a custom header such as `x-api-key` on a redirect to a different host. These are the requests: the probes of `PUT /api/v1/setup/connection`, the listing of `POST /api/v1/setup/connection/models`, the listing of `GET /api/v1/models`, the model check of `PUT /api/v1/agents/:role`, the context window probe, and the probes and the listing of `inflexa setup`. A redirect reads as an endpoint that did not give the answer. Thus a write is refused and nothing is written, a listing fails with the status of the redirect, and a check is inconclusive. A base URL that redirects, also from `http` to `https`, must be written as its target. The chat requests of the harness are not in this requirement.
+
+#### Scenario: A redirect of a write is not followed
+
+- **GIVEN** an endpoint that answers each request with a redirect to a different host
+- **WHEN** a client sends `PUT /api/v1/setup/connection` with a key for that endpoint
+- **THEN** no request reaches the different host, the server answers 400 `validation_error`, and the credential store and `config.json` do not change
+
+#### Scenario: A redirect of a model check is not followed
+
+- **GIVEN** a saved direct Anthropic connection whose endpoint answers each request with a redirect to a different host
+- **WHEN** a client sends `PUT /api/v1/agents/:role` with a model
+- **THEN** no request reaches the different host, and the check of the model is inconclusive
+
+### Requirement: A failed listing names its request
+
+When the listing of `GET /api/v1/models` or of `POST /api/v1/setup/connection/models` fails after its request to the endpoint, the answer MUST give `request` beside `reason`: the `method`, the `path` of the URL with no query, and the HTTP `status`, or `null` when no status came. A failure before the request MUST give `request` `null`.
+
+#### Scenario: The endpoint refuses the key
+
+- **WHEN** the endpoint answers `GET /v1/models` with 401
+- **THEN** the answer is `{ models: null, reason, request: { method: "GET", path: "/v1/models", status: 401 } }`
+
+#### Scenario: The endpoint does not answer
+
+- **WHEN** the connection to the endpoint fails
+- **THEN** `request` gives the method and the path, and `status` `null`

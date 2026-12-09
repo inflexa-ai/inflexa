@@ -22,3 +22,29 @@
 ## 5. Proof
 
 - [x] 5.1 Run the changed test files, `bun run typecheck`, and `bun run lint`. Record the models answer of an Anthropic endpoint and of an OpenAI-compatible endpoint in the lane report.
+
+## 6. The approved design of the first start
+
+- [x] 6.1 Give `account` and the design labels in the table, and `account` in `signInProviders`. Done when the setup status test gives them.
+- [x] 6.2 Give `connection.email` from the credential file of the proxy. Done when a test of the setup service gives the email of a Claude credential, and `null` for a direct connection.
+- [x] 6.3 Give `builtinModelPublisher` and `builtinModelBytes`. Done when a settings test gives `BAAI`, the size of an installed file, and `null` with no file.
+- [x] 6.4 Give `request` in a failed listing. Done when tests give the status, the method, and the path for a refused key and a dead endpoint, and `null` before the request.
+- [x] 6.5 Give `downloadBytes` in the sandbox readiness, read in the background. Done when a test gives `null` at the first read with no wait, and the sizes at a later read.
+- [x] 6.6 Give `reason` in a failed Postgres job. Done when a test gives `port_in_use` for a port that the engine refuses, and `null` for a different failure.
+
+## 7. The contract answers after the fourth review
+
+- [x] 7.1 Give `connection.signIn`. Done when a test of the setup service gives `claude` and `openai` for a cliproxy connection, and `null` for a direct connection, and a test through a real credential file gives the email.
+- [x] 7.2 Put Claude first in `OAUTH_ACCOUNTS`. Done when the setup status test gives Claude first.
+- [x] 7.3 Give the Postgres port in `port_in_use`, only for the step `containers`. Done when tests give the port for the Docker and the Podman text, and `null` for a different port and a different step.
+- [x] 7.4 Give `bytes` in a done step `images`. Done when a test gives the size of a pull with a known total, and no size with no total.
+- [x] 7.5 Read the download sizes only in the status routes, and only for a part that a download must still get. Done when tests give no read for a present image, a custom image, and a complete store. The type `SandboxReadinessOpts` of a profile gate has no size reader.
+- [x] 7.6 Follow no redirect in the `PUT` probes, the listing of `GET /api/v1/models`, and the listing of `inflexa setup`. Done when a route test of a redirect on the `PUT` sends no key to the other host and writes nothing.
+- [x] 7.7 Give no throw for a saved `baseURL` that is not a URL, and give `unreachable` for a body that breaks with no timeout. Done when each test failed before the fix.
+
+## 8. The fifth review
+
+- [x] 8.1 Send each request with the credential of a direct connection through `fetchModelEndpoint`. Done when tests of `GET /api/v1/models` and of the model check through the saved connection fail with a fetch that follows a redirect.
+- [x] 8.2 Parse only the first 10,000 entries of a page, and end the listing at a `last_id` that is long or that a URL cannot encode. Done when each test failed before the fix.
+- [x] 8.3 Name only `/models` in the request of a base URL that is not an http URL. Done when the test of a base URL with a password failed before the fix.
+- [x] 8.4 Match only the published Postgres port, also in the pasta text of Podman. Done when tests give the port for the pasta text, and `null` for the Postgres port as the port of a different container.

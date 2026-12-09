@@ -146,3 +146,21 @@ A client can call a route with no request body. If such a route can work for lon
 
 - **WHEN** a client writes a direct connection, lists the models of a direct connection, starts a provider sign-in, or delivers a pasted callback
 - **THEN** the paths are `PUT /api/v1/setup/connection`, `POST /api/v1/setup/connection/models`, `POST /api/v1/setup/connection/sign-in`, and `POST /api/v1/setup/connection/sign-in/callback`
+
+## ADDED Requirements
+
+### Requirement: The sandbox readiness gives the download sizes
+
+`GET /api/v1/sandbox` and `images` of `GET /api/v1/setup` MUST give `downloadBytes` with `image` and `store`: the size of the configured sandbox image from its registry manifest, and the size of the package store from its manifest. The server MUST read a size only for a part that a download must still get: a published image that the engine does not hold, and a store that is not complete. Each other part gives `null`, also a custom image. A size is `null` until it is known, and when the registry does not answer. The read of a size MUST NOT hold the answer: the first read starts it, and a later read gives it. A size that was read stays for the life of the process. A read that gave nothing starts again at most one time each minute. A profile gate MUST NOT read a size.
+
+#### Scenario: The sizes before a download
+
+- **GIVEN** a machine with no sandbox image and no package store
+- **WHEN** a client reads the setup status, and again after the registries answer
+- **THEN** the first answer gives `null` sizes with no wait, and the later answer gives the size of the image and the size of the package store
+
+#### Scenario: A part on the machine reads no size
+
+- **GIVEN** a machine that holds the sandbox image and a complete package store
+- **WHEN** a client reads the setup status
+- **THEN** each size is `null`, and the server sends no request to a registry
