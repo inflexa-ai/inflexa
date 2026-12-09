@@ -5,8 +5,8 @@
  * inline result that the harness would launder into a green run.
  *
  * This module is the canonical home of the tool. Each loop that offers it — the step agent, the planner
- * (`tools/research/generate-plan.ts`), the run agent (`agents/run-agent.ts`) and the analogical reasoner
- * (`tools/research/generate-analogy-report.ts`) — shares one id, one input schema and one result through
+ * (`tools/research/generate-plan.ts`), the run agent (`agents/run-agent.ts`), the analogical reasoner
+ * (`tools/research/generate-analogy-report.ts`) and the data profiler (`tasks/data-profile.ts`) — shares one id, one input schema and one result through
  * `createReportBlockerToolFor`. Only what a blocker *means* differs for each loop, so each call site gives its
  * own `blockedWhen` prose. The result of the call carries the reason, and the body selects the blocker from the
  * recorded calls of the run (`blockerOf`). Thus a replay selects the same blocker.

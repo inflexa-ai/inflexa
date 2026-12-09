@@ -140,6 +140,15 @@ describe("generateStepSummary", () => {
         expect(request.prompt).toHaveLength(1 + conversation.length + 1);
     });
 
+    it("asks for the summary through submit alone, and states the request cap", async () => {
+        const { provider, calls } = scriptedModel([textMessage("summary")]);
+        await generateStepSummary(options(provider));
+        const last = lastTextOf(presentAt(calls, 0));
+        expect(last).toContain("with one submit call");
+        expect(last).toContain("You have 12 model requests for this summary");
+        expect(last).not.toContain("Your reply is stored");
+    });
+
     it("appends the artifact list to the summary request", async () => {
         const { provider, calls } = scriptedModel([textMessage("summary")]);
         await generateStepSummary(options(provider));

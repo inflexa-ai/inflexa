@@ -274,6 +274,38 @@ describe("the data profile — the submission that it records", () => {
         expect(run.revoked).toEqual(["data-profile-failed"]);
     });
 
+    it("fails the profile with the reason of a report, and records no profile", async () => {
+        const reason = "The archive counts.tar.gz is corrupt: tar stops at an unexpected end of file.";
+        const run = await profile([callTools(toolCall("r1", "report", { reason }))]);
+
+        expect(run.calls).toBe(1);
+        const failed = run.statements.filter((q) => q.text.includes("data_profile_status = 'failed'"));
+        expect(failed).toHaveLength(1);
+        expect(presentAt(failed, 0).values).toContain(`The profiler reported a problem: ${reason}`);
+        expect(run.statements.some((q) => q.text.includes("data_profile_status = 'completed'"))).toBe(false);
+        expect(run.revoked).toEqual(["data-profile-failed"]);
+    });
+
+    it("states the request cap of the profiler in its first message", async () => {
+        const { pool } = statementPool();
+        const { provider, calls } = scriptedModel([callTools(toolCall("r1", "report", { reason: "stop" }))]);
+        await runDataProfileBody(
+            { analysisId: ANALYSIS_ID, runSession: runSession(), inputSummary },
+            { ...deps(pool, leaseOverClient(makeFakeSandboxClient(), MACHINE), []), provider },
+        );
+
+        expect(JSON.stringify(presentAt(calls, 0).prompt[1])).toContain("## Turn budget\\nThis task has 200 model requests.");
+    });
+
+    it("lets the salvage end the profile with a report", async () => {
+        const reason = "No input file can be read: each one gives a permission error.";
+        const run = await profile([reply([text("The files are not readable.")]), callTools(toolCall("r1", "report", { reason }))]);
+
+        expect(run.calls).toBe(2);
+        const failed = run.statements.filter((q) => q.text.includes("data_profile_status = 'failed'"));
+        expect(presentAt(failed, 0).values).toContain(`The profiler reported a problem: ${reason}`);
+    });
+
     describe("on a recovery", () => {
         const original = { isInWorkflow: DBOS.isInWorkflow.bind(DBOS), runStep: DBOS.runStep.bind(DBOS), patch: DBOS.patch.bind(DBOS) };
 

@@ -63,6 +63,7 @@ import {
 import { createFileStatTool, createGrepTool, createListFilesTool, createReadFileTool, createWorkspaceSearchTool } from "../tools/workspace/index.js";
 import { createInspectDataProfileTool, createInspectRunTool } from "../tools/research/index.js";
 import { composeSystemPrompt } from "./system-prompt.js";
+import { renderTurnCap } from "../prompts/briefing.js";
 import { createReportScriptTools } from "../tools/report-session/script-tools.js";
 import type { ScriptRuntime } from "../tools/script/run-script.js";
 import { createScriptScratch } from "../tools/script/scratch.js";
@@ -259,7 +260,9 @@ export function createReportSessionAgent(deps: ReportSessionAgentDeps): TurnAgen
     const forTurn = async (turn: TurnScope): Promise<AgentDefinition> => {
         const owned = catalogOf(deps.services, ownerOf("reporter", turn.session), turn.session);
         const { agent: reporter, equipment } = await requiredRoleSetup(deps.services, owned, await resolveOwned(owned), "reporter");
-        const prompt = [reporter.prompt, equipment.skillIndex, mcpFailureNotice(equipment.mcp.unavailable)].filter((part) => part !== undefined).join("\n\n");
+        const prompt = [reporter.prompt, equipment.skillIndex, renderTurnCap(REPORT_SESSION_MAX_ITERATIONS), mcpFailureNotice(equipment.mcp.unavailable)]
+            .filter((part) => part !== undefined)
+            .join("\n\n");
         return {
             id: REPORT_SESSION_AGENT_ID,
             systemPrompt: composeSystemPrompt(prompt, { identity: true, conversational: true }),

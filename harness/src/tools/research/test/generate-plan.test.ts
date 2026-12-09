@@ -39,6 +39,7 @@ import type { Tool, ToolContext } from "../../define-tool.js";
 import { fakeKnowledgeClient, SNAPSHOT } from "../../knowledge/__fixtures__/fake-client.js";
 import {
     buildPlannerSearchTools,
+    composePlannerSeed,
     createPlannerRole,
     plannerAgentOf,
     plannerSetupOf,
@@ -1717,6 +1718,22 @@ describe("plannerAgentOf", () => {
         for (const id of ["read_file", "list_files", "file_stat", "grep", "inspect_data_profile"]) expect(tools).toContain(id);
         expect(tools).not.toContain("write_file");
         expect((agent.scriptTools ?? []).map((tool) => tool.id)).toEqual(["read_table", "read_pdf", "list_archive"]);
+    });
+});
+
+describe("composePlannerSeed", () => {
+    it("states the request cap, the time limit, and the limits of the search guard before the question", () => {
+        const seed = composePlannerSeed({
+            priorPlanBlock: null,
+            dataContextBlock: "",
+            groundingBlock: "## Available Packages",
+            budget: { maxRequests: 300, timeoutMs: 1_800_000, guard: { identicalLimit: 2, perToolLimit: 12, totalLimit: 40 } },
+            input: { request: "Which genes change?" },
+        });
+
+        expect(seed).toContain("This plan has 300 model requests and 30 minutes.");
+        expect(seed).toContain("The search tools take 2 calls with the same input, 12 calls of one tool, and 40 calls in total.");
+        expect(seed.indexOf("## Budget")).toBeLessThan(seed.indexOf("## Research Question"));
     });
 });
 
