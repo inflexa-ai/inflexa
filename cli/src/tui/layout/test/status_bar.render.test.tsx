@@ -183,7 +183,7 @@ describe("StatusBar state segment", () => {
         const failedJob: BootState = {
             phase: "setup",
             missing: ["postgres"],
-            job: { state: "failed", startedAt: "t0", failedAt: "t1", failedStep: "containers", message: "exit 1", done: [] },
+            job: { state: "failed", startedAt: "t0", failedAt: "t1", failedStep: "containers", message: "exit 1", reason: null, done: [] },
         };
         expect(headerStatusOf(failedJob, "idle", 0)).toEqual({ text: `${GLYPHS.circleHalf} setup needed`, tone: "warn" });
         // The boot wins over a turn and over the background calls.

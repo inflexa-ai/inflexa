@@ -64,7 +64,19 @@ export type PostgresStepDone = {
 export type PostgresJob =
     | { state: "running"; startedAt: string; step: PostgresStepRunning | null; done: PostgresStepDone[] }
     | { state: "succeeded"; startedAt: string; endedAt: string; done: PostgresStepDone[] }
-    | { state: "failed"; startedAt: string; failedAt: string; failedStep: PostgresStepId | null; message: string; done: PostgresStepDone[] };
+    | {
+          state: "failed";
+          startedAt: string;
+          failedAt: string;
+          failedStep: PostgresStepId | null;
+          message: string;
+          /** The cause of the failure, for the GUI to put in its own words, or `null` when the cause is not one of these. */
+          reason: PostgresJobReason | null;
+          done: PostgresStepDone[];
+      };
+
+/** A known cause of a failed Postgres job. `port_in_use`: a different program holds a port that a container publishes. */
+export type PostgresJobReason = "port_in_use";
 
 /** The Postgres stack of the setup. The 202 body of `POST /api/v1/setup/postgres`, and a part of `GET /api/v1/setup`. */
 export type PostgresSetup = {

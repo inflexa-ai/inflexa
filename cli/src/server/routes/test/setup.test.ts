@@ -414,7 +414,7 @@ describe("POST /api/v1/setup/postgres", () => {
         const { world, service } = engineSelected();
         world.stack = (stackOpts) => {
             for (const id of ["compose_file", "images", "containers"] as const) stackOpts.onStep(id);
-            return Promise.resolve(err({ step: "containers", message: "the postgres container exited with code 1" }));
+            return Promise.resolve(err({ step: "containers", message: "the postgres container exited with code 1", reason: null }));
         };
         const boot = heldBoot<unknown>(SETUP_REQUIRED);
         const routes = routesWith(boot.boot, service);
@@ -615,7 +615,7 @@ describe("the boot holder and the setup service together", () => {
             world.composeFile = true;
             stackOpts.onStep("images");
             stackOpts.onStep("containers");
-            return Promise.resolve(err({ step: "containers", message: "the postgres container exited with code 1" }));
+            return Promise.resolve(err({ step: "containers", message: "the postgres container exited with code 1", reason: null }));
         };
         const { boot, boots } = holder(service);
         await boot.start();

@@ -11,7 +11,7 @@ import { randomUUIDv7 } from "bun";
 import { Result, ResultAsync, ok, err } from "neverthrow";
 import { z } from "zod";
 import type { BootPullProgress, BootStepId } from "../../api/server.ts";
-import type { EngineConflict, PostgresStepId } from "../../api/setup.ts";
+import type { EngineConflict, PostgresJobReason, PostgresStepId } from "../../api/setup.ts";
 import {
     ensureRuntime,
     modelConnectionSchema,
@@ -3233,6 +3233,12 @@ async function isAuthenticated(): Promise<boolean> {
     return hasProviderCredential(env.cliproxyAuthDir);
 }
 
+/** True when the output of the engine says that a different program holds a port that a container publishes. */
+function isPortInUse(output: string): boolean {
+    const lowered = output.toLowerCase();
+    return lowered.includes("port is already allocated") || lowered.includes("address already in use");
+}
+
 /** The last lines of the output of the login container that a failed login prints. The rest stays out of the terminal. */
 const LOGIN_OUTPUT_TAIL_LINES = 40;
 
@@ -3243,10 +3249,8 @@ const LOGIN_OUTPUT_TAIL_LINES = 40;
  */
 export function describeLoginFailure(label: string, code: number, output: readonly string[], port: number): string {
     const tail = output.slice(-LOGIN_OUTPUT_TAIL_LINES).join("\n").trim();
-    const lowered = tail.toLowerCase();
-    const portInUse = lowered.includes("port is already allocated") || lowered.includes("address already in use");
     const lines = [`${label} login failed (exit code ${code}).`];
-    if (portInUse) {
+    if (isPortInUse(tail)) {
         lines.push(
             `The callback port ${port} is in use on this machine. Stop the process that holds it (\`lsof -i :${port}\` shows it), or an old login container (\`docker ps\`), then retry.`,
         );
@@ -4027,8 +4031,8 @@ export type PostgresStackOpts = {
 /** A step of {@link provisionPostgresStack}: each Postgres step after the settings, which the caller saves. */
 export type PostgresStackStep = Exclude<PostgresStepId, "settings">;
 
-/** The step of the Postgres stack that failed, and why. */
-export type PostgresStepFault = { readonly step: PostgresStackStep; readonly message: string };
+/** The step of the Postgres stack that failed, and why: the message, and the reason code of a known cause, or `null`. */
+export type PostgresStepFault = { readonly step: PostgresStackStep; readonly message: string; readonly reason: PostgresJobReason | null };
 
 /**
  * The Postgres steps after the settings: the compose file of `conn` and `mode`, the images, the containers, and the
@@ -4040,7 +4044,8 @@ export async function provisionPostgresStack(
     conn: PostgresConnection,
     opts: PostgresStackOpts,
 ): Promise<Result<void, PostgresStepFault>> {
-    const fault = (step: PostgresStackStep, message: string): Result<never, PostgresStepFault> => err({ step, message });
+    const fault = (step: PostgresStackStep, message: string): Result<never, PostgresStepFault> =>
+        err({ step, message, reason: isPortInUse(message) ? "port_in_use" : null });
     opts.onStep("compose_file");
     if (!(await composeAvailable(rt))) return fault("compose_file", composeMissingMessage(rt));
     const written = writeComposeFile(conn, mode);
