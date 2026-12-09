@@ -1633,19 +1633,22 @@ describe("POST /models — the models of a direct connection before its write", 
     });
 
     test.each([
-        ["refuses the credential", () => new Response(`{"error":"invalid key ${KEY}"}`, { status: 401 }), "the model endpoint did not answer (HTTP 401)"],
-        ["lists no model", () => Response.json({ data: [] }), "the model endpoint listed no models"],
-        ["answers a body of a different shape", () => Response.json({ models: ["claude-sonnet-5"] }), "the model endpoint listed no models"],
-    ] as const)("scenario: an endpoint that %s gives models: null and the reason, with no text of the key", async (_case, endpointAnswer, reason) => {
-        answer = endpointAnswer;
+        ["refuses the credential", () => new Response(`{"error":"invalid key ${KEY}"}`, { status: 401 }), "the model endpoint did not answer (HTTP 401)", 401],
+        ["lists no model", () => Response.json({ data: [] }), "the model endpoint listed no models", 200],
+        ["answers a body of a different shape", () => Response.json({ models: ["claude-sonnet-5"] }), "the model endpoint listed no models", 200],
+    ] as const)(
+        "scenario: an endpoint that %s gives models: null, the reason, and the request, with no text of the key (scenario: The endpoint refuses the key)",
+        async (_case, endpointAnswer, reason, status) => {
+            answer = endpointAnswer;
 
-        const response = await send(listRoutes(), "POST", "/models", anthropicBody());
+            const response = await send(listRoutes(), "POST", "/models", anthropicBody());
 
-        expect(response.status).toBe(200);
-        const text = await response.text();
-        expect(parsedJson(text, z.json())).toEqual({ models: null, reason });
-        expect(text).not.toContain(KEY);
-    });
+            expect(response.status).toBe(200);
+            const text = await response.text();
+            expect(parsedJson(text, z.json())).toEqual({ models: null, reason, request: { method: "GET", path: "/v1/models", status } });
+            expect(text).not.toContain(KEY);
+        },
+    );
 
     test("scenario: an endpoint that does not answer gives models: null and the reason, with no text of the key", async () => {
         const baseURL = root();
@@ -1655,7 +1658,10 @@ describe("POST /models — the models of a direct connection before its write", 
 
         expect(response.status).toBe(200);
         const text = await response.text();
-        expect(parsedJson(text, z.object({ models: z.null(), reason: z.string() })).reason).toStartWith("the model endpoint did not answer (");
+        const failed = parsedJson(text, z.object({ models: z.null(), reason: z.string(), request: z.json() }));
+        expect(failed.reason).toStartWith("the model endpoint did not answer (");
+        // scenario: The endpoint does not answer
+        expect(failed.request).toEqual({ method: "GET", path: "/v1/models", status: null });
         expect(text).not.toContain(KEY);
     });
 
@@ -1739,7 +1745,11 @@ describe("POST /models — the models of a direct connection before its write", 
         await reached.wait;
         await Promise.all(hooks.map((hook) => hook()));
 
-        expect(await jsonBody(await listed)).toEqual({ models: null, reason: "the model endpoint did not answer (The operation was aborted.)" });
+        expect(await jsonBody(await listed)).toEqual({
+            models: null,
+            reason: "the model endpoint did not answer (The operation was aborted.)",
+            request: { method: "GET", path: "/v1/models", status: null },
+        });
     });
 
     test("a redirect of the endpoint is not followed, and gives its status as the reason", async () => {
@@ -1750,7 +1760,11 @@ describe("POST /models — the models of a direct connection before its write", 
 
         const response = await send(listRoutes(), "POST", "/models", anthropicBody());
 
-        expect(await jsonBody(response)).toEqual({ models: null, reason: "the model endpoint did not answer (HTTP 302)" });
+        expect(await jsonBody(response)).toEqual({
+            models: null,
+            reason: "the model endpoint did not answer (HTTP 302)",
+            request: { method: "GET", path: "/v1/models", status: 302 },
+        });
         expect(seen.map((request) => request.path)).toEqual(["/v1/models?limit=1000"]);
     });
 
@@ -1784,7 +1798,11 @@ describe("POST /models — the models of a direct connection before its write", 
         [
             "one byte past the bound is refused",
             LISTING_BODY_MAX_BYTES + 1,
-            { models: null, reason: "the answer of the model endpoint was longer than 8.0 MiB" },
+            {
+                models: null,
+                reason: "the answer of the model endpoint was longer than 8.0 MiB",
+                request: { method: "GET", path: "/v1/models", status: 200 },
+            },
         ],
     ] as const)("a page of the answer %s", async (_case, size, expected) => {
         const head = '{"data":[{"id":"claude-sonnet-5"}],"pad":"';

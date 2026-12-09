@@ -10,7 +10,7 @@ import { modelKeySourceOpts } from "../customization/credentials.ts";
 import { resolveModelConnection, type AgentEffort, type DirectEndpoint, type ModelWireProtocol, type ResolvedModelConnection } from "./config.ts";
 import { messageOf } from "../../lib/cause.ts";
 import { formatIecBytes, readPrefix } from "../../lib/bytes.ts";
-import type { ModelList } from "../../api/machine.ts";
+import type { ListingRequest, ModelList } from "../../api/machine.ts";
 
 // Live model listing for the agent-model picker. Deliberately DISTINCT from
 // `resolveModelId` (proxy/models.ts): that resolves ONE default id for boot and CACHES it per process
@@ -96,10 +96,10 @@ const ANTHROPIC_VERSION = "2023-06-01";
 export type ListModelsError =
     | { type: "connection_invalid"; issues: string }
     | { type: "key_missing" }
-    | { type: "unreachable"; detail: string }
-    | { type: "timed_out"; afterMs: number }
-    | { type: "too_large"; maxBytes: number }
-    | { type: "no_models" };
+    | { type: "unreachable"; detail: string; request: ListingRequest }
+    | { type: "timed_out"; afterMs: number; request: ListingRequest }
+    | { type: "too_large"; maxBytes: number; request: ListingRequest }
+    | { type: "no_models"; request: ListingRequest };
 
 /** Why the listing failed, for a person, as one clause that the model picker shows beside its free-text field. */
 function describeListModelsError(e: ListModelsError): string {
@@ -127,7 +127,7 @@ function describeListModelsError(e: ListModelsError): string {
 export function modelListOf(listed: Result<ListedModel[], ListModelsError>): ModelList {
     return listed.match(
         (models): ModelList => ({ models: models.map((model) => ({ id: model.id, efforts: [...model.efforts], releasedAt: model.releasedAt })) }),
-        (error): ModelList => ({ models: null, reason: describeListModelsError(error) }),
+        (error): ModelList => ({ models: null, reason: describeListModelsError(error), request: "request" in error ? error.request : null }),
     );
 }
 
@@ -257,10 +257,12 @@ export async function listConnectionModels(
     let cursor: string | undefined;
     for (let pagesRead = 1; ; pagesRead++) {
         const pageUrl = paged ? `${url}?limit=${ANTHROPIC_PAGE_SIZE}${cursor === undefined ? "" : `&after_id=${encodeURIComponent(cursor)}`}` : url;
-        const page = await readPage(pageUrl, headers, signal, timeoutMs, seams);
-        if (page.isErr()) return err(page.error);
-        if (page.value.data.length === 0 && entries.length === 0) return err({ type: "no_models" });
-        for (const m of page.value.data) {
+        const read = await readPage(pageUrl, headers, signal, timeoutMs, seams);
+        if (read.isErr()) return err(read.error);
+        const page = read.value.models;
+        // An empty first page is no listing. An empty later page ends the listing with the models read so far.
+        if (page.data.length === 0 && entries.length === 0) return err({ type: "no_models", request: read.value.request });
+        for (const m of page.data) {
             if (entries.length >= MAX_LISTED_MODELS) break;
             if (seen.has(m.id)) continue;
             seen.add(m.id);
@@ -268,11 +270,11 @@ export async function listConnectionModels(
         }
         // A gateway can ignore `after_id` and keep reporting `has_more`. Ending with the models read so far
         // keeps the listing that such a gateway gives from its first page, where a failure would remove it.
-        const lastId = page.value.last_id;
+        const lastId = page.last_id;
         if (
             !paged ||
-            page.value.has_more !== true ||
-            page.value.data.length === 0 ||
+            page.has_more !== true ||
+            page.data.length === 0 ||
             !lastId ||
             lastId === cursor ||
             pagesRead >= MAX_LISTING_PAGES ||
@@ -312,6 +314,9 @@ export function listEndpointModels(
     });
 }
 
+/** One page of a listing, and the request that read it. */
+type ListingPage = { readonly models: z.infer<typeof modelsSchema>; readonly request: ListingRequest };
+
 /** Read and parse one page of a listing, mapping each failure to the {@link ListModelsError} that the picker shows. */
 async function readPage(
     url: string,
@@ -319,28 +324,41 @@ async function readPage(
     signal: AbortSignal,
     timeoutMs: number,
     seams: ListModelsSeams,
-): Promise<Result<z.infer<typeof modelsSchema>, ListModelsError>> {
+): Promise<Result<ListingPage, ListModelsError>> {
+    // A saved `baseURL` is free text. A text that is not an http URL fails at the fetch as `unreachable`, not here, and
+    // its text can hold a password, thus the request names only the route. The message of a fetch error can quote the
+    // URL, thus it goes to the client only for an http URL with no user name and no password.
+    const parsed = URL.parse(url);
+    const http = parsed !== null && (parsed.protocol === "http:" || parsed.protocol === "https:");
+    const path = http ? parsed.pathname : "/models";
+    const quotable = http && parsed.username === "" && parsed.password === "";
+    const request = (status: number | null): ListingRequest => ({ method: "GET", path, status });
     let res: Response;
     // fetch throws on a dead endpoint and on the abort; bridge that throw into the Result channel. Only the
     // timer aborts `signal`, thus an aborted signal is the bound, not a dead endpoint.
     try {
         res = await seams.fetch(url, headers, signal);
     } catch (cause) {
-        if (signal.aborted) return err({ type: "timed_out", afterMs: timeoutMs });
-        return err({ type: "unreachable", detail: messageOf(cause) });
+        if (signal.aborted) return err({ type: "timed_out", afterMs: timeoutMs, request: request(null) });
+        const detail = quotable ? messageOf(cause) : "the base URL is not an http URL with no user name and no password";
+        return err({ type: "unreachable", detail, request: request(null) });
     }
     // TODO(extend): a 503 carrying the proxy's `auth_unavailable` cooldown marker (see `isProxyCooldown`
     // in ../proxy/models.ts, used by `listModelCandidates`) is folded into the generic `unreachable` here,
     // so this surface reports a self-recovering cooldown as an outage; extend `ModelListingError` with a
     // distinct cooldown kind when this listing surface needs the honest message.
-    if (!res.ok) return err({ type: "unreachable", detail: `HTTP ${res.status}` });
+    const answered = request(res.status);
+    if (!res.ok) return err({ type: "unreachable", detail: `HTTP ${res.status}`, request: answered });
     // The endpoint can be one that a client named, thus the read stops past the bound.
     const body = await readPrefix(res.body, LISTING_BODY_MAX_BYTES, { signal });
-    if (body.end === "fault" && signal.aborted) return err({ type: "timed_out", afterMs: timeoutMs });
-    if (body.end === "bound") return err({ type: "too_large", maxBytes: LISTING_BODY_MAX_BYTES });
-    const models = body.end === "whole" ? JSON.parseWith(body.text, modelsSchema) : null;
-    if (!models) return err({ type: "no_models" });
-    return ok(models);
+    if (body.end === "fault") {
+        if (signal.aborted) return err({ type: "timed_out", afterMs: timeoutMs, request: answered });
+        return err({ type: "unreachable", detail: messageOf(body.cause), request: answered });
+    }
+    if (body.end === "bound") return err({ type: "too_large", maxBytes: LISTING_BODY_MAX_BYTES, request: answered });
+    const models = JSON.parseWith(body.text, modelsSchema);
+    if (!models) return err({ type: "no_models", request: answered });
+    return ok({ models, request: answered });
 }
 
 // Commit-time accessibility validation for the agent-model picker. Distinct from listing:

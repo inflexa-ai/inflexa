@@ -238,10 +238,20 @@ describe("GET /api/v1/models", () => {
     });
 
     test("a listing that failed is `models: null` with the reason for a person, not an error", async () => {
-        const routes = routesWith({ listModels: () => Promise.resolve(err({ type: "timed_out", afterMs: 10_000 })) });
+        const request = { method: "GET", path: "/v1/models", status: null } as const;
+        const routes = routesWith({ listModels: () => Promise.resolve(err({ type: "timed_out", afterMs: 10_000, request })) });
         const response = await routes.request("/models");
         expect(response.status).toBe(200);
-        expect(await jsonBody(response)).toEqual({ models: null, reason: "the model endpoint gave no answer within 10 s" });
+        expect(await jsonBody(response)).toEqual({ models: null, reason: "the model endpoint gave no answer within 10 s", request });
+    });
+
+    test("scenario: a failure before the request gives request null", async () => {
+        const routes = routesWith({ listModels: () => Promise.resolve(err({ type: "key_missing" })) });
+        expect(await jsonBody(routes.request("/models"))).toEqual({
+            models: null,
+            reason: "the server has no credential for the model endpoint",
+            request: null,
+        });
     });
 
     // Bun 1.4.0 checks the idle timeout on a tick of about 4 s, thus a 1 s timeout closes a quiet request within
