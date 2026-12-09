@@ -16,6 +16,7 @@ import type { Logger } from "@inflexa-ai/harness/lib/logger.js";
 import { resolveAgentEfforts, resolveHarnessConfig, resolveModelConnection } from "../../cli/src/modules/harness/config.ts";
 import { agentProviderConfig, buildAuthInjectingFetch, createAgentModelResolver, resolveChatCredential } from "../../cli/src/modules/harness/runtime.ts";
 import { resolveModelApiKey } from "../../cli/src/lib/env.ts";
+import { readModelKeyAccount } from "../../cli/src/modules/customization/credentials.ts";
 import { readApiKey, resolveModelId } from "../../cli/src/modules/proxy/models.ts";
 import { parseJsonAs } from "@inflexa-ai/harness/lib/parse-json.js";
 import { createConfiguredAiSdkProvider, type AiSdkProviderConfig } from "@inflexa-ai/harness/providers/ai-sdk.js";
@@ -78,7 +79,7 @@ export async function cliProvider(
 ): Promise<{ readonly provider: ChatProvider; readonly identity: ProviderIdentity }> {
     const connection = resolveModelConnection();
     if (connection.configError !== undefined) throw new Error(`the models block of the CLI config is not valid: ${connection.configError.issues}`);
-    const credential = await resolveChatCredential(connection, { readKey: readApiKey, readModelApiKey: resolveModelApiKey });
+    const credential = await resolveChatCredential(connection, { readKey: readApiKey, readModelApiKey: resolveModelApiKey, readStoredModelKey: readModelKeyAccount });
     if (credential.isErr()) throw new Error(`the CLI has no chat credential: ${JSON.stringify(credential.error)}`);
     const resolveAgentModel = createAgentModelResolver(connection, resolveHarnessConfig().model, credential.value.apiKey, resolveModelId);
     const model = await resolveAgentModel(role);
