@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { afterEach, describe, expect, jest, onTestFinished, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { err, ok, type Result } from "neverthrow";
@@ -8,6 +9,7 @@ import {
     CAPTURE_TIMEOUT_CODE,
     capture,
     ContainerRuntimeError,
+    ENGINE_QUERY_TIMEOUT_MS,
     EngineNotReadyError,
     engineCapacity,
     ensureReady,
@@ -642,6 +644,34 @@ describe("resolveImageTotalBytes", () => {
 
         expect(await resolveImageTotalBytes(rt, "postgres:16")).toBe(15);
         expect(calls()).toEqual(["manifest inspect postgres:16"]);
+    });
+    test("a manifest read that does not end stops at the deadline of an engine query and gives null", async () => {
+        const dir = mkdtempSync(join(tmpdir(), "rt-"));
+        dirs.push(dir);
+        const bin = join(dir, "engine");
+        const started = join(dir, "started");
+        // The pid goes to the file before `exec`, thus it is the pid of the `sleep`, and a test that fails can end it.
+        writeFileSync(bin, `#!/bin/sh\necho $$ > '${started}.tmp'\nmv '${started}.tmp' '${started}'\nexec sleep 600\n`);
+        chmodSync(bin, 0o755);
+        jest.useFakeTimers();
+        let settled = false;
+        onTestFinished(() => {
+            jest.useRealTimers();
+            // After the deadline killed the `sleep`, its pid is free for a different process.
+            if (!settled && existsSync(started)) spawnSync("kill", ["-9", readFileSync(started, "utf8").trim()]);
+        });
+
+        const resolving = resolveImageTotalBytes({ ...runtimes.podman, bin }, "postgres:16").finally(() => {
+            settled = true;
+        });
+        // The fake timers also hold `Bun.sleep`, thus the wait polls with a blocking sleep.
+        for (let i = 0; i < 400 && !existsSync(started); i++) Bun.sleepSync(5);
+        jest.advanceTimersByTime(ENGINE_QUERY_TIMEOUT_MS - 1);
+        for (let i = 0; i < 50; i++) await Promise.resolve();
+        expect(settled).toBe(false);
+        jest.advanceTimersByTime(1);
+
+        expect(await resolving).toBeNull();
     });
 });
 

@@ -4,7 +4,7 @@
  * imports) because scripts/build.ts imports the pin at build time to fetch and
  * embed the model — homing it in setup.ts would evaluate the interactive setup
  * module's whole graph (@clack, the harness package via local-provider) inside
- * the build script, for the sake of three constants.
+ * the build script, for the sake of these constants.
  *
  * Pinned to the repo revision current as of 2026-07 (last modified 2024-02-17),
  * not `main`: an unpinned ref would let a repo update (or a MITM on the ref)
@@ -19,7 +19,8 @@
  * {@link MODEL_SHA256} here AND — in lockstep — the string-literal import
  * specifier in setup.ts's `embeddedModelPath` (Bun can only embed
  * statically-known paths, so that literal cannot be derived from these
- * constants), plus {@link MODEL_ARTIFACT} if the filename changed. Two
+ * constants), plus {@link MODEL_NAME} if the model changed, and the suffix of
+ * {@link MODEL_ARTIFACT} if only the filename changed. Two
  * build-time guards keep a half-done bump from silently embedding the old
  * model: if the filename changed, the stale-cache sweep deletes the superseded
  * file so a missed import literal fails to resolve (the loud-failure protection
@@ -38,5 +39,8 @@ export const MODEL_URL =
 /** SHA-256 of the pinned model file — the sole integrity authority for build-time and runtime verification. */
 export const MODEL_SHA256 = "ec38e8da142596baa913124ae50550de284b6916bf59577ef2f0cb9660c2f514";
 
+/** The display name of the pinned model, for a person. */
+export const MODEL_NAME = "bge-small-en-v1.5";
+
 /** The model's artifact filename: its name in the build cache, and the embed specifier's basename. */
-export const MODEL_ARTIFACT = "bge-small-en-v1.5-q8_0.gguf";
+export const MODEL_ARTIFACT = `${MODEL_NAME}-q8_0.gguf`;

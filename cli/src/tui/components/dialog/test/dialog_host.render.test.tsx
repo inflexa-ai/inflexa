@@ -515,7 +515,13 @@ describe("config screen over the dialog host (the swallowed-keystroke regression
         runtime: null,
         postgres: { host: "localhost", port: 5432, database: "inflexa", user: "inflexa", passwordSet: false },
         embedding: { mode: "off", apiKeySet: false },
-        embeddingDefaults: { apiBaseUrl: "https://api.openai.com/v1", apiDimensions: 1536, localDimensions: 384, builtinModelPath: "/models/bge-small.gguf" },
+        embeddingDefaults: {
+            apiBaseUrl: "https://api.openai.com/v1",
+            apiDimensions: 1536,
+            localDimensions: 384,
+            builtinModelPath: "/models/bge-small.gguf",
+            builtinModelName: "bge-small-en-v1.5",
+        },
         dataDir: "/data/inflexa",
         serverLogPath: "/data/inflexa/logs/server.log",
     };

@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
-    OAUTH_ACCOUNT_KINDS,
     answerOf,
     answerSpelling,
     answersFromFlags,
@@ -23,7 +22,7 @@ import {
     type SetupAuthAnswer,
 } from "../setup_answers.ts";
 import * as setupModule from "../setup.ts";
-import { providerKindForSlug } from "../setup.ts";
+import { OAUTH_ACCOUNT_KINDS } from "../oauth_accounts.ts";
 import { buildProgram } from "../../../cli/index.ts";
 import { type ModelAuthConfig } from "../../../lib/config.ts";
 import { reservedPostgresPorts } from "../../../lib/env.ts";
@@ -1203,14 +1202,6 @@ describe("answer spellings", () => {
 });
 
 describe("vocabulary agreement with the orchestrator", () => {
-    test("the cliproxy provider answers are exactly setup.ts's account kinds", () => {
-        // setup.ts owns the account-kind → vendor-slug map; `providerKindForSlug` is its inverse, so mapping
-        // the slugs it writes back to kinds must reproduce this module's vocabulary. A kind renamed or
-        // dropped there fails here instead of at the first fleet provision.
-        const kinds = ["anthropic", "openai"].map(providerKindForSlug);
-        expect(new Set(kinds)).toEqual(new Set(OAUTH_ACCOUNT_KINDS));
-    });
-
     test("an answered credential source is exactly what config.json persists", () => {
         // Compile-time: a widening on either side breaks this assignment rather than surfacing as a bad
         // config write once the orchestrator wires the answer into `writeDirectConnection`.

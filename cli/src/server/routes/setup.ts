@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { EngineConflict, EngineSetup, PostgresSetup, SetupEngineRequest, SetupPostgresRequest, SetupStatus } from "../../api/setup.ts";
 import { runtimeIds } from "../../lib/container.ts";
 import type { LicenseGate } from "../../modules/license/gate.ts";
+import { OAUTH_ACCOUNT_KINDS, OAUTH_ACCOUNTS } from "../../modules/infra/oauth_accounts.ts";
 import { reservedPortProblem, setupAnswersSchema } from "../../modules/infra/setup_answers.ts";
 import type { ServerBoot } from "../boot.ts";
 import { apiError, holdConnection, internalError, readBody, type ServerEnv } from "../http.ts";
@@ -45,6 +46,7 @@ export function setupRoutes(boot: ServerBoot<unknown>, setup: SetupService, lice
             postgres: setup.postgres(),
             connection,
             embedding: setup.embedding(),
+            signInProviders: OAUTH_ACCOUNT_KINDS.map((id) => ({ id, label: OAUTH_ACCOUNTS[id].label })),
             images,
             // The setup status never asks Nexus: only the GUI starts an activation.
             license: gate.state === "idle" ? null : licenseState(gate),

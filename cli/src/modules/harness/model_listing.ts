@@ -9,6 +9,8 @@ import { AGENT_EFFORTS, type ModelAuthConfig } from "../../lib/config.ts";
 import { modelKeySourceOpts } from "../customization/credentials.ts";
 import { resolveModelConnection, type AgentEffort, type DirectEndpoint, type ModelWireProtocol, type ResolvedModelConnection } from "./config.ts";
 import { messageOf } from "../../lib/cause.ts";
+import { formatIecBytes, readPrefix } from "../../lib/bytes.ts";
+import type { ModelList } from "../../api/machine.ts";
 
 // Live model listing for the agent-model picker. Deliberately DISTINCT from
 // `resolveModelId` (proxy/models.ts): that resolves ONE default id for boot and CACHES it per process
@@ -88,6 +90,7 @@ const ANTHROPIC_VERSION = "2023-06-01";
  *   absent, or `INFLEXA_MODEL_API_KEY` is unset in direct mode);
  * - `unreachable` — the endpoint threw or answered non-2xx (`detail` carries the reason);
  * - `timed_out` — the endpoint gave no full answer within `afterMs`;
+ * - `too_large` — a page of the answer was longer than `maxBytes`;
  * - `no_models` — the endpoint answered but listed nothing (empty `data`, or a body that failed the schema).
  */
 export type ListModelsError =
@@ -95,10 +98,11 @@ export type ListModelsError =
     | { type: "key_missing" }
     | { type: "unreachable"; detail: string }
     | { type: "timed_out"; afterMs: number }
+    | { type: "too_large"; maxBytes: number }
     | { type: "no_models" };
 
 /** Why the listing failed, for a person, as one clause that the model picker shows beside its free-text field. */
-export function describeListModelsError(e: ListModelsError): string {
+function describeListModelsError(e: ListModelsError): string {
     switch (e.type) {
         case "connection_invalid":
             return `the \`models\` config is not valid: ${e.issues}`;
@@ -108,6 +112,8 @@ export function describeListModelsError(e: ListModelsError): string {
             return `the model endpoint did not answer (${e.detail})`;
         case "timed_out":
             return `the model endpoint gave no answer within ${Math.round(e.afterMs / 1000)} s`;
+        case "too_large":
+            return `the answer of the model endpoint was longer than ${formatIecBytes(e.maxBytes)}`;
         case "no_models":
             return "the model endpoint listed no models";
         default: {
@@ -117,17 +123,31 @@ export function describeListModelsError(e: ListModelsError): string {
     }
 }
 
+/** The wire answer of a listing: each model, or `null` and the reason for a person. A failed listing is an ordinary outcome. */
+export function modelListOf(listed: Result<ListedModel[], ListModelsError>): ModelList {
+    return listed.match(
+        (models): ModelList => ({ models: models.map((model) => ({ id: model.id, efforts: [...model.efforts], releasedAt: model.releasedAt })) }),
+        (error): ModelList => ({ models: null, reason: describeListModelsError(error) }),
+    );
+}
+
 /**
  * Upper bound on one model listing, the headers and the body together. The server lifts its idle timeout for
  * `GET /api/v1/models`, thus without this bound a hung endpoint holds the request with no end.
  */
 const LIST_MODELS_TIMEOUT_MS = 10_000;
 
+/** The most of one page of a listing that the server reads. A page with descriptions of some hundred models is about 1 MiB. */
+export const LISTING_BODY_MAX_BYTES = 8 * 1024 * 1024;
+
 /** The maximum `limit` of the Anthropic List Models route; the default of 20 would cut the catalog to its 20 newest models. */
 const ANTHROPIC_PAGE_SIZE = 1000;
 
 /** Upper bound on the pages of one listing, far above a real catalog at {@link ANTHROPIC_PAGE_SIZE} models a page. */
 const MAX_LISTING_PAGES = 10;
+
+/** Upper bound on the models of one listing, far above a real catalog. An endpoint can be one that a client named. */
+export const MAX_LISTED_MODELS = 10_000;
 
 /**
  * The effectful seams, injectable so the per-mode request-shaping is unit-testable offline (no real
@@ -241,6 +261,7 @@ export async function listConnectionModels(
         if (page.isErr()) return err(page.error);
         if (page.value.data.length === 0 && entries.length === 0) return err({ type: "no_models" });
         for (const m of page.value.data) {
+            if (entries.length >= MAX_LISTED_MODELS) break;
             if (seen.has(m.id)) continue;
             seen.add(m.id);
             entries.push({ id: m.id, created: releaseTimeOf(m), efforts: effortsOf(m.capabilities?.effort, anthropicWire) });
@@ -248,7 +269,16 @@ export async function listConnectionModels(
         // A gateway can ignore `after_id` and keep reporting `has_more`. Ending with the models read so far
         // keeps the listing that such a gateway gives from its first page, where a failure would remove it.
         const lastId = page.value.last_id;
-        if (!paged || page.value.has_more !== true || page.value.data.length === 0 || !lastId || lastId === cursor || pagesRead >= MAX_LISTING_PAGES) break;
+        if (
+            !paged ||
+            page.value.has_more !== true ||
+            page.value.data.length === 0 ||
+            !lastId ||
+            lastId === cursor ||
+            pagesRead >= MAX_LISTING_PAGES ||
+            entries.length >= MAX_LISTED_MODELS
+        )
+            break;
         cursor = lastId;
     }
     return ok(
@@ -256,6 +286,30 @@ export async function listConnectionModels(
             .sort(byRecencyThenId)
             .map((m) => ({ id: m.id, efforts: m.efforts, releasedAt: m.created === undefined ? null : new Date(m.created * 1000).toISOString() })),
     );
+}
+
+/**
+ * List the models of a direct endpoint that is not saved, with a credential that the caller resolved: the listing of
+ * {@link listConnectionModels} on that connection, thus the same request, pages, and order. `signal` aborts the
+ * requests when the client goes away. `auth` is the configured form of `credential`.
+ */
+export function listEndpointModels(
+    endpoint: DirectEndpoint & { readonly protocol: ModelWireProtocol },
+    auth: ModelAuthConfig,
+    credential: Credential,
+    signal: AbortSignal,
+): Promise<Result<ListedModel[], ListModelsError>> {
+    // Each option is given here, thus a new option of the listing is a compile error at this call. No key of the
+    // server goes to an endpoint that a client chose: the `auth` block sends `requestFor` to the given credential, and
+    // each reader of a server key gives nothing. A redirect is not followed, because it could send the credential and
+    // the request of the server to a host that the client did not name.
+    return listConnectionModels({
+        resolveConnection: () => ({ mode: "direct", ...endpoint, auth, agents: {} }),
+        resolveAuthCredential: () => Promise.resolve(ok(credential)),
+        readModelApiKey: () => undefined,
+        readProxyKey: () => Promise.resolve(err({ type: "proxy_key_missing" })),
+        fetch: (url, headers, timeout) => fetch(url, { headers, redirect: "manual", signal: AbortSignal.any([timeout, signal]) }),
+    });
 }
 
 /** Read and parse one page of a listing, mapping each failure to the {@link ListModelsError} that the picker shows. */
@@ -280,9 +334,11 @@ async function readPage(
     // so this surface reports a self-recovering cooldown as an outage; extend `ModelListingError` with a
     // distinct cooldown kind when this listing surface needs the honest message.
     if (!res.ok) return err({ type: "unreachable", detail: `HTTP ${res.status}` });
-    // An abort during the body read reaches `jsonWith` as a parse failure, which gives `null`.
-    const models = await res.jsonWith(modelsSchema);
-    if (models === null && signal.aborted) return err({ type: "timed_out", afterMs: timeoutMs });
+    // The endpoint can be one that a client named, thus the read stops past the bound.
+    const body = await readPrefix(res.body, LISTING_BODY_MAX_BYTES, { signal });
+    if (body.end === "fault" && signal.aborted) return err({ type: "timed_out", afterMs: timeoutMs });
+    if (body.end === "bound") return err({ type: "too_large", maxBytes: LISTING_BODY_MAX_BYTES });
+    const models = body.end === "whole" ? JSON.parseWith(body.text, modelsSchema) : null;
     if (!models) return err({ type: "no_models" });
     return ok(models);
 }

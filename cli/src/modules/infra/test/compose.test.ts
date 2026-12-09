@@ -36,6 +36,7 @@ import { assertTestSandbox } from "../../../test_support/sandbox.ts";
 import { isLowerHex } from "../../../test_support/text_shapes.ts";
 import type { BootPullProgress } from "../../../api/server.ts";
 import { awaitOk } from "../../../test_support/result.ts";
+import { until } from "../../../test_support/until.ts";
 import { parsedJson } from "../../../test_support/json.ts";
 import { runStackChild, srcPath } from "../../../test_support/stack_child.ts";
 import { describeCause } from "../../../lib/cause.ts";
@@ -731,7 +732,17 @@ describe("composePullIfMissing", () => {
      * Script the engine. `held` lists the images the engine holds before the pull. A pull that completes adds its
      * image to the engine unless `holdsAfterPull` is false. `socket` is the resolved engine socket.
      */
-    function script(opts: { held?: string[]; socket?: string; holdsAfterPull?: boolean; sizes?: Record<string, number | null>; pulls?: Record<string, Pull> }) {
+    function script(opts: {
+        held?: string[];
+        socket?: string;
+        holdsAfterPull?: boolean;
+        sizes?: Record<string, number | null>;
+        /** The size reads answer when it settles. Absent: at once. */
+        sizesWait?: Promise<void>;
+        pulls?: Record<string, Pull>;
+        /** The pulls report and end when it settles. Absent: at once. */
+        pullsWait?: Promise<void>;
+    }) {
         const held = new Set(opts.held ?? []);
         const inherited: string[][] = [];
         const pulled: Array<{ socket: string; image: string }> = [];
@@ -743,10 +754,14 @@ describe("composePullIfMissing", () => {
                 return Promise.resolve(0);
             }),
             spyOn(container, "resolveEngineApiSocket").mockImplementation(() => Promise.resolve(opts.socket)),
-            spyOn(container, "resolveImageTotalBytes").mockImplementation((_rt, image) => Promise.resolve(opts.sizes?.[image] ?? null)),
+            spyOn(container, "resolveImageTotalBytes").mockImplementation(async (_rt, image) => {
+                await opts.sizesWait;
+                return opts.sizes?.[image] ?? null;
+            }),
             spyOn(container, "pullImageThroughEngine").mockImplementation((socket, image, onProgress) =>
-                Promise.try(() => {
+                Promise.try(async () => {
                     pulled.push({ socket, image });
+                    await opts.pullsWait;
                     const pull = opts.pulls?.[image] ?? {};
                     for (const doneBytes of pull.reports ?? []) onProgress({ doneBytes, layersCompleted: 0 } satisfies EnginePullProgress);
                     const outcome = pull.outcome ?? { kind: "completed" };
@@ -773,7 +788,7 @@ describe("composePullIfMissing", () => {
         expect(reports).toEqual([]);
     });
 
-    test("no socket path pulls with `compose pull` and reports no progress", async () => {
+    test("no socket path pulls with `compose pull` and reports only the start of the pull", async () => {
         const run = script({ socket: undefined });
         const reports: BootPullProgress[] = [];
 
@@ -783,19 +798,72 @@ describe("composePullIfMissing", () => {
         expect(run.inherited).toHaveLength(1);
         expect(run.inherited[0]).toContain("compose");
         expect(run.inherited[0]?.at(-1)).toBe("pull");
-        expect(reports).toEqual([]);
+        expect(reports).toEqual([{ doneBytes: 0, totalBytes: null }]);
+    });
+
+    test("scenario: the pull reports at its start — 0 bytes and no total before the sizes and the first byte, then the total when the sizes resolve", async () => {
+        const sizes = Promise.withResolvers<undefined>();
+        const pulls = Promise.withResolvers<undefined>();
+        script({
+            socket: "/engine.sock",
+            sizes: { [SEARXNG_IMAGE]: 50, [DEFAULT_IMAGE]: 200 },
+            sizesWait: sizes.promise.then(() => undefined),
+            pulls: { [DEFAULT_IMAGE]: { reports: [40] } },
+            pullsWait: pulls.promise.then(() => undefined),
+        });
+        const reports: BootPullProgress[] = [];
+
+        const pulling = compose.composePullIfMissing(runtimes.podman, "direct", (p) => reports.push(p));
+        await until(() => reports.length === 1);
+        expect(reports).toEqual([{ doneBytes: 0, totalBytes: null }]);
+
+        sizes.resolve(undefined);
+        await until(() => reports.length === 2);
+        pulls.resolve(undefined);
+        await awaitOk(pulling);
+
+        expect(reports).toEqual([
+            { doneBytes: 0, totalBytes: null },
+            { doneBytes: 0, totalBytes: 250 },
+            { doneBytes: 40, totalBytes: 250 },
+        ]);
+    });
+
+    test("the pull does not wait for the sizes, and a size that comes after the end of the pull gives no report", async () => {
+        const sizes = Promise.withResolvers<undefined>();
+        script({
+            socket: "/engine.sock",
+            sizes: { [SEARXNG_IMAGE]: 50, [DEFAULT_IMAGE]: 200 },
+            sizesWait: sizes.promise.then(() => undefined),
+            pulls: { [DEFAULT_IMAGE]: { reports: [40] } },
+        });
+        const reports: BootPullProgress[] = [];
+
+        await awaitOk(compose.composePullIfMissing(runtimes.podman, "direct", (p) => reports.push(p)));
+        sizes.resolve(undefined);
+        await Promise.sleep(0);
+
+        expect(reports).toEqual([
+            { doneBytes: 0, totalBytes: null },
+            { doneBytes: 40, totalBytes: null },
+        ]);
     });
 
     test("a socket path pulls each missing image through the engine and reports the summed bytes with the summed total", async () => {
+        const pulls = Promise.withResolvers<undefined>();
         const run = script({
             socket: "/engine.sock",
             held: [],
             sizes: { [PROXY_IMAGE]: 100, [SEARXNG_IMAGE]: 50, [DEFAULT_IMAGE]: 200 },
             pulls: { [PROXY_IMAGE]: { reports: [30] }, [DEFAULT_IMAGE]: { reports: [50, 120] } },
+            pullsWait: pulls.promise.then(() => undefined),
         });
         const reports: BootPullProgress[] = [];
 
-        expect((await compose.composePullIfMissing(runtimes.podman, "cliproxy", (p) => reports.push(p))).isOk()).toBe(true);
+        const pulling = compose.composePullIfMissing(runtimes.podman, "cliproxy", (p) => reports.push(p));
+        await until(() => reports.some((report) => report.totalBytes !== null));
+        pulls.resolve(undefined);
+        expect((await pulling).isOk()).toBe(true);
 
         expect(run.pulled).toEqual([
             { socket: "/engine.sock", image: PROXY_IMAGE },
@@ -804,6 +872,8 @@ describe("composePullIfMissing", () => {
         ]);
         expect(run.inherited).toEqual([]);
         expect(reports).toEqual([
+            { doneBytes: 0, totalBytes: null },
+            { doneBytes: 0, totalBytes: 350 },
             { doneBytes: 30, totalBytes: 350 },
             { doneBytes: 80, totalBytes: 350 },
             { doneBytes: 150, totalBytes: 350 },
@@ -818,16 +888,7 @@ describe("composePullIfMissing", () => {
         expect(run.pulled.map((p) => p.image)).toEqual([DEFAULT_IMAGE]);
     });
 
-    test("a report of 0 bytes gives no call of onProgress", async () => {
-        script({ socket: "/engine.sock", pulls: { [DEFAULT_IMAGE]: { reports: [0, 0] } } });
-        const reports: BootPullProgress[] = [];
-
-        expect((await compose.composePullIfMissing(runtimes.podman, "direct", (p) => reports.push(p))).isOk()).toBe(true);
-
-        expect(reports).toEqual([]);
-    });
-
-    test("an unknown size gives totalBytes null", async () => {
+    test("an unknown size keeps totalBytes null", async () => {
         script({
             socket: "/engine.sock",
             sizes: { [PROXY_IMAGE]: 100, [DEFAULT_IMAGE]: null },
@@ -837,7 +898,10 @@ describe("composePullIfMissing", () => {
 
         expect((await compose.composePullIfMissing(runtimes.podman, "cliproxy", (p) => reports.push(p))).isOk()).toBe(true);
 
-        expect(reports).toEqual([{ doneBytes: 10, totalBytes: null }]);
+        expect(reports).toEqual([
+            { doneBytes: 0, totalBytes: null },
+            { doneBytes: 10, totalBytes: null },
+        ]);
     });
 
     test("a failed pull gives image_pull_failed with the image and the message of the engine, and no compose pull", async () => {
@@ -854,6 +918,18 @@ describe("composePullIfMissing", () => {
         // All three pulls settled before the outcome was read.
         expect(run.pulled).toHaveLength(3);
         expect(run.inherited).toEqual([]);
+    });
+
+    test("an engine pull that falls back to `compose pull` keeps the last figure of the engine pull", async () => {
+        script({
+            socket: "/engine.sock",
+            pulls: { [SEARXNG_IMAGE]: { reports: [25] }, [DEFAULT_IMAGE]: { outcome: { kind: "unavailable" } } },
+        });
+        const reports: BootPullProgress[] = [];
+
+        await awaitOk(compose.composePullIfMissing(runtimes.podman, "direct", (p) => reports.push(p)));
+
+        expect(reports.at(-1)).toEqual({ doneBytes: 25, totalBytes: null });
     });
 
     test("an unavailable pull pulls with `compose pull`", async () => {
@@ -873,7 +949,7 @@ describe("composePullIfMissing", () => {
 
         expect(run.pulled).toHaveLength(2);
         expect(run.inherited).toHaveLength(1);
-        expect(reports).toEqual([]);
+        expect(reports).toEqual([{ doneBytes: 0, totalBytes: null }]);
     });
 
     test("writes a start line and an outcome line", async () => {

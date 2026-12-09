@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { err, ok, type Result } from "neverthrow";
+import { z } from "zod";
 
 import type { MachineSandboxReadiness } from "../../../api/machine.ts";
 import { API_VERSION, type ServerBootError, type ServerBootState } from "../../../api/server.ts";
@@ -11,7 +12,7 @@ import { createLicenseGate, type LicenseGate } from "../../../modules/license/ga
 import { fakeHttp, fakeSignIn, json, testGateOpts, type FakeHttp, type FakeSignIn } from "../../../test_support/license.ts";
 import { anyOf } from "../../../test_support/matchers.ts";
 import { awaitOk } from "../../../test_support/result.ts";
-import { heldBoot } from "../../../test_support/server.ts";
+import { heldBoot, idleLifecycle } from "../../../test_support/server.ts";
 import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
 import {
     EMBEDDING_LOCAL,
@@ -25,6 +26,7 @@ import {
 import { createServerBoot, type BootedRuntime, type ServerBoot } from "../../boot.ts";
 import * as sandboxGate from "../../sandbox_gate.ts";
 import type { SetupService } from "../../setup.ts";
+import { DEFAULT_SETUP_CONNECTION_ROUTE_OPTS, setupConnectionRoutes } from "../setup_connection.ts";
 import { setupRoutes } from "../setup.ts";
 
 const identity = { version: "0.0.0-test", apiVersion: API_VERSION, startedAt: "2026-12-07T08:00:00.000Z" } as const;
@@ -53,6 +55,12 @@ function idleGate(): { gate: LicenseGate; http: FakeHttp; signIn: FakeSignIn } {
     const gate = createLicenseGate({ hasSessions: () => false, endSessions: () => undefined }, testGateOpts({ http, guiDir: env.guiDir, signIn }));
     return { gate, http, signIn };
 }
+
+/** The sign-in providers of the setup status, in the order of the setup choice. */
+const SIGN_IN_PROVIDERS = [
+    { id: "openai", label: "OpenAI (Codex/GPT)" },
+    { id: "claude", label: "Claude (Anthropic)" },
+];
 
 /** The setup routes over `boot` and `service`, with an idle license gate. */
 function routesWith(boot: ServerBoot<unknown>, service: SetupService): ReturnType<typeof setupRoutes> {
@@ -111,6 +119,7 @@ describe("GET /api/v1/setup", () => {
             postgres: { provisioned: false, settings: TEST_POSTGRES_SETTINGS, job: null },
             connection: { mode: "cliproxy", provider: "claude", ready: false },
             embedding: EMBEDDING_OFF,
+            signInProviders: SIGN_IN_PROVIDERS,
             images: IMAGES,
             license: null,
         });
@@ -118,6 +127,29 @@ describe("GET /api/v1/setup", () => {
         expect(world.selections).toEqual([]);
         expect(world.saves).toEqual([]);
         expect(world.stackCalls).toEqual([]);
+    });
+
+    test("scenario: the status names the sign-in providers — each id in the order of the setup choice, and the sign-in route accepts each id", async () => {
+        const { service } = setupMachine();
+        const status = z
+            .object({ signInProviders: z.array(z.object({ id: z.string(), label: z.string() })) })
+            .parse(await jsonBody(routesWith(heldBoot<unknown>(SETUP_REQUIRED).boot, service).request("/")));
+        const signIn = setupConnectionRoutes(heldBoot<unknown>(SETUP_REQUIRED).boot, service, idleLifecycle(), {
+            ...DEFAULT_SETUP_CONNECTION_ROUTE_OPTS,
+            engine: () => Promise.resolve(err("No container engine is selected. Select an engine first.")),
+            onShutdown: () => undefined,
+        });
+
+        expect(status.signInProviders).toEqual(SIGN_IN_PROVIDERS);
+        for (const { id } of status.signInProviders) {
+            const response = await signIn.request("/sign-in", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ provider: id }),
+            });
+            // A 503 of the engine read comes after the check of the body.
+            expect(await errorBody(response)).toMatchObject({ error: "unavailable" });
+        }
     });
 
     test.each([

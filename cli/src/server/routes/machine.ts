@@ -44,13 +44,14 @@ import { describeAuthError, loadAuth } from "../../modules/auth/auth.ts";
 import { decodeIdTokenClaims } from "../../modules/auth/whoami.ts";
 import { listEmbeddingModels, type EmbeddingModelListError } from "../../modules/embedding/api_models.ts";
 import { LOCAL_EMBEDDING_DIMENSIONS } from "../../modules/embedding/local-provider.ts";
+import { MODEL_NAME } from "../../modules/embedding/model_pin.ts";
 import { DEFAULT_API_BASE_URL, DEFAULT_API_EMBEDDING_DIMENSIONS } from "../../modules/embedding/resolve.ts";
 import { currentAgentEfforts, currentAgentModels, pendingAgentSelections, requestAgentModelChange } from "../../modules/harness/agent_switch.ts";
 import { AGENT_NAMES, writeAgentSelection } from "../../modules/harness/config.ts";
 import {
     contextWarning,
-    describeListModelsError,
     listConnectionModels,
+    modelListOf,
     probeContextWindow,
     validateModelSelection,
     type ContextWindow,
@@ -219,11 +220,7 @@ export function machineRoutes(
     routes.get("/models", async (c) => {
         holdConnection(c);
         // A listing that failed is an ordinary outcome: the client offers a free-text model id.
-        const body: ModelList = (await opts.listModels()).match(
-            (listed): ModelList => ({ models: listed.map((model) => ({ id: model.id, efforts: [...model.efforts], releasedAt: model.releasedAt })) }),
-            (error): ModelList => ({ models: null, reason: describeListModelsError(error) }),
-        );
-        return c.json(body);
+        return c.json<ModelList>(modelListOf(await opts.listModels()));
     });
 
     routes.get("/settings", (c) => c.json(serverSettings()));
@@ -436,6 +433,7 @@ function serverSettings(): ServerSettings {
             apiDimensions: DEFAULT_API_EMBEDDING_DIMENSIONS,
             localDimensions: LOCAL_EMBEDDING_DIMENSIONS,
             builtinModelPath: env.embeddingModelPath,
+            builtinModelName: MODEL_NAME,
         },
         dataDir: env.dataDir,
         serverLogPath: env.serverLogPath,

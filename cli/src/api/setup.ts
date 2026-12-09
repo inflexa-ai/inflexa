@@ -47,7 +47,7 @@ export type PostgresStepRunning = {
     id: PostgresStepId;
     /** When the step started, as ISO 8601. */
     startedAt: string;
-    /** Only the step `images` gives it, while the engine API reports bytes. */
+    /** Only the step `images` gives it, from the start of its pull, as the boot step `images` does. */
     progress?: BootPullProgress;
 };
 
@@ -85,6 +85,14 @@ export type ConnectionSetup = {
     ready: boolean;
 };
 
+/** One account kind of `POST /api/v1/setup/connection/sign-in`. */
+export type SignInProvider = {
+    /** The `provider` of the sign-in body. */
+    id: ConnectionSignInBody["provider"];
+    /** The display name of the account kind. */
+    label: string;
+};
+
 /** The embedder of the setup. A client sets it with `PATCH /api/v1/settings`. */
 export type EmbeddingSetup = {
     /** The `embedding.mode` of the config. A fresh config has `off`. */
@@ -103,6 +111,8 @@ export type SetupStatus = {
     postgres: PostgresSetup;
     connection: ConnectionSetup;
     embedding: EmbeddingSetup;
+    /** Each account kind of the provider sign-in, in the order of the setup choice. */
+    signInProviders: SignInProvider[];
     /** The body of `GET /api/v1/sandbox`. */
     images: MachineSandboxReadiness;
     /** The state of the license gate, or `null` before the first activation of this server. */
@@ -147,6 +157,12 @@ export type DirectConnectionBody = {
     model: string;
     credential: DirectCredentialBody;
 };
+
+/**
+ * The body of `POST /api/v1/setup/connection/models`: a direct connection before its write. The answer is the
+ * `ModelList` of `GET /api/v1/models`, and the route writes nothing.
+ */
+export type ConnectionModelsBody = Omit<DirectConnectionBody, "model">;
 
 /** The body of `POST /api/v1/setup/connection/sign-in`: the account kind of CLIProxyAPI to sign in to. */
 export type ConnectionSignInBody = { provider: "claude" | "openai" };

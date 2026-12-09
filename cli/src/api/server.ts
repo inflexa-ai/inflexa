@@ -75,7 +75,10 @@ export type BootStepRunning =
           id: "images";
           /** When the step started, as ISO 8601. */
           startedAt: string;
-          /** Absent until the pull reports bytes. A boot that pulls with `compose pull` never gives it. */
+          /**
+           * Present from the start of a pull, with 0 bytes and a `null` total. A `compose pull` moves no figure: it keeps 0,
+           * or the last figure of an engine pull that fell back to it. Absent when no image is missing.
+           */
           progress?: BootPullProgress;
       };
 
