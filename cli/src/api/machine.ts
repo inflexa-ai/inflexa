@@ -53,7 +53,23 @@ export type ListedModelView = {
  * The body of `GET /api/v1/models` and of `POST /api/v1/setup/connection/models`. A listing that failed is `models: null` with `reason`, a clause for a person,
  * and the client offers a free-text id.
  */
-export type ModelList = { models: ListedModelView[] } | { models: null; reason: string };
+export type ModelList =
+    | { models: ListedModelView[] }
+    | {
+          models: null;
+          reason: string;
+          /** The request to the endpoint that failed, or `null` when the listing failed before its request. */
+          request: ListingRequest | null;
+      };
+
+/** One request of a listing to the model endpoint. */
+export type ListingRequest = {
+    method: "GET";
+    /** The path of the URL, with no query. */
+    path: string;
+    /** The HTTP status of the answer, or `null` when no answer came. */
+    status: number | null;
+};
 
 /** The body of `GET /api/v1/me`: the identity of the stored session of the server user. */
 export type MeView =

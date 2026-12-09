@@ -20,6 +20,8 @@ import {
     type ValidateSelectionSeams,
 } from "../model_listing.ts";
 import { present } from "../../../lib/present.ts";
+import { env } from "../../../lib/env.ts";
+import type { ListingRequest } from "../../../api/machine.ts";
 import { respondWith } from "../../../test_support/fake_fetch.ts";
 import { awaitOk } from "../../../test_support/result.ts";
 
@@ -27,6 +29,11 @@ import { awaitOk } from "../../../test_support/result.ts";
 // direct OpenAI-compatible vs. direct Anthropic) and the Result-channel degradations are exercised with
 // no proxy config file, no `process.env`, and no network. Each test records the URL + headers the seam
 // saw, pinning the exact request each connection mode issues.
+
+/** The request of a listing of the owned proxy, with `status`. */
+function proxyRequest(status: number | null): ListingRequest {
+    return { method: "GET", path: new URL(`${env.cliproxyApiUrl}/models`).pathname, status };
+}
 
 /** Build seams over a fixed connection, a recorded fetch, and configurable credential reads. */
 function seamsFor(opts: {
@@ -262,7 +269,7 @@ describe("listConnectionModels — expected failures degrade on the Result chann
         const rec = recordingFetch(() => Promise.reject(new Error("connect ECONNREFUSED")));
         const result = await listConnectionModels(seamsFor({ connection: { mode: "cliproxy", provider: "anthropic", agents: {} }, fetch: rec.fetch }));
 
-        expect(result._unsafeUnwrapErr()).toEqual({ type: "unreachable", detail: "connect ECONNREFUSED" });
+        expect(result._unsafeUnwrapErr()).toEqual({ type: "unreachable", detail: "connect ECONNREFUSED", request: proxyRequest(null) });
     });
 
     test("an endpoint that never answers is timed_out at the bound, not a request with no end", async () => {
@@ -273,14 +280,14 @@ describe("listConnectionModels — expected failures degrade on the Result chann
         const outcome = await Promise.race([listing, Promise.sleep(1000).then(() => "no answer" as const)]);
 
         expect(outcome).not.toBe("no answer");
-        if (outcome !== "no answer") expect(outcome._unsafeUnwrapErr()).toEqual({ type: "timed_out", afterMs: 50 });
+        if (outcome !== "no answer") expect(outcome._unsafeUnwrapErr()).toEqual({ type: "timed_out", afterMs: 50, request: proxyRequest(null) });
     });
 
     test("a non-ok response is unreachable naming the status", async () => {
         const rec = recordingFetch(respondWith("nope", { status: 503 }));
         const result = await listConnectionModels(seamsFor({ connection: { mode: "cliproxy", provider: "anthropic", agents: {} }, fetch: rec.fetch }));
 
-        expect(result._unsafeUnwrapErr()).toEqual({ type: "unreachable", detail: "HTTP 503" });
+        expect(result._unsafeUnwrapErr()).toEqual({ type: "unreachable", detail: "HTTP 503", request: proxyRequest(503) });
     });
 
     test("an empty list — or a body that fails the schema — is no_models", async () => {
@@ -289,18 +296,46 @@ describe("listConnectionModels — expected failures degrade on the Result chann
             (
                 await listConnectionModels(seamsFor({ connection: { mode: "cliproxy", provider: "anthropic", agents: {} }, fetch: empty.fetch }))
             )._unsafeUnwrapErr(),
-        ).toEqual({
-            type: "no_models",
-        });
+        ).toEqual({ type: "no_models", request: proxyRequest(200) });
 
         const garbage = recordingFetch(respondWith("not json at all"));
         expect(
             (
                 await listConnectionModels(seamsFor({ connection: { mode: "cliproxy", provider: "anthropic", agents: {} }, fetch: garbage.fetch }))
             )._unsafeUnwrapErr(),
-        ).toEqual({
-            type: "no_models",
+        ).toEqual({ type: "no_models", request: proxyRequest(200) });
+    });
+
+    test.each([
+        ["gateway v1", "/models"],
+        ["user:s3cret@llm-gateway.example.com/v1", "/models"],
+        ["llm-gateway.example.com:8080/v1", "/models"],
+        ["https://user:s3cret@llm-gateway.example.com/v1", "/v1/models"],
+    ])("a saved baseURL that is not an http URL with no password (%s) is unreachable, names no text of it, and does not throw", async (baseURL, path) => {
+        const connection: ResolvedModelConnection = { mode: "direct", provider: "deepseek", protocol: "openai", baseURL, agents: {} };
+        const rec = recordingFetch(() => Promise.reject(new TypeError(`Unable to connect to ${baseURL}/models`)));
+
+        const result = await listConnectionModels(seamsFor({ connection, modelApiKey: "sk-test", fetch: rec.fetch }));
+
+        expect(result._unsafeUnwrapErr()).toEqual({
+            type: "unreachable",
+            detail: "the base URL is not an http URL with no user name and no password",
+            request: { method: "GET", path, status: null },
         });
+    });
+
+    test("a body that breaks after its first chunk, with no timeout, is unreachable with the status of the answer", async () => {
+        const body = new ReadableStream<Uint8Array>({
+            start: (controller) => {
+                controller.enqueue(new TextEncoder().encode('{"data":['));
+                controller.error(new Error("the client went away"));
+            },
+        });
+        const rec = recordingFetch(() => Promise.resolve(new Response(body)));
+
+        const result = await listConnectionModels(seamsFor({ connection: { mode: "cliproxy", provider: "anthropic", agents: {} }, fetch: rec.fetch }));
+
+        expect(result._unsafeUnwrapErr()).toEqual({ type: "unreachable", detail: "the client went away", request: proxyRequest(200) });
     });
 });
 
@@ -338,6 +373,11 @@ function validateSeamsFor(opts: {
                 throw new Error("fetch must not be called");
             }),
     };
+}
+
+/** The request of a listing of the direct Anthropic endpoint, with `status`. */
+function anthropicRequest(status: number | null): ListingRequest {
+    return { method: "GET", path: "/v1/models", status };
 }
 
 const DIRECT_ANTHROPIC: ResolvedModelConnection = {
@@ -565,16 +605,24 @@ describe("listConnectionModels — the pages of the direct Anthropic listing", (
     test("a failed later page fails the listing with the reason of a failed first page", async () => {
         const first = datedResponse([{ id: "claude-a" }], { has_more: true, last_id: "claude-a" });
         const status = pagedFetch([first, new Response("nope", { status: 500 })]);
-        expect((await listWith(DIRECT_ANTHROPIC, status))._unsafeUnwrapErr()).toEqual({ type: "unreachable", detail: "HTTP 500" });
+        expect((await listWith(DIRECT_ANTHROPIC, status))._unsafeUnwrapErr()).toEqual({
+            type: "unreachable",
+            detail: "HTTP 500",
+            request: anthropicRequest(500),
+        });
 
         let pageNo = 0;
         const throwing = recordingFetch(() =>
             pageNo++ === 0 ? Promise.resolve(datedResponse([{ id: "claude-a" }], { has_more: true, last_id: "claude-a" })) : Promise.reject(new Error("reset")),
         );
-        expect((await listWith(DIRECT_ANTHROPIC, throwing))._unsafeUnwrapErr()).toEqual({ type: "unreachable", detail: "reset" });
+        expect((await listWith(DIRECT_ANTHROPIC, throwing))._unsafeUnwrapErr()).toEqual({
+            type: "unreachable",
+            detail: "reset",
+            request: anthropicRequest(null),
+        });
 
         const garbage = pagedFetch([datedResponse([{ id: "claude-a" }], { has_more: true, last_id: "claude-a" }), new Response("not json at all")]);
-        expect((await listWith(DIRECT_ANTHROPIC, garbage))._unsafeUnwrapErr()).toEqual({ type: "no_models" });
+        expect((await listWith(DIRECT_ANTHROPIC, garbage))._unsafeUnwrapErr()).toEqual({ type: "no_models", request: anthropicRequest(200) });
     });
 
     test("one timeout bounds all pages together", async () => {
@@ -585,7 +633,7 @@ describe("listConnectionModels — the pages of the direct Anthropic listing", (
                 : // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- a real fetch rejects with `signal.reason`, which is typed `any`, so the double does the same
                   new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
         const outcome = await listConnectionModels(seamsFor({ connection: DIRECT_ANTHROPIC, modelApiKey: "sk-ant", fetch: fetchPages }), 50);
-        expect(outcome._unsafeUnwrapErr()).toEqual({ type: "timed_out", afterMs: 50 });
+        expect(outcome._unsafeUnwrapErr()).toEqual({ type: "timed_out", afterMs: 50, request: anthropicRequest(null) });
     });
 
     test("the cliproxy mode and the OpenAI-compatible protocol send no limit and read one page", async () => {

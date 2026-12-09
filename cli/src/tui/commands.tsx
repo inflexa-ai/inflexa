@@ -691,7 +691,7 @@ async function openModelPicker(ctx: Workspace, agent: AgentName): Promise<void> 
     const current = view.current;
     const listing = (await fetchModels()).match(
         (list): ModelList => list,
-        (e): ModelList => ({ models: null, reason: describeClientError(e) }),
+        (e): ModelList => ({ models: null, reason: describeClientError(e), request: null }),
     );
     ctx.openDialog(() => (
         <ModelPickerDialog
