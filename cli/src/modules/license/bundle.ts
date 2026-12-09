@@ -16,6 +16,8 @@ import type { BundleOffer } from "./nexus.ts";
 export type BundleError =
     | { readonly type: "invalid_offer"; readonly message: string }
     | { readonly type: "download_failed"; readonly message: string }
+    | { readonly type: "too_large"; readonly message: string }
+    | { readonly type: "write_failed"; readonly message: string }
     | { readonly type: "hash_mismatch"; readonly message: string }
     | { readonly type: "extract_failed"; readonly message: string };
 
@@ -125,20 +127,37 @@ function download(
             reportProgress(onProgress, declared === undefined ? { type: "started" } : { type: "started", declaredBytes: declared });
             const hasher = new Bun.CryptoHasher("sha256");
             const writer = Bun.file(path).writer();
+            const body = response.body;
             let bytes = 0;
-            try {
-                for await (const chunk of response.body) {
-                    bytes += chunk.byteLength;
-                    if (bytes > opts.maxBytes) {
-                        return err({ type: "download_failed", message: `The bundle of Inflexa Pro ${offer.version} is larger than ${opts.maxBytes} bytes.` });
+            const streamed = await ResultAsync.fromPromise(
+                (async (): Promise<Result<void, BundleError>> => {
+                    for await (const chunk of body) {
+                        bytes += chunk.byteLength;
+                        if (bytes > opts.maxBytes) {
+                            return err({ type: "too_large", message: `The bundle of Inflexa Pro ${offer.version} is larger than ${opts.maxBytes} bytes.` });
+                        }
+                        hasher.update(chunk);
+                        // A full disk is not a stopped download: the page must not offer a new download for it. The sink can throw,
+                        // and `Promise.try` makes the throw a rejection.
+                        const written = await ResultAsync.fromPromise(
+                            Promise.try(() => writer.write(chunk)),
+                            (cause) => cause,
+                        );
+                        if (written.isErr()) return err(writeFailed(path, written.error));
+                        reportProgress(onProgress, { type: "bytes", bytes: chunk.byteLength });
                     }
-                    hasher.update(chunk);
-                    await writer.write(chunk);
-                    reportProgress(onProgress, { type: "bytes", bytes: chunk.byteLength });
-                }
-            } finally {
-                await writer.end();
-            }
+                    return ok(undefined);
+                })(),
+                (cause): BundleError => ({ type: "download_failed", message: `The download of Inflexa Pro ${offer.version} failed: ${describeCause(cause)}` }),
+            ).andThen((result) => result);
+            // The sink holds a buffer, thus a full disk can show at a write or at the last flush. The sink throws, and `Promise.try`
+            // makes the throw a rejection. The failure of the stream wins.
+            const ended = await ResultAsync.fromPromise(
+                Promise.try(() => writer.end()),
+                (cause) => cause,
+            );
+            if (streamed.isErr()) return err(streamed.error);
+            if (ended.isErr()) return err(writeFailed(path, ended.error));
             const digest = hasher.digest("hex");
             if (digest !== offer.sha256) {
                 return err({
@@ -151,6 +170,10 @@ function download(
         })(),
         (cause): BundleError => ({ type: "download_failed", message: `The download of Inflexa Pro ${offer.version} failed: ${describeCause(cause)}` }),
     ).andThen((result) => result);
+}
+
+function writeFailed(path: string, cause: unknown): BundleError {
+    return { type: "write_failed", message: `Cannot write the bundle of Inflexa Pro to ${path}: ${describeCause(cause)}` };
 }
 
 /**
