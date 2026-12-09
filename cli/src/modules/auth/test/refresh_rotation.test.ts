@@ -6,11 +6,18 @@ import { join } from "node:path";
 import { z } from "zod";
 
 import { env } from "../../../lib/env.ts";
-import { childAuthPath, runAuth0Child, TEST_AUTH0_CONFIG, writeAuthFile } from "../../../test_support/auth0_child.ts";
+import {
+    AUTH0_CHILD_TEST_TIMEOUT_MS,
+    childAuthPath,
+    refreshHoldingLock,
+    runAuth0Child,
+    TEST_AUTH0_CONFIG,
+    writeAuthFile,
+} from "../../../test_support/auth0_child.ts";
 import { fakeFetch, fetchInputUrl } from "../../../test_support/fake_fetch.ts";
 import { replaceProperty } from "../../../test_support/replace_property.ts";
 import { awaitOk } from "../../../test_support/result.ts";
-import { getValidAccessToken, loadAuth, refreshAccessToken, type StoredAuth } from "../auth.ts";
+import { getValidAccessToken, loadAuth, type StoredAuth } from "../auth.ts";
 
 const HOUR_MS = 3_600_000;
 
@@ -55,7 +62,7 @@ describe("refreshAccessToken keeps the rotated refresh token", () => {
         writeAuthFile(env.authPath, stored("RT1", 30_000));
         const calls = auth0([rotated("AT2", "RT2")]);
 
-        const next = await awaitOk(refreshAccessToken(TEST_AUTH0_CONFIG, stored("RT1", 30_000)));
+        const next = await awaitOk(refreshHoldingLock(TEST_AUTH0_CONFIG, stored("RT1", 30_000)));
 
         expect(calls.urls).toEqual(["https://tenant.auth0.test/oauth/token"]);
         expect(calls.sent).toEqual(["RT1"]);
@@ -67,8 +74,8 @@ describe("refreshAccessToken keeps the rotated refresh token", () => {
         writeAuthFile(env.authPath, stored("RT1", 30_000));
         const calls = auth0([rotated("AT2", "RT2"), rotated("AT3", "RT3")]);
 
-        await awaitOk(refreshAccessToken(TEST_AUTH0_CONFIG, await awaitOk(loadAuth())));
-        await awaitOk(refreshAccessToken(TEST_AUTH0_CONFIG, await awaitOk(loadAuth())));
+        await awaitOk(refreshHoldingLock(TEST_AUTH0_CONFIG, await awaitOk(loadAuth())));
+        await awaitOk(refreshHoldingLock(TEST_AUTH0_CONFIG, await awaitOk(loadAuth())));
 
         expect(calls.sent).toEqual(["RT1", "RT2"]);
         expect(readAuthFile()).toMatchObject({ accessToken: "AT3", refreshToken: "RT3" });
@@ -78,7 +85,7 @@ describe("refreshAccessToken keeps the rotated refresh token", () => {
         writeAuthFile(env.authPath, stored("RT1", 30_000));
         const calls = auth0([() => Response.json({ access_token: "AT2", expires_in: 3600 })]);
 
-        await awaitOk(refreshAccessToken(TEST_AUTH0_CONFIG, await awaitOk(loadAuth())));
+        await awaitOk(refreshHoldingLock(TEST_AUTH0_CONFIG, await awaitOk(loadAuth())));
 
         expect(calls.sent).toEqual(["RT1"]);
         expect(readAuthFile()).toMatchObject({ accessToken: "AT2", refreshToken: "RT1", idToken: "IT" });
@@ -89,7 +96,7 @@ describe("refreshAccessToken keeps the rotated refresh token", () => {
         const before = readFileSync(env.authPath, "utf8");
         auth0([() => Response.json({ error: "invalid_grant", error_description: "Unknown or invalid refresh token." }, { status: 400 })]);
 
-        const error = (await refreshAccessToken(TEST_AUTH0_CONFIG, await awaitOk(loadAuth())))._unsafeUnwrapErr();
+        const error = (await refreshHoldingLock(TEST_AUTH0_CONFIG, await awaitOk(loadAuth())))._unsafeUnwrapErr();
 
         expect(error).toEqual({ type: "refresh_rejected", detail: "Unknown or invalid refresh token." });
         expect(readFileSync(env.authPath, "utf8")).toBe(before);
@@ -105,25 +112,29 @@ describe("getValidAccessToken", () => {
         expect(calls.sent).toEqual([]);
     });
 
-    test("an expiring stored token refreshes and leaves the rotated token on disk, then the next call sends no refresh", async () => {
-        // `getValidAccessToken` reads the Auth0 values from `bakedEnv`, which this test process cannot set, thus a
-        // child process with the values in its environment makes the call (valid_token_child.ts).
-        const home = realpathSync(mkdtempSync(join(tmpdir(), "inflexa-refresh-")));
-        try {
-            const authPath = childAuthPath(home);
-            writeAuthFile(authPath, stored("RT1", 30_000));
+    test(
+        "an expiring stored token refreshes and leaves the rotated token on disk, then the next call sends no refresh",
+        async () => {
+            // `getValidAccessToken` reads the Auth0 values from `bakedEnv`, which this test process cannot set, thus a
+            // child process with the values in its environment makes the call (valid_token_child.ts).
+            const home = realpathSync(mkdtempSync(join(tmpdir(), "inflexa-refresh-")));
+            try {
+                const authPath = childAuthPath(home);
+                writeAuthFile(authPath, stored("RT1", 30_000));
 
-            const first = await validTokenInChild(home);
-            expect(first).toEqual({ outcome: { token: "AT-next" }, sent: ["RT1"] });
-            expect(readAuthFile(authPath)).toMatchObject({ accessToken: "AT-next", refreshToken: "RT-next", idToken: "IT" });
+                const first = await validTokenInChild(home);
+                expect(first).toEqual({ outcome: { token: "AT-next" }, sent: ["RT1"] });
+                expect(readAuthFile(authPath)).toMatchObject({ accessToken: "AT-next", refreshToken: "RT-next", idToken: "IT" });
 
-            const second = await validTokenInChild(home);
-            expect(second).toEqual({ outcome: { token: "AT-next" }, sent: [] });
-            expect(readAuthFile(authPath).refreshToken).toBe("RT-next");
-        } finally {
-            rmSync(home, { recursive: true, force: true });
-        }
-    });
+                const second = await validTokenInChild(home);
+                expect(second).toEqual({ outcome: { token: "AT-next" }, sent: [] });
+                expect(readAuthFile(authPath).refreshToken).toBe("RT-next");
+            } finally {
+                rmSync(home, { recursive: true, force: true });
+            }
+        },
+        AUTH0_CHILD_TEST_TIMEOUT_MS,
+    );
 });
 
 const childSchema = z.object({

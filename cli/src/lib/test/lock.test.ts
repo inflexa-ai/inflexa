@@ -13,6 +13,7 @@ import {
     machineId,
     processIdentity,
     processStartToken,
+    reclaimDeadLock,
     releaseInstanceLock,
     releaseHeldInstanceLocks,
 } from "../lock.ts";
@@ -206,4 +207,21 @@ test("releaseHeldInstanceLocks drops every lock this process holds", () => {
     releaseHeldInstanceLocks();
     expect(existsSync(instanceLockPath("lock-test-held-a"))).toBe(false);
     expect(existsSync(instanceLockPath("lock-test-held-b"))).toBe(false);
+});
+
+test("reclaimDeadLock removes a lock that still holds the judged text", () => {
+    const path = instanceLockPath("reclaim-judged");
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "dead record");
+    expect(reclaimDeadLock(path, "dead record").isOk()).toBe(true);
+    expect(existsSync(path)).toBe(false);
+});
+
+test("reclaimDeadLock keeps a lock that a different contender made after the judge: two holders never result", () => {
+    const path = instanceLockPath("reclaim-changed");
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "live record of the contender that reclaimed first");
+    expect(reclaimDeadLock(path, "dead record").isOk()).toBe(true);
+    expect(readFileSync(path, "utf8")).toBe("live record of the contender that reclaimed first");
+    rmSync(path, { force: true });
 });

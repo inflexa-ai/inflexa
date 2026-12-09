@@ -9,7 +9,7 @@ import { z } from "zod";
 import { env } from "../../../lib/env.ts";
 import { createLicenseGate, type LicenseGate, type LicenseGateOpts, type SignInOpts } from "../../../modules/license/gate.ts";
 import { saveLicenseKey, writeLicenseRecord } from "../../../modules/license/store.ts";
-import { childAuthPath, runAuth0Child, writeAuthFile } from "../../../test_support/auth0_child.ts";
+import { AUTH0_CHILD_TEST_TIMEOUT_MS, childAuthPath, runAuth0Child, writeAuthFile } from "../../../test_support/auth0_child.ts";
 import { signIn as signInBrowser } from "../../../test_support/browser_session.ts";
 import {
     bundleNexus,
@@ -658,62 +658,86 @@ describe("the sign-in of the production gate", () => {
 
         afterEach(() => rmSync(home, { recursive: true, force: true }));
 
-        test("a refresh that Auth0 refuses (400 invalid_grant) is no credential, with the notice to sign in again", async () => {
-            writeAuthFile(childAuthPath(home), EXPIRED);
-            const before = readFileSync(childAuthPath(home), "utf8");
-            const outcome = await runChild("token", {
-                "/oauth/token": { status: 400, body: { error: "invalid_grant", error_description: "Unknown or invalid refresh token." } },
-            });
-            expect(outcome).toEqual({ kind: "none", notice: "Your sign-in expired. Sign in again." });
-            expect(readFileSync(childAuthPath(home), "utf8")).toBe(before);
-        });
+        test(
+            "a refresh that Auth0 refuses (400 invalid_grant) is no credential, with the notice to sign in again",
+            async () => {
+                writeAuthFile(childAuthPath(home), EXPIRED);
+                const before = readFileSync(childAuthPath(home), "utf8");
+                const outcome = await runChild("token", {
+                    "/oauth/token": { status: 400, body: { error: "invalid_grant", error_description: "Unknown or invalid refresh token." } },
+                });
+                expect(outcome).toEqual({ kind: "none", notice: "Your sign-in expired. Sign in again." });
+                expect(readFileSync(childAuthPath(home), "utf8")).toBe(before);
+            },
+            AUTH0_CHILD_TEST_TIMEOUT_MS,
+        );
 
-        test("a refresh that gets 503 is no answer, thus the offline limit applies", async () => {
-            writeAuthFile(childAuthPath(home), EXPIRED);
-            const outcome = await runChild("token", { "/oauth/token": { status: 503, body: { error: "temporarily_unavailable" } } });
-            expect(outcome).toEqual({ kind: "no_answer", detail: "Could not renew the session (temporarily_unavailable) — run `inflexa auth login`." });
-        });
+        test(
+            "a refresh that gets 503 is no answer, thus the offline limit applies",
+            async () => {
+                writeAuthFile(childAuthPath(home), EXPIRED);
+                const outcome = await runChild("token", { "/oauth/token": { status: 503, body: { error: "temporarily_unavailable" } } });
+                expect(outcome).toEqual({ kind: "no_answer", detail: "Could not renew the session (temporarily_unavailable) — run `inflexa auth login`." });
+            },
+            AUTH0_CHILD_TEST_TIMEOUT_MS,
+        );
 
-        test("an expired device flow tells the person to select Sign in again, and names no command", async () => {
-            const outcome = await runChild("flow", {
-                "/oauth/device/code": { status: 200, body: DEVICE_CODE },
-                "/oauth/token": { status: 403, body: { error: "expired_token" } },
-            });
-            expect(outcome).toEqual({ finish: "The sign-in code expired before it was confirmed. Select Sign in again." });
-        });
+        test(
+            "an expired device flow tells the person to select Sign in again, and names no command",
+            async () => {
+                const outcome = await runChild("flow", {
+                    "/oauth/device/code": { status: 200, body: DEVICE_CODE },
+                    "/oauth/token": { status: 403, body: { error: "expired_token" } },
+                });
+                expect(outcome).toEqual({ finish: "The sign-in code expired before it was confirmed. Select Sign in again." });
+            },
+            AUTH0_CHILD_TEST_TIMEOUT_MS,
+        );
 
-        test("a denied device flow tells the person to select Sign in again, and names no command", async () => {
-            const outcome = await runChild("flow", {
-                "/oauth/device/code": { status: 200, body: DEVICE_CODE },
-                "/oauth/token": { status: 403, body: { error: "access_denied" } },
-            });
-            expect(outcome).toEqual({ finish: "The sign-in was denied in the browser. Select Sign in again." });
-        });
+        test(
+            "a denied device flow tells the person to select Sign in again, and names no command",
+            async () => {
+                const outcome = await runChild("flow", {
+                    "/oauth/device/code": { status: 200, body: DEVICE_CODE },
+                    "/oauth/token": { status: 403, body: { error: "access_denied" } },
+                });
+                expect(outcome).toEqual({ finish: "The sign-in was denied in the browser. Select Sign in again." });
+            },
+            AUTH0_CHILD_TEST_TIMEOUT_MS,
+        );
 
-        test("a device flow that the person confirms after a sign-out of the gate stores no sign-in", async () => {
-            writeAuthFile(childAuthPath(home), {
-                accessToken: "at-old",
-                refreshToken: "rt-old",
-                idToken: "it",
-                expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
-            });
-            const outcome = await runChild("sign-out-during-flow", {
-                "/oauth/device/code": { status: 200, body: DEVICE_CODE },
-                "/oauth/revoke": { status: 200, body: {} },
-                "/oauth/token": { status: 200, body: { access_token: "at-new", refresh_token: "rt-new", id_token: "it-new", expires_in: 3600 } },
-            });
-            expect(outcome).toEqual({ shown: "signing_in", signedOut: "ok", finish: ["ok"], state: { state: "signed_out", notice: null } });
-            expect(existsSync(childAuthPath(home))).toBe(false);
-        });
+        test(
+            "a device flow that the person confirms after a sign-out of the gate stores no sign-in",
+            async () => {
+                writeAuthFile(childAuthPath(home), {
+                    accessToken: "at-old",
+                    refreshToken: "rt-old",
+                    idToken: "it",
+                    expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+                });
+                const outcome = await runChild("sign-out-during-flow", {
+                    "/oauth/device/code": { status: 200, body: DEVICE_CODE },
+                    "/oauth/revoke": { status: 200, body: {} },
+                    "/oauth/token": { status: 200, body: { access_token: "at-new", refresh_token: "rt-new", id_token: "it-new", expires_in: 3600 } },
+                });
+                expect(outcome).toEqual({ shown: "signing_in", signedOut: "ok", finish: ["ok"], state: { state: "signed_out", notice: null } });
+                expect(existsSync(childAuthPath(home))).toBe(false);
+            },
+            AUTH0_CHILD_TEST_TIMEOUT_MS,
+        );
 
-        test("a confirmed device flow stores the sign-in", async () => {
-            const outcome = await runChild("flow", {
-                "/oauth/device/code": { status: 200, body: DEVICE_CODE },
-                "/oauth/token": { status: 200, body: { access_token: "at-new", refresh_token: "rt-new", id_token: "it-new", expires_in: 3600 } },
-            });
-            expect(outcome).toEqual({ finish: "ok" });
-            expect(readFileSync(childAuthPath(home), "utf8")).toContain("rt-new");
-        });
+        test(
+            "a confirmed device flow stores the sign-in",
+            async () => {
+                const outcome = await runChild("flow", {
+                    "/oauth/device/code": { status: 200, body: DEVICE_CODE },
+                    "/oauth/token": { status: 200, body: { access_token: "at-new", refresh_token: "rt-new", id_token: "it-new", expires_in: 3600 } },
+                });
+                expect(outcome).toEqual({ finish: "ok" });
+                expect(readFileSync(childAuthPath(home), "utf8")).toContain("rt-new");
+            },
+            AUTH0_CHILD_TEST_TIMEOUT_MS,
+        );
 
         async function runChild(
             mode: "token" | "flow" | "sign-out-during-flow",

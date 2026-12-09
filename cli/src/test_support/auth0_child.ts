@@ -2,8 +2,13 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { expect } from "bun:test";
+import type { Result } from "neverthrow";
 
-import type { Auth0Config, StoredAuth } from "../modules/auth/auth.ts";
+import { env } from "../lib/env.ts";
+import { type Auth0Config, type AuthError, refreshAccessToken, type StoredAuth, withRefreshLock } from "../modules/auth/auth.ts";
+
+/** The timeout of a test that waits for a child of {@link runAuth0Child}: the start of a `bun` process takes seconds on a loaded machine. */
+export const AUTH0_CHILD_TEST_TIMEOUT_MS = 20_000;
 
 /** The Auth0 values that a child of {@link runAuth0Child} gets in its environment. */
 export const TEST_AUTH0_CONFIG: Auth0Config = { domain: "tenant.auth0.test", clientId: "client-1", audience: "https://api.inflexa.ai" };
@@ -41,4 +46,14 @@ export async function runAuth0Child(script: string, args: readonly string[], hom
     const [stdout, stderr, exitCode] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
     expect({ exitCode, stderr }).toEqual({ exitCode: 0, stderr: "" });
     return stdout;
+}
+
+/**
+ * Run `refreshAccessToken` as the refresh of `getValidAccessToken` does: under the lock of `auth.json` of this test
+ * process. The call makes the folder of the lock first, because a test can refresh before it saves a sign-in.
+ */
+export async function refreshHoldingLock(config: Auth0Config, current: StoredAuth): Promise<Result<StoredAuth, AuthError>> {
+    mkdirSync(dirname(env.authPath), { recursive: true });
+    // A test owns its data folder, thus no other holder can keep the lock: a lock error is a fault of the test.
+    return (await withRefreshLock((lock) => refreshAccessToken(config, current, lock)))._unsafeUnwrap();
 }

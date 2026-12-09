@@ -132,7 +132,7 @@ export function licenseRoutes(gate: LicenseGate): Hono<ServerEnv> {
         return c.json<LicenseState>(licenseState(gate.state()), 202);
     });
 
-    // The start of a device flow, and a sign-out that runs before it, can each wait 15 s for Auth0.
+    // The start of a device flow can wait 15 s for Auth0. A sign-out that runs before it can wait 20 s for the refresh lock, then 15 s for Auth0.
     routes.post("/sign-in", async (c) => {
         holdConnection(c);
         await gate.signIn();
@@ -142,7 +142,7 @@ export function licenseRoutes(gate: LicenseGate): Hono<ServerEnv> {
     // The browser of the request ends with the other sessions: its next request gets 401, and it signs in again
     // with a new link.
     routes.post("/sign-out", async (c) => {
-        // The revoke of the refresh token can wait 15 s for Auth0.
+        // The sign-out can wait 20 s for the refresh lock, then 15 s for the revoke at Auth0.
         holdConnection(c);
         const out = await gate.signOut();
         if (out.isErr()) return internalError(c, out.error, "sign out");
