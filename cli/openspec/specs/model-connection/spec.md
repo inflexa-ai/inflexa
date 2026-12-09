@@ -832,6 +832,11 @@ Both arms of `models.connection` MUST accept optional `requestTimeoutMs` and `ma
 - **WHEN** the login container exits with a code that is not 0
 - **THEN** the stream gives `failed` with the reason and the tail of the output of the container, and the connection does not change
 
+#### Scenario: A login that writes no credential reports a failure
+
+- **WHEN** the login container exits 0, and its output names no saved credential file in the credential folder
+- **THEN** the stream gives `failed` with the tail of the output of the container, and the connection does not change
+
 #### Scenario: No container engine refuses before the stream
 
 - **WHEN** a client starts a sign-in and no container engine is ready
