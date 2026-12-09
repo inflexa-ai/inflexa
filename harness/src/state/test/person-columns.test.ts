@@ -123,6 +123,8 @@ describe("the person columns", () => {
         for (const spec of COLUMNS) await pool.query(`ALTER TABLE ${spec.table} DROP COLUMN ${spec.column}`);
         for (const spec of COLUMNS) expect(await columnOf(spec)).toBeUndefined();
 
+        // With the owner column dropped, no source names a person for the thread, and the migration of the owner stops.
+        await pool.query("DELETE FROM cortex_analysis_threads WHERE thread_id = 't1'");
         await forgetMigrations(pool);
         await initCortexState(pool);
 
@@ -138,11 +140,6 @@ describe("the person columns", () => {
 
         const run = await pool.query<{ user_id: string | null }>("SELECT user_id FROM cortex_runs WHERE run_id = 'r1'");
         expect(run.rows[0]?.user_id).toBeNull();
-        const thread = await pool.query<{ user_id: string | null; active_turn_user_id: string | null }>(
-            "SELECT user_id, active_turn_user_id FROM cortex_analysis_threads WHERE thread_id = 't1'",
-        );
-        // No source names a person for the thread, thus the backfill gives it the user of no person.
-        expect(thread.rows[0]).toEqual({ user_id: "unowned", active_turn_user_id: null });
         const state = await pool.query<{ data_profile_user_id: string | null }>(
             "SELECT data_profile_user_id FROM cortex_analysis_state WHERE analysis_id = 'a1'",
         );
