@@ -1,4 +1,3 @@
-import { singleCatalog } from "../../../../catalog/owner.js";
 /**
  * The wake turn of a run agent, against the real engine and a scripted model. A stub workflow holds the input of each
  * run and waits for the outcome of its run agent, as the run body does. The tests read the tool results in the model
@@ -25,7 +24,7 @@ import { answerRunAsk, openRunAsksOf, type RunAsk } from "../../../../agents/run
 import { RUN_AGENT_OUTCOME_TOPIC, RunAgentOutcomeSchema, registerRunAgentTurns, type RunAgentOutcome } from "../../../../agents/run-agent-turn.js";
 import { makeFakeWorkspaceFs } from "../../../../agents/sandbox/__fixtures__/deps.js";
 import { createThreadWatches, type ThreadWatches } from "../../../../app/thread-stream.js";
-import { createInMemoryCatalog } from "../../../../catalog/memory.js";
+import { createInMemoryCatalog, testCatalogServices, testRunSetup } from "../../../../catalog/memory.js";
 import { putItem } from "../../../../inbox/items.js";
 import { defaultKindRegistry } from "../../../../inbox/kinds.js";
 import { createSignalListener, type SignalListener } from "../../../../inbox/signals.js";
@@ -97,7 +96,7 @@ const turns = registerRunAgentTurns({
     provider,
     embedding: { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [0, 0, 0])) },
     model: "claude-test",
-    services: { catalogs: singleCatalog(createInMemoryCatalog()), connectorBase: {} },
+    services: testCatalogServices(createInMemoryCatalog()),
     workspaceFs: makeFakeWorkspaceFs(),
     resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot),
     pauseOf: () => pause,
@@ -130,7 +129,7 @@ async function runOf(brief: RunnerBrief, options: { readonly synthesisEnabled?: 
     const analysisId = `a-${runId}`;
     const chat = `chat-${runId}`;
     unwrapOrThrow(await upsertAnalysis(rig.pool, analysisId, null));
-    await rig.pool.query("INSERT INTO cortex_analysis_threads (thread_id, analysis_id) VALUES ($1, $2)", [chat, analysisId]);
+    await rig.pool.query("INSERT INTO cortex_analysis_threads (thread_id, analysis_id, user_id) VALUES ($1, $2, 'u-1')", [chat, analysisId]);
     unwrapOrThrow(await insertRun(rig.pool, { runId, analysisId, planId: null, workflowName: "executeAnalysis" }));
     unwrapOrThrow(await withTransaction(rig.pool, "test.runAgent", (client) => insertRunAgent(client, { runId, analysisId, userId: "u-1" })));
     unwrapOrThrow(await subscribeThread(rig.pool, { runId, threadId: chat, mode: "wake" }));
@@ -152,6 +151,7 @@ async function runOf(brief: RunnerBrief, options: { readonly synthesisEnabled?: 
         planSummary: "A DE analysis of treated against control.",
         steps: [{ id: "T2S1", depends_on: [] }],
         planStepById: { T2S1: step },
+        setup: testRunSetup(),
         runnerBrief: brief,
         synthesisEnabled: options.synthesisEnabled ?? true,
         runSession: {

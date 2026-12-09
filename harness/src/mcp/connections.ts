@@ -10,9 +10,8 @@ import { err, ok } from "neverthrow";
 import { z } from "zod";
 
 import type { McpAgentTools, McpServerFailure, McpToolSource } from "../catalog/equip.js";
-import { credentialOwnerKey } from "../catalog/owner.js";
+import { credentialOwnerKey, credentialOwnerLevel } from "../catalog/owner.js";
 import type { ResolvedCatalog } from "../catalog/resolve.js";
-import { mcpTargetOf } from "../catalog/snapshot.js";
 import { CredentialRefused, SignInRequired, type SignInNeed } from "../catalog/sign-in.js";
 import type { CatalogOwner, McpServerConfig } from "../catalog/types.js";
 import { createNoopLogger } from "../lib/console-logger.js";
@@ -80,10 +79,15 @@ export function mcpCallErrorOf(server: string, failure: unknown): ToolError {
     return { error: `The MCP server ${server} did not answer: ${errorMessageOf(failure) ?? "unknown error"}`, retryable: true, cause: failure };
 }
 
-/** The sign-in of a server: the one that the host named, else the URL of the server. */
-function signInNeedOf(failure: unknown, config: McpServerConfig): SignInNeed {
-    if (failure instanceof SignInRequired && failure.target !== undefined) return { target: failure.target, owner: failure.owner };
-    return { target: { kind: "mcp", url: mcpTargetOf(config) }, owner: failure instanceof SignInRequired ? failure.owner : undefined };
+/** The server that a config reaches: the URL, or the command of a local server. */
+export function mcpTargetOf(config: McpServerConfig): string {
+    return config.transport.kind === "stdio" ? config.transport.command : config.transport.url;
+}
+
+/** The sign-in of a server: the target and the owner that the host named, else the URL of the server and the level of the catalog. */
+function signInNeedOf(failure: unknown, config: McpServerConfig, owner: CatalogOwner): SignInNeed {
+    const named = failure instanceof SignInRequired ? failure : undefined;
+    return { target: named?.target ?? { kind: "mcp", url: mcpTargetOf(config) }, owner: named?.owner ?? credentialOwnerLevel(owner) };
 }
 
 /** The input of an MCP tool: a JSON object. The server validates it against its own schema. */
@@ -98,11 +102,10 @@ type Connection = {
 export type McpConnections = McpToolSource & {
     /** Close each connection. The assembly calls it at shutdown. */
     readonly close: () => Promise<void>;
-    /**
-     * The last start failure of each server of `owner`, by name. Absent owner: the last failure of each server name of
-     * each owner. A later start of the server clears it.
-     */
-    readonly failures: (owner?: CatalogOwner) => ReadonlyMap<string, McpServerFailure>;
+    /** The last start failure of each server of `owner`, by name. A later start of the server for the owner clears it. */
+    readonly failuresOf: (owner: CatalogOwner) => ReadonlyMap<string, McpServerFailure>;
+    /** The last start failure of each server name, of each owner. A host with one library for each owner reads it. */
+    readonly allFailures: () => ReadonlyMap<string, McpServerFailure>;
     /** The count of open connections. */
     readonly size: () => number;
 };
@@ -220,6 +223,17 @@ export function createMcpConnections(deps: McpConnectionsDeps = {}): McpConnecti
         return built;
     };
 
+    /** The last failure of each server name, of one owner key, or of each owner key. */
+    const latestByServer = (ownerKey: string | undefined): ReadonlyMap<string, McpServerFailure> => {
+        const byServer = new Map<string, McpServerFailure>();
+        for (const entry of failures.values()) {
+            if (ownerKey !== undefined && entry.ownerKey !== ownerKey) continue;
+            const known = byServer.get(entry.failure.server);
+            if (known === undefined || known.at <= entry.failure.at) byServer.set(entry.failure.server, entry.failure);
+        }
+        return byServer;
+    };
+
     const toolsFor = async (servers: readonly string[], resolved: ResolvedCatalog, owner: CatalogOwner): Promise<McpAgentTools> => {
         const ownerKey = credentialOwnerKey(owner);
         const direct: Tool[] = [];
@@ -250,7 +264,7 @@ export function createMcpConnections(deps: McpConnectionsDeps = {}): McpConnecti
                     target: mcpTargetOf(config),
                     at: new Date(),
                     reason: signIn ? SIGN_IN_NECESSARY : (errorMessageOf(failure) ?? "the server did not start"),
-                    signIn: signIn ? signInNeedOf(failure, config) : undefined,
+                    signIn: signIn ? signInNeedOf(failure, config, owner) : undefined,
                     stderr: stderr === undefined || stderr.length === 0 ? undefined : stderr,
                 };
                 failures.set(`${ownerKey}\0${server}`, { ownerKey, failure: recorded });
@@ -278,16 +292,8 @@ export function createMcpConnections(deps: McpConnectionsDeps = {}): McpConnecti
 
     return {
         toolsFor,
-        failures: (owner) => {
-            const ownerKey = owner === undefined ? undefined : credentialOwnerKey(owner);
-            const byServer = new Map<string, McpServerFailure>();
-            for (const entry of failures.values()) {
-                if (ownerKey !== undefined && entry.ownerKey !== ownerKey) continue;
-                const known = byServer.get(entry.failure.server);
-                if (known === undefined || known.at <= entry.failure.at) byServer.set(entry.failure.server, entry.failure);
-            }
-            return byServer;
-        },
+        failuresOf: (owner) => latestByServer(credentialOwnerKey(owner)),
+        allFailures: () => latestByServer(undefined),
         size: () => connections.size,
         close: async () => {
             await Promise.all([...connections.keys()].map((key) => closeConnection(key)));

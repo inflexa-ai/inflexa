@@ -35,7 +35,7 @@ describe("resolve_citation tool", () => {
                 return Promise.resolve(inputs.map(resultFor));
             },
         };
-        const tool = createResolveCitationTool(resolver);
+        const tool = createResolveCitationTool(resolver, { ncbi: () => Promise.resolve(undefined), semanticScholar: () => Promise.resolve(undefined) });
         const { ctx } = makeToolContext();
         const input = { citation: "doi:10.1000/example", title: "Example", year: 2024 };
 

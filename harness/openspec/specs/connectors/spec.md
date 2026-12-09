@@ -40,7 +40,7 @@ An agent MUST get each tool of each connector in its resolved `connectors` attac
 
 ### Requirement: The host gives the settings of each connector
 
-For each connector, the host MUST be able to give `enabled`, an endpoint and the credential name of each slot. A connector with `enabled: false` MUST be absent for each agent. A connector with no settings MUST be enabled with its default endpoint and no credential.
+For each connector, the host MUST be able to give `enabled`, an endpoint, and the credential name of each slot. It MUST also be able to turn off a tool of the connector. A connector with `enabled: false` MUST be absent for each agent. A tool that the host turns off MUST be absent for each agent, and the other tools of the connector MUST stay. A connector with no settings MUST be enabled with its default endpoint and no credential.
 
 #### Scenario: A disabled connector is absent everywhere
 
@@ -54,30 +54,41 @@ For each connector, the host MUST be able to give `enabled`, an endpoint and the
 - **WHEN** an agent calls `web_search`
 - **THEN** the request goes to that endpoint
 
-### Requirement: A tool reads its credential when its agent is built
+#### Scenario: One tool turned off
 
-The harness MUST read the value of a credential through `catalog.credential(name)` when it builds the agent of a turn or a step. Thus a new value reaches the next turn or step. The harness MUST NOT keep a credential value in a workflow input, a step output or a log. One credential name can serve more than one connector.
+- **GIVEN** the settings of `github` turn off `clone_github_repo`
+- **WHEN** the tools of `inflexa` are listed
+- **THEN** the list holds `search_github_repos` and no `clone_github_repo`
+
+### Requirement: A tool reads its credential at each call
+
+Each tool of a connector MUST read the value of its credential slot at each call, through `credential(name)` of the catalog of the owner. `ConnectorContext.credential(slot)` MUST give a promise of the value. The build of an agent MUST read no credential. Thus a key that the owner sets or changes reaches the next call. The harness MUST NOT keep a credential value in a workflow input, a step output, a log, or the definition of an agent. One credential name can serve more than one connector.
+
+#### Scenario: No read at the build
+
+- **WHEN** the harness builds the tools of the `comptox` connector
+- **THEN** no credential is read, and the first call of the tool reads the credential of its slot
 
 #### Scenario: One key serves two connectors
 
 - **GIVEN** the `pubmed` and the `citations` connectors both name the credential `ncbi`
 - **WHEN** each tool runs
-- **THEN** each request carries the value that `catalog.credential("ncbi")` gives
+- **THEN** each request carries the value that `credential("ncbi")` of the catalog of the owner gives
 
 #### Scenario: No key in the step output
 
 - **WHEN** the step output of a keyed tool call is read
 - **THEN** it holds no credential value
 
-### Requirement: A missing key does not remove a tool
+### Requirement: A missing required key pauses the work
 
-A tool whose required credential has no value MUST stay attached. Its call MUST return an error that names the connector and the credential. A missing optional credential MUST NOT cause an error. For a tool that queries many sources, a missing credential MUST mark only its source as `unavailable`.
+A tool whose required credential has no value MUST stay attached. Its call MUST throw `CredentialRefused`. The loop MUST then end the series as failed, and the work MUST pause with the cause `credential` until a resume. A missing optional credential MUST NOT cause an error. For a tool that queries many sources, a missing optional credential MUST mark only its source as `unavailable`.
 
 #### Scenario: A required key is missing
 
 - **GIVEN** the `comptox` connector with no value for its credential
-- **WHEN** an agent calls the tool
-- **THEN** the call returns an error that names `comptox` and its credential
+- **WHEN** an agent of a step calls the tool
+- **THEN** the step pauses with the cause `credential`, and a resume calls the model again
 
 #### Scenario: One source of a tool needs a key
 
@@ -93,3 +104,26 @@ The default connectors of each built-in agent MUST give it the outside-service t
 
 - **WHEN** `drug-analyst` resolves with no entry
 - **THEN** it holds `chembl`, `pubchem`, `opentargets`, `search_faers` and `search_clinical_trials`
+
+### Requirement: Each connector carries its presentation metadata
+
+Each connector MUST carry a website link, a docs link, and an optional link where a person gets a key. It MUST carry a short list of what an agent can do with it.
+
+#### Scenario: The github slot reads a token
+
+- **WHEN** a host reads the metadata of the `github` connector
+- **THEN** its slot `github` is optional, and the key link names the token page of GitHub
+
+#### Scenario: A keyed connector names where to get the key
+
+- **WHEN** a host reads the metadata of the `comptox` connector
+- **THEN** it holds a website link, a docs link, a key link, and its capabilities
+
+### Requirement: The connector metadata has its own export with no tool code
+
+The harness MUST export the metadata of each connector through `@inflexa-ai/harness/contracts/connectors`. The module MUST NOT import a tool, a Node built-in module, or a module of the loop. The registry of the tools MUST read its metadata from that module, thus the two never differ.
+
+#### Scenario: A web client reads the metadata
+
+- **WHEN** a web client imports `@inflexa-ai/harness/contracts/connectors`
+- **THEN** the bundle holds the metadata of each connector and no tool code

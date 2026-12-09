@@ -257,7 +257,7 @@ export function createReportSessionAgent(deps: ReportSessionAgentDeps): TurnAgen
     ];
 
     const forTurn = async (turn: TurnScope): Promise<AgentDefinition> => {
-        const owned = catalogOf(deps.services, ownerOf("reporter", turn), turn.session);
+        const owned = catalogOf(deps.services, ownerOf("reporter", turn.session), turn.session);
         const { agent: reporter, equipment } = await requiredRoleSetup(deps.services, owned, await resolveOwned(owned), "reporter");
         const prompt = [reporter.prompt, equipment.skillIndex, mcpFailureNotice(equipment.mcp.unavailable)].filter((part) => part !== undefined).join("\n\n");
         return {

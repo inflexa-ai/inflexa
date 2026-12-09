@@ -628,19 +628,24 @@ export type SubAgentActivityPart = {
 // ── Pause (reconciling) ─────────────────────────────────────────────
 
 /**
- * Why durable work waits: a provider outage that outlived its retries, a refusal of the host with its reason, or a
- * credential that the endpoint refused or that the host did not give.
+ * Why durable work waits:
+ *
+ * - `outage`: a provider outage that outlived its retries.
+ * - `credential`: the credential of the work, which the endpoint or the host refused, or which the host did not give.
+ * - `sign-in`: an attached credential of the agent, for example an MCP server, that needs a sign-in of its owner.
+ * - `host`: a refusal of the host, with its reason.
  */
 export type PauseCause =
     | { readonly kind: "outage" }
-    | { readonly kind: "credential"; readonly target?: CredentialTarget; readonly owner?: CredentialOwnerLevel }
+    | { readonly kind: "credential" }
+    | { readonly kind: "sign-in"; readonly target: CredentialTarget; readonly owner: CredentialOwnerLevel }
     | { readonly kind: "host"; readonly reason: string };
 
 /** The credential that needs a sign-in: the URL of an MCP server. */
 export type CredentialTarget = { readonly kind: "mcp"; readonly url: string };
 
-/** Whose credential needs the sign-in: the person, or the project of the analysis. */
-export type CredentialOwnerLevel = "user" | "project";
+/** Whose sign-in it is: the person, or the analysis. The two levels of the customization. */
+export type CredentialOwnerLevel = "user" | "analysis";
 
 /**
  * The progress of one tool call that runs, as one line of text that the tool writes. Re-emitted under the same `id`

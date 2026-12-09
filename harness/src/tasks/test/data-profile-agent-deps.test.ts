@@ -1,4 +1,3 @@
-import { singleCatalog } from "../../catalog/owner.js";
 /**
  * The farm-extension seam on the profile deps (the data-profile-init spec).
  * A bound seam must ride through the projection into the profiler roster,
@@ -12,7 +11,7 @@ import { makeFakeChatProvider, makeFakePool, makeFakeSandboxAgentDeps, makeFakeW
 import { buildProfilerAgent } from "../../agents/sandbox/index.js";
 import { createLocalRunAuthorizer } from "../../auth/local-run-authorizer.js";
 import type { CatalogServices } from "../../catalog/equip.js";
-import { createInMemoryCatalog, ownedCatalogOf } from "../../catalog/memory.js";
+import { createInMemoryCatalog, ownedCatalogOf, testCatalogServices } from "../../catalog/memory.js";
 import type { ToolOutputStore } from "../../loop/tool-output.js";
 import type { EmbeddingProvider } from "../../providers/types.js";
 
@@ -25,12 +24,13 @@ const unusedEmbedding: EmbeddingProvider = {
 import type { ExtendAnalysisFarm } from "../../sandbox/types.js";
 import { profilerSandboxAgentDeps, type DataProfileDeps } from "../data-profile.js";
 import { fakeLeases } from "../../sandbox/__fixtures__/leases.js";
+import { agentOrThrow } from "../../catalog/sign-in.js";
 
 const CATALOG = createInMemoryCatalog();
-const SERVICES: CatalogServices = { catalogs: singleCatalog(CATALOG), connectorBase: {} };
+const SERVICES: CatalogServices = testCatalogServices(CATALOG);
 
 async function buildProfiler(deps: Parameters<typeof buildProfilerAgent>[2]) {
-    return (await buildProfilerAgent(SERVICES, ownedCatalogOf(CATALOG), deps)).agent;
+    return agentOrThrow(await buildProfilerAgent(SERVICES, ownedCatalogOf(CATALOG), deps));
 }
 
 function makeProfileDeps(over: Partial<DataProfileDeps> = {}): DataProfileDeps {

@@ -1,11 +1,13 @@
 import { describe, expect, it } from "bun:test";
 
 import { credentialOwnerKey, credentialOwnerLevel, ownerOf } from "../owner.js";
-import { AGENT_ROLES, type AgentRole, type CatalogOwner } from "../types.js";
+import { AGENT_ROLES, type AgentRole, type CatalogOwner, type CatalogSession } from "../types.js";
+
+const session: CatalogSession = { identity: { user: "u1" }, scope: { kind: "analysis", analysisId: "a1" }, auth: {} };
 
 describe("ownerOf", () => {
-    it("gives the chat and the analogy agent the thread owner, and each other role the analysis", () => {
-        const owners = Object.fromEntries(AGENT_ROLES.map((role): [AgentRole, CatalogOwner] => [role, ownerOf(role, { analysisId: "a1", userId: "u1" })]));
+    it("gives the chat and the analogy agent the person of the session, and each other role the analysis", () => {
+        const owners = Object.fromEntries(AGENT_ROLES.map((role): [AgentRole, CatalogOwner] => [role, ownerOf(role, session)]));
         expect(owners).toEqual({
             chat: { kind: "user", userId: "u1", analysisId: "a1" },
             analogy: { kind: "user", userId: "u1", analysisId: "a1" },
@@ -17,17 +19,16 @@ describe("ownerOf", () => {
         });
     });
 
-    it("names the run of a run role", () => {
-        expect(ownerOf("executor", { analysisId: "a1", runId: "r1" })).toEqual({ kind: "analysis", analysisId: "a1", runId: "r1" });
+    it("names the run of the session for an analysis role, and not for a user role", () => {
+        const inRun: CatalogSession = { ...session, runFrame: { runId: "r1", stepId: "s1" } };
+        expect(ownerOf("executor", inRun)).toEqual({ kind: "analysis", analysisId: "a1", runId: "r1" });
+        expect(ownerOf("analogy", inRun)).toEqual({ kind: "user", userId: "u1", analysisId: "a1" });
     });
 
-    it("refuses a personal role with no thread owner", () => {
-        expect(() => ownerOf("chat", { analysisId: "a1" })).toThrow("the role chat needs the thread owner");
-    });
-
-    it("keys the credentials on the person, or on the analysis", () => {
+    it("keys the credentials on the person, or on the analysis, and names the level of each", () => {
         expect(credentialOwnerKey({ kind: "user", userId: "u1", analysisId: "a1" })).toBe("user:u1");
         expect(credentialOwnerKey({ kind: "analysis", analysisId: "a1", runId: "r1" })).toBe("analysis:a1");
-        expect(credentialOwnerLevel({ kind: "analysis", analysisId: "a1" })).toBe("project");
+        expect(credentialOwnerLevel({ kind: "analysis", analysisId: "a1" })).toBe("analysis");
+        expect(credentialOwnerLevel({ kind: "user", userId: "u1", analysisId: "a1" })).toBe("user");
     });
 });

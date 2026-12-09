@@ -278,7 +278,7 @@ These rules also apply:
   the Podman CLI. Only crun reads the annotation.
 - The compat API reads `HostConfig.Annotations` only from Podman 5.1. Thus
   Podman 4.3 to 5.0 gets `keep-id` with no annotation and no
-  `SANDBOX_KEEP_GROUPS`. There a sandbox cannot read the data of a project
+  `SANDBOX_KEEP_GROUPS`. There a sandbox cannot read the data of a shared
   group. The supported fix is Podman 5.1 or later, or rootful Docker.
 
 A world-writable step tree is the work directory of the step, or the declared

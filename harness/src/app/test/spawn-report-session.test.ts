@@ -85,8 +85,8 @@ async function refuseMessageInserts(): Promise<void> {
  */
 async function insertReportChildren(prefix: string, count: number, parentThreadId: string, anchor: number, updatedSecondsAgo: number): Promise<void> {
     await pool.query(
-        `INSERT INTO cortex_analysis_threads (thread_id, analysis_id, title, thread_type, parent_thread_id, parent_seq, created_at, updated_at)
-         SELECT $1 || '-' || g, $2, $1 || ' ' || g, 'report', $3, $4::bigint, NOW(), NOW() - ($5::int * INTERVAL '1 second')
+        `INSERT INTO cortex_analysis_threads (thread_id, analysis_id, title, thread_type, parent_thread_id, parent_seq, created_at, updated_at, user_id)
+         SELECT $1 || '-' || g, $2, $1 || ' ' || g, 'report', $3, $4::bigint, NOW(), NOW() - ($5::int * INTERVAL '1 second'), 'u-1'
            FROM generate_series(1, $6::int) AS g`,
         [prefix, ANALYSIS_A, parentThreadId, anchor, updatedSecondsAgo, count],
     );
@@ -123,7 +123,7 @@ describe("spawnReportSession child shape", () => {
         const anchor = await latestSeqOf("p1");
         expect(anchor).not.toBeNull();
 
-        const child = (await spawn.spawnReportSession("p1", BRIEF))._unsafeUnwrap();
+        const child = (await spawn.spawnReportSession("p1", BRIEF, undefined, "u-1"))._unsafeUnwrap();
 
         expect(child.threadType).toBe("report");
         expect(child.parentThreadId).toBe("p1");
@@ -147,18 +147,10 @@ describe("spawnReportSession child shape", () => {
         expect((await store.getThread(child.threadId))._unsafeUnwrap()?.userId).toBe("u1");
     });
 
-    it("leaves the child with no user when the spawn names none", async () => {
-        await seedConversation("p1", ANALYSIS_A, "Parent");
-
-        const child = (await spawn.spawnReportSession("p1", BRIEF))._unsafeUnwrap();
-
-        expect(child.userId).toBeNull();
-    });
-
     it("lists the child under its parent", async () => {
         await seedConversation("p1", ANALYSIS_A, "Parent");
 
-        const child = (await spawn.spawnReportSession("p1", BRIEF))._unsafeUnwrap();
+        const child = (await spawn.spawnReportSession("p1", BRIEF, undefined, "u-1"))._unsafeUnwrap();
 
         const page = (await store.listThreads({ analysisId: ANALYSIS_A, type: "report", parentThreadId: "p1" }))._unsafeUnwrap();
         expect(page.threads.map((t) => t.threadId)).toEqual([child.threadId]);
@@ -173,14 +165,14 @@ describe("spawnReportSession anchor", () => {
         (await appendTurn("p1"))._unsafeUnwrap();
         const anchor = await latestSeqOf("p1");
 
-        const child = (await spawn.spawnReportSession("p1", BRIEF))._unsafeUnwrap();
+        const child = (await spawn.spawnReportSession("p1", BRIEF, undefined, "u-1"))._unsafeUnwrap();
 
         expect(child.parentSeq).toBe(anchor);
     });
 
     it("keeps the child anchor when the parent appends a later turn", async () => {
         await seedConversation("p1", ANALYSIS_A, "Parent");
-        const child = (await spawn.spawnReportSession("p1", BRIEF))._unsafeUnwrap();
+        const child = (await spawn.spawnReportSession("p1", BRIEF, undefined, "u-1"))._unsafeUnwrap();
         const anchorAtSpawn = child.parentSeq;
 
         // The parent moves on. The child records the spawn point, so its anchor
@@ -221,7 +213,7 @@ describe("spawnReportSession refusals", () => {
         // The parent is legal in every other way, thus only the absent routes to a look refuse.
         const blind = createReportSessionSpawn({ pool, chrome: {} });
 
-        const failed = (await blind.spawnReportSession("p1", BRIEF))._unsafeUnwrapErr();
+        const failed = (await blind.spawnReportSession("p1", BRIEF, undefined, "u-1"))._unsafeUnwrapErr();
 
         expect(failed.type).toBe("no_browser");
         expect(await reportThreadCount()).toBe(0);
@@ -236,7 +228,7 @@ describe("spawnReportSession refusals", () => {
             capture: () => Promise.resolve({ screenshots: [], coverage: { kind: "full" as const }, consoleErrors: [], failedRequests: [] }),
         });
 
-        const child = (await seamed.spawnReportSession("p1", BRIEF))._unsafeUnwrap();
+        const child = (await seamed.spawnReportSession("p1", BRIEF, undefined, "u-1"))._unsafeUnwrap();
 
         expect(child.threadType).toBe("report");
         expect(await reportThreadCount()).toBe(1);
@@ -252,14 +244,14 @@ describe("spawnReportSession refusals", () => {
             eyes: () => Promise.resolve({ browserUrl: WITH_BROWSER.browserUrl, release: () => Promise.resolve() }),
         });
 
-        const child = (await seeing.spawnReportSession("p1", BRIEF))._unsafeUnwrap();
+        const child = (await seeing.spawnReportSession("p1", BRIEF, undefined, "u-1"))._unsafeUnwrap();
 
         expect(child.threadType).toBe("report");
         expect(await reportThreadCount()).toBe(1);
     });
 
     it("refuses an unknown parent with parent_not_found and writes no row", async () => {
-        const failed = (await spawn.spawnReportSession("ghost", BRIEF))._unsafeUnwrapErr();
+        const failed = (await spawn.spawnReportSession("ghost", BRIEF, undefined, "u-1"))._unsafeUnwrapErr();
 
         expect(failed).toEqual({ type: "parent_not_found", op: "spawn-report-session", parentThreadId: "ghost" });
         expect(await reportThreadCount()).toBe(0);
@@ -269,7 +261,7 @@ describe("spawnReportSession refusals", () => {
         await seedConversation("p1", ANALYSIS_A, "Parent");
         (await store.archiveThread("p1"))._unsafeUnwrap();
 
-        const failed = (await spawn.spawnReportSession("p1", BRIEF))._unsafeUnwrapErr();
+        const failed = (await spawn.spawnReportSession("p1", BRIEF, undefined, "u-1"))._unsafeUnwrapErr();
 
         expect(failed).toEqual({ type: "parent_not_found", op: "spawn-report-session", parentThreadId: "p1" });
         expect(await reportThreadCount()).toBe(0);
@@ -278,9 +270,9 @@ describe("spawnReportSession refusals", () => {
     it("refuses a report parent with parent_not_a_conversation and writes no child", async () => {
         // A standalone report thread stands in for a report session as the parent.
         // The type gate refuses before any transcript read, so it needs no messages.
-        (await store.createThread({ threadId: "r1", analysisId: ANALYSIS_A, title: "A report", type: "report" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "r1", analysisId: ANALYSIS_A, title: "A report", type: "report" }))._unsafeUnwrap();
 
-        const failed = (await spawn.spawnReportSession("r1", BRIEF))._unsafeUnwrapErr();
+        const failed = (await spawn.spawnReportSession("r1", BRIEF, undefined, "u-1"))._unsafeUnwrapErr();
 
         expect(failed).toEqual({ type: "parent_not_a_conversation", op: "spawn-report-session", parentThreadId: "r1", threadType: "report" });
         // Only the seed report exists — the spawn added none.
@@ -288,9 +280,9 @@ describe("spawnReportSession refusals", () => {
     });
 
     it("spawns from an empty parent transcript at the anchor before seq 0", async () => {
-        (await store.createThread({ threadId: "p1", analysisId: ANALYSIS_A, title: "Empty" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "p1", analysisId: ANALYSIS_A, title: "Empty" }))._unsafeUnwrap();
 
-        const child = (await spawn.spawnReportSession("p1", BRIEF))._unsafeUnwrap();
+        const child = (await spawn.spawnReportSession("p1", BRIEF, undefined, "u-1"))._unsafeUnwrap();
 
         expect(child.parentThreadId).toBe("p1");
         expect(child.parentSeq).toBe(-1);
@@ -302,10 +294,10 @@ describe("spawnReportSession title", () => {
     it("composes 'T — Report 1' then 'T — Report 2' across two spawns", async () => {
         await seedConversation("p1", ANALYSIS_A, "RNA-seq QC");
 
-        const first = (await spawn.spawnReportSession("p1", BRIEF))._unsafeUnwrap();
+        const first = (await spawn.spawnReportSession("p1", BRIEF, undefined, "u-1"))._unsafeUnwrap();
         expect(first.title).toBe("RNA-seq QC — Report 1");
 
-        const second = (await spawn.spawnReportSession("p1", BRIEF))._unsafeUnwrap();
+        const second = (await spawn.spawnReportSession("p1", BRIEF, undefined, "u-1"))._unsafeUnwrap();
         expect(second.title).toBe("RNA-seq QC — Report 2");
     });
 
@@ -314,7 +306,7 @@ describe("spawnReportSession title", () => {
         // title stays null so the fallback branch composes the whole title.
         await seedConversation("p1", ANALYSIS_A, null);
 
-        const child = (await spawn.spawnReportSession("p1", BRIEF))._unsafeUnwrap();
+        const child = (await spawn.spawnReportSession("p1", BRIEF, undefined, "u-1"))._unsafeUnwrap();
         expect(child.title).toBe("Report 1");
     });
 });
@@ -325,7 +317,7 @@ describe("spawnReportSession observation", () => {
         const events: SessionProvenanceEvent[] = [];
         const observed = createReportSessionSpawn({ pool, chrome: WITH_BROWSER, provenance: { emitSessionEvent: (event) => events.push(event) } });
 
-        const child = (await observed.spawnReportSession("p1", BRIEF))._unsafeUnwrap();
+        const child = (await observed.spawnReportSession("p1", BRIEF, undefined, "u-1"))._unsafeUnwrap();
 
         expect(events).toEqual([{ type: "create-session", analysisId: ANALYSIS_A, threadId: child.threadId, sessionKind: "report", parentThreadId: "p1" }]);
     });
@@ -333,7 +325,7 @@ describe("spawnReportSession observation", () => {
     it("spawns the same child when the composition binds no seam", async () => {
         await seedConversation("p1", ANALYSIS_A, "Parent");
 
-        const child = (await spawn.spawnReportSession("p1", BRIEF))._unsafeUnwrap();
+        const child = (await spawn.spawnReportSession("p1", BRIEF, undefined, "u-1"))._unsafeUnwrap();
 
         expect(child.threadType).toBe("report");
         expect(await reportThreadCount()).toBe(1);
@@ -345,7 +337,7 @@ describe("spawnReportSession observation", () => {
         const observed = createReportSessionSpawn({ pool, chrome: WITH_BROWSER, provenance: { emitSessionEvent: (event) => events.push(event) } });
 
         // An unknown parent refuses before the insert, thus no session exists to report.
-        (await observed.spawnReportSession("ghost", BRIEF))._unsafeUnwrapErr();
+        (await observed.spawnReportSession("ghost", BRIEF, undefined, "u-1"))._unsafeUnwrapErr();
 
         expect(events).toEqual([]);
         expect(await reportThreadCount()).toBe(0);
@@ -356,8 +348,8 @@ describe("listReportSessions", () => {
     it("gives only the report sessions of the analysis", async () => {
         // Two conversations and one report session under one analysis.
         await seedConversation("c1", ANALYSIS_A, "Conversation one");
-        (await store.createThread({ threadId: "c2", analysisId: ANALYSIS_A, title: "Conversation two" }))._unsafeUnwrap();
-        const report = (await spawn.spawnReportSession("c1", BRIEF))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "c2", analysisId: ANALYSIS_A, title: "Conversation two" }))._unsafeUnwrap();
+        const report = (await spawn.spawnReportSession("c1", BRIEF, undefined, "u-1"))._unsafeUnwrap();
 
         const page = (await spawn.listReportSessions(ANALYSIS_A))._unsafeUnwrap();
 
@@ -369,8 +361,8 @@ describe("listReportSessions", () => {
     it("scopes to one analysis", async () => {
         await seedConversation("a1", ANALYSIS_A, "A parent");
         await seedConversation("b1", ANALYSIS_B, "B parent");
-        (await spawn.spawnReportSession("a1", BRIEF))._unsafeUnwrap();
-        (await spawn.spawnReportSession("b1", BRIEF))._unsafeUnwrap();
+        (await spawn.spawnReportSession("a1", BRIEF, undefined, "u-1"))._unsafeUnwrap();
+        (await spawn.spawnReportSession("b1", BRIEF, undefined, "u-1"))._unsafeUnwrap();
 
         const page = (await spawn.listReportSessions(ANALYSIS_A))._unsafeUnwrap();
 
@@ -384,7 +376,7 @@ describe("spawnReportSession seed", () => {
         await seedConversation("p1", ANALYSIS_A, "Parent");
         (await memory.updateSection(ANALYSIS_A, "goal", { text: "Find the batch effect" }))._unsafeUnwrap();
 
-        const child = (await spawn.spawnReportSession("p1", BRIEF))._unsafeUnwrap();
+        const child = (await spawn.spawnReportSession("p1", BRIEF, undefined, "u-1"))._unsafeUnwrap();
 
         const transcript = await transcriptOf(child.threadId);
         expect(transcript).toHaveLength(1);
@@ -400,7 +392,7 @@ describe("spawnReportSession seed", () => {
     it("keeps the seed as it is when the working memory changes after the spawn", async () => {
         await seedConversation("p1", ANALYSIS_A, "Parent");
         (await memory.updateSection(ANALYSIS_A, "goal", { text: "The goal at the spawn" }))._unsafeUnwrap();
-        const child = (await spawn.spawnReportSession("p1", BRIEF))._unsafeUnwrap();
+        const child = (await spawn.spawnReportSession("p1", BRIEF, undefined, "u-1"))._unsafeUnwrap();
 
         (await memory.updateSection(ANALYSIS_A, "goal", { text: "The goal after the spawn" }))._unsafeUnwrap();
 
@@ -416,7 +408,7 @@ describe("spawnReportSession seed", () => {
         // write fails, and it fails after the thread insert of the same transaction.
         await refuseMessageInserts();
 
-        const failed = (await spawn.spawnReportSession("p1", BRIEF))._unsafeUnwrapErr();
+        const failed = (await spawn.spawnReportSession("p1", BRIEF, undefined, "u-1"))._unsafeUnwrapErr();
 
         expect(failed.type).toBe("mutation_failed");
         expect(await reportThreadCount()).toBe(0);
@@ -425,8 +417,8 @@ describe("spawnReportSession seed", () => {
     it("gives the same child to a second spawn with the same id, with one row and one seed", async () => {
         await seedConversation("p1", ANALYSIS_A, "Parent");
 
-        const first = (await spawn.spawnReportSession("p1", BRIEF, "child-of-step"))._unsafeUnwrap();
-        const second = (await spawn.spawnReportSession("p1", BRIEF, "child-of-step"))._unsafeUnwrap();
+        const first = (await spawn.spawnReportSession("p1", BRIEF, "child-of-step", "u-1"))._unsafeUnwrap();
+        const second = (await spawn.spawnReportSession("p1", BRIEF, "child-of-step", "u-1"))._unsafeUnwrap();
 
         // The seed moves `updated_at` forward after the insert returns its row, thus the two rows differ there alone.
         expect({ ...second, updatedAt: first.updatedAt }).toEqual(first);
@@ -451,7 +443,7 @@ describe("spawnReportSession pin", () => {
         await seedConversation("p1", ANALYSIS_A, "Parent");
         (await upsertArtifact(pool, artifact(ANALYSIS_A, EARLY, "sha256:aaa")))._unsafeUnwrap();
 
-        const child = (await pinningSpawn().spawnReportSession("p1", BRIEF))._unsafeUnwrap();
+        const child = (await pinningSpawn().spawnReportSession("p1", BRIEF, undefined, "u-1"))._unsafeUnwrap();
 
         // The row holds the snapshot at the moment of the spawn, thus the session
         // anchors with no turn and no tool call.
@@ -462,7 +454,7 @@ describe("spawnReportSession pin", () => {
         await seedAnalysisRow(ANALYSIS_A);
         await seedConversation("p1", ANALYSIS_A, "Parent");
         (await upsertArtifact(pool, artifact(ANALYSIS_A, EARLY, "sha256:aaa")))._unsafeUnwrap();
-        const child = (await pinningSpawn().spawnReportSession("p1", BRIEF))._unsafeUnwrap();
+        const child = (await pinningSpawn().spawnReportSession("p1", BRIEF, undefined, "u-1"))._unsafeUnwrap();
 
         // A run registers an artifact between the spawn and the first turn.
         (await upsertArtifact(pool, artifact(ANALYSIS_A, LATE, "sha256:bbb")))._unsafeUnwrap();
@@ -487,7 +479,7 @@ describe("spawnReportSession pin", () => {
             anchorSession: () => Promise.resolve({ outcome: "failed" as const, kind: "unavailable" as const, detail: "the artifact ledger read failed" }),
         });
 
-        const child = (await failing.spawnReportSession("p1", BRIEF))._unsafeUnwrap();
+        const child = (await failing.spawnReportSession("p1", BRIEF, undefined, "u-1"))._unsafeUnwrap();
 
         // The spawn gives the child, and the child stays on disk.
         expect((await store.getThread(child.threadId))._unsafeUnwrap()).not.toBeNull();
@@ -513,7 +505,7 @@ describe("reportSessionDelta", () => {
 
     it("gives the anchor of the one child at the end of the transcript, and a count of zero", async () => {
         await seedConversation("p1", ANALYSIS_A, "Parent");
-        const child = (await spawn.spawnReportSession("p1", BRIEF))._unsafeUnwrap();
+        const child = (await spawn.spawnReportSession("p1", BRIEF, undefined, "u-1"))._unsafeUnwrap();
 
         const delta = (await spawn.reportSessionDelta("p1"))._unsafeUnwrap();
 
@@ -528,7 +520,7 @@ describe("reportSessionDelta", () => {
 
     it("counts the turns of the parent past the anchor", async () => {
         await seedConversation("p1", ANALYSIS_A, "Parent");
-        const child = (await spawn.spawnReportSession("p1", BRIEF))._unsafeUnwrap();
+        const child = (await spawn.spawnReportSession("p1", BRIEF, undefined, "u-1"))._unsafeUnwrap();
 
         (await appendTurn("p1"))._unsafeUnwrap();
         expect((await spawn.reportSessionDelta("p1"))._unsafeUnwrap().userTurnsSinceAnchor).toBe(1);
@@ -564,8 +556,8 @@ describe("reportSessionDelta", () => {
 
     it("names the child with the newest createdAt when two children share the greatest anchor", async () => {
         await seedConversation("p1", ANALYSIS_A, "Parent");
-        const first = (await spawn.spawnReportSession("p1", BRIEF))._unsafeUnwrap();
-        const second = (await spawn.spawnReportSession("p1", BRIEF))._unsafeUnwrap();
+        const first = (await spawn.spawnReportSession("p1", BRIEF, undefined, "u-1"))._unsafeUnwrap();
+        const second = (await spawn.spawnReportSession("p1", BRIEF, undefined, "u-1"))._unsafeUnwrap();
         expect(second.parentSeq).toBe(first.parentSeq);
         // The second child takes the older stamp, thus the tie rule and the order of
         // the two inserts point at different rows.
@@ -578,7 +570,7 @@ describe("reportSessionDelta", () => {
 
     it("gives no child and no count when the one report child is archived", async () => {
         await seedConversation("p1", ANALYSIS_A, "Parent");
-        const child = (await spawn.spawnReportSession("p1", BRIEF))._unsafeUnwrap();
+        const child = (await spawn.spawnReportSession("p1", BRIEF, undefined, "u-1"))._unsafeUnwrap();
         (await store.archiveThread(child.threadId))._unsafeUnwrap();
 
         const delta = (await spawn.reportSessionDelta("p1"))._unsafeUnwrap();
@@ -589,7 +581,7 @@ describe("reportSessionDelta", () => {
 
     it("does not count a record of the host past the anchor", async () => {
         await seedConversation("p1", ANALYSIS_A, "Parent");
-        (await spawn.spawnReportSession("p1", BRIEF))._unsafeUnwrap();
+        (await spawn.spawnReportSession("p1", BRIEF, undefined, "u-1"))._unsafeUnwrap();
         // One ask, then one record of out-of-band work. The record carries the
         // `user` role, and nobody typed it, thus the count stays at the one ask.
         (await appendTurn("p1"))._unsafeUnwrap();
@@ -605,9 +597,9 @@ describe("report children narrowed by parent", () => {
     it("gives only the children of the named parent", async () => {
         await seedConversation("p1", ANALYSIS_A, "Parent one");
         await seedConversation("p2", ANALYSIS_A, "Parent two");
-        const p1a = (await spawn.spawnReportSession("p1", BRIEF))._unsafeUnwrap();
-        const p1b = (await spawn.spawnReportSession("p1", BRIEF))._unsafeUnwrap();
-        (await spawn.spawnReportSession("p2", BRIEF))._unsafeUnwrap();
+        const p1a = (await spawn.spawnReportSession("p1", BRIEF, undefined, "u-1"))._unsafeUnwrap();
+        const p1b = (await spawn.spawnReportSession("p1", BRIEF, undefined, "u-1"))._unsafeUnwrap();
+        (await spawn.spawnReportSession("p2", BRIEF, undefined, "u-1"))._unsafeUnwrap();
 
         const page = (await store.listThreads({ analysisId: ANALYSIS_A, type: "report", parentThreadId: "p1" }))._unsafeUnwrap();
 

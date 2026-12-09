@@ -312,8 +312,8 @@ describe("envelope marshalling fidelity", () => {
 describe("appendTurn thread activity", () => {
     it("bumps the thread's updated_at so the listing orders by activity, not by creation", async () => {
         const store = createThreadStore(pool);
-        (await store.createThread({ threadId: "older", analysisId: ANALYSIS, title: "Older" }))._unsafeUnwrap();
-        (await store.createThread({ threadId: "newer", analysisId: ANALYSIS, title: "Newer" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "older", analysisId: ANALYSIS, title: "Older" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: "newer", analysisId: ANALYSIS, title: "Newer" }))._unsafeUnwrap();
 
         // Creation order alone puts "newer" on top — the precondition that makes
         // the post-append order below a real reorder rather than a coincidence.
@@ -336,7 +336,7 @@ describe("appendTurn thread activity", () => {
 
     it("persists the turn when the metadata touch itself fails", async () => {
         const store = createThreadStore(pool);
-        (await store.createThread({ threadId: THREAD, analysisId: ANALYSIS, title: "Touch fails" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: THREAD, analysisId: ANALYSIS, title: "Touch fails" }))._unsafeUnwrap();
 
         // Every UPDATE on the metadata table now raises, so the touch fails while
         // the turn's transaction is still open — the case that must cost nothing
@@ -357,7 +357,7 @@ describe("appendTurn thread activity", () => {
 
     it("leaves a soft-deleted thread's tombstone unmoved while persisting the turn", async () => {
         const store = createThreadStore(pool);
-        (await store.createThread({ threadId: THREAD, analysisId: ANALYSIS, title: "Deleted" }))._unsafeUnwrap();
+        (await store.createThread({ userId: "u-1", threadId: THREAD, analysisId: ANALYSIS, title: "Deleted" }))._unsafeUnwrap();
         (await store.archiveThread(THREAD))._unsafeUnwrap();
 
         // Read the timestamp as text: the driver parses `timestamptz` into a JS

@@ -14,7 +14,7 @@ let drop: () => Promise<void>;
 
 beforeEach(async () => {
     ({ pool, drop } = await withSchema("thread-mandate"));
-    await pool.query("INSERT INTO cortex_analysis_threads (thread_id, analysis_id) VALUES ('t-1', 'a-1')");
+    await pool.query("INSERT INTO cortex_analysis_threads (thread_id, analysis_id, user_id) VALUES ('t-1', 'a-1', 'u-1')");
 });
 
 afterEach(async () => {

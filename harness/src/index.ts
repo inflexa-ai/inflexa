@@ -78,7 +78,8 @@ export { bootHarness } from "./runtime/boot.js";
 export type { BootHarnessDeps, BootedHarness } from "./runtime/boot.js";
 
 export { createConversationAgent } from "./agents/conversation-agent.js";
-export type { ConversationAgent, ConversationAgentDeps } from "./agents/conversation-agent.js";
+export type { ConversationAgent, ConversationAgentDeps, CustomizationDeps } from "./agents/conversation-agent.js";
+export type { HostItemReader } from "./tools/customization.js";
 export { fixedTurnAgent } from "./agents/turn-agent.js";
 export type { TurnAgent } from "./agents/turn-agent.js";
 
@@ -91,6 +92,7 @@ export type {
     AgentEntry,
     AgentIdentity,
     AgentRole,
+    AnalysisOwner,
     BuiltinAgentId,
     CatalogOwner,
     CatalogPolicy,
@@ -104,12 +106,12 @@ export type {
     SingleAgentRole,
     SkillInfo,
     SkillStore,
+    UserOwner,
     VersionRef,
 } from "./catalog/types.js";
 export { ownerOf, singleCatalog } from "./catalog/owner.js";
-export type { OwnerScope } from "./catalog/owner.js";
 export { CredentialRefused, SignInRequired } from "./catalog/sign-in.js";
-export type { SignInNeed } from "./catalog/sign-in.js";
+export type { AgentBuild, SignInNeed } from "./catalog/sign-in.js";
 // The write interface of the customization: the host realizes it, and the chat agent writes through it.
 export type {
     CatalogEditor,
@@ -121,6 +123,7 @@ export type {
     EditorRefusalReason,
     ItemRef,
     ItemView,
+    McpServerAuth,
     McpServerDraft,
     SetupChange,
     SetupView,
@@ -189,8 +192,8 @@ export { CONNECTOR_IDS, describeConnectors } from "./connectors/registry.js";
 export { CONNECTOR_METADATA } from "./contracts/connectors.js";
 export { CLONE_GITHUB_REPO_TOOL_ID, DEFAULT_GITHUB_CLONE_LIMITS } from "./tools/research/clone-github-repo.js";
 export type { GithubCloneLimits } from "./tools/research/clone-github-repo.js";
-export { RunSetupSnapshotSchema, StepSetupSnapshotSchema, TemplateVersionChanged } from "./catalog/snapshot.js";
-export type { RunSetupSnapshot, StepSetupSnapshot } from "./catalog/snapshot.js";
+export { RunSetupSnapshotSchema, StepSetupSnapshotSchema } from "./catalog/snapshot.js";
+export type { AgentSetup, RunModels, RunSetupSnapshot, StepSetupSnapshot } from "./catalog/snapshot.js";
 export type { ConnectorCategory, ConnectorLinks, ConnectorMetadata, CredentialSlot } from "./contracts/connectors.js";
 
 // Seam: run authorization.

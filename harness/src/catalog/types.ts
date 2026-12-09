@@ -5,7 +5,7 @@
 
 import type { AuthProvider, OAuthClientProvider } from "@modelcontextprotocol/client";
 
-import type { AuthContext, Identity, Scope } from "../auth/types.js";
+import type { AuthContext, Identity, RunFrame, Scope } from "../auth/types.js";
 import type { TemplateCatalog } from "./templates.js";
 
 export type AgentRole = "chat" | "planner" | "executor" | "profiler" | "run" | "analogy" | "reporter";
@@ -97,8 +97,8 @@ export type SkillInfo = {
     readonly hash?: string;
 };
 
-/** One version of a skill or a template, by its version id or by its content hash. */
-export type VersionRef = { readonly versionId?: string; readonly hash?: string };
+/** One version of a skill or a template: by its version id, or by its content hash. */
+export type VersionRef = { readonly versionId: string } | { readonly hash: string };
 
 /**
  * A reader of skill files. The harness never takes a skills directory. A read with a `VersionRef` gives that version,
@@ -132,18 +132,20 @@ export type AgentCatalog = {
     readonly policy: () => Promise<CatalogPolicy>;
 };
 
-/**
- * The owner of a catalog. The role of an agent selects it (`ownerOf`): the person of a chat, or the analysis of a
- * plan and a run. A host maps the analysis to its project.
- */
-export type CatalogOwner =
-    | { readonly kind: "user"; readonly userId: string; readonly analysisId: string }
-    | { readonly kind: "analysis"; readonly analysisId: string; readonly runId?: string };
+/** The catalog of the person of the session. `analysisId` names the analysis that the person works in. */
+export type UserOwner = { readonly kind: "user"; readonly userId: string; readonly analysisId: string };
 
-/** The session of the work that reads a catalog. A host calls its stores under its credential. */
+/** The catalog of the analysis of the session, and of its run for the work inside a run. */
+export type AnalysisOwner = { readonly kind: "analysis"; readonly analysisId: string; readonly runId?: string };
+
+/** The owner of a catalog: one of the two levels of the customization. `ownerOf` (`catalog/owner.ts`) selects it. */
+export type CatalogOwner = UserOwner | AnalysisOwner;
+
+/** The session of the work that reads a catalog. The owner comes from it, and a host calls its stores under its credential. */
 export type CatalogSession = {
     readonly identity: Identity;
     readonly scope: Scope;
+    readonly runFrame?: RunFrame;
     readonly auth: AuthContext;
 };
 

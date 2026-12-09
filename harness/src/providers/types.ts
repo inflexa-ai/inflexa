@@ -174,6 +174,11 @@ export type ChatProvider = {
     withModel?(modelId: string): ChatProvider;
 };
 
+/** The provider of `modelId` over the connection of `provider`, or `provider` when it serves one model only. */
+export function providerOfModel(provider: ChatProvider, modelId: string): ChatProvider {
+    return provider.withModel?.(modelId) ?? provider;
+}
+
 /**
  * The effective deadline in milliseconds for a provider-bound operation.
  *

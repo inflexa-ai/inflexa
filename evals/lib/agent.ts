@@ -42,7 +42,7 @@ import {
 } from "@inflexa-ai/harness/catalog/equip.js";
 import type { CatalogEditor } from "@inflexa-ai/harness/catalog/editor.js";
 import { ownerOf, singleCatalog } from "@inflexa-ai/harness/catalog/owner.js";
-import { createInMemoryCatalog } from "@inflexa-ai/harness/catalog/memory.js";
+import { createInMemoryCatalog, NO_MCP_SERVERS } from "@inflexa-ai/harness/catalog/memory.js";
 import { createDirectorySkillStore } from "@inflexa-ai/harness/catalog/skill-files.js";
 import type { TemplateCatalog } from "@inflexa-ai/harness/catalog/templates.js";
 import type { AgentRole, CatalogSession, SingleAgentRole } from "@inflexa-ai/harness/catalog/types.js";
@@ -172,7 +172,10 @@ export function evalServices(templates?: TemplateCatalog): CatalogServices {
             citationResolver: unusedCitationResolver,
             toolOutputStore: unusedToolOutputStore,
             webSearch: unusedWebSearch,
+            githubClone: { resolveWorkspaceRoot: (id: string) => Promise.resolve(join("/eval", id)) },
         },
+        mcp: NO_MCP_SERVERS,
+        resolve: { stdio: "allow" },
     };
 }
 
@@ -184,11 +187,11 @@ const EVAL_SESSION: CatalogSession = {
     scope: { kind: "analysis", analysisId: EVAL_ANALYSIS_ID },
     auth: {},
 };
-const EVAL_TURN: TurnScope = { analysisId: EVAL_ANALYSIS_ID, userId: EVAL_USER_ID, session: EVAL_SESSION };
+const EVAL_TURN: TurnScope = { analysisId: EVAL_ANALYSIS_ID, session: EVAL_SESSION };
 
 /** The catalog of the owner of `role` in the eval analysis. */
 export function evalCatalogOf(services: CatalogServices, role: AgentRole): OwnedCatalog {
-    return catalogOf(services, ownerOf(role, { analysisId: EVAL_ANALYSIS_ID, userId: EVAL_USER_ID }), EVAL_SESSION);
+    return catalogOf(services, ownerOf(role, EVAL_SESSION), EVAL_SESSION);
 }
 
 /** The setup of the built-in agent of one role with its release defaults. */
@@ -203,7 +206,7 @@ async function builtinSetup(role: SingleAgentRole): Promise<RoleSetup> {
  * the customization tools as in the CLI. A case scripts each call, thus each change refuses.
  */
 const evalEditor: CatalogEditor = {
-    targets: (_session, owner) => Promise.resolve([{ kind: "user", userId: owner.userId }]),
+    targets: () => Promise.resolve([{ kind: "user" }]),
     list: refuse,
     read: refuse,
     writeDraft: refuse,
@@ -238,6 +241,7 @@ export function conversationAgent(): Promise<AgentDefinition> {
         // The assembly gives the instances, and the agent holds `send_to_agent` only with them. A case scripts the agent tools.
         instances: unusedInstances(),
         customization: { editor: evalEditor },
+        runModels: { executor: "eval", run: "eval" },
     }).forTurn(EVAL_TURN);
 }
 

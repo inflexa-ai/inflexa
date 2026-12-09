@@ -96,7 +96,7 @@ function failure(e: AmassError): Result<never, ToolError> {
     throw new Error(describeAmassError(e));
 }
 
-export function createSearchPatentsTool(deps: { apiKey: string }): Tool<z.infer<typeof inputSchema>, PatentsOutput> {
+export function createSearchPatentsTool(deps: { apiKey: () => Promise<string> }): Tool<z.infer<typeof inputSchema>, PatentsOutput> {
     return defineTool({
         id: "search_patents",
         concurrent: true,
@@ -110,13 +110,13 @@ export function createSearchPatentsTool(deps: { apiKey: string }): Tool<z.infer<
             "status 'not_found' is a valid no-data answer and status 'ambiguous' lists the candidate amassIds of an application number that " +
             "matches more than one publication — call 'details' again with one of them. An empty search is also valid no-data. Do not retry any " +
             "of these unchanged.\n" +
-            "Requires AMASS_API_KEY — a missing key fails terminally: do NOT retry, tell the user the key needs configuring and proceed without " +
+            "Needs the Amass key of the owner. " +
             "Amass patent data. Every call spends the user's Amass credits.",
         inputSchema,
         view: "none",
         describeCall: "none",
         execute: async (input): Promise<Result<PatentsOutput, ToolError>> => {
-            const headers = getAmassHeaders(deps.apiKey);
+            const headers = getAmassHeaders(await deps.apiKey());
 
             if (input.action === "search") {
                 if (input.query === undefined) throw new Error("search requires query");

@@ -62,9 +62,10 @@ export type PrepareChatTurnParams = {
     readonly analysisId: string;
     readonly threadId: string;
     readonly userInput: string;
-    /** The user id of the person who opens the turn. A thread that the open makes takes it as its person. */
-    readonly userId?: string;
 };
+
+/** The person of a turn: the session of the turn names it. A thread that the open makes takes this person as its owner. */
+export type TurnPerson = { readonly identity: { readonly user: string } };
 
 export type PrepareChatTurnResult =
     | ({
@@ -87,8 +88,8 @@ export type PreparedChatTurn = Extract<PrepareChatTurnResult, { kind: "ok" }> & 
  * analysis status, and assemble the message array. Input sanitization stays
  * inside {@link assembleMessages} (applied once to the new user input only).
  */
-export async function prepareChatTurn(deps: PrepareChatTurnDeps, params: PrepareChatTurnParams): Promise<PrepareChatTurnResult> {
-    const opened = await openThread(deps, params);
+export async function prepareChatTurn(deps: PrepareChatTurnDeps, params: PrepareChatTurnParams, person: TurnPerson): Promise<PrepareChatTurnResult> {
+    const opened = await openThread(deps, params, person);
     if (opened.kind !== "ok") return opened;
     const { pool } = deps;
     const { analysisId, threadId, userInput } = params;
@@ -115,9 +116,11 @@ export async function prepareChatTurn(deps: PrepareChatTurnDeps, params: Prepare
 export async function openThread(
     deps: PrepareChatTurnDeps,
     params: PrepareChatTurnParams,
+    person: TurnPerson,
 ): Promise<{ readonly kind: "ok"; readonly threadType: ThreadType; readonly model: string | null } | { readonly kind: "not_found" } | { readonly kind: "not_thread_owner" }> {
     const { pool } = deps;
-    const { analysisId, threadId, userInput, userId } = params;
+    const { analysisId, threadId, userInput } = params;
+    const userId = person.identity.user;
     const logger = (deps.logger ?? createNoopLogger()).named("harness.chat");
     // An unbound member gives a call that does nothing, thus the emit below needs
     // no test of its own.
@@ -150,7 +153,7 @@ export async function openThread(
             return { kind: "not_found" };
         }
         // A concurrent create of another person wins the thread, and this open writes into it nothing.
-        if (userId !== undefined && created.userId !== null && created.userId !== userId) return { kind: "not_thread_owner" };
+        if (created.userId !== userId) return { kind: "not_thread_owner" };
         // The row that comes back is not proof that this call wrote it: a create
         // that races another writer reads that writer's row back. This site writes
         // a live conversation thread and nothing else, thus a row of another kind
@@ -162,12 +165,8 @@ export async function openThread(
         return { kind: "ok", threadType: created.threadType, model: created.model };
     }
 
-    // Only the person of a thread writes into it. A thread with no person takes the first person who opens a turn on it.
-    if (userId !== undefined) {
-        const owner = existing.userId ?? unwrapOrThrow(await store.adoptThreadOwner(threadId, userId));
-        if (owner === null) return { kind: "not_found" };
-        if (owner !== userId) return { kind: "not_thread_owner" };
-    }
+    // Only the person of a thread writes into it.
+    if (existing.userId !== userId) return { kind: "not_thread_owner" };
 
     // Seed the thread title from the first user message. Best-effort.
     if (!existing.title || existing.title.length === 0) {

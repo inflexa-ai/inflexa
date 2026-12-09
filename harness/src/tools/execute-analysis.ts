@@ -5,7 +5,7 @@
 
 import { randomUUID } from "node:crypto";
 import { err, ok, okAsync, ResultAsync, type Result } from "neverthrow";
-import { type Connectable } from "../lib/db-result.js";
+import { type Connectable, tryQuery, withTransaction, type DbError, type TransactionQuerier } from "../lib/db-result.js";
 import { errorNameOf } from "../lib/thrown.js";
 import type { Querier } from "../state/db.js";
 import { z } from "zod";
@@ -13,9 +13,9 @@ import { z } from "zod";
 import type { PlannerAgentMeta } from "../agents/sandbox-catalog.js";
 import { catalogOf, resolveOwned, type CatalogServices } from "../catalog/equip.js";
 import { ownerOf } from "../catalog/owner.js";
-import { snapshotOfRun, type RunSetupSnapshot } from "../catalog/snapshot.js";
-import { agentIdentityOf, type ResolvedCatalog } from "../catalog/resolve.js";
-import type { AgentIdentity, CatalogSession } from "../catalog/types.js";
+import { snapshotOfRun, type RunModels, type RunSetupSnapshot } from "../catalog/snapshot.js";
+import type { ResolvedAgent, ResolvedCatalog } from "../catalog/resolve.js";
+import type { CatalogSession } from "../catalog/types.js";
 import type { AgentSession } from "../auth/types.js";
 import type { EnvironmentStorePaths } from "../config/environment-stores.js";
 import { DEFAULT_SANDBOX_MAX_STEPS } from "../config/resource-limits.js";
@@ -25,7 +25,6 @@ import { insertRunAgent } from "../state/agent-instances.js";
 import { defaultRunnerBrief, runAgentHandleOf } from "../agents/run-agent.js";
 import type { RunLauncher } from "../execution/run-launcher.js";
 import { createNoopLogger } from "../lib/console-logger.js";
-import { tryQuery, withTransaction, type DbError, type TransactionQuerier } from "../lib/db-result.js";
 import { deliverNotice, passGate } from "../lib/hooks.js";
 import type { Logger } from "../lib/logger.js";
 import { unwrapOrThrow } from "../lib/result.js";
@@ -132,6 +131,8 @@ export type ExecuteAnalysisToolDeps = Pick<EnvironmentStorePaths, "farmLockFile"
      * run reserves anything. Without it, the link pass returns at once.
      */
     readonly extendAnalysisFarm?: ExtendAnalysisFarm;
+    /** The model of the step agents and of the run agent that the host serves now. The launch keeps them in the setup of the run. */
+    readonly runModels: RunModels;
 };
 
 export class PlanNotFoundError extends Error {
@@ -201,7 +202,7 @@ export class PlanPackagesMissingError extends Error {
 /** The deps that start the run of a stored plan. */
 export type LaunchPlanRunDeps = Pick<
     ExecuteAnalysisToolDeps,
-    "pool" | "executeAnalysisWorkflow" | "runAuthorizer" | "runLauncher" | "extendAnalysisFarm" | "logger" | "services"
+    "pool" | "executeAnalysisWorkflow" | "runAuthorizer" | "runLauncher" | "extendAnalysisFarm" | "logger" | "services" | "runModels"
 >;
 
 /**
@@ -319,11 +320,11 @@ function planSummary(plan: AnalysisPlan): string {
 }
 
 /**
- * The identity of the agent of each step, from the catalog when the run starts. A step whose agent is not an enabled
- * executor refuses the launch, and the refusal names the step and the agent.
+ * The executor of each step, from the catalog when the run starts. A step whose agent is not an enabled executor
+ * refuses the launch, and the refusal names the step and the agent.
  */
-function stepAgentIdentities(resolved: ResolvedCatalog, planId: string, plan: AnalysisPlan): Result<Record<string, AgentIdentity>, LaunchPlanRunRefusal> {
-    const agents: Record<string, AgentIdentity> = {};
+function stepExecutors(resolved: ResolvedCatalog, planId: string, plan: AnalysisPlan): Result<ReadonlyMap<string, ResolvedAgent>, LaunchPlanRunRefusal> {
+    const executors = new Map<string, ResolvedAgent>();
     const missing: { stepId: string; agentId: string }[] = [];
     for (const step of plan.steps) {
         const agentId = step.agent ?? "";
@@ -332,9 +333,9 @@ function stepAgentIdentities(resolved: ResolvedCatalog, planId: string, plan: An
             missing.push({ stepId: step.id, agentId });
             continue;
         }
-        agents[agentId] = agentIdentityOf(agent);
+        executors.set(agentId, agent);
     }
-    return missing.length > 0 ? err({ type: "agent_unavailable", planId, steps: missing }) : ok(agents);
+    return missing.length > 0 ? err({ type: "agent_unavailable", planId, steps: missing }) : ok(executors);
 }
 
 function workflowInput(
@@ -345,7 +346,6 @@ function workflowInput(
         threadId: string | null;
         runSession: ExecuteAnalysisInput["runSession"];
         synthesisEnabled: boolean;
-        agents: Readonly<Record<string, AgentIdentity>>;
         setup: RunSetupSnapshot;
     },
 ): ExecuteAnalysisInput {
@@ -359,7 +359,6 @@ function workflowInput(
         request: plan.request,
         claims: plan.claims,
         agentByStepId: Object.fromEntries(plan.steps.map((step) => [step.id, step.agent ?? ""])),
-        agents: args.agents,
         setup: args.setup,
         runSession: args.runSession,
         synthesisEnabled: args.synthesisEnabled,
@@ -495,7 +494,7 @@ async function persistedAdHocPlan(
 
     const logger = (deps.logger ?? createNoopLogger()).named("execute-analysis-tool").with({ analysisId: args.analysisId });
     const { packages, droppedPackages } = await validateAdHocPackages(args.packages, adHocPackageResolver(deps, args.analysisId), logger);
-    const resolved = await resolveOwned(catalogOf(deps.services, ownerOf("executor", { analysisId: args.analysisId }), args.session));
+    const resolved = await resolveOwned(catalogOf(deps.services, ownerOf("executor", args.session), args.session));
     const candidate = buildAdHocPlan(args.request, {
         agentId: args.agent,
         maxSteps: resolved.agents.get(args.agent)?.defaultMaxSteps,
@@ -538,16 +537,13 @@ async function launchReservedRun(deps: LaunchPlanRunDeps, args: LaunchTailArgs):
 
     // The link pass comes before the run reserves anything, thus a pool
     // miss leaves no run row and no revoked authorization behind.
-    const owned = catalogOf(deps.services, ownerOf("executor", { analysisId, runId: args.runId }), session);
+    const launchSession = { ...session, runFrame: { runId: args.runId } };
+    const owned = catalogOf(deps.services, ownerOf("executor", launchSession), launchSession);
     const resolved = await resolveOwned(owned);
-    const agents = stepAgentIdentities(resolved, planId, plan);
-    if (agents.isErr()) return err(agents.error);
-    // The run builds each agent from this snapshot, thus a project edit after the launch never changes the run.
-    const executors = new Map(Object.keys(agents.value).flatMap((id) => {
-        const agent = resolved.agents.get(id);
-        return agent === undefined ? [] : [[id, agent] as const];
-    }));
-    const setup = await snapshotOfRun(owned, resolved, executors, plan.steps);
+    const executors = stepExecutors(resolved, planId, plan);
+    if (executors.isErr()) return err(executors.error);
+    // The run builds each agent from this snapshot, thus an edit of the analysis after the launch never changes the run.
+    const setup = await snapshotOfRun(owned, resolved, executors.value, plan.steps, deps.runModels);
 
     const linked = await linkPlanPackages(deps.extendAnalysisFarm, analysisId, planId, plan);
     if (linked.isErr()) return err(linked.error);
@@ -600,7 +596,6 @@ async function launchReservedRun(deps: LaunchPlanRunDeps, args: LaunchTailArgs):
         threadId,
         runSession,
         synthesisEnabled: args.mode === "plan",
-        agents: agents.value,
         setup,
     });
     try {

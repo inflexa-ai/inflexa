@@ -53,7 +53,7 @@ afterEach(async () => {
 
 describe("cortex_analysis_threads parent and type columns", () => {
     it("adds them to a database that predates them, over rows it leaves standing", async () => {
-        await pool.query("INSERT INTO cortex_analysis_threads (thread_id, analysis_id, title) VALUES ('legacy', 'a1', 'Kept')");
+        await pool.query("INSERT INTO cortex_analysis_threads (thread_id, analysis_id, title, user_id) VALUES ('legacy', 'a1', 'Kept', 'u-1')");
         await pool.query("DROP INDEX idx_cortex_analysis_threads_parent_fk");
         await pool.query("ALTER TABLE cortex_analysis_threads DROP COLUMN parent_seq, DROP COLUMN parent_thread_id, DROP COLUMN thread_type");
         expect(Object.keys(await threadColumns())).not.toContain("thread_type");
@@ -181,6 +181,7 @@ describe("initCortexState and an open transaction on cortex_analysis_threads", (
             "20261202120000_add_the_run_agent",
             "20261202130000_watch_the_steps_of_a_run",
             "20261202140000_watch_the_start_of_a_step",
+            "20261209120000_give_each_thread_an_owner",
         ]);
     }, 20_000);
 });

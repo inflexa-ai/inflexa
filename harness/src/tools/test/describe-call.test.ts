@@ -1,4 +1,3 @@
-import { singleCatalog } from "../../catalog/owner.js";
 /**
  * One assertion per shipped `describeCall`, on the exact string it produces.
  *
@@ -40,7 +39,7 @@ import { Pool } from "pg";
 
 import { makeFakeChatProvider, makeFakeSandboxClient, makeFakeWorkspaceFs } from "../../agents/sandbox/__fixtures__/deps.js";
 import type { CatalogServices } from "../../catalog/equip.js";
-import { createInMemoryCatalog } from "../../catalog/memory.js";
+import { createInMemoryCatalog, testCatalogServices, TEST_RUN_MODELS } from "../../catalog/memory.js";
 import { createLocalRunAuthorizer } from "../../auth/local-run-authorizer.js";
 import type { CitationResolver } from "../../citations/types.js";
 import type { RunLauncher } from "../../execution/run-launcher.js";
@@ -79,7 +78,7 @@ const notDrivenEmbedding: EmbeddingProvider = {
     embed: () => refuse("embedding.embed"),
 };
 
-const notDrivenServices: CatalogServices = { catalogs: singleCatalog(createInMemoryCatalog()), connectorBase: {} };
+const notDrivenServices: CatalogServices = testCatalogServices(createInMemoryCatalog());
 
 const notDriven = (name: string) => (): never => {
     throw new Error(`describeCall reached AgentInstances.${name}`);
@@ -176,7 +175,7 @@ describe("describeCall — conversation roster", () => {
     });
 
     it("resolve_citation names the citation it verifies", () => {
-        const tool = createResolveCitationTool(notDrivenResolver);
+        const tool = createResolveCitationTool(notDrivenResolver, { ncbi: () => Promise.resolve(undefined), semanticScholar: () => Promise.resolve(undefined) });
 
         expect(describeCall(tool, { citation: "doi:10.1000/example" })).toBe("verify doi:10.1000/example");
         // The metadata fields are comparison inputs, not the subject of the call.
@@ -184,7 +183,7 @@ describe("describeCall — conversation roster", () => {
     });
 
     it("pubmed names the subject each action acts on", () => {
-        const tool = createPubMedTool({ ncbiApiKey: "k" });
+        const tool = createPubMedTool({ ncbiApiKey: () => Promise.resolve("k") });
 
         expect(describeCall(tool, { action: "search", query: "BRCA1 resistance" })).toBe("search BRCA1 resistance");
         expect(describeCall(tool, { action: "details", pmids: ["1", "2", "3"] })).toBe("details for 3 articles");
@@ -213,6 +212,7 @@ describe("describeCall — conversation roster", () => {
             {
                 pool: new Pool(),
                 services: notDrivenServices,
+                runModels: TEST_RUN_MODELS,
                 executeAnalysisWorkflow: () => refuse("executeAnalysisWorkflow"),
                 runAuthorizer: createLocalRunAuthorizer(),
                 runLauncher: notDrivenLauncher,

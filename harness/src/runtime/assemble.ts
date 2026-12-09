@@ -17,7 +17,7 @@
 
 import { err, ok, type Result, type ResultAsync } from "neverthrow";
 
-import { createConversationAgent, type ConversationAgentDeps } from "../agents/conversation-agent.js";
+import { createConversationAgent, type ConversationAgentDeps, type CustomizationDeps } from "../agents/conversation-agent.js";
 import { createReportSessionAgent } from "../agents/report-session-agent.js";
 import { approvePlan, type ApprovePlanInput, type ApprovePlanRefusal, type PlanApproval } from "../app/approve-plan.js";
 import { registerChatTurns, type ChatTurns, type OnTurnStarted } from "../app/chat-turn-workflow.js";
@@ -64,8 +64,8 @@ import type { SyncSessionFile } from "../workspace/session-files.js";
 import { createAskGateway, type AskGateway } from "../tools/approval/gateway.js";
 import type { MakeSessionPagePublisher, ResolvePageAsset, ResolvePageUrl } from "../tools/report-session/index.js";
 import type { CatalogServices, McpServerFailure } from "../catalog/equip.js";
-import type { CatalogEditor } from "../catalog/editor.js";
 import type { GithubCloneLimits } from "../tools/research/clone-github-repo.js";
+import type { RunModels } from "../catalog/snapshot.js";
 import type { AgentCatalogs, CatalogOwner } from "../catalog/types.js";
 import type { TurnAgent } from "../agents/turn-agent.js";
 import { createMcpConnections } from "../mcp/connections.js";
@@ -97,7 +97,7 @@ export type CoreWorkflowDeps = {
     > & {
         readonly agentDeps: Omit<SandboxStepDeps["agentDeps"], "referenceDownloads">;
     };
-    readonly buildExecuteAnalysis: (sandboxStep: SandboxStepCallable) => Omit<ExecuteAnalysisDeps, "workingMemory" | "runItems">;
+    readonly buildExecuteAnalysis: (sandboxStep: SandboxStepCallable) => Omit<ExecuteAnalysisDeps, "workingMemory" | "runItems" | "catalogs">;
     readonly dataProfile: Omit<DataProfileDeps, "usageRecorder" | "toolOutputStore" | "leases" | "services" | "referenceDownloads" | "profileItems">;
 };
 
@@ -147,6 +147,7 @@ export type ConversationAssemblyDeps = Omit<
     | "referenceDownloads"
     | "inbox"
     | "instances"
+    | "runModels"
     | "runAgent"
 > & {
     /** The web-search engine of the host. The `web-search` connector uses it when its settings name no endpoint. */
@@ -171,8 +172,8 @@ export type ReportResolverScope = {
 export type MakeReportReferenceResolver = (scope: ReportResolverScope) => Promise<ReferenceResolver>;
 
 export type McpRuntimeOptions = {
-    /** Absent: `allow`. */
-    readonly stdio?: "allow" | "refuse";
+    /** `refuse`: the host runs no local (stdio) MCP server of a catalog. */
+    readonly stdio: "allow" | "refuse";
     /** Absent: `DEFAULT_MCP_MAX_CONNECTIONS`. */
     readonly maxConnections?: number;
 };
@@ -188,12 +189,12 @@ export type CoreRuntimeDeps = {
      * The MCP policy of the host. `stdio: "refuse"` drops each local (`stdio`) server with the gap `stdio_refused`, thus
      * no tenant code runs in the process of the host. `maxConnections` bounds the idle connections of the pool.
      */
-    readonly mcp?: McpRuntimeOptions;
+    readonly mcp: McpRuntimeOptions;
     /**
      * The customization of the host. With an editor, the chat agent gets the customization tools, and they write
      * through it. Absent, the chat agent has no customization tool.
      */
-    readonly customization?: { readonly editor: CatalogEditor };
+    readonly customization?: CustomizationDeps;
     /** Lower limits of the GitHub clone than the defaults of the harness. */
     readonly githubClone?: Partial<GithubCloneLimits>;
     readonly conversation: ConversationAssemblyDeps;
@@ -419,8 +420,11 @@ export type CoreRuntime = {
         /** Claim each thread whose items wait for a wake turn. Gives the count of the threads. */
         readonly wakeWaiting: () => Promise<number>;
     };
-    /** The last start failure of each MCP server of an owner, by name. Absent owner: the last failure of each name. */
-    readonly mcpServerFailures: (owner?: CatalogOwner) => ReadonlyMap<string, McpServerFailure>;
+    /** The last start failures of the MCP servers: of one owner, or of each owner. Both are by server name. */
+    readonly mcpServerFailures: {
+        readonly of: (owner: CatalogOwner) => ReadonlyMap<string, McpServerFailure>;
+        readonly all: () => ReadonlyMap<string, McpServerFailure>;
+    };
     /**
      * The runs of the runtime: the decisions of a run in their order, the open asks of the run agents of an analysis,
      * and the answer of a person to one of them. The first answer wins.
@@ -476,7 +480,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
 
     const toolOutputStore = createToolOutputStore(conversation.pool);
     // One view of the catalog for each agent of the runtime: the same connectors, credentials, and MCP servers.
-    const mcp = createMcpConnections({ logger: conversation.logger, maxConnections: deps.mcp?.maxConnections });
+    const mcp = createMcpConnections({ logger: conversation.logger, maxConnections: deps.mcp.maxConnections });
     const services: CatalogServices = {
         catalogs: deps.catalogs,
         connectorBase: {
@@ -492,7 +496,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
             },
         },
         mcp,
-        resolve: { stdio: deps.mcp?.stdio ?? "allow" },
+        resolve: { stdio: deps.mcp.stdio },
     };
     const pauseRetryDelaysMs = deps.pauseRetryDelaysMs;
     // Each child of a sub-agent pauses with the work of its caller, thus a resume of the turn or of the run ends its wait.
@@ -555,6 +559,8 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         instances,
     });
     const executeAnalysisDeps = wf.buildExecuteAnalysis(sandboxStep);
+    // The model of each agent of a run, as the host serves it now. A launch keeps them in the setup of the run.
+    const runModels: RunModels = { executor: wf.sandboxStep.model, run: executeAnalysisDeps.synthesisModel };
     const executeAnalysis = registerExecuteAnalysis({
         runItems: { kinds: inboxKinds, wake },
         ...executeAnalysisDeps,
@@ -630,6 +636,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         toolOutputStore,
         services,
         customization: deps.customization,
+        runModels,
         eyes,
         // The start tool passes it to the spawn, which emits the creation of a
         // report session. The same seam reaches the report agent below.
@@ -747,7 +754,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         closeSignals: async () => {
             await signalListener?.close();
         },
-        mcpServerFailures: (owner) => mcp.failures(owner),
+        mcpServerFailures: { of: mcp.failuresOf, all: mcp.allFailures },
         askGateway,
         chatTurns,
         work: createWork({
@@ -794,6 +801,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
                     extendAnalysisFarm: conversation.extendAnalysisFarm,
                     logger: conversation.logger,
                     provenance: deps.provenance,
+                    runModels,
                 },
                 input,
             ),

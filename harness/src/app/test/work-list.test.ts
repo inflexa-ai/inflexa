@@ -161,7 +161,7 @@ describe("the person of each work, and the active work of a list of analyses", (
     async function runningTurn(analysisId: string, userId: string | null): Promise<{ turnId: string; threadId: string }> {
         const turnId = rig.nextWorkflowId("turn-");
         const threadId = `thread-${turnId}`;
-        (await createThreadStore(rig.pool).createThread({ threadId, analysisId }))._unsafeUnwrap();
+        (await createThreadStore(rig.pool).createThread({ userId: "u-1", threadId, analysisId }))._unsafeUnwrap();
         expect((await claimThreadForTurn(rig.pool, threadId, turnId, userId, () => Promise.resolve(false)))._unsafeUnwrap()).toEqual({ kind: "claimed" });
         await park(turnId);
         return { turnId, threadId };
@@ -310,7 +310,7 @@ describe("the person of each work, and the active work of a list of analyses", (
         it("leaves out a turn whose workflow ended and deletes the row of its ended pause", async () => {
             const turnId = rig.nextWorkflowId("turn-ended-");
             const threadId = `thread-${turnId}`;
-            (await createThreadStore(rig.pool).createThread({ threadId, analysisId: "a-ended" }))._unsafeUnwrap();
+            (await createThreadStore(rig.pool).createThread({ userId: "u-1", threadId, analysisId: "a-ended" }))._unsafeUnwrap();
             expect((await claimThreadForTurn(rig.pool, threadId, turnId, "u1", () => Promise.resolve(false)))._unsafeUnwrap()).toEqual({ kind: "claimed" });
             const workflowId = rig.nextWorkflowId("turn-wait-ended-");
             await DBOS.startWorkflow(waiting, { workflowID: workflowId })({
@@ -362,7 +362,7 @@ describe("the person of each work, and the active work of a list of analyses", (
                 (await upsertAnalysis(rig.pool, id, null))._unsafeUnwrap();
                 runIds.push(await runningRun(id, "u1"));
                 const threadId = `thread-${id}`;
-                (await createThreadStore(rig.pool).createThread({ threadId, analysisId: id }))._unsafeUnwrap();
+                (await createThreadStore(rig.pool).createThread({ userId: "u-1", threadId, analysisId: id }))._unsafeUnwrap();
                 (await claimThreadForTurn(rig.pool, threadId, `turn-claim-${id}`, "u1", () => Promise.resolve(false)))._unsafeUnwrap();
             }
             const counted = countingQuerier(rig.pool);

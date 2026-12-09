@@ -141,7 +141,7 @@ type ComptoxOutput =
     | { found: true; detail: ChemicalDetail; properties?: PropertySummary[] }
     | ({ found: true; dtxsid: string } & CtxExposureData);
 
-export function createComptoxTool(deps: { apiKey: string }): Tool<z.infer<typeof inputSchema>, ComptoxOutput> {
+export function createComptoxTool(deps: { apiKey: () => Promise<string> }): Tool<z.infer<typeof inputSchema>, ComptoxOutput> {
     return defineTool({
         id: "comptox",
         concurrent: true,
@@ -153,7 +153,7 @@ export function createComptoxTool(deps: { apiKey: string }): Tool<z.infer<typeof
             "products). See `dataset` for what each returns; all four resolve `query` to a DTXSID first.\n" +
             "ACCEPTED IDENTIFIERS, for every dataset: a DTXSID ('DTXSID7020182') used directly, or a CASRN ('80-05-7'), a chemical name " +
             "('bisphenol A') or an InChIKey, each resolved by EXACT match.\n" +
-            "Requires EPA_CCTE_API_KEY — a missing key fails terminally: do NOT retry; state that the key is not configured, and proceed without EPA data.\n" +
+            "Needs the EPA CCTE key of the owner.\n" +
             "found: false means the query did not resolve to a chemical; a present-but-empty section is likewise valid no-data. Do not retry either.\n" +
             "This is environmental/industrial-chemical data: for drug-like compounds prefer PubChem or ChEMBL — dataset 'chemical' returns " +
             "`detail.pubchemCid` to bridge back.",
@@ -161,7 +161,7 @@ export function createComptoxTool(deps: { apiKey: string }): Tool<z.infer<typeof
         view: "none",
         describeCall: "none",
         execute: async (input): Promise<Result<ComptoxOutput, ToolError>> => {
-            const headers = getEpaCcteHeaders(deps.apiKey);
+            const headers = getEpaCcteHeaders(await deps.apiKey());
             const resolved = await resolveDtxsid(input.query, headers);
             // "No chemical found" is an expected outcome — a data variant, not an error.
             if (!resolved) return ok({ found: false as const, query: input.query });

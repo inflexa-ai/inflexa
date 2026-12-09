@@ -30,7 +30,7 @@ beforeEach(async () => {
     ({ pool, drop } = await withSchema("inbox-thread-events"));
     writer = new Pool(pool.options);
     listener = createSignalListener(pool, { fallbackMs: 200, reconnectMs: 50 });
-    await pool.query("INSERT INTO cortex_analysis_threads (thread_id, analysis_id) VALUES ($1, 'a-1')", [THREAD]);
+    await pool.query("INSERT INTO cortex_analysis_threads (thread_id, analysis_id, user_id) VALUES ($1, 'a-1', 'u-1')", [THREAD]);
 });
 
 afterEach(async () => {

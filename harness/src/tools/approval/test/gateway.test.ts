@@ -238,7 +238,7 @@ describe("createAskGateway — standing grants", () => {
 
     it("gives the active turn of the thread for an ask that a process of an earlier release raised with no workflow", async () => {
         const id = uuidv7();
-        await pool.query("INSERT INTO cortex_analysis_threads (thread_id, analysis_id, active_turn_id) VALUES ('old-thread', 'a1', 'turn-1')");
+        await pool.query("INSERT INTO cortex_analysis_threads (thread_id, analysis_id, active_turn_id, user_id) VALUES ('old-thread', 'a1', 'turn-1', 'u-1')");
         await pool.query(
             `INSERT INTO cortex_asks (id, analysis_id, user_id, thread_id, title, command, status, created_at)
              VALUES ($1, 'a1', 'u1', 'old-thread', 'Run', 'go', 'pending', '2026-11-01T00:00:00.000Z')`,

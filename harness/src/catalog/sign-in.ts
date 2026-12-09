@@ -10,7 +10,7 @@ export class SignInRequired extends Error {
     override readonly name = "SignInRequired";
     /** The credential that needs the sign-in, when the host knows it. Absent: the harness names the server. */
     readonly target?: CredentialTarget;
-    /** Whose sign-in it is, when the host knows it. Absent: the owner of the catalog. */
+    /** Whose sign-in it is, when the host knows it. Absent: the level of the owner of the catalog. */
     readonly owner?: CredentialOwnerLevel;
 
     constructor(detail: { readonly target?: CredentialTarget; readonly owner?: CredentialOwnerLevel; readonly message?: string } = {}) {
@@ -33,17 +33,26 @@ export class CredentialRefused extends Error {
     }
 }
 
-/** A credential of an agent that needs a sign-in, with whose sign-in it is when the host named it. */
-export type SignInNeed = { readonly target: CredentialTarget; readonly owner?: CredentialOwnerLevel };
+/** An attached credential of an agent that needs a sign-in, and whose sign-in it is. */
+export type SignInNeed = { readonly target: CredentialTarget; readonly owner: CredentialOwnerLevel };
 
-/** An attached credential of an agent with no person needs a sign-in. The work pauses with the cause `credential`. */
+/**
+ * The build of an agent: the agent, or the first attached credential that needs a sign-in. Only an agent that no
+ * person answers gives a need. An agent that a person answers gets its tools without the servers that need a sign-in.
+ */
+export type AgentBuild<T> = { readonly agent: T } | { readonly need: SignInNeed };
+
+/** An attached credential of an agent with no person needs a sign-in. The work pauses with the cause `sign-in`. */
 export class CredentialSignInNeeded extends Error {
     override readonly name = "CredentialSignInNeeded";
 
-    constructor(
-        readonly target: CredentialTarget,
-        readonly owner: CredentialOwnerLevel,
-    ) {
-        super(`a sign-in is necessary for the MCP server ${target.url}`);
+    constructor(readonly need: SignInNeed) {
+        super(`a sign-in is necessary for the MCP server ${need.target.url}`);
     }
+}
+
+/** The agent of a build that cannot pause: a need fails the build. */
+export function agentOrThrow<T>(build: AgentBuild<T>): T {
+    if ("need" in build) throw new CredentialSignInNeeded(build.need);
+    return build.agent;
 }

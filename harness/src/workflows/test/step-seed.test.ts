@@ -25,10 +25,11 @@ import type { AnalysisStep } from "../../schemas/workflow-state.js";
 import type { KnowledgeClient } from "../../tools/knowledge/client.js";
 import { contractAnswer, fakeKnowledgeClient } from "../../tools/knowledge/__fixtures__/fake-client.js";
 import { composeStepSeed } from "../execute-analysis.js";
-import { createInMemoryCatalog, createInMemoryTemplateCatalog } from "../../catalog/memory.js";
+import { createInMemoryCatalog, createInMemoryTemplateCatalog, testRunSetup } from "../../catalog/memory.js";
 import { buildCustomTemplateVersion } from "../../catalog/template-files.js";
 import type { AgentCatalogs, CatalogOwner } from "../../catalog/types.js";
 import type { ExecuteAnalysisDeps, ExecuteAnalysisInput } from "../execute-analysis.js";
+import { singleCatalog } from "../../catalog/owner.js";
 
 const ANALYSIS_ID = "an-1";
 const RUN_ID = "run-1";
@@ -104,7 +105,7 @@ function fakePool(state: FakeState): Pool {
 
 function deps(workspaceRoot: string, state: FakeState = {}, knowledge?: KnowledgeClient): ExecuteAnalysisDeps {
     const pool = fakePool(state);
-    return {
+    return { catalogs: singleCatalog(createInMemoryCatalog()),
         pool,
         provider: unusedChatProvider(),
         embedding: { dimensions: 3, embed: (texts) => okAsync(texts.map(() => [0, 0, 0])) },
@@ -202,7 +203,7 @@ const SETTINGS: NonNullable<AnalysisStep["grounding"]>["settings"] = [
 ];
 
 function input(steps: readonly AnalysisStep[]): ExecuteAnalysisInput {
-    return {
+    return { setup: testRunSetup([...new Set(steps.map((s) => s.agent ?? "unknown"))]),
         analysisId: ANALYSIS_ID,
         planId: "pln-abcdef01",
         planSummary: "test plan",
@@ -990,21 +991,21 @@ describe("composeStepSeed with the custom templates of the analysis", () => {
         return built.template;
     }
 
-    it("reads custom/<id>@<n> in the catalog of the analysis of the run, thus two projects with one id stay apart", async () => {
+    it("reads custom/<id>@<n> in the catalog of the analysis of the run, thus two analyses with one id stay apart", async () => {
         const root = await makeWorkspace();
         const owners: CatalogOwner[] = [];
         const catalogs: AgentCatalogs = {
             for: (owner) => {
                 owners.push(owner);
-                return createInMemoryCatalog({ templates: createInMemoryTemplateCatalog([myDe(owner.analysisId === ANALYSIS_ID ? "Notes of project one." : "Notes of project two.")]) });
+                return createInMemoryCatalog({ templates: createInMemoryTemplateCatalog([myDe(owner.analysisId === ANALYSIS_ID ? "Notes of analysis one." : "Notes of analysis two.")]) });
             },
         };
         const step: AnalysisStep = { ...planStep("T1S2"), kind: "template", template: "custom/my-de@1" };
 
         const seed = await composeStepSeed({ input: input([step]), stepId: "T1S2", runId: RUN_ID, deps: { ...deps(root), catalogs } });
 
-        expect(seed.prompt).toContain("Notes of project one.");
-        expect(seed.prompt).not.toContain("Notes of project two.");
+        expect(seed.prompt).toContain("Notes of analysis one.");
+        expect(seed.prompt).not.toContain("Notes of analysis two.");
         expect(owners).toEqual([{ kind: "analysis", analysisId: ANALYSIS_ID, runId: RUN_ID }]);
     });
 });

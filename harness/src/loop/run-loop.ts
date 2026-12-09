@@ -82,6 +82,7 @@ import { textToolValue } from "./tool-value.js";
 import type { ToolCallValue } from "../contracts/chat-events.js";
 import type { AgentDefinition, EmitFn, EventSource, LoopMessage } from "./types.js";
 import { INTERRUPT_MEDIA_TYPE, interruptLengthOf, PREEMPT_PART_KIND, preemptedMessagesOf } from "./preempt.js";
+import { CredentialRefused } from "../catalog/sign-in.js";
 
 export type AgentFinish = {
     /**
@@ -1213,6 +1214,11 @@ async function runSeries(
     // The messages that a preempt took are taken in the inbox, thus a request that did not complete keeps them too.
     messages.push(...open.preempted);
     const callerAborted = opts.signal.aborted;
+    // A tool that met a refused credential of the work ends the series as a failed request, thus the work pauses on it.
+    if (fatal instanceof CredentialRefused) {
+        answerUnansweredToolCalls(messages, startIndex);
+        return { kind: "failed", failure: fatal, partial: await recordedPartialReply(agent.id, open, target.onText) };
+    }
     if (fatal !== undefined && !(callerAborted && errorNameOf(fatal) === "AbortError")) {
         messages.push(...openStepMessages(open));
         answerUnansweredToolCalls(messages, startIndex);

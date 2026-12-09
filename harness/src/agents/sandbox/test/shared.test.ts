@@ -1,4 +1,3 @@
-import { singleCatalog } from "../../../catalog/owner.js";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { errAsync, okAsync } from "neverthrow";
 
@@ -18,7 +17,7 @@ import { createStepReportTool, REPORT_TOOL_ID } from "../../../tools/sandbox/rep
 import { createPubMedTool } from "../../../tools/bio/pubmed.js";
 import { searchGeneTool } from "../../../tools/bio/search-gene.js";
 import { equipAttachments } from "../../../catalog/equip.js";
-import { createInMemoryCatalog, ownedCatalogOf, createInMemorySkillStore, equipmentOf } from "../../../catalog/memory.js";
+import { createInMemoryCatalog, ownedCatalogOf, createInMemorySkillStore, equipmentOf, testCatalogServices } from "../../../catalog/memory.js";
 import { resolveCatalog } from "../../../catalog/resolve.js";
 
 import { makeFakeSandboxAgentDeps, makeFakeSandboxClient } from "../__fixtures__/deps.js";
@@ -39,7 +38,7 @@ const spec: SandboxAgentSpec = {
     id: "test-agent",
     role: "executor",
     prompt: body,
-    equipment: equipmentOf({ connectorTools: [createPubMedTool({}), searchGeneTool] }),
+    equipment: equipmentOf({ connectorTools: [createPubMedTool({ ncbiApiKey: () => Promise.resolve(undefined) }), searchGeneTool] }),
 };
 
 const bare: SandboxAgentSpec = { ...spec, equipment: equipmentOf() };
@@ -248,7 +247,7 @@ describe("createSandboxAgent", () => {
         const resolved = await resolveCatalog(catalog);
         const attachments = { connectors: ["citations"], mcp: [], skills: [] };
         const scriptIdsOf = async (resolver: CitationResolver | undefined): Promise<string[]> => {
-            const equipment = await equipAttachments({ catalogs: singleCatalog(catalog), connectorBase: { citationResolver: resolver } }, ownedCatalogOf(catalog), resolved, attachments, "executor");
+            const equipment = await equipAttachments(testCatalogServices(catalog, { citationResolver: resolver }), ownedCatalogOf(catalog), resolved, attachments, "executor");
             return (createSandboxAgent(makeFakeSandboxAgentDeps(), { ...spec, equipment }).scriptTools ?? []).map((tool) => tool.id);
         };
 
@@ -258,7 +257,7 @@ describe("createSandboxAgent", () => {
 
     it("attaching the same connector twice does not duplicate its tool", async () => {
         const catalog = createInMemoryCatalog();
-        const equipment = await equipAttachments({ catalogs: singleCatalog(catalog), connectorBase: {} }, ownedCatalogOf(catalog), await resolveCatalog(catalog), {
+        const equipment = await equipAttachments(testCatalogServices(catalog), ownedCatalogOf(catalog), await resolveCatalog(catalog), {
             connectors: ["pubmed", "pubmed"],
             mcp: [],
             skills: [],

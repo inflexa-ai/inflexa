@@ -300,7 +300,7 @@ export function createAnalogyRole(deps: GenerateAnalogyReportDeps, registerSubAg
                           readInstance: async (threadId) => unwrapOrThrow(await readInstance(pool, threadId)),
                       });
             // The analogy agent is personal: it reads the catalog of the person of the turn, the owner of the thread.
-            const owned = catalogOf(deps.services, ownerOf("analogy", { analysisId: ctx.session.scope.analysisId, userId: ctx.session.identity.user }), ctx.session);
+            const owned = catalogOf(deps.services, ownerOf("analogy", ctx.session), ctx.session);
             const agent = analogyAgentOf(deps, await requiredRoleSetup(deps.services, owned, await resolveOwned(owned), "analogy"), turn?.tools);
             const history = turn?.history ?? [];
             const opening: readonly LoopMessage[] =

@@ -14,6 +14,10 @@ import { okAsync } from "neverthrow";
 import { z } from "zod";
 
 import { buildProfilerAgent, buildStepAgent, type SandboxAgentDeps } from "@inflexa-ai/harness/agents/sandbox/index.js";
+import { resolveOwned, type OwnedCatalog } from "@inflexa-ai/harness/catalog/equip.js";
+import { agentIdentityOf } from "@inflexa-ai/harness/catalog/resolve.js";
+import { agentOrThrow } from "@inflexa-ai/harness/catalog/sign-in.js";
+import type { StepSetupSnapshot } from "@inflexa-ai/harness/catalog/snapshot.js";
 import { createPool } from "@inflexa-ai/harness/lib/storage.js";
 import type { ToolOutputStore } from "@inflexa-ai/harness/loop/tool-output.js";
 import type { AgentDefinition } from "@inflexa-ai/harness/loop/types.js";
@@ -403,6 +407,13 @@ const REFUSING_SOURCE: TemplateSource = {
 };
 
 /** The agent of a setup over a fresh tree, for one trial. */
+/** The setup of the executor `agentId` of the eval catalog, as the launch of a run snapshots it. */
+async function evalStepSetup(owned: OwnedCatalog, agentId: string, model: string): Promise<StepSetupSnapshot> {
+    const agent = (await resolveOwned(owned)).agents.get(agentId);
+    if (agent === undefined) throw new Error(`the eval catalog holds no agent ${agentId}`);
+    return { identity: agentIdentityOf(agent), attachments: agent.attachments, skills: {}, model, templates: {} };
+}
+
 export async function openSandboxTrial(
     setup: SandboxSetup,
     options: { readonly toolOutputStore: ToolOutputStore; readonly label: string; readonly exec?: ExecMode },
@@ -585,7 +596,7 @@ export async function openSandboxTrial(
     };
     const services = evalServices();
     const owned = evalCatalogOf(services, profiler ? "profiler" : "executor");
-    let { agent } = profiler ? await buildProfilerAgent(services, owned, deps) : await buildStepAgent(services, owned, deps, setup.agentId, undefined);
+    let agent = agentOrThrow(profiler ? await buildProfilerAgent(services, owned, deps) : await buildStepAgent(services, owned, deps, await evalStepSetup(owned, setup.agentId, deps.model)));
     let seed: string | undefined;
     if (profiler) {
         // The profile body scans the inputs on the host before the agent starts, and it composes the seed from the

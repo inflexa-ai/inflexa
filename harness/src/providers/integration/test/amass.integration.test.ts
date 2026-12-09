@@ -17,8 +17,8 @@ import { presentAt } from "../../../lib/present.js";
 const KEY = process.env.AMASS_API_KEY;
 
 describe.skipIf(!KEY)("live Amass", () => {
-    const regulatory = createSearchRegulatoryApprovalsTool({ apiKey: KEY ?? "" });
-    const patents = createSearchPatentsTool({ apiKey: KEY ?? "" });
+    const regulatory = createSearchRegulatoryApprovalsTool({ apiKey: () => Promise.resolve(KEY ?? "") });
+    const patents = createSearchPatentsTool({ apiKey: () => Promise.resolve(KEY ?? "") });
 
     test("a regulatory search passes the schema and carries matched sections", async () => {
         const { ctx } = makeToolContext();

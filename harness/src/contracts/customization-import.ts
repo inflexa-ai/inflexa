@@ -45,8 +45,6 @@ export type ImportInput =
           readonly format: "inflexa" | "foreign";
           /** The id of an Inflexa agent file. Absent: the file name without `.md`. A foreign file takes its id from its name. */
           readonly id?: string;
-          /** The role of a converted foreign agent. Absent: `executor`. */
-          readonly role?: AgentRole;
           readonly known: KnownReferences;
       };
 
@@ -80,8 +78,10 @@ export type ImportDraft =
     | {
           readonly kind: "agent";
           readonly id: string;
-          /** The Inflexa agent file, under `<id>.md`. */
+          /** The Inflexa agent file, under `<id>.md`: the one entry of `files`. */
           readonly files: Readonly<Record<string, string>>;
+          /** The text of the Inflexa agent file. */
+          readonly text: string;
           readonly gaps: readonly ImportGap[];
           /** The agent, absent when its frontmatter does not parse. */
           readonly definition?: CustomAgent;
@@ -195,12 +195,13 @@ function agentDraft(files: Readonly<Record<string, string>>, input: Extract<Impo
     let id: string;
     let content: string;
     if (input.format === "foreign") {
-        const converted = convertForeignAgent(text, input.known.mcpServers, input.role ?? "executor");
+        // A person makes only an executor, thus a converted agent is one.
+        const converted = convertForeignAgent(text, input.known.mcpServers, "executor");
         if (converted.isErr()) {
             if (converted.error.type === "no_id") return err({ reason: "no_id" });
             const gap = converted.error.gap;
             const fallback = input.id ?? path.slice(path.lastIndexOf("/") + 1, -".md".length);
-            return ok({ kind: "agent", id: fallback, files: { [`${fallback}.md`]: text }, gaps: [agentGapOf(gap)] });
+            return ok({ kind: "agent", id: fallback, files: { [`${fallback}.md`]: text }, text, gaps: [agentGapOf(gap)] });
         }
         id = converted.value.id;
         content = renderAgentFile(converted.value.definition, converted.value.unmappedTools);
@@ -211,7 +212,7 @@ function agentDraft(files: Readonly<Record<string, string>>, input: Extract<Impo
     if (id.length === 0) return err({ reason: "no_id" });
     const checked = checkAgentFile(id, `${id}.md`, content, input.known);
     const gaps = checked.status === "draft" ? checked.gaps.map(agentGapOf) : [];
-    const draft = { kind: "agent" as const, id, files: { [`${id}.md`]: content }, gaps };
+    const draft = { kind: "agent" as const, id, files: { [`${id}.md`]: content }, text: content, gaps };
     return ok(checked.definition === undefined ? draft : { ...draft, definition: checked.definition });
 }
 

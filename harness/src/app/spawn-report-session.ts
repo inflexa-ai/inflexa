@@ -268,13 +268,13 @@ export type ReportSessionSpawn = {
      * second spawn gives it back and writes no second seed.
      *
      * `userId` is the person of the session that spawns. The child takes it as
-     * its own person, and a spawn with no user id leaves the child with none.
+     * its owner.
      */
     spawnReportSession(
         parentThreadId: string,
         brief: ReportBrief,
-        childThreadId?: string,
-        userId?: string,
+        childThreadId: string | undefined,
+        userId: string,
     ): ResultAsync<Thread, SpawnRefusal | DbError | ThreadInputError>;
     /**
      * The report sessions of one analysis, through the thread listing narrowed
@@ -451,9 +451,10 @@ export function createReportSessionSpawn(deps: ReportSessionSpawnDeps): ReportSe
     function spawnReportSession(
         parentThreadId: string,
         brief: ReportBrief,
-        childThreadId: string = randomUUID(),
-        userId?: string,
+        givenChildThreadId: string | undefined,
+        userId: string,
     ): ResultAsync<Thread, SpawnRefusal | DbError | ThreadInputError> {
+        const childThreadId = givenChildThreadId ?? randomUUID();
         // The gate runs before the parent read. A session with no route to a look
         // reaches the record gate and refuses there forever, thus the spawn is the
         // one honest place to say so.

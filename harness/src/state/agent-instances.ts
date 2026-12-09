@@ -182,7 +182,7 @@ function foundOrThrow(client: Querier, threadId: string, message: string): Resul
  */
 export function insertRunAgent(
     client: TransactionQuerier,
-    request: { readonly runId: string; readonly analysisId: string; readonly userId: string | null },
+    request: { readonly runId: string; readonly analysisId: string; readonly userId: string },
 ): ResultAsync<void, DbError> {
     const key = request.runId.replaceAll("-", "").slice(0, 8);
     return tryMutation("agentInstances.insertRunAgent", () =>

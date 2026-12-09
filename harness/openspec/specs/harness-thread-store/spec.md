@@ -515,11 +515,18 @@ The thread store MUST give `setModel(threadId, model)`. The operation MUST write
 - **WHEN** a caller sets its model
 - **THEN** the operation returns null, and the row does not change
 
-### Requirement: A thread names the person who opened it
+### Requirement: A thread names its owner
 
-Each row of `cortex_analysis_threads` MUST carry a nullable `user_id`, the opaque user id of the person who opened the session. `CreateThreadInput` MUST take an optional `userId`, and `Thread` MUST give `userId`, typed `string | null`. The insert that makes the row MUST write the value. A second make of an existing row MUST NOT change its `user_id`, and it gives the stored value. The harness MUST NOT read the value for a decision.
+Each row of `cortex_analysis_threads` MUST carry a `NOT NULL` `user_id`, the opaque user id of the person who owns the thread. `CreateThreadInput` MUST take a required `userId`, and `Thread` MUST give `userId`, typed `string`. The insert that makes the row MUST write the value. A second make of an existing row MUST NOT change its `user_id`, and it gives the stored value. A child thread takes the owner of its parent.
 
-A versioned migration MUST add the column. A row that the migration finds MUST keep a null `user_id`, and no backfill runs.
+A versioned migration MUST give an owner to each thread that has none, and then set `NOT NULL`. The owner of such a thread comes from the first source that names a person:
+
+1. the author of its first user message
+2. the owner of its parent thread, level by level
+3. the person of its active turn
+4. the person of the newest run of its analysis
+5. the person of the data profile of its analysis
+6. else `unowned`, a user id of no person, thus nobody writes into the thread again.
 
 #### Scenario: A thread keeps the user of its first make
 
@@ -532,10 +539,11 @@ A versioned migration MUST add the column. A row that the migration finds MUST k
 - **WHEN** a second make names the same thread id with `userId` `u2`
 - **THEN** the store gives the thread with `userId` `u1`, and the row does not change
 
-#### Scenario: A thread with no person
+#### Scenario: The migration of a thread with no owner
 
-- **WHEN** a thread is made with no `userId`
-- **THEN** a read of the thread gives `userId` `null`
+- **GIVEN** a thread with no `user_id` whose first user message names the author `u1`
+- **WHEN** the migration runs
+- **THEN** the thread has `user_id` `u1`, and an insert with no `user_id` fails
 
 ### Requirement: listThreads narrows to one person
 

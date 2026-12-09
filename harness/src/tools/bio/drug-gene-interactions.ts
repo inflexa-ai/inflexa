@@ -29,6 +29,7 @@ import { defineTool, type Tool } from "../define-tool.js";
 import { searchDgidb, type DgidbResult } from "../lib/dgidb-client.js";
 import { searchDrugbank, type DrugResult } from "../lib/drugbank-client.js";
 import { searchPharmgkb, type PharmgkbAnnotation } from "../lib/pharmgkb-client.js";
+import type { CredentialRead } from "../lib/credential.js";
 
 const SOURCES = ["dgidb", "drugbank", "pharmgkb"] as const;
 type Source = (typeof SOURCES)[number];
@@ -152,7 +153,7 @@ async function runSource<T>(source: Source, fetch: () => Promise<T[]>): Promise<
     }
 }
 
-export function createDrugGeneInteractionsTool(deps: { drugbankApiKey: string; logger?: Logger }): Tool<z.infer<typeof inputSchema>, DrugGeneOutput> {
+export function createDrugGeneInteractionsTool(deps: { drugbankApiKey: CredentialRead; logger?: Logger }): Tool<z.infer<typeof inputSchema>, DrugGeneOutput> {
     const logger = (deps.logger ?? createNoopLogger()).named("drug_gene_interactions");
 
     return defineTool({
@@ -200,9 +201,10 @@ export function createDrugGeneInteractionsTool(deps: { drugbankApiKey: string; l
                     : null,
                 selected.includes("drugbank")
                     ? runSource<ProjectedDrug>("drugbank", async () => {
-                          if (!deps.drugbankApiKey) throw new Error("DRUGBANK_API_KEY is not configured");
+                          const drugbankApiKey = await deps.drugbankApiKey();
+                          if (drugbankApiKey === undefined || drugbankApiKey.length === 0) throw new Error("DRUGBANK_API_KEY is not configured");
                           const drugs = await searchDrugbank(
-                              deps.drugbankApiKey,
+                              drugbankApiKey,
                               presentFirst(inputs, "the first input"),
                               isGeneSide ? "target" : "drug",
                               limit,

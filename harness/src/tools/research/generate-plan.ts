@@ -79,9 +79,8 @@ import { DEFAULT_SANDBOX_MAX_STEPS } from "../../config/resource-limits.js";
 import { plannerSystemPrompt } from "../../prompts/planner.js";
 import { hydratePlanSteps, PlannerPlanSchema, type GeneratePlanOutput, type PlannerPlan, type PlanningAgentOutput } from "../../schemas/plan-schemas.js";
 import { claimTitlesOf, planOutline } from "../../schemas/plan-view.js";
-import { ClaimViewSchema, RunnerBriefSchema, type ClaimView } from "../../schemas/workflow-state.js";
+import { ClaimViewSchema, RunnerBriefSchema, type ClaimView, AnalysisPlanSchema } from "../../schemas/workflow-state.js";
 import { validatePlan } from "../../schemas/validate-plan.js";
-import { AnalysisPlanSchema } from "../../schemas/workflow-state.js";
 import { createNoopLogger } from "../../lib/console-logger.js";
 import type { LogFields, Logger } from "../../lib/logger.js";
 import { unwrapOrThrow } from "../../lib/result.js";
@@ -1706,7 +1705,7 @@ export function createPlannerRole(deps: GeneratePlanDeps, registerSubAgent: SubA
             const { agent: planner, searchTools, terminal, claimViews } = plannerOfInvocation(
                 deps,
                 logger,
-                await plannerSetupOf(deps.services, catalogOf(deps.services, ownerOf("planner", { analysisId }), ctx.session)),
+                await plannerSetupOf(deps.services, catalogOf(deps.services, ownerOf("planner", ctx.session), ctx.session)),
                 instanceTools,
             );
 

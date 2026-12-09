@@ -59,7 +59,7 @@ describe("createReportSessionRuntime", () => {
 
     /** Seed the report thread row the anchor operation resolves to an analysis. */
     async function seedThread(threadId: string, analysisId: string): Promise<void> {
-        (await createThreadStore(pool).createThread({ threadId, analysisId, type: "report" }))._unsafeUnwrap();
+        (await createThreadStore(pool).createThread({ userId: "u-1", threadId, analysisId, type: "report" }))._unsafeUnwrap();
     }
 
     function artifact(analysisId: string, path: string, hash: string): RegisterArtifactInput {
@@ -133,7 +133,7 @@ describe("createReportSessionRuntime", () => {
         const threadId = "thread-conversation";
         await seedAnalysis(analysisId);
         // A conversation thread, not a report thread. The anchor operation carries a report session only.
-        (await createThreadStore(pool).createThread({ threadId, analysisId }))._unsafeUnwrap();
+        (await createThreadStore(pool).createThread({ userId: "u-1", threadId, analysisId }))._unsafeUnwrap();
 
         const runtime = createReportSessionRuntime({ pool });
 

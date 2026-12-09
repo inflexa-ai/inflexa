@@ -9,7 +9,7 @@ import { z } from "zod";
 
 import type { RunSession } from "../auth/types.js";
 import type { PauseCause, PauseWaiter, WorkKind } from "../contracts/chat-parts.js";
-import { PauseWaiterSchema } from "../contracts/schemas/chat-parts.js";
+import { PauseCauseSchema, PauseWaiterSchema } from "../contracts/schemas/chat-parts.js";
 import { withThreadSignalSql } from "../inbox/thread-events.js";
 import { tryMutation, tryQuery, type DbError } from "../lib/db-result.js";
 import type { Querier } from "./db.js";
@@ -38,16 +38,6 @@ export type PauseRecord = {
     /** The run session of the workflow, for a run and a profile. A resume renews the run credential from it. */
     readonly runSession?: RunSession;
 };
-
-export const PauseCauseSchema = z.discriminatedUnion("kind", [
-    z.object({ kind: z.literal("outage") }),
-    z.object({
-        kind: z.literal("credential"),
-        target: z.object({ kind: z.literal("mcp"), url: z.string() }).optional(),
-        owner: z.enum(["user", "project"]).optional(),
-    }),
-    z.object({ kind: z.literal("host"), reason: z.string() }),
-]);
 
 const PauseRowSchema = z.object({
     workflow_id: z.string(),

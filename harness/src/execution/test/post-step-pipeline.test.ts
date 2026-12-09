@@ -31,6 +31,7 @@ import type { FileMetadataEntry } from "../artifact-metadata.js";
 import { generateStepFileMetadata, vectorIndexStepOutputs, type PostStepPipelineDeps } from "../post-step-pipeline.js";
 import type { PostStepArtifacts, PostStepContext, SandboxStepInput } from "../../workflows/sandbox-step.js";
 import { presentAt } from "../../lib/present.js";
+import { testStepSetup } from "../../catalog/memory.js";
 
 const RUN_ID = "run-vec";
 const STEP_ID = "T1S1";
@@ -58,7 +59,7 @@ function makePostCtx(analysisId: string): PostStepContext {
     // The vector-index stage reads only `input.{analysisId,runId,stepId,agentId}`
     // and `session`; the remaining `SandboxStepInput` fields, the agent, and the
     // file-metadata cell never reach it.
-    const input: SandboxStepInput = {
+    const input: SandboxStepInput = { setup: testStepSetup(),
         analysisId,
         runId: RUN_ID,
         stepId: STEP_ID,

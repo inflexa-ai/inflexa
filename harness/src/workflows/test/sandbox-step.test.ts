@@ -54,7 +54,7 @@ import { callTools, reply, scriptedModel, text, toolCall, type ScriptedReply } f
 import type { KeptToolOutput, ToolOutputStore } from "../../loop/tool-output.js";
 import { SANDBOX_AGENT_DEFAULT_MAX_ITERATIONS } from "../../agents/sandbox/index.js";
 import type { CatalogServices } from "../../catalog/equip.js";
-import { createInMemoryCatalog } from "../../catalog/memory.js";
+import { createInMemoryCatalog, testStepSetup, TEST_CONNECTOR_BASE } from "../../catalog/memory.js";
 import { promptHash } from "../../catalog/resolve.js";
 import { defineTool, type Tool } from "../../tools/define-tool.js";
 import {
@@ -314,8 +314,16 @@ function makeRunSession(): SpawnSession {
     };
 }
 
+/** The setup of the step agent in the snapshot of its run: the agent of `stepServices` on the model of the step. */
+const STEP_SETUP = testStepSetup({
+    identity: { id: USAGE_AGENT_ID, name: "Step agent", role: "executor", prompt: STEP_AGENT_PROMPT, promptHash: promptHash(STEP_AGENT_PROMPT) },
+    attachments: { connectors: [], mcp: [TEST_TOOLS_SERVER], skills: [] },
+    model: STEP_MODEL_ID,
+});
+
 function usageStepInput(): SandboxStepInput {
     return {
+        setup: STEP_SETUP,
         analysisId: ANALYSIS_ID,
         runId: USAGE_RUN_ID,
         stepId: USAGE_STEP_ID,
@@ -350,7 +358,7 @@ function stepServices(tools: readonly Tool[] = [], prompt = STEP_AGENT_PROMPT): 
             ],
             mcpServers: [{ name: TEST_TOOLS_SERVER, transport: { kind: "stdio", command: "unused", args: [], env: {} }, approval: "never", scriptable: false }],
         })),
-        connectorBase: {},
+        connectorBase: { githubClone: TEST_CONNECTOR_BASE.githubClone,},
         mcp: { toolsFor: () => Promise.resolve({ direct: tools, script: [], unavailable: [] }) },
     };
 }
@@ -1033,7 +1041,7 @@ describe("sandbox-step agent identity", () => {
         const { provider, calls } = scriptedModel(Array.from({ length: ONE_REPLY_STEP_REQUESTS }, () => reply([text("done")])));
         const input: SandboxStepInput = {
             ...usageStepInput(),
-            agent: { id: USAGE_AGENT_ID, name: "Step agent", role: "executor", prompt: kept, promptHash: promptHash(kept) },
+            setup: { ...STEP_SETUP, identity: { id: USAGE_AGENT_ID, name: "Step agent", role: "executor", prompt: kept, promptHash: promptHash(kept) } },
         };
 
         const result = await runSandboxStepBody(input, { ...usageStepDeps(undefined), provider, services: stepServices([], edited) });
@@ -1044,7 +1052,7 @@ describe("sandbox-step agent identity", () => {
         expect(system).not.toContain(edited);
     });
 
-    it("records the name and the prompt hash of the catalog agent on the step row when the input has no identity", async () => {
+    it("records the name and the prompt hash of the setup of the step on the step row", async () => {
         const { provider } = scriptedModel(Array.from({ length: ONE_REPLY_STEP_REQUESTS }, () => reply([text("done")])));
         const { pool, statements } = statementPool();
 

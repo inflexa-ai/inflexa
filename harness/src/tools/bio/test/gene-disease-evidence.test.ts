@@ -45,8 +45,8 @@ const GWAS_ASSOCIATION = {
     study: { accessionId: "GCST000001", pubmedId: "12345678", initialSampleSize: "10,000 European ancestry" },
 };
 
-const tool = createGeneDiseaseEvidenceTool({ disgenetApiKey: "test-key", ncbiApiKey: "test-ncbi" });
-const toolNoDisgenetKey = createGeneDiseaseEvidenceTool({ disgenetApiKey: "" });
+const tool = createGeneDiseaseEvidenceTool({ disgenetApiKey: () => Promise.resolve("test-key"), ncbiApiKey: () => Promise.resolve("test-ncbi") });
+const toolNoDisgenetKey = createGeneDiseaseEvidenceTool({ disgenetApiKey: () => Promise.resolve(undefined), ncbiApiKey: () => Promise.resolve(undefined) });
 
 describe("geneDiseaseEvidence — GWAS Catalog corpus", () => {
     it("maps a direct rsID lookup", async () => {

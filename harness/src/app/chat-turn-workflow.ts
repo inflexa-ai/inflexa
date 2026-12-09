@@ -476,7 +476,7 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             threadId,
             threadType: thread.value.threadType,
             userText: "",
-            userId: thread.value.userId ?? "",
+            userId: thread.value.userId,
             startedAtMs: Date.now(),
             origin: opener.isOk() && opener.value === "user.message" ? "user" : "notification",
             wake: true,
@@ -516,7 +516,7 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
             const startedAtMs = request.startedAtMs ?? Date.now();
             let threadType: ThreadType;
             try {
-                const opened = await openThread(deps, { ...request, userId: session.identity.user });
+                const opened = await openThread(deps, request, session);
                 if (opened.kind !== "ok") return opened;
                 threadType = opened.threadType;
             } catch (cause) {
@@ -967,11 +967,11 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
     };
     // The tools of the turn come from the catalog of the moment. A recovery builds them again from the catalog of
     // its own moment, thus it uses the tools that are available then. A refused host credential pauses the turn.
+    // A person answers the chat agent, thus a server that needs a sign-in leaves its tools out, and the build gives no need.
     const agent = await buildPausing({
         pause: turnPause,
-        owner: "user",
-        pauseOnSignIn: false,
-        build: async () => ({ agent: await turnAgent.value.forTurn({ analysisId: input.analysisId, userId: input.userId, session }), signInNeeded: [] }),
+        signal,
+        build: async () => ({ agent: await turnAgent.value.forTurn({ analysisId: input.analysisId, session }) }),
     });
     const ran = await runOpenTurn(
         deps,

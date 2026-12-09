@@ -21,10 +21,11 @@ import { z } from "zod";
 import { forSubAgent, type AgentSession, type RunSession } from "../auth/types.js";
 import { runOutside } from "../background/promote.js";
 import type { UsageRecorder } from "../billing/usage-recorder.js";
-import { catalogOf, equipAgent, requiredRoleSetup, resolveOwned, type CatalogServices, type OwnedCatalog, type RoleSetup } from "../catalog/equip.js";
+import { catalogOf, equipAgent, type CatalogServices, type OwnedCatalog, type RoleSetup } from "../catalog/equip.js";
 import { builtinOfRole, type ResolvedAgent } from "../catalog/resolve.js";
 import { agentSnapshotOf, pinnedCatalog, RunSetupSnapshotSchema, type RunSetupSnapshot } from "../catalog/snapshot.js";
 import { ownerOf } from "../catalog/owner.js";
+import { agentOrThrow, type AgentBuild } from "../catalog/sign-in.js";
 import { buildPausing } from "../workflows/pause.js";
 import { loadStepSummariesFromDisk, persistSynthesis, formatSynthesisEmbeddingText } from "../execution/run-synthesis.js";
 import { readRunMethods, type RunStepMethods } from "../execution/run-methods.js";
@@ -40,7 +41,7 @@ import type { SubAgentRegistrar } from "../loop/sub-agent.js";
 import type { ToolOutputStore } from "../loop/tool-output.js";
 import type { LoopMessage } from "../loop/types.js";
 import { agentReportSummary } from "../inbox/agent-kinds.js";
-import type { ChatProvider, EmbeddingProvider } from "../providers/types.js";
+import { providerOfModel, type ChatProvider, type EmbeddingProvider } from "../providers/types.js";
 import { isWorkflowCancellation } from "../runtime/dbos.js";
 import { AnalysisStepSchema, RunnerBriefSchema } from "../schemas/workflow-state.js";
 import type { RunSynthesis } from "../schemas/run-synthesis.js";
@@ -116,8 +117,8 @@ export type RunAgentDeps = RunAgentToolDeps & {
     readonly scriptRuntime?: ScriptRuntime;
     readonly usageRecorder?: UsageRecorder;
     readonly logger?: Logger;
-    /** The pause of a wake turn of the run agent, under the work of its run. Absent: a failed request fails the turn. */
-    readonly pauseOf?: (
+    /** The pause of a wake turn of the run agent, under the work of its run. */
+    readonly pauseOf: (
         run: { readonly runId: string; readonly analysisId: string; readonly session: RunSession },
         emit: (part: unknown) => Promise<void>,
     ) => LoopOptions["pause"];
@@ -134,7 +135,7 @@ const RunInputSchema = z.looseObject({
     request: z.string().optional(),
     runnerBrief: RunnerBriefSchema.optional(),
     synthesisEnabled: z.boolean().optional(),
-    setup: RunSetupSnapshotSchema.optional(),
+    setup: RunSetupSnapshotSchema,
     // The run authorizer minted the session and DBOS serialized it, thus its shape holds. Its auth stays opaque.
     runSession: z.custom<RunSession>((value) => RunFrameHolderSchema.safeParse(value).success),
 });
@@ -144,7 +145,7 @@ const StoredInputSchema = z.tuple([RunInputSchema]);
 /** The run of a run agent and its session, from the input of the run workflow. The read is not durable: a replay reads it again. */
 export async function readRunOf(
     runId: string,
-): Promise<{ readonly run: RunAgentRun; readonly session: RunSession; readonly setup: RunSetupSnapshot | undefined }> {
+): Promise<{ readonly run: RunAgentRun; readonly session: RunSession; readonly setup: RunSetupSnapshot }> {
     const status = await runOutside(() => DBOS.getWorkflowStatus(runId));
     if (status === null) throw new Error(`The run ${runId} has no workflow.`);
     const [input] = StoredInputSchema.parse(status.input);
@@ -163,12 +164,18 @@ export async function readRunOf(
     };
 }
 
-/** The run agent from the snapshot of its run: the prompt and the attachments of the launch, over the live credentials. */
-async function snapshotRoleSetup(services: CatalogServices, owned: OwnedCatalog, setup: RunSetupSnapshot): Promise<RoleSetup> {
+/**
+ * The run agent from the snapshot of its run: the prompt, the attachments, and the skill versions of the launch, over the
+ * live MCP servers, connector settings, and credentials. No person answers it, thus a server that needs a sign-in gives
+ * the need.
+ */
+async function snapshotRoleSetup(services: CatalogServices, owned: OwnedCatalog, setup: RunSetupSnapshot): Promise<AgentBuild<RoleSetup>> {
     const pinned = await pinnedCatalog(owned, agentSnapshotOf(setup, setup.runAgent));
     const { identity, attachments } = setup.runAgent;
     const agent: ResolvedAgent = { ...builtinOfRole("run"), id: identity.id, name: identity.name, prompt: identity.prompt, builtin: identity.id === builtinOfRole("run").id, attachments };
-    return { agent, equipment: await equipAgent(services, pinned.owned, pinned.resolved, agent) };
+    const equipment = await equipAgent(services, pinned.owned, pinned.resolved, agent);
+    const need = equipment.signInNeeded[0];
+    return need === undefined ? { agent: { agent, equipment } } : { need };
 }
 
 /** The summaries of the completed steps and the method sources of the run, read at the call. */
@@ -303,21 +310,16 @@ export async function runRunAgentTurn(deps: RunAgentDeps, request: TurnRequest):
         return composeRunAgentSeed(run, profile?.result ?? null);
     });
     const opening = turn.openingWith(seed, { keepItems: true });
-    const owned = catalogOf(deps.services, ownerOf("run", { analysisId: run.analysisId, runId }), runSession);
-    // The run agent has no person: an attached credential that needs a sign-in pauses the turn under the run.
-    const setup = buildPausing({
-        pause: request.loop.pause,
-        owner: "project",
-        pauseOnSignIn: true,
-        build: async () => {
-            const built = runSetup === undefined ? await requiredRoleSetup(deps.services, owned, await resolveOwned(owned), "run") : await snapshotRoleSetup(deps.services, owned, runSetup);
-            return { agent: built, signInNeeded: built.equipment.signInNeeded };
-        },
-    });
+    const owned = catalogOf(deps.services, ownerOf("run", runSession), runSession);
+    // The run agent has no person: an attached credential that needs a sign-in pauses the turn under the run. A call
+    // of the run agent outside a workflow cannot pause, thus a need fails it.
+    const build = (): Promise<AgentBuild<RoleSetup>> => snapshotRoleSetup(deps.services, owned, runSetup);
+    const pause = request.loop.pause;
+    const setup = pause === undefined ? build().then(agentOrThrow) : buildPausing({ pause, signal: request.loop.signal, build });
     const lookedUp = new Set<string>();
     const agent = runAgentOf(
         {
-            model: deps.model,
+            model: runSetup.runAgent.model,
             setup: await setup,
             workspace: { workspaceFs: deps.workspaceFs, pool: deps.pool, embedding: deps.embedding, resolveWorkspaceRoot: deps.resolveWorkspaceRoot },
             toolOutputStore: deps.toolOutputStore,
@@ -330,7 +332,7 @@ export async function runRunAgentTurn(deps: RunAgentDeps, request: TurnRequest):
     const policy = request.mode === "after" ? { mask: maskExcept(declared, RUN_PHASE_TOOL_IDS) } : undefined;
     const loopOptions: LoopOptions = {
         ...request.loop,
-        provider: deps.provider,
+        provider: providerOfModel(deps.provider, runSetup.runAgent.model),
         policy,
         logger,
         usageRecorder: deps.usageRecorder,
@@ -447,7 +449,7 @@ export function registerRunAgentTurns(deps: RunAgentDeps): RunAgentTurns {
             const runId = thread?.runId;
             if (runId === undefined) throw new Error(`The thread ${input.threadId} is no run agent.`);
             const { session } = await readRunOf(runId);
-            const pause = deps.pauseOf?.({ runId, analysisId: input.analysisId, session }, async (part) => {
+            const pause = deps.pauseOf({ runId, analysisId: input.analysisId, session }, async (part) => {
                 await writer.emit({ type: "data-pause", source, data: part });
             });
             try {

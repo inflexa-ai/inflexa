@@ -1,4 +1,4 @@
-import { testTurnScope } from "../../catalog/memory.js";
+import { testTurnScope, createInMemoryCatalog, testCatalogServices, TEST_RUN_MODELS } from "../../catalog/memory.js";
 import { singleCatalog } from "../../catalog/owner.js";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import { inProcessSubAgent } from "../../loop/sub-agent.js";
@@ -39,11 +39,10 @@ import type { ExecuteAnalysisInput, ExecuteAnalysisResult } from "../../workflow
 import { assembleCoreRuntime, createThreadAgentResolver, resolveCompositionEyes, type CoreRuntime, type CoreRuntimeDeps } from "../assemble.js";
 import type { AgentDefinition } from "../../loop/types.js";
 import { fixedTurnAgent, type TurnAgent } from "../../agents/turn-agent.js";
-import { createInMemoryCatalog } from "../../catalog/memory.js";
 import type { CatalogServices } from "../../catalog/equip.js";
 import type { ThreadStore, ThreadType } from "../../memory/thread-store.js";
 
-const SERVICES: CatalogServices = { catalogs: singleCatalog(createInMemoryCatalog()), connectorBase: {} };
+const SERVICES: CatalogServices = testCatalogServices(createInMemoryCatalog());
 
 // A fixed turn agent over a bare `AgentDefinition` stands in for the assembled conversation agent: the
 // resolver only ever hands back the object the registry holds, so its internals
@@ -130,7 +129,7 @@ describe("the report session handle", () => {
         const analysisId = "analysis-assemble";
         const threadId = "thread-assemble";
         (await upsertAnalysis(pool, analysisId, null))._unsafeUnwrap();
-        (await createThreadStore(pool).createThread({ threadId, analysisId, type: "report" }))._unsafeUnwrap();
+        (await createThreadStore(pool).createThread({ userId: "u-1", threadId, analysisId, type: "report" }))._unsafeUnwrap();
 
         // The exposed handle is the runtime's turn-start anchor. The assignment proves
         // that the `CoreRuntime` field type accepts it; a drift fails tsc.
@@ -385,7 +384,7 @@ function conversationAgentOver(eyes: AcquireEyes | undefined, chrome: ChromeConf
     const reportRuntime = createReportSessionRuntime({ pool });
     return createConversationAgent({
         provider: unusedChatProvider(),
-        registerSubAgent: inProcessSubAgent,
+        registerSubAgent: inProcessSubAgent, runModels: TEST_RUN_MODELS,
         pool,
         embedding: refuseEmbedding(),
         workspaceFs: makeFakeWorkspaceFs(),
@@ -402,7 +401,7 @@ function conversationAgentOver(eyes: AcquireEyes | undefined, chrome: ChromeConf
         resolveWorkspaceRoot: (id: string) => Promise.resolve(join("/sessions", id)),
         runAuthorizer: createLocalRunAuthorizer(),
         runLauncher: refuseRunLauncher(),
-        services: { catalogs: singleCatalog(createInMemoryCatalog()), connectorBase: { citationResolver: unusedCitationResolver } },
+        services: testCatalogServices(createInMemoryCatalog(), { citationResolver: unusedCitationResolver }),
         chrome,
         eyes,
     }).forTurn(testTurnScope());
@@ -413,7 +412,7 @@ function conversationAgentOver(eyes: AcquireEyes | undefined, chrome: ChromeConf
  */
 async function seedParent(pool: Pool, analysisId: string, parentThreadId: string): Promise<void> {
     (await upsertAnalysis(pool, analysisId, null))._unsafeUnwrap();
-    (await createThreadStore(pool).createThread({ threadId: parentThreadId, analysisId, title: "Parent" }))._unsafeUnwrap();
+    (await createThreadStore(pool).createThread({ userId: "u-1", threadId: parentThreadId, analysisId, title: "Parent" }))._unsafeUnwrap();
     (
         await createThreadHistory(pool).appendTurn(parentThreadId, {
             modelMessages: [
@@ -525,7 +524,7 @@ describe("one resolved answer", () => {
 describe("the tool output store of the composition", () => {
     /** Each dep that the assembly reads at construction. No agent and no workflow runs in this case. */
     function coreDeps(): CoreRuntimeDeps {
-        return {
+        return { mcp: { stdio: "allow" },
             conversation: conversationDeps(),
             workflows: constructionWorkflows(),
             sandbox: constructionSandbox(),
@@ -557,7 +556,7 @@ describe("the catalogs of the composition", () => {
         const register = dbos.DBOS.registerWorkflow.bind(dbos.DBOS);
         Reflect.set(dbos.DBOS, "registerWorkflow", (workflow: unknown) => workflow);
         try {
-            const runtime = assembleCoreRuntime({
+            const runtime = assembleCoreRuntime({ mcp: { stdio: "allow" },
                 conversation: conversationDeps(),
                 workflows: constructionWorkflows(),
                 sandbox: constructionSandbox(),
@@ -576,7 +575,7 @@ describe("the catalogs of the composition", () => {
 
 describe("the chat turns of the composition", () => {
     function chatDeps(): CoreRuntimeDeps {
-        return {
+        return { mcp: { stdio: "allow" },
             conversation: conversationDeps(),
             workflows: constructionWorkflows(),
             sandbox: constructionSandbox(),
@@ -665,7 +664,7 @@ describe("the approval of the composition", () => {
     beforeAll(async () => {
         ({ pool, drop } = await withSchema("assemble_approval"));
         (await upsertAnalysis(pool, ANALYSIS_ID, null))._unsafeUnwrap();
-        (await createThreadStore(pool).createThread({ threadId: THREAD_ID, analysisId: ANALYSIS_ID }))._unsafeUnwrap();
+        (await createThreadStore(pool).createThread({ userId: "u-1", threadId: THREAD_ID, analysisId: ANALYSIS_ID }))._unsafeUnwrap();
         (await upsertPlan(pool, { planId: PLAN_ID, analysisId: ANALYSIS_ID, plan }))._unsafeUnwrap();
     });
 
@@ -696,7 +695,7 @@ describe("the approval of the composition", () => {
             suspend: () => okAsync(undefined),
             renew: () => okAsync(undefined),
         };
-        const deps: CoreRuntimeDeps = {
+        const deps: CoreRuntimeDeps = { mcp: { stdio: "allow" },
             conversation: {
                 provider: unusedChatProvider(),
                 pool,
