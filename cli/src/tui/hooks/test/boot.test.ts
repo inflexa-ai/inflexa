@@ -846,7 +846,6 @@ describe("agent-models store (watchAgentModels)", () => {
             agents: [
                 { role: "conversation", current, pending },
                 { role: "sandbox", current: current === null ? null : sonnet, pending: null },
-                { role: "utility", current: current === null ? null : sonnet, pending: null },
             ],
         };
     }
@@ -865,13 +864,13 @@ describe("agent-models store (watchAgentModels)", () => {
             watchAgentModels(script.read);
         });
         try {
-            expect(agentModels().current).toEqual({ conversation: "", sandbox: "", utility: "" });
+            expect(agentModels().current).toEqual({ conversation: "", sandbox: "" });
             expect(agentModels().efforts).toBeNull();
             expect(script.reads()).toBe(0);
             await watchServerBoot(scripted([() => okAsync(ready("claude-opus-4-8"))]).opts);
             await Promise.sleep(0);
-            expect(agentModels().current).toEqual({ conversation: "claude-opus-4-8", sandbox: "claude-sonnet-4-5", utility: "claude-sonnet-4-5" });
-            expect(agentModels().efforts).toEqual({ conversation: "high", sandbox: "medium", utility: "medium" });
+            expect(agentModels().current).toEqual({ conversation: "claude-opus-4-8", sandbox: "claude-sonnet-4-5" });
+            expect(agentModels().efforts).toEqual({ conversation: "high", sandbox: "medium" });
         } finally {
             dispose();
         }

@@ -28,7 +28,7 @@ export function appRenderLifecycle(dirPrefix: string): AppRenderScope {
     beforeEach(() => {
         dir = realpathSync(mkdtempSync(join(tmpdir(), dirPrefix)));
         __setBootStateForTest({ phase: "ready", model: "claude-opus-4-8", connection: { provider: "anthropic", mode: "cliproxy" } });
-        __setAgentModelsForTest({ current: { conversation: "m", sandbox: "m", utility: "m" }, efforts: null, pending: new Map() });
+        __setAgentModelsForTest({ current: { conversation: "m", sandbox: "m" }, efforts: null, pending: new Map() });
     });
     afterEach(() => {
         rmSync(dir, { recursive: true, force: true });

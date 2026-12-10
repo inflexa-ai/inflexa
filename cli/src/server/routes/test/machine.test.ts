@@ -144,7 +144,6 @@ describe("the agents", () => {
         expect(list).toHaveProperty("agents", [
             { role: "conversation", current: null, pending: null },
             { role: "sandbox", current: null, pending: null },
-            { role: "utility", current: null, pending: null },
         ]);
     });
 
@@ -182,7 +181,7 @@ describe("the agents", () => {
 
     test("an inconclusive check accepts the pick", async () => {
         const response = await routesWith({ validateModel: () => Promise.resolve("inconclusive") }).request(
-            "/agents/utility",
+            "/agents/sandbox",
             json("PUT", { model: "m", effort: "medium" }),
         );
         expect(response.status).toBe(200);

@@ -68,8 +68,6 @@ export type RunEngineComposition = {
     readonly conversation: AgentBackend;
     /** The sandbox agent's backend — drives step agents, data profile, run synthesis, and post-step metadata. */
     readonly sandbox: AgentBackend;
-    /** The utility backend — drives bounded ad hoc routing/classification calls. */
-    readonly utility: AgentBackend;
     /**
      * The vendor slug naming every agent's provider (`anthropic`, `openai`, …) — an open vocabulary,
      * the model connection's CONFIGURED provider fed by boot (one connection across

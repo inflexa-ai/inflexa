@@ -174,8 +174,6 @@ export type HarnessRuntime = {
      * data profile, and synthesis) drives.
      */
     readonly sandbox: AgentBackend;
-    /** The utility backend used for bounded routing/classification calls. */
-    readonly utility: AgentBackend;
     /** App pool over the provisioned Postgres — shared with the harness ledger queries. */
     readonly pool: Pool;
     /**
@@ -950,11 +948,8 @@ async function bootHarnessRuntimeOnce(
     if (conversationResolved.isErr()) return err(conversationResolved.error);
     const sandboxResolved = await resolveAgentModel("sandbox");
     if (sandboxResolved.isErr()) return err(sandboxResolved.error);
-    const utilityResolved = await resolveAgentModel("utility");
-    if (utilityResolved.isErr()) return err(utilityResolved.error);
     const conversationModel = conversationResolved.value;
     const sandboxModel = sandboxResolved.value;
-    const utilityModel = utilityResolved.value;
     // Only a chat thread compacts, thus only the window of the chat model caps a budget. A model switch probes in the
     // agents route, before the rebuild of the provider.
     await seams.probeContextWindow(conversationModel);
@@ -1103,23 +1098,19 @@ async function bootHarnessRuntimeOnce(
             effort: efforts.conversation,
         };
         const sandboxSelection: AgentSelection = { model: sandboxModel, effort: efforts.sandbox };
-        const utilitySelection: AgentSelection = { model: utilityModel, effort: efforts.utility };
         const conversationInner = innerFor(conversationSelection);
         const sandboxInner = innerFor(sandboxSelection);
-        const utilityInner = innerFor(utilitySelection);
         // Each agent gets its OWN swappable handle even when the inners coincide, so a later switch of one
         // agent re-points only that agent. The handle is the stable reference every
         // consumer captures — the run-engine deps bundles, the conversation agent's sub-agents, and the
         // chat-turn deps — so swapping its inner at the idle transition reaches them all at once.
         const conversationProvider = createSwappableProvider(conversationInner);
         const sandboxProvider = createSwappableProvider(sandboxInner);
-        const utilityProvider = createSwappableProvider(utilityInner);
         const conversationBackend: AgentBackend = {
             provider: conversationProvider,
             model: conversationModel,
         };
         const sandboxBackend: AgentBackend = { provider: sandboxProvider, model: sandboxModel };
-        const utilityBackend: AgentBackend = { provider: utilityProvider, model: utilityModel };
         // Docker resolves to no socket path. For a docker pin the key stays absent, so dockerode keeps its
         // default socket resolution (including any DOCKER_HOST the user relies on).
         const engineOptions: { engineSocketPath?: string } = {};
@@ -1251,7 +1242,6 @@ async function bootHarnessRuntimeOnce(
             // from the sandbox agent's model and the CONFIGURED provider slug below.
             conversation: conversationBackend,
             sandbox: sandboxBackend,
-            utility: utilityBackend,
             // The connection's configured provider slug — the attested fact provenance records,
             // shared across agents, never derived from a model id.
             modelProvider: connection.provider,
@@ -1429,7 +1419,6 @@ async function bootHarnessRuntimeOnce(
                 swappable: {
                     conversation: conversationProvider,
                     sandbox: sandboxProvider,
-                    utility: utilityProvider,
                 },
                 rebuildProvider: buildProvider,
                 swapSandboxEmitters,
@@ -1437,7 +1426,6 @@ async function bootHarnessRuntimeOnce(
                 initialSelections: {
                     conversation: conversationSelection,
                     sandbox: sandboxSelection,
-                    utility: utilitySelection,
                 },
             });
             seams.registerNotificationSweep({ pool: composition.pool, logger });
@@ -1534,7 +1522,6 @@ async function bootHarnessRuntimeOnce(
         const runtime: HarnessRuntime = {
             conversation: conversationBackend,
             sandbox: sandboxBackend,
-            utility: utilityBackend,
             pool,
             askGateway: core.askGateway,
             mcpServerFailures: () => core.mcpServerFailures.all(),

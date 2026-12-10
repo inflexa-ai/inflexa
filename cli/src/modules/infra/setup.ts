@@ -1481,10 +1481,7 @@ async function runDefaultModelSetup(
             );
             return await promptTextOptional("Default chat model (leave blank for Auto)");
         },
-        writeBoth: (modelId) =>
-            writeAgentModel("conversation", modelId)
-                .andThen(() => writeAgentModel("sandbox", modelId))
-                .andThen(() => writeAgentModel("utility", modelId)),
+        writeBoth: (modelId) => writeAgentModel("conversation", modelId).andThen(() => writeAgentModel("sandbox", modelId)),
         warn: (message) => log.warn(message),
     });
     return ok(undefined);
@@ -1492,9 +1489,7 @@ async function runDefaultModelSetup(
 
 /** Persist a model id to every model role — the one write shape every explicit pick shares. */
 function writeBothAgents(modelId: string): Result<void, ConfigError> {
-    return writeAgentModel("conversation", modelId)
-        .andThen(() => writeAgentModel("sandbox", modelId))
-        .andThen(() => writeAgentModel("utility", modelId));
+    return writeAgentModel("conversation", modelId).andThen(() => writeAgentModel("sandbox", modelId));
 }
 
 /**

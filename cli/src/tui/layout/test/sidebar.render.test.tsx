@@ -90,7 +90,7 @@ afterEach(() => {
     // The MODELS section reads the boot store's agentModels cell + the ready-state connection; reset both
     // so one test's seed never bleeds into the next (mirrors __resetSidebarLiveForTest for the live sections).
     __setAgentModelsForTest({
-        current: { conversation: "", sandbox: "", utility: "" },
+        current: { conversation: "", sandbox: "" },
         efforts: null,
         pending: new Map(),
     });
@@ -1027,9 +1027,8 @@ describe("Sidebar MODELS section", () => {
             current: {
                 conversation: "claude-opus-4-8",
                 sandbox: "claude-sonnet-4-5",
-                utility: "claude-sonnet-4-5",
             },
-            efforts: { conversation: "xhigh", sandbox: "medium", utility: "medium" },
+            efforts: { conversation: "xhigh", sandbox: "medium" },
             pending: new Map(),
         });
         const frame = await renderFrame(liveNode(), { width: 44, height: 24 });
@@ -1045,7 +1044,6 @@ describe("Sidebar MODELS section", () => {
             current: {
                 conversation: "claude-opus-4-8",
                 sandbox: "claude-sonnet-4-5",
-                utility: "claude-sonnet-4-5",
             },
             efforts: null,
             pending: new Map([["sandbox", { model: "claude-haiku-4-5", effort: "low" }]]),
@@ -1073,7 +1071,6 @@ describe("Sidebar MODELS connection line", () => {
             current: {
                 conversation: "claude-opus-4-8",
                 sandbox: "claude-sonnet-4-5",
-                utility: "claude-sonnet-4-5",
             },
             efforts: null,
             pending: new Map(),
@@ -1095,7 +1092,6 @@ describe("Sidebar MODELS connection line", () => {
             current: {
                 conversation: "deepseek-chat",
                 sandbox: "deepseek-reasoner",
-                utility: "deepseek-reasoner",
             },
             efforts: null,
             pending: new Map(),

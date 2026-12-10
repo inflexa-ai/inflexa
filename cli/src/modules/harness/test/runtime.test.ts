@@ -75,7 +75,7 @@ function saveConnection(connection: Record<string, unknown>): void {
 }
 
 /** One effort for each role, for a case about which roles share a model: the inner key then turns on the model only. */
-const UNIFORM_EFFORTS: Readonly<Record<AgentName, AgentEffort>> = { conversation: "medium", sandbox: "medium", utility: "medium" };
+const UNIFORM_EFFORTS: Readonly<Record<AgentName, AgentEffort>> = { conversation: "medium", sandbox: "medium" };
 
 /** A cliproxy connection with the given provider and optional agent overrides — for the boot resolution tests. */
 function cliproxyConnection(provider: string, agents: ResolvedModelConnection["agents"] = {}): ResolvedModelConnection {
@@ -342,12 +342,10 @@ describe("bootHarnessRuntime", () => {
         ]);
         // No `models.agents` and a single `harness.model` (claude-test-model): all roles resolve to it.
         // Each role carries its own swappable HANDLE (so a later live switch of one agent re-points only
-        // that agent). Roles on the same model AND effort share ONE inner. The default efforts put
-        // conversation at high and sandbox and utility at medium, thus only those two share.
+        // that agent). Roles on the same model AND effort share ONE inner. The default efforts
+        // differ, thus the roles do not share here.
         expect(runtime.conversation.model).toBe("claude-test-model");
         expect(runtime.sandbox.model).toBe("claude-test-model");
-        expect(runtime.utility.model).toBe("claude-test-model");
-        expect(agentProviderInner(runtime.utility.provider)).toBe(agentProviderInner(runtime.sandbox.provider));
         expect(agentProviderInner(runtime.conversation.provider)).not.toBe(agentProviderInner(runtime.sandbox.provider));
         expect(runtime.triggerDeps.workflow).toBeInstanceOf(Function);
         // The assembled conversation agent + its agent provider are on the handle (the chat turn drives
@@ -459,9 +457,7 @@ describe("bootHarnessRuntime", () => {
         // ONCE and, at one effort, all swappable handles delegate to the resulting id's single provider instance.
         expect(runtime.conversation.model).toBe("claude-from-proxy");
         expect(runtime.sandbox.model).toBe("claude-from-proxy");
-        expect(runtime.utility.model).toBe("claude-from-proxy");
         expect(agentProviderInner(runtime.sandbox.provider)).toBe(agentProviderInner(runtime.conversation.provider));
-        expect(agentProviderInner(runtime.utility.provider)).toBe(agentProviderInner(runtime.conversation.provider));
         expect(calls.filter((c) => c === "resolveModel")).toHaveLength(1);
     });
 
@@ -638,13 +634,13 @@ describe("bootHarnessRuntime", () => {
             connection: directConnection(),
         });
 
-        // No role has an override or harness.model fallback, so one actionable error names all three.
-        expect(result._unsafeUnwrapErr()).toMatchObject({ type: "model_required", agents: ["conversation", "sandbox", "utility"] });
+        // No role has an override or harness.model fallback, so one actionable error names each role.
+        expect(result._unsafeUnwrapErr()).toMatchObject({ type: "model_required", agents: ["conversation", "sandbox"] });
         expect(calls).not.toContain("resolveModel");
         expect(calls).not.toContain("postgres");
     });
 
-    test("direct mode with a per-role override for only one role names both unresolved roles", async () => {
+    test("direct mode with a per-role override for only one role names the unresolved role", async () => {
         const calls: string[] = [];
         const result = await bootHarnessRuntime({
             seams: recordingSeams(calls),
@@ -652,8 +648,8 @@ describe("bootHarnessRuntime", () => {
             connection: directConnection({ agents: { conversation: "deepseek-chat" } }),
         });
 
-        // conversation resolves from its override; sandbox and utility have no fallback.
-        expect(result._unsafeUnwrapErr()).toMatchObject({ type: "model_required", agents: ["sandbox", "utility"] });
+        // conversation resolves from its override; sandbox has no fallback.
+        expect(result._unsafeUnwrapErr()).toMatchObject({ type: "model_required", agents: ["sandbox"] });
         expect(calls).not.toContain("postgres");
     });
 
@@ -663,22 +659,19 @@ describe("bootHarnessRuntime", () => {
             seams: recordingSeams(calls),
             config: testConfig({ model: null }),
             connection: directConnection({
-                agents: { conversation: "deepseek-chat", sandbox: "deepseek-reasoner", utility: "deepseek-utility" },
+                agents: { conversation: "deepseek-chat", sandbox: "deepseek-reasoner" },
             }),
         });
 
         const runtime = result._unsafeUnwrap();
         expect(runtime.conversation.model).toBe("deepseek-chat");
         expect(runtime.sandbox.model).toBe("deepseek-reasoner");
-        expect(runtime.utility.model).toBe("deepseek-utility");
         // Distinct resolved models ⇒ distinct inners over the one connection.
         expect(agentProviderInner(runtime.sandbox.provider)).not.toBe(agentProviderInner(runtime.conversation.provider));
-        expect(agentProviderInner(runtime.utility.provider)).not.toBe(agentProviderInner(runtime.conversation.provider));
-        expect(agentProviderInner(runtime.utility.provider)).not.toBe(agentProviderInner(runtime.sandbox.provider));
         expect(calls).toContain("boot");
     });
 
-    test("per-role resolution order: one override wins while the other two share the harness.model inner", async () => {
+    test("per-role resolution order: one override wins while the other role takes harness.model", async () => {
         const calls: string[] = [];
         // harness.model = claude-test-model is the fallback; only sandbox overrides it. conversation
         // therefore rides the fallback and sandbox rides its own override — the resolution order applied per agent.
@@ -692,9 +685,7 @@ describe("bootHarnessRuntime", () => {
         const runtime = result._unsafeUnwrap();
         expect(runtime.conversation.model).toBe("claude-test-model");
         expect(runtime.sandbox.model).toBe("claude-sonnet-4-5");
-        expect(runtime.utility.model).toBe("claude-test-model");
         expect(agentProviderInner(runtime.sandbox.provider)).not.toBe(agentProviderInner(runtime.conversation.provider));
-        expect(agentProviderInner(runtime.utility.provider)).toBe(agentProviderInner(runtime.conversation.provider));
         // An agent override is trusted like harness.model — the proxy /models is never consulted.
         expect(calls).not.toContain("resolveModel");
     });
@@ -940,7 +931,7 @@ describe("bootHarnessRuntime", () => {
             await bootHarnessRuntime({
                 seams: recordingSeams(calls),
                 config: testConfig(),
-                connection: cliproxyConnection("openai", { conversation: "gpt-5", sandbox: "gpt-5", utility: "gpt-5" }),
+                connection: cliproxyConnection("openai", { conversation: "gpt-5", sandbox: "gpt-5" }),
             })
         )._unsafeUnwrap();
 
