@@ -21,6 +21,13 @@ describe("the connector metadata", () => {
         }
     });
 
+    it("gives each connector a name for a person, and no two connectors the same name", () => {
+        const names = CONNECTOR_METADATA.map((connector) => connector.name);
+        expect(names.filter((name) => name.trim() === "")).toEqual([]);
+        expect(new Set(names).size).toBe(names.length);
+        expect(CONNECTOR_METADATA.find((connector) => connector.id === "chembl")?.name).toBe("ChEMBL");
+    });
+
     it("imports no module at runtime, thus a browser loads it", () => {
         const source = readFileSync(new URL("../connectors.ts", import.meta.url), "utf8");
         expect(source.split("\n").filter((line) => line.startsWith("import ") && !line.startsWith("import type "))).toEqual([]);

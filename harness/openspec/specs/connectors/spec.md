@@ -107,7 +107,12 @@ The default connectors of each built-in agent MUST give it the outside-service t
 
 ### Requirement: Each connector carries its presentation metadata
 
-Each connector MUST carry a website link, a docs link, and an optional link where a person gets a key. It MUST carry a short list of what an agent can do with it.
+Each connector MUST carry a name for a person, a website link, a docs link, and an optional link where a person gets a key. No two connectors have the same name. It MUST carry a short list of what an agent can do with it.
+
+#### Scenario: A client shows the name of a connector
+
+- **WHEN** a host reads the metadata of the `chembl` connector
+- **THEN** its name is `ChEMBL`, not its id
 
 #### Scenario: The github slot reads a token
 

@@ -33,6 +33,8 @@ export type ConnectorLinks = {
 
 export type ConnectorMetadata = {
     readonly id: string;
+    /** The name of the connector for a person. */
+    readonly name: string;
     readonly category: ConnectorCategory;
     readonly description: string;
     /** The outside service that the planner reads as a live lookup, or `null` for a service that holds no data. */
@@ -60,6 +62,7 @@ const AMASS_LINKS: ConnectorLinks = {
 export const CONNECTOR_METADATA: readonly ConnectorMetadata[] = [
     {
         id: "pubmed",
+        name: "PubMed",
         category: "literature",
         description: "PubMed literature: search, article details and full text.",
         liveSource: "PubMed",
@@ -69,6 +72,7 @@ export const CONNECTOR_METADATA: readonly ConnectorMetadata[] = [
     },
     {
         id: "citations",
+        name: "Citation check",
         category: "literature",
         description: "Verification of one citation against Crossref, PubMed, arXiv and Semantic Scholar.",
         liveSource: "Crossref, PubMed, arXiv, and Semantic Scholar",
@@ -78,6 +82,7 @@ export const CONNECTOR_METADATA: readonly ConnectorMetadata[] = [
     },
     {
         id: "semantic-scholar",
+        name: "Semantic Scholar",
         category: "literature",
         description: "Semantic Scholar: papers and the citation graph across fields.",
         liveSource: "Semantic Scholar",
@@ -91,6 +96,7 @@ export const CONNECTOR_METADATA: readonly ConnectorMetadata[] = [
     },
     {
         id: "arxiv",
+        name: "arXiv",
         category: "literature",
         description: "arXiv preprints.",
         liveSource: "arXiv",
@@ -100,6 +106,7 @@ export const CONNECTOR_METADATA: readonly ConnectorMetadata[] = [
     },
     {
         id: "github",
+        name: "GitHub",
         category: "code-and-docs",
         description: "GitHub repository search for published pipelines and code, and a copy of a repository into the analysis.",
         liveSource: "GitHub",
@@ -109,6 +116,7 @@ export const CONNECTOR_METADATA: readonly ConnectorMetadata[] = [
     },
     {
         id: "context7",
+        name: "Context7",
         category: "code-and-docs",
         description: "Context7: the documentation of a software library.",
         liveSource: null,
@@ -118,6 +126,7 @@ export const CONNECTOR_METADATA: readonly ConnectorMetadata[] = [
     },
     {
         id: "web-search",
+        name: "Web search",
         category: "web",
         description: "Web search through a SearXNG instance.",
         liveSource: null,
@@ -127,6 +136,7 @@ export const CONNECTOR_METADATA: readonly ConnectorMetadata[] = [
     },
     {
         id: "web-fetch",
+        name: "Web fetch",
         category: "web",
         description: "A guarded fetch of one public web page.",
         liveSource: null,
@@ -136,6 +146,7 @@ export const CONNECTOR_METADATA: readonly ConnectorMetadata[] = [
     },
     {
         id: "knowledge",
+        name: "Inflexa knowledge",
         category: "knowledge",
         description: "The Inflexa knowledge plane: tested procedures and script templates.",
         liveSource: null,
@@ -145,6 +156,7 @@ export const CONNECTOR_METADATA: readonly ConnectorMetadata[] = [
     },
     {
         id: "gene-search",
+        name: "Gene search",
         category: "genes-and-proteins",
         description: "Gene identifiers from Ensembl and NCBI Gene.",
         liveSource: "Ensembl and NCBI Gene",
@@ -154,6 +166,7 @@ export const CONNECTOR_METADATA: readonly ConnectorMetadata[] = [
     },
     {
         id: "protein-search",
+        name: "UniProt",
         category: "genes-and-proteins",
         description: "UniProt protein entries.",
         liveSource: "UniProt",
@@ -163,6 +176,7 @@ export const CONNECTOR_METADATA: readonly ConnectorMetadata[] = [
     },
     {
         id: "mygene",
+        name: "MyGene.info",
         category: "genes-and-proteins",
         description: "MyGene.info: the mapping across the symbol, Entrez, Ensembl and UniProt identifier spaces.",
         liveSource: "MyGene.info",
@@ -172,6 +186,7 @@ export const CONNECTOR_METADATA: readonly ConnectorMetadata[] = [
     },
     {
         id: "annotations",
+        name: "Gene annotations",
         category: "genes-and-proteins",
         description: "Functional annotation from GO, KEGG and Reactome.",
         liveSource: "GO, KEGG, and Reactome annotation",
@@ -181,6 +196,7 @@ export const CONNECTOR_METADATA: readonly ConnectorMetadata[] = [
     },
     {
         id: "string",
+        name: "STRING",
         category: "genes-and-proteins",
         description: "STRING protein interaction networks and enrichment.",
         liveSource: "STRING",
@@ -190,6 +206,7 @@ export const CONNECTOR_METADATA: readonly ConnectorMetadata[] = [
     },
     {
         id: "humanbase",
+        name: "HumanBase",
         category: "genes-and-proteins",
         description: "HumanBase tissue- and process-specific functional networks.",
         liveSource: "HumanBase tissue networks",
@@ -199,6 +216,7 @@ export const CONNECTOR_METADATA: readonly ConnectorMetadata[] = [
     },
     {
         id: "alphafold",
+        name: "AlphaFold DB",
         category: "genes-and-proteins",
         description: "AlphaFold DB structure predictions.",
         liveSource: "AlphaFold DB",
@@ -208,6 +226,7 @@ export const CONNECTOR_METADATA: readonly ConnectorMetadata[] = [
     },
     {
         id: "interpro",
+        name: "InterPro",
         category: "genes-and-proteins",
         description: "InterPro domains of a protein, with their residue ranges.",
         liveSource: "InterPro",
@@ -217,6 +236,7 @@ export const CONNECTOR_METADATA: readonly ConnectorMetadata[] = [
     },
     {
         id: "gnomad",
+        name: "gnomAD",
         category: "variants-and-disease",
         description: "gnomAD population allele frequencies of short variants.",
         liveSource: "gnomAD",
@@ -226,6 +246,7 @@ export const CONNECTOR_METADATA: readonly ConnectorMetadata[] = [
     },
     {
         id: "geo",
+        name: "GEO",
         category: "datasets",
         description: "NCBI GEO gene-expression datasets.",
         liveSource: "GEO",
@@ -235,6 +256,7 @@ export const CONNECTOR_METADATA: readonly ConnectorMetadata[] = [
     },
     {
         id: "chembl",
+        name: "ChEMBL",
         category: "chemistry-and-drugs",
         description: "ChEMBL compounds, mechanisms, bioactivity and targets.",
         liveSource: "ChEMBL",
@@ -244,6 +266,7 @@ export const CONNECTOR_METADATA: readonly ConnectorMetadata[] = [
     },
     {
         id: "pubchem",
+        name: "PubChem",
         category: "chemistry-and-drugs",
         description: "PubChem compounds, cross-references and assays.",
         liveSource: "PubChem",
@@ -253,6 +276,7 @@ export const CONNECTOR_METADATA: readonly ConnectorMetadata[] = [
     },
     {
         id: "opentargets",
+        name: "Open Targets",
         category: "targets-and-safety",
         description: "Open Targets target assessment.",
         liveSource: "Open Targets",
@@ -262,6 +286,7 @@ export const CONNECTOR_METADATA: readonly ConnectorMetadata[] = [
     },
     {
         id: "target-safety",
+        name: "Target safety",
         category: "targets-and-safety",
         description: "Target-level safety: a curated panel and the liabilities of Open Targets.",
         liveSource: "a curated target safety panel",
@@ -271,6 +296,7 @@ export const CONNECTOR_METADATA: readonly ConnectorMetadata[] = [
     },
     {
         id: "preclinical",
+        name: "Preclinical models",
         category: "targets-and-safety",
         description: "Bgee baseline expression and IMPC mouse knockouts.",
         liveSource: "Bgee expression and IMPC knockouts",
@@ -280,6 +306,7 @@ export const CONNECTOR_METADATA: readonly ConnectorMetadata[] = [
     },
     {
         id: "faers",
+        name: "FAERS",
         category: "targets-and-safety",
         description: "FDA adverse event reports (FAERS).",
         liveSource: "FAERS",
@@ -289,6 +316,7 @@ export const CONNECTOR_METADATA: readonly ConnectorMetadata[] = [
     },
     {
         id: "clinical-trials",
+        name: "ClinicalTrials.gov",
         category: "clinical-and-regulatory",
         description: "ClinicalTrials.gov studies.",
         liveSource: "ClinicalTrials.gov",
@@ -298,6 +326,7 @@ export const CONNECTOR_METADATA: readonly ConnectorMetadata[] = [
     },
     {
         id: "gene-disease-evidence",
+        name: "Gene–disease evidence",
         category: "variants-and-disease",
         description: "Gene–disease evidence from the GWAS Catalog, DisGeNET, ClinVar and cBioPortal.",
         liveSource: "GWAS Catalog, DisGeNET, and ClinVar",
@@ -307,6 +336,7 @@ export const CONNECTOR_METADATA: readonly ConnectorMetadata[] = [
     },
     {
         id: "drug-gene-interactions",
+        name: "Drug–gene interactions",
         category: "chemistry-and-drugs",
         description: "Drug–gene interactions from DGIdb, DrugBank and PharmGKB.",
         liveSource: "DGIdb, DrugBank, and PharmGKB",
@@ -316,6 +346,7 @@ export const CONNECTOR_METADATA: readonly ConnectorMetadata[] = [
     },
     {
         id: "comptox",
+        name: "EPA CompTox",
         category: "chemistry-and-drugs",
         description: "EPA CompTox toxicology, hazard, chemical and exposure data.",
         liveSource: "EPA CompTox",
@@ -329,6 +360,7 @@ export const CONNECTOR_METADATA: readonly ConnectorMetadata[] = [
     },
     {
         id: "regulatory-approvals",
+        name: "Regulatory approvals",
         category: "clinical-and-regulatory",
         description: "FDA and EMA authorizations with their label text (Amass).",
         liveSource: "FDA and EMA approvals",
@@ -338,6 +370,7 @@ export const CONNECTOR_METADATA: readonly ConnectorMetadata[] = [
     },
     {
         id: "patents",
+        name: "Patents",
         category: "clinical-and-regulatory",
         description: "Patents (Amass).",
         liveSource: null,
