@@ -367,7 +367,7 @@ The table holds conversation data, the same as `messages`: the text of a tool re
 
 A migration MUST NOT change after a release. A schema change MUST be a new migration, with a name that sorts after each existing name. A step that keeps data is the one exception to these rules, as this requirement describes below. The migrator MUST refuse a pending name that sorts before an applied name.
 
-Each migration MUST set `lock_timeout` to 5 s for its transaction. Thus a statement that waits for a lock fails after 5 s, and it holds up the queries of the other sessions for 5 s at most.
+Each migration MUST set `lock_timeout` to 5 s for its transaction. Thus a statement that waits for a lock fails after 5 s, and it holds up the queries of the other sessions for 5 s at most. A migration MAY set a shorter `lock_timeout` for a statement that waits while its transaction holds the lock of a different table. That timeout MUST be greater than `deadlock_timeout`, because Postgres cancels an autovacuum that blocks the statement only at the deadlock check. The migration `20261210120000_give_each_artifact_an_owner_and_record_the_time_of_a_version` sets 2 s for the change of `cortex_report_versions`, which waits while the transaction holds `cortex_artifacts`.
 
 The first migration, `20260927120000_baseline`, MUST hold only idempotent statements. Thus it applies to an empty database and to a database that an earlier harness made with its DDL at each start.
 
@@ -425,3 +425,11 @@ The released migration `20261029120000_reference_the_run_mandate` has such a ste
 - **AND** the `cortex_runs` of that schema holds no `mandate_id`
 - **WHEN** `initCortexState(pool)` runs against that schema
 - **THEN** `cortex_runs` of that schema holds `mandate_id`
+
+#### Scenario: A wait that holds the lock of a different table ends sooner
+
+- **GIVEN** the pending migration `20261210120000_give_each_artifact_an_owner_and_record_the_time_of_a_version`
+- **AND** a different session holds an open transaction that read `cortex_report_versions`
+- **WHEN** `initCortexState(pool)` runs
+- **THEN** it fails with a lock timeout after 2 s, and no column of `cortex_artifacts` changes
+- **AND** the timeout of that statement is greater than `deadlock_timeout`
