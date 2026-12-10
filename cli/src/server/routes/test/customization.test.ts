@@ -379,6 +379,46 @@ describe("the file routes of agents and skills", () => {
         expect(readFileSync(path, "utf8")).toContain("The prompt.");
     });
 
+    test("a PATCH with a refused field changes nothing — `enabled` with a prompt above the limit, or with an unknown skill, is 400, and the agent stays on", async () => {
+        const original = "---\nname: mine\ndescription: Mine.\n---\nThe prompt.\n";
+        const path = writeAgentFile(fixture, "mine", original);
+
+        const prompt = await send("PATCH", "/catalog/agents/mine", { enabled: false, prompt: "x".repeat(PROMPT_FILE_LIMIT) });
+        expect(prompt.status).toBe(400);
+        expect(await errorBody(prompt)).toEqual({
+            error: "validation_error",
+            message: `The file of the agent "mine" must be at most ${String(PROMPT_FILE_LIMIT)} bytes.`,
+        });
+        const attach = await send("PATCH", "/catalog/agents/mine", { enabled: false, description: "Lipids.", attach: { kind: "skill", name: "no-such" } });
+        expect(attach.status).toBe(400);
+        expect(await errorBody(attach)).toEqual({ error: "validation_error", message: 'No skill "no-such".' });
+
+        expect(fixture.config.agents).toBeUndefined();
+        expect(await jsonBody(send("GET", "/catalog/agents/mine"))).toMatchObject({ id: "mine", enabled: true });
+        expect(readFileSync(path, "utf8")).toBe(original);
+    });
+
+    test("a PATCH that attaches to a draft whose frontmatter does not parse is 400, and the draft and `enabled` do not change", async () => {
+        const original = "---\nname: [mine\n---\nThe prompt.\n";
+        const path = writeAgentFile(fixture, "mine", original);
+
+        for (const body of [
+            { enabled: false, attach: { kind: "connector", name: "pubmed" } },
+            { prompt: "A new prompt.", attach: { kind: "connector", name: "pubmed" } },
+            { enabled: false, detach: { kind: "connector", name: "pubmed" } },
+        ]) {
+            const response = await send("PATCH", "/catalog/agents/mine", body);
+            expect(response.status).toBe(400);
+            expect(await errorBody(response)).toEqual({
+                error: "validation_error",
+                message: `The frontmatter of ${path} does not parse. Correct the file in a text editor first.`,
+            });
+        }
+
+        expect(fixture.config.agents).toBeUndefined();
+        expect(readFileSync(path, "utf8")).toBe(original);
+    });
+
     test("an edit of the description alone keeps an agent file above the limit", async () => {
         const prompt = "x".repeat(PROMPT_FILE_LIMIT);
         const path = writeAgentFile(fixture, "mine", `---\nname: mine\ndescription: Mine.\n---\n\n${prompt}\n`);

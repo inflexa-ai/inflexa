@@ -725,7 +725,8 @@ describe("a settings change during a setup step", () => {
     });
 });
 
-// The boot reads the engine selection and the Postgres settings: a change of either one during the boot would split it.
+// The boot reads the engine selection, the Postgres settings, the embedding backend, and the model of each agent: a change
+// of one of them during the boot would not reach the boot, or would split it.
 describe("a settings change while the server boots", () => {
     const IDENTITY = { version: "0.0.0-test", apiVersion: API_VERSION, startedAt: "2026-12-10T08:00:00.000Z" } as const;
     const STARTING: ServerBootState = { ...IDENTITY, phase: "starting", boot: { attemptStartedAt: IDENTITY.startedAt, step: null, done: [] } };
@@ -738,9 +739,12 @@ describe("a settings change while the server boots", () => {
         failedStep: "container_engine",
     };
     const READY: ServerBootState = { ...IDENTITY, phase: "ready", connection: { provider: "anthropic", mode: "cliproxy", model: "m" } };
-    const BOOTING = { error: "conflict" as const, message: "The server boots: it reads the engine and the Postgres settings. Try again when the boot ends." };
+    const BOOTING = {
+        error: "conflict" as const,
+        message: "The engine, the Postgres, and the embedding settings cannot change while the server boots. Try again when the boot ends.",
+    };
 
-    test("scenario: an engine change while the server boots — `runtime` or `postgres` answers 409 `conflict`, and the config does not change", async () => {
+    test("scenario: a change of a setting that the boot reads, while the server boots — `runtime`, `postgres`, or `embedding` answers 409 `conflict`, and the config does not change", async () => {
         const before = readFileSync(env.configPath, "utf8");
         const boot = heldBoot<unknown>(STARTING);
         const routes = routesWith({}, boot.boot);
@@ -749,7 +753,8 @@ describe("a settings change while the server boots", () => {
             { runtime: "podman" },
             { runtime: null },
             { postgres: POSTGRES },
-            { runtime: "podman", telemetry: true, embedding: { mode: "off" } },
+            { embedding: { mode: "off" } },
+            { telemetry: true, embedding: { mode: "api-key", apiKey: "sk-1", baseURL: "https://embeddings.example.com/v1" } },
         ]) {
             const response = await routes.request("/settings", json("PATCH", body));
             expect(response.status).toBe(409);
@@ -760,7 +765,7 @@ describe("a settings change while the server boots", () => {
         expect(boot.starts()).toBe(0);
     });
 
-    test("scenario: a boot that starts during the host lookup refuses the engine change with 409", async () => {
+    test("scenario: a boot that starts during the host lookup refuses the change with 409", async () => {
         let state: ServerBootState = WAITING;
         const boot: Pick<ServerBoot<unknown>, "start" | "state"> = { state: () => state, start: () => Promise.resolve() };
         const checkHost = (): Promise<Result<void, HostRefusal>> => {
@@ -770,13 +775,44 @@ describe("a settings change while the server boots", () => {
 
         const response = await routesWith({ checkHost }, boot).request(
             "/settings",
-            json("PATCH", { runtime: "podman", embedding: { mode: "api-key", apiKey: "sk-1", baseURL: "https://embeddings.example.com/v1" } }),
+            json("PATCH", { embedding: { mode: "api-key", apiKey: "sk-1", baseURL: "https://embeddings.example.com/v1" } }),
         );
 
         expect(response.status).toBe(409);
         expect(await errorBody(response)).toEqual(BOOTING);
-        expect(persistedConfig()["runtime"]).toBeUndefined();
         expect(persistedConfig()["embedding"]).toBeUndefined();
+    });
+
+    const AGENTS_BOOTING = {
+        error: "conflict" as const,
+        message: "The model of an agent cannot change while the server boots. Try again when the boot ends.",
+    };
+
+    test("scenario: an agent model change while the server boots — PUT /agents/:role answers 409 `conflict`, and the config does not change", async () => {
+        const before = readFileSync(env.configPath, "utf8");
+        const response = await routesWith({ validateModel: () => Promise.resolve("served") }, heldBoot<unknown>(STARTING).boot).request(
+            "/agents/sandbox",
+            json("PUT", { model: "claude-haiku-4-5", effort: "low" }),
+        );
+
+        expect(response.status).toBe(409);
+        expect(await errorBody(response)).toEqual(AGENTS_BOOTING);
+        expect(readFileSync(env.configPath, "utf8")).toBe(before);
+    });
+
+    test("scenario: a boot that starts during the model check refuses the agent model change with 409", async () => {
+        let state: ServerBootState = WAITING;
+        const boot: Pick<ServerBoot<unknown>, "start" | "state"> = { state: () => state, start: () => Promise.resolve() };
+        const validateModel = (): Promise<"served"> => {
+            state = STARTING;
+            return Promise.resolve("served");
+        };
+
+        const response = await routesWith({ validateModel }, boot).request("/agents/sandbox", json("PUT", { model: "claude-haiku-4-5", effort: "low" }));
+
+        expect(response.status).toBe(409);
+        expect(await errorBody(response)).toEqual(AGENTS_BOOTING);
+        expect(persistedConfig()["models"]).toBeUndefined();
     });
 
     test("scenario: telemetry while the server boots — `telemetry` answers 200 and is saved", async () => {

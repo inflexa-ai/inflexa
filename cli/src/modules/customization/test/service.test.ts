@@ -105,7 +105,7 @@ describe("attach and detach", () => {
     test("an attach to a built-in agent writes only the difference from the defaults", async () => {
         writeSkill(fixture.userSkillsDir, "lab-protocols");
 
-        await awaitOk(service.attach("analyst", "skill", "lab-protocols"));
+        await awaitOk(service.patchAgent("analyst", { attach: { kind: "skill", name: "lab-protocols" } }));
 
         expect(fixture.config.agents).toEqual({ analyst: { add: { skills: ["lab-protocols"] } } });
     });
@@ -113,25 +113,37 @@ describe("attach and detach", () => {
     test("a server that asks approval attaches to the chat agent, and an agent that no person answers refuses it", async () => {
         fixture.config = { ...fixture.config, mcp: { lims: { ...LIMS, approval: "always" } } };
 
-        await awaitOk(service.attach("inflexa", "mcp", "lims"));
+        await awaitOk(service.patchAgent("inflexa", { attach: { kind: "mcp", name: "lims" } }));
 
-        expect((await service.attach("analyst", "mcp", "lims"))._unsafeUnwrapErr()).toEqual({ type: "approval_needs_a_person", id: "analyst", name: "lims" });
-        expect((await service.attach("planner", "mcp", "lims"))._unsafeUnwrapErr()).toEqual({ type: "approval_needs_a_person", id: "planner", name: "lims" });
+        expect((await service.patchAgent("analyst", { attach: { kind: "mcp", name: "lims" } }))._unsafeUnwrapErr()).toEqual({
+            type: "approval_needs_a_person",
+            id: "analyst",
+            name: "lims",
+        });
+        expect((await service.patchAgent("planner", { attach: { kind: "mcp", name: "lims" } }))._unsafeUnwrapErr()).toEqual({
+            type: "approval_needs_a_person",
+            id: "planner",
+            name: "lims",
+        });
         expect(fixture.config.agents).toEqual({ inflexa: { add: { mcp: ["lims"] } } });
     });
 
     test("a detach of a default writes `remove`, and an attach of it again clears the entry", async () => {
-        const detached = await awaitOk(service.detach("analyst", "skill", "single-cell"));
+        const detached = await awaitOk(service.patchAgent("analyst", { detach: { kind: "skill", name: "single-cell" } }));
         expect(fixture.config.agents).toEqual({ analyst: { remove: { skills: ["single-cell"] } } });
         expect(detached.attachments.skills).not.toContain("single-cell");
 
-        await awaitOk(service.attach("analyst", "skill", "single-cell"));
+        await awaitOk(service.patchAgent("analyst", { attach: { kind: "skill", name: "single-cell" } }));
         expect(fixture.config.agents).toBeUndefined();
     });
 
     test("an attach of an unknown reference is refused", async () => {
-        expect((await service.attach("analyst", "mcp", "lims"))._unsafeUnwrapErr()).toEqual({ type: "unknown_reference", kind: "mcp", name: "lims" });
-        expect((await service.attach("analyst", "connector", "no-such"))._unsafeUnwrapErr()).toEqual({
+        expect((await service.patchAgent("analyst", { attach: { kind: "mcp", name: "lims" } }))._unsafeUnwrapErr()).toEqual({
+            type: "unknown_reference",
+            kind: "mcp",
+            name: "lims",
+        });
+        expect((await service.patchAgent("analyst", { attach: { kind: "connector", name: "no-such" } }))._unsafeUnwrapErr()).toEqual({
             type: "unknown_reference",
             kind: "connector",
             name: "no-such",
@@ -146,29 +158,29 @@ describe("attach and detach", () => {
             "---\nname: lipid-analyst\ndescription: Lipids.\nmodel: opus\nconnectors: [pubmed]\n---\nThe prompt.\n",
         );
 
-        const agent = await awaitOk(service.attach("lipid-analyst", "mcp", "lims"));
+        const agent = await awaitOk(service.patchAgent("lipid-analyst", { attach: { kind: "mcp", name: "lims" } }));
 
         expect(frontmatterOf(path)).toEqual({ name: "lipid-analyst", description: "Lipids.", model: "opus", connectors: ["pubmed"], mcpServers: ["lims"] });
         expect(readFileSync(path, "utf8").endsWith("\n\nThe prompt.\n")).toBe(true);
         expect(agent.attachments.mcp).toEqual(["lims"]);
 
-        await awaitOk(service.detach("lipid-analyst", "connector", "pubmed"));
+        await awaitOk(service.patchAgent("lipid-analyst", { detach: { kind: "connector", name: "pubmed" } }));
         expect(frontmatterOf(path)).toMatchObject({ connectors: [] });
     });
 });
 
 describe("enable and disable", () => {
     test("an agent that must stay on cannot be turned off", async () => {
-        expect((await service.setAgentEnabled("analyst", false))._unsafeUnwrapErr()).toEqual({ type: "cannot_disable", id: "analyst" });
+        expect((await service.patchAgent("analyst", { enabled: false }))._unsafeUnwrapErr()).toEqual({ type: "cannot_disable", id: "analyst" });
         expect(fixture.config.agents).toBeUndefined();
     });
 
     test("a built-in agent that can be off is turned off and on again", async () => {
-        const off = await awaitOk(service.setAgentEnabled("drug-analyst", false));
+        const off = await awaitOk(service.patchAgent("drug-analyst", { enabled: false }));
         expect(off.enabled).toBe(false);
         expect(fixture.config.agents).toEqual({ "drug-analyst": { enabled: false } });
 
-        const on = await awaitOk(service.setAgentEnabled("drug-analyst", true));
+        const on = await awaitOk(service.patchAgent("drug-analyst", { enabled: true }));
         expect(on.enabled).toBe(true);
         expect(fixture.config.agents).toBeUndefined();
     });
@@ -176,7 +188,7 @@ describe("enable and disable", () => {
     test("a custom agent is turned off in the config", async () => {
         writeAgentFile(fixture, "mine", "---\nname: mine\ndescription: Mine.\n---\nThe prompt.\n");
 
-        expect((await awaitOk(service.setAgentEnabled("mine", false))).enabled).toBe(false);
+        expect((await awaitOk(service.patchAgent("mine", { enabled: false }))).enabled).toBe(false);
         expect(fixture.config.agents).toEqual({ mine: { enabled: false } });
     });
 });
@@ -231,7 +243,7 @@ describe("the creator skills", () => {
         expect(chat.attachments.skills).toContain("template-creator");
         expect(chat.gaps).toEqual([]);
 
-        const detached = await awaitOk(service.detach("inflexa", "skill", "skill-creator"));
+        const detached = await awaitOk(service.patchAgent("inflexa", { detach: { kind: "skill", name: "skill-creator" } }));
         expect(detached.attachments.skills).not.toContain("skill-creator");
         expect(detached.change?.remove.skills).toEqual(["skill-creator"]);
     });
@@ -608,18 +620,18 @@ describe("roles", () => {
     test("the prompt of a custom agent is rewritten in its file, and the frontmatter stays", async () => {
         await awaitOk(service.cloneAgent("planner", "lab-planner"));
 
-        const agent = await awaitOk(service.editAgent("lab-planner", { prompt: "You plan the assays of the lab." }));
+        const agent = await awaitOk(service.patchAgent("lab-planner", { edit: { prompt: "You plan the assays of the lab." } }));
 
         expect(agent.prompt).toBe("You plan the assays of the lab.");
         expect(readFileSync(join(fixture.agentsDir, "lab-planner.md"), "utf8")).toContain("role: planner");
-        expect((await service.editAgent("planner", { prompt: "x" }))._unsafeUnwrapErr()).toEqual({ type: "builtin_agent", id: "planner" });
+        expect((await service.patchAgent("planner", { edit: { prompt: "x" } }))._unsafeUnwrapErr()).toEqual({ type: "builtin_agent", id: "planner" });
     });
 
     test("the description of a custom agent changes in its frontmatter, and the prompt and the attachments stay", async () => {
         await awaitOk(service.cloneAgent("analyst", "lipid-analyst"));
         const before = await awaitOk(service.showAgent("lipid-analyst"));
 
-        const agent = await awaitOk(service.editAgent("lipid-analyst", { description: "Lipidomics: lipid identification and quantification." }));
+        const agent = await awaitOk(service.patchAgent("lipid-analyst", { edit: { description: "Lipidomics: lipid identification and quantification." } }));
 
         expect(agent).toMatchObject({
             description: "Lipidomics: lipid identification and quantification.",
@@ -904,16 +916,16 @@ describe("edits through the workspace", () => {
         writeFileSync(join(workspace, "prompts", "huge.md"), "x".repeat(PROMPT_FILE_LIMIT + 1));
         await awaitOk(service.cloneAgent("inflexa", "inflexa-sketch"));
 
-        const agent = await awaitOk(service.editAgent("inflexa-sketch", { promptPath: "prompts/sketch.md", analysis: "lab" }));
+        const agent = await awaitOk(service.patchAgent("inflexa-sketch", { edit: { promptPath: "prompts/sketch.md", analysis: "lab" } }));
 
         expect(agent.prompt).toBe("You draw the approach first.");
-        expect((await service.editAgent("inflexa-sketch", { promptPath: "prompts/linked.md", analysis: "lab" }))._unsafeUnwrapErr()).toMatchObject({
+        expect((await service.patchAgent("inflexa-sketch", { edit: { promptPath: "prompts/linked.md", analysis: "lab" } }))._unsafeUnwrapErr()).toMatchObject({
             type: "linked_entry",
         });
-        expect((await service.editAgent("inflexa-sketch", { promptPath: "prompts/huge.md", analysis: "lab" }))._unsafeUnwrapErr()).toMatchObject({
+        expect((await service.patchAgent("inflexa-sketch", { edit: { promptPath: "prompts/huge.md", analysis: "lab" } }))._unsafeUnwrapErr()).toMatchObject({
             type: "prompt_file_too_large",
         });
-        expect((await service.editAgent("inflexa", { promptPath: "prompts/sketch.md", analysis: "lab" }))._unsafeUnwrapErr()).toEqual({
+        expect((await service.patchAgent("inflexa", { edit: { promptPath: "prompts/sketch.md", analysis: "lab" } }))._unsafeUnwrapErr()).toEqual({
             type: "builtin_agent",
             id: "inflexa",
         });

@@ -52,6 +52,7 @@ import type {
     AgentFileView,
     AgentGapView,
     AgentList,
+    AttachmentChange,
     AttachmentKind,
     AttachmentsView,
     ConnectorView,
@@ -409,11 +410,11 @@ export type CustomizationService = {
     readonly readAgentFile: (id: string) => ResultAsync<AgentFileView, CustomizationError>;
     /** Write the whole file of a custom agent, or make the file for a new id. A file that does not resolve stays a draft. */
     readonly writeAgentFile: (id: string, content: string) => ResultAsync<AgentDetail, CustomizationError>;
-    readonly setAgentEnabled: (id: string, enabled: boolean) => ResultAsync<AgentDetail, CustomizationError>;
-    /** Replace the description or the prompt body of a custom agent in its file. A built-in agent is read-only. */
-    readonly editAgent: (id: string, edit: AgentEdit) => ResultAsync<AgentDetail, CustomizationError>;
-    readonly attach: (id: string, kind: AttachmentKind, name: string) => ResultAsync<AgentDetail, CustomizationError>;
-    readonly detach: (id: string, kind: AttachmentKind, name: string) => ResultAsync<AgentDetail, CustomizationError>;
+    /**
+     * Change an agent: each part of `patch` passes its checks before the first write, thus a refused part changes nothing.
+     * The writes apply in the order `enabled`, `edit`, `attach`, `detach`.
+     */
+    readonly patchAgent: (id: string, patch: AgentPatch) => ResultAsync<AgentDetail, CustomizationError>;
     readonly removeAgent: (id: string) => ResultAsync<void, CustomizationError>;
     readonly listSkills: () => ResultAsync<SkillList, CustomizationError>;
     readonly showSkill: (name: string) => ResultAsync<SkillDetail, CustomizationError>;
@@ -779,6 +780,14 @@ export type AgentEdit = {
     /** A file that holds the new prompt body. With `analysis`, a relative path reads inside its workspace. */
     readonly promptPath?: string;
     readonly analysis?: string;
+};
+
+/** A change of an agent. `edit` applies to a custom agent only: a built-in agent is read-only. */
+export type AgentPatch = {
+    readonly enabled?: boolean;
+    readonly edit?: AgentEdit;
+    readonly attach?: AttachmentChange;
+    readonly detach?: AttachmentChange;
 };
 
 /** The largest prompt file that `agent set --prompt-file` reads. A prompt body is text of some pages. */
@@ -1156,35 +1165,78 @@ export function createCustomizationService(opts: CustomizationOpts): Customizati
             return writeFileResult(file.path, `---\n${yaml}\n---\n\n${split.body}\n`, "write the agent file");
         });
 
-    const changeAttachmentOf = (id: string, kind: AttachmentKind, name: string, attach: boolean): ResultAsync<AgentDetail, CustomizationError> =>
-        loadAgents()
-            .andThen((state) =>
-                ResultAsync.fromSafePromise(attach ? knownReference(state.config, state.catalog, kind, name) : Promise.resolve(true)).andThen(
-                    (known): Result<void, CustomizationError> => {
-                        if (!known) return err({ type: "unknown_reference", kind, name });
-                        const builtin = BUILTIN_AGENTS.find((agent) => agent.id === id);
-                        if (attach && kind === "mcp") {
-                            const entry = mcpEntryOf(state.config, name);
-                            const role = builtin?.role ?? state.files.find((candidate) => candidate.id === id)?.definition?.role ?? "executor";
-                            if (entry.isOk() && entry.value.approval === "always" && !canAnswerApproval(role))
-                                return err({ type: "approval_needs_a_person", id, name });
-                        }
-                        if (builtin !== undefined) {
-                            // Read the config again just before the write: the check above awaited, and a different
-                            // request can have written the config in that time.
-                            const readConfig = readConfigForChange();
-                            if (readConfig.isErr()) return err(readConfig.error);
-                            const config = readConfig.value;
-                            const change = changeAttachment(config.agents?.[id] ?? {}, attachmentsView(builtin.defaults), KEY_OF[kind], name, attach);
-                            return writeConfigChange(withAgentChange(config, id, change));
-                        }
-                        const file = state.files.find((candidate) => candidate.id === id);
-                        if (file === undefined) return err({ type: "unknown_agent", id });
-                        return rewriteFileList(file, kind, name, attach);
-                    },
+    /** The write of a change whose checks passed. */
+    type AgentWrite = () => Result<void, CustomizationError>;
+
+    const enabledWrite = (state: AgentState, id: string, enabled: boolean): Result<AgentWrite, CustomizationError> => {
+        const builtin = BUILTIN_AGENTS.find((agent) => agent.id === id);
+        if (builtin !== undefined && !enabled && !builtin.canDisable) return err({ type: "cannot_disable", id });
+        if (builtin === undefined && !state.files.some((file) => file.id === id)) return err({ type: "unknown_agent", id });
+        return ok(() =>
+            readConfigForChange().andThen((config) =>
+                writeConfigChange(withAgentChange(config, id, { ...config.agents?.[id], enabled: enabled ? undefined : false })),
+            ),
+        );
+    };
+
+    const editWrite = (state: AgentState, id: string, edit: AgentEdit, prompt: string | undefined): Result<AgentWrite, CustomizationError> => {
+        if (BUILTIN_AGENTS.some((agent) => agent.id === id)) return err({ type: "builtin_agent", id });
+        const file = state.files.find((candidate) => candidate.id === id);
+        if (file === undefined) return err({ type: "unknown_agent", id });
+        return readFileResult(file.path, "read the agent file").andThen((text): Result<AgentWrite, CustomizationError> => {
+            const split = splitFrontmatter(text);
+            if (split === null) return err({ type: "draft_unreadable", id, path: file.path });
+            let yaml = split.yaml;
+            if (edit.description !== undefined) {
+                const frontmatter = parseYamlRecord(yaml);
+                if (frontmatter === undefined) return err({ type: "draft_unreadable", id, path: file.path });
+                yaml = Bun.YAML.stringify({ ...frontmatter, description: edit.description.trim() }, null, 2).trimEnd();
+            }
+            const body = prompt === undefined ? split.body : prompt.trim();
+            const content = `---\n${yaml}\n---\n\n${body}\n`;
+            // A new prompt obeys the limit of a write of the whole file. An edit of the frontmatter alone keeps a larger
+            // file that an import or a person wrote.
+            if (prompt !== undefined && Buffer.byteLength(content, "utf8") > PROMPT_FILE_LIMIT) {
+                return err({ type: "agent_file_too_large", id, limit: PROMPT_FILE_LIMIT });
+            }
+            return ok(() => writeFileResult(file.path, content, "write the agent file"));
+        });
+    };
+
+    /** `known` is false when the attached name names nothing. The caller finds it before, because the search awaits. */
+    const attachmentWrite = (
+        state: AgentState,
+        id: string,
+        change: AttachmentChange,
+        attach: boolean,
+        known: boolean,
+    ): Result<AgentWrite, CustomizationError> => {
+        const { kind, name } = change;
+        if (!known) return err({ type: "unknown_reference", kind, name });
+        const builtin = BUILTIN_AGENTS.find((agent) => agent.id === id);
+        if (attach && kind === "mcp") {
+            const entry = mcpEntryOf(state.config, name);
+            const role = builtin?.role ?? state.files.find((candidate) => candidate.id === id)?.definition?.role ?? "executor";
+            if (entry.isOk() && entry.value.approval === "always" && !canAnswerApproval(role)) return err({ type: "approval_needs_a_person", id, name });
+        }
+        if (builtin !== undefined) {
+            return ok(() =>
+                readConfigForChange().andThen((config) =>
+                    writeConfigChange(
+                        withAgentChange(config, id, changeAttachment(config.agents?.[id] ?? {}, attachmentsView(builtin.defaults), KEY_OF[kind], name, attach)),
+                    ),
                 ),
-            )
-            .andThen(() => findDetail(id));
+            );
+        }
+        const file = state.files.find((candidate) => candidate.id === id);
+        if (file === undefined) return err({ type: "unknown_agent", id });
+        // The write parses the frontmatter again, after an edit. An edit keeps a frontmatter that parses, thus this check holds.
+        return readFileResult(file.path, "read the agent file").andThen((text): Result<AgentWrite, CustomizationError> => {
+            const split = splitFrontmatter(text);
+            if (split === null || parseYamlRecord(split.yaml) === undefined) return err({ type: "draft_unreadable", id, path: file.path });
+            return ok(() => rewriteFileList(file, kind, name, attach));
+        });
+    };
 
     const scanSkills = (): ResultAsync<{ readonly builtinRoot: string | null; readonly list: SkillList }, CustomizationError> => {
         const builtinRoot = opts.builtinSkillsDir();
@@ -1458,32 +1510,34 @@ export function createCustomizationService(opts: CustomizationOpts): Customizati
         listAgents: () =>
             loadAgents().map((state): AgentList => ({ agents: agentDetails(state).map(({ prompt: _prompt, ...view }) => view), roles: roleViews(state) })),
 
-        editAgent: (id, edit) =>
-            promptOf(edit)
+        patchAgent: (id, { enabled, edit, attach, detach }) =>
+            (edit === undefined ? okAsync(undefined) : promptOf(edit))
                 .andThen((prompt) => loadAgents().map((state) => ({ prompt, state })))
-                .andThen(({ prompt, state }): Result<void, CustomizationError> => {
-                    if (BUILTIN_AGENTS.some((agent) => agent.id === id)) return err({ type: "builtin_agent", id });
-                    const file = state.files.find((candidate) => candidate.id === id);
-                    if (file === undefined) return err({ type: "unknown_agent", id });
-                    return readFileResult(file.path, "read the agent file").andThen((text): Result<void, CustomizationError> => {
-                        const split = splitFrontmatter(text);
-                        if (split === null) return err({ type: "draft_unreadable", id, path: file.path });
-                        let yaml = split.yaml;
-                        if (edit.description !== undefined) {
-                            const frontmatter = parseYamlRecord(yaml);
-                            if (frontmatter === undefined) return err({ type: "draft_unreadable", id, path: file.path });
-                            yaml = Bun.YAML.stringify({ ...frontmatter, description: edit.description.trim() }, null, 2).trimEnd();
-                        }
-                        const body = prompt === undefined ? split.body : prompt.trim();
-                        const content = `---\n${yaml}\n---\n\n${body}\n`;
-                        // A new prompt obeys the limit of a write of the whole file. An edit of the frontmatter alone keeps a larger
-                        // file that an import or a person wrote.
-                        if (prompt !== undefined && Buffer.byteLength(content, "utf8") > PROMPT_FILE_LIMIT) {
-                            return err({ type: "agent_file_too_large", id, limit: PROMPT_FILE_LIMIT });
-                        }
-                        return writeFileResult(file.path, content, "write the agent file");
-                    });
-                })
+                .andThen(({ prompt, state }) =>
+                    ResultAsync.fromSafePromise(
+                        attach === undefined ? Promise.resolve(true) : knownReference(state.config, state.catalog, attach.kind, attach.name),
+                    ).map((known) => ({ prompt, state, known })),
+                )
+                // The checks and the writes run in one synchronous step after the last await: no other request writes the
+                // agent file or the config between a read of this step and its write. A check of `state` uses the read
+                // before the awaits.
+                .andThen(({ prompt, state, known }): Result<void, CustomizationError> =>
+                    (enabled === undefined ? ok<AgentWrite[], CustomizationError>([]) : enabledWrite(state, id, enabled).map((write) => [write]))
+                        .andThen((writes) => (edit === undefined ? ok(writes) : editWrite(state, id, edit, prompt).map((write) => [...writes, write])))
+                        .andThen((writes) =>
+                            attach === undefined ? ok(writes) : attachmentWrite(state, id, attach, true, known).map((write) => [...writes, write]),
+                        )
+                        .andThen((writes) =>
+                            detach === undefined ? ok(writes) : attachmentWrite(state, id, detach, false, true).map((write) => [...writes, write]),
+                        )
+                        .andThen((writes) => {
+                            for (const write of writes) {
+                                const written = write();
+                                if (written.isErr()) return written;
+                            }
+                            return ok(undefined);
+                        }),
+                )
                 .andThen(() => findDetail(id)),
 
         chooseRoleAgent: (role, agentId) => {
@@ -1596,24 +1650,6 @@ export function createCustomizationService(opts: CustomizationOpts): Customizati
                 })
                 .andThen(() => findDetail(id));
         },
-
-        setAgentEnabled: (id, enabled) =>
-            loadAgents()
-                .andThen((state): Result<void, CustomizationError> => {
-                    const builtin = BUILTIN_AGENTS.find((agent) => agent.id === id);
-                    if (builtin !== undefined && !enabled && !builtin.canDisable) return err({ type: "cannot_disable", id });
-                    if (builtin === undefined && !state.files.some((file) => file.id === id)) return err({ type: "unknown_agent", id });
-                    const readConfig = readConfigForChange();
-                    if (readConfig.isErr()) return err(readConfig.error);
-                    const config = readConfig.value;
-                    const current = config.agents?.[id] ?? {};
-                    return writeConfigChange(withAgentChange(config, id, { ...current, enabled: enabled ? undefined : false }));
-                })
-                .andThen(() => findDetail(id)),
-
-        attach: (id, kind, name) => changeAttachmentOf(id, kind, name, true),
-
-        detach: (id, kind, name) => changeAttachmentOf(id, kind, name, false),
 
         removeAgent: (id) =>
             loadAgents().andThen((state): Result<void, CustomizationError> => {
