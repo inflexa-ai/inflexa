@@ -21,15 +21,19 @@ import { writeAuthFile } from "../../../test_support/auth0_child.ts";
 import { freshDb } from "../../../test_support/db.ts";
 import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
 import { assertTestSandbox } from "../../../test_support/sandbox.ts";
-import { heldBoot } from "../../../test_support/server.ts";
+import { heldBoot, idleLifecycle } from "../../../test_support/server.ts";
 import { heldEngineSelection, heldPostgresStack, idleSetup, setupMachine } from "../../../test_support/setup.ts";
+import type { ServerLifecycle } from "../../lifecycle.ts";
 import { SETUP_RUN_CONFLICT, type SetupService } from "../../setup.ts";
 import { runtimes } from "../../../lib/container.ts";
 import { awaitOk } from "../../../test_support/result.ts";
+import type { ChatProvider } from "@inflexa-ai/harness";
+import { clearAgentSwitch, createSwappableProvider, installAgentSwitch } from "../../../modules/harness/agent_switch.ts";
+import type { ListedModel } from "../../../modules/harness/model_listing.ts";
 import { createServerBoot, type BootedRuntime, type ServerBoot } from "../../boot.ts";
 import { DEFAULT_MACHINE_ROUTE_OPTS, machineRoutes, type MachineRouteOpts } from "../machine.ts";
 import { parsedJson } from "../../../test_support/json.ts";
-import { anyOf } from "../../../test_support/matchers.ts";
+import { anyOf, stringContaining } from "../../../test_support/matchers.ts";
 import { present } from "../../../lib/present.ts";
 import { describeCause } from "../../../lib/cause.ts";
 
@@ -50,12 +54,16 @@ const WAITING: ServerBootState = {
     postgresJob: null,
 };
 
+/** The part of the setup service that the machine routes read. */
+type MachineSetup = Pick<SetupService, "busy" | "setupRun" | "startProxy">;
+
 function routesWith(
     over: Partial<MachineRouteOpts> = {},
     boot: Pick<ServerBoot<unknown>, "start" | "state"> = heldBoot<unknown>(WAITING).boot,
-    setup: Pick<SetupService, "busy" | "setupRun"> = idleSetup(),
+    setup: MachineSetup = idleSetup(),
+    lifecycle: Pick<ServerLifecycle, "stopping"> = idleLifecycle(),
 ): ReturnType<typeof machineRoutes> {
-    return machineRoutes(boot, setup, { ...DEFAULT_MACHINE_ROUTE_OPTS, checkHost: (baseURL) => checkEndpointHost(baseURL, PUBLIC_NAMES), ...over });
+    return machineRoutes(boot, setup, lifecycle, { ...DEFAULT_MACHINE_ROUTE_OPTS, checkHost: (baseURL) => checkEndpointHost(baseURL, PUBLIC_NAMES), ...over });
 }
 
 /** A resolver of the host check that gives a public address for each name, thus a test does no DNS lookup. */
@@ -139,12 +147,292 @@ describe("the picture in GET /api/v1/me", () => {
 });
 
 describe("the agents", () => {
-    test("GET /api/v1/agents: no runtime gives each role with no current selection", async () => {
-        const list = await jsonBody(routesWith().request("/agents"));
-        expect(list).toHaveProperty("agents", [
-            { role: "conversation", current: null, pending: null },
-            { role: "sandbox", current: null, pending: null },
-        ]);
+    test("scenario: an agent with no choice — no runtime and an empty config give each role with no saved choice, its default effort, and Auto", async () => {
+        expect(await jsonBody(routesWith().request("/agents"))).toEqual({
+            agents: [
+                { role: "conversation", saved: null, effort: "high", current: null, pending: null },
+                { role: "sandbox", saved: null, effort: "medium", current: null, pending: null },
+            ],
+            auto: true,
+        });
+    });
+
+    test("scenario: the saved choice before the boot — a model and Auto show in `saved`, `current` stays null, and a save of Auto asks the proxy nothing", async () => {
+        const routes = routesWith({
+            validateModel: () => Promise.resolve("served"),
+            probeContextWindow: () => Promise.resolve({ type: "not_probed" }),
+            electModel: () => {
+                throw new Error("electModel must not be called");
+            },
+        });
+
+        expect((await routes.request("/agents/conversation", json("PUT", { model: "claude-opus-5-5", effort: "high" }))).status).toBe(200);
+        const auto = await routes.request("/agents/sandbox", json("PUT", { model: null, effort: "medium" }));
+
+        expect(auto.status).toBe(200);
+        expect(await jsonBody(auto)).toEqual({
+            agent: { role: "sandbox", saved: { model: null }, effort: "medium", current: null, pending: null },
+            status: "scheduled",
+            contextWarning: null,
+        });
+        expect(await jsonBody(routes.request("/agents"))).toMatchObject({
+            agents: [
+                { role: "conversation", saved: { model: "claude-opus-5-5" }, current: null },
+                { role: "sandbox", saved: { model: null }, current: null },
+            ],
+        });
+        expect(persistedConfig()["models"]).toMatchObject({ agents: { conversation: "claude-opus-5-5", sandbox: null } });
+    });
+
+    test("`harness.model` is the saved choice of a role with none of its own", async () => {
+        writeFileSync(env.configPath, JSON.stringify({ telemetry: false, harness: { model: "claude-old" }, models: { agents: { sandbox: null } } }));
+        expect(await jsonBody(routesWith().request("/agents"))).toMatchObject({
+            agents: [
+                { role: "conversation", saved: { model: "claude-old" } },
+                { role: "sandbox", saved: { model: null } },
+            ],
+        });
+    });
+
+    test("scenario: Auto under a direct connection — `auto` is false, the save is 400 on the field `model`, and the config does not change", async () => {
+        const connection = { mode: "direct", provider: "anthropic", baseURL: "https://gw.example/v1" };
+        writeFileSync(env.configPath, JSON.stringify({ telemetry: false, models: { connection, agents: { conversation: "m", sandbox: null } } }));
+        const before = readFileSync(env.configPath, "utf8");
+        const routes = routesWith();
+
+        expect(await jsonBody(routes.request("/agents"))).toMatchObject({
+            auto: false,
+            agents: [
+                { role: "conversation", saved: { model: "m" } },
+                { role: "sandbox", saved: null },
+            ],
+        });
+        const response = await routes.request("/agents/sandbox", json("PUT", { model: null, effort: "medium" }));
+
+        expect(response.status).toBe(400);
+        expect(await jsonBody(response)).toMatchObject({
+            error: "validation_error",
+            details: { fieldErrors: { model: ["A direct connection has no Auto. Select a model of the endpoint."] } },
+        });
+        expect(readFileSync(env.configPath, "utf8")).toBe(before);
+    });
+
+    describe("on a ready runtime", () => {
+        const READY: ServerBootState = {
+            version: "0.0.0-test",
+            apiVersion: API_VERSION,
+            startedAt: "2026-12-10T08:00:00.000Z",
+            phase: "ready",
+            connection: { provider: "anthropic", mode: "cliproxy", model: "claude-sonnet-5-5" },
+        };
+
+        /** A chat provider that no test binds: these tests read only the selection of the switch. */
+        function unboundProvider(): ChatProvider {
+            return {
+                capabilities: { toolCalling: true },
+                bind: () => {
+                    throw new Error("no test binds this provider");
+                },
+            };
+        }
+
+        /** Make the runtime live, as the end of a boot does. */
+        function installRuntime(): void {
+            const selection = { model: "claude-sonnet-5-5", effort: "medium" } as const;
+            installAgentSwitch({
+                swappable: { conversation: createSwappableProvider(unboundProvider()), sandbox: createSwappableProvider(unboundProvider()) },
+                rebuildProvider: unboundProvider,
+                swapSandboxEmitters: () => undefined,
+                connection: { mode: "cliproxy", provider: "anthropic", agents: {} },
+                initialSelections: { conversation: selection, sandbox: selection },
+            });
+        }
+
+        beforeEach(() => {
+            // The gauge of the agent work is one for the process: work that a different test file left would hold each switch back.
+            clearAgentSwitch();
+            installRuntime();
+        });
+        afterEach(clearAgentSwitch);
+
+        test("scenario: Auto on a ready runtime — the config holds null, and the agent runs the elected model", async () => {
+            const routes = routesWith({ electModel: () => Promise.resolve(ok("claude-opus-5-5")) }, heldBoot<unknown>(READY).boot);
+
+            const response = await routes.request("/agents/conversation", json("PUT", { model: null, effort: "high" }));
+
+            expect(response.status).toBe(200);
+            expect(await jsonBody(response)).toEqual({
+                agent: {
+                    role: "conversation",
+                    saved: { model: null },
+                    effort: "high",
+                    current: { model: "claude-opus-5-5", effort: "high" },
+                    pending: null,
+                },
+                status: "applied",
+                contextWarning: null,
+            });
+            expect(persistedConfig()["models"]).toEqual({ agents: { conversation: null }, efforts: { conversation: "high" } });
+        });
+
+        test.each([
+            ["a model", "m", "https://gw.example/v1"],
+            ["Auto", null, undefined],
+        ] as const)(
+            "scenario: a runtime that keeps an old connection — %s is saved for the next boot, and the live agent does not change",
+            async (_name, model, baseURL) => {
+                const connection = baseURL === undefined ? { mode: "cliproxy", provider: "openai" } : { mode: "direct", provider: "anthropic", baseURL };
+                writeFileSync(env.configPath, JSON.stringify({ telemetry: false, models: { connection } }));
+                const routes = routesWith(
+                    { validateModel: () => Promise.resolve("served"), electModel: () => Promise.resolve(ok("gpt-5")) },
+                    heldBoot<unknown>(READY).boot,
+                );
+
+                const response = await routes.request("/agents/sandbox", json("PUT", { model, effort: "medium" }));
+
+                expect(await jsonBody(response)).toMatchObject({
+                    status: "scheduled",
+                    agent: { saved: { model }, current: { model: "claude-sonnet-5-5", effort: "medium" }, pending: null },
+                });
+                expect(persistedConfig()["models"]).toMatchObject({ connection, agents: { sandbox: model } });
+            },
+        );
+
+        test("scenario: a boot that ends during the check of the model — the live agent gets the model", async () => {
+            clearAgentSwitch();
+            const routes = routesWith(
+                {
+                    validateModel: () => {
+                        installRuntime();
+                        return Promise.resolve("served");
+                    },
+                },
+                heldBoot<unknown>(READY).boot,
+            );
+
+            const response = await routes.request("/agents/sandbox", json("PUT", { model: "claude-opus-5-5", effort: "medium" }));
+
+            expect(await jsonBody(response)).toMatchObject({ status: "applied", agent: { current: { model: "claude-opus-5-5" }, pending: null } });
+        });
+
+        test("scenario: a boot that ends during the check of the model — Auto with no elected model is 409, and the config does not change", async () => {
+            clearAgentSwitch();
+            const before = readFileSync(env.configPath, "utf8");
+            const { boot } = heldBoot<unknown>(READY);
+            const routes = routesWith(
+                {},
+                {
+                    start: () => boot.start(),
+                    state: () => {
+                        installRuntime();
+                        return boot.state();
+                    },
+                },
+            );
+
+            const response = await routes.request("/agents/sandbox", json("PUT", { model: null, effort: "medium" }));
+
+            expect(response.status).toBe(409);
+            expect(await jsonBody(response)).toMatchObject({ error: "conflict", message: "The server became ready during the check. Select Auto again." });
+            expect(readFileSync(env.configPath, "utf8")).toBe(before);
+        });
+
+        test("scenario: an election that fails — 503 `unavailable`, and the config and the live agent do not change", async () => {
+            const before = readFileSync(env.configPath, "utf8");
+            const routes = routesWith(
+                { electModel: () => Promise.resolve(err({ type: "model_unresolved", cause: { type: "no_models" } })) },
+                heldBoot<unknown>(READY).boot,
+            );
+
+            const response = await routes.request("/agents/conversation", json("PUT", { model: null, effort: "high" }));
+
+            expect(response.status).toBe(503);
+            expect(await jsonBody(response)).toMatchObject({ error: "unavailable", message: stringContaining("The proxy gives no model for Auto.") });
+            expect(readFileSync(env.configPath, "utf8")).toBe(before);
+            expect(await jsonBody(routes.request("/agents"))).toMatchObject({
+                agents: [{ role: "conversation", saved: null, current: { model: "claude-sonnet-5-5", effort: "medium" } }, { role: "sandbox" }],
+            });
+        });
+    });
+
+    /** The config of a direct connection to `baseURL`. */
+    function directConfig(baseURL: string): string {
+        return JSON.stringify({ telemetry: false, models: { connection: { mode: "direct", provider: "anthropic", baseURL } } });
+    }
+
+    test.each([
+        ["the endpoint", directConfig("https://other.example/v1")],
+        ["the mode", JSON.stringify({ telemetry: false })],
+    ])("scenario: a connection change during the model check — a change of %s answers 409, and the choice is not saved", async (_name, changed) => {
+        writeFileSync(env.configPath, directConfig("https://gw.example/v1"));
+        const routes = routesWith({
+            validateModel: () => {
+                writeFileSync(env.configPath, changed);
+                return Promise.resolve("served");
+            },
+        });
+
+        const response = await routes.request("/agents/sandbox", json("PUT", { model: "m", effort: "medium" }));
+
+        expect(response.status).toBe(409);
+        expect(await jsonBody(response)).toMatchObject({ error: "conflict" });
+        expect(readFileSync(env.configPath, "utf8")).toBe(changed);
+    });
+
+    describe("the boot after the last choice", () => {
+        const served: Partial<MachineRouteOpts> = {
+            validateModel: () => Promise.resolve("served"),
+            probeContextWindow: () => Promise.resolve({ type: "not_probed" }),
+        };
+        const MODELS_MISSING: ServerBootState = { ...WAITING, missing: ["models"] };
+
+        test("scenario: the last choice starts the boot — the first save starts no attempt, and the second save starts one", async () => {
+            const boot = heldBoot<unknown>(MODELS_MISSING);
+            const routes = routesWith(served, boot.boot);
+
+            expect((await routes.request("/agents/conversation", json("PUT", { model: "claude-opus-5-5", effort: "high" }))).status).toBe(200);
+            expect(boot.starts()).toBe(0);
+            expect((await routes.request("/agents/sandbox", json("PUT", { model: null, effort: "medium" }))).status).toBe(200);
+            expect(boot.starts()).toBe(1);
+        });
+
+        test("two saves at the same time: each one is saved, and one attempt starts", async () => {
+            const boot = heldBoot<unknown>(MODELS_MISSING);
+            const routes = routesWith(served, boot.boot);
+
+            const responses = await Promise.all([
+                routes.request("/agents/conversation", json("PUT", { model: "claude-opus-5-5", effort: "high" })),
+                routes.request("/agents/sandbox", json("PUT", { model: "claude-sonnet-5-5", effort: "medium" })),
+            ]);
+
+            expect(responses.map((response) => response.status)).toEqual([200, 200]);
+            expect(persistedConfig()["models"]).toMatchObject({ agents: { conversation: "claude-opus-5-5", sandbox: "claude-sonnet-5-5" } });
+            expect(boot.starts()).toBe(1);
+        });
+
+        test.each([
+            ["`setup_required` with no `models` in `missing`", WAITING],
+            [
+                "`failed`",
+                {
+                    version: "0.0.0-test",
+                    apiVersion: API_VERSION,
+                    startedAt: "2026-12-07T08:00:00.000Z",
+                    phase: "failed",
+                    bootError: { code: "infra_unready", message: "The engine does not answer.", detailLines: [] },
+                    attemptStartedAt: "2026-12-07T08:00:00.000Z",
+                    failedAt: "2026-12-07T08:00:00.000Z",
+                    failedStep: "container_engine",
+                },
+            ],
+        ] satisfies [string, ServerBootState][])("a save of the last choice in %s starts no attempt", async (_phase, state) => {
+            writeFileSync(env.configPath, JSON.stringify({ telemetry: false, models: { agents: { conversation: "m" } } }));
+            const boot = heldBoot<unknown>(state);
+
+            expect((await routesWith(served, boot.boot).request("/agents/sandbox", json("PUT", { model: "m", effort: "medium" }))).status).toBe(200);
+
+            expect(boot.starts()).toBe(0);
+        });
     });
 
     test("PUT /api/v1/agents/:role saves the model and the effort in one config write", async () => {
@@ -219,12 +507,126 @@ describe("the agents", () => {
         expect(bad.status).toBe(400);
         expect(await jsonBody(bad)).toMatchObject({ error: "validation_error" });
     });
+
+    test("a body with no `model` is 400 on the field, because only `null` is Auto", async () => {
+        const response = await routesWith().request("/agents/sandbox", json("PUT", { effort: "high" }));
+        expect(response.status).toBe(400);
+        expect(await jsonBody(response)).toMatchObject({ error: "validation_error", details: { fieldErrors: { model: [anyOf(String)] } } });
+    });
 });
 
 describe("GET /api/v1/models", () => {
+    const STARTING: ServerBootState = {
+        version: "0.0.0-test",
+        apiVersion: API_VERSION,
+        startedAt: "2026-12-07T08:00:00.000Z",
+        phase: "starting",
+        boot: { attemptStartedAt: "2026-12-07T08:00:00.000Z", step: null, done: [] },
+    };
+    const MODEL: ListedModel = { id: "claude-opus-5-5", efforts: ["low"], releasedAt: null };
+    const KEY_MISSING = { type: "key_missing" } as const;
+    const unexpectedListing = (): never => {
+        throw new Error("the route read the wrong listing");
+    };
+
+    test("scenario: a proxy that does not run — with only `models` missing, the listing starts the stack and gives the models", async () => {
+        const starts: string[] = [];
+        const { world, service } = setupMachine({
+            startProxy: (rt) => {
+                starts.push(rt.id);
+                return Promise.resolve(ok(undefined));
+            },
+        });
+        world.selected = runtimes.docker;
+        world.postgresFinished = true;
+        const routes = routesWith(
+            {
+                listModels: unexpectedListing,
+                listSetupModels: (startProxy) => startProxy().then((started) => started.map(() => [MODEL]).mapErr(() => KEY_MISSING)),
+            },
+            heldBoot<unknown>({ ...WAITING, missing: ["models"] }).boot,
+            service,
+        );
+
+        expect(await jsonBody(routes.request("/models"))).toEqual({ models: [MODEL] });
+        expect(starts).toEqual(["docker"]);
+    });
+
+    test.each(["terminal_setup", "engine", "postgres", "connection"] as const)(
+        "scenario: an earlier step is missing — with `%s` missing, the route reads the listing that starts no container",
+        async (step) => {
+            const state: ServerBootState = { ...WAITING, missing: [step, "models"] };
+            const routes = routesWith({ listModels: () => Promise.resolve(ok([MODEL])), listSetupModels: unexpectedListing }, heldBoot<unknown>(state).boot);
+            expect(await jsonBody(routes.request("/models"))).toEqual({ models: [MODEL] });
+        },
+    );
+
+    test("scenario: an earlier step is missing — a Postgres job that fails after the last boot attempt starts no container, although `missing` gives only `models`", async () => {
+        const starts: string[] = [];
+        const { world, service } = setupMachine({
+            startProxy: (rt) => {
+                starts.push(rt.id);
+                return Promise.resolve(ok(undefined));
+            },
+        });
+        world.selected = runtimes.docker;
+        world.stack = () => Promise.resolve(err({ step: "containers", message: "port is already allocated", reason: null }));
+        expect(await (await service.startPostgres({}))._unsafeUnwrap()).toBe(false);
+        const routes = routesWith(
+            { listSetupModels: (startProxy) => startProxy().then(() => err(KEY_MISSING)) },
+            heldBoot<unknown>({ ...WAITING, missing: ["models"] }).boot,
+            service,
+        );
+
+        await routes.request("/models");
+
+        expect(starts).toEqual([]);
+    });
+
+    test("in the phase `starting`, and while the server stops, the route reads the listing that starts no container", async () => {
+        const plain: Partial<MachineRouteOpts> = { listModels: () => Promise.resolve(ok([MODEL])), listSetupModels: unexpectedListing };
+        expect(await jsonBody(routesWith(plain, heldBoot<unknown>(STARTING).boot).request("/models"))).toEqual({ models: [MODEL] });
+        const stopping = routesWith(plain, heldBoot<unknown>(WAITING).boot, idleSetup(), { stopping: () => "now" });
+        expect(await jsonBody(stopping.request("/models"))).toEqual({ models: [MODEL] });
+    });
+
+    test("scenario: a state that changes during the start — a stop that comes during the engine reads refuses the write", async () => {
+        let stop: "now" | null = null;
+        const { world, service } = setupMachine({
+            startProxy: (_rt, refusal) => {
+                expect(refusal()).toBeNull();
+                stop = "now";
+                const refused = refusal();
+                return Promise.resolve(refused === null ? ok(undefined) : err(refused));
+            },
+        });
+        world.selected = runtimes.docker;
+        world.postgresFinished = true;
+        const reasons: string[] = [];
+        const routes = routesWith(
+            {
+                listSetupModels: (startProxy) =>
+                    startProxy().then((started) => {
+                        started.match(
+                            () => undefined,
+                            (reason) => reasons.push(reason),
+                        );
+                        return err(KEY_MISSING);
+                    }),
+            },
+            heldBoot<unknown>({ ...WAITING, missing: ["models"] }).boot,
+            service,
+            { stopping: () => stop },
+        );
+
+        await routes.request("/models");
+
+        expect(reasons).toEqual(["The setup changed during the listing. List the models again."]);
+    });
+
     test("gives the models of the connection with their efforts and their release date", async () => {
         const routes = routesWith({
-            listModels: () =>
+            listSetupModels: () =>
                 Promise.resolve(
                     ok([
                         { id: "claude-opus-5-5", efforts: ["low", "high"], releasedAt: "2026-09-21T00:00:00.000Z" },
@@ -242,14 +644,23 @@ describe("GET /api/v1/models", () => {
 
     test("a listing that failed is `models: null` with the reason for a person, not an error", async () => {
         const request = { method: "GET", path: "/v1/models", status: null } as const;
-        const routes = routesWith({ listModels: () => Promise.resolve(err({ type: "timed_out", afterMs: 10_000, request })) });
+        const routes = routesWith({ listSetupModels: () => Promise.resolve(err({ type: "timed_out", afterMs: 10_000, request })) });
         const response = await routes.request("/models");
         expect(response.status).toBe(200);
         expect(await jsonBody(response)).toEqual({ models: null, reason: "the model endpoint gave no answer within 10 s", request });
     });
 
+    test("scenario: a proxy that cannot start — the answer gives the reason of the start", async () => {
+        const routes = routesWith({ listSetupModels: () => Promise.resolve(err({ type: "proxy_not_started", detail: "Docker is not running." })) });
+        expect(await jsonBody(routes.request("/models"))).toEqual({
+            models: null,
+            reason: "the model proxy does not run: Docker is not running.",
+            request: null,
+        });
+    });
+
     test("scenario: a failure before the request gives request null", async () => {
-        const routes = routesWith({ listModels: () => Promise.resolve(err({ type: "key_missing" })) });
+        const routes = routesWith({ listSetupModels: () => Promise.resolve(err({ type: "key_missing" })) });
         expect(await jsonBody(routes.request("/models"))).toEqual({
             models: null,
             reason: "the server has no credential for the model endpoint",
@@ -263,7 +674,7 @@ describe("GET /api/v1/models", () => {
     test("over a real listener, a listing slower than the idle timeout of Bun.serve still gets its response", async () => {
         const slowMs = 5_500;
         const app = routesWith({
-            listModels: async () => {
+            listSetupModels: async () => {
                 await Promise.sleep(slowMs);
                 return ok([{ id: "claude-opus-4-8", efforts: ["low"], releasedAt: null }]);
             },
@@ -474,7 +885,7 @@ describe("the settings", () => {
 
     test("PATCH reads the busy state after the lookup: a setup step that starts during it refuses the engine change with 409", async () => {
         let busy = false;
-        const setup: Pick<SetupService, "busy" | "setupRun"> = { busy: () => busy, setupRun: () => null };
+        const setup: MachineSetup = { ...idleSetup(), busy: () => busy, setupRun: () => null };
         const checkHost = (): Promise<Result<void, HostRefusal>> => {
             busy = true;
             return Promise.resolve(ok(undefined));
@@ -629,7 +1040,7 @@ const POSTGRES = { host: "localhost", port: 9999, database: "inflexa", user: "me
 
 // A setup step that runs uses the engine and the Postgres settings: a change of either one under it would split the step.
 describe("a settings change during a setup step", () => {
-    const BUSY = { error: "conflict" as const, message: "A setup step runs: an engine selection or a Postgres job. Wait for its end." };
+    const BUSY = { error: "conflict" as const, message: "A setup step runs: an engine selection, a Postgres job, or a start of the proxy. Wait for its end." };
 
     type RunningStep = { readonly service: SetupService; end(): Promise<void> };
 
@@ -816,7 +1227,7 @@ describe("a settings change while the server boots", () => {
 
     test("scenario: a change while a setup run writes the settings — PATCH /settings and PUT /agents/:role answer 409 `conflict`, and the config does not change", async () => {
         const before = readFileSync(env.configPath, "utf8");
-        const setup: Pick<SetupService, "busy" | "setupRun"> = { busy: () => false, setupRun: () => 4242 };
+        const setup: MachineSetup = { ...idleSetup(), busy: () => false, setupRun: () => 4242 };
         const routes = routesWith({ validateModel: () => Promise.resolve("served") }, heldBoot<unknown>(WAITING).boot, setup);
 
         for (const [path, init] of [

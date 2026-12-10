@@ -22,7 +22,7 @@ export const TEST_POSTGRES_CONNECTION: PostgresConnection = { host: "localhost",
 
 /**
  * The {@link SetupServiceOpts} of a machine that needs no setup: Docker is selected and answers, the Postgres steps
- * finished, the model connection is direct, and the local embedder resolves. Each step succeeds and touches no engine, no file, and no network.
+ * finished, the model connection is direct, each agent has a model choice, and the local embedder resolves. Each step succeeds and touches no engine, no file, and no network.
  * `over` replaces the reads and the steps that a test steers.
  */
 export function fakeSetupOpts(over: Partial<SetupServiceOpts> = {}): SetupServiceOpts {
@@ -33,11 +33,13 @@ export function fakeSetupOpts(over: Partial<SetupServiceOpts> = {}): SetupServic
         postgresFinished: () => true,
         connection: () => ({ mode: "direct", provider: "anthropic", invalid: false }),
         providerCredentials: () => Promise.resolve({ present: false, email: null }),
+        modelsChosen: () => true,
         embedding: () => EMBEDDING_LOCAL,
         postgresSettings: () => TEST_POSTGRES_SETTINGS,
         selectEngine: () => Promise.resolve(ok(undefined)),
         savePostgres: () => Promise.resolve(ok(TEST_POSTGRES_CONNECTION)),
         provisionStack: () => Promise.resolve(ok(undefined)),
+        startProxy: () => Promise.resolve(ok(undefined)),
         now: () => new Date(SETUP_CLOCK_START),
         ...over,
     };
@@ -74,6 +76,8 @@ export type SetupWorld = {
     postgresFinished: boolean;
     connection: SetupConnection;
     credential: boolean;
+    /** Whether each agent has a saved model choice. */
+    modelsChosen: boolean;
     /** The email of each account kind in the credential files of the proxy. */
     emails: Partial<Record<OAuthAccountKind, string>>;
     embedding: EmbeddingSetup;
@@ -99,6 +103,7 @@ export function setupMachine(over: Partial<SetupServiceOpts> = {}): { world: Set
         postgresFinished: false,
         connection: CLIPROXY_CONNECTION,
         credential: false,
+        modelsChosen: false,
         emails: {},
         embedding: EMBEDDING_OFF,
         probes: [],
@@ -119,6 +124,7 @@ export function setupMachine(over: Partial<SetupServiceOpts> = {}): { world: Set
         postgresFinished: () => world.postgresFinished,
         connection: () => world.connection,
         providerCredentials: (kind) => Promise.resolve({ present: world.credential, email: kind === undefined ? null : (world.emails[kind] ?? null) }),
+        modelsChosen: () => world.modelsChosen,
         embedding: () => world.embedding,
         selectEngine: (rt, refusal) => {
             if (!world.answering.has(rt.id)) {
@@ -195,6 +201,7 @@ export function heldEngineSelection(): { world: SetupWorld; service: SetupServic
     machine.world.selected = runtimes.docker;
     machine.world.postgresFinished = true;
     machine.world.credential = true;
+    machine.world.modelsChosen = true;
     machine.world.embedding = EMBEDDING_LOCAL;
     return { ...machine, called: called.promise, end: () => release.resolve(undefined) };
 }

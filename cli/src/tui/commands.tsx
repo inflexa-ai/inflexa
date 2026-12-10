@@ -17,7 +17,7 @@ import { FilePicker } from "./components/dialog/file_picker.tsx";
 import { ConfigApp } from "./app_config.tsx";
 import { DesignGallery } from "./layout/design_gallery.tsx";
 import { setTheme, theme, type Notice } from "./theme.ts";
-import { notify } from "./hooks/notice.ts";
+import { dismissNotice, notify } from "./hooks/notice.ts";
 import { FailedFlightDialog } from "./components/dialog/failed_flight_dialog.tsx";
 import { customizeCommands } from "./customize_commands.tsx";
 import { storeFlightLines } from "./hooks/sandbox_gate.tsx";
@@ -78,7 +78,7 @@ import type { ListedThreadSummary, PurgedThread, ReportPageFate, ReportSessionAc
 import { deleteThread, fetchThread, fetchThreads, mintReportSessionAccess, purgeThread, restoreThread, updateThread } from "../client/conversation.ts";
 import type { ProjectSummary } from "../api/projects.ts";
 import { openByHandHint, openExternal, type OpenExternalError } from "../lib/open_external.ts";
-import type { AgentEffort, AgentName, AgentSelection, ListedModelView as ListedModel, MeView, ModelList } from "../api/machine.ts";
+import type { AgentEffort, AgentName, ListedModelView as ListedModel, MeView, ModelList, PutAgentRequest } from "../api/machine.ts";
 import { fetchAgents, fetchMe, fetchModels, fetchSettings, updateAgent } from "../client/machine.ts";
 import { createTransfer } from "../client/store.ts";
 import { contractHome } from "../lib/paths.ts";
@@ -388,12 +388,13 @@ function agentLabel(agent: AgentName): string {
  * work in flight. Gives the inline error of a refused model, or `null` when the pick is saved. A save that
  * failed for a different reason raises a notice and gives `null`, thus the picker closes on it.
  */
-async function saveAgentSelection(agent: AgentName, selection: AgentSelection): Promise<string | null> {
-    const label = `${selection.model} ${GLYPHS.middot} ${selection.effort}`;
-    return (await updateAgent(agent, selection)).match(
+export async function saveAgentSelection(agent: AgentName, choice: PutAgentRequest): Promise<string | null> {
+    const label = `${choice.model ?? "Auto"} ${GLYPHS.middot} ${choice.effort}`;
+    return (await updateAgent(agent, choice)).match(
         (response) => {
             notify(
-                response.status === "applied"
+                // Only a pending selection waits for the agent work. Each other one runs now, or the next boot reads it.
+                response.agent.pending === null
                     ? { kind: "info", text: `${agentLabel(agent)} model: ${label}` }
                     : { kind: "info", text: `${agentLabel(agent)} model set to ${label} — applies when agent work settles` },
             );
@@ -415,8 +416,8 @@ async function saveAgentSelection(agent: AgentName, selection: AgentSelection): 
  * injected effects; the dialog supplies only the effects and owns the busy/error rendering around this call.
  */
 export async function runModelCommit(
-    selection: AgentSelection,
-    effects: { save: (selection: AgentSelection) => Promise<string | null>; onSaved: () => void; reportError: (message: string) => void },
+    selection: PutAgentRequest,
+    effects: { save: (selection: PutAgentRequest) => Promise<string | null>; onSaved: () => void; reportError: (message: string) => void },
 ): Promise<void> {
     const refusal = await effects.save(selection);
     if (refusal === null) effects.onSaved();
@@ -426,9 +427,12 @@ export async function runModelCommit(
 /** The manual-entry row's sentinel value — a non-id token so it can never collide with a real model id. */
 const MANUAL_MODEL_SENTINEL = "__manual__";
 
+/** The Auto row as a model, whose id is a non-id token for the same reason. The proxy elects the model later, thus the row offers each effort. */
+const AUTO_ROW: ListedModel = { id: "__auto__", efforts: [...AGENT_EFFORTS], releasedAt: null };
+
 /**
- * The picker's rows: the connection's models in listing order with the agent's current one marked, then the
- * manual-entry escape hatch. Built as a pure function so the row set — which row carries the sentinel, which
+ * The picker's rows: Auto when the connection has it, the connection's models in listing order with the agent's
+ * current choice marked (`null` is Auto), then the manual-entry escape hatch. Built as a pure function so the row set — which row carries the sentinel, which
  * is marked `current`, and that the escape hatch is `pinned` — is assertable without a rendered dialog.
  *
  * The manual row is `pinned` because the filter query here is a MODEL ID: the moment the user types the very
@@ -445,20 +449,23 @@ const MANUAL_MODEL_SENTINEL = "__manual__";
  */
 export function modelPickerItems(
     models: readonly ListedModel[],
-    current: string,
+    current: string | null,
     effortHint: (model: ListedModel) => string | undefined = () => undefined,
+    auto: boolean = false,
 ): SelectItem<string>[] {
+    const row = (m: ListedModel, title: string, mark: string | undefined): SelectItem<string> => ({
+        value: m.id,
+        title,
+        // A getter, not a value: the list keeps the item reference and reads `hint` inside its render,
+        // thus the effort a left or right key selects repaints the row with no new item array.
+        get hint(): string | undefined {
+            const parts = [mark, effortHint(m)].filter((p) => p !== undefined);
+            return parts.length === 0 ? undefined : parts.join(` ${GLYPHS.middot} `);
+        },
+    });
     return [
-        ...models.map((m) => ({
-            value: m.id,
-            title: m.id,
-            // A getter, not a value: the list keeps the item reference and reads `hint` inside its render,
-            // thus the effort a left or right key selects repaints the row with no new item array.
-            get hint(): string | undefined {
-                const parts = [m.id === current ? "current" : undefined, effortHint(m)].filter((p) => p !== undefined);
-                return parts.length === 0 ? undefined : parts.join(` ${GLYPHS.middot} `);
-            },
-        })),
+        ...(auto ? [row(AUTO_ROW, "Auto", current === null ? "current" : "the proxy selects the model")] : []),
+        ...models.map((m) => row(m, m.id, m.id === current ? "current" : undefined)),
         { value: MANUAL_MODEL_SENTINEL, title: `Enter a model id manually${GLYPHS.ellipsis}`, pinned: true },
     ];
 }
@@ -503,15 +510,20 @@ export function ModelPickerDialog(props: {
     models: readonly ListedModel[] | null;
     /** Why the listing failed, as the server says it, shown under the free-text field. */
     listingFailure?: string;
-    /** The agent's currently-running model, marked `current` in the list and pre-filled in the listing-failure free-text field. */
-    current: string;
+    /**
+     * The agent's current choice, marked `current` in the list: a model id, which also pre-fills the free-text field of
+     * a failed listing, `null` for Auto, or `""` for an agent with no choice.
+     */
+    current: string | null;
+    /** True when the connection has Auto. The picker then offers it as the first row, also when the listing failed. */
+    auto?: boolean;
     /** The agent's currently-running effort: the seed of the left and right keys, and the effort of a model that lists none. */
     currentEffort: AgentEffort;
     /**
      * Save a committed model and effort; the picker renders the busy/error phases around it. Gives the inline
      * error of a refused model, or `null` when the pick is done.
      */
-    save: (selection: AgentSelection) => Promise<string | null>;
+    save: (selection: PutAgentRequest) => Promise<string | null>;
     /** Close after a saved pick. */
     onSaved: () => void;
     /** Close without changing anything (esc, click-outside, ctrl+c). */
@@ -519,7 +531,10 @@ export function ModelPickerDialog(props: {
 }): JSX.Element {
     // A thunk so the fixed-per-mount `props.agent` read lands inside JSX (a tracked scope), satisfying
     // solid/reactivity without destructuring or a disable.
-    const title = (): string => (props.agent === "conversation" ? "Switch chat model" : "Switch sandbox model");
+    const title = (): string => {
+        const role = props.agent === "conversation" ? "chat" : "sandbox";
+        return props.current === "" ? `Select the ${role} model` : `Switch ${role} model`;
+    };
 
     // The picker's own sub-phase. `picking` shows the list/free-text surface; a commit moves it to
     // `checking` (busy prompt) and then either persists+closes or lands on `error` (stays open, names the
@@ -540,7 +555,10 @@ export function ModelPickerDialog(props: {
     // oxlint-disable-next-line solid/reactivity -- seed-once: the picker mounts once for each open with a fixed current effort, and the keys own the value after that
     const [effort, setEffort] = createSignal<AgentEffort>(props.currentEffort);
     const [cursorId, setCursorId] = createSignal<string | undefined>(undefined);
-    const listed = (id: string | undefined): ListedModel | undefined => (id === undefined ? undefined : props.models?.find((m) => m.id === id));
+    const listed = (id: string | undefined): ListedModel | undefined => (id === AUTO_ROW.id ? AUTO_ROW : props.models?.find((m) => m.id === id));
+
+    // A failed listing still has the Auto row to offer, thus the list shows with no model in it.
+    const rows = (): readonly ListedModel[] | null => props.models ?? (props.auto ? [] : null);
 
     function stepEffort(delta: -1 | 1): void {
         const model = listed(cursorId());
@@ -554,7 +572,7 @@ export function ModelPickerDialog(props: {
     // Left and right take the keys from the filter input while the list shows, thus the caret of the
     // filter does not move. A model id filter is short, and the keys are worth more on the effort.
     useDialogBindings(() => ({
-        enabled: phase() === "picking" && !manual() && props.models !== null,
+        enabled: phase() === "picking" && !manual() && rows() !== null,
         bindings: [
             { chord: KEYS.left, run: () => stepEffort(-1), desc: "Lower effort", group: "Model" },
             { chord: KEYS.right, run: () => stepEffort(1), desc: "Raise effort", group: "Model" },
@@ -568,27 +586,27 @@ export function ModelPickerDialog(props: {
             return;
         }
         const model = listed(id);
-        const chosen = (model ? effortFor(model, effort()) : null) ?? props.currentEffort;
-        setPending(id);
+        send({ model: model === AUTO_ROW ? null : id, effort: (model ? effortFor(model, effort()) : null) ?? props.currentEffort });
+    }
+
+    function send(choice: PutAgentRequest): void {
+        setPending(choice.model ?? "Auto");
         setErrorText("");
         setPhase("checking");
-        void runModelCommit(
-            { model: id, effort: chosen },
-            {
-                save: props.save,
-                onSaved: () => {
-                    // Drop out of `checking` BEFORE onSaved closes: the busy close-guard vetoes even a
-                    // programmatic commit close (dialog_host `dialogClose`), and PromptDialog's guard reads
-                    // `busy` (= phase === "checking") LIVE — so clearing the phase first lets the close through.
-                    setPhase("picking");
-                    props.onSaved();
-                },
-                reportError: (message) => {
-                    setErrorText(message);
-                    setPhase("error");
-                },
+        void runModelCommit(choice, {
+            save: props.save,
+            onSaved: () => {
+                // Drop out of `checking` BEFORE onSaved closes: the busy close-guard vetoes even a
+                // programmatic commit close (dialog_host `dialogClose`), and PromptDialog's guard reads
+                // `busy` (= phase === "checking") LIVE — so clearing the phase first lets the close through.
+                setPhase("picking");
+                props.onSaved();
             },
-        );
+            reportError: (message) => {
+                setErrorText(message);
+                setPhase("error");
+            },
+        });
     }
 
     return (
@@ -608,9 +626,9 @@ export function ModelPickerDialog(props: {
             }
         >
             <Show
-                // `!manual()` FIRST so `&&` yields the models array (not a bare boolean) when both hold —
+                // `!manual()` FIRST so `&&` yields the rows array (not a bare boolean) when both hold —
                 // the `keyed` child renders that array, so the truthy branch must resolve to it, not to `true`.
-                when={!manual() && props.models}
+                when={!manual() && rows()}
                 keyed
                 fallback={
                     <PromptDialog
@@ -619,7 +637,7 @@ export function ModelPickerDialog(props: {
                         // offering it to edit saves retyping. Reached from a present list it is already on screen
                         // (marked `current`) and the user chose manual entry precisely to name a DIFFERENT id — a
                         // pre-fill there is text to clear, not a head start.
-                        value={props.models ? "" : props.current}
+                        value={props.models ? "" : (props.current ?? "")}
                         placeholder="Enter a model id"
                         description={() => (
                             <box>
@@ -635,7 +653,7 @@ export function ModelPickerDialog(props: {
                         )}
                         // Back to the list, not out of the picker: this prompt was reached FROM the list, so esc
                         // means "I didn't want manual entry after all". With no list there is nowhere to go back to.
-                        onBack={props.models ? () => setManual(false) : undefined}
+                        onBack={rows() ? () => setManual(false) : undefined}
                         onCancel={props.onCancel}
                         onSubmit={commit}
                     />
@@ -645,23 +663,51 @@ export function ModelPickerDialog(props: {
                     <SelectDialog
                         title={title()}
                         placeholder={`Search models${GLYPHS.ellipsis}`}
-                        items={modelPickerItems(models, props.current, (m) => {
-                            if (m.id !== cursorId()) return undefined;
-                            const shown = effortFor(m, effort());
-                            return shown === null ? undefined : `${GLYPHS.arrowLeft} ${shown} ${GLYPHS.arrowRight}`;
-                        })}
+                        items={modelPickerItems(
+                            models,
+                            props.current,
+                            (m) => {
+                                if (m.id !== cursorId()) return undefined;
+                                const shown = effortFor(m, effort());
+                                return shown === null ? undefined : `${GLYPHS.arrowLeft} ${shown} ${GLYPHS.arrowRight}`;
+                            },
+                            props.auto,
+                        )}
                         onCursorChange={setCursorId}
                         footerHint={`${chordLabel(KEYS.left)}${chordLabel(KEYS.right)} effort`}
                         // Unreachable while the manual row is pinned (it always survives the filter), but the
                         // list primitive owns that guarantee, not this caller — so the text still has to be right.
                         emptyText="No models match"
                         onCancel={props.onCancel}
-                        onSelect={(value) => (value === MANUAL_MODEL_SENTINEL ? setManual(true) : commit(value))}
+                        onSelect={(value) => {
+                            if (value === MANUAL_MODEL_SENTINEL) setManual(true);
+                            else commit(value);
+                        }}
                     />
                 )}
             </Show>
         </Show>
     );
+}
+
+/** Longer than the longest listing of the server, which starts the proxy first in the setup. The end of the listing removes the notice. */
+const LISTING_NOTICE_MS = 240_000;
+
+/**
+ * The models of the connection. A request that failed reads as a listing that failed: the picker then offers free text.
+ * A notice shows while the listing runs, and another one gives the reason of a failure, because the list of a picker
+ * with Auto has no place for it.
+ */
+export async function readModelList(): Promise<ModelList> {
+    const reading: Notice = { kind: "info", text: `Reading the models of the connection${GLYPHS.ellipsis}` };
+    notify(reading, LISTING_NOTICE_MS);
+    const list = (await fetchModels()).match(
+        (models): ModelList => models,
+        (e): ModelList => ({ models: null, reason: describeClientError(e), request: null }),
+    );
+    dismissNotice(reading);
+    if (list.models === null) notify({ kind: "warn", text: `Could not list the models: ${list.reason}` }, 10_000);
+    return list;
 }
 
 /**
@@ -686,17 +732,15 @@ async function openModelPicker(ctx: Workspace, agent: AgentName): Promise<void> 
         return;
     }
     const current = view.current;
-    const listing = (await fetchModels()).match(
-        (list): ModelList => list,
-        (e): ModelList => ({ models: null, reason: describeClientError(e), request: null }),
-    );
+    const listing = await readModelList();
     ctx.openDialog(() => (
         <ModelPickerDialog
             agent={agent}
             models={listing.models}
             listingFailure={listing.models === null ? listing.reason : undefined}
-            current={current.model}
+            current={view.saved?.model === null ? null : current.model}
             currentEffort={current.effort}
+            auto={agents.value.auto}
             save={(selection) => saveAgentSelection(agent, selection)}
             onSaved={() => ctx.closeDialog()}
             onCancel={() => ctx.closeDialog()}

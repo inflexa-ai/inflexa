@@ -86,6 +86,13 @@ export function notify(notice: Notice, durationMs = 4000, opts: NotifyOptions = 
     stopTimer = runAfter(durationMs, advance, { unref: true });
 }
 
+/** Remove `notice` when it still shows, and go on with the queue. */
+export function dismissNotice(notice: Notice): void {
+    if (current() !== notice) return;
+    stopTimer?.();
+    advance();
+}
+
 /** How many notices are waiting behind the one showing. Test-only view of the queue's depth. */
 export function __pendingNoticeCountForTest(): number {
     return pending.length;

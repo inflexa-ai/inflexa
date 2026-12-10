@@ -4,7 +4,7 @@ import {
     EMBEDDING_API_KEY_HEADER,
     type AgentList,
     type AgentName,
-    type AgentSelection,
+    type PutAgentRequest,
     type EmbeddingModelList,
     type MeView,
     type ModelList,
@@ -28,7 +28,7 @@ export function fetchAgents(opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync
  * `PUT /api/v1/agents/:role`: validate, save, and apply a model and an effort. 400 `validation_error` when the
  * account cannot serve the model; its message names the model.
  */
-export function updateAgent(role: AgentName, selection: AgentSelection, opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<PutAgentResponse, ClientError> {
+export function updateAgent(role: AgentName, selection: PutAgentRequest, opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<PutAgentResponse, ClientError> {
     return request<PutAgentResponse>("PUT", `/api/v1/agents/${role}`, { body: selection }, opts);
 }
 

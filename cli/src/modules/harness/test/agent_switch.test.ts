@@ -99,7 +99,7 @@ function setup(
             emitterSwapNames.push(name);
             emitters.swap(name);
         },
-        modelProvider: "anthropic",
+        connection: { mode: "cliproxy", provider: "anthropic", agents: {} },
         initialSelections: {
             conversation: sel(models.conversation),
             sandbox: sel(models.sandbox),

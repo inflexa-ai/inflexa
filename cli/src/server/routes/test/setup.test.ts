@@ -563,7 +563,11 @@ describe("the boot holder and the setup service together", () => {
 
         await boot.start();
 
-        expect(boot.state()).toMatchObject({ phase: "setup_required", missing: ["engine", "postgres", "connection", "embedding"], postgresJob: null });
+        expect(boot.state()).toMatchObject({
+            phase: "setup_required",
+            missing: ["engine", "postgres", "connection", "models", "embedding"],
+            postgresJob: null,
+        });
         expect(boots()).toBe(0);
         expect(world.selections).toEqual([]);
         expect(world.stackCalls).toEqual([]);
@@ -573,6 +577,7 @@ describe("the boot holder and the setup service together", () => {
         const { world, service } = engineSelected();
         world.postgresFinished = true;
         world.credential = true;
+        world.modelsChosen = true;
         world.embedding = EMBEDDING_LOCAL;
         const { boot, boots } = holder(service);
 
@@ -588,6 +593,7 @@ describe("the boot holder and the setup service together", () => {
         world.answering.clear();
         world.postgresFinished = true;
         world.credential = true;
+        world.modelsChosen = true;
         world.embedding = EMBEDDING_LOCAL;
         const { boot, boots } = holder(service, () =>
             err({
@@ -612,6 +618,7 @@ describe("the boot holder and the setup service together", () => {
         const { world, service } = engineSelected();
         world.postgresFinished = true;
         world.connection = { mode: "cliproxy", provider: "claude", invalid: true };
+        world.modelsChosen = true;
         world.embedding = EMBEDDING_LOCAL;
         const { boot, boots } = holder(service, () => err({ code: "model_connection_invalid", message: "models: not valid", detailLines: [] }));
 
@@ -624,6 +631,7 @@ describe("the boot holder and the setup service together", () => {
     test("a direct connection passes the gate: `connection` is not missing", async () => {
         const { world, service } = setupMachine();
         world.connection = { mode: "direct", provider: "anthropic", invalid: false };
+        world.modelsChosen = true;
         world.embedding = EMBEDDING_LOCAL;
         const { boot } = holder(service);
 
@@ -635,6 +643,7 @@ describe("the boot holder and the setup service together", () => {
     test("a failed job keeps `postgres` missing, and a later boot request ends in `setup_required` and runs no boot (scenario: A failed job)", async () => {
         const { world, service } = engineSelected();
         world.credential = true;
+        world.modelsChosen = true;
         world.embedding = EMBEDDING_LOCAL;
         world.stack = (stackOpts) => {
             stackOpts.onStep("compose_file");
@@ -688,7 +697,7 @@ describe("the boot holder and the setup service together", () => {
         expect(boots()).toBe(2);
     });
 
-    test("the steps of a fresh machine: the engine route, the Postgres route, an embedder, then a credential and a boot, reach `ready` with no restart", async () => {
+    test("the steps of a fresh machine: the engine route, the Postgres route, an embedder, then a credential, the models, and a boot, reach `ready` with no restart", async () => {
         const { world, service } = setupMachine();
         world.stack = (stackOpts) => {
             stackOpts.onStep("compose_file");
@@ -701,17 +710,18 @@ describe("the boot holder and the setup service together", () => {
 
         expect((await routes.request("/engine", put("docker"))).status).toBe(200);
         await settledBoot(boot);
-        expect(boot.state()).toMatchObject({ phase: "setup_required", missing: ["postgres", "connection", "embedding"] });
+        expect(boot.state()).toMatchObject({ phase: "setup_required", missing: ["postgres", "connection", "models", "embedding"] });
 
         expect((await routes.request("/postgres", post({}))).status).toBe(202);
         await settled(service);
         await settledBoot(boot);
-        expect(boot.state()).toMatchObject({ phase: "setup_required", missing: ["connection", "embedding"], postgresJob: { state: "succeeded" } });
+        expect(boot.state()).toMatchObject({ phase: "setup_required", missing: ["connection", "models", "embedding"], postgresJob: { state: "succeeded" } });
         expect(boots()).toBe(0);
 
-        // A boot again after the setup: a provider credential file appears, and `POST /api/v1/server/boot` starts an attempt.
+        // A boot again after the setup: a provider credential file and the model choices appear, and `POST /api/v1/server/boot` starts an attempt.
         world.embedding = EMBEDDING_LOCAL;
         world.credential = true;
+        world.modelsChosen = true;
         const attempt = boot.start();
         expect(boot.state().phase).toBe("starting");
         await attempt;
@@ -730,6 +740,7 @@ describe("the boot holder and the setup service together", () => {
         world.selected = runtimes.docker;
         world.postgresFinished = true;
         world.credential = true;
+        world.modelsChosen = true;
         world.embedding = EMBEDDING_LOCAL;
         const { boot, boots } = holder(service);
         expect(acquireInstanceLock(SETUP_RUN_LOCK_KEY).acquired).toBe(true);

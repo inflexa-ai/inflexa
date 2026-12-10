@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { AgentRole, MachineBudget, ResourceLimits, ResourcePolicy } from "@inflexa-ai/harness";
 import { err, type Result } from "neverthrow";
 import { AGENT_EFFORTS, modelsConfigSchema, readConfig, readConfigForWrite, writeConfig, type ConfigError, type ModelAuthConfig } from "../../lib/config.ts";
+import type { PutAgentRequest } from "../../api/machine.ts";
 import { env, resolveKnowledgeApiKey } from "../../lib/env.ts";
 import { recordOrEmpty } from "../../lib/json_record.ts";
 import { trimTrailing } from "../../lib/text.ts";
@@ -217,6 +218,15 @@ export function sameDirectEndpoint(a: DirectEndpoint, b: DirectEndpoint): boolea
     );
 }
 
+/**
+ * True when two connections serve the same models: one provider behind the proxy, or one direct endpoint
+ * ({@link sameDirectEndpoint}).
+ */
+export function sameModelConnection(a: ResolvedModelConnection, b: ResolvedModelConnection): boolean {
+    if (a.mode === "direct" && b.mode === "direct") return sameDirectEndpoint(a, b);
+    return a.mode === b.mode && a.provider === b.provider;
+}
+
 /** The canonical text of a base URL: its `URL` form (ASCII, a lowercase host, no default port) with no trailing slash. */
 export function endpointRoot(baseURL: string): string {
     return trimTrailing(URL.canParse(baseURL) ? new URL(baseURL).href : baseURL, "/");
@@ -261,20 +271,49 @@ export function modelRoleOf(role: AgentRole): AgentName {
 }
 
 /**
- * Per-agent model-id overrides from `models.agents`, each optional. An absent agent falls through the
- * resolution order (`models.agents.<agent>` → `harness.model` → connection default) at boot; this
- * shape carries only what config stated, not the resolved id.
+ * The per-agent choices of `models.agents` as the config states them: a model id, `null` for Auto, or no key. Read a
+ * choice through {@link savedModelChoice}, which applies `harness.model` and the mode of the connection.
  */
-export type AgentModelOverrides = { readonly [Agent in AgentName]?: string };
+export type AgentModelOverrides = { readonly [Agent in AgentName]?: string | null };
 
 /**
- * Persist one agent's model id to `models.agents.<agent>` in config.json (the pick
+ * The saved model choice of `agent`: a model id, `null` for Auto, or `undefined` when no choice exists. `harnessModel`
+ * is `harness.model`, which stands for each agent with no choice of its own. Only a proxy elects a model, thus `null`
+ * under a direct connection is no choice. The setup gate, the boot, and the agent view share this rule.
+ */
+export function savedModelChoice(
+    connection: Pick<ResolvedModelConnection, "mode" | "agents">,
+    harnessModel: string | null,
+    agent: AgentName,
+): string | null | undefined {
+    const own = connection.agents[agent];
+    if (own === undefined || (own === null && connection.mode === "direct")) return harnessModel ?? undefined;
+    return own;
+}
+
+/** The agents with no {@link savedModelChoice}. */
+export function agentsWithNoChoice(connection: Pick<ResolvedModelConnection, "mode" | "agents">, harnessModel: string | null): AgentName[] {
+    return AGENT_NAMES.filter((agent) => savedModelChoice(connection, harnessModel, agent) === undefined);
+}
+
+/**
+ * True when the setup step `models` is complete: each agent has a saved choice. A `models` or a `harness` block that is
+ * not valid hides its choices, and it passes: the boot fails on that block and names the field.
+ */
+export function modelsChosen(): boolean {
+    const connection = resolveModelConnection();
+    const harness = resolveHarnessConfig();
+    return connection.configError !== undefined || harness.configError !== undefined || agentsWithNoChoice(connection, harness.model).length === 0;
+}
+
+/**
+ * Persist one agent's model id, or `null` for Auto, to `models.agents.<agent>` in config.json (the pick
  * is durable the instant it is made, independent of when the live runtime applies it). Spread-preserving
  * like `writeDirectConnection` — every other config key, the `models.connection` block, and the OTHER
  * agent's override are kept; only this agent's entry is rewritten. Returns the write Result so the caller
  * (the palette picker) surfaces a failure and does NOT then apply a runtime change config disagrees with.
  */
-export function writeAgentModel(agent: AgentName, model: string): Result<void, ConfigError> {
+export function writeAgentModel(agent: AgentName, model: string | null): Result<void, ConfigError> {
     const read = readConfigForWrite();
     if (read.isErr()) return err(read.error);
     const config = read.value;
@@ -316,7 +355,7 @@ export function resolveAgentEfforts(): Record<AgentName, AgentEffort> {
  * other agent, stay as they are. One write, because a failed second write would leave the model changed
  * and the effort not.
  */
-export function writeAgentSelection(agent: AgentName, selection: { readonly model: string; readonly effort: AgentEffort }): Result<void, ConfigError> {
+export function writeAgentSelection(agent: AgentName, selection: PutAgentRequest): Result<void, ConfigError> {
     const read = readConfigForWrite();
     if (read.isErr()) return err(read.error);
     const config = read.value;

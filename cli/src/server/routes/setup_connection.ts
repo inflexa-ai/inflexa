@@ -84,7 +84,7 @@ const directConnectionBody = z.object({
         // and the Keychain gives back a value that is not ASCII in a different form.
         .transform(endpointRoot),
     protocol: wireProtocolSchema.optional(),
-    model: z.string().min(1).max(MAX_FIELD_LENGTH),
+    model: z.string().min(1).max(MAX_FIELD_LENGTH).optional(),
     credential: z.discriminatedUnion("kind", [
         z.object({
             kind: z.literal("key"),
@@ -219,6 +219,8 @@ export function setupConnectionRoutes<R>(
             switch (e.type) {
                 case "rejected":
                     return apiError(c, "validation_error", e.message);
+                case "model_required":
+                    return apiError(c, "validation_error", e.message, { formErrors: [], fieldErrors: { model: [e.message] } });
                 case "refused":
                     return apiError(c, "conflict", e.message);
                 case "write_failed":

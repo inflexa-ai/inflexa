@@ -11,6 +11,7 @@ import { unknownRecordSchema } from "../../../lib/json_record.ts";
 import { clearEnvVars } from "../../../test_support/env_vars.ts";
 import { assertTestSandbox } from "../../../test_support/sandbox.ts";
 import {
+    agentsWithNoChoice,
     clampPolicyToEngine,
     DEFAULT_AGENT_EFFORTS,
     endpointRoot,
@@ -20,6 +21,7 @@ import {
     resolveKnowledgeConfig,
     resolveModelConnection,
     sameDirectEndpoint,
+    savedModelChoice,
     writeAgentModel,
     writeAgentSelection,
 } from "../config.ts";
@@ -715,6 +717,27 @@ describe("a config file with a role that does not exist", () => {
             agents: { conversation: "claude-opus-5-5", sandbox: "claude-sonnet-5-5" },
         });
         expect(resolveAgentEfforts()).toEqual({ conversation: "high", sandbox: "low" });
+    });
+});
+
+describe("savedModelChoice — the one rule of the gate, the boot, and the agent view", () => {
+    test.each([
+        ["no choice", "cliproxy", {}, null, undefined, ["conversation", "sandbox"]],
+        ["a model of the agent wins over `harness.model`", "cliproxy", { conversation: "own" }, "old", "own", []],
+        ["scenario: one `harness.model` serves each role", "cliproxy", {}, "old", "old", []],
+        ["Auto wins over `harness.model`", "cliproxy", { conversation: null }, "old", null, []],
+        ["Auto under a direct connection is no choice", "direct", { conversation: null, sandbox: "own" }, null, undefined, ["conversation"]],
+        ["Auto under a direct connection falls to `harness.model`", "direct", { conversation: null }, "old", "old", []],
+    ] as const)("%s", (_name, mode, agents, harnessModel, conversation, withNone) => {
+        expect(savedModelChoice({ mode, agents }, harnessModel, "conversation")).toBe(conversation);
+        expect(agentsWithNoChoice({ mode, agents }, harnessModel)).toEqual([...withNone]);
+    });
+
+    test("Auto is `null` in config.json, and it keeps the choice of the other agent", () => {
+        writeConfigWithModels({ agents: { conversation: "claude-opus-5-5" } });
+        expect(writeAgentSelection("sandbox", { model: null, effort: "low" }).isOk()).toBe(true);
+        expect(readModelsBlock()).toEqual({ agents: { conversation: "claude-opus-5-5", sandbox: null }, efforts: { sandbox: "low" } });
+        expect(resolveModelConnection().agents).toEqual({ conversation: "claude-opus-5-5", sandbox: null });
     });
 });
 

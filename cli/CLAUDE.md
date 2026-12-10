@@ -712,11 +712,15 @@ spec is the contract.
   `INFLEXA_SERVER_FILE` names a different file, and a client under this variable
   starts no server.
 - **The setup phase.** Each boot attempt reads the setup gate first: a selected
-  engine, finished Postgres steps, a provider credential in `cliproxy` mode, and an embedder.
-  A missing step gives the phase `setup_required`, and no boot step runs. The routes
-  under `/api/v1/setup` and `PATCH /api/v1/settings` do the steps, and each one
-  starts a new attempt. A runtime that is `ready` never boots again in its process,
-  because DBOS registers once. `POST /api/v1/server/restart` starts a new process.
+  engine, finished Postgres steps, a provider credential in `cliproxy` mode, a saved
+  model choice of each agent, and an embedder. The choice `null` is Auto: the proxy
+  selects the model, thus a direct connection has no Auto.
+  A missing step gives the phase `setup_required`, and no boot step runs.
+  `PUT /api/v1/agents/:role` saves the choice of one agent. Only the last missing
+  choice starts a new attempt, because the route refuses a change during a boot. The
+  routes under `/api/v1/setup` and `PATCH /api/v1/settings` do the other steps, and
+  each one starts a new attempt. A runtime that is `ready` never boots again in its
+  process, because DBOS registers once. `POST /api/v1/server/restart` starts a new process.
 - **The sign-in.** The boot of the server never asks for a provider login. A
   missing login is the setup step `connection`. A dead login fails the boot with the
   code `sign_in_required`. `inflexa up` in a terminal signs in. Then it asks the

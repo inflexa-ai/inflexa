@@ -11,7 +11,7 @@ export type SetupStepId =
      * An `inflexa setup` run on this machine holds the settings that the boot reads. No action of a client ends the
      * step: the server boots when that run ends.
      */
-    "terminal_setup" | "engine" | "postgres" | "connection" | "embedding";
+    "terminal_setup" | "engine" | "postgres" | "connection" | "models" | "embedding";
 
 /** One container engine that inflexa supports, and whether it answers now. */
 export type EngineProbe = {
@@ -178,8 +178,11 @@ export type DirectConnectionBody = {
     /**
      * The model that the server pings before the write. On a new endpoint it pins each agent. On the endpoint of the
      * saved connection it pins only an agent with no pin, and `PUT /api/v1/agents/:role` changes the model of one agent.
+     * Absent: the listing of the endpoint and a ping of its first model prove the credential, and a new endpoint leaves
+     * each agent with no choice, thus the setup step `models` is missing. When they prove nothing, the answer is a 400
+     * whose `fieldErrors` names `model`.
      */
-    model: string;
+    model?: string;
     credential: DirectCredentialBody;
 };
 

@@ -4,7 +4,7 @@ import type { ChatProvider } from "@inflexa-ai/harness";
 import { Bus } from "../../lib/bus.ts";
 import type { StampedEvent } from "../../types/events.ts";
 import type { ProvModelId } from "../../types/prov.ts";
-import type { AgentEffort, AgentName } from "./config.ts";
+import type { AgentEffort, AgentName, ResolvedModelConnection } from "./config.ts";
 
 // The live role-model switch. Two cooperating pieces live here because they
 // are one decision: an agent-work GAUGE that reads whether any agent work is in flight, and the
@@ -222,8 +222,8 @@ export type AgentSwitchWiring = {
      * that snapshotted its deps field still observes the change.
      */
     readonly swapSandboxEmitters: (name: ProvModelId) => void;
-    /** The connection's provider slug — constant across an agent swap (one shared connection), so only the model half of the provenance name changes. */
-    readonly modelProvider: string;
+    /** The connection of the boot — constant across an agent swap, so only the model half of the provenance name changes. */
+    readonly connection: ResolvedModelConnection;
     /** The selection each agent booted on — the switch's starting `current` state. */
     readonly initialSelections: Readonly<Record<AgentName, AgentSelection>>;
 };
@@ -259,7 +259,7 @@ function applyAgent(state: ActiveSwitch, agent: AgentName, selection: AgentSelec
     state.wiring.swappable[agent].swap(state.wiring.rebuildProvider(selection));
     // The provenance name carries the model only, thus an effort-only change keeps the emitters.
     if (agent === "sandbox" && state.current.sandbox.model !== selection.model) {
-        state.wiring.swapSandboxEmitters(`${state.wiring.modelProvider}/${selection.model}`);
+        state.wiring.swapSandboxEmitters(`${state.wiring.connection.provider}/${selection.model}`);
     }
     state.current[agent] = selection;
     state.pending.delete(agent);
@@ -356,6 +356,11 @@ export function currentAgentModels(): Record<AgentName, string> {
     if (!active) return { conversation: "", sandbox: "" };
     const { conversation, sandbox } = active.current;
     return { conversation: conversation.model, sandbox: sandbox.model };
+}
+
+/** The connection that the live runtime booted on, or `null` before a runtime installs. The config can already name a different one. */
+export function liveModelConnection(): ResolvedModelConnection | null {
+    return active?.wiring.connection ?? null;
 }
 
 /** The effort each agent is CURRENTLY running, or `null` before a runtime installs. */

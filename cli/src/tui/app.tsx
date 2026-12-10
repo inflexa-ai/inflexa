@@ -19,7 +19,16 @@ import { splitWhitespace } from "../lib/text.ts";
 import { writeClipboard } from "../lib/clipboard.ts";
 import { theme, themeVariant, noticeColor, type Notice } from "./theme.ts";
 import { chatStatus, modelRetry, modelRetryText, type ChatStatus, type ModelRetryStatus } from "./hooks/status.ts";
-import { bootRecoveryOpts, bootState, recoverServerBoot, runSetupStep, watchAgentModels, type BootRecovery, type BootState } from "./hooks/boot.ts";
+import {
+    bootRecoveryOpts,
+    bootState,
+    recoverServerBoot,
+    runSetupStep,
+    watchAgentModels,
+    watchServerBoot,
+    type BootRecovery,
+    type BootState,
+} from "./hooks/boot.ts";
 import * as conversation from "./hooks/conversation.ts";
 import { activeAsk, queuedCount, settleAsk, type PendingAsk } from "./hooks/asks.ts";
 import { clearTurnPause, dockedPause, pausedProfileOf, refreshPausedWork, remedyOf, type TurnScope, type TurnWait } from "./hooks/pauses.ts";
@@ -44,7 +53,8 @@ import {
 } from "./hooks/activity_panel.ts";
 import { watchRunCompletions } from "./hooks/run_completion.ts";
 import { refreshTransferState, retryTerminalTransfers, storeFlightLines, watchTransfers } from "./hooks/sandbox_gate.tsx";
-import { commands, openParentSession, openReportSession } from "./commands.tsx";
+import { commands, ModelPickerDialog, openParentSession, openReportSession, readModelList, saveAgentSelection } from "./commands.tsx";
+import { fetchAgents } from "../client/machine.ts";
 import { CommandPalette, runCommand } from "./components/command_palette.tsx";
 import { ResultsDialog } from "./components/dialog/results_dialog.tsx";
 import { ConfirmDialog } from "./components/dialog/confirm_dialog.tsx";
@@ -823,6 +833,45 @@ export function App(props: AppProps): JSX.Element {
                         onConfirm={() => {
                             dialogClose();
                             void recoverServerBoot("sign_in", bootRecoveryOpts(renderer));
+                        }}
+                        onCancel={() => dialogClose("cancel")}
+                    />
+                );
+            }
+            case "models": {
+                const agents = await fetchAgents();
+                const next = agents.isOk() ? agents.value.agents.find((agent) => agent.saved === null) : undefined;
+                if (agents.isErr() || next === undefined) {
+                    const reason = agents.isErr() ? `Could not read the agents: ${describeClientError(agents.error)}` : "Each agent has a model.";
+                    return () => (
+                        <ConfirmDialog
+                            title="Models"
+                            message={`${reason}\n\nTry again?`}
+                            defaultActive="confirm"
+                            confirmLabel="try again"
+                            cancelLabel="not now"
+                            onConfirm={() => {
+                                dialogClose();
+                                void recoverServerBoot("boot_again", bootRecoveryOpts(renderer));
+                            }}
+                            onCancel={() => dialogClose("cancel")}
+                        />
+                    );
+                }
+                const listing = await readModelList();
+                return () => (
+                    <ModelPickerDialog
+                        agent={next.role}
+                        models={listing.models}
+                        listingFailure={listing.models === null ? listing.reason : undefined}
+                        current=""
+                        currentEffort={next.effort}
+                        auto={agents.value.auto}
+                        save={(choice) => saveAgentSelection(next.role, choice)}
+                        onSaved={() => {
+                            dialogClose();
+                            // The server starts the boot after the last choice. Before that, the same phase offers the next agent.
+                            void watchServerBoot();
                         }}
                         onCancel={() => dialogClose("cancel")}
                     />
