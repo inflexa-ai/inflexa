@@ -19,7 +19,9 @@ import { describeCause } from "../lib/cause.ts";
 import { readConfig, selectedRuntime, type ConfigError } from "../lib/config.ts";
 import { ensureReady, runtimeIds, runtimes, type ContainerRuntime, type ContainerRuntimeId, type EngineNotReadyError } from "../lib/container.ts";
 import { env } from "../lib/env.ts";
+import { instanceLockHolder, SETUP_RUN_LOCK_KEY } from "../lib/lock.ts";
 import { getLogger } from "../lib/log.ts";
+import { runEvery } from "../lib/timer.ts";
 import { resolveEmbedder } from "../modules/embedding/resolve.ts";
 import { resolveModelConnection } from "../modules/harness/config.ts";
 import type { ConnectionMode } from "../modules/infra/compose.ts";
@@ -36,16 +38,23 @@ import {
     type PostgresStackOpts,
     type PostgresStepFault,
     type ProviderCredentials,
+    type SetupRefusal,
 } from "../modules/infra/setup.ts";
 import { postgresSettings } from "../modules/infra/postgres.ts";
+import type { ServerBoot } from "./boot.ts";
 
 /** The mode and the vendor of the model connection, and whether its `models` block is not valid. */
 export type SetupConnection = { readonly mode: ConnectionMode; readonly provider: string; readonly invalid: boolean };
 
 const POSTGRES_BUSY = "A Postgres setup job runs. Wait for its end.";
 
+/** The 409 of a change of a setting that the boot reads, while an `inflexa setup` run writes the settings. A GUI shows it. */
+export const SETUP_RUN_CONFLICT = "A setup in a terminal of this machine changes the settings now. Try again when it ends.";
+
 /** What the setup service reads and runs. Tests replace each one, because a real probe spawns the engine. */
 export type SetupServiceOpts = {
+    /** The pid of the live `inflexa setup` run that holds its marker, or `null`. It must not await: the gate reads it first. */
+    readonly setupRunHolder: () => number | null;
     /** The runtime of the config, or `null` when none is selected. */
     readonly selectedRuntime: () => ContainerRuntime | null;
     /** Whether the engine `rt` answers. */
@@ -58,7 +67,8 @@ export type SetupServiceOpts = {
     /** Whether a provider credential file of the proxy exists, and the email of the account of `kind`. */
     readonly providerCredentials: (kind: OAuthAccountKind | undefined) => Promise<ProviderCredentials>;
     readonly postgresSettings: () => PostgresSettings;
-    readonly selectEngine: (rt: ContainerRuntime) => Promise<Result<void, EngineRefusal | ConfigError>>;
+    /** Select `rt`. The step reads `refusal` just before its write, and a message stops the write. */
+    readonly selectEngine: (rt: ContainerRuntime, refusal: () => string | null) => Promise<Result<void, SetupRefusal | EngineRefusal | ConfigError>>;
     readonly savePostgres: (answered: SetupPostgresRequest) => Promise<Result<PostgresConnection, ConfigError>>;
     readonly provisionStack: (
         rt: ContainerRuntime,
@@ -71,6 +81,7 @@ export type SetupServiceOpts = {
 
 /** The production {@link SetupServiceOpts}. */
 export const DEFAULT_SETUP_SERVICE_OPTS: SetupServiceOpts = {
+    setupRunHolder: () => instanceLockHolder(SETUP_RUN_LOCK_KEY),
     selectedRuntime,
     probeEngine: ensureReady,
     postgresFinished: postgresSetupFinished,
@@ -92,9 +103,6 @@ export const DEFAULT_SETUP_SERVICE_OPTS: SetupServiceOpts = {
     provisionStack: provisionPostgresStack,
     now: () => new Date(),
 };
-
-/** Why the setup service refuses a step in the state of the machine. Each one is a 409 `conflict` with the message. */
-export type SetupRefusal = { readonly type: "refused"; readonly message: string };
 
 /** The step of the Postgres job that failed, and why. */
 type JobFault = { readonly step: PostgresStepId; readonly message: string; readonly reason: PostgresJobReason | null };
@@ -123,6 +131,8 @@ export type SetupService = {
     embedding(): EmbeddingSetup;
     /** True while an engine selection or a Postgres job runs: the engine and the Postgres settings are in use then. */
     busy(): boolean;
+    /** The pid of the live `inflexa setup` run, or `null`. */
+    setupRun(): number | null;
     /** Select the engine `id`, with the rule of an answered `--runtime`. */
     selectEngine(id: ContainerRuntimeId): Promise<Result<EngineSetup, SetupRefusal | EngineRefusal | ConfigError>>;
     /**
@@ -141,6 +151,15 @@ export function createSetupService(opts: SetupServiceOpts = DEFAULT_SETUP_SERVIC
     // True while an engine selection probes and saves. The gate counts `engine` missing then, thus a boot attempt that
     // starts in that window ends in `setup_required` and does not run on the engine that the selection replaces.
     let engineBusy = false;
+
+    /**
+     * The 409 of a write of a setup step while a live `inflexa setup` run holds its marker, or `null`. The route reads the
+     * marker before the step starts, and a run can take its marker during the awaits of the step. Thus the step reads it
+     * again just before its write.
+     */
+    function runConflict(): string | null {
+        return opts.setupRunHolder() !== null ? SETUP_RUN_CONFLICT : null;
+    }
 
     /** The selected engine when it answers, else `null`. The Postgres job needs it. */
     async function selectedEngineAnswers(): Promise<ContainerRuntime | null> {
@@ -203,6 +222,8 @@ export function createSetupService(opts: SetupServiceOpts = DEFAULT_SETUP_SERVIC
         };
         try {
             onStep("settings");
+            const refused = runConflict();
+            if (refused !== null) return finish({ step: "settings", message: refused, reason: null });
             const conn = await opts.savePostgres(answered);
             if (conn.isErr()) return finish({ step: "settings", message: `Could not save the Postgres settings: ${conn.error.type}.`, reason: null });
             const stack = await opts.provisionStack(rt, opts.connection().mode, conn.value, {
@@ -226,8 +247,13 @@ export function createSetupService(opts: SetupServiceOpts = DEFAULT_SETUP_SERVIC
     return {
         async missing() {
             const missing: SetupStepId[] = [];
+            // The marker is read before the first await. A boot sets `starting` and calls the gate in one synchronous
+            // step, and `inflexa setup` writes its marker before it reads the phase (claimSetupRun in client/server.ts).
+            // Thus a boot and a setup run that start together cannot both miss the other. The other reads would read
+            // settings that the run writes, thus the step stands alone.
+            if (opts.setupRunHolder() !== null) return ["terminal_setup"];
             // No probe: the boot step `container_engine` probes the selected engine, and starts it on the start request
-            // of Inflexa Pro. The gate spawns no process.
+            // of Inflexa Pro. The gate spawns no engine command.
             if (engineBusy || opts.selectedRuntime() === null) missing.push("engine");
             if (postgresBusy || !opts.postgresFinished()) missing.push("postgres");
             if (!(await connectionStatus(opts.connection())).ready) missing.push("connection");
@@ -236,6 +262,7 @@ export function createSetupService(opts: SetupServiceOpts = DEFAULT_SETUP_SERVIC
         },
         postgresJob: () => job,
         busy: () => engineBusy || postgresBusy,
+        setupRun: () => opts.setupRunHolder(),
         engine,
         embedding: () => opts.embedding(),
         postgres,
@@ -247,7 +274,7 @@ export function createSetupService(opts: SetupServiceOpts = DEFAULT_SETUP_SERVIC
             if (postgresBusy) return err({ type: "refused", message: POSTGRES_BUSY });
             if (engineBusy) return err({ type: "refused", message: "An engine selection runs. Wait for its end." });
             engineBusy = true;
-            const selected = await opts.selectEngine(runtimes[id]).finally(() => {
+            const selected = await opts.selectEngine(runtimes[id], runConflict).finally(() => {
                 engineBusy = false;
             });
             if (selected.isErr()) return err(selected.error);
@@ -268,4 +295,27 @@ export function createSetupService(opts: SetupServiceOpts = DEFAULT_SETUP_SERVIC
             return ok(runPostgres(rt, answered));
         },
     };
+}
+
+/** How often a server that waits for an `inflexa setup` run reads its marker. */
+const SETUP_RUN_POLL_MS = 2_000;
+
+/**
+ * Start a boot when an `inflexa setup` run that the last attempt waited for ends. The run removes its marker at its end,
+ * and a run that a kill ended leaves a marker of a dead process, which reads as no run. Thus each end of a run, also
+ * one with no request of a client, brings the server out of `setup_required`. Gives the stop of the watch.
+ */
+export function watchSetupRun(
+    boot: Pick<ServerBoot<unknown>, "state" | "start">,
+    setup: Pick<SetupService, "setupRun">,
+    intervalMs: number = SETUP_RUN_POLL_MS,
+): () => void {
+    return runEvery(
+        intervalMs,
+        () => {
+            const state = boot.state();
+            if (state.phase === "setup_required" && state.missing.includes("terminal_setup") && setup.setupRun() === null) void boot.start();
+        },
+        { unref: true },
+    );
 }

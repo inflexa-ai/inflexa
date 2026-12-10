@@ -6,7 +6,12 @@ import type { MachineSandboxReadiness, PostgresSettings } from "./machine.ts";
 import type { BootPullProgress } from "./server.ts";
 
 /** A setup step that the boot needs, in the setup order. */
-export type SetupStepId = "engine" | "postgres" | "connection" | "embedding";
+export type SetupStepId =
+    /**
+     * An `inflexa setup` run on this machine holds the settings that the boot reads. No action of a client ends the
+     * step: the server boots when that run ends.
+     */
+    "terminal_setup" | "engine" | "postgres" | "connection" | "embedding";
 
 /** One container engine that inflexa supports, and whether it answers now. */
 export type EngineProbe = {

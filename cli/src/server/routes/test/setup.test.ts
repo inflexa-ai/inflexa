@@ -6,6 +6,7 @@ import type { MachineSandboxReadiness } from "../../../api/machine.ts";
 import { API_VERSION, type ServerBootError, type ServerBootState } from "../../../api/server.ts";
 import { env, reservedPostgresPorts } from "../../../lib/env.ts";
 import { EngineNotReadyError, runtimes } from "../../../lib/container.ts";
+import { acquireInstanceLock, releaseInstanceLock, SETUP_RUN_LOCK_KEY } from "../../../lib/lock.ts";
 import { present } from "../../../lib/present.ts";
 import { CONTAINER_ENV_VALUE_ERROR, reservedPortProblem } from "../../../modules/infra/setup_answers.ts";
 import { createLicenseGate, type LicenseGate } from "../../../modules/license/gate.ts";
@@ -13,6 +14,7 @@ import { fakeHttp, fakeSignIn, json, testGateOpts, type FakeHttp, type FakeSignI
 import { anyOf } from "../../../test_support/matchers.ts";
 import { awaitOk } from "../../../test_support/result.ts";
 import { heldBoot, idleLifecycle } from "../../../test_support/server.ts";
+import { until } from "../../../test_support/until.ts";
 import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
 import {
     EMBEDDING_LOCAL,
@@ -25,7 +27,7 @@ import {
 } from "../../../test_support/setup.ts";
 import { createServerBoot, type BootedRuntime, type ServerBoot } from "../../boot.ts";
 import * as sandboxGate from "../../sandbox_gate.ts";
-import type { SetupService } from "../../setup.ts";
+import { DEFAULT_SETUP_SERVICE_OPTS, SETUP_RUN_CONFLICT, watchSetupRun, type SetupService } from "../../setup.ts";
 import { DEFAULT_SETUP_CONNECTION_ROUTE_OPTS, setupConnectionRoutes } from "../setup_connection.ts";
 import { setupRoutes } from "../setup.ts";
 
@@ -285,6 +287,19 @@ describe("PUT /api/v1/setup/engine", () => {
         expect(body).not.toHaveProperty("details");
         expect(world.selections).toEqual([]);
         expect(world.selected).toBeNull();
+        expect(boot.starts()).toBe(0);
+    });
+
+    test("no engine change and no Postgres job while an `inflexa setup` run writes the settings: 409 `conflict`, and no boot starts (scenario: A server route waits for the end of a setup run)", async () => {
+        const { world, service } = setupMachine({ setupRunHolder: () => 4242 });
+        const boot = heldBoot<unknown>(SETUP_REQUIRED);
+        const routes = routesWith(boot.boot, service);
+
+        for (const response of [await routes.request("/engine", put("docker")), await routes.request("/postgres", post({}))]) {
+            expect(response.status).toBe(409);
+            expect(await errorBody(response)).toEqual({ error: "conflict", message: SETUP_RUN_CONFLICT });
+        }
+        expect([world.selections, world.saves]).toEqual([[], []]);
         expect(boot.starts()).toBe(0);
     });
 
@@ -708,6 +723,51 @@ describe("the boot holder and the setup service together", () => {
         expect(boots()).toBe(1);
         expect((await routes.request("/engine", put("podman"))).status).toBe(409);
         expect((await routes.request("/postgres", post({}))).status).toBe(409);
+    });
+
+    test("a boot that starts while an `inflexa setup` run holds its marker ends in `setup_required` with `terminal_setup`, and the server boots when the run ends (scenario: A boot during a setup run waits for its end)", async () => {
+        const { world, service } = setupMachine({ setupRunHolder: DEFAULT_SETUP_SERVICE_OPTS.setupRunHolder });
+        world.selected = runtimes.docker;
+        world.postgresFinished = true;
+        world.credential = true;
+        world.embedding = EMBEDDING_LOCAL;
+        const { boot, boots } = holder(service);
+        expect(acquireInstanceLock(SETUP_RUN_LOCK_KEY).acquired).toBe(true);
+        const stopWatch = watchSetupRun(boot, service, 5);
+        try {
+            await boot.start();
+            expect(boot.state()).toMatchObject({ phase: "setup_required", missing: ["terminal_setup"] });
+            await Promise.sleep(30);
+            expect(boot.state().phase).toBe("setup_required");
+            expect(boots()).toBe(0);
+
+            releaseInstanceLock(SETUP_RUN_LOCK_KEY);
+            await until(() => boot.state().phase === "ready");
+
+            expect(boot.state().phase).toBe("ready");
+            expect(boots()).toBe(1);
+        } finally {
+            stopWatch();
+            releaseInstanceLock(SETUP_RUN_LOCK_KEY);
+        }
+    });
+
+    test("a boot reads the marker of a setup run in the step that sets `starting`, before any await", async () => {
+        const phases: ServerBootState["phase"][] = [];
+        let phaseOf = (): ServerBootState["phase"] => "failed";
+        const { service } = setupMachine({
+            setupRunHolder: () => {
+                phases.push(phaseOf());
+                return null;
+            },
+        });
+        const { boot } = holder(service);
+        phaseOf = () => boot.state().phase;
+
+        const attempt = boot.start();
+
+        expect(phases).toEqual(["starting"]);
+        await attempt;
     });
 });
 

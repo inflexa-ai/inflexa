@@ -9,7 +9,7 @@ import { reservedPortProblem, setupAnswersSchema } from "../../modules/infra/set
 import type { ServerBoot } from "../boot.ts";
 import { apiError, holdConnection, internalError, readBody, type ServerEnv } from "../http.ts";
 import { readMachineSandboxReadiness } from "../sandbox_gate.ts";
-import type { SetupService } from "../setup.ts";
+import { SETUP_RUN_CONFLICT, type SetupService } from "../setup.ts";
 import { licenseState } from "./license.ts";
 
 const engineBody: z.ZodType<SetupEngineRequest> = z.object({ runtime: z.enum(runtimeIds) });
@@ -28,8 +28,14 @@ const postgresBody: z.ZodType<SetupPostgresRequest> = setupAnswersSchema.shape.p
 export function setupRoutes(boot: ServerBoot<unknown>, setup: SetupService, license: LicenseGate): Hono<ServerEnv> {
     const routes = new Hono<ServerEnv>();
 
-    /** The 409 of a step while the engine or the stack is in use, or `null` when the phase lets the step run. */
+    /**
+     * The 409 of a step while the engine or the stack is in use, or `null` when the phase lets the step run. No await
+     * must come between this read and the start of the step: the step sets its busy flag before its first await, and
+     * `inflexa setup` writes its marker before it reads `setupBusy`. Thus a step and a run that start together cannot
+     * both miss the other.
+     */
     function inUse(): string | null {
+        if (setup.setupRun() !== null) return SETUP_RUN_CONFLICT;
         const phase = boot.state().phase;
         return phase === "starting" || phase === "ready"
             ? `The server is \`${phase}\`: the engine and the Postgres stack are in use. Setup cannot change them now.`

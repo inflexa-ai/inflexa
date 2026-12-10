@@ -40,7 +40,7 @@ import { idleLifecycle } from "../../../test_support/server.ts";
 import { until } from "../../../test_support/until.ts";
 import { buildApp } from "../../app.ts";
 import { createBrowserSessionStore } from "../../browser_session.ts";
-import { createSetupService, type SetupService } from "../../setup.ts";
+import { createSetupService, SETUP_RUN_CONFLICT, type SetupService } from "../../setup.ts";
 import { idleSetup } from "../../../test_support/setup.ts";
 import type { FsError } from "../../../lib/fs.ts";
 import type { ServerBoot } from "../../boot.ts";
@@ -94,7 +94,7 @@ function unexpected(name: string): () => never {
 }
 
 /** The connection step of a test that expects no answer of 200. */
-const NO_SETUP: Pick<SetupService, "connection"> = { connection: unexpected("connection") };
+const NO_SETUP: Pick<SetupService, "connection" | "setupRun"> = { connection: unexpected("connection"), setupRun: () => null };
 
 type RouteLifecycle = Parameters<typeof setupConnectionRoutes>[2];
 
@@ -616,7 +616,7 @@ describe("PUT / — the write of a direct connection", () => {
         const written: DirectConnectionBody[] = [];
         const routes = setupConnectionRoutes(
             boot,
-            { connection: () => Promise.resolve({ mode: "direct", provider: "deepseek", ready: true, signIn: null, email: null }) },
+            { connection: () => Promise.resolve({ mode: "direct", provider: "deepseek", ready: true, signIn: null, email: null }), setupRun: () => null },
             NO_RESTART,
             {
                 ...UNEXPECTED,
@@ -652,11 +652,25 @@ describe("a change after the boot started, and a second change", () => {
         expect(starts()).toBe(0);
     });
 
+    test.each([
+        ["PUT", "/", keyBody()],
+        ["POST", "/sign-in", { provider: "claude" }],
+    ] as const)("a change while an `inflexa setup` run writes the settings is refused — %s %s gives 409 conflict", async (method, path, body) => {
+        const { boot, starts } = bootIn("setup_required");
+        const routes = setupConnectionRoutes(boot, { ...NO_SETUP, setupRun: () => 4242 }, NO_RESTART, UNEXPECTED);
+
+        const response = await send(routes, method, path, body);
+
+        expect(response.status).toBe(409);
+        expect(await errorBody(response)).toEqual({ error: "conflict", message: SETUP_RUN_CONFLICT });
+        expect(starts()).toBe(0);
+    });
+
     test("a write in phase setup_required is accepted: 200, and the boot start is called", async () => {
         const { boot, starts } = bootIn("setup_required");
         const routes = setupConnectionRoutes(
             boot,
-            { connection: () => Promise.resolve({ mode: "direct", provider: "anthropic", ready: true, signIn: null, email: null }) },
+            { connection: () => Promise.resolve({ mode: "direct", provider: "anthropic", ready: true, signIn: null, email: null }), setupRun: () => null },
             NO_RESTART,
             {
                 ...UNEXPECTED,
@@ -679,7 +693,7 @@ describe("a change after the boot started, and a second change", () => {
         const restarts = restartLog();
         const routes = setupConnectionRoutes(
             boot,
-            { connection: () => Promise.resolve({ mode: "direct", provider: "anthropic", ready: true, signIn: null, email: null }) },
+            { connection: () => Promise.resolve({ mode: "direct", provider: "anthropic", ready: true, signIn: null, email: null }), setupRun: () => null },
             restarts.lifecycle,
             { ...UNEXPECTED, write: () => Promise.resolve(ok(true)) },
         );
@@ -699,7 +713,7 @@ describe("a change after the boot started, and a second change", () => {
         const { boot, starts } = bootIn("ready");
         const routes = setupConnectionRoutes(
             boot,
-            { connection: () => Promise.resolve({ mode: "direct", provider: "anthropic", ready: true, signIn: null, email: null }) },
+            { connection: () => Promise.resolve({ mode: "direct", provider: "anthropic", ready: true, signIn: null, email: null }), setupRun: () => null },
             NO_RESTART,
             {
                 ...UNEXPECTED,
@@ -896,7 +910,7 @@ describe("a change after the boot started, and a second change", () => {
         const signals: AbortSignal[] = [];
         const routes = setupConnectionRoutes(
             boot,
-            { connection: () => Promise.resolve({ mode: "direct", provider: "anthropic", ready: true, signIn: null, email: null }) },
+            { connection: () => Promise.resolve({ mode: "direct", provider: "anthropic", ready: true, signIn: null, email: null }), setupRun: () => null },
             NO_RESTART,
             {
                 ...UNEXPECTED,
@@ -935,7 +949,7 @@ describe("a change after the boot started, and a second change", () => {
         let called = false;
         const routes = setupConnectionRoutes(
             boot,
-            { connection: () => Promise.resolve({ mode: "direct", provider: "anthropic", ready: true, signIn: null, email: null }) },
+            { connection: () => Promise.resolve({ mode: "direct", provider: "anthropic", ready: true, signIn: null, email: null }), setupRun: () => null },
             NO_RESTART,
             {
                 ...UNEXPECTED,
@@ -986,7 +1000,7 @@ describe("a change while the server stops, and a change that did not reach the r
     test("a stop that starts during a write in ready leaves the change to the next start: 200 with restarting false, and no successor", async () => {
         const { boot, starts } = bootIn("ready");
         const server = serverLifecycle();
-        const routes = setupConnectionRoutes(boot, { connection: () => Promise.resolve(CONNECTION) }, server.lifecycle, {
+        const routes = setupConnectionRoutes(boot, { connection: () => Promise.resolve(CONNECTION), setupRun: () => null }, server.lifecycle, {
             ...UNEXPECTED,
             write: () => {
                 server.lifecycle.requestShutdown("drain");
@@ -1018,7 +1032,7 @@ describe("a change while the server stops, and a change that did not reach the r
                     return server.lifecycle.requestRestart(mode);
                 },
             };
-            const routes = setupConnectionRoutes(bootIn("ready").boot, { connection: () => Promise.resolve(CONNECTION) }, lifecycle, {
+            const routes = setupConnectionRoutes(bootIn("ready").boot, { connection: () => Promise.resolve(CONNECTION), setupRun: () => null }, lifecycle, {
                 ...UNEXPECTED,
                 write: () => {
                     // The restart of a settings change, which reads the config after this write.
@@ -1138,7 +1152,7 @@ describe("a change while the server stops, and a change that did not reach the r
         const server = serverLifecycle();
         // The first write changes the models block, and the second write leaves it the same.
         const changes = [true];
-        const routes = setupConnectionRoutes(bootIn("ready").boot, { connection: () => Promise.resolve(CONNECTION) }, server.lifecycle, {
+        const routes = setupConnectionRoutes(bootIn("ready").boot, { connection: () => Promise.resolve(CONNECTION), setupRun: () => null }, server.lifecycle, {
             ...UNEXPECTED,
             write: () => Promise.resolve(ok(changes.shift() ?? false)),
         });
@@ -1160,7 +1174,7 @@ describe("a change while the server stops, and a change that did not reach the r
 
     /** Routes over `boot` whose sign-in fails, after a record that changed the models block when `changed` holds, and whose write changes nothing. */
     function failedSignInAfterRecord(boot: ServerBoot, server: ReturnType<typeof serverLifecycle>, changed: boolean): Hono<ServerEnv> {
-        return setupConnectionRoutes(boot, { connection: () => Promise.resolve(CONNECTION) }, server.lifecycle, {
+        return setupConnectionRoutes(boot, { connection: () => Promise.resolve(CONNECTION), setupRun: () => null }, server.lifecycle, {
             ...UNEXPECTED,
             engine: () => Promise.resolve(ok(ENGINE)),
             signIn: () =>
@@ -1900,7 +1914,7 @@ describe("POST /models — the models of a direct connection before its write", 
         const written: DirectConnectionBody[] = [];
         const routes = setupConnectionRoutes(
             bootIn("failed").boot,
-            { connection: () => Promise.resolve({ mode: "direct", provider: "anthropic", ready: true, signIn: null, email: null }) },
+            { connection: () => Promise.resolve({ mode: "direct", provider: "anthropic", ready: true, signIn: null, email: null }), setupRun: () => null },
             NO_RESTART,
             {
                 ...UNEXPECTED,
@@ -1950,7 +1964,7 @@ describe("the length limit of a body field", () => {
         const written: DirectConnectionBody[] = [];
         const routes = setupConnectionRoutes(
             bootIn("failed").boot,
-            { connection: () => Promise.resolve({ mode: "direct", provider: "anthropic", ready: true, signIn: null, email: null }) },
+            { connection: () => Promise.resolve({ mode: "direct", provider: "anthropic", ready: true, signIn: null, email: null }), setupRun: () => null },
             NO_RESTART,
             {
                 ...UNEXPECTED,
@@ -2137,7 +2151,7 @@ describe("scenario: a key that a header cannot carry is refused with no text of 
         const { boot, starts } = bootIn("failed");
         const routes = setupConnectionRoutes(
             boot,
-            { connection: () => Promise.resolve({ mode: "direct", provider: "anthropic", ready: true, signIn: null, email: null }) },
+            { connection: () => Promise.resolve({ mode: "direct", provider: "anthropic", ready: true, signIn: null, email: null }), setupRun: () => null },
             NO_RESTART,
             {
                 ...UNEXPECTED,

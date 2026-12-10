@@ -19,7 +19,7 @@ import { env, fsPoolSize, printable, serverChildEnv } from "../lib/env.ts";
 import { errnoCode, mkdirResult, READ_NO_FOLLOW_FLAGS, renameResult, rmResult, unlinkResult, writeFileResult, type FsError } from "../lib/fs.ts";
 import { foreignHost, isProcessAlive, ownProcessIdentity, type ProcessIdentity } from "../lib/lock.ts";
 import { getLogger } from "../lib/log.ts";
-import { onShutdown, setSignalStop, shutdown, shutdownStarted } from "../lib/shutdown.ts";
+import { onShutdown, setSignalStop, shutdown, shutdownStarted, SIGINT_EXIT_CODE } from "../lib/shutdown.ts";
 import { runEvery } from "../lib/timer.ts";
 import { watchAnalysisActivity } from "../modules/analysis/activity.ts";
 import { watchPendingFlush } from "../modules/libs/store.ts";
@@ -29,12 +29,9 @@ import { createServerBoot, DEFAULT_SERVER_BOOT_OPTS } from "./boot.ts";
 import { BROWSER_SESSION_LIMIT, createBrowserSessionStore, type BrowserSessionStore } from "./browser_session.ts";
 import type { ServerEnv } from "./http.ts";
 import { createServerLifecycle, DEFAULT_SERVER_LIFECYCLE_OPTS, type Successor } from "./lifecycle.ts";
-import { createSetupService } from "./setup.ts";
+import { createSetupService, watchSetupRun } from "./setup.ts";
 import { defaultInputDriftOpts, watchInputDrift } from "./profile_queue.ts";
 import { createPageGrantStore, createSessionPagePublisherFactory } from "./report_page_grants.ts";
-
-/** The exit code after SIGINT: 128 + 2. */
-const SIGINT_EXIT_CODE = 130;
 
 /**
  * The size at which the server log rotates. One old file (`<log>.1`) stays beside it, thus the two files hold
@@ -188,6 +185,12 @@ export async function runServe(predecessor?: Predecessor): Promise<void> {
     const stopPendingFlush = watchPendingFlush();
     onShutdown(() => {
         stopPendingFlush();
+        return Promise.resolve();
+    });
+    // A boot that waited for an `inflexa setup` run starts again when the run ends, also after a kill of the run.
+    const stopSetupRunWatch = watchSetupRun(boot, setup);
+    onShutdown(() => {
+        stopSetupRunWatch();
         return Promise.resolve();
     });
     const stopLogBound = boundServerLog(env.serverLogPath);

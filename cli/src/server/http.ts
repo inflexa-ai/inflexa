@@ -220,7 +220,10 @@ export function unavailableDetails(state: ServerBootState): RuntimeUnavailableDe
  */
 function unavailableMessage(state: ServerBootState): string {
     if (state.phase === "setup_required") {
-        return `The Inflexa server needs setup before it boots its runtime (phase \`setup_required\`). Missing: ${state.missing.join(", ")}.\n  Finish these setup steps in Inflexa Pro or in the chat.`;
+        const remedy = state.missing.includes("terminal_setup")
+            ? "An `inflexa setup` run holds the settings that the boot reads. The server boots when that run ends."
+            : "Finish these setup steps in Inflexa Pro or in the chat.";
+        return `The Inflexa server needs setup before it boots its runtime (phase \`setup_required\`). Missing: ${state.missing.join(", ")}.\n  ${remedy}`;
     }
     if (state.phase !== "failed") return "The Inflexa server is still booting its runtime (phase `starting`). Try again in a moment.";
     const after =

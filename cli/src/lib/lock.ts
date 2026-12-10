@@ -81,6 +81,13 @@ export const PACKAGE_STORE_METADATA_LOCK_KEY = "package-store-metadata";
  */
 export const SERVER_SPAWN_LOCK_KEY = "server-spawn";
 
+/**
+ * Advisory-lock key of an `inflexa setup` run: the marker that the run holds from before its read of the server phase
+ * to its end. The setup gate of the server reads it, thus a boot that starts during the run waits for its end, and the
+ * run refuses to start while a boot runs.
+ */
+export const SETUP_RUN_LOCK_KEY = "setup-run";
+
 /** The extension of every lock file, which is what turns a file name of the lock directory back into a key. */
 const LOCK_SUFFIX = ".lock";
 

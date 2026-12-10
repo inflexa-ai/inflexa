@@ -4194,15 +4194,21 @@ export async function engineExecutor(rt: ContainerRuntime): Promise<Result<Detec
         : ok(null);
 }
 
+/** Why a setup step refuses before its write, in the state of the machine. The message names the reason for a person. */
+export type SetupRefusal = { readonly type: "refused"; readonly message: string };
+
 /**
  * Select the engine `rt` for the stack: probe it alone, with no fallback to a different engine, refuse an engine
  * that cannot run the sandbox, and save it as the runtime of the config. The rule of an answered `--runtime`.
+ * `refusal` runs after the probes, in the step of the write, and its message stops the write.
  */
-export async function selectEngine(rt: ContainerRuntime): Promise<Result<void, EngineRefusal | ConfigError>> {
+export async function selectEngine(rt: ContainerRuntime, refusal: () => string | null): Promise<Result<void, SetupRefusal | EngineRefusal | ConfigError>> {
     const ready = await ensureReady(rt);
     if (ready.isErr()) return err({ type: "engine_refused", reason: ready.error.reason, message: ready.error.message });
     const executor = await engineExecutor(rt);
     if (executor.isErr()) return err(executor.error);
+    const refused = refusal();
+    if (refused !== null) return err({ type: "refused", message: refused });
     return readConfigForWrite().andThen((config) => writeConfig({ ...config, runtime: rt.id }));
 }
 

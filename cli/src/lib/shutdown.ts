@@ -133,6 +133,9 @@ export function startExitIndicator(): () => void {
     };
 }
 
+/** The exit code after SIGINT: 128 + 2. */
+export const SIGINT_EXIT_CODE = 130;
+
 let signalStop: (exitCode: number) => void = (exitCode) => void shutdown(exitCode);
 
 /**

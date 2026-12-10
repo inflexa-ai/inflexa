@@ -11,6 +11,7 @@ import { countLiveDurableWork, type LiveDurableWork } from "../durable_work.ts";
 import { internalError, readBody, type PoolRuntime, type ServerEnv } from "../http.ts";
 import type { ServerLifecycle } from "../lifecycle.ts";
 import { profileWorkCount } from "../profile_queue.ts";
+import type { SetupService } from "../setup.ts";
 import { runningTurnCount } from "../turns.ts";
 
 /** The reads of `GET /api/v1/server/activity`. Tests replace each one, because no cli test reaches Postgres. */
@@ -38,18 +39,24 @@ const bootBody: z.ZodType<BootRequest> = z.object({ startEngine: z.boolean().opt
  */
 export function serverRoutes<R extends PoolRuntime = HarnessRuntime>(
     boot: ServerBoot<R>,
+    setup: Pick<SetupService, "busy">,
     lifecycle: ServerLifecycle,
     opts: ServerRouteOpts = DEFAULT_SERVER_ROUTE_OPTS,
 ): Hono<ServerEnv<R>> {
     const routes = new Hono<ServerEnv<R>>();
     // The stop is a field apart from the phase: a server can stop in each boot phase.
-    routes.get("/", (c) => c.json<ServerState>({ ...boot.state(), stopping: lifecycle.stopping() }));
+    function serverState(): ServerState {
+        const state = boot.state();
+        const stopping = lifecycle.stopping();
+        return state.phase === "ready" ? { ...state, stopping } : { ...state, setupBusy: setup.busy(), stopping };
+    }
+    routes.get("/", (c) => c.json<ServerState>(serverState()));
     // 202: the boot runs after the response. The client reads `GET /api/v1/server` until the phase settles.
     routes.post("/boot", async (c) => {
         const body = await readBody(c, bootBody, { optional: true });
         if (body.isErr()) return body.error;
         void boot.start(body.value);
-        return c.json<ServerState>({ ...boot.state(), stopping: lifecycle.stopping() }, 202);
+        return c.json<ServerState>(serverState(), 202);
     });
     routes.get("/activity", async (c) => {
         const runtime = boot.runtime();
