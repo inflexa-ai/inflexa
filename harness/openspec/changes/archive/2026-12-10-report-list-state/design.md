@@ -74,13 +74,14 @@ One migration adds the owner and `cortex_report_versions.recorded_at`, in this o
 
 1. `owner_kind TEXT NOT NULL DEFAULT 'run'` on `cortex_artifacts`. The default is a change of the catalog, thus each existing run row reads `run` with no write.
 2. `owner_id TEXT`, nullable.
-3. Four `CHECK` constraints, `NOT VALID`:
+3. The `CHECK` constraints, `NOT VALID`:
    - the three kinds
    - `(owner_kind = 'thread') = (owner_id IS NOT NULL)`
-   - `cortex_artifacts_source_run_check`: `source_run IS NOT NULL OR owner_kind <> 'run'`, a run owner has a run
    - `cortex_artifacts_role_check`: `role <> 'input' OR (source_run IS NULL AND source_step IS NULL)`, an `input` row has no run and no step.
 
-   `NOT VALID` reads no row under the lock, and Postgres checks each write after the migration. Each stored row satisfies each check: the update below gives the analysis to each row with no run, and each writer of an `input` row wrote no run and no step. Each writer of 0.55 and 0.56 satisfies each check. Only a replica of 0.51 or older writes an `input` row with no owner column, and Postgres refuses that row. This change validates no constraint. A `VALIDATE CONSTRAINT` takes `SHARE UPDATE EXCLUSIVE` and blocks no read or write (276 ms and 196 ms at 2,001,000 rows), but it must run in a transaction of its own. The migrator holds `ACCESS EXCLUSIVE` from the `ALTER` to the commit of the whole batch, thus a validation in the same batch reads each row under that lock.
+   `NOT VALID` reads no row under the lock, and Postgres checks each write after the migration. Each stored row satisfies each check: the update below gives the analysis to each row with no run, and each writer of an `input` row wrote no run and no step. Each write of an old replica satisfies each check: it writes no owner column, thus its insert gets the owner `run` with no owner id, and its upsert keeps the owner of the row.
+
+   This migration does not add the check that a run owner has a run (`source_run IS NOT NULL OR owner_kind <> 'run'`). An old cortex replica writes an `input` row with no owner column, thus the row gets the default owner `run` and no run, and the check would refuse that insert during a rolling deploy. A later migration adds the check after each replica runs this code, and it must first give the analysis to each such row. This change validates no constraint. A `VALIDATE CONSTRAINT` takes `SHARE UPDATE EXCLUSIVE` and blocks no read or write (276 ms and 196 ms at 2,001,000 rows), but it must run in a transaction of its own. The migrator holds `ACCESS EXCLUSIVE` from the `ALTER` to the commit of the whole batch, thus a validation in the same batch reads each row under that lock.
 4. `UPDATE ... SET owner_kind = 'analysis' WHERE source_run IS NULL AND owner_kind = 'run'`: only the `input` rows, through the index that holds `source_run`.
 5. `recorded_at TIMESTAMPTZ`, nullable, on `cortex_report_versions`, last, under a `lock_timeout` of 2 s (`VERSIONS_LOCK_TIMEOUT_MS`).
 
@@ -100,10 +101,11 @@ Alternatives:
 - A `CHECK` in the `ADD COLUMN`. It reads the whole heap under the lock: 724 MB at 2,001,000 rows.
 - `recorded_at NOT NULL DEFAULT now()` with a copy of `created_at`. It held `cortex_report_versions` for 657 to 693 ms at 100,000 versions, more than the `cortex_artifacts` part, and the heap grew from 11 MB to 23 MB. Thus the column stays nullable, and the list reads `COALESCE(recorded_at, created_at)`.
 
-A row with a run is a run row in each read, whatever its `owner_kind`. During a rolling upgrade, an old replica (0.56) writes run rows with no owner column, and the default gives its insert the owner `run`. Its upsert over a session row of the same path sets the run and keeps the session owner. One SQL expression gives the owner kind that each read sees: `run` for a row with a run, else `owner_kind`. The session predicate is that kind `thread` or `analysis` on a row that is not an `input` row. The pin selects each row that is not a session row, and the page reads the owner kind and the thread id from the same expression. Thus each read treats that row as a run row. Two effects of the window stay:
+A row with a run is a run row in each read, whatever its `owner_kind`. During a rolling upgrade, an old replica (0.56) writes run rows with no owner column, and the default gives its insert the owner `run`. Its upsert over a session row of the same path sets the run and keeps the session owner. One SQL expression gives the owner kind that each read sees: `run` for a row with a run, else `owner_kind`. The session predicate is that kind `thread` or `analysis` on a row that is not an `input` row. The pin selects each row that is not a session row, and the page reads the owner kind and the thread id from the same expression. Thus each read treats that row as a run row. Three effects of the window stay:
 
 - A pin that an old replica makes holds each session row as a member, because its pin has no filter.
 - A record that an old replica makes keeps the `recorded_at` of an earlier record of a new replica.
+- An `input` row that an old replica inserts has the owner `run` and no run. The page reads it as `ownerKind` `run` with `runId` `null`. It is no session row, because its role is `input`, thus the pin keeps it and no session write or delete reaches it. The later migration gives it the analysis.
 
 ## Risks / Trade-offs
 

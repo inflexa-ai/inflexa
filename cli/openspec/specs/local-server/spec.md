@@ -2978,8 +2978,10 @@ A route MUST read the pending asks one time and the live turns one time for each
 - `size`, in bytes
 - `fileType`, or `null`
 - `kind` and `language`: the kind and the highlighter language of the file name of `path`, from the map of the file system routes. `kind` is `null` and `language` is `text` for a name that the map does not know.
-- `role`, `input`, `step_output`, or `step_summary`
+- `role`, `input`, `step_output`, or `step_summary`: the kind of file
+- `ownerKind`, `run`, `thread`, or `analysis`: the owner of the file, as the artifact list of Nexus gives it. A file that a session wrote outside a run has the owner `thread` or `analysis`.
 - `runId` and `stepId`, or `null`
+- `threadId`: the thread of a `thread` owner, else `null`
 - `createdAt`, the time of the first registration of the path
 - `template`: the template that rendered the file, or `null`. It holds the template reference, the label, the method, the snapshot digest when the template source has releases, and the environment match. Only a script that `run_template` wrote has one. A template can come from any template source.
 
@@ -2997,7 +2999,7 @@ The query value `extension` MUST be a list of extensions with a comma between th
 
 The response MUST add `extensionCounts` to the list shape. It MUST give one entry `{ extension, count }` for each extension that a selected row has, in the order of the extension. It MUST give one last entry with `extension` `null` for the selected rows that have no extension. It MUST give no entry with a count of 0. The counts MUST sum to `total`, and they MUST NOT depend on the page.
 
-The query value `role` MUST select the rows with that role, `input`, `step_output`, or `step_summary`. An absent or empty `role` MUST select each row. A different value MUST give 400 `validation_error` with the field error under `role`, and the server MUST then send no ledger read. The filter applies to `total` and to `extensionCounts`, as each filter does. Each `step_output` row carries its run. Thus with `role=step_output` and no `runId`, `total` is equal to the sum of the `artifactCount` of the runs of the analysis.
+The query value `role` MUST select the rows with that role, `input`, `step_output`, or `step_summary`. An absent or empty `role` MUST select each row. A different value MUST give 400 `validation_error` with the field error under `role`, and the server MUST then send no ledger read. The filter applies to `total` and to `extensionCounts`, as each filter does. A `step_output` row of a session carries no run. Thus with `role=step_output` and no `runId`, `total` is equal to the sum of the `artifactCount` of the runs of the analysis and the count of the `step_output` rows of the sessions.
 
 The `sort` query value MUST select the order. `path` orders by the path, and it is the default. `recent` orders by `createdAt`, newest first, and the path breaks a tie. An absent or empty `sort` MUST select the default. A different value MUST give 400 `validation_error` with the field error under `sort`.
 
@@ -3077,6 +3079,13 @@ Each request MUST send one paged read of the harness ledger, with the limit and 
 - **THEN** `de.R` has the kind `code` and the language `r`
 - **AND** `a.webp` has the kind `figure` and the language `text`
 - **AND** `notes.xyz` has the kind `null` and the language `text`
+
+#### Scenario: A file of a report session names its session
+
+- **GIVEN** a report session `r-1` that wrote the derived table `report-sessions/r-1/derived/by_group.csv`, and a run `r1` with one output
+- **WHEN** a client sends `GET {A}/artifacts?role=step_output`
+- **THEN** the item of the table has `ownerKind` `thread`, `threadId` `r-1`, and `runId` and `stepId` `null`
+- **AND** the item of the run output has `ownerKind` `run`, `runId` `r1`, and `threadId` `null`
 
 ### Requirement: The run list finds the runs by a text
 
@@ -4076,3 +4085,34 @@ The server MUST clean the message and each detail line of a boot error where it 
 - **GIVEN** a boot that fails with an error whose text holds `ESC [ 2 J` and `U+202E`, from the probe of the embedder, from the cause of the error, from the output of the engine start command, from the proxy gate, or from a throw
 - **WHEN** a client calls a route that needs the runtime, or reads the server state
 - **THEN** the 503 body and the boot error of the state hold none of these characters, and the message keeps its em dash and its line breaks
+
+### Requirement: A report thread in the list carries the state of its page
+
+Each thread of `GET {A}/threads` MUST carry `reportPage`. It MUST be `null` for a thread that is not a report. For a report thread it MUST be `{ state: "none" }`, `{ state: "draft" }`, or `{ state: "recorded", versionId, recordedAt }`, with `recordedAt` in ISO 8601. The route MUST read the states in the read of the page, thus a list of reports costs one request. The other thread routes MUST NOT carry the key.
+
+#### Scenario: The reports of an analysis with their states
+
+- **GIVEN** an analysis with a report with no page, a report with a draft, and a report with a recorded version `v-1`
+- **WHEN** a client sends `GET {A}/threads?type=report`
+- **THEN** the items carry the states `none`, `draft`, and `recorded`, and the recorded item carries `versionId` `v-1` and its `recordedAt`
+
+#### Scenario: A conversation in the list
+
+- **WHEN** a client lists the threads of an analysis that holds a conversation
+- **THEN** the item of the conversation carries `reportPage` `null`
+
+### Requirement: A purge that removes the report folders deletes their ledger rows
+
+When `POST {T}/purge` with `files: "remove"` removes the folder of a report session, the server MUST delete the ledger rows of the files under that folder. A folder that stays on disk, because the removal failed or because the body says `keep`, MUST keep its rows. A failed delete of the rows MUST go to the log, and the purge MUST still succeed.
+
+#### Scenario: A purge that removes the files
+
+- **GIVEN** a report session `r-1` with a file of a session under `report-sessions/r-1/`
+- **WHEN** a client purges its thread with `files: "remove"`
+- **THEN** `GET {A}/artifacts` gives no item under `report-sessions/r-1/`
+
+#### Scenario: A purge that keeps the files
+
+- **GIVEN** a report session `r-1` with a file of a session under `report-sessions/r-1/`
+- **WHEN** a client purges its thread with `files: "keep"`
+- **THEN** the folder stays, and the ledger keeps the row of the file with the owner `analysis`

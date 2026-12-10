@@ -20,9 +20,9 @@ source_run)` and `(analysis_id, artifact_id)`.
 The `role` column SHALL hold the kind of file only: `'input'`, `'step_output'`, or
 `'step_summary'`. The owner columns tell a run file from a file that a session wrote
 outside a run. A session file has the role `'step_output'`. A `step_summary` row is the summary that the host writes for a
-step. A row that a step registers has the owner `'run'`. Four `CHECK` constraints,
-added `NOT VALID`, admit only the three owner kinds, an `owner_id` only for a thread owner, the owner `'run'` only
-with a run, and an `'input'` row only with no run and no step. A row with
+step. A row that a step registers has the owner `'run'`. The `CHECK` constraints,
+added `NOT VALID`, admit only the three owner kinds, an `owner_id` only for a thread owner, and an `'input'` row
+only with no run and no step. A row with
 the role `'input'` has the owner `'analysis'`. The `template` column of a script that `run_template` wrote SHALL hold
 the template with its version, the label, the method, the snapshot digest, and
 the environment match, from the provenance record of the write. Each other row
@@ -31,6 +31,11 @@ BIGINT so files larger than 2 GB do not overflow on INSERT. There SHALL be no
 `legacy_artifact_id` column or `idx_cortex_artifacts_legacy` index — they do not
 exist in the current schema.
 
+#### Scenario: An input row of an old replica is admitted
+
+- **WHEN** a replica of a release with no owner column inserts an `'input'` row with no run and no step
+- **THEN** the row lands with the default owner `'run'`, the page reads it as a run row with no run, and the report pin keeps it
+
 #### Scenario: A host registers an input file
 
 - **WHEN** a host registers an input file (the harness registers none)
@@ -38,9 +43,9 @@ exist in the current schema.
   NULL, `owner_kind='analysis'`, `file_id` set to the upstream file identity when known, and `artifact_id`
   NULL
 
-#### Scenario: A row that breaks the owner rule is refused
+#### Scenario: An input row with a run or a step is refused
 
-- **WHEN** a writer inserts a row with the owner `'run'` and no run, or an `'input'` row with a run or a step
+- **WHEN** a writer inserts an `'input'` row with a run or a step
 - **THEN** Postgres refuses the insert with `23514`, and the ledger does not change
 
 #### Scenario: Step output registered after execution
