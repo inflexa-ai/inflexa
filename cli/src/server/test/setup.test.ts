@@ -3,7 +3,7 @@ import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { err, ok, type Result } from "neverthrow";
 
 import { API_VERSION } from "../../api/server.ts";
-import { writeConfig } from "../../lib/config.ts";
+import { readConfig, writeConfig } from "../../lib/config.ts";
 import { EngineNotReadyError, runtimes } from "../../lib/container.ts";
 import { env } from "../../lib/env.ts";
 import { acquireInstanceLock, instanceLockPath, ownProcessIdentity, releaseInstanceLock, SETUP_RUN_LOCK_KEY } from "../../lib/lock.ts";
@@ -33,7 +33,7 @@ describe("the setup gate", () => {
     test("a fresh machine misses each step, in the setup order, and the read probes no engine and runs no step", async () => {
         const { world, service } = setupMachine();
 
-        expect(await service.missing()).toEqual(["engine", "postgres", "connection", "embedding"]);
+        expect(await service.missing()).toEqual(["engine", "postgres", "connection", "models", "embedding"]);
         expect(world.probes).toEqual([]);
         expect(world.selections).toEqual([]);
         expect(world.saves).toEqual([]);
@@ -47,12 +47,13 @@ describe("the setup gate", () => {
         expect(await service.missing()).toEqual(["terminal_setup"]);
         expect(service.setupRun()).toBe(4242);
         holder = null;
-        expect(await service.missing()).toEqual(["engine", "postgres", "connection", "embedding"]);
+        expect(await service.missing()).toEqual(["engine", "postgres", "connection", "models", "embedding"]);
         expect(service.setupRun()).toBeNull();
     });
 
     test("a configured machine misses nothing", async () => {
         const { world, service } = setupMachine();
+        world.modelsChosen = true;
         world.embedding = EMBEDDING_LOCAL;
         world.selected = runtimes.docker;
         world.postgresFinished = true;
@@ -62,6 +63,7 @@ describe("the setup gate", () => {
 
     test("a selected engine that does not answer passes the gate, and the gate does not probe it", async () => {
         const { world, service } = setupMachine();
+        world.modelsChosen = true;
         world.embedding = EMBEDDING_LOCAL;
         world.selected = runtimes.podman;
         world.answering.clear();
@@ -73,23 +75,26 @@ describe("the setup gate", () => {
 
     test("Postgres steps that did not finish miss only `postgres`", async () => {
         const { world, service } = setupMachine();
+        world.modelsChosen = true;
         world.embedding = EMBEDDING_LOCAL;
         world.selected = runtimes.docker;
         world.credential = true;
         expect(await service.missing()).toEqual(["postgres"]);
     });
 
-    test("a models block that is not valid passes the gate in cliproxy mode with no credential", async () => {
+    test("a models block that is not valid passes the gate in cliproxy mode with no credential and no model choice", async () => {
         const { world, service } = setupMachine();
         world.embedding = EMBEDDING_LOCAL;
         world.selected = runtimes.docker;
         world.postgresFinished = true;
         world.connection = { ...CLIPROXY_CONNECTION, invalid: true };
+        world.modelsChosen = true;
         expect(await service.missing()).toEqual([]);
     });
 
     test("a direct connection passes the gate with no provider credential", async () => {
         const { world, service } = setupMachine();
+        world.modelsChosen = true;
         world.embedding = EMBEDDING_LOCAL;
         world.selected = runtimes.docker;
         world.postgresFinished = true;
@@ -99,14 +104,60 @@ describe("the setup gate", () => {
 
     test("cliproxy mode with no credential misses only `connection`", async () => {
         const { world, service } = setupMachine();
+        world.modelsChosen = true;
         world.embedding = EMBEDDING_LOCAL;
         world.selected = runtimes.docker;
         world.postgresFinished = true;
         expect(await service.missing()).toEqual(["connection"]);
     });
 
+    test.each([
+        ["cliproxy", CLIPROXY_CONNECTION],
+        ["direct", { mode: "direct", provider: "anthropic", invalid: false }],
+    ] as const)(
+        "scenario: the boot waits for the models — a %s connection with an agent that has no choice misses only `models`",
+        async (_mode, connection) => {
+            const { world, service } = setupMachine();
+            world.connection = connection;
+            world.selected = runtimes.docker;
+            world.postgresFinished = true;
+            world.credential = true;
+            world.embedding = EMBEDDING_LOCAL;
+            expect(await service.missing()).toEqual(["models"]);
+            world.modelsChosen = true;
+            expect(await service.missing()).toEqual([]);
+        },
+    );
+
+    test("the gate reads the choices of the config: each agent with a model, Auto, or `harness.model` has one, and Auto under a direct connection is none", () => {
+        assertTestSandbox(env.configPath);
+        const direct = { mode: "direct", provider: "anthropic", baseURL: "https://gw.example/v1" };
+        const chosen = (over: { models?: unknown; harness?: unknown }): boolean => {
+            rmSync(env.configPath, { force: true });
+            writeConfig({ ...readConfig(), ...over })._unsafeUnwrap();
+            return DEFAULT_SETUP_SERVICE_OPTS.modelsChosen();
+        };
+        try {
+            expect(chosen({})).toBe(false);
+            expect(chosen({ models: { agents: { conversation: "m" } } })).toBe(false);
+            expect(chosen({ models: { agents: { conversation: "m", sandbox: "m" } } })).toBe(true);
+            expect(chosen({ models: { agents: { conversation: null, sandbox: null } } })).toBe(true);
+            expect(chosen({ harness: { model: "m" } })).toBe(true);
+            // Each block that is not valid passes, because the boot names the field.
+            expect(chosen({ harness: { model: 1 } })).toBe(true);
+            expect(chosen({ models: { agents: { conversation: 1 } } })).toBe(true);
+            expect(chosen({ models: { connection: direct, agents: { conversation: "m", sandbox: null } } })).toBe(false);
+            expect(chosen({ models: { connection: direct, agents: { conversation: "m", sandbox: "m" } } })).toBe(true);
+            // A person writes `harness.model` by hand, thus it also counts for a new endpoint.
+            expect(chosen({ models: { connection: direct }, harness: { model: "m" } })).toBe(true);
+        } finally {
+            rmSync(env.configPath, { force: true });
+        }
+    });
+
     test("an embedder that does not resolve misses only `embedding`, with each other step done", async () => {
         const { world, service } = setupMachine();
+        world.modelsChosen = true;
         world.selected = runtimes.docker;
         world.postgresFinished = true;
         world.credential = true;
@@ -233,6 +284,7 @@ describe("the Postgres job", () => {
         const { world, service } = setupMachine();
         world.selected = runtimes.docker;
         world.credential = true;
+        world.modelsChosen = true;
         world.embedding = EMBEDDING_LOCAL;
         world.stack = (stackOpts) => {
             stackOpts.onStep("compose_file");
@@ -454,6 +506,7 @@ describe("the Postgres job", () => {
         world.selected = runtimes.podman;
         world.postgresFinished = true;
         world.credential = true;
+        world.modelsChosen = true;
         world.embedding = EMBEDDING_LOCAL;
 
         expect((await service.startPostgres({}))._unsafeUnwrapErr()).toEqual({ type: "refused", message: "Select a container engine that answers first." });
@@ -572,6 +625,7 @@ describe("the engine choice", () => {
         world.selected = runtimes.docker;
         world.postgresFinished = true;
         world.credential = true;
+        world.modelsChosen = true;
         world.embedding = EMBEDDING_LOCAL;
 
         await expect(service.selectEngine("podman")).rejects.toThrow("the engine probe crashed");
@@ -594,6 +648,118 @@ describe("the engine choice", () => {
 
         held.end(null);
         expect(await job).toBe(true);
+    });
+});
+
+describe("the start of the proxy for the listing of the setup", () => {
+    const always = (): boolean => true;
+    const CHANGED = "The setup changed during the listing. List the models again.";
+
+    /** A machine that waits only for its models, whose proxy start waits for `end`. `refusal` is the one that the start got. */
+    function heldProxyStart() {
+        const called = Promise.withResolvers<() => string | null>();
+        const release = Promise.withResolvers<undefined>();
+        let starts = 0;
+        const machine = setupMachine({
+            startProxy: (_rt, refusal) => {
+                starts += 1;
+                called.resolve(refusal);
+                return release.promise.then((): Result<void, string> => ok(undefined));
+            },
+        });
+        machine.world.selected = runtimes.docker;
+        machine.world.postgresFinished = true;
+        machine.world.credential = true;
+        machine.world.embedding = EMBEDDING_LOCAL;
+        return { ...machine, refusal: called.promise, end: () => release.resolve(undefined), starts: () => starts };
+    }
+
+    /** True when `work` did not settle after the pending microtasks and one timer turn. */
+    async function waits(work: Promise<unknown>): Promise<boolean> {
+        return Promise.race([work.then(() => false), Promise.sleep(5).then(() => true)]);
+    }
+
+    test("calls at the same time share one start, the service is busy until its end, and a later call starts again", async () => {
+        const held = heldProxyStart();
+        const starts = [held.service.startProxy(always), held.service.startProxy(always)];
+        await held.refusal;
+        expect(held.service.busy()).toBe(true);
+        held.end();
+        for (const start of starts) await awaitOk(start);
+        expect([held.starts(), held.service.busy()]).toEqual([1, false]);
+        await awaitOk(held.service.startProxy(always));
+        expect(held.starts()).toBe(2);
+    });
+
+    test("scenario: a boot attempt during the start — the gate waits for the end of the start, then reads the steps", async () => {
+        const held = heldProxyStart();
+        const start = held.service.startProxy(always);
+        const gate = held.service.missing();
+        expect(await waits(gate)).toBe(true);
+        held.end();
+        await awaitOk(start);
+        expect(await gate).toEqual(["models"]);
+    });
+
+    test("an engine selection and a Postgres job wait for the end of the start, and the start reads them as a refusal", async () => {
+        for (const step of ["engine", "postgres"] as const) {
+            const held = heldProxyStart();
+            const start = held.service.startProxy(always);
+            const refusal = await held.refusal;
+            expect(refusal()).toBeNull();
+
+            const work = step === "engine" ? held.service.selectEngine("docker") : held.service.startPostgres({});
+            expect(await waits(work)).toBe(true);
+            expect([held.world.selections, held.world.saves]).toEqual([[], []]);
+            expect(refusal()).toBe(CHANGED);
+
+            held.end();
+            await awaitOk(start);
+            expect((await work).isOk()).toBe(true);
+        }
+    });
+
+    test("scenario: a state that changes during the start — a setup run, a direct connection, and a server that does not permit it refuse the write", async () => {
+        const held = heldProxyStart();
+        let permitted = true;
+        const start = held.service.startProxy(() => permitted);
+        const refusal = await held.refusal;
+        expect(refusal()).toBeNull();
+
+        held.world.setupRun = 4242;
+        expect(refusal()).toBe(CHANGED);
+        held.world.setupRun = null;
+        held.world.connection = { mode: "direct", provider: "anthropic", invalid: false };
+        expect(refusal()).toBe(CHANGED);
+        held.world.connection = CLIPROXY_CONNECTION;
+        permitted = false;
+        expect(refusal()).toBe(CHANGED);
+
+        held.end();
+        await awaitOk(start);
+    });
+
+    test("a refused state starts nothing", async () => {
+        const held = heldProxyStart();
+        held.world.setupRun = 4242;
+        expect((await held.service.startProxy(always))._unsafeUnwrapErr()).toBe(CHANGED);
+        held.world.setupRun = null;
+        held.world.postgresFinished = false;
+        expect((await held.service.startProxy(always))._unsafeUnwrapErr()).toBe("The Postgres step of the setup is not complete.");
+        held.world.postgresFinished = true;
+        held.world.selected = null;
+        expect((await held.service.startProxy(always))._unsafeUnwrapErr()).toBe("No container engine is selected.");
+        expect([held.starts(), held.service.busy()]).toEqual([0, false]);
+    });
+
+    test("a start that throws gives its reason, and the next gate read passes", async () => {
+        const { world, service } = setupMachine({ startProxy: () => Promise.reject(new Error("spawn docker EMFILE")) });
+        world.selected = runtimes.docker;
+        world.postgresFinished = true;
+        world.credential = true;
+        world.embedding = EMBEDDING_LOCAL;
+        expect((await service.startProxy(always))._unsafeUnwrapErr()).toContain("spawn docker EMFILE");
+        expect(await service.missing()).toEqual(["models"]);
     });
 });
 
@@ -661,6 +827,7 @@ describe("the busy state of the setup service", () => {
         world.selected = runtimes.docker;
         world.postgresFinished = true;
         world.credential = true;
+        world.modelsChosen = true;
         world.embedding = EMBEDDING_LOCAL;
 
         await expect(service.startPostgres({})).rejects.toThrow("spawn docker EMFILE");

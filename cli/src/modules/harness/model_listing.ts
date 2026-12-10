@@ -103,7 +103,8 @@ const ANTHROPIC_VERSION = "2023-06-01";
  * - `unreachable` — the endpoint threw or answered non-2xx (`detail` carries the reason);
  * - `timed_out` — the endpoint gave no full answer within `afterMs`;
  * - `too_large` — a page of the answer was longer than `maxBytes`;
- * - `no_models` — the endpoint answered but listed nothing (empty `data`, or a body that failed the schema).
+ * - `no_models` — the endpoint answered but listed nothing (empty `data`, or a body that failed the schema);
+ * - `proxy_not_started` — the proxy does not run, and the listing of the setup could not start it (`detail` says why).
  */
 export type ListModelsError =
     | { type: "connection_invalid"; issues: string }
@@ -112,7 +113,8 @@ export type ListModelsError =
     | { type: "unreachable"; detail: string; request: ListingRequest }
     | { type: "timed_out"; afterMs: number; request: ListingRequest }
     | { type: "too_large"; maxBytes: number; request: ListingRequest }
-    | { type: "no_models"; request: ListingRequest };
+    | { type: "no_models"; request: ListingRequest }
+    | { type: "proxy_not_started"; detail: string };
 
 /** Why the listing failed, for a person, as one clause that the model picker shows beside its free-text field. */
 function describeListModelsError(e: ListModelsError): string {
@@ -131,6 +133,8 @@ function describeListModelsError(e: ListModelsError): string {
             return `the answer of the model endpoint was longer than ${formatIecBytes(e.maxBytes)}`;
         case "no_models":
             return "the model endpoint listed no models";
+        case "proxy_not_started":
+            return `the model proxy does not run: ${e.detail}`;
         default: {
             const exhaustive: never = e;
             throw new Error(`unhandled ListModelsError: ${JSON.stringify(exhaustive)}`);

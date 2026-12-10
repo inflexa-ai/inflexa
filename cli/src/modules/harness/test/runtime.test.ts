@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUIDv7 } from "bun";
 import { z } from "zod";
-import { ok, okAsync, err, errAsync } from "neverthrow";
+import { ok, okAsync, err, errAsync, type Result } from "neverthrow";
 import {
     createAskGateway,
     createCitationResolver,
@@ -32,6 +32,7 @@ import { instanceLockPath, processIdentity } from "../../../lib/lock.ts";
 import { addLogStream, flushLogs } from "../../../lib/log.ts";
 import { claimStoreFlight, deleteStoreFlight } from "../../../db/primary_mutation.ts";
 import { fakeFetch, respondWith, fetchInputUrl } from "../../../test_support/fake_fetch.ts";
+import type { ChatSetupError } from "../../proxy/models.ts";
 import { HELPER_SECRET_PARTS, helperSecretFile } from "../../../test_support/helper_secret.ts";
 import { assertTestSandbox } from "../../../test_support/sandbox.ts";
 import {
@@ -40,6 +41,7 @@ import {
     describeBootError,
     makeReportPageAssetLookup,
     resolveChatCredential,
+    electAutoModel,
     withPoolMissRemedy,
     __resetHarnessRuntimeForTest,
     type BootSeams,
@@ -688,6 +690,30 @@ describe("bootHarnessRuntime", () => {
         expect(agentProviderInner(runtime.sandbox.provider)).not.toBe(agentProviderInner(runtime.conversation.provider));
         // An agent override is trusted like harness.model — the proxy /models is never consulted.
         expect(calls).not.toContain("resolveModel");
+    });
+
+    test("scenario: an Auto role runs the elected model — it wins over `harness.model`, which the role with no choice takes", async () => {
+        const calls: string[] = [];
+        const result = await bootHarnessRuntime({
+            seams: recordingSeams(calls),
+            config: testConfig({ model: "claude-test-model" }),
+            connection: cliproxyConnection("anthropic", { conversation: null }),
+        });
+
+        const runtime = result._unsafeUnwrap();
+        expect(runtime.conversation.model).toBe("claude-from-proxy");
+        expect(runtime.sandbox.model).toBe("claude-test-model");
+        expect(calls.filter((c) => c === "resolveModel")).toHaveLength(1);
+    });
+
+    test("scenario: direct mode requires each role — Auto is no choice there, thus `model_required` names the role", async () => {
+        const result = await bootHarnessRuntime({
+            seams: recordingSeams([]),
+            config: testConfig({ model: null }),
+            connection: directConnection({ agents: { conversation: "deepseek-chat", sandbox: null } }),
+        });
+
+        expect(result._unsafeUnwrapErr()).toMatchObject({ type: "model_required", agents: ["sandbox"] });
     });
 
     test("an agent override in cliproxy mode is trusted off-family — the guard only checks the auto-resolved default", async () => {
@@ -1552,5 +1578,48 @@ describe("withPoolMissRemedy", () => {
         } finally {
             deleteStoreFlight("python::seurat::").unwrapOr(0);
         }
+    });
+});
+
+// The switch of a live agent to Auto: the id comes from the proxy, also when the config pins each agent.
+describe("electAutoModel", () => {
+    const readKey = (): Promise<Result<string, ChatSetupError>> => Promise.resolve(ok("proxy-key"));
+    function seedModels(models: unknown): void {
+        assertTestSandbox(env.configPath);
+        mkdirSync(dirname(env.configPath), { recursive: true });
+        writeFileSync(env.configPath, JSON.stringify({ telemetry: false, harness: { model: "claude-old" }, models }));
+    }
+    afterEach(() => rmSync(env.configPath, { force: true }));
+
+    test("gives the model that the proxy elects, and no choice of the config takes its place", async () => {
+        seedModels({ agents: { conversation: "claude-pinned", sandbox: null } });
+        const keys: string[] = [];
+        const elected = await electAutoModel({
+            readKey,
+            resolveModel: (apiKey) => {
+                keys.push(apiKey);
+                return Promise.resolve(ok("claude-opus-5-5"));
+            },
+        });
+        expect(elected._unsafeUnwrap()).toBe("claude-opus-5-5");
+        expect(keys).toEqual(["proxy-key"]);
+    });
+
+    test("a model of a different family than the provider of the connection is an err", async () => {
+        seedModels({ connection: { mode: "cliproxy", provider: "openai" } });
+        const elected = await electAutoModel({ readKey, resolveModel: () => Promise.resolve(ok("claude-opus-5-5")) });
+        expect(elected._unsafeUnwrapErr()).toEqual({ type: "model_provider_mismatch", provider: "openai", model: "claude-opus-5-5" });
+    });
+
+    test("a proxy with no client key, and a proxy that lists no model, give their reason", async () => {
+        const noKey = await electAutoModel({
+            readKey: () => Promise.resolve(err({ type: "proxy_key_missing" })),
+            resolveModel: () => {
+                throw new Error("no key, no request");
+            },
+        });
+        expect(noKey._unsafeUnwrapErr()).toEqual({ type: "proxy_key_missing", cause: { type: "proxy_key_missing" } });
+        const noModels = await electAutoModel({ readKey, resolveModel: () => Promise.resolve(err({ type: "no_models" })) });
+        expect(noModels._unsafeUnwrapErr()).toEqual({ type: "model_unresolved", cause: { type: "no_models" } });
     });
 });

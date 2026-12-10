@@ -656,7 +656,7 @@ function setupRunRefusal(command: string, lookup: ServerLookup): string | null {
                 );
             }
             if (state.phase !== "ready" && state.setupBusy) {
-                return `The Inflexa server (pid ${discovery.pid}) runs a setup step: an engine selection or a Postgres job. Run \`${command}\` again when the step ends.`;
+                return `The Inflexa server (pid ${discovery.pid}) runs a setup step: an engine selection, a Postgres job, or a start of the proxy. Run \`${command}\` again when the step ends.`;
             }
             return null;
         }

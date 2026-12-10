@@ -690,7 +690,7 @@ describe("claimSetupRun", () => {
             const { opts, world } = machine();
             runServer(world, DISCOVERY, state);
             expect((await claimSetupRun("inflexa setup", opts))._unsafeUnwrapErr()).toBe(
-                `The Inflexa server (pid ${DISCOVERY.pid}) runs a setup step: an engine selection or a Postgres job. Run \`inflexa setup\` again when the step ends.`,
+                `The Inflexa server (pid ${DISCOVERY.pid}) runs a setup step: an engine selection, a Postgres job, or a start of the proxy. Run \`inflexa setup\` again when the step ends.`,
             );
             expect(existsSync(marker())).toBe(false);
         }

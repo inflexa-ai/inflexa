@@ -14,10 +14,20 @@ export type AgentSelection = {
     effort: AgentEffort;
 };
 
+/**
+ * The saved model choice of one agent. `model: null` is Auto: the agent runs the model that the proxy elects. Only a
+ * cliproxy connection has Auto ({@link AgentList.auto}).
+ */
+export type SavedModel = { model: string | null };
+
 /** One agent of `GET /api/v1/agents`. */
 export type AgentView = {
     role: AgentName;
-    /** The selection that the live runtime runs now, or `null` until the runtime boots. */
+    /** The choice in the config, also before the boot, or `null` when nobody made one. The setup step `models` waits for it. */
+    saved: SavedModel | null;
+    /** The effort in the config, or the default of the role. */
+    effort: AgentEffort;
+    /** The selection that the live runtime runs now, or `null` until the runtime boots. An Auto agent shows the elected model. */
     current: AgentSelection | null;
     /** A saved selection that waits for the agent work in flight to settle, or `null`. */
     pending: AgentSelection | null;
@@ -26,14 +36,17 @@ export type AgentView = {
 /** The body of `GET /api/v1/agents`, in the order of the agent set. */
 export type AgentList = {
     agents: AgentView[];
+    /** True when an agent can take Auto: the configured connection is the proxy. */
+    auto: boolean;
 };
 
-/** The body of `PUT /api/v1/agents/:role`. The server validates the model against the connection first. */
-export type PutAgentRequest = AgentSelection;
+/** The body of `PUT /api/v1/agents/:role`. The server validates a model id against the connection first. */
+export type PutAgentRequest = SavedModel & { effort: AgentEffort };
 
 /**
- * The body of `PUT /api/v1/agents/:role`: the agent after the save, if the switch applied now or waits for idle, and
- * the warning for a chat model whose context window is too small, or `null`.
+ * The body of `PUT /api/v1/agents/:role`: the agent after the save, if the switch applied now or is `scheduled`, and the
+ * warning for a chat model whose context window is too small, or `null`. A scheduled choice waits for the agent work when
+ * `agent.pending` holds it, else for the next boot.
  */
 export type PutAgentResponse = {
     agent: AgentView;

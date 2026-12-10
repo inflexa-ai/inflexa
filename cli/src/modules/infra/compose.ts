@@ -5,7 +5,15 @@ import { dirname, resolve } from "node:path";
 import { Result, ok, err } from "neverthrow";
 import { z } from "zod";
 import type { BootPullProgress } from "../../api/server.ts";
-import { capture, inherit, pullImageThroughEngine, resolveEngineApiSocket, resolveImageTotalBytes, type ContainerRuntime } from "../../lib/container.ts";
+import {
+    CAPTURE_TIMEOUT_CODE,
+    capture,
+    inherit,
+    pullImageThroughEngine,
+    resolveEngineApiSocket,
+    resolveImageTotalBytes,
+    type ContainerRuntime,
+} from "../../lib/container.ts";
 import { env, isStackName, printable } from "../../lib/env.ts";
 import { CONTAINER_DATA_PATH, CONTAINER_PG_PORT, DEFAULT_IMAGE, type PostgresConnection, type PostgresError } from "./postgres_types.ts";
 import { formatInfraStateError, type InfraStateError } from "./mount_source.ts";
@@ -438,12 +446,18 @@ function isSameHostPath(source: string, expected: string): boolean {
  * {@link composeUp} runs the check for each caller. `ensureProxyReady` also runs it before the provider login, thus a
  * person on a second root sees the refusal before any prompt.
  */
-export async function postgresRootConflict(rt: ContainerRuntime, host: ComposeHost = realHost()): Promise<string | null> {
+export async function postgresRootConflict(
+    rt: ContainerRuntime,
+    host: ComposeHost = realHost(),
+    opts: { readonly timeoutMs?: number } = {},
+): Promise<string | null> {
     const stackConflict = composeFileConflict();
     if (stackConflict !== null) return stackConflict;
     const location = postgresDataLocation(host);
     if (location.kind === "volume") return null;
-    const { code, stdout } = await capture(rt, ["container", "inspect", "--format", "{{.State.Running}} {{json .Mounts}}", POSTGRES_CONTAINER_NAME]);
+    const { code, stdout } = await capture(rt, ["container", "inspect", "--format", "{{.State.Running}} {{json .Mounts}}", POSTGRES_CONTAINER_NAME], opts);
+    if (code === CAPTURE_TIMEOUT_CODE)
+        return `${rt.label} did not say in time if ${POSTGRES_CONTAINER_NAME} runs with the data of a different root, thus nothing started. Make sure that ${rt.label} answers, then try again.`;
     if (code !== 0) return null;
     const line = stdout.trim();
     const space = line.indexOf(" ");
@@ -464,10 +478,11 @@ export async function postgresRootConflict(rt: ContainerRuntime, host: ComposeHo
  * the connection `mode` so the mount-source integrity guard runs first: `compose up -d` is the ONE step
  * that manufactures a missing bind-mount source, and the engine always creates it as a DIRECTORY —
  * fatal for the file-typed proxy config. Threading `mode` through this seam (rather than a per-caller
- * guard) is what makes the guard impossible to bypass.
+ * guard) is what makes the guard impossible to bypass. `timeoutMs` bounds each engine command, and a command that passes
+ * it is killed and fails the start.
  */
-export async function composeUp(rt: ContainerRuntime, mode: ConnectionMode): Promise<Result<void, PostgresError>> {
-    const conflict = await postgresRootConflict(rt);
+export async function composeUp(rt: ContainerRuntime, mode: ConnectionMode, opts: { readonly timeoutMs?: number } = {}): Promise<Result<void, PostgresError>> {
+    const conflict = await postgresRootConflict(rt, realHost(), opts);
     if (conflict !== null) return err({ type: "data_root_conflict", message: conflict });
     const guard = await ensureMountSources(mode);
     if (guard.isErr()) return err({ type: "mount_source_unavailable", message: formatInfraStateError(guard.error) });
@@ -475,7 +490,7 @@ export async function composeUp(rt: ContainerRuntime, mode: ConnectionMode): Pro
     // --remove-orphans: the compose file is regenerated from config at every entry point, so a service
     // dropped by a mode switch (e.g. the proxy vanishing when the connection flips to direct) would
     // otherwise leave its old container running unmanaged — the flag makes the engine reap it.
-    const { code, stderr } = await capture(rt, composeArgs(["up", "-d", "--remove-orphans"]));
+    const { code, stderr } = await capture(rt, composeArgs(["up", "-d", "--remove-orphans"]), opts);
     if (code !== 0) {
         return err({
             type: "container_start_failed",
@@ -556,6 +571,21 @@ export async function composePullInteractive(rt: ContainerRuntime): Promise<Resu
     return ok(undefined);
 }
 
+/** The images of the compose file for `mode` that the engine does not hold. `compose up` pulls each one with no report. */
+export async function composeMissingImages(
+    rt: ContainerRuntime,
+    mode: ConnectionMode,
+    opts: { readonly timeoutMs?: number } = {},
+): Promise<Result<string[], PostgresError>> {
+    // Only the images the compose file for this mode actually defines: the proxy is cliproxy-only;
+    // Postgres and SearXNG are mode-independent.
+    const images = mode === "cliproxy" ? [PROXY_IMAGE, SEARXNG_IMAGE, DEFAULT_IMAGE] : [SEARXNG_IMAGE, DEFAULT_IMAGE];
+    const reads = await Promise.all(images.map(async (image) => ({ image, ...(await capture(rt, ["image", "inspect", image], opts)) })));
+    const unanswered = reads.find((read) => read.code === CAPTURE_TIMEOUT_CODE);
+    if (unanswered !== undefined) return err({ type: "runtime_not_ready", message: `Could not read the images of the stack.\n  ${unanswered.stderr.trim()}` });
+    return ok(reads.filter((read) => read.code !== 0).map((read) => read.image));
+}
+
 /**
  * Pull any compose images that are not already present locally. Skips the network round-trip entirely when
  * every image is cached.
@@ -575,16 +605,9 @@ export async function composePullIfMissing(
     mode: ConnectionMode,
     onProgress: (progress: BootPullProgress) => void,
 ): Promise<Result<void, PostgresError>> {
-    // Only the images the compose file for this mode actually defines: the proxy is cliproxy-only;
-    // Postgres and SearXNG are mode-independent.
-    const images = mode === "cliproxy" ? [PROXY_IMAGE, SEARXNG_IMAGE, DEFAULT_IMAGE] : [SEARXNG_IMAGE, DEFAULT_IMAGE];
-    const held = await Promise.all(
-        images.map(async (image) => {
-            const { code } = await capture(rt, ["image", "inspect", image]);
-            return code === 0;
-        }),
-    );
-    const missing = images.filter((_, i) => !held[i]);
+    const read = await composeMissingImages(rt, mode);
+    if (read.isErr()) return err(read.error);
+    const missing = read.value;
     if (missing.length === 0) return ok(undefined);
 
     console.log("  Pulling container images (this may take a moment)…");

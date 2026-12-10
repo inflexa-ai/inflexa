@@ -844,9 +844,10 @@ describe("agent-models store (watchAgentModels)", () => {
     function agents(current: AgentSelection | null, pending: AgentSelection | null = null): AgentList {
         return {
             agents: [
-                { role: "conversation", current, pending },
-                { role: "sandbox", current: current === null ? null : sonnet, pending: null },
+                { role: "conversation", saved: current, effort: "high", current, pending },
+                { role: "sandbox", saved: sonnet, effort: "medium", current: current === null ? null : sonnet, pending: null },
             ],
+            auto: true,
         };
     }
 

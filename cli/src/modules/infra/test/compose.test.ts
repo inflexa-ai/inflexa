@@ -1046,6 +1046,16 @@ describe("composeUp and the Postgres of a different data root", () => {
         await awaitOk(compose.composeUp(runtimes.docker, "direct"));
         expect(absent.some((args) => args.includes("up"))).toBe(true);
     });
+
+    test("a check that the engine does not answer in its limit stops the compose, because the running Postgres can have a different root", async () => {
+        const calls = stubEngine({ code: container.CAPTURE_TIMEOUT_CODE, stdout: "" });
+        const error = (await compose.composeUp(runtimes.docker, "direct", { timeoutMs: 60_000 }))._unsafeUnwrapErr();
+        expect(error).toEqual({
+            type: "data_root_conflict",
+            message: `Docker did not say in time if ${compose.POSTGRES_CONTAINER_NAME} runs with the data of a different root, thus nothing started. Make sure that Docker answers, then try again.`,
+        });
+        expect(calls).toEqual([]);
+    });
 });
 
 // The test preload sets the variables of the stack to an empty value, which reads as not set. The names and the ports

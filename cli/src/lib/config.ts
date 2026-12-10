@@ -351,13 +351,13 @@ const agentEffortSchema = z.enum(AGENT_EFFORTS);
 /**
  * The top-level `models` block. `connection` selects the ONE shared chat backend; `agents` maps each
  * model role — `conversation` (the chat agent + its sub-agents) and `sandbox`
- * (durable analysis workers) — to an optional model id served by that connection.
+ * (durable analysis workers) — to the saved choice of the role: a model id served by that connection, or
+ * `null` for Auto, the model that the proxy elects. An absent role has no choice.
  * The parse drops a key that names no role, thus a file with such a key still loads.
  * `connection` is a nested field (rather than a flat `modelConnection`
  * key) precisely so `agents` can live beside it. Both are optional: an `agents`-only block still
- * resolves to the default connection, and an absent `agents` map means all roles resolve to the
- * single configured model — today's behavior verbatim. Per-agent model RESOLUTION
- * (`models.agents.<agent>` → `harness.model` → connection default) lives in `resolveModelConnection`
+ * resolves to the default connection, and an absent `agents` map leaves each role with no choice. Per-agent model RESOLUTION
+ * (`models.agents.<agent>` → `harness.model` → connection default) lives in `savedModelChoice`
  * + boot, not in the schema. `efforts` maps each role to its reasoning effort. An absent role takes
  * the default of `resolveAgentEfforts`.
  */
@@ -365,8 +365,8 @@ export const modelsConfigSchema = z.object({
     connection: modelConnectionSchema.optional(),
     agents: z
         .object({
-            conversation: z.string().optional(),
-            sandbox: z.string().optional(),
+            conversation: z.string().nullable().optional(),
+            sandbox: z.string().nullable().optional(),
         })
         .optional(),
     efforts: z

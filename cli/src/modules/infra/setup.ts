@@ -80,9 +80,20 @@ import {
     writeAgentModel,
     type AgentName,
     type ResolvedModelConnection,
+    agentsWithNoChoice,
+    savedModelChoice,
 } from "../harness/config.ts";
 import { impliedWireProtocol, type ModelWireProtocol } from "../harness/config.ts";
-import { contextWarning, LISTING_BODY_MAX_BYTES, listEndpointModels, modelListOf, readContextWindow } from "../harness/model_listing.ts";
+import {
+    contextWarning,
+    LISTING_BODY_MAX_BYTES,
+    listConnectionModels,
+    listEndpointModels,
+    modelListOf,
+    readContextWindow,
+    type ListedModel,
+    type ListModelsError,
+} from "../harness/model_listing.ts";
 import { fetchModelEndpoint } from "../../lib/model_endpoint.ts";
 import {
     checkModelAccess,
@@ -107,6 +118,7 @@ import {
     composePullIfMissing,
     composeAvailable,
     composeMissingMessage,
+    composeMissingImages,
     composeProxyRunning,
     composeRestartProxy,
     composeFileConflict,
@@ -1126,7 +1138,7 @@ export async function setup(options: SetupOptions): Promise<void> {
         // readiness wait above is Postgres's own) — a proxy still binding just makes the step skip
         // gracefully, which is fine because it is optional and must never fail setup. An ANSWERED model
         // is a pin (no select); an unanswered one offers a preselected Auto default plus the account's
-        // accessible models, and under batch keeps Auto semantics by writing nothing.
+        // accessible models, and under batch accepts Auto.
         const cliproxyModel = await runDefaultModelSetup(mode, answers.connection?.model, !asks("model"), validate);
         if (cliproxyModel.isErr()) {
             log.error(cliproxyModel.error.message);
@@ -1292,9 +1304,9 @@ async function runTransfersSetup(answered: SetupAnswers["sandbox"], canPrompt: b
 // --- default-model selection (setup) ---------------------------------------
 //
 // After the CLIProxy login, interactive setup offers a default chat model: a preselected Auto row
-// (labeled with the currently elected id) followed by the account's accessible models. Auto writes
-// nothing — the default stays adaptive `model: null` resolution, which keeps electing the newest served
-// model across launches. An explicit pick pins BOTH user-facing agents (per-agent divergence stays a
+// (labeled with the currently elected id) followed by the account's accessible models. Auto saves
+// `null` for each agent with no choice — the default stays adaptive, and each launch elects the newest served
+// model. An explicit pick pins BOTH user-facing agents (per-agent divergence stays a
 // picker power feature). Every id is discovered live from the proxy — none is ever hardcoded — so when
 // the proxy is down or not yet answering (nothing to offer), the interactive step falls back to free-text
 // manual entry with Auto (blank) as the default, letting the user pin an id the listing can't enumerate;
@@ -1359,11 +1371,13 @@ type DefaultModelDeps = {
     promptManual: (reason: NoListReason) => Promise<string | null>;
     /** Persist the chosen id to BOTH user-facing agents. */
     writeBoth: (modelId: string) => Result<void, ConfigError>;
+    /** Persist Auto for each agent with no choice. */
+    writeAuto: () => Result<void, ConfigError>;
     warn: (message: string) => void;
 };
 
 /**
- * The interactive default-model step. A non-TTY skips entirely (writes nothing — Auto semantics). When
+ * The interactive default-model step. A non-TTY accepts Auto with no prompt. When
  * there is no offerable list — an empty candidate set (a down/unreachable proxy) or a sweep that rules
  * out EVERY candidate — the interactive step offers free-text manual entry with Auto (blank) as the
  * default, so a user can still pin an id the listing can't enumerate instead of being stranded; a
@@ -1374,44 +1388,43 @@ type DefaultModelDeps = {
  * order — the SAME id the launch election resolves (both walk the ranked list past `not_found` to the
  * first servable) — read straight from the sweep, so the recommendation and the offered list can never
  * disagree, and so setup makes ONE `/models` pass rather than a separate election round-trip whose
- * per-process cache this setup process (which exits before any chat launch) would only discard. Accepting
- * Auto — or leaving manual entry blank — writes nothing (the default stays adaptive `model: null`
- * resolution). An explicit pick persists to BOTH agents; a write failure only warns — setup's real work
- * is already done.
+ * per-process cache this setup process (which exits before any chat launch) would only discard. Each end
+ * with no pick — Auto, blank, no TTY, a rejected id — saves Auto for each agent with no choice, because the
+ * boot of the server waits for a choice. It keeps each saved model: Enter on the first row must not drop the
+ * models of a person who runs setup again for a different setting. An explicit pick persists to BOTH agents;
+ * a write failure only warns — setup's real work is already done.
  */
 export async function selectDefaultModel(deps: DefaultModelDeps): Promise<void> {
-    if (!deps.isInteractive()) return;
+    const saved = await saveDefaultModel(deps);
+    if (saved.isErr()) deps.warn(`Could not save the model selection: ${saved.error.type}`);
+}
+
+/** The prompts of {@link selectDefaultModel}, and the one write that each end of them does. */
+async function saveDefaultModel(deps: DefaultModelDeps): Promise<Result<void, ConfigError>> {
+    if (!deps.isInteractive()) return deps.writeAuto();
     const ranked = await deps.candidates();
     const models = ranked.length === 0 ? [] : await sweepAccessibleModels(deps.check, ranked);
     const [electedId] = models;
     if (electedId === undefined) {
         // No offerable list. Rather than silently skip (stranding a user who wants to pin an id the listing
         // can't enumerate), offer free-text manual entry with Auto (blank) as the default. The step stays
-        // optional: declining keeps the adaptive `model: null` default, so this never becomes a new way for
-        // setup to fail.
+        // optional: declining accepts Auto, so this never becomes a new way for setup to fail.
         const reason: NoListReason = ranked.length === 0 ? "listing-unavailable" : "none-servable";
         const entered = await deps.promptManual(reason);
-        if (entered === null) return; // declined → keep Auto
+        if (entered === null) return deps.writeAuto();
         // Validate with the SAME accessibility check the list uses — but only when the proxy demonstrably
         // ANSWERS. A listing that never came back means this check would spend its whole timeout to reach
         // `inconclusive`, which persists anyway: the user would pay a silent round-trip for a verdict that
         // cannot change the outcome. Trust the typed id there, exactly as `inconclusive` is trusted.
         if (reason === "none-servable" && (await deps.check(entered)) === "not_found") {
             deps.warn(`The account cannot serve "${entered}" — keeping Auto.`);
-            return;
+            return deps.writeAuto();
         }
-        deps.writeBoth(entered).match(
-            () => {},
-            (e) => deps.warn(`Could not save the model selection: ${e.type}`),
-        );
-        return;
+        return deps.writeBoth(entered);
     }
     const choice = await deps.prompt(electedId, models);
-    if (choice.auto) return;
-    deps.writeBoth(choice.modelId).match(
-        () => {},
-        (e) => deps.warn(`Could not save the model selection: ${e.type}`),
-    );
+    if (choice.auto) return deps.writeAuto();
+    return deps.writeBoth(choice.modelId);
 }
 
 /** The Auto row's sentinel value — a non-id token so it can never collide with a real model id. */
@@ -1421,7 +1434,7 @@ const AUTO_MODEL_SENTINEL = "__auto__";
  * Production assembly of {@link selectDefaultModel} for the cliproxy setup path. Every model id is
  * discovered live from the raw `/models` list ({@link listModelCandidates}), ranked and filtered to the
  * connection family (in practice the rank already yields the winning family's pool); the sweep then both
- * offers and recommends from it. A missing proxy key skips the step outright (nothing can be checked without
+ * offers and recommends from it. A missing proxy key accepts Auto with no prompt (nothing can be checked without
  * a credential), while an unreachable/hung proxy yields no candidates (the bounded fetch throws → `[]`) and
  * so lands on manual entry — a down proxy never fails OR wedges setup either way. Cliproxy only — a direct
  * connection has no owned proxy to elect against.
@@ -1447,9 +1460,15 @@ async function runDefaultModelSetup(
     // An ANSWERED model is a PIN, not a selection: it persists to all model roles with no prompt, in either
     // resolution mode (an answer skips its question even on a TTY).
     if (answeredModel !== undefined) return pinCliproxyModel(answeredModel, apiKey, validate);
-    // Batch with no model answer keeps Auto semantics: nothing is written, and no listing is even
-    // fetched — the launch election resolves the default adaptively, as it does today.
-    if (batch || apiKey === null) return ok(undefined);
+    // Batch with no model answer accepts Auto, and no listing is even fetched: the boot elects the model.
+    if (batch) return saveAutoChoices().mapErr((e) => new ProxyError(`Could not save the model selection: ${e.type}`));
+    if (apiKey === null) {
+        saveAutoChoices().match(
+            () => undefined,
+            (e) => log.warn(`Could not save the model selection: ${e.type}`),
+        );
+        return ok(undefined);
+    }
     const provider = resolveModelConnection().provider;
     await selectDefaultModel({
         isInteractive: stdinIsTTY,
@@ -1481,10 +1500,20 @@ async function runDefaultModelSetup(
             );
             return await promptTextOptional("Default chat model (leave blank for Auto)");
         },
-        writeBoth: (modelId) => writeAgentModel("conversation", modelId).andThen(() => writeAgentModel("sandbox", modelId)),
+        writeBoth: writeBothAgents,
+        writeAuto: saveAutoChoices,
         warn: (message) => log.warn(message),
     });
     return ok(undefined);
+}
+
+/** Save Auto for each agent with no choice. Each saved model stays. */
+export function saveAutoChoices(): Result<void, ConfigError> {
+    let saved: Result<void, ConfigError> = ok(undefined);
+    for (const agent of agentsWithNoChoice(resolveModelConnection(), resolveHarnessConfig().model)) {
+        saved = saved.andThen(() => writeAgentModel(agent, null));
+    }
+    return saved;
 }
 
 /** Persist a model id to every model role — the one write shape every explicit pick shares. */
@@ -2149,11 +2178,12 @@ type DirectConnectionInput = {
 };
 
 /**
- * The model of a direct write. It pins each agent to `model`. With `keepPins`, an agent that has a pin on the same
+ * The model of a direct write. It pins each agent to `model`, and an absent `model` leaves an agent of a new endpoint
+ * with no choice: a pin names a model of the endpoint before. With `keepPins`, an agent that has a pin on the same
  * endpoint keeps it, and only an agent with no pin gets `model`: the server write takes one model, and a new key must not
  * replace the model that a person chose for one agent.
  */
-export type DirectModelPin = { readonly model: string; readonly keepPins: boolean };
+export type DirectModelPin = { readonly model: string | undefined; readonly keepPins: boolean };
 
 /**
  * Persist a direct-mode model connection. Spread-preserving: keeps every other config key and every
@@ -2191,9 +2221,10 @@ export function writeDirectConnection(input: DirectConnectionInput, pin?: Direct
                   auth: input.auth,
               };
     if (pin === undefined) return writeModels(config, models, { ...models, connection });
-    const pins = recordOrEmpty(models.agents);
-    const pinned = AGENT_NAMES.filter((agent) => !(pin.keepPins && kept !== null && typeof pins[agent] === "string"));
-    const agents = { ...pins, ...Object.fromEntries(pinned.map((agent) => [agent, pin.model])) };
+    const { model } = pin;
+    const pins = pin.keepPins && kept !== null ? recordOrEmpty(models.agents) : {};
+    const pinned = model === undefined ? [] : AGENT_NAMES.filter((agent) => typeof pins[agent] !== "string");
+    const agents = { ...pins, ...Object.fromEntries(pinned.map((agent) => [agent, model])) };
     return writeModels(config, models, { ...models, connection, agents });
 }
 
@@ -2504,17 +2535,20 @@ export async function probeCredentialSource(
     return probeCredential(direct.baseURL, effectiveProtocol(direct), cred.value, pingModel, doFetch);
 }
 
+/** Why the endpoint took none of the requests of a credential. */
+function credentialRejectedMessage(status: number, scheme: Credential["scheme"], baseURL: string): string {
+    return `The endpoint rejected the credential (HTTP ${status}). Check the ${scheme} scheme and that the source mints a valid token for ${baseURL}.`;
+}
+
 /** The probe ladder of {@link probeCredentialSource} for a credential that is already resolved, for example a key that is not stored yet. */
 async function probeCredential(
     baseURL: string,
     protocol: ModelWireProtocol,
     credential: Credential,
-    pingModel: string,
+    pingModel: string | undefined,
     doFetch: (url: string, init: RequestInit) => Promise<Response>,
 ): Promise<Result<CredentialProbeResult, CredentialProbeError>> {
-    const rejected = (status: number): CredentialProbeError => ({
-        message: `The endpoint rejected the credential (HTTP ${status}). Check the ${credential.scheme} scheme and that the source mints a valid token for ${baseURL}.`,
-    });
+    const rejected = (status: number): CredentialProbeError => ({ message: credentialRejectedMessage(status, credential.scheme, baseURL) });
 
     const url = `${trimTrailing(baseURL, "/")}/models`;
     let response: Response;
@@ -2531,6 +2565,8 @@ async function probeCredential(
         return ok({ outcome: "pass", listedModels: parsed === null ? null : listedCandidates(parsed.data), validatedModel: null, cred: credential });
     }
 
+    // With no model there is no second way to prove the credential. The caller reads `listedModels`.
+    if (pingModel === undefined) return ok({ outcome: "pass", listedModels: null, validatedModel: null, cred: credential });
     const ping = await pingMessagesEndpoint(baseURL, protocol, credential, pingModel, doFetch);
     switch (ping.kind) {
         case "pass":
@@ -2974,6 +3010,8 @@ function modelRejectedMessage(model: string, outcome: Exclude<MessagePingOutcome
  */
 export type DirectWriteError =
     | { readonly type: "rejected"; readonly message: string }
+    /** The endpoint lists no models, or the ping of a listed one proves nothing, thus the write needs a `model` to prove the credential. */
+    | { readonly type: "model_required"; readonly message: string }
     | { readonly type: "refused"; readonly message: string }
     | { readonly type: "write_failed"; readonly message: string };
 
@@ -3006,8 +3044,9 @@ const DIRECT_WRITE_COMMAND_TIMEOUT_MS = 60_000;
 /**
  * Write a direct connection after its probes pass, with no terminal output: the write of the setup route of the
  * server. It runs the probe ladder of {@link probeCredentialSource} on the credential, then the message ping on the
- * model, under the answers contract: an ambiguous answer fails. A key goes into the credential store only after the
- * probes pass, then one config write saves the connection and pins each agent. A failed config write puts the old
+ * model, under the answers contract: an ambiguous answer fails. With no model, the listing must give models, and a ping
+ * of the first one must prove the credential ({@link unprovenCredential}). A key goes into the credential store only after the
+ * probes pass, then one config write saves the connection and the choice of each agent ({@link DirectModelPin}). A failed config write puts the old
  * stored key back, because the old connection can read it. A helper command removes a stored key, because no source
  * reads it after the write. The key is in no message: the message ping takes it out of the excerpt of an error body, and
  * the message of a failed helper command holds no output of the command.
@@ -3032,7 +3071,14 @@ export async function writeProbedDirectConnection(
     const probe = await probeCredential(input.baseURL, protocol, credential, input.model, doFetch);
     if (probe.isErr()) return rejected(probe.error.message);
     if (probe.value.outcome === "ambiguous") return rejected(ambiguousCredentialMessage(probe.value.status, probe.value.excerpt, ": "));
-    if (probe.value.validatedModel !== input.model) {
+    if (input.model === undefined) {
+        const listed = probe.value.listedModels?.[0];
+        if (listed === undefined) return err({ type: "model_required", message: "The endpoint lists no models. Send a model, which proves the credential." });
+        // Some endpoints list their models for any key, thus only a message shows a key that the endpoint refuses.
+        const ping = await pingMessagesEndpoint(input.baseURL, protocol, credential, listed.id, doFetch);
+        const unproven = unprovenCredential(ping, listed.id, credential, input.baseURL);
+        if (unproven !== null) return err(unproven);
+    } else if (probe.value.validatedModel !== input.model) {
         const ping = await pingMessagesEndpoint(input.baseURL, protocol, credential, input.model, doFetch);
         if (ping.kind !== "pass") return rejected(modelRejectedMessage(input.model, ping));
     }
@@ -3066,6 +3112,30 @@ export async function writeProbedDirectConnection(
     }
     if (auth.kind !== "stored" && replacesStoredKey) await removeStoredModelKey(opts.store);
     return ok(written.value);
+}
+
+/**
+ * Why a ping of `model`, which the endpoint listed and no person selected, does not prove the credential, or `null`. A
+ * gateway can look for the model before it reads the credential, a 403 can refuse only this model, and each other status
+ * says nothing of the credential. Thus the client must then send a model, whose own ping decides.
+ */
+function unprovenCredential(ping: MessagePingOutcome, model: string, credential: Credential, baseURL: string): DirectWriteError | null {
+    switch (ping.kind) {
+        case "pass":
+            return null;
+        case "unreachable":
+            return { type: "rejected", message: modelRejectedMessage(model, ping) };
+        case "auth_rejected":
+            if (ping.status !== 403) return { type: "rejected", message: credentialRejectedMessage(ping.status, credential.scheme, baseURL) };
+            return { type: "model_required", message: `${modelRejectedMessage(model, ping)} Send a model that this credential can use.` };
+        case "model_not_found":
+        case "ambiguous":
+            return { type: "model_required", message: `${modelRejectedMessage(model, ping)} Send a model, which proves the credential.` };
+        default: {
+            const unhandled: never = ping;
+            throw new Error(`unhandled MessagePingOutcome: ${JSON.stringify(unhandled)}`);
+        }
+    }
 }
 
 /**
@@ -3150,11 +3220,15 @@ export function recordCliproxyProvider(kind: OAuthAccountKind): Result<boolean, 
     // parse drops a key that the schema does not declare.
     const kept = saved.success && saved.data.mode === "cliproxy" ? recordOrEmpty(models.connection) : {};
     const connection = { ...kept, mode: "cliproxy", provider: OAUTH_ACCOUNTS[kind].slug };
-    // A pin of a direct connection names a model of a different endpoint, and the boot trusts an explicit pin. Thus a
-    // change from `direct` drops the pins, and the proxy elects its default model.
-    if (recordOrEmpty(models.connection).mode !== "direct") return writeModels(config, models, { ...models, connection });
-    const { agents: _directPins, ...rest } = models;
-    return writeModels(config, models, { ...rest, connection });
+    // A model id names a model of one account or endpoint, and the boot trusts it. Thus a change of the account drops each
+    // id and keeps Auto, and the setup step `models` asks for a choice again. Auto is no choice of a direct connection.
+    const before = resolveModelConnection();
+    const { agents, ...rest } = models;
+    if (recordOrEmpty(models.connection).mode === "direct") return writeModels(config, models, { ...rest, connection });
+    const sameAccount = before.configError !== undefined || before.provider === connection.provider;
+    if (agents === undefined || sameAccount) return writeModels(config, models, { ...models, connection });
+    const auto = Object.fromEntries(Object.entries(recordOrEmpty(agents)).filter(([, choice]) => choice === null));
+    return writeModels(config, models, { ...rest, connection, agents: auto });
 }
 
 // --- proxy runtime ---------------------------------------------------------
@@ -4129,7 +4203,7 @@ export async function warnStalePins(deps: StalePinDeps): Promise<void> {
     // naming both, while an agent override that redirects one of them splits into its own distinct pin.
     const byId = new Map<string, AgentName[]>();
     for (const agent of AGENT_NAMES) {
-        const pin = deps.connection.agents[agent] ?? deps.modelPin ?? undefined;
+        const pin = savedModelChoice(deps.connection, deps.modelPin, agent) ?? undefined;
         if (pin === undefined) continue;
         byId.set(pin, [...(byId.get(pin) ?? []), agent]);
     }
@@ -4311,6 +4385,81 @@ export async function provisionPostgresStack(
  */
 export function savePostgresAnswers(answered: SetupAnswers["postgres"]): Promise<Result<PostgresConnection, ConfigError>> {
     return promptPostgresConfig(answered, false);
+}
+
+// --- the model listing of the setup -----------------------------------------
+
+/**
+ * How long the listing of the setup waits for the models of a proxy that starts, how often it reads them, and the limit
+ * of one read: a proxy that restarts can accept a connection and stay silent.
+ */
+const SETUP_LISTING_WAIT = { limitMs: 10_000, everyMs: 250, readMs: 3_000 } as const;
+
+/** What {@link listSetupModels} reads. Tests replace each one, because no cli test runs a container. */
+export type SetupListingOpts = {
+    readonly mode: () => ConnectionMode;
+    readonly list: (timeoutMs?: number) => Promise<Result<ListedModel[], ListModelsError>>;
+    readonly wait: { readonly limitMs: number; readonly everyMs: number; readonly readMs: number };
+};
+
+/** The production {@link SetupListingOpts}. */
+export const DEFAULT_SETUP_LISTING_OPTS: SetupListingOpts = {
+    mode: () => resolveModelConnection().mode,
+    list: (timeoutMs) => listConnectionModels(undefined, timeoutMs),
+    wait: SETUP_LISTING_WAIT,
+};
+
+/**
+ * The models of the connection before the boot. The boot starts the stack, but the setup step `models` comes before it:
+ * the proxy can be stopped, and right after a sign-in it restarts and lists no models for a moment. Thus a listing of
+ * the proxy that finds none calls `startProxy`, then reads again until it gives models or no full read fits in the time.
+ */
+export async function listSetupModels(
+    startProxy: () => Promise<Result<void, string>>,
+    opts: SetupListingOpts = DEFAULT_SETUP_LISTING_OPTS,
+): Promise<Result<ListedModel[], ListModelsError>> {
+    const noModelsYet = (read: Result<ListedModel[], ListModelsError>): boolean =>
+        read.isErr() && (read.error.type === "no_models" || read.error.type === "unreachable" || read.error.type === "timed_out");
+    if (opts.mode() !== "cliproxy") return opts.list();
+    let listed = await opts.list(opts.wait.readMs);
+    if (!noModelsYet(listed)) return listed;
+    const started = await startProxy();
+    if (started.isErr()) return err({ type: "proxy_not_started", detail: started.error });
+    const lastReadAt = performance.now() + opts.wait.limitMs - opts.wait.readMs;
+    while (performance.now() <= lastReadAt) {
+        listed = await opts.list(opts.wait.readMs);
+        if (!noModelsYet(listed)) return listed;
+        await Promise.sleep(opts.wait.everyMs);
+    }
+    return listed;
+}
+
+/** The limit of each engine command of {@link startStoppedProxy} that starts containers. The start of held images takes seconds. */
+const PROXY_START_TIMEOUT_MS = 60_000;
+
+/**
+ * Start the stack when its proxy does not run, with no pull and with a limit on each engine command, because a request
+ * waits for it. It starts no engine: with a stopped engine, the read of the containers fails. `refusal` gives why the
+ * start must not write now, or `null`. The state can change during the engine reads, thus the start reads it just before
+ * its first write. The err value is the reason for a person.
+ */
+export async function startStoppedProxy(rt: ContainerRuntime, refusal: () => string | null): Promise<Result<void, string>> {
+    const running = await composeProxyRunning(rt, { timeoutMs: ENGINE_QUERY_TIMEOUT_MS });
+    if (running.isErr()) return err(running.error.message);
+    if (running.value) return ok(undefined);
+    const missing = await composeMissingImages(rt, "cliproxy", { timeoutMs: ENGINE_QUERY_TIMEOUT_MS });
+    if (missing.isErr()) return err(missing.error.message);
+    if (missing.value.length > 0) return err(`${rt.label} does not hold ${missing.value.join(", ")}. The boot of the server pulls it.`);
+    // `composeUp` runs this check again, but only after the write of the compose file.
+    const conflict = await postgresRootConflict(rt, undefined, { timeoutMs: ENGINE_QUERY_TIMEOUT_MS });
+    if (conflict !== null) return err(conflict);
+    const refused = refusal();
+    if (refused !== null) return err(refused);
+    return (
+        await writeComposeFile(resolvePostgresConfig(), "cliproxy").asyncAndThen(
+            () => new ResultAsync(composeUp(rt, "cliproxy", { timeoutMs: PROXY_START_TIMEOUT_MS })),
+        )
+    ).mapErr((e) => e.message);
 }
 
 // --- shared entry of the server boot and `inflexa up` ----------------------

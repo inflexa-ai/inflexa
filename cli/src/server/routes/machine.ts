@@ -15,10 +15,12 @@ import {
     type ModelList,
     type OpenFolderBody,
     type OpenFolderResult,
+    type PutAgentRequest,
     type PutAgentResponse,
     type ServerSettings,
     type SettingsPatch,
 } from "../../api/machine.ts";
+import type { SetupStepId } from "../../api/setup.ts";
 import {
     AGENT_EFFORTS,
     readConfig,
@@ -47,8 +49,24 @@ import { listEmbeddingModels, type EmbeddingModelListError } from "../../modules
 import { LOCAL_EMBEDDING_DIMENSIONS } from "../../modules/embedding/local-provider.ts";
 import { MODEL_NAME, MODEL_PUBLISHER } from "../../modules/embedding/model_pin.ts";
 import { DEFAULT_API_BASE_URL, DEFAULT_API_EMBEDDING_DIMENSIONS } from "../../modules/embedding/resolve.ts";
-import { currentAgentEfforts, currentAgentModels, pendingAgentSelections, requestAgentModelChange } from "../../modules/harness/agent_switch.ts";
-import { AGENT_NAMES, writeAgentSelection } from "../../modules/harness/config.ts";
+import {
+    currentAgentEfforts,
+    currentAgentModels,
+    liveModelConnection,
+    pendingAgentSelections,
+    requestAgentModelChange,
+} from "../../modules/harness/agent_switch.ts";
+import {
+    AGENT_NAMES,
+    modelsChosen,
+    resolveAgentEfforts,
+    resolveHarnessConfig,
+    resolveModelConnection,
+    sameModelConnection,
+    savedModelChoice,
+    writeAgentSelection,
+} from "../../modules/harness/config.ts";
+import { describeBootError, electAutoModel, type HarnessBootError } from "../../modules/harness/runtime.ts";
 import {
     contextWarning,
     listConnectionModels,
@@ -60,11 +78,12 @@ import {
     type ListModelsError,
 } from "../../modules/harness/model_listing.ts";
 import { postgresSettings } from "../../modules/infra/postgres.ts";
-import { explicitPostgresFields } from "../../modules/infra/setup.ts";
+import { explicitPostgresFields, listSetupModels } from "../../modules/infra/setup.ts";
 import { CONTAINER_ENV_VALUE_ERROR, isContainerEnvValue } from "../../modules/infra/setup_answers.ts";
 import type { ModelAccess } from "../../modules/proxy/models.ts";
 import { apiError, holdConnection, internalError, readBody, type ServerEnv } from "../http.ts";
 import type { ServerBoot } from "../boot.ts";
+import type { ServerLifecycle } from "../lifecycle.ts";
 import { SETUP_RUN_CONFLICT, type SetupService } from "../setup.ts";
 import { readMachineSandboxReadiness } from "../sandbox_gate.ts";
 
@@ -74,8 +93,12 @@ const EMBEDDING_MODELS_TIMEOUT_MS = 10_000;
 /** The connection reads and writes of the machine routes. Tests replace each one. */
 export type MachineRouteOpts = {
     readonly listModels: () => Promise<Result<ListedModel[], ListModelsError>>;
+    /** The listing in the phase `setup_required`. Real: {@link listSetupModels}. */
+    readonly listSetupModels: (startProxy: () => Promise<Result<void, string>>) => Promise<Result<ListedModel[], ListModelsError>>;
     readonly validateModel: (model: string) => Promise<ModelAccess>;
     readonly probeContextWindow: (model: string) => Promise<ContextWindow>;
+    /** The model that an Auto agent runs now. Real: {@link electAutoModel}. */
+    readonly electModel: () => Promise<Result<string, HarnessBootError>>;
     readonly listEmbeddingModels: (baseUrl: string, apiKey: string, signal: AbortSignal) => Promise<Result<string[], EmbeddingModelListError>>;
     /** Why the host of a base URL of the client is refused, or ok. Real: {@link checkEndpointHost}. */
     readonly checkHost: (baseURL: string) => Promise<Result<void, HostRefusal>>;
@@ -86,8 +109,10 @@ export type MachineRouteOpts = {
 /** The production {@link MachineRouteOpts}. */
 export const DEFAULT_MACHINE_ROUTE_OPTS: MachineRouteOpts = {
     listModels: () => listConnectionModels(),
+    listSetupModels: (startProxy) => listSetupModels(startProxy),
     validateModel: (model) => validateModelSelection(model),
     probeContextWindow: (model) => probeContextWindow(model),
+    electModel: () => electAutoModel(),
     listEmbeddingModels,
     checkHost: (baseURL) => checkEndpointHost(baseURL),
     sandboxReadiness: () => readMachineSandboxReadiness(),
@@ -95,9 +120,9 @@ export const DEFAULT_MACHINE_ROUTE_OPTS: MachineRouteOpts = {
 };
 
 const putAgentBody = z.object({
-    model: z.string().trim().min(1),
+    model: z.string().trim().min(1).nullable(),
     effort: z.enum(AGENT_EFFORTS),
-});
+}) satisfies z.ZodType<PutAgentRequest>;
 
 const patchSettingsBody = z
     .object({
@@ -149,6 +174,9 @@ const openFolderBody = z.discriminatedUnion("target", [
 /** The `stat` codes that mean the resolved candidate is absent: no entry, a part of the path is not a folder, or the links loop. */
 const ABSENT_STAT_CODES: ReadonlySet<string> = new Set(["ENOENT", "ENOTDIR", "ELOOP"]);
 
+/** The setup steps before `models`. The proxy can list models only when each one is complete. */
+const STEPS_BEFORE_MODELS: ReadonlySet<SetupStepId> = new Set(["terminal_setup", "engine", "postgres", "connection"]);
+
 /**
  * The 409 `conflict` of a change to `setting` while a boot runs or an `inflexa setup` run writes the settings, or `null`.
  * A boot reads a setting at one of its steps, thus a change during the boot would not reach the boot, or would split it. A boot can start during
@@ -168,10 +196,26 @@ function bootConflict(c: Context, boot: Pick<ServerBoot<unknown>, "state">, setu
  */
 export function machineRoutes(
     boot: Pick<ServerBoot<unknown>, "start" | "state">,
-    setup: Pick<SetupService, "busy" | "setupRun">,
+    setup: Pick<SetupService, "busy" | "setupRun" | "startProxy">,
+    lifecycle: Pick<ServerLifecycle, "stopping">,
     opts: MachineRouteOpts = DEFAULT_MACHINE_ROUTE_OPTS,
 ): Hono<ServerEnv> {
     const routes = new Hono<ServerEnv>();
+
+    /**
+     * Start a boot attempt when a save ends the setup step `models`. A save before the last one starts none: the
+     * attempt sets `starting`, and the choice of the next agent would get 409.
+     */
+    function startBootAfterLastChoice(): void {
+        const state = boot.state();
+        if (state.phase === "setup_required" && state.missing.includes("models") && modelsChosen()) void boot.start();
+    }
+
+    /** True while the setup waits for the models, or for a step after them: only then a listing can start the proxy. */
+    function setupListsModels(): boolean {
+        const state = boot.state();
+        return state.phase === "setup_required" && !state.missing.some((step) => STEPS_BEFORE_MODELS.has(step)) && lifecycle.stopping() === null;
+    }
 
     routes.get("/me", (c) =>
         c.json(
@@ -194,7 +238,7 @@ export function machineRoutes(
     );
 
     routes.get("/agents", (c) => {
-        const body: AgentList = { agents: AGENT_NAMES.map(agentView) };
+        const body: AgentList = { agents: AGENT_NAMES.map(agentView), auto: resolveModelConnection().mode === "cliproxy" };
         return c.json(body);
     });
 
@@ -204,29 +248,54 @@ export function machineRoutes(
         if (!isAgentName(role)) return apiError(c, "not_found", `No agent role "${role}". The roles are ${AGENT_NAMES.join(", ")}.`);
         const body = await readBody(c, putAgentBody);
         if (body.isErr()) return body.error;
-        const selection = body.value;
+        const choice = body.value;
+        const connection = resolveModelConnection();
+        if (choice.model === null && connection.mode === "direct") {
+            const message = "A direct connection has no Auto. Select a model of the endpoint.";
+            return apiError(c, "validation_error", message, { formErrors: [], fieldErrors: { model: [message] } });
+        }
+        // A runtime keeps the connection of its boot. After a change of the connection, the choice waits for the next boot.
+        const applies = (): boolean => {
+            const live = liveModelConnection();
+            return live !== null && sameModelConnection(live, connection);
+        };
+        // Only a live runtime needs the id of the elected model. Before that, the boot elects it.
+        let model = choice.model;
+        if (model === null && applies()) {
+            const elected = await opts.electModel();
+            if (elected.isErr()) return apiError(c, "unavailable", `The proxy gives no model for Auto. ${describeBootError(elected.error)}`);
+            model = elected.value;
+        }
         // The minimum window comes from the compaction budget of the conversation agent, thus only the chat model is probed.
         const [access, window] = await Promise.all([
-            opts.validateModel(selection.model),
-            role === "conversation" ? opts.probeContextWindow(selection.model) : Promise.resolve<ContextWindow>({ type: "not_probed" }),
+            choice.model === null ? Promise.resolve<ModelAccess>("inconclusive") : opts.validateModel(choice.model),
+            role === "conversation" && choice.model !== null ? opts.probeContextWindow(choice.model) : Promise.resolve<ContextWindow>({ type: "not_probed" }),
         ]);
         // Only a definite `not_found` refuses. An inconclusive check accepts, because a flaky or absent
         // validation route must never take the switch away.
-        if (access === "not_found") {
-            return apiError(c, "validation_error", `This account cannot serve ${selection.model}. Pick another model, or check your credential.`, {
+        if (access === "not_found" && choice.model !== null) {
+            return apiError(c, "validation_error", `This account cannot serve ${choice.model}. Pick another model, or check your credential.`, {
                 fieldErrors: { model: ["not served"] },
             });
         }
         const booting = bootConflict(c, boot, setup, "The model of an agent");
         if (booting !== null) return booting;
+        // The checks above ran on `connection`, and a connection change can end during them.
+        if (!sameModelConnection(resolveModelConnection(), connection)) {
+            return apiError(c, "conflict", "The model connection changed during the check of the model. Select the model again.");
+        }
+        // A boot can end during the checks above, thus the route reads the runtime again.
+        const live = applies();
+        if (live && model === null) return apiError(c, "conflict", "The server became ready during the check. Select Auto again.");
         // The config is the durable truth, thus a failed write stops before a runtime change that it would disagree with.
-        return writeAgentSelection(role, selection).match(
+        return writeAgentSelection(role, choice).match(
             () => {
-                const outcome = requestAgentModelChange(role, selection);
+                const status = model === null || !live ? "scheduled" : requestAgentModelChange(role, { model, effort: choice.effort }).status;
+                startBootAfterLastChoice();
                 const response: PutAgentResponse = {
                     agent: agentView(role),
-                    status: outcome.status,
-                    contextWarning: contextWarning(selection.model, window),
+                    status,
+                    contextWarning: model === null ? null : contextWarning(model, window),
                 };
                 return c.json(response);
             },
@@ -236,8 +305,9 @@ export function machineRoutes(
 
     routes.get("/models", async (c) => {
         holdConnection(c);
+        const listed = await (setupListsModels() ? opts.listSetupModels(() => setup.startProxy(setupListsModels)) : opts.listModels());
         // A listing that failed is an ordinary outcome: the client offers a free-text model id.
-        return c.json<ModelList>(modelListOf(await opts.listModels()));
+        return c.json<ModelList>(modelListOf(listed));
     });
 
     routes.get("/settings", (c) => c.json(serverSettings()));
@@ -258,7 +328,8 @@ export function machineRoutes(
         // A setup step that runs uses the engine and the Postgres settings: a change under it would split it. The boot reads
         // the engine selection one time, thus a change would start the engine that the person turned off.
         const stack = body.value.runtime !== undefined || body.value.postgres !== undefined;
-        if (stack && setup.busy()) return apiError(c, "conflict", "A setup step runs: an engine selection or a Postgres job. Wait for its end.");
+        if (stack && setup.busy())
+            return apiError(c, "conflict", "A setup step runs: an engine selection, a Postgres job, or a start of the proxy. Wait for its end.");
         if (stack || body.value.embedding !== undefined) {
             const booting = bootConflict(c, boot, setup, "The engine, the Postgres, and the embedding settings");
             if (booting !== null) return booting;
@@ -442,11 +513,14 @@ function isAgentName(role: string): role is AgentName {
     return isMember(AGENT_NAMES, role);
 }
 
-/** One agent as the live switch has it. Before the runtime installs the switch, it has no current selection. */
+/** One agent: its choice in the config, and its selection as the live switch has it. Before the runtime installs the switch, it has no current selection. */
 function agentView(role: AgentName): AgentView {
     const efforts = currentAgentEfforts();
+    const choice = savedModelChoice(resolveModelConnection(), resolveHarnessConfig().model, role);
     return {
         role,
+        saved: choice === undefined ? null : { model: choice },
+        effort: resolveAgentEfforts()[role],
         current: efforts === null ? null : { model: currentAgentModels()[role], effort: efforts[role] },
         pending: pendingAgentSelections().get(role) ?? null,
     };

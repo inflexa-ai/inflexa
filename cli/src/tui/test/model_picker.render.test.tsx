@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import type { JSX } from "solid-js";
 import { testRender } from "@opentui/solid";
 
@@ -7,9 +7,12 @@ import { GLYPHS } from "../../lib/design_system.ts";
 import { AGENT_EFFORTS } from "../../lib/config.ts";
 import { useKeymapRoot } from "../keymap.ts";
 import { DialogOverlay, DialogShowcase, dialogClear, dialogIsOpen, dialogPush } from "../components/dialog/dialog_host.tsx";
-import { commands, effortFor, ModelPickerDialog, modelPickerItems, runModelCommit } from "../commands.tsx";
-import type { AgentEffort, AgentSelection, ListedModelView as ListedModel } from "../../api/machine.ts";
+import { commands, effortFor, ModelPickerDialog, modelPickerItems, readModelList, runModelCommit, saveAgentSelection } from "../commands.tsx";
+import type { AgentEffort, PutAgentRequest, ListedModelView as ListedModel } from "../../api/machine.ts";
 import { present } from "../../lib/present.ts";
+import { DEFAULT_CLIENT_OPTS } from "../../client/api.ts";
+import { fakeClient, type FakeResponse } from "../../test_support/fake_client.ts";
+import { __resetNoticesForTest, currentNotice } from "../hooks/notice.ts";
 
 // The picker's whole job is to present the RIGHT surface for the listing outcome: a SelectDialog over the
 // live models with the agent's current one marked, OR — when listing failed (`models === null`) — a
@@ -90,7 +93,7 @@ describe("ModelPickerDialog", () => {
                     <ModelPickerDialog
                         agent="conversation"
                         models={listed(["claude-opus-4-8"])}
-                        current=""
+                        current="claude-opus-4-8"
                         currentEffort="high"
                         save={saveNoop}
                         onSaved={noop}
@@ -101,6 +104,68 @@ describe("ModelPickerDialog", () => {
             { width: 80, height: 24 },
         );
         expect(frame).toContain("Switch chat model");
+    });
+});
+
+describe("readModelList", () => {
+    test("a notice shows while the listing runs, and a failure leaves its reason on the screen", async () => {
+        const answers: FakeResponse[] = [
+            { status: 200, body: { models: listed(["claude-opus-5-5"]) } },
+            { status: 200, body: { models: null, reason: "the model proxy does not run: Docker is not running.", request: null } },
+        ];
+        const shown: (string | undefined)[] = [];
+        const server = fakeClient(() => {
+            shown.push(currentNotice()?.text);
+            return present(answers.shift());
+        });
+        const discover = spyOn(DEFAULT_CLIENT_OPTS, "discover").mockImplementation(() => server.opts.discover());
+        const fetch = spyOn(DEFAULT_CLIENT_OPTS, "fetch").mockImplementation((url, init) => server.opts.fetch(url, init));
+        try {
+            expect((await readModelList()).models).toEqual(listed(["claude-opus-5-5"]));
+            expect(currentNotice()).toBeNull();
+
+            expect((await readModelList()).models).toBeNull();
+            expect(currentNotice()).toEqual({ kind: "warn", text: "Could not list the models: the model proxy does not run: Docker is not running." });
+            const reading = `Reading the models of the connection${GLYPHS.ellipsis}`;
+            expect(shown).toEqual([reading, reading]);
+        } finally {
+            fetch.mockRestore();
+            discover.mockRestore();
+            __resetNoticesForTest();
+        }
+    });
+});
+
+describe("saveAgentSelection", () => {
+    const CURRENT = { model: "claude-sonnet-5-5", effort: "medium" } as const;
+    const PICK = { model: "claude-opus-5-5", effort: "high" } as const;
+
+    test.each([
+        ["waits for the agent work", PICK, "Chat model set to claude-opus-5-5 · high — applies when agent work settles"],
+        ["waits for the next boot, because the runtime keeps an old connection", null, "Chat model: claude-opus-5-5 · high"],
+    ] as const)("the notice of a pick that %s", async (_name, pending, text) => {
+        const server = fakeClient((req) =>
+            req.method === "PUT"
+                ? {
+                      status: 200,
+                      body: {
+                          agent: { role: "conversation", saved: { model: PICK.model }, effort: PICK.effort, current: CURRENT, pending },
+                          status: "scheduled",
+                          contextWarning: null,
+                      },
+                  }
+                : { status: 404, body: { error: "not_found", message: "the test serves no such route" } },
+        );
+        const discover = spyOn(DEFAULT_CLIENT_OPTS, "discover").mockImplementation(() => server.opts.discover());
+        const fetch = spyOn(DEFAULT_CLIENT_OPTS, "fetch").mockImplementation((url, init) => server.opts.fetch(url, init));
+        try {
+            expect(await saveAgentSelection("conversation", PICK)).toBeNull();
+            expect(currentNotice()).toEqual({ kind: "info", text });
+        } finally {
+            fetch.mockRestore();
+            discover.mockRestore();
+            __resetNoticesForTest();
+        }
     });
 });
 
@@ -123,6 +188,20 @@ describe("model picker rows", () => {
 
     test("an empty listing still offers the escape hatch", () => {
         expect(modelPickerItems([], "claude-opus-4-8").map((i) => i.value)).toEqual(["__manual__"]);
+    });
+
+    test("Auto is the first row of a connection that has it, and it is the marked row of an Auto agent", () => {
+        const items = modelPickerItems(listed(["claude-opus-4-8"]), null, undefined, true);
+        expect(items.map((i) => [i.value, i.title, i.hint])).toEqual([
+            ["__auto__", "Auto", "current"],
+            ["claude-opus-4-8", "claude-opus-4-8", undefined],
+            ["__manual__", `Enter a model id manually${GLYPHS.ellipsis}`, undefined],
+        ]);
+    });
+
+    test("Auto says what it does when the agent has a model, and a connection without Auto has no such row", () => {
+        expect(present(modelPickerItems(listed(["m"]), "m", undefined, true)[0]).hint).toBe("the proxy selects the model");
+        expect(modelPickerItems(listed(["m"]), "m").map((i) => i.value)).toEqual(["m", "__manual__"]);
     });
 
     test("the effort hint joins the current mark on the row it names", () => {
@@ -185,7 +264,7 @@ describe("ModelPickerDialog — filtering to an unlisted id (rendered)", () => {
     }
 
     test("typing an id the connection does not list keeps the escape hatch; esc returns to the list", async () => {
-        const committed: AgentSelection[] = [];
+        const committed: PutAgentRequest[] = [];
         let cancelled = false;
         const setup = await testRender(() => <Harness />, { width: 80, height: 24 });
         const settle = makeSettle(setup);
@@ -271,10 +350,48 @@ describe("ModelPickerDialog — filtering to an unlisted id (rendered)", () => {
         }
     });
 
+    test.each([
+        ["a listing", listed(["claude-opus-4-8"])],
+        ["a listing that failed", null],
+    ] as const)("Auto commits `model: null` with the effort that its row shows, over %s", async (_name, models) => {
+        const committed: PutAgentRequest[] = [];
+        const setup = await testRender(() => <Harness />, { width: 80, height: 24 });
+        const settle = makeSettle(setup);
+        try {
+            await settle();
+            dialogPush(() => (
+                <ModelPickerDialog
+                    agent="sandbox"
+                    models={models}
+                    current=""
+                    auto={true}
+                    currentEffort="medium"
+                    save={(choice) => {
+                        committed.push(choice);
+                        return Promise.resolve(null);
+                    }}
+                    onSaved={noop}
+                    onCancel={noop}
+                />
+            ));
+            await settle();
+            expect(setup.captureCharFrame()).toContain("Select the sandbox model");
+            expect(setup.captureCharFrame()).toContain("Enter a model id manually");
+            expect(setup.captureCharFrame()).toContain(`${GLYPHS.arrowLeft} medium ${GLYPHS.arrowRight}`);
+            setup.mockInput.pressArrow("right");
+            await settle();
+            setup.mockInput.pressEnter();
+            await settle();
+            expect(committed).toEqual([{ model: null, effort: "high" }]);
+        } finally {
+            setup.renderer.destroy();
+        }
+    });
+
     // The effort is held across cursor moves and clamped to the ladder of the cursor row, thus a model with
     // a shorter ladder commits the rung it can take, not the held one.
     test("right raises the effort of the cursor row, and enter commits the effort the row shows", async () => {
-        const committed: AgentSelection[] = [];
+        const committed: PutAgentRequest[] = [];
         const setup = await testRender(() => <Harness />, { width: 80, height: 24 });
         const settle = makeSettle(setup);
         try {
@@ -313,7 +430,7 @@ describe("ModelPickerDialog — filtering to an unlisted id (rendered)", () => {
     });
 
     test("left lowers the effort, and enter commits it on the cursor row", async () => {
-        const committed: AgentSelection[] = [];
+        const committed: PutAgentRequest[] = [];
         const setup = await testRender(() => <Harness />, { width: 80, height: 24 });
         const settle = makeSettle(setup);
         try {
@@ -353,10 +470,10 @@ describe("ModelPickerDialog — filtering to an unlisted id (rendered)", () => {
 // headlessly (the TUI busy/error rendering is PromptDialog's, covered by the dialog gallery). The server
 // validates the model (the agents route test covers the refusal), and `save` gives its inline error.
 describe("runModelCommit — save then close-or-report", () => {
-    const pick: AgentSelection = { model: "claude-opus-4-8", effort: "high" };
+    const pick: PutAgentRequest = { model: "claude-opus-4-8", effort: "high" };
 
     function recordingEffects(refusal: string | null) {
-        const saved: AgentSelection[] = [];
+        const saved: PutAgentRequest[] = [];
         const errors: string[] = [];
         let closed = 0;
         return {
@@ -364,7 +481,7 @@ describe("runModelCommit — save then close-or-report", () => {
             errors,
             closed: () => closed,
             effects: {
-                save: (selection: AgentSelection): Promise<string | null> => {
+                save: (selection: PutAgentRequest): Promise<string | null> => {
                     saved.push(selection);
                     return Promise.resolve(refusal);
                 },

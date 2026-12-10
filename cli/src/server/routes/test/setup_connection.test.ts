@@ -535,6 +535,36 @@ describe("PUT / — the write of a direct connection", () => {
         expect(starts()).toBe(1);
     });
 
+    test("scenario: a write with no model waits for the choice of the models — 200, no agent has a choice, and the boot start is called", async () => {
+        const boot = bootIn("setup_required");
+        const { routes } = writeRoutes(boot.boot, (url) => Response.json(url.endsWith("/models") ? { data: [{ id: "claude-opus-5-5" }] } : {}));
+        writeAgentModel("conversation", "claude-old")._unsafeUnwrap();
+
+        const response = await send(routes, "PUT", "/", keyBody({ model: undefined }));
+
+        expect(response.status).toBe(200);
+        expect(recordOrEmpty(readConfig().models).agents).toEqual({});
+        expect(boot.starts()).toBe(1);
+    });
+
+    test("scenario: an endpoint with no listing asks for a model — 400 validation_error on the field `model`, nothing is written, and no boot attempt", async () => {
+        const boot = bootIn("setup_required");
+        const { routes, held } = writeRoutes(boot.boot, () => new Response(null, { status: 404 }));
+
+        const response = await send(routes, "PUT", "/", keyBody({ model: undefined }));
+
+        expect(response.status).toBe(400);
+        const reason = "The endpoint lists no models. Send a model, which proves the credential.";
+        expect(await errorBody(response)).toEqual({
+            error: "validation_error",
+            message: reason,
+            details: { formErrors: [], fieldErrors: { model: [reason] } },
+        });
+        expect(held.size).toBe(0);
+        expect(existsSync(env.configPath)).toBe(false);
+        expect(boot.starts()).toBe(0);
+    });
+
     test("scenario: a rejected credential writes nothing — 400 validation_error with the reason, no key, and no boot attempt", async () => {
         const { boot, starts } = bootIn("failed");
         const { routes, held } = writeRoutes(boot, () => new Response(null, { status: 401 }));

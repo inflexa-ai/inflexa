@@ -79,12 +79,13 @@ import {
     resolveModelConnection,
     resolveAgentEfforts,
     pickRequestBounds,
-    AGENT_NAMES,
     type ResolvedHarnessConfig,
     type ResolvedModelConnection,
     type AgentEffort,
     type AgentName,
     type ModelConnectionIdentity,
+    agentsWithNoChoice,
+    savedModelChoice,
 } from "./config.ts";
 import { probeContextWindow, probedContextWindow, type ContextWindow } from "./model_listing.ts";
 // The error type comes from the module that holds the extract, and never from the module that binds the
@@ -626,10 +627,9 @@ export async function resolveChatCredential(
 }
 
 /**
- * The model resolver of each agent. An agent resolves in order: `models.agents.<agent>` → `harness.model`
- * (legacy both-agents fallback) → the connection's mode default. cliproxy's default is the proxy's
- * auto-resolved id (the `/models` ranking). direct has no default, thus an agent left with nothing resolves
- * to `model_required`.
+ * The model resolver of each agent. An agent runs the model of its {@link savedModelChoice}. Auto, and no choice under
+ * a cliproxy connection, run the auto-resolved id of the proxy (the `/models` ranking). direct has no such id, thus an
+ * agent with no choice resolves to `model_required`.
  *
  * The cliproxy auto-default is memoized: when several agents fall through to it (the common no-`agents`
  * config), the proxy's `/models` is hit ONCE and the provider-family guard runs once. The guard applies ONLY
@@ -645,30 +645,43 @@ export function createAgentModelResolver(
     resolveModel: BootSeams["resolveModel"],
 ): (agent: AgentName) => Promise<Result<string, HarnessBootError>> {
     let cliproxyAutoDefault: Promise<Result<string, HarnessBootError>> | null = null;
-    const resolveDefaultModel = (): Promise<Result<string, HarnessBootError>> => {
-        if (cliproxyAutoDefault !== null) return cliproxyAutoDefault;
-        cliproxyAutoDefault = resolveModel(apiKey).then((resolved) =>
-            resolved.match(
-                (m): Result<string, HarnessBootError> =>
-                    modelMatchesProvider(connection.provider, m)
-                        ? ok(m)
-                        : err({
-                              type: "model_provider_mismatch",
-                              provider: connection.provider,
-                              model: m,
-                          }),
-                (e): Result<string, HarnessBootError> => err({ type: "model_unresolved", cause: e }),
-            ),
-        );
+    return async (agent) => {
+        const choice = savedModelChoice(connection, configModel, agent);
+        if (typeof choice === "string") return ok(choice);
+        if (connection.mode === "direct") return err({ type: "model_required", agents: [agent] });
+        cliproxyAutoDefault ??= electProxyModel(connection.provider, apiKey, resolveModel);
         return cliproxyAutoDefault;
     };
-    return async (agent) => {
-        const override = connection.agents[agent];
-        if (override !== undefined) return ok(override);
-        if (configModel !== null) return ok(configModel);
-        if (connection.mode === "direct") return err({ type: "model_required", agents: [agent] });
-        return resolveDefaultModel();
-    };
+}
+
+/** The model that the proxy elects, when it is a model of `provider`. */
+async function electProxyModel(provider: string, apiKey: string, resolveModel: BootSeams["resolveModel"]): Promise<Result<string, HarnessBootError>> {
+    const elected = await resolveModel(apiKey);
+    if (elected.isErr()) return err({ type: "model_unresolved", cause: elected.error });
+    const model = elected.value;
+    return modelMatchesProvider(provider, model) ? ok(model) : err({ type: "model_provider_mismatch", provider, model });
+}
+
+/** Upper bound on an election for a choice of a person, who waits for the answer. */
+const ELECTION_TIMEOUT_MS = 10_000;
+
+/** What {@link electAutoModel} reads from the proxy. Tests replace each one. */
+export type ElectionOpts = { readonly readKey: BootSeams["readKey"]; readonly resolveModel: BootSeams["resolveModel"] };
+
+/** The production {@link ElectionOpts}. */
+export const DEFAULT_ELECTION_OPTS: ElectionOpts = {
+    readKey: readApiKey,
+    resolveModel: (apiKey) => resolveModelId(apiKey, AbortSignal.timeout(ELECTION_TIMEOUT_MS)),
+};
+
+/**
+ * The model that an Auto agent runs now: the election of the proxy, with the process cache and the provider check of
+ * the boot. A switch to Auto on a live runtime needs the id before it saves the choice.
+ */
+export async function electAutoModel(opts: ElectionOpts = DEFAULT_ELECTION_OPTS): Promise<Result<string, HarnessBootError>> {
+    const key = await opts.readKey();
+    if (key.isErr()) return err({ type: "proxy_key_missing", cause: key.error });
+    return electProxyModel(resolveModelConnection().provider, key.value, opts.resolveModel);
 }
 
 /**
@@ -938,7 +951,7 @@ async function bootHarnessRuntimeOnce(
     // unresolvable. Enumerate them into ONE actionable `model_required` naming every failing agent,
     // before touching the proxy — direct users name the model their endpoint serves.
     if (connection.mode === "direct") {
-        const unresolved = AGENT_NAMES.filter((agent) => connection.agents[agent] === undefined && cfg.model === null);
+        const unresolved = agentsWithNoChoice(connection, cfg.model);
         if (unresolved.length > 0) return err({ type: "model_required", agents: unresolved });
     }
 
@@ -1422,7 +1435,7 @@ async function bootHarnessRuntimeOnce(
                 },
                 rebuildProvider: buildProvider,
                 swapSandboxEmitters,
-                modelProvider: connection.provider,
+                connection,
                 initialSelections: {
                     conversation: conversationSelection,
                     sandbox: sandboxSelection,

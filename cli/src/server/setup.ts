@@ -23,7 +23,7 @@ import { instanceLockHolder, SETUP_RUN_LOCK_KEY } from "../lib/lock.ts";
 import { getLogger } from "../lib/log.ts";
 import { runEvery } from "../lib/timer.ts";
 import { resolveEmbedder } from "../modules/embedding/resolve.ts";
-import { resolveModelConnection } from "../modules/harness/config.ts";
+import { modelsChosen, resolveModelConnection } from "../modules/harness/config.ts";
 import type { ConnectionMode } from "../modules/infra/compose.ts";
 import type { OAuthAccountKind } from "../modules/infra/oauth_accounts.ts";
 import type { PostgresConnection } from "../modules/infra/postgres_types.ts";
@@ -34,6 +34,7 @@ import {
     readProviderCredentials,
     savePostgresAnswers,
     selectEngine,
+    startStoppedProxy,
     type EngineRefusal,
     type PostgresStackOpts,
     type PostgresStepFault,
@@ -62,6 +63,8 @@ export type SetupServiceOpts = {
     /** Whether the Postgres steps of the setup finished: the compose file exists, and no run of the steps stopped before its end. */
     readonly postgresFinished: () => boolean;
     readonly connection: () => SetupConnection;
+    /** Whether the step `models` is complete. Real: {@link modelsChosen}. */
+    readonly modelsChosen: () => boolean;
     /** The embedder of the config, resolved the same way as the boot resolves it. */
     readonly embedding: () => EmbeddingSetup;
     /** Whether a provider credential file of the proxy exists, and the email of the account of `kind`. */
@@ -76,6 +79,8 @@ export type SetupServiceOpts = {
         conn: PostgresConnection,
         opts: PostgresStackOpts,
     ) => Promise<Result<void, PostgresStepFault>>;
+    /** Start the stack when its proxy does not run. The step reads `refusal` just before its first write, and a message stops the write. */
+    readonly startProxy: (rt: ContainerRuntime, refusal: () => string | null) => Promise<Result<void, string>>;
     readonly now: () => Date;
 };
 
@@ -89,6 +94,7 @@ export const DEFAULT_SETUP_SERVICE_OPTS: SetupServiceOpts = {
         const connection = resolveModelConnection();
         return { mode: connection.mode, provider: connection.provider, invalid: connection.configError !== undefined };
     },
+    modelsChosen,
     providerCredentials: (kind) => readProviderCredentials(env.cliproxyAuthDir, kind),
     embedding: () => {
         const config = readConfig();
@@ -101,6 +107,7 @@ export const DEFAULT_SETUP_SERVICE_OPTS: SetupServiceOpts = {
     selectEngine,
     savePostgres: savePostgresAnswers,
     provisionStack: provisionPostgresStack,
+    startProxy: startStoppedProxy,
     now: () => new Date(),
 };
 
@@ -129,7 +136,7 @@ export type SetupService = {
     postgres(): PostgresSetup;
     connection(): Promise<ConnectionSetup>;
     embedding(): EmbeddingSetup;
-    /** True while an engine selection or a Postgres job runs: the engine and the Postgres settings are in use then. */
+    /** True while an engine selection, a Postgres job, or a start of the proxy runs: the engine and the Postgres settings are in use then. */
     busy(): boolean;
     /** The pid of the live `inflexa setup` run, or `null`. */
     setupRun(): number | null;
@@ -140,6 +147,12 @@ export type SetupService = {
      * a job that succeeded. A refusal starts no job.
      */
     startPostgres(answered: SetupPostgresRequest): Promise<Result<Promise<boolean>, SetupRefusal>>;
+    /**
+     * Start the stack for the listing of the setup when its proxy does not run. Calls at the same time share one start.
+     * `permitted` reads the state of the server, and the start reads it again just before its first write. The err value
+     * is the reason for a person.
+     */
+    startProxy(permitted: () => boolean): Promise<Result<void, string>>;
 };
 
 /** Make the setup service of one server process. */
@@ -151,6 +164,10 @@ export function createSetupService(opts: SetupServiceOpts = DEFAULT_SETUP_SERVIC
     // True while an engine selection probes and saves. The gate counts `engine` missing then, thus a boot attempt that
     // starts in that window ends in `setup_required` and does not run on the engine that the selection replaces.
     let engineBusy = false;
+    // The start of the proxy that runs now. An engine selection, a Postgres job, and a boot attempt wait for its end,
+    // because each one works on the same compose project. It has a limit on each engine command, thus the wait ends. A
+    // connection change needs no wait: its boot attempt waits here and then writes the compose file of the new mode.
+    let proxyStart: Promise<Result<void, string>> | null = null;
 
     /**
      * The 409 of a write of a setup step while a live `inflexa setup` run holds its marker, or `null`. The route reads the
@@ -159,6 +176,21 @@ export function createSetupService(opts: SetupServiceOpts = DEFAULT_SETUP_SERVIC
      */
     function runConflict(): string | null {
         return opts.setupRunHolder() !== null ? SETUP_RUN_CONFLICT : null;
+    }
+
+    /** Settles when no start of the proxy runs. */
+    async function proxyStartEnded(): Promise<void> {
+        await proxyStart?.then(() => undefined);
+    }
+
+    /** Why the start of the proxy must not write now, or `null`. */
+    function proxyRefusal(permitted: () => boolean): string | null {
+        const { mode, invalid } = opts.connection();
+        const proxied = mode === "cliproxy" && !invalid;
+        // A Postgres job that failed starts no boot attempt, thus the `missing` that `permitted` reads does not show it.
+        if (!opts.postgresFinished()) return "The Postgres step of the setup is not complete.";
+        if (permitted() && proxied && !engineBusy && !postgresBusy && opts.setupRunHolder() === null) return null;
+        return "The setup changed during the listing. List the models again.";
     }
 
     /** The selected engine when it answers, else `null`. The Postgres job needs it. */
@@ -252,16 +284,19 @@ export function createSetupService(opts: SetupServiceOpts = DEFAULT_SETUP_SERVIC
             // Thus a boot and a setup run that start together cannot both miss the other. The other reads would read
             // settings that the run writes, thus the step stands alone.
             if (opts.setupRunHolder() !== null) return ["terminal_setup"];
+            await proxyStartEnded();
             // No probe: the boot step `container_engine` probes the selected engine, and starts it on the start request
             // of Inflexa Pro. The gate spawns no engine command.
             if (engineBusy || opts.selectedRuntime() === null) missing.push("engine");
             if (postgresBusy || !opts.postgresFinished()) missing.push("postgres");
-            if (!(await connectionStatus(opts.connection())).ready) missing.push("connection");
+            const connection = opts.connection();
+            if (!(await connectionStatus(connection)).ready) missing.push("connection");
+            if (!opts.modelsChosen()) missing.push("models");
             if (!opts.embedding().ready) missing.push("embedding");
             return missing;
         },
         postgresJob: () => job,
-        busy: () => engineBusy || postgresBusy,
+        busy: () => engineBusy || postgresBusy || proxyStart !== null,
         setupRun: () => opts.setupRunHolder(),
         engine,
         embedding: () => opts.embedding(),
@@ -274,9 +309,13 @@ export function createSetupService(opts: SetupServiceOpts = DEFAULT_SETUP_SERVIC
             if (postgresBusy) return err({ type: "refused", message: POSTGRES_BUSY });
             if (engineBusy) return err({ type: "refused", message: "An engine selection runs. Wait for its end." });
             engineBusy = true;
-            const selected = await opts.selectEngine(runtimes[id], runConflict).finally(() => {
+            let selected: Result<void, SetupRefusal | EngineRefusal | ConfigError>;
+            try {
+                await proxyStartEnded();
+                selected = await opts.selectEngine(runtimes[id], runConflict);
+            } finally {
                 engineBusy = false;
-            });
+            }
             if (selected.isErr()) return err(selected.error);
             return ok(await engine());
         },
@@ -286,6 +325,7 @@ export function createSetupService(opts: SetupServiceOpts = DEFAULT_SETUP_SERVIC
             postgresBusy = true;
             let rt: ContainerRuntime | null = null;
             try {
+                await proxyStartEnded();
                 rt = await selectedEngineAnswers();
             } finally {
                 // A probe that throws (a spawn that fails) must not keep the flag: the gate would report `postgres` until a restart.
@@ -293,6 +333,21 @@ export function createSetupService(opts: SetupServiceOpts = DEFAULT_SETUP_SERVIC
             }
             if (rt === null) return err({ type: "refused", message: "Select a container engine that answers first." });
             return ok(runPostgres(rt, answered));
+        },
+        async startProxy(permitted) {
+            if (proxyStart !== null) return proxyStart;
+            const rt = opts.selectedRuntime();
+            if (rt === null) return err("No container engine is selected.");
+            const refused = proxyRefusal(permitted);
+            if (refused !== null) return err(refused);
+            proxyStart = opts
+                .startProxy(rt, () => proxyRefusal(permitted))
+                // A command that does not spawn throws. The boot attempt that waits for this start must not fail on it.
+                .catch((cause: unknown) => err(describeCause(cause)))
+                .finally(() => {
+                    proxyStart = null;
+                });
+            return proxyStart;
         },
     };
 }

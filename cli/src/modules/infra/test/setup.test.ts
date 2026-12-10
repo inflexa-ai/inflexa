@@ -55,9 +55,13 @@ import {
     ProxyError,
     readProviderCredentials,
     providerKindForSlug,
+    listSetupModels,
+    startStoppedProxy,
     readClaudeSettings,
     recordCliproxyProvider,
     retryWhileUnreachable,
+    saveAutoChoices,
+    type SetupListingOpts,
     selectDefaultModel,
     selectEngine,
     engineExecutor,
@@ -89,6 +93,7 @@ import * as harnessConfig from "../../harness/config.ts";
 import { __resetModelCacheForTest, type ModelAccess } from "../../proxy/models.ts";
 import * as configModule from "../../../lib/config.ts";
 import { readConfig, writeConfig } from "../../../lib/config.ts";
+import type { ListedModel, ListModelsError } from "../../harness/model_listing.ts";
 import type { BootPullProgress, BootStepId } from "../../../api/server.ts";
 import * as container from "../../../lib/container.ts";
 import * as cliPrompts from "../../../lib/cli.ts";
@@ -116,7 +121,7 @@ import { MODEL_KEY_ACCOUNT, modelKeySourceOpts } from "../../customization/crede
 import { createCredentialSource } from "../../../lib/credential.ts";
 import type { DirectConnectionBody } from "../../../api/setup.ts";
 import type { SecretStore } from "../../customization/secret_store.ts";
-import type { ContainerRuntime } from "../../../lib/container.ts";
+import type { CaptureResult, ContainerRuntime } from "../../../lib/container.ts";
 
 /** Build a provider-env snapshot for the adoption helpers; every field defaults to "absent". */
 function snapshot(overrides: Partial<ProviderEnvSnapshot> = {}): ProviderEnvSnapshot {
@@ -1059,13 +1064,12 @@ describe("connection config writes", () => {
     });
 
     test("recording is spread-preserving — other config keys and other models keys survive", () => {
-        // A pre-existing sibling inside the models block (the `agents` block, opaque to the connection
+        // A pre-existing sibling inside the models block (the `efforts` block, opaque to the connection
         // writer) and an unrelated top-level key must both survive the connection rewrite.
-        seedConfig({ telemetry: true, models: { agents: { chat: "x" }, connection: { mode: "cliproxy", provider: "openai" } } });
+        seedConfig({ telemetry: true, models: { efforts: { sandbox: "low" }, connection: { mode: "cliproxy", provider: "openai" } } });
         recordCliproxyProvider("claude")._unsafeUnwrap();
         expect(readConfig().telemetry).toBe(true);
-        expect(readModels().agents).toEqual({ chat: "x" });
-        expect(readModels().connection).toEqual({ mode: "cliproxy", provider: "anthropic" });
+        expect(readModels()).toEqual({ efforts: { sandbox: "low" }, connection: { mode: "cliproxy", provider: "anthropic" } });
     });
 
     test("writeDirectConnection persists mode/provider/baseURL and omits protocol when unset", () => {
@@ -1299,24 +1303,27 @@ describe("connection config writes", () => {
 
         recordCliproxyProvider("openai")._unsafeUnwrap();
 
-        expect(readModels()).toEqual({ connection: { ...saved, provider: "openai" }, agents: { sandbox: "claude-haiku-5" } });
+        expect(readModels().connection).toEqual({ ...saved, provider: "openai" });
     });
 
     /** The fields of a saved cliproxy connection: each one is about the local proxy, which each provider shares. */
     const CLIPROXY_TUNING = { requestTimeoutMs: 120_000, maxRetries: 3, fallbacks: "off" } as const;
 
     test.each([
-        ["the same provider", "claude", "anthropic"],
-        ["a different provider", "openai", "openai"],
-    ] as const)("scenario: a sign-in keeps the fields of a cliproxy connection — a sign-in to %s keeps the timeouts and the pins", (_name, kind, slug) => {
+        ["the same provider keeps the timeouts and each choice", "claude", "anthropic", { conversation: null, sandbox: "claude-haiku-5" }],
+        ["a different provider keeps the timeouts and Auto, and drops the model ids", "openai", "openai", { conversation: null }],
+    ] as const)("scenario: a sign-in keeps the fields of a cliproxy connection — a sign-in to %s", (_name, kind, slug, agents) => {
         seedConfig({
             telemetry: false,
-            models: { connection: { mode: "cliproxy", provider: "anthropic", ...CLIPROXY_TUNING }, agents: { sandbox: "claude-haiku-5" } },
+            models: {
+                connection: { mode: "cliproxy", provider: "anthropic", ...CLIPROXY_TUNING },
+                agents: { conversation: null, sandbox: "claude-haiku-5" },
+            },
         });
 
         recordCliproxyProvider(kind)._unsafeUnwrap();
 
-        expect(readModels()).toEqual({ connection: { mode: "cliproxy", provider: slug, ...CLIPROXY_TUNING }, agents: { sandbox: "claude-haiku-5" } });
+        expect(readModels()).toEqual({ connection: { mode: "cliproxy", provider: slug, ...CLIPROXY_TUNING }, agents });
     });
 
     test("scenario: a sign-in from a direct connection drops the direct model pins — the connection is only the mode and the provider", () => {
@@ -2106,6 +2113,132 @@ describe("writeProbedDirectConnection", () => {
         });
     });
 
+    /** The body of a key write with no model. */
+    function noModelWrite(over: Partial<DirectConnectionBody> = {}): DirectConnectionBody {
+        return keyWrite({ model: undefined, ...over });
+    }
+
+    /** An endpoint that lists `claude-opus-5-5` first and answers its message with `ping`. */
+    function listingEndpoint(ping: () => Response): ReturnType<typeof routeFetch> {
+        return routeFetch({ "/models": () => Response.json({ data: [{ id: "claude-opus-5-5" }, { id: "claude-haiku-5-5" }] }), "/messages": ping });
+    }
+
+    test("scenario: a write with no model waits for the choice of the models — a new endpoint leaves no choice when the message passes", async () => {
+        seedConfig({ telemetry: false, models: { connection: TUNED_CONNECTION, agents: { conversation: "claude-old", sandbox: "claude-old" } } });
+        const memory = memoryStore();
+
+        const changed = await awaitOk(
+            writeProbedDirectConnection(noModelWrite({ baseURL: "https://gw.corp/v1" }), LIVE, {
+                doFetch: listingEndpoint(() => Response.json({ type: "message" })).doFetch,
+                store: memory.store,
+            }),
+        );
+
+        expect(changed).toBe(true);
+        expect(recordOrEmpty(readConfig().models)).toEqual({
+            connection: { mode: "direct", provider: "anthropic", baseURL: "https://gw.corp/v1", auth: { kind: "stored", scheme: "x-api-key" } },
+            agents: {},
+        });
+        expect(heldValues(memory.held)).toEqual([[MODEL_KEY_ACCOUNT, { provider: "anthropic", baseURL: "https://gw.corp/v1", key: KEY }]]);
+    });
+
+    test("scenario: a write with no model on the same endpoint keeps the choices", async () => {
+        const models = { connection: TUNED_CONNECTION, agents: { conversation: "claude-sonnet-5", sandbox: "claude-opus-5" } };
+        seedConfig({ telemetry: false, models });
+
+        const changed = await awaitOk(
+            writeProbedDirectConnection(noModelWrite(), LIVE, {
+                doFetch: listingEndpoint(() => Response.json({ type: "message" })).doFetch,
+                store: memoryStore().store,
+            }),
+        );
+
+        expect(changed).toBe(false);
+        expect(recordOrEmpty(readConfig().models)).toEqual(models);
+    });
+
+    test.each([
+        ["404", () => new Response(null, { status: 404 })],
+        ["no models", () => Response.json({ data: [] })],
+        ["a body that is no listing", () => new Response("<html></html>")],
+    ] as const)("scenario: an endpoint with no listing asks for a model — a listing that gives %s writes nothing", async (_name, listing) => {
+        seedConfig(SEEDED);
+        const before = readFileSync(env.configPath, "utf8");
+        const memory = memoryStore();
+        const endpoint = routeFetch({ "/models": listing });
+
+        const e = (await writeProbedDirectConnection(noModelWrite(), LIVE, { doFetch: endpoint.doFetch, store: memory.store }))._unsafeUnwrapErr();
+
+        expect(e).toEqual({ type: "model_required", message: "The endpoint lists no models. Send a model, which proves the credential." });
+        expect(endpoint.calls.map((call) => call.url)).toEqual(["https://api.anthropic.com/v1/models"]);
+        expect(memory.held.size).toBe(0);
+        expect(readFileSync(env.configPath, "utf8")).toBe(before);
+    });
+
+    test("scenario: a public listing does not prove a key — the refused message rejects the write, with no key in the reason, and nothing changes", async () => {
+        seedConfig(SEEDED);
+        const before = readFileSync(env.configPath, "utf8");
+        const memory = memoryStore();
+        const endpoint = listingEndpoint(() => new Response(`bad key ${KEY}`, { status: 401 }));
+
+        const e = (await writeProbedDirectConnection(noModelWrite(), LIVE, { doFetch: endpoint.doFetch, store: memory.store }))._unsafeUnwrapErr();
+
+        expect(e).toEqual({
+            type: "rejected",
+            message:
+                "The endpoint rejected the credential (HTTP 401). Check the x-api-key scheme and that the source mints a valid token for https://api.anthropic.com/v1.",
+        });
+        expect(memory.held.size).toBe(0);
+        expect(readFileSync(env.configPath, "utf8")).toBe(before);
+    });
+
+    test.each([
+        [
+            "403, which can refuse only this model",
+            () => new Response("no access to this model", { status: 403 }),
+            "the endpoint rejected the credential (HTTP 403)",
+        ],
+        ["500", () => new Response("upstream fault", { status: 500 }), "HTTP 500: upstream fault"],
+        ["529", () => new Response("overloaded", { status: 529 }), "HTTP 529: overloaded"],
+        [
+            "404 for a model that the endpoint does not serve, which it can answer before it reads the key",
+            () => Response.json({ error: { code: "model_not_found" } }, { status: 404 }),
+            'the endpoint does not serve it — {"error":{"code":"model_not_found"}}',
+        ],
+    ] as const)("scenario: a message that proves nothing asks for a model — HTTP %s writes nothing", async (_name, ping, detail) => {
+        seedConfig(SEEDED);
+        const before = readFileSync(env.configPath, "utf8");
+        const memory = memoryStore();
+
+        const e = (await writeProbedDirectConnection(noModelWrite(), LIVE, { doFetch: listingEndpoint(ping).doFetch, store: memory.store }))._unsafeUnwrapErr();
+
+        expect(e.type).toBe("model_required");
+        expect(e.message).toStartWith(`The endpoint did not validate the model "claude-opus-5-5": ${detail}. Send a model`);
+        expect(memory.held.size).toBe(0);
+        expect(readFileSync(env.configPath, "utf8")).toBe(before);
+    });
+
+    test("scenario: a rejected credential writes nothing — a client that goes away during the message of a write with no model", async () => {
+        seedConfig(SEEDED);
+        const before = readFileSync(env.configPath, "utf8");
+        const memory = memoryStore();
+        const client = new AbortController();
+        const endpoint = listingEndpoint(() => {
+            client.abort();
+            client.signal.throwIfAborted();
+            return Response.json({});
+        });
+
+        const e = (
+            await writeProbedDirectConnection(noModelWrite(), { ...LIVE, signal: client.signal }, { doFetch: endpoint.doFetch, store: memory.store })
+        )._unsafeUnwrapErr();
+
+        expect(e.type).toBe("rejected");
+        expect(e.message).toContain("could not reach https://api.anthropic.com/v1/messages");
+        expect(memory.held.size).toBe(0);
+        expect(readFileSync(env.configPath, "utf8")).toBe(before);
+    });
+
     test("scenario: a failed helper command gives no output in the answer — a command that prints its token to stderr, then exits 3", async () => {
         seedConfig(SEEDED);
         const before = readFileSync(env.configPath, "utf8");
@@ -2873,8 +3006,11 @@ esac
         expect(recordOrEmpty(readConfig().models)).toEqual({ connection: { mode: "cliproxy", provider: "anthropic" } });
     });
 
-    test("a sign-in from a cliproxy connection keeps the pins, gives true for the new provider, and calls no remove", async () => {
-        seedConfig({ telemetry: false, models: { connection: { mode: "cliproxy", provider: "openai" }, agents: { sandbox: "gpt-5-mini" } } });
+    test("scenario: a sign-in to a different provider drops the model ids — Auto stays, the sign-in gives true, and the store gets no remove", async () => {
+        seedConfig({
+            telemetry: false,
+            models: { connection: { mode: "cliproxy", provider: "openai" }, agents: { conversation: null, sandbox: "gpt-5-mini" } },
+        });
         const memory = memoryStore();
 
         const changed = await awaitOk(
@@ -2887,7 +3023,7 @@ esac
         );
 
         expect(changed).toBe(true);
-        expect(recordOrEmpty(readConfig().models)).toEqual({ connection: { mode: "cliproxy", provider: "anthropic" }, agents: { sandbox: "gpt-5-mini" } });
+        expect(recordOrEmpty(readConfig().models)).toEqual({ connection: { mode: "cliproxy", provider: "anthropic" }, agents: { conversation: null } });
         expect(memory.removed).toEqual([]);
     });
 
@@ -3792,6 +3928,14 @@ describe("warnStalePins", () => {
         expect(r.checked).toEqual([]);
     });
 
+    test("an Auto agent has no pin to check, also with a `harness.model`", async () => {
+        const r = run(cliproxy({ conversation: null }), "claude-both", () => "not_found");
+        await r.done;
+        expect(r.checked).toEqual(["claude-both"]);
+        expect(r.warnings).toHaveLength(1);
+        expect(r.warnings[0]).not.toContain("conversation");
+    });
+
     test("a harness.model pin covers BOTH agents in one check and one warning", async () => {
         const r = run(cliproxy({}), "claude-both", () => "not_found");
         await r.done;
@@ -3833,6 +3977,7 @@ describe("selectDefaultModel", () => {
             prompt: () => Promise.resolve({ auto: true }),
             promptManual: () => Promise.resolve(null),
             writeBoth,
+            writeAuto: saveAutoChoices,
             warn: () => {},
             ...over,
         };
@@ -3843,9 +3988,28 @@ describe("selectDefaultModel", () => {
         return recordOrEmpty(readConfig().models).agents;
     }
 
-    test("accepting Auto writes nothing — the default stays adaptive", async () => {
+    test("scenario: accepting Auto keeps the default adaptive — Auto is saved for each agent with no choice", async () => {
+        await selectDefaultModel(deps({ prompt: () => Promise.resolve({ auto: true }) }));
+        expect(persistedAgents()).toEqual({ conversation: null, sandbox: null });
+    });
+
+    test("accepting Auto keeps each saved model, and gives Auto only to the agent with no choice", async () => {
+        writeAgentModel("conversation", "claude-mine")._unsafeUnwrap();
+        await selectDefaultModel(deps({ prompt: () => Promise.resolve({ auto: true }) }));
+        expect(persistedAgents()).toEqual({ conversation: "claude-mine", sandbox: null });
+    });
+
+    test("accepting Auto writes nothing when `harness.model` is the choice of each agent", async () => {
+        writeConfig({ ...readConfig(), harness: { model: "claude-old" } })._unsafeUnwrap();
         await selectDefaultModel(deps({ prompt: () => Promise.resolve({ auto: true }) }));
         expect(readConfig().models).toBeUndefined();
+    });
+
+    test("a save of Auto that fails warns and does not fail the step", async () => {
+        const warnings: string[] = [];
+        const failure = { type: "config_write_failed", cause: new Error("the disk is full") } as const;
+        await selectDefaultModel(deps({ writeAuto: () => err(failure), warn: (m) => warnings.push(m) }));
+        expect(warnings).toEqual(["Could not save the model selection: config_write_failed"]);
     });
 
     test("an explicit pick pins every model role to the chosen id", async () => {
@@ -3885,7 +4049,7 @@ describe("selectDefaultModel", () => {
         expect(recommended).toBe("claude-newest");
     });
 
-    test("a non-TTY skips the step entirely — no listing, no prompt, no write", async () => {
+    test("a non-TTY saves Auto with no listing and no prompt", async () => {
         let listed = false;
         let prompted = false;
         await selectDefaultModel(
@@ -3903,7 +4067,7 @@ describe("selectDefaultModel", () => {
         );
         expect(listed).toBe(false);
         expect(prompted).toBe(false);
-        expect(readConfig().models).toBeUndefined();
+        expect(persistedAgents()).toEqual({ conversation: null, sandbox: null });
     });
 
     test("no offerable list → manual entry: a served typed id pins every model role", async () => {
@@ -3917,17 +4081,17 @@ describe("selectDefaultModel", () => {
         expect(persistedAgents()).toEqual({ conversation: "claude-x", sandbox: "claude-x" });
     });
 
-    test("no offerable list → manual entry declined keeps Auto — nothing persisted", async () => {
+    test("scenario: declining the manual-entry prompt still completes setup — Auto is saved for each agent", async () => {
         await selectDefaultModel(
             deps({
                 candidates: () => Promise.resolve([]),
                 promptManual: () => Promise.resolve(null),
             }),
         );
-        expect(readConfig().models).toBeUndefined();
+        expect(persistedAgents()).toEqual({ conversation: null, sandbox: null });
     });
 
-    test("nothing servable → a manually typed not_found id is rejected — warns, keeps Auto", async () => {
+    test("nothing servable → a manually typed not_found id is rejected — warns, and saves Auto", async () => {
         const warnings: string[] = [];
         await selectDefaultModel(
             deps({
@@ -3937,7 +4101,7 @@ describe("selectDefaultModel", () => {
                 warn: (m) => warnings.push(m),
             }),
         );
-        expect(readConfig().models).toBeUndefined();
+        expect(persistedAgents()).toEqual({ conversation: null, sandbox: null });
         expect(warnings.length).toBe(1);
     });
 
@@ -3978,11 +4142,11 @@ describe("selectDefaultModel", () => {
         );
         expect(manualCalled).toBe(true);
         expect(listPrompted).toBe(false);
-        expect(readConfig().models).toBeUndefined();
+        expect(persistedAgents()).toEqual({ conversation: null, sandbox: null });
     });
 
     // The reason drives what setup TELLS the user before prompting (a proxy that never answered vs an
-    // account that can serve nothing it lists), so the two causes must stay distinguishable at the seam.
+    // account that can serve nothing it lists), so the two causes must stay distinguishable.
     test("manual entry is told WHY there is no list — unanswered listing vs nothing servable", async () => {
         const reasons: string[] = [];
         const record = deps({
@@ -3994,6 +4158,203 @@ describe("selectDefaultModel", () => {
         await selectDefaultModel({ ...record, candidates: () => Promise.resolve([]) });
         await selectDefaultModel({ ...record, candidates: () => Promise.resolve(["claude-404"]), check: () => Promise.resolve("not_found") });
         expect(reasons).toEqual(["listing-unavailable", "none-servable"]);
+    });
+});
+
+describe("listSetupModels", () => {
+    const REQUEST = { method: "GET", path: "/v1/models", status: null } as const;
+    const MODELS: ListedModel[] = [{ id: "claude-opus-5-5", efforts: ["low"], releasedAt: null }];
+    type Listing = () => Result<ListedModel[], ListModelsError>;
+    const LISTED: Listing = () => ok(MODELS);
+    const NO_MODELS: Listing = () => err({ type: "no_models", request: { ...REQUEST, status: 200 } });
+    const UNREACHABLE: Listing = () => err({ type: "unreachable", detail: "connect ECONNREFUSED", request: REQUEST });
+    const TIMED_OUT: Listing = () => err({ type: "timed_out", afterMs: 3_000, request: REQUEST });
+
+    /** A listing that gives each of `answers` in order, then the last one again, over a proxy start that is recorded. */
+    function listing(answers: readonly Listing[], over: Partial<SetupListingOpts> = {}, started: () => Result<void, string> = () => ok(undefined)) {
+        const limits: (number | undefined)[] = [];
+        let starts = 0;
+        const opts: SetupListingOpts = {
+            mode: () => "cliproxy",
+            list: (timeoutMs) => {
+                limits.push(timeoutMs);
+                return Promise.resolve(present(answers[Math.min(limits.length, answers.length) - 1])());
+            },
+            wait: { limitMs: 5_000, everyMs: 1, readMs: 3_000 },
+            ...over,
+        };
+        const startProxy = (): Promise<Result<void, string>> => {
+            starts += 1;
+            return Promise.resolve(started());
+        };
+        return { run: () => listSetupModels(startProxy, opts), limits, starts: () => starts };
+    }
+
+    test("a listing that gives models starts nothing", async () => {
+        const proxy = listing([LISTED]);
+        expect(await awaitOk(proxy.run())).toEqual(MODELS);
+        expect([proxy.limits.length, proxy.starts()]).toEqual([1, 0]);
+    });
+
+    test("scenario: the listing right after a sign-in — a proxy that lists no models at first is read again until it gives them", async () => {
+        const proxy = listing([NO_MODELS, NO_MODELS, LISTED]);
+        expect(await awaitOk(proxy.run())).toEqual(MODELS);
+        expect(proxy.limits.length).toBe(3);
+    });
+
+    test("scenario: a proxy that does not run — the start comes one time, and the reads go on until the models come", async () => {
+        const proxy = listing([UNREACHABLE, UNREACHABLE, TIMED_OUT, NO_MODELS, LISTED]);
+        expect(await awaitOk(proxy.run())).toEqual(MODELS);
+        expect(proxy.starts()).toBe(1);
+    });
+
+    test("scenario: a proxy that gives no models — at the limit, the answer is the failure of the last listing", async () => {
+        const proxy = listing([UNREACHABLE, NO_MODELS], { wait: { limitMs: 20, everyMs: 1, readMs: 5 } });
+        expect((await proxy.run())._unsafeUnwrapErr()).toEqual({ type: "no_models", request: { ...REQUEST, status: 200 } });
+        expect(proxy.limits.length).toBeGreaterThanOrEqual(2);
+    });
+
+    test("scenario: a proxy that accepts and stays silent — each read gets the limit of one read, also the first one, and no read starts that cannot end in the time", async () => {
+        const READ_MS = 40;
+        const LIMIT_MS = 100;
+        let startedAt = 0;
+        const proxy = listing(
+            [UNREACHABLE],
+            {
+                wait: { limitMs: LIMIT_MS, everyMs: 1, readMs: READ_MS },
+                list: (timeoutMs) => {
+                    const afterMs = present(timeoutMs);
+                    reads.push({ afterMs, at: performance.now() });
+                    return Promise.sleep(afterMs).then(() => err({ type: "timed_out", afterMs, request: REQUEST }));
+                },
+            },
+            () => {
+                startedAt = performance.now();
+                return ok(undefined);
+            },
+        );
+        const reads: { afterMs: number; at: number }[] = [];
+
+        expect((await proxy.run())._unsafeUnwrapErr()).toEqual({ type: "timed_out", afterMs: READ_MS, request: REQUEST });
+
+        expect(new Set(reads.map((read) => read.afterMs))).toEqual(new Set([READ_MS]));
+        expect(reads.length).toBeGreaterThanOrEqual(2);
+        // The code reads its clock after `startedAt`, thus the bound has a margin, which is shorter than one read.
+        expect(present(reads.at(-1)).at - startedAt).toBeLessThanOrEqual(LIMIT_MS - READ_MS + READ_MS / 4);
+    });
+
+    test("scenario: a proxy that cannot start — the reason of the start is the answer at once", async () => {
+        const proxy = listing([UNREACHABLE], {}, () => err("Docker is not running."));
+        expect((await proxy.run())._unsafeUnwrapErr()).toEqual({ type: "proxy_not_started", detail: "Docker is not running." });
+        expect(proxy.limits.length).toBe(1);
+    });
+
+    test("a direct connection starts nothing and reads one time", async () => {
+        const proxy = listing([UNREACHABLE], { mode: () => "direct" });
+        expect((await proxy.run())._unsafeUnwrapErr().type).toBe("unreachable");
+        expect([proxy.limits.length, proxy.starts()]).toEqual([1, 0]);
+    });
+
+    test("a failure that no wait repairs is the answer at once", async () => {
+        const proxy = listing([() => err({ type: "key_missing" })]);
+        expect((await proxy.run())._unsafeUnwrapErr()).toEqual({ type: "key_missing" });
+        expect([proxy.limits.length, proxy.starts()]).toEqual([1, 0]);
+    });
+});
+
+// The real start over a fake engine command: the compose file is written for real, and the calls show what the engine gets.
+describe("startStoppedProxy", () => {
+    const spies: { mockRestore: () => void }[] = [];
+    beforeEach(() => {
+        for (const path of [env.composeFilePath, env.cliproxyConfigPath]) {
+            assertTestSandbox(path);
+            mkdirSync(dirname(path), { recursive: true });
+            rmSync(path, { force: true });
+        }
+        writeFileSync(env.cliproxyConfigPath, "api-keys: []\n");
+    });
+    afterEach(() => {
+        for (const spy of spies.splice(0)) spy.mockRestore();
+        for (const path of [env.composeFilePath, env.cliproxyConfigPath]) rmSync(path, { force: true });
+    });
+
+    /** Answer each engine command with the first key of `answers` that its arguments contain, else with exit 0 and no output. */
+    function engineAnswers(answers: Readonly<Record<string, Partial<CaptureResult>>>): { args: string; timeoutMs: number | undefined }[] {
+        const calls: { args: string; timeoutMs: number | undefined }[] = [];
+        spies.push(
+            spyOn(container, "capture").mockImplementation((_rt: ContainerRuntime, args: string[], opts?: { readonly timeoutMs?: number }) => {
+                const text = args.join(" ");
+                calls.push({ args: text, timeoutMs: opts?.timeoutMs });
+                const key = Object.keys(answers).find((part) => text.includes(part));
+                return Promise.resolve({ ...EXIT_0, ...answers[key ?? ""] });
+            }),
+        );
+        return calls;
+    }
+    const EXIT_0: CaptureResult = { code: 0, stdout: "", stderr: "" };
+    const allowed = (): string | null => null;
+
+    test("a proxy that does not run: the compose file gets the proxy, `compose up` runs after it, and each engine command has a limit", async () => {
+        const calls = engineAnswers({ "container inspect": { code: 1 } });
+
+        await awaitOk(startStoppedProxy(container.runtimes.docker, allowed));
+
+        expect(readFileSync(env.composeFilePath, "utf8")).toContain(`${compose.PROXY_CONTAINER_NAME}:`);
+        expect(calls.filter((call) => call.args.includes(" up ")).length).toBe(1);
+        expect(calls.filter((call) => call.timeoutMs === undefined)).toEqual([]);
+    });
+
+    test("a proxy that runs: nothing is written, and nothing starts", async () => {
+        const calls = engineAnswers({ "ps ": { stdout: `${compose.PROXY_CONTAINER_NAME}\n` } });
+
+        await awaitOk(startStoppedProxy(container.runtimes.docker, allowed));
+
+        expect(calls.length).toBe(1);
+        expect(existsSync(env.composeFilePath)).toBe(false);
+    });
+
+    test.each([
+        ["an engine that does not answer", { "ps ": { code: 1, stderr: "Cannot connect to the Docker daemon" } }, null, "Cannot connect to the Docker daemon"],
+        ["an image that the engine does not hold", { [compose.SEARXNG_IMAGE]: { code: 1 } }, null, `Docker does not hold ${compose.SEARXNG_IMAGE}.`],
+        [
+            "an image read that the engine does not answer in its limit",
+            { [compose.SEARXNG_IMAGE]: { code: container.CAPTURE_TIMEOUT_CODE, stderr: "docker image inspect did not end within 30000 ms." } },
+            null,
+            "docker image inspect did not end within 30000 ms.",
+        ],
+        [
+            "a check of the data root that the engine does not answer in its limit",
+            { "container inspect": { code: container.CAPTURE_TIMEOUT_CODE } },
+            null,
+            `Docker did not say in time if ${compose.POSTGRES_CONTAINER_NAME} runs with the data of a different root`,
+        ],
+        ["a state that does not permit a start", {}, "The setup changed.", "The setup changed."],
+    ] as const)("%s: the reason comes back, nothing is written, and nothing starts", async (_name, answers, refused, reason) => {
+        const calls = engineAnswers(answers);
+
+        expect((await startStoppedProxy(container.runtimes.docker, () => refused))._unsafeUnwrapErr()).toContain(reason);
+
+        expect(calls.filter((call) => call.args.includes(" up "))).toEqual([]);
+        expect(existsSync(env.composeFilePath)).toBe(false);
+    });
+
+    test("scenario: a state that changes during the start — the state is read after the engine reads, just before the first write", async () => {
+        const calls = engineAnswers({});
+        let engineReads: string[] = [];
+
+        const refused = await startStoppedProxy(container.runtimes.docker, () => {
+            engineReads = calls.map((call) => call.args);
+            return "The setup changed.";
+        });
+
+        expect(refused._unsafeUnwrapErr()).toBe("The setup changed.");
+        expect(engineReads.filter((args) => args.startsWith("image inspect")).length).toBe(3);
+        expect(existsSync(env.composeFilePath)).toBe(false);
+    });
+
+    test("a `compose up` that fails gives the output of the engine", async () => {
+        engineAnswers({ "container inspect": { code: 1 }, " up ": { code: 1, stderr: "port is already allocated" } });
+        expect((await startStoppedProxy(container.runtimes.docker, allowed))._unsafeUnwrapErr()).toContain("port is already allocated");
     });
 });
 
@@ -4161,12 +4522,12 @@ describe("setup() — batch orchestration", () => {
         return parsed.success ? parsed.data.resourceLimits?.budget : undefined;
     }
 
-    test("bare `--yes` takes every default: cliproxy, no model pin, no downloads, embeddings untouched, exit 0", async () => {
+    test("bare `--yes` takes every default: cliproxy, Auto for each agent, no downloads, embeddings untouched, exit 0", async () => {
         const output = await runSetup(batch({}));
 
         expect(process.exitCode).toBe(0);
-        // No model was answered, so nothing is pinned and the launch election stays adaptive (Auto).
-        expect(models()).toBeUndefined();
+        // No model was answered, thus each agent gets Auto and the boot elects its model.
+        expect(models()).toEqual({ agents: { conversation: null, sandbox: null } });
         // The embedding step ran with NO mode answer, which leaves the configured backend unchanged.
         expect(present(embedStep.mock.calls[0])[1]?.mode).toBeUndefined();
         // The sandbox image is never pulled implicitly; the hint names the explicit command instead.
@@ -4984,6 +5345,18 @@ describe("setup() — batch orchestration", () => {
             expect(asked(prompts, "Port")).toBe(true);
             // The answer still landed, through the same persist-only-explicit writer the prompt feeds.
             expect(readConfig().postgres).toEqual({ password: "s3cret" });
+        });
+
+        test("with no proxy key, a save of Auto that fails gives a warning, and the run goes on", async () => {
+            mkdirSync(dirname(env.cliproxyConfigPath), { recursive: true });
+            writeFileSync(env.cliproxyConfigPath, "api-keys: []\n");
+            spies.push(spyOn(harnessConfig, "writeAgentModel").mockImplementation(() => err({ type: "config_write_failed", cause: new Error("disk full") })));
+
+            const output = await runSetup(interactive({ connection: "cliproxy" }));
+
+            expect(process.exitCode).toBe(0);
+            expect(output).toContain("Could not save the model selection: config_write_failed");
+            expect(asked([...prompts, ...selects], "Default chat model")).toBe(false);
         });
 
         test("promptManualDirectConnection asks only for what is still open", async () => {

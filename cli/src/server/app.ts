@@ -77,7 +77,7 @@ export function buildApp(deps: AppDeps, opts: AppOpts = DEFAULT_APP_OPTS): Hono<
     app.route("/api/v1/setup/connection", setupConnectionRoutes(deps.boot, deps.setup, deps.lifecycle));
     app.route("/api/v1/fs", fsRoutes(deps.boot));
     app.route("/api/v1/projects", projectRoutes());
-    app.route("/api/v1", machineRoutes(deps.boot, deps.setup));
+    app.route("/api/v1", machineRoutes(deps.boot, deps.setup, deps.lifecycle));
     app.route("/api/v1", storeRoutes());
     // The MCP connections live in the runtime, thus a server that is still booting reports no start failure.
     const mcpFailures = (): ReadonlyMap<string, McpServerFailure> => deps.boot.runtime()?.mcpServerFailures() ?? new Map();
