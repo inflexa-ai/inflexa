@@ -18,7 +18,7 @@ import type { Querier } from "./db.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { Logger } from "../lib/logger.js";
 import { presentFirst } from "../lib/present.js";
-import { cortexMigrations } from "./migrations/index.js";
+import { type CortexStateOpts, cortexMigrations } from "./migrations/index.js";
 
 /**
  * The longest time that a migration statement waits for a lock. An `ALTER TABLE`
@@ -32,7 +32,7 @@ const MIGRATION_LOCK_TIMEOUT_MS = 5_000;
  * Apply the pending migrations of the Cortex state tables. Safe to call on every
  * startup and across concurrent replicas.
  */
-export async function initCortexState(pool: Querier & Pick<Pool, "connect" | "options">, injected?: Logger): Promise<void> {
+export async function initCortexState(pool: Querier & Pick<Pool, "connect" | "options">, injected?: Logger, opts: CortexStateOpts = {}): Promise<void> {
     const logger = (injected ?? createNoopLogger()).named("cortex-state");
     const { rows } = await pool.query<{ schema: string }>("SELECT current_schema() AS schema");
     const db = new Kysely<unknown>({
@@ -42,7 +42,7 @@ export async function initCortexState(pool: Querier & Pick<Pool, "connect" | "op
     try {
         const migrator = new Migrator({
             db,
-            provider: { getMigrations: () => Promise.resolve(withLockTimeout(cortexMigrations(logger))) },
+            provider: { getMigrations: () => Promise.resolve(withLockTimeout(cortexMigrations(logger, opts))) },
             migrationTableName: "cortex_migration",
             migrationLockTableName: "cortex_migration_lock",
             // Without a schema, the migrator finds its tables in any schema, thus a
