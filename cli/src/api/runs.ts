@@ -176,6 +176,7 @@ export type PlanApprovalConflict =
     | { reason: "plan_invalid"; errors: string[] }
     | { reason: "packages_missing"; missing: string[]; collisions: string[]; unavailable?: string }
     | { reason: "agent_unavailable"; steps: { stepId: string; agentId: string }[] }
+    | { reason: "template_not_shared"; template: string; owner: string }
     | { reason: "not_authorized"; kind: "failed"; transient: boolean }
     | { reason: "not_authorized"; kind: "credential" }
     | { reason: "suspended" };

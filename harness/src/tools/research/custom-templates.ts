@@ -5,6 +5,7 @@ import {
     formatCustomTemplateRef,
     isCustomTemplateRef,
     parseCustomTemplateRef,
+    templateNotSharedMessage,
     type CustomTemplateSummary,
     type TemplateCatalog,
 } from "../../catalog/templates.js";
@@ -160,6 +161,10 @@ export async function validateCustomTemplates(plan: PlannerPlan, catalog: Templa
             continue;
         }
         const found = await catalog.get(parsed.id, parsed.version);
+        if (found !== undefined && "kind" in found) {
+            issues.push({ path, code: "semantic", message: templateNotSharedMessage(found) });
+            continue;
+        }
         if (found === undefined) {
             issues.push({
                 path,

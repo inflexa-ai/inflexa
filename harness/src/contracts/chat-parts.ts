@@ -644,8 +644,8 @@ export type PauseCause =
 /** The credential that needs a sign-in: the URL of an MCP server. */
 export type CredentialTarget = { readonly kind: "mcp"; readonly url: string };
 
-/** Whose sign-in it is: the person, or the analysis. The two levels of the customization. */
-export type CredentialOwnerLevel = "user" | "analysis";
+/** Whose sign-in it is: the person, the analysis, or the organization, whose admin signs in for each member. */
+export type CredentialOwnerLevel = "user" | "analysis" | "org";
 
 /**
  * The progress of one tool call that runs, as one line of text that the tool writes. Re-emitted under the same `id`

@@ -157,9 +157,17 @@ export {
     formatCustomTemplateRef,
     isCustomTemplateRef,
     parseCustomTemplateRef,
+    templateNotSharedMessage,
     templateSourceOf,
 } from "./catalog/templates.js";
-export type { CustomTemplateSummary, CustomTemplateVersion, ParsedCustomTemplateRef, TemplateCatalog, TemplateSourceKind } from "./catalog/templates.js";
+export type {
+    CustomTemplateSummary,
+    CustomTemplateVersion,
+    ParsedCustomTemplateRef,
+    TemplateCatalog,
+    TemplateNotShared,
+    TemplateSourceKind,
+} from "./catalog/templates.js";
 export {
     SUPPORTED_SLOT_TYPES,
     buildCustomTemplateVersion,
@@ -276,6 +284,7 @@ export {
     knowledgeToolDefinitionHash,
     renderAllSlots,
     renderCustomTemplate,
+    renderTemplateFiles,
 } from "./tools/knowledge/index.js";
 export type {
     KnowledgeClient,
@@ -283,6 +292,7 @@ export type {
     HttpKnowledgeClientConfig,
     TemplateContract,
     TemplateParameter,
+    TemplateFilesRender,
     TemplateRouterOpts,
     TemplateSource,
 } from "./tools/knowledge/index.js";

@@ -486,7 +486,7 @@ export const CompactionPartSchema = z.object({
 export const PauseCauseSchema = z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("outage") }),
     z.object({ kind: z.literal("credential") }),
-    z.object({ kind: z.literal("sign-in"), target: z.object({ kind: z.literal("mcp"), url: z.string() }), owner: z.enum(["user", "analysis"]) }),
+    z.object({ kind: z.literal("sign-in"), target: z.object({ kind: z.literal("mcp"), url: z.string() }), owner: z.enum(["user", "analysis", "org"]) }),
     z.object({ kind: z.literal("host"), reason: z.string() }),
 ]);
 

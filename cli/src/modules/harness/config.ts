@@ -1,7 +1,7 @@
 import { availableParallelism, totalmem } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import type { MachineBudget, ResourceLimits, ResourcePolicy } from "@inflexa-ai/harness";
+import type { AgentRole, MachineBudget, ResourceLimits, ResourcePolicy } from "@inflexa-ai/harness";
 import { err, type Result } from "neverthrow";
 import { AGENT_EFFORTS, modelsConfigSchema, readConfig, readConfigForWrite, writeConfig, type ConfigError, type ModelAuthConfig } from "../../lib/config.ts";
 import { env, resolveKnowledgeApiKey } from "../../lib/env.ts";
@@ -236,6 +236,31 @@ export type AgentName = keyof NonNullable<z.infer<typeof modelsConfigSchema>["ag
  * `satisfies` guard rejects any element that is not a {@link AgentName}, keeping the list honest.
  */
 export const AGENT_NAMES = ["conversation", "sandbox", "utility"] as const satisfies readonly AgentName[];
+
+/**
+ * The model role whose model an agent of a catalog role runs on. It follows the backends that the runtime wires: the
+ * conversation agent, its planner and analogy agent, and the report thread take the conversation backend
+ * (`runtime.ts`, the harness `createConversationAgent` and the report agent of `assembleCoreRuntime`). The step agents,
+ * the run agent, and the data profiler take the sandbox backend (`run_deps.ts`, the `dataProfile` bundle). No catalog
+ * role runs on `utility`.
+ */
+export function modelRoleOf(role: AgentRole): AgentName {
+    switch (role) {
+        case "chat":
+        case "planner":
+        case "analogy":
+        case "reporter":
+            return "conversation";
+        case "executor":
+        case "run":
+        case "profiler":
+            return "sandbox";
+        default: {
+            const exhaustive: never = role;
+            throw new Error(`unhandled agent role: ${String(exhaustive)}`);
+        }
+    }
+}
 
 /**
  * Per-agent model-id overrides from `models.agents`, each optional. An absent agent falls through the

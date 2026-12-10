@@ -18,11 +18,12 @@ The function MUST do these steps in this order:
 2. Parse and validate the plan. A plan that fails the stored plan schema or the plan validation gives `plan_invalid`, with the errors of the validation.
 3. When the caller gives a newest run id, read the newest run of the plan. A newest run that is not the given run gives that newest run with `started: false`. A plan with no run, and a given run id that is not `null`, gives `run_not_found` with the given run id. In each of these cases the function links nothing, reserves nothing, and authorizes nothing.
 4. Read the active run of the plan. When one exists, give its run id with `started: false`. The function then links nothing, reserves nothing, and authorizes nothing.
-5. Link the packages of the plan through the farm link function of the host, when the host gives one. A pool miss, a collision, or an unavailable store gives `packages_missing`, with the missing entries, the collisions, and the reason of an unavailable store. No run row exists after this refusal.
-6. Reserve a run row with a new run id, the plan id, and the thread id of the scope. The lock of the plan holds the reservation, as the next paragraph tells. A collision with a concurrent launch of the same plan gives the active run with `started: false`. When the collision finds no active run, the function gives `store_failed`.
-7. Authorize the run. A refusal marks the run `failed`. A refusal with the suspend flag gives `suspended` with the reason, and it does not mark the analysis. Each other refusal gives `not_authorized` with the reason and the kind of the refusal, as the next paragraph tells. A failed write of the run status does not change the refusal.
-8. Start the workflow under the run id. A failed start revokes the authorization, marks the run `failed`, and gives `launch_failed`. A failed write of the run status does not change this refusal either.
-9. Give the run id with `started: true`.
+5. Read each custom template of the plan in the catalog of the analysis, for the person of the session. A template that exists, and that the person cannot use, gives `template_not_shared`, with the name of the template and the name of its owner. No run row exists after this refusal.
+6. Link the packages of the plan through the farm link function of the host, when the host gives one. A pool miss, a collision, or an unavailable store gives `packages_missing`, with the missing entries, the collisions, and the reason of an unavailable store. No run row exists after this refusal.
+7. Reserve a run row with a new run id, the plan id, and the thread id of the scope. The lock of the plan holds the reservation, as the next paragraph tells. A collision with a concurrent launch of the same plan gives the active run with `started: false`. When the collision finds no active run, the function gives `store_failed`.
+8. Authorize the run, with the version ids that the snapshot of the run pins (refer to the harness-session-model capability). A refusal marks the run `failed`. A refusal with the suspend flag gives `suspended` with the reason, and it does not mark the analysis. Each other refusal gives `not_authorized` with the reason and the kind of the refusal, as the next paragraph tells. A failed write of the run status does not change the refusal.
+9. Start the workflow under the run id. A failed start revokes the authorization, marks the run `failed`, and gives `launch_failed`. A failed write of the run status does not change this refusal either.
+10. Give the run id with `started: true`.
 
 The refusal `not_authorized` MUST carry the kind of the refusal of the run authorizer, as the `host-hooks` capability defines it:
 
@@ -109,6 +110,12 @@ A failed store read or write gives `store_failed`. The function emits no chat pa
 - **GIVEN** a plan whose package the pool does not hold
 - **WHEN** a host launches the plan
 - **THEN** the result is the refusal `packages_missing` with the missing entry, and no run row exists
+
+#### Scenario: A template that is not shared leaves no run behind
+
+- **GIVEN** a plan with the step template `custom/my-de@1`, and a catalog that answers `not_shared` for `my-de` with the owner `Ada Lovelace`
+- **WHEN** a host launches the plan
+- **THEN** the result is the refusal `template_not_shared` with the name `my-de` and the owner `Ada Lovelace`, and no run row exists
 
 #### Scenario: A refused authorization ends the reserved run
 

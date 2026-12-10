@@ -20,11 +20,20 @@ import { createEditFileTool } from "../../tools/workspace/edit-file.js";
 import { createWorkspaceMutator } from "../../tools/workspace/mutator.js";
 import { createWorkspaceFilesystem } from "../../workspace/filesystem.js";
 import { stepWritePrefix } from "../../workspace/paths.js";
-import { callTools, reply, scriptedModel, text, toolCall, type ScriptedReply, type ScriptStep } from "../../testing.js";
+import { callTools, reasoning, reply, scriptedModel, text, toolCall, type ScriptedReply, type ScriptStep } from "../../testing.js";
 import type { ChatProvider } from "../../providers/types.js";
 import { presentAt } from "../../lib/present.js";
 import { metricReader } from "./metric-reader.js";
-import { CONTINUE_DECLINED_REQUEST, continueLoop, runLoop, runWithSalvage, type AgentRound, type LoopOptions, type LoopStep } from "../run-loop.js";
+import {
+    CONTINUE_DECLINED_REQUEST,
+    CONTINUE_LENGTH_REQUEST,
+    continueLoop,
+    runLoop,
+    runWithSalvage,
+    type AgentRound,
+    type LoopOptions,
+    type LoopStep,
+} from "../run-loop.js";
 import type { AgentDefinition, EmitEvent, EmitFn, LoopMessage } from "../types.js";
 
 function echoTool(calls: string[] = []): Tool {
@@ -400,6 +409,43 @@ describe("runLoop — the model of a run", () => {
     });
 });
 
+describe("runLoop — a reply at the output limit", () => {
+    const emit: EmitFn = () => undefined;
+
+    it("continues a reply that stopped at the output limit one time", async () => {
+        const { provider, calls } = scriptedModel([reply([reasoning("a long chain of thought")], "length"), reply([text("done")])]);
+
+        const result = await runLoop(agentWith([]), [user("go")], makeSession(), options(provider, emit));
+
+        expect(result.finish.reason).toBe("stop");
+        expect(calls).toHaveLength(2);
+        expect(lastPromptUserText(calls[1])).toBe(CONTINUE_LENGTH_REQUEST);
+    });
+
+    it("ends with the length reason when the continued reply stops at the limit again", async () => {
+        const { provider, calls } = scriptedModel([reply([reasoning("one")], "length"), reply([reasoning("two")], "length"), reply([text("never")])]);
+
+        const result = await runLoop(agentWith([]), [user("go")], makeSession(), options(provider, emit));
+
+        expect(result.finish.reason).toBe("length");
+        expect(calls).toHaveLength(2);
+    });
+
+    it("continues again when a later request of the continued series stops at the limit", async () => {
+        const { provider, calls } = scriptedModel([
+            reply([text("part")], "length"),
+            callTools(toolCall("c1", "echo", { text: "hi" })),
+            reply([reasoning("long")], "length"),
+            reply([text("done")]),
+        ]);
+
+        const result = await runLoop(agentWith([echoTool()]), [user("go")], makeSession(), options(provider, emit));
+
+        expect(result.finish.reason).toBe("stop");
+        expect(calls).toHaveLength(4);
+    });
+});
+
 describe("runLoop — the refusal counter", () => {
     const PRIMARY = "claude-opus-5-5";
     const FALLBACK = "claude-opus-5";
@@ -619,16 +665,16 @@ describe("runLoop — a denial of the user", () => {
 });
 
 describe("runLoop — the exits", () => {
-    it("answers a call of a reply cut at the output limit with a not-run result, and runs nothing", async () => {
+    it("answers a call of a reply cut at the output limit with a not-run result, runs nothing, and continues the reply", async () => {
         const runs: string[] = [];
-        const { provider } = scriptedModel([reply([text("I will call"), toolCall("c1", "echo", {})], "length")]);
+        const { provider } = scriptedModel([reply([text("I will call"), toolCall("c1", "echo", {})], "length"), reply([text("done")])]);
         const { emit } = recordingEmit();
 
         const result = await runLoop(agentWith([namedTool("echo", runs)]), [user("go")], makeSession(), options(provider, emit));
 
         expect(runs).toEqual([]);
-        expect(result.finish.reason).toBe("length");
-        expect(result.messages.map((m) => m.role)).toEqual(["user", "assistant", "tool"]);
+        expect(result.finish.reason).toBe("stop");
+        expect(result.messages.map((m) => m.role)).toEqual(["user", "assistant", "tool", "user", "assistant"]);
         expect(toolResultsOf(result.messages)).toMatchObject([{ toolCallId: "c1", output: { type: "error-text" } }]);
     });
 
@@ -719,9 +765,10 @@ describe("runLoop — the round sink", () => {
         const { emit } = recordingEmit();
         const looping = agentWith([echoTool()]);
 
-        await runLoop(looping, [user("go")], makeSession(), options(provider, emit, { onRound: (round) => Promise.resolve(void rounds.push(round)) }));
+        const run = runLoop(looping, [user("go")], makeSession(), options(provider, emit, { onRound: (round) => Promise.resolve(void rounds.push(round)) }));
 
-        expect(rounds.flatMap((round) => round.messages.map((m) => m.role))).toEqual(["assistant", "tool"]);
+        await expect(run).rejects.toThrow("overloaded");
+        expect(rounds.flatMap((round) => round.messages.map((m) => m.role))).toEqual(["assistant", "tool", "user"]);
     });
 });
 

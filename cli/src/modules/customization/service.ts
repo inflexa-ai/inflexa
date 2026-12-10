@@ -7,7 +7,8 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
     AGENT_ROLES,
     agentIdOf,
-    buildCustomTemplateVersion,
+    BUILTIN_AGENTS,
+    type BuiltinAgentId,
     canAnswerApproval,
     CONNECTOR_IDS,
     convertForeignAgent,
@@ -22,6 +23,7 @@ import {
     parseTemplateMarkdown,
     renderAgentFile,
     renderCustomTemplate,
+    renderTemplateFiles,
     resolveCatalog,
     revokeMcpSignIn,
     scanSkillRoots,
@@ -103,8 +105,7 @@ import { unknownRecordSchema } from "../../lib/json_record.ts";
 import { getLogger } from "../../lib/log.ts";
 import { runAfter } from "../../lib/timer.ts";
 import { workspaceRootForAnalysisId } from "../analysis/output.ts";
-import { resolveHarnessConfig } from "../harness/config.ts";
-import { LOCAL_BUILTIN_AGENTS } from "./local_builtins.ts";
+import { modelRoleOf, resolveHarnessConfig } from "../harness/config.ts";
 import { cloneDefinition } from "./agent_import.ts";
 import { createFileCatalog, isValidMcpServerName, mcpRecordsOf, type FileCatalog } from "./catalog.ts";
 import { createCredentialReader, createCredentialStore, type CredentialReader } from "./credentials.ts";
@@ -655,6 +656,26 @@ function skillProblemMessage(problem: SkillRootProblem, builtinRoot: string | nu
 }
 
 /** The last change to a file as an ISO 8601 time, or `undefined` when the file cannot be read. `statSync` throws on each failure. */
+/** The frontmatter field of an agent file that names the built-in agent that a clone came from. */
+const CLONED_FROM_FIELD = "clonedFrom";
+
+/** The built-in agent that the agent file at `path` is a clone of, from its frontmatter. */
+function clonedFromOf(path: string): BuiltinAgentId | undefined {
+    const text = Result.fromThrowable(
+        () => readFileSync(path, "utf8"),
+        () => undefined,
+    )().unwrapOr(undefined);
+    const split = text === undefined ? null : splitFrontmatter(text);
+    const value = split === null ? undefined : parseYamlRecord(split.yaml)?.[CLONED_FROM_FIELD];
+    return BUILTIN_AGENTS.find((agent) => agent.id === value)?.id;
+}
+
+/** The text of a clone file of a built-in agent, with the source in its frontmatter. */
+function withClonedFrom(text: string, source: BuiltinAgentId): string {
+    const fence = text.indexOf("\n---\n", 3);
+    return `${text.slice(0, fence)}\n${CLONED_FROM_FIELD}: ${source}${text.slice(fence)}`;
+}
+
 function modifiedAtOf(path: string): string | undefined {
     return Result.fromThrowable(
         () => statSync(path).mtime.toISOString(),
@@ -947,7 +968,7 @@ export function createCustomizationService(opts: CustomizationOpts): Customizati
 
     const roleViews = (state: AgentState): RoleView[] =>
         SINGLE_AGENT_ROLES.map((role): RoleView => {
-            const builtin = LOCAL_BUILTIN_AGENTS.find((agent) => agent.role === role);
+            const builtin = BUILTIN_AGENTS.find((agent) => agent.role === role);
             const view: RoleView = {
                 role,
                 activeAgentId: state.resolved.roles.get(role) ?? null,
@@ -968,6 +989,7 @@ export function createCustomizationService(opts: CustomizationOpts): Customizati
             kind: "builtin",
             draft: false,
             role: agent.role,
+            modelRole: modelRoleOf(agent.role),
             description: agent.description,
             enabled: resolved !== undefined,
             canDisable: agent.canDisable,
@@ -994,6 +1016,8 @@ export function createCustomizationService(opts: CustomizationOpts): Customizati
             active: file.status === "ok" && isActive(state, file.id, definition?.role ?? "executor"),
             path: file.path,
             modifiedAt: modifiedAtOf(file.path),
+            modelRole: modelRoleOf(definition?.role ?? "executor"),
+            clonedFrom: clonedFromOf(file.path),
             prompt: definition?.prompt ?? null,
         };
         if (file.status === "draft") {
@@ -1011,14 +1035,14 @@ export function createCustomizationService(opts: CustomizationOpts): Customizati
     /** The agent to clone. A built-in agent that the user turned off is absent from the resolution, thus it is merged here. */
     const cloneSource = (state: AgentState, id: string): ResolvedAgent | undefined => {
         const resolved = state.resolved.agents.get(id);
-        const builtin = LOCAL_BUILTIN_AGENTS.find((agent) => agent.id === id);
+        const builtin = BUILTIN_AGENTS.find((agent) => agent.id === id);
         if (resolved !== undefined || builtin === undefined) return resolved;
         const attachments = mergedAttachments(builtin, state.config.agents?.[id]);
         return { id, name: builtin.name, role: builtin.role, description: builtin.description, prompt: builtin.prompt, builtin: true, attachments };
     };
 
     const agentDetails = (state: AgentState): AgentDetail[] => [
-        ...LOCAL_BUILTIN_AGENTS.map((agent) => builtinDetail(agent, state)),
+        ...BUILTIN_AGENTS.map((agent) => builtinDetail(agent, state)),
         ...state.files.map((file) => customDetail(file, state)),
     ];
 
@@ -1091,8 +1115,7 @@ export function createCustomizationService(opts: CustomizationOpts): Customizati
     /** Refuse a new agent id that is not a clean id, that a built-in agent has, or that a file of the directory gives. */
     const checkNewAgentId = (id: string, files: readonly AgentFile[]): Result<string, CustomizationError> => {
         if (id.length === 0 || agentIdOf(id) !== id) return err({ type: "invalid_agent_id", id });
-        if (LOCAL_BUILTIN_AGENTS.some((agent) => agent.id === id) || files.some((file) => file.id.toLowerCase() === id))
-            return err({ type: "agent_exists", id });
+        if (BUILTIN_AGENTS.some((agent) => agent.id === id) || files.some((file) => file.id.toLowerCase() === id)) return err({ type: "agent_exists", id });
         return ok(join(opts.agentsDir, `${id}.md`));
     };
 
@@ -1139,7 +1162,7 @@ export function createCustomizationService(opts: CustomizationOpts): Customizati
                 ResultAsync.fromSafePromise(attach ? knownReference(state.config, state.catalog, kind, name) : Promise.resolve(true)).andThen(
                     (known): Result<void, CustomizationError> => {
                         if (!known) return err({ type: "unknown_reference", kind, name });
-                        const builtin = LOCAL_BUILTIN_AGENTS.find((agent) => agent.id === id);
+                        const builtin = BUILTIN_AGENTS.find((agent) => agent.id === id);
                         if (attach && kind === "mcp") {
                             const entry = mcpEntryOf(state.config, name);
                             const role = builtin?.role ?? state.files.find((candidate) => candidate.id === id)?.definition?.role ?? "executor";
@@ -1196,7 +1219,7 @@ export function createCustomizationService(opts: CustomizationOpts): Customizati
     /** The file of a custom agent or a draft. A built-in agent has no file. */
     const customFileOf = (id: string): ResultAsync<AgentFile, CustomizationError> =>
         loadAgents().andThen((state): Result<AgentFile, CustomizationError> => {
-            if (LOCAL_BUILTIN_AGENTS.some((agent) => agent.id === id)) return err({ type: "builtin_agent_file", id });
+            if (BUILTIN_AGENTS.some((agent) => agent.id === id)) return err({ type: "builtin_agent_file", id });
             const file = state.files.find((candidate) => candidate.id === id);
             return file === undefined ? err({ type: "unknown_agent", id }) : ok(file);
         });
@@ -1439,7 +1462,7 @@ export function createCustomizationService(opts: CustomizationOpts): Customizati
             promptOf(edit)
                 .andThen((prompt) => loadAgents().map((state) => ({ prompt, state })))
                 .andThen(({ prompt, state }): Result<void, CustomizationError> => {
-                    if (LOCAL_BUILTIN_AGENTS.some((agent) => agent.id === id)) return err({ type: "builtin_agent", id });
+                    if (BUILTIN_AGENTS.some((agent) => agent.id === id)) return err({ type: "builtin_agent", id });
                     const file = state.files.find((candidate) => candidate.id === id);
                     if (file === undefined) return err({ type: "unknown_agent", id });
                     return readFileResult(file.path, "read the agent file").andThen((text): Result<void, CustomizationError> => {
@@ -1489,7 +1512,9 @@ export function createCustomizationService(opts: CustomizationOpts): Customizati
                     const cloned = cloneDefinition(cloneSource(state, sourceId), sourceId, newId);
                     if (cloned.isErr()) return err({ type: "unknown_agent", id: sourceId });
                     const definition = description === undefined ? cloned.value : { ...cloned.value, description: description.trim() };
-                    return writeNewAgentFile(newId, path.value, renderAgentFile(definition));
+                    const builtin = BUILTIN_AGENTS.find((agent) => agent.id === sourceId);
+                    const text = renderAgentFile(definition);
+                    return writeNewAgentFile(newId, path.value, builtin === undefined ? text : withClonedFrom(text, builtin.id));
                 })
                 .andThen(() => findDetail(newId)),
 
@@ -1558,7 +1583,7 @@ export function createCustomizationService(opts: CustomizationOpts): Customizati
             if (Buffer.byteLength(content, "utf8") > PROMPT_FILE_LIMIT) return errAsync({ type: "agent_file_too_large", id, limit: PROMPT_FILE_LIMIT });
             return loadAgents()
                 .andThen((state): Result<void, CustomizationError> => {
-                    if (LOCAL_BUILTIN_AGENTS.some((agent) => agent.id === id)) return err({ type: "builtin_agent_file", id });
+                    if (BUILTIN_AGENTS.some((agent) => agent.id === id)) return err({ type: "builtin_agent_file", id });
                     const file = state.files.find((candidate) => candidate.id === id);
                     if (file !== undefined) return writeFileResult(file.path, content, "write the agent file");
                     return checkNewAgentId(id, state.files).andThen((target) => writeNewAgentFile(id, target, content));
@@ -1569,7 +1594,7 @@ export function createCustomizationService(opts: CustomizationOpts): Customizati
         setAgentEnabled: (id, enabled) =>
             loadAgents()
                 .andThen((state): Result<void, CustomizationError> => {
-                    const builtin = LOCAL_BUILTIN_AGENTS.find((agent) => agent.id === id);
+                    const builtin = BUILTIN_AGENTS.find((agent) => agent.id === id);
                     if (builtin !== undefined && !enabled && !builtin.canDisable) return err({ type: "cannot_disable", id });
                     if (builtin === undefined && !state.files.some((file) => file.id === id)) return err({ type: "unknown_agent", id });
                     const readConfig = readConfigForChange();
@@ -1586,7 +1611,7 @@ export function createCustomizationService(opts: CustomizationOpts): Customizati
 
         removeAgent: (id) =>
             loadAgents().andThen((state): Result<void, CustomizationError> => {
-                if (LOCAL_BUILTIN_AGENTS.some((agent) => agent.id === id)) return err({ type: "builtin_agent", id });
+                if (BUILTIN_AGENTS.some((agent) => agent.id === id)) return err({ type: "builtin_agent", id });
                 const file = state.files.find((candidate) => candidate.id === id);
                 if (file === undefined) return err({ type: "unknown_agent", id });
                 return rmResult(file.path, "delete the agent file").andThen(() => {
@@ -2190,24 +2215,25 @@ export function createCustomizationService(opts: CustomizationOpts): Customizati
                 const root = realPathOf(dirPath);
                 const collected = collectTemplateDirFiles(root);
                 if (collected.isErr()) return err(mapTemplateReadError(collected.error, dirPath));
-                const filesMap = collected.value;
-                const templateMd = filesMap["TEMPLATE.md"];
-                if (templateMd === undefined) {
-                    return ok({
-                        ok: false,
-                        message: "TEMPLATE.md is missing.",
-                        issues: [{ field: "TEMPLATE.md", message: "Template folder must contain a TEMPLATE.md file." }],
-                    });
+                const rendered = renderTemplateFiles(collected.value, request.slots, request.version ?? 1);
+                switch (rendered.kind) {
+                    case "refused": {
+                        const message = importRefusalMessage(rendered.refusal);
+                        return ok({ ok: false, message, issues: [{ reason: rendered.refusal.reason, message }] });
+                    }
+                    case "gaps":
+                        return ok({
+                            ok: false,
+                            message: "Template has validation gaps.",
+                            issues: rendered.gaps.map((gap) => ({ field: gap.reference, reason: gap.reason, message: gap.message })),
+                        });
+                    case "rendered":
+                        return ok(renderResponseOf(rendered.template, rendered.render));
+                    default: {
+                        const _exhaustive: never = rendered;
+                        return _exhaustive;
+                    }
                 }
-                const built = buildCustomTemplateVersion({ version: request.version ?? 1, templateMarkdown: templateMd, files: filesMap });
-                if (!built.ok) {
-                    return ok({
-                        ok: false,
-                        message: "Template has validation gaps.",
-                        issues: built.gaps.map((gap) => ({ field: gap.reference, reason: gap.reason, message: gap.message })),
-                    });
-                }
-                return ok(renderVersionResult(built.template, request.slots));
             });
         },
     };
@@ -2252,7 +2278,7 @@ function templateVersionSummaryOf(entry: StoredTemplateVersion): TemplateVersion
     return {
         version: entry.version,
         ref: formatCustomTemplateRef(entry.id, entry.version),
-        draft: entry.status === "draft",
+        invalid: entry.status === "invalid",
         pinned: entry.pinned,
         directory: entry.directory,
         modifiedAt: entry.modifiedAt,
@@ -2275,7 +2301,7 @@ function templateViewOf(group: StoredTemplateGroup, entry: StoredTemplateVersion
             realizes: [...template.realizes],
             packages: [...template.packages],
             entrypoint: template.entrypoint,
-            draft: false,
+            invalid: false,
             pinned: entry.pinned,
             versions,
             directory: entry.directory,
@@ -2293,7 +2319,7 @@ function templateViewOf(group: StoredTemplateGroup, entry: StoredTemplateVersion
         realizes: [...entry.realizes],
         packages: [...entry.packages],
         entrypoint: entry.entrypoint,
-        draft: true,
+        invalid: true,
         pinned: entry.pinned,
         versions,
         directory: entry.directory,
@@ -2312,7 +2338,13 @@ function templateDetailOf(group: StoredTemplateGroup, entry: StoredTemplateVersi
 }
 
 function renderVersionResult(template: import("@inflexa-ai/harness").CustomTemplateVersion, slots: Readonly<Record<string, unknown>>): RenderTemplateResponse {
-    const rendered = renderCustomTemplate(template, slots);
+    return renderResponseOf(template, renderCustomTemplate(template, slots));
+}
+
+function renderResponseOf(
+    template: import("@inflexa-ai/harness").CustomTemplateVersion,
+    rendered: ReturnType<typeof renderCustomTemplate>,
+): RenderTemplateResponse {
     if (!("ok" in rendered)) {
         return {
             ok: false,
@@ -2344,10 +2376,10 @@ function renderVersionResult(template: import("@inflexa-ai/harness").CustomTempl
 }
 
 function renderStoredEntry(entry: StoredTemplateVersion, slots: Readonly<Record<string, unknown>>): RenderTemplateResponse {
-    if (entry.status === "draft") {
+    if (entry.status === "invalid") {
         return {
             ok: false,
-            message: `Template "${entry.id}" version ${String(entry.version)} is a draft with validation gaps.`,
+            message: `Template "${entry.id}" version ${String(entry.version)} is invalid: it has validation gaps.`,
             issues: entry.gaps.map((gap) => ({ field: gap.reference, reason: gap.reason, message: gap.message })),
         };
     }

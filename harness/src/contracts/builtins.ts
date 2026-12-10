@@ -54,7 +54,7 @@ export const BUILTIN_AGENT_INFO: readonly BuiltinAgentInfo[] = [
                 "comptox",
             ],
             mcp: [],
-            skills: [],
+            skills: ["skill-creator", "template-creator"],
         },
         canDisable: false,
     },

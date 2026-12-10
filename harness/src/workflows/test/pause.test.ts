@@ -38,6 +38,10 @@ describe("the cause of a pause", () => {
             target: { kind: "mcp", url: "https://lims.example/mcp" },
             owner: "analysis",
         });
+        expect(pauseCauseOf(new CredentialSignInNeeded({ target: { kind: "mcp", url: "https://lims.example/mcp" }, owner: "org" }))).toMatchObject({
+            kind: "sign-in",
+            owner: "org",
+        });
     });
 
     it("gives no cause for a refused request, and none from the text of a message", () => {

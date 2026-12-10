@@ -20,7 +20,7 @@ storage and replay.
 **The provider owns the output-token cap.** A run does not expose
 `max_tokens` — the provider sets the upstream cap through the `maxOutputTokens`
 setting of the model that it binds. The loop never picks a cap. A reply cut at
-the output limit ends the run (see the harness-agent-loop spec).
+the output limit gets one continuation (see the harness-agent-loop spec).
 
 **Prompt caching is a harness concept the seam translates.** `PromptCachePolicy` is
 vendor-neutral; `providers/prompt-cache.ts` is the single site that turns it into

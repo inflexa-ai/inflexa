@@ -53,6 +53,6 @@ These patterns help in the built-in skills:
 
 ## Save and try the skill
 
-Write the folder in the workspace, then import it into the custom skills of the user. To change a skill that exists, copy it into the workspace, change the copy, and import it again with the replace option. The replace keeps the replaced version, and its output gives the folder that holds it. To undo the change, import that folder with the replace option. Then attach the skill to the agents that need it. Tell the user where the skill is and which agents use it.
+Write the folder in the workspace. Then save it into the custom skills of the user with your customization tools. A save checks the skill first. If the skill has gaps, the save refuses it and gives each gap. Repair the gaps and save again. To change a skill that exists, copy its files into the workspace, change the copy, and save it again with the same name. Tell the user the name of the skill.
 
-A chat agent gets a new skill from the next message of the user. To try the skill, ask the user for a real request from the lab, and look at how the agent uses the skill. If the agent does not read the skill, the description does not match the request. If the agent reads it but the result does not improve, the body does not give what the task needs. Change the skill and import it again.
+A chat agent gets a new skill from the next message of the user. To try the skill, ask the user for a real request from the lab, and look at how the agent uses the skill. If the agent does not read the skill, the description does not match the request. If the agent reads it but the result does not improve, the body does not give what the task needs. Change the skill and save it again.

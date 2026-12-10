@@ -12,7 +12,7 @@ Durable work MUST pause, and it MUST NOT fail, for these causes and only for the
 - `outage`: a model request fails with a `provider` error with `retryable: true`, after the retries of the envelope.
 - `host`: a model request fails with a `suspend` error, or a gate inside a workflow gives an `err` with `suspend: true`. The cause carries the reason of the host.
 - `credential`: a model request fails with an `auth` error, a chat turn has no credential before a model request, or the host refuses the credential of the work (`CredentialRefused`) at a build or at a tool call.
-- `sign-in` with a target and an owner: the build of an agent with no person gives a need, because an attached MCP server needs a sign-in. The target is `{ kind: "mcp", url }`. The owner is `user` or `analysis`: the level that the host named, else the level of the owner of the catalog.
+- `sign-in` with a target and an owner: the build of an agent with no person gives a need, because an attached MCP server needs a sign-in. The target is `{ kind: "mcp", url }`. The owner is `user`, `analysis`, or `org`: the level that the host named, else the level of the owner of the catalog. Only a host names `org`, for a credential that an admin of the organization signs in for each member. Thus the pause can tell the person that an admin must sign in.
 
 `PauseCause` MUST be a discriminated union of the four kinds. The build of an agent MUST give `{ agent }` or `{ need }`, and one workflow helper (`buildPausing`) MUST pause on the need. `buildPausing` MUST take the pause and the abort signal of the work. A build that gives a need outside a workflow MUST fail.
 
@@ -35,6 +35,12 @@ Durable work is a chat turn, a sub-agent of a turn, a run with its steps and its
 - **GIVEN** a model request that fails with the status `400` and a response body with the text `budget exceeded`
 - **WHEN** the harness examines the failure
 - **THEN** no pause starts
+
+#### Scenario: A credential of the organization pauses with the owner org
+
+- **GIVEN** a host whose MCP `AuthProvider` throws `SignInRequired` with the owner `org`
+- **WHEN** the build of a step finds the server
+- **THEN** the step pauses with the cause `sign-in` and the owner `org`
 
 #### Scenario: An MCP server that needs a sign-in pauses a step
 

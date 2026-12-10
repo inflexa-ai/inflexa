@@ -1,4 +1,4 @@
-import type { PauseCause } from "@inflexa-ai/harness/contracts/index.js";
+import type { CredentialOwnerLevel, PauseCause } from "@inflexa-ai/harness/contracts/index.js";
 
 // The words of a pause of durable work, for each surface that shows one: the pause prompt and the marks of the TUI,
 // the palette list of the paused work, and the progress of `inflexa run --plan`. One vocabulary, thus the surfaces
@@ -12,12 +12,27 @@ export function describePauseCause(cause: PauseCause): string {
         case "credential":
             return "a credential of the work is missing or refused";
         case "sign-in":
-            return `the MCP server ${cause.target.url} needs a sign-in of the ${cause.owner === "user" ? "person" : "analysis"}`;
+            return `the MCP server ${cause.target.url} needs a sign-in of ${signInOwnerOf(cause.owner)}`;
         case "host":
             return `the host paused the work (${cause.reason})`;
         default: {
             const exhaustive: never = cause;
             throw new Error(`unhandled pause cause: ${JSON.stringify(exhaustive)}`);
+        }
+    }
+}
+
+function signInOwnerOf(owner: CredentialOwnerLevel): string {
+    switch (owner) {
+        case "user":
+            return "the person";
+        case "analysis":
+            return "the analysis";
+        case "org":
+            return "an admin of the organization";
+        default: {
+            const exhaustive: never = owner;
+            throw new Error(`unhandled sign-in owner: ${JSON.stringify(exhaustive)}`);
         }
     }
 }

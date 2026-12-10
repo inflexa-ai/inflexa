@@ -184,6 +184,7 @@ describe("createConversationAgent", () => {
             "workspace_search",
             "read_file",
             "grep",
+            "render_template",
             "write_file",
             "edit_file",
             "update_working_memory",

@@ -100,7 +100,7 @@ An import MUST refuse a skill folder that holds a link or a special file, and an
 
 ### Requirement: The chat agent has the skill creator in a local install
 
-The CLI MUST add the built-in skill `skill-creator` to the default skills of the chat agent `inflexa`. The harness defaults MUST stay the same, because a managed deployment cannot import a custom skill. A user MUST be able to detach the skill like a different default.
+The chat agent `inflexa` MUST get the built-in skill `skill-creator` from the defaults of the harness. The CLI MUST NOT add a skill to a built-in agent. A user MUST be able to detach the skill like a different default.
 
 #### Scenario: The user detaches the skill creator
 

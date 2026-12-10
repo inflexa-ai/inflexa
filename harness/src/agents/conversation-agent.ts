@@ -45,6 +45,7 @@ import { composeSystemPrompt } from "./system-prompt.js";
 import { renderTurnCap } from "../prompts/briefing.js";
 
 import type { KnowledgeClient } from "../tools/knowledge/index.js";
+import { createRenderTemplateTool } from "../tools/knowledge/render-template.js";
 import { plannerCatalogOf } from "./sandbox-catalog.js";
 import { catalogOf, mcpFailureNotice, requiredRoleSetup, resolveOwned, type CatalogServices } from "../catalog/equip.js";
 import { ownerOf, ownersOf } from "../catalog/owner.js";
@@ -432,6 +433,8 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
             createFileStatTool(workspaceFs),
             createGrepTool(workspaceFs),
             ...(toolOutputStore ? [createReadToolOutputTool(toolOutputStore)] : []),
+            // The test render of a template directory that the agent wrote.
+            createRenderTemplateTool(workspaceFs),
             // Workspace write pair over the session-scoped mutate seam. The working
             // directory of this agent is the analysis root, so a write lands
             // anywhere inside its own analysis tree; `..`, a foreign analysis, and

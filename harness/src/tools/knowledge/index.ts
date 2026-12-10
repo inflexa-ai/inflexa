@@ -35,6 +35,7 @@ export * from "./check.js";
 export * from "./recommend.js";
 export * from "./situation.js";
 export * from "./run-template.js";
+export * from "./render-template.js";
 export * from "./template-router.js";
 
 export type KnowledgeToolsDeps = {

@@ -47,13 +47,24 @@ import { insertRun, seedStepExecutions, updateRunStatus } from "../../state/inde
 import { insertRunAgent } from "../../state/agent-instances.js";
 import { createToolOutputStore } from "../../state/tool-outputs.js";
 import type { SessionProvenanceEvent } from "../../provenance/seam.js";
-import { callTools, reply, scriptedModel, text, toolCall, type ScriptedModel, type ScriptedReply, type ScriptEntry, type ScriptStep } from "../../testing.js";
+import {
+    callTools,
+    reasoning,
+    reply,
+    scriptedModel,
+    text,
+    toolCall,
+    type ScriptedModel,
+    type ScriptedReply,
+    type ScriptEntry,
+    type ScriptStep,
+} from "../../testing.js";
 import { defineTool, type Tool } from "../../tools/define-tool.js";
 import { viewCode, viewFields, viewJson, viewText } from "../../tools/tool-view.js";
 import { createUpdateWorkingMemoryTool } from "../../tools/memory/update-working-memory.js";
 import { createReadToolOutputTool } from "../../tools/read-tool-output.js";
 import { pauseCauseOf } from "../../workflows/pause.js";
-import { prepareChatTurn, type RunChatTurnDeps } from "../chat-turn.js";
+import { OUTPUT_LIMIT_REASON, prepareChatTurn, type RunChatTurnDeps } from "../chat-turn.js";
 import { inProcessChatTurns, openInProcessTurn, runInProcessTurn, type InProcessTurnParams } from "../in-process-turn.js";
 
 /** The tool-result parts of a stored tool message, or a failed test on any other message. */
@@ -978,6 +989,16 @@ describe("the run of a chat turn", () => {
         expect(result).toMatchObject({ kind: "ran", outcome: { status: "failed", reason: "The model request failed.", code: "provider" } });
         expect(JSON.stringify((await storedRows()).map((row) => row.message))).not.toContain("sk-secret-123");
         expect(await turnRecords()).toEqual([{ status: "failed", reason: "The model request failed." }]);
+    });
+
+    it("closes failed with a reason that the person reads when the reply stops at the output limit two times", async () => {
+        const model = scriptedModel([reply([reasoning("one")], "length"), reply([reasoning("two")], "length")]);
+
+        const result = await runInProcessTurn(depsFor(resolverFor(agentWith([echoTool()])), model), params());
+
+        expect(result).toMatchObject({ kind: "ran", outcome: { status: "failed", reason: OUTPUT_LIMIT_REASON, code: "output_limit" } });
+        expect(presentLast(await storedRows()).message.content).toContain(OUTPUT_LIMIT_REASON);
+        expect(await turnRecords()).toEqual([{ status: "failed", reason: OUTPUT_LIMIT_REASON }]);
     });
 
     it("stores the opening and closes aborted on an abort before any output", async () => {

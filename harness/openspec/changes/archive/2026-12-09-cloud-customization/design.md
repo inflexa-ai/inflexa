@@ -271,6 +271,22 @@ The producer vocabulary gets `clone`. The golden fixture and the golden test get
 - GitHub stays on a token. The person sets the credential `github` with `inflexa credential set github`.
 - The bridge maps `clone-repository` to `repository_cloned` (`cli/src/modules/harness/prov_bridge.ts`).
 
+### D15. The creator skills and the test render
+
+- `skill-creator` and `template-creator` are default skills of `inflexa` in `BUILTIN_AGENT_INFO` (`src/contracts/builtins.ts`). The CLI deletes `LOCAL_ADDITIONS` and its merge (`cli/src/modules/customization/local_builtins.ts`). Cortex fetches the whole `skills/` tree of the repository at the tag `harness-v<version>` of its pin, thus the two skills reach its skill store with no Cortex change.
+- The text of each skill names `render_template` and "your customization tools". It names no host, because the save tool of the CLI is `run_inflexa`, and the save tool of Cortex is `write_customization`.
+- `renderTemplateFiles(files, slots, version?)` (`src/tools/knowledge/render-template.ts`) runs the import pipeline, builds the template, and calls `renderCustomTemplate`. The tool `render_template` reads the directory with `readWorkspaceItem`. The CLI route reads the directory from the disk, and it calls the same function.
+
+### D16. A template that is not shared
+
+- `TemplateCatalog.get` gives `TemplateNotShared` (`{ kind: "not_shared", name, owner }`) for a template that exists and that the person of the catalog cannot use. The type change makes each reader handle the case.
+- `snapshotOfRun` gives the result as an `err`. The launch refuses with `{ type: "template_not_shared", name, owner }` before the link pass, thus no run row exists. The tool `execute_analysis` throws `PlanTemplateNotSharedError` with the text of `templateNotSharedMessage`.
+- The validation of `submit_plan` and the router of a template step give the same text. The CLI catalog never gives the result, and its type says so.
+
+### D17. A reply at the output limit
+
+A step can spend the whole output cap in its reasoning, and end with no text and no call. The loop sends one continuation request with `CONTINUE_LENGTH_REQUEST`. It answers each call of the cut reply with a not-run result first. A second stop at the limit returns the finish reason `length`. The chat turn changes that finish into a failure with the code `output_limit`, thus the thread gets a note that the person reads. A sandbox step keeps the finish reason `length`.
+
 ## Risks / Trade-offs
 
 - [A run in progress keeps a connector that the project detached] → This is the contract: a project edit never changes a run. An org that turns a connector off stops it at the next step build (contract 4.11).

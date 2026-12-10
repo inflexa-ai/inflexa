@@ -66,19 +66,6 @@ describe("createFileCatalog — agents", () => {
         expect(await catalog.agents()).toEqual([
             { kind: "builtin", id: "analyst", enabled: true, add: { skills: ["lab-protocols"] }, remove: { connectors: ["chembl"] } },
             { kind: "builtin", id: "planner", enabled: false, add: {}, remove: {} },
-            { kind: "builtin", id: "inflexa", enabled: true, add: { skills: ["skill-creator", "template-creator"] }, remove: {} },
-        ]);
-    });
-
-    test("the chat agent gets the skill creator from the CLI, and a removal of the user takes it away", async () => {
-        const kept = catalogOver(() => config());
-        const removed = catalogOver(() => config({ agents: { inflexa: { remove: { skills: ["skill-creator"] } } } }));
-
-        expect(await kept.agents()).toEqual([
-            { kind: "builtin", id: "inflexa", enabled: true, add: { skills: ["skill-creator", "template-creator"] }, remove: {} },
-        ]);
-        expect(await removed.agents()).toEqual([
-            { kind: "builtin", id: "inflexa", enabled: true, add: { skills: ["template-creator"] }, remove: { skills: ["skill-creator"] } },
         ]);
     });
 
