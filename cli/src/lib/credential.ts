@@ -5,6 +5,7 @@ import { readEnvCredentialVar } from "./env.ts";
 import { unknownRecordSchema } from "./json_record.ts";
 import { messageOf } from "./cause.ts";
 import { readPrefix, type StreamPrefix } from "./bytes.ts";
+import { killGroup } from "./process_group.ts";
 import { isHeaderToken } from "./text.ts";
 import { withinDeadline } from "./timer.ts";
 
@@ -165,18 +166,6 @@ async function runCredentialCommand(command: string, timeoutMs: number | undefin
     } finally {
         reads.abort(new Error("the run of the credential command ended"));
     }
-}
-
-/** Kill the process group of a command that its limit stopped. A group that ended already gives an error, which changes nothing. */
-function killGroup(pid: number): void {
-    Result.fromThrowable(
-        () => process.kill(-pid, "SIGKILL"),
-        (cause) => cause,
-    )().match(
-        () => {},
-        // The group ended between the limit and the kill.
-        () => {},
-    );
 }
 
 /**

@@ -13,7 +13,9 @@ import { z } from "zod";
 import type { ExecutorUser, SandboxExecutor } from "@inflexa-ai/harness";
 
 import { env } from "./env.ts";
+import { readPrefix } from "./bytes.ts";
 import { messageOf } from "./cause.ts";
+import { killGroup } from "./process_group.ts";
 import { runAfter, withinDeadline } from "./timer.ts";
 
 /**
@@ -128,28 +130,44 @@ export const CAPTURE_TIMEOUT_CODE = 124;
  * Run a container command and capture its stdout/stderr/exit code. With `timeoutMs`, a command that has not ended
  * at the deadline is killed and gives {@link CAPTURE_TIMEOUT_CODE}, thus each caller reads it as a failed command.
  * A pull or a compose run takes as long as its bytes, thus only a query or a bounded step, for example the restart of
- * one container, sets a deadline. The deadline kills the engine client, and the reads end when its pipes close.
+ * one container, sets a deadline. The result then comes at the deadline, also when a child of the client holds the pipes.
  */
 export async function capture(rt: ContainerRuntime, args: string[], opts: { readonly timeoutMs?: number } = {}): Promise<CaptureResult> {
     return captureCommand([rt.bin, ...args], opts);
 }
 
-/** {@link capture} for a command that is not the binary of a runtime, for example the `open` of macOS. */
-async function captureCommand(cmd: readonly string[], opts: { readonly timeoutMs?: number }): Promise<CaptureResult> {
-    const proc = Bun.spawn({ cmd: [...cmd], stdin: "ignore", stdout: "pipe", stderr: "pipe" });
-    const timeoutMs = opts.timeoutMs;
-    const deadline = { passed: false };
+/**
+ * {@link capture} for a command that is not the binary of a runtime, for example the `open` of macOS. With
+ * `keepChildren`, the deadline ends only the command, because the command starts a process that must outlive it.
+ */
+async function captureCommand(cmd: readonly string[], opts: { readonly timeoutMs?: number; readonly keepChildren?: boolean }): Promise<CaptureResult> {
+    const { timeoutMs } = opts;
+    // `podman compose` runs the compose provider as a child, which a kill of the client does not reach. Thus a client with
+    // a deadline, except with `keepChildren`, leads its own process group, and the deadline kills the group. Ctrl+C in the
+    // terminal does not reach that group: a CLI that exits leaves the client to its own end. Windows has no process group.
+    const grouped = timeoutMs !== undefined && opts.keepChildren !== true && process.platform !== "win32";
+    const proc = Bun.spawn({ cmd: [...cmd], stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: grouped });
+    const deadline = new AbortController();
     const stop =
         timeoutMs === undefined
             ? () => {}
             : runAfter(timeoutMs, () => {
-                  deadline.passed = true;
-                  proc.kill("SIGKILL");
+                  // After the exit of the client, the id of the group can name a different process. The abort then ends the reads.
+                  if (proc.exitCode === null && proc.signalCode === null) {
+                      if (grouped) killGroup(proc.pid);
+                      else proc.kill("SIGKILL");
+                  }
+                  deadline.abort();
               });
+    const read = async (pipe: ReadableStream<Uint8Array>): Promise<string> => {
+        const out = await readPrefix(pipe, Infinity, { signal: deadline.signal });
+        // TODO(slop): neverthrow
+        if (out.end === "fault" && !deadline.signal.aborted) throw out.cause;
+        return out.text;
+    };
     try {
-        const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
-        const code = await proc.exited;
-        if (!deadline.passed) return { code, stdout, stderr };
+        const [stdout, stderr, code] = await Promise.all([read(proc.stdout), read(proc.stderr), proc.exited]);
+        if (!deadline.signal.aborted) return { code, stdout, stderr };
         return { code: CAPTURE_TIMEOUT_CODE, stdout, stderr: `${stderr}${cmd.join(" ")} did not end within ${String(timeoutMs)} ms.\n` };
     } finally {
         stop();
@@ -287,12 +305,13 @@ export type EngineStartOpts = {
 };
 
 /** The production {@link EngineStartOpts}. */
-const DEFAULT_ENGINE_START_OPTS: EngineStartOpts = {
+export const DEFAULT_ENGINE_START_OPTS: EngineStartOpts = {
     platform: process.platform,
     vars: env,
     homeDir: homedir(),
     exists: existsSync,
-    run: (cmd, timeoutMs) => captureCommand(cmd, { timeoutMs }),
+    // `podman machine start` starts the virtual machine, which must not end with a start command that is slow.
+    run: (cmd, timeoutMs) => captureCommand(cmd, { timeoutMs, keepChildren: true }),
     probe: ensureReady,
     pause: () => Promise.sleep(2_000),
     now: () => performance.now(),
