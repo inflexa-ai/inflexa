@@ -65,7 +65,7 @@ In direct mode, the listing and the validation MUST authenticate as the chat doe
 
 For the Anthropic protocol, a committed listed or free-text selection MUST pass the bounded `count_tokens` check of accessibility, which has no cost. A definite `not_found_error` MUST keep the dialog open and persist nothing. A 200, or an inconclusive timeout, network, or other-status outcome, MUST commit. An OpenAI-compatible connection MUST commit with no validation request.
 
-The picker MUST commit through `PUT /api/v1/agents/:role`. The server runs the validation, and it refuses a definite `not_found_error` with 400 `validation_error`. Otherwise it writes the model and the effort of `models.agents.<role>` in ONE config write, at once, apart from when the runtime can apply it. With one write, a failure cannot change the model and leave the effort.
+The picker MUST commit through `PUT /api/v1/agents/:role`. The server runs the validation, and it refuses a definite `not_found_error` with 400 `validation_error`. Otherwise it writes the model and the effort of `models.agents.<role>` in ONE config write, at once, apart from when the runtime can apply it. With one write, a failure cannot change the model and leave the effort. While the server boots (the phase `starting`), the route answers 409 `conflict` after the validation and writes nothing, because the boot reads `models.agents` and `models.efforts` one time.
 
 #### Scenario: Picker lists live models and marks the current one
 
