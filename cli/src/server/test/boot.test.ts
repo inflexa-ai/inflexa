@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, onTestFinished, spyOn, test } from "bun:test";
 import { randomUUIDv7 } from "bun";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -12,11 +12,12 @@ import * as harnessRuntime from "../../modules/harness/runtime.ts";
 import * as configModule from "../../lib/config.ts";
 import * as container from "../../lib/container.ts";
 import { EngineNotReadyError, type ContainerRuntime, type EngineFault, type EngineStartOpts } from "../../lib/container.ts";
-import { env } from "../../lib/env.ts";
+import { env, resolveModelApiKey } from "../../lib/env.ts";
 import * as setup from "../../modules/infra/setup.ts";
 import { createServerBoot, DEFAULT_SERVER_BOOT_OPTS, type BootedRuntime, type BootProgressOpts, type ServerBoot, type ServerBootOpts } from "../boot.ts";
 import { requireRuntime, type ServerEnv } from "../http.ts";
 import { createSetupService } from "../setup.ts";
+import { clearEnvVars, type EnvVars } from "../../test_support/env_vars.ts";
 import { errorBody } from "../../test_support/response_body.ts";
 import { anyOf } from "../../test_support/matchers.ts";
 import { assertTestSandbox } from "../../test_support/sandbox.ts";
@@ -589,6 +590,7 @@ describe("the production boot", () => {
         selected?: ContainerRuntime | null;
         limitMs?: number;
         startStderr?: string;
+        probeMessage?: string;
     }): FakeEngine {
         let clock = 0;
         const engine: FakeEngine = {
@@ -618,7 +620,7 @@ describe("the production boot", () => {
                 probe: () => {
                     if (engine.running) return Promise.resolve(ok(undefined));
                     const fault = opts.fault ?? "not_running";
-                    return Promise.resolve(err(new EngineNotReadyError(HINTS[fault], fault)));
+                    return Promise.resolve(err(new EngineNotReadyError(opts.probeMessage ?? HINTS[fault], fault)));
                 },
                 pause: () => Promise.sleep(1),
                 now: () => clock,
@@ -877,11 +879,14 @@ describe("the production boot", () => {
 
     /** The 503 message of a route behind `requireRuntime`, and the boot error of the state, after a production boot that fails at the gate that the test gives. */
     async function failedBoot(
-        failure: { engineStderr: string } | { proxy: setup.ProxyError } | { harness: harnessRuntime.HarnessBootError },
+        failure: { engineStderr: string } | { engineProbe: string } | { proxy: setup.ProxyError } | { harness: harnessRuntime.HarnessBootError },
     ): Promise<{ message: string; bootError: ServerBootError }> {
         // A spy of the previous call would be the "real" function of this one, and its stub calls itself.
         for (const spy of spies.splice(0)) spy.mockRestore();
-        fakeDockerDesktop("engineStderr" in failure ? { running: false, startExit: 1, startStderr: failure.engineStderr } : { running: true, startExit: 0 });
+        // A start request does not start an engine on Linux, thus the probe fault ends the boot.
+        if ("engineStderr" in failure) fakeDockerDesktop({ running: false, startExit: 1, startStderr: failure.engineStderr });
+        else if ("engineProbe" in failure) fakeDockerDesktop({ running: false, startExit: 0, platform: "linux", probeMessage: failure.engineProbe });
+        else fakeDockerDesktop({ running: true, startExit: 0 });
         const realConnection = harnessConfig.resolveModelConnection;
         const realConfig = harnessConfig.resolveHarnessConfig;
         spies.push(
@@ -918,8 +923,11 @@ describe("the production boot", () => {
         const engine = await failedBoot({ engineStderr: "LSOpenURLsWithRole() failed\u001b[2J\nwith \u202eerror -600" });
         expect(engine.bootError).toMatchObject({ code: "engine_start_failed", engine: "docker", app: "docker_desktop" });
         expect(engine.message).toContain("exited with 1.\n  LSOpenURLsWithRole() failed[2J\n  with error -600");
+        const engineProbe = await failedBoot({ engineProbe: "Cannot connect to the Docker daemon\u001b[2J at \u202eunix:///var/run/docker.sock" });
+        expect(engineProbe.bootError).toMatchObject({ code: "engine_not_running", engine: "docker", app: null });
+        expect(engineProbe.message).toContain("Cannot connect to the Docker daemon[2J at unix:///var/run/docker.sock");
 
-        for (const failed of [probe, cause, proxy, engine]) {
+        for (const failed of [probe, cause, proxy, engine, engineProbe]) {
             for (const text of [failed.message, failed.bootError.message, ...failed.bootError.detailLines]) {
                 for (const invisible of ["\u001b", "\u009b", "\u0007", "\u202e"]) expect(text).not.toContain(invisible);
             }
@@ -927,11 +935,24 @@ describe("the production boot", () => {
         expect(cause.bootError.detailLines.join("\n")).toContain("missing");
     });
 
-    test("an environment key that a request header cannot carry fails the boot with the code `model_api_key_unusable`, and the 503 names the variable", async () => {
-        const unusable = await failedBoot({
-            harness: { type: "model_api_key_unusable", cause: { type: "model_api_key_not_header_safe", var: "OPENAI_API_KEY" } },
+    test("an environment key that a request header cannot carry fails the boot with the code `model_api_key_unusable`, the 503 names the variable, and no text of the key", async () => {
+        // oxlint-disable-next-line no-restricted-properties -- resolveModelApiKey reads the live environment at call time, and the frozen `env` holds no key.
+        const live: EnvVars = process.env;
+        onTestFinished(clearEnvVars(live, ["INFLEXA_MODEL_API_KEY", "OPENAI_API_KEY"]));
+        live["OPENAI_API_KEY"] = "sk-live 4711secret";
+        const direct = { mode: "direct", provider: "openai", baseURL: "https://models.example.com/v1", protocol: "openai", agents: {} } as const;
+        const credential = await harnessRuntime.resolveChatCredential(direct, {
+            readKey: () => Promise.resolve(ok("proxy-key")),
+            readModelApiKey: resolveModelApiKey,
+            readStoredModelKey: () => Promise.resolve(undefined),
         });
+
+        const unusable = await failedBoot({ harness: credential._unsafeUnwrapErr() });
+
         expect(unusable.bootError.code).toBe("model_api_key_unusable");
         expect(unusable.message).toContain("the key in OPENAI_API_KEY holds a space");
+        for (const text of [unusable.message, unusable.bootError.message, ...unusable.bootError.detailLines]) {
+            for (const part of ["sk-live", "4711secret"]) expect(text).not.toContain(part);
+        }
     });
 });
