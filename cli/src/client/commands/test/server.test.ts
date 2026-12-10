@@ -103,6 +103,7 @@ function machine(): { opts: ServerCommandOpts; out: () => string; world: Machine
                         startedAt: world.state.startedAt,
                         phase: "starting",
                         boot: { attemptStartedAt: world.state.startedAt, step: null, done: [] },
+                        setupBusy: false,
                         stopping: world.state.stopping,
                     };
                     return Response.json(world.state, { status: 202 });
@@ -274,7 +275,14 @@ describe("inflexa server status", () => {
 });
 
 describe("inflexa server status of a server that waits for setup", () => {
-    const SETUP_REQUIRED: ServerState = { ...SERVER_IDENTITY, phase: "setup_required", missing: ["engine", "postgres"], postgresJob: null, stopping: null };
+    const SETUP_REQUIRED: ServerState = {
+        ...SERVER_IDENTITY,
+        phase: "setup_required",
+        missing: ["engine", "postgres"],
+        postgresJob: null,
+        setupBusy: false,
+        stopping: null,
+    };
 
     test("the phase row names the missing steps", async () => {
         const { opts, out, world } = machine();
@@ -472,6 +480,7 @@ describe("the boot after `inflexa up`", () => {
         attemptStartedAt: DISCOVERY.startedAt,
         failedAt: DISCOVERY.startedAt,
         failedStep: null,
+        setupBusy: false,
         stopping: null,
     };
 
@@ -487,7 +496,7 @@ describe("the boot after `inflexa up`", () => {
     test("a server that waits for setup boots again, and the command says so", async () => {
         const { opts, out, world } = machine();
         running(world);
-        world.state = { ...SERVER_IDENTITY, phase: "setup_required", missing: ["connection"], postgresJob: null, stopping: null };
+        world.state = { ...SERVER_IDENTITY, phase: "setup_required", missing: ["connection"], postgresJob: null, setupBusy: false, stopping: null };
         await bootServerAfterUp(opts);
         expect(world.boots).toBe(1);
         expect(out()).toBe(`The Inflexa server (pid ${DISCOVERY.pid}) boots again. \`inflexa server status\` shows its phase.\n`);
@@ -496,7 +505,13 @@ describe("the boot after `inflexa up`", () => {
     test("a server that boots now gets no request and no line", async () => {
         const { opts, out, world } = machine();
         running(world);
-        world.state = { ...SERVER_IDENTITY, phase: "starting", boot: { attemptStartedAt: DISCOVERY.startedAt, step: null, done: [] }, stopping: null };
+        world.state = {
+            ...SERVER_IDENTITY,
+            phase: "starting",
+            boot: { attemptStartedAt: DISCOVERY.startedAt, step: null, done: [] },
+            setupBusy: false,
+            stopping: null,
+        };
         await bootServerAfterUp(opts);
         expect(world.boots).toBe(0);
         expect(out()).toBe("");

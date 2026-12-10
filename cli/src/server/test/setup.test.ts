@@ -1,12 +1,16 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { err, ok, type Result } from "neverthrow";
 
+import { API_VERSION } from "../../api/server.ts";
 import { writeConfig } from "../../lib/config.ts";
 import { EngineNotReadyError, runtimes } from "../../lib/container.ts";
 import { env } from "../../lib/env.ts";
+import { acquireInstanceLock, instanceLockPath, ownProcessIdentity, releaseInstanceLock, SETUP_RUN_LOCK_KEY } from "../../lib/lock.ts";
 import { assertTestSandbox } from "../../test_support/sandbox.ts";
 import { awaitOk } from "../../test_support/result.ts";
+import { heldBoot } from "../../test_support/server.ts";
+import { until } from "../../test_support/until.ts";
 import {
     CLIPROXY_CONNECTION,
     EMBEDDING_LOCAL,
@@ -18,7 +22,7 @@ import {
     TEST_POSTGRES_CONNECTION,
     TEST_POSTGRES_SETTINGS,
 } from "../../test_support/setup.ts";
-import { DEFAULT_SETUP_SERVICE_OPTS } from "../setup.ts";
+import { DEFAULT_SETUP_SERVICE_OPTS, SETUP_RUN_CONFLICT, watchSetupRun } from "../setup.ts";
 
 /** The ISO time of the clock of the setup machine, `seconds` after its start. */
 function at(seconds: number): string {
@@ -34,6 +38,17 @@ describe("the setup gate", () => {
         expect(world.selections).toEqual([]);
         expect(world.saves).toEqual([]);
         expect(world.stackCalls).toEqual([]);
+    });
+
+    test("a live `inflexa setup` run is the one missing step, `terminal_setup`, because the run writes the other settings", async () => {
+        let holder: number | null = 4242;
+        const { service } = setupMachine({ setupRunHolder: () => holder });
+
+        expect(await service.missing()).toEqual(["terminal_setup"]);
+        expect(service.setupRun()).toBe(4242);
+        holder = null;
+        expect(await service.missing()).toEqual(["engine", "postgres", "connection", "embedding"]);
+        expect(service.setupRun()).toBeNull();
     });
 
     test("a configured machine misses nothing", async () => {
@@ -332,6 +347,24 @@ describe("the Postgres job", () => {
         expect(service.postgresJob()).toMatchObject({ state: "failed", failedStep: "containers", reason: { type: "port_in_use", port: 28432 } });
     });
 
+    test("a setup run that takes its marker during the engine probe stops the job at the step `settings`, with no save and no stack step (scenario: A server setup step does not write during a setup run)", async () => {
+        const machine = setupMachine({
+            probeEngine: () => {
+                machine.world.setupRun = 4242;
+                return Promise.resolve(ok(undefined));
+            },
+        });
+        machine.world.selected = runtimes.docker;
+
+        const job = (await machine.service.startPostgres({ user: "lab" }))._unsafeUnwrap();
+
+        expect(await job).toBe(false);
+        expect(machine.service.postgresJob()).toMatchObject({ state: "failed", failedStep: "settings", message: SETUP_RUN_CONFLICT, reason: null, done: [] });
+        expect(machine.world.saves).toEqual([]);
+        expect(machine.world.stackCalls).toEqual([]);
+        expect(machine.service.busy()).toBe(false);
+    });
+
     test("a settings save that fails ends the job at the step `settings`, and runs no stack step", async () => {
         const { world, service } = setupMachine({ savePostgres: () => Promise.resolve(err({ type: "config_write_failed", cause: new Error("EACCES") })) });
         world.selected = runtimes.docker;
@@ -466,6 +499,20 @@ describe("the engine choice", () => {
         await awaitOk(selection);
         expect(await held.service.missing()).toEqual([]);
         expect(held.world.selected).toBe(runtimes.podman);
+    });
+
+    test("a setup run that takes its marker during an engine selection stops the write, and the engine stays (scenario: A server setup step does not write during a setup run)", async () => {
+        const held = heldEngineSelection();
+        const selection = held.service.selectEngine("podman");
+        await held.called;
+
+        held.world.setupRun = 4242;
+        held.end();
+
+        expect((await selection)._unsafeUnwrapErr()).toEqual({ type: "refused", message: SETUP_RUN_CONFLICT });
+        expect(held.world.selections).toEqual([]);
+        expect(held.world.selected).toBe(runtimes.docker);
+        expect(held.service.busy()).toBe(false);
     });
 
     test("a second selection during one is refused, and only the first one selects", async () => {
@@ -626,6 +673,34 @@ describe("the busy state of the setup service", () => {
     });
 });
 
+describe("the watch of a setup run", () => {
+    const identity = { version: "0.0.0-test", apiVersion: API_VERSION, startedAt: SETUP_CLOCK_START } as const;
+
+    test("it starts a boot only when a server that waits for a setup run finds no live run", async () => {
+        const waiting = heldBoot({ ...identity, phase: "setup_required", missing: ["terminal_setup", "embedding"], postgresJob: null });
+        let run: number | null = 4242;
+        const stop = watchSetupRun(waiting.boot, { setupRun: () => run }, 5);
+        try {
+            await Promise.sleep(30);
+            expect(waiting.starts()).toBe(0);
+            run = null;
+            await until(() => waiting.starts() > 0);
+            expect(waiting.requests()[0]).toBeUndefined();
+        } finally {
+            stop();
+        }
+    });
+
+    test("it starts no boot in a phase that does not wait for a setup run", async () => {
+        const otherStep = heldBoot({ ...identity, phase: "setup_required", missing: ["engine"], postgresJob: null });
+        const booting = heldBoot({ ...identity, phase: "starting", boot: { attemptStartedAt: identity.startedAt, step: null, done: [] } });
+        const stops = [watchSetupRun(otherStep.boot, { setupRun: () => null }, 5), watchSetupRun(booting.boot, { setupRun: () => null }, 5)];
+        await Promise.sleep(30);
+        for (const stop of stops) stop();
+        expect([otherStep.starts(), booting.starts()]).toEqual([0, 0]);
+    });
+});
+
 // The production reads of the gate, over the sandboxed config file. Each one only reads: the gate writes nothing.
 describe("the production reads of the setup gate", () => {
     beforeEach(() => {
@@ -661,6 +736,28 @@ describe("the production reads of the setup gate", () => {
         expect(DEFAULT_SETUP_SERVICE_OPTS.selectedRuntime()).toBe(runtimes.podman);
         expect(DEFAULT_SETUP_SERVICE_OPTS.connection()).toEqual({ mode: "direct", provider: "openai", invalid: false });
         expect(DEFAULT_SETUP_SERVICE_OPTS.embedding()).toEqual({ mode: "api-key", ready: true, reason: null, message: null });
+    });
+
+    test("the marker of a setup run: a live holder gives its pid, and a dead pid or a reused pid gives no holder (scenario: A marker of a run that is gone does not hold the boot)", () => {
+        const marker = instanceLockPath(SETUP_RUN_LOCK_KEY);
+        assertTestSandbox(marker);
+        try {
+            expect(DEFAULT_SETUP_SERVICE_OPTS.setupRunHolder()).toBeNull();
+
+            expect(acquireInstanceLock(SETUP_RUN_LOCK_KEY).acquired).toBe(true);
+            expect(DEFAULT_SETUP_SERVICE_OPTS.setupRunHolder()).toBe(process.pid);
+            releaseInstanceLock(SETUP_RUN_LOCK_KEY);
+
+            const exited = Bun.spawnSync([process.execPath, "-e", ""]);
+            writeFileSync(marker, JSON.stringify({ ...ownProcessIdentity(), pid: exited.pid }));
+            expect(DEFAULT_SETUP_SERVICE_OPTS.setupRunHolder()).toBeNull();
+
+            // The pid of this live process with a different start: the pid of a run that is gone, given to a new process.
+            writeFileSync(marker, JSON.stringify({ ...ownProcessIdentity(), start: "the start of a process that is gone" }));
+            expect(DEFAULT_SETUP_SERVICE_OPTS.setupRunHolder()).toBeNull();
+        } finally {
+            rmSync(marker, { force: true });
+        }
     });
 
     test("a models block that is not valid reads as `invalid`, and the gate passes its connection", () => {

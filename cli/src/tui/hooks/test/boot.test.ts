@@ -36,7 +36,7 @@ afterEach(() => __resetBootForTest());
 const identity = { version: "0.0.0-test", apiVersion: API_VERSION, startedAt: "2026-10-02T00:00:00.000Z", stopping: null } as const;
 const noBoot: BootProgress = { attemptStartedAt: identity.startedAt, step: null, done: [] };
 const failedAt = { attemptStartedAt: identity.startedAt, failedAt: identity.startedAt, failedStep: null } as const;
-const starting: ServerState = { ...identity, phase: "starting", boot: noBoot };
+const starting: ServerState = { ...identity, phase: "starting", boot: noBoot, setupBusy: false };
 const ready = (model: string): ServerState => ({ ...identity, phase: "ready", connection: { provider: "anthropic", mode: "cliproxy", model } });
 
 /** The discovery file of the server that the scripted reads answer for. */
@@ -134,6 +134,7 @@ describe("boot store transitions", () => {
         const failed: ServerState = {
             ...identity,
             phase: "failed",
+            setupBusy: false,
             bootError: { code: "runtime_already_active", message: "pid 4821 holds it", detailLines: [] },
             ...failedAt,
         };
@@ -145,6 +146,7 @@ describe("boot store transitions", () => {
         const failed: ServerState = {
             ...identity,
             phase: "failed",
+            setupBusy: false,
             bootError: { code: "sign_in_required", message: "no provider login", detailLines: [] },
             ...failedAt,
         };
@@ -192,6 +194,7 @@ describe("the recovery of a failed boot", () => {
     const failed: ServerState = {
         ...identity,
         phase: "failed",
+        setupBusy: false,
         bootError: { code: "sign_in_required", message: "no provider login", detailLines: [] },
         ...failedAt,
     };
@@ -273,6 +276,7 @@ describe("the probe of the server at each poll tick", () => {
     const failedBoot: ServerState = {
         ...identity,
         phase: "failed",
+        setupBusy: false,
         bootError: { code: "runtime_already_active", message: "pid 4821 holds it", detailLines: [] },
         ...failedAt,
     };
@@ -333,7 +337,7 @@ describe("the probe of the server at each poll tick", () => {
         await checkServer(scripted([() => errAsync(unreachable)]).opts);
 
         const back = scripted([
-            () => okAsync({ ...later, phase: "starting", boot: noBoot }),
+            () => okAsync({ ...later, phase: "starting", boot: noBoot, setupBusy: false }),
             () => okAsync({ ...later, phase: "ready", connection: { provider: "anthropic", mode: "cliproxy", model: "m2" } }),
         ]);
         expect(await checkServer(back.opts)).toBe(false);
@@ -347,7 +351,7 @@ describe("the probe of the server at each poll tick", () => {
         await watchServerBoot(scripted([() => okAsync(ready("m"))]).opts);
 
         const restarted = scripted([
-            () => okAsync({ ...later, phase: "starting", boot: noBoot }),
+            () => okAsync({ ...later, phase: "starting", boot: noBoot, setupBusy: false }),
             () => okAsync({ ...later, phase: "ready", connection: { provider: "anthropic", mode: "cliproxy", model: "m2" } }),
         ]);
         expect(await checkServer(restarted.opts)).toBe(false);
@@ -444,6 +448,7 @@ describe("the setup state of the boot store", () => {
         phase: "setup_required",
         missing,
         postgresJob,
+        setupBusy: false,
     });
     const runningJob = (step: PostgresStepId): PostgresJob => ({
         state: "running",

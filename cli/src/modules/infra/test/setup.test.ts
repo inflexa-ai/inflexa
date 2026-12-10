@@ -4750,7 +4750,7 @@ describe("setup() — batch orchestration", () => {
         );
 
         const errors = await runCapturingStderr(batch({ runtime: "docker" }));
-        const refused = (await selectEngine(container.runtimes.docker))._unsafeUnwrapErr();
+        const refused = (await selectEngine(container.runtimes.docker, () => null))._unsafeUnwrapErr();
 
         expect(process.exitCode).toBe(1);
         expect(refused).toEqual({ type: "engine_refused", reason: "sandbox_unsupported", message: rootless });
@@ -6056,10 +6056,27 @@ describe("the engine step that setup and the engine route share", () => {
             spyOn(container, "resolveSandboxExecutor").mockImplementation(() => Promise.resolve(ok(VM_EXECUTOR))),
         );
 
-        await awaitOk(selectEngine(container.runtimes.podman));
+        await awaitOk(selectEngine(container.runtimes.podman, () => null));
 
         expect(readConfig().runtime).toBe("podman");
         expect(probed).toEqual(["podman"]);
+    });
+
+    test("a refusal that starts during the last probe stops the write: the step is refused with its message, and the config is not written", async () => {
+        let refusal: string | null = null;
+        spies.push(
+            spyOn(container, "ensureReady").mockImplementation(() => Promise.resolve(ok(undefined))),
+            spyOn(container, "resolveSandboxExecutor").mockImplementation(() => {
+                refusal = "A setup run writes the settings.";
+                return Promise.resolve(ok(VM_EXECUTOR));
+            }),
+        );
+
+        expect((await selectEngine(container.runtimes.podman, () => refusal))._unsafeUnwrapErr()).toEqual({
+            type: "refused",
+            message: "A setup run writes the settings.",
+        });
+        expect(existsSync(env.configPath)).toBe(false);
     });
 
     test.each([["not_installed"], ["not_running"], ["denied"]] as const)(
@@ -6071,7 +6088,7 @@ describe("the engine step that setup and the engine route share", () => {
                 ),
             );
 
-            expect((await selectEngine(container.runtimes.docker))._unsafeUnwrapErr()).toEqual({
+            expect((await selectEngine(container.runtimes.docker, () => null))._unsafeUnwrapErr()).toEqual({
                 type: "engine_refused",
                 reason,
                 message: `Docker: ${reason}.`,
@@ -6088,7 +6105,7 @@ describe("the engine step that setup and the engine route share", () => {
             ),
         );
 
-        await awaitOk(selectEngine(container.runtimes.docker));
+        await awaitOk(selectEngine(container.runtimes.docker, () => null));
 
         expect(readConfig().runtime).toBe("docker");
         expect(await awaitOk(engineExecutor(container.runtimes.docker))).toBeNull();

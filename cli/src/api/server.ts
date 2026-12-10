@@ -6,7 +6,7 @@ import type { PostgresJob, SetupStepId } from "./setup.ts";
  * answer, thus a client and a server of different shapes refuse each other with a clear message. The `v1` segment
  * of each path is a separate, stable name: it does not follow this number.
  */
-export const API_VERSION = 6;
+export const API_VERSION = 7;
 
 /** The phase of the harness runtime boot inside the server. A route that needs the runtime gives 503 `unavailable` until `ready`. */
 export type ServerPhase = "setup_required" | "starting" | "ready" | "failed";
@@ -211,7 +211,17 @@ export type BootRequest = {
 };
 
 /** The body of `GET /api/v1/server`. */
-export type ServerState = ServerBootState & {
+export type ServerState = (
+    | Extract<ServerBootState, { phase: "ready" }>
+    | (Exclude<ServerBootState, { phase: "ready" }> & {
+          /**
+           * True while a setup step of the server runs, from its first check to its last write: an engine selection until it
+           * saves the engine, and a Postgres job until the job ends. `inflexa setup` does not start then, because the step writes the settings that the run writes. A server in
+           * `ready` runs no setup step.
+           */
+          setupBusy: boolean;
+      })
+) & {
     /** The mode of a stop in progress, kept until the process exits, or `null` while no client asked for a stop. */
     stopping: ShutdownMode | null;
 };

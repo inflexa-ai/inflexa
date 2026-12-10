@@ -360,6 +360,16 @@ describe("requireRuntime", () => {
         expect(body.message).not.toContain("inflexa ");
     });
 
+    test("a runtime route while an `inflexa setup` run holds the boot: the message says that the server boots when the run ends", async () => {
+        // A GUI shows the message, thus it names the run as a fact and gives no command to run.
+        const waiting: ServerBootState = { ...identity, phase: "setup_required", missing: ["terminal_setup"], postgresJob: null };
+        const body = await errorBody(await appFor(bootIn(waiting, null)).request("/needs"));
+        expect(body.message).toBe(
+            "The Inflexa server needs setup before it boots its runtime (phase `setup_required`). Missing: terminal_setup.\n" +
+                "  An `inflexa setup` run holds the settings that the boot reads. The server boots when that run ends.",
+        );
+    });
+
     test("a ready boot hands the runtime to the handler", async () => {
         const readyState: ServerBootState = { ...identity, phase: "ready", connection: { provider: "anthropic", mode: "cliproxy", model: "m" } };
         const response = await appFor(bootIn(readyState, runtime)).request("/needs");

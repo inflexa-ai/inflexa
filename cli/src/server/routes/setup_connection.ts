@@ -31,7 +31,7 @@ import { isVendorSlug } from "../../modules/infra/setup_answers.ts";
 import { OAUTH_ACCOUNT_KINDS, type OAuthAccountKind } from "../../modules/infra/oauth_accounts.ts";
 import type { ServerBoot } from "../boot.ts";
 import type { ServerLifecycle } from "../lifecycle.ts";
-import type { SetupService } from "../setup.ts";
+import { SETUP_RUN_CONFLICT, type SetupService } from "../setup.ts";
 import { apiError, holdConnection, internalError, readBody, sseResponse, type ServerEnv } from "../http.ts";
 
 /** The work of the connection routes. Tests replace each one, because no cli test runs a container or an endpoint. */
@@ -133,7 +133,7 @@ type SignInLock = { readonly kind: "sign_in"; readonly provider: OAuthAccountKin
  */
 export function setupConnectionRoutes<R>(
     boot: ServerBoot<R>,
-    setup: Pick<SetupService, "connection">,
+    setup: Pick<SetupService, "connection" | "setupRun">,
     lifecycle: Pick<ServerLifecycle, "requestRestart" | "stopping" | "restarting">,
     opts: SetupConnectionRouteOpts = DEFAULT_SETUP_CONNECTION_ROUTE_OPTS,
 ): Hono<ServerEnv<R>> {
@@ -155,10 +155,12 @@ export function setupConnectionRoutes<R>(
         await stopLogin?.();
     });
 
-    // A boot reads the connection, thus a change waits for the end of the boot. A stop starts no successor, thus a change
+    // A boot reads the connection, thus a change waits for the end of the boot, and for the end of an `inflexa setup` run
+    // that writes it. A stop starts no successor, thus a change
     // then would not reach a runtime. A boot or a stop can start while a change runs, thus the change reads this again
     // before its first write.
     const stateRefusal = (): string | null => {
+        if (setup.setupRun() !== null) return SETUP_RUN_CONFLICT;
         if (boot.state().phase === "starting") return "The model connection cannot change while the server boots. Try again when the boot ends.";
         if (lifecycle.stopping() !== null) return "The model connection cannot change while the server stops. Try again after its next start.";
         return null;

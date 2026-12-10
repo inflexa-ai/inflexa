@@ -1568,41 +1568,50 @@ export function buildProgram(): Command {
                 yes?: boolean;
             },
         ) => {
-            const { refuseServerOnOtherPort } = await import("../client/server.ts");
+            const { claimSetupRun, refuseServerOnOtherPort } = await import("../client/server.ts");
+            const { fail } = await import("../lib/cli.ts");
             await refuseServerOnOtherPort("inflexa setup");
+            const release = (await claimSetupRun("inflexa setup")).match(
+                (value) => value,
+                (message) => fail(message),
+            );
             const { setup } = await import("../modules/infra/setup.ts");
-            await setup({
-                auth: options.auth,
-                start: options.start,
-                force: options.force ?? false,
-                postgres: options.postgres,
-                yes: options.yes,
-                validate: options.validate,
-                flags: {
-                    config: options.config,
-                    connection: options.connection,
-                    provider: options.provider,
-                    baseUrl: options.baseUrl,
-                    protocol: options.protocol,
-                    model: options.model,
-                    authEnv: options.authEnv,
-                    authCommand: options.authCommand,
-                    authScheme: options.authScheme,
-                    authFormat: options.authFormat,
-                    postgresUser: options.postgresUser,
-                    postgresPassword: options.postgresPassword,
-                    postgresPort: options.postgresPort,
-                    postgresDatabase: options.postgresDatabase,
-                    postgresHost: options.postgresHost,
-                    resourceShare: options.resourceShare,
-                    embeddings: options.embeddings,
-                    embeddingsUrl: options.embeddingsUrl,
-                    embeddingsModel: options.embeddingsModel,
-                    embeddingsGguf: options.embeddingsGguf,
-                    sandbox: options.sandbox,
-                    runtime: options.runtime,
-                },
-            });
+            try {
+                await setup({
+                    auth: options.auth,
+                    start: options.start,
+                    force: options.force ?? false,
+                    postgres: options.postgres,
+                    yes: options.yes,
+                    validate: options.validate,
+                    flags: {
+                        config: options.config,
+                        connection: options.connection,
+                        provider: options.provider,
+                        baseUrl: options.baseUrl,
+                        protocol: options.protocol,
+                        model: options.model,
+                        authEnv: options.authEnv,
+                        authCommand: options.authCommand,
+                        authScheme: options.authScheme,
+                        authFormat: options.authFormat,
+                        postgresUser: options.postgresUser,
+                        postgresPassword: options.postgresPassword,
+                        postgresPort: options.postgresPort,
+                        postgresDatabase: options.postgresDatabase,
+                        postgresHost: options.postgresHost,
+                        resourceShare: options.resourceShare,
+                        embeddings: options.embeddings,
+                        embeddingsUrl: options.embeddingsUrl,
+                        embeddingsModel: options.embeddingsModel,
+                        embeddingsGguf: options.embeddingsGguf,
+                        sandbox: options.sandbox,
+                        runtime: options.runtime,
+                    },
+                });
+            } finally {
+                release();
+            }
             // A server that waits for the setup boots now. A failed setup sets the exit code and asks nothing.
             if (process.exitCode === 1) return;
             const { bootServerAfterUp } = await import("../client/commands/server.ts");

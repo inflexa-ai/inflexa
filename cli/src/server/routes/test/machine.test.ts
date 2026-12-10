@@ -23,7 +23,7 @@ import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
 import { assertTestSandbox } from "../../../test_support/sandbox.ts";
 import { heldBoot } from "../../../test_support/server.ts";
 import { heldEngineSelection, heldPostgresStack, idleSetup, setupMachine } from "../../../test_support/setup.ts";
-import type { SetupService } from "../../setup.ts";
+import { SETUP_RUN_CONFLICT, type SetupService } from "../../setup.ts";
 import { runtimes } from "../../../lib/container.ts";
 import { awaitOk } from "../../../test_support/result.ts";
 import { createServerBoot, type BootedRuntime, type ServerBoot } from "../../boot.ts";
@@ -53,7 +53,7 @@ const WAITING: ServerBootState = {
 function routesWith(
     over: Partial<MachineRouteOpts> = {},
     boot: Pick<ServerBoot<unknown>, "start" | "state"> = heldBoot<unknown>(WAITING).boot,
-    setup: Pick<SetupService, "busy"> = idleSetup(),
+    setup: Pick<SetupService, "busy" | "setupRun"> = idleSetup(),
 ): ReturnType<typeof machineRoutes> {
     return machineRoutes(boot, setup, { ...DEFAULT_MACHINE_ROUTE_OPTS, checkHost: (baseURL) => checkEndpointHost(baseURL, PUBLIC_NAMES), ...over });
 }
@@ -475,7 +475,7 @@ describe("the settings", () => {
 
     test("PATCH reads the busy state after the lookup: a setup step that starts during it refuses the engine change with 409", async () => {
         let busy = false;
-        const setup: Pick<SetupService, "busy"> = { busy: () => busy };
+        const setup: Pick<SetupService, "busy" | "setupRun"> = { busy: () => busy, setupRun: () => null };
         const checkHost = (): Promise<Result<void, HostRefusal>> => {
             busy = true;
             return Promise.resolve(ok(undefined));
@@ -813,6 +813,23 @@ describe("a settings change while the server boots", () => {
         expect(response.status).toBe(409);
         expect(await errorBody(response)).toEqual(AGENTS_BOOTING);
         expect(persistedConfig()["models"]).toBeUndefined();
+    });
+
+    test("scenario: a change while a setup run writes the settings — PATCH /settings and PUT /agents/:role answer 409 `conflict`, and the config does not change", async () => {
+        const before = readFileSync(env.configPath, "utf8");
+        const setup: Pick<SetupService, "busy" | "setupRun"> = { busy: () => false, setupRun: () => 4242 };
+        const routes = routesWith({ validateModel: () => Promise.resolve("served") }, heldBoot<unknown>(WAITING).boot, setup);
+
+        for (const [path, init] of [
+            ["/settings", json("PATCH", { runtime: "podman" })],
+            ["/settings", json("PATCH", { embedding: { mode: "off" } })],
+            ["/agents/sandbox", json("PUT", { model: "claude-haiku-4-5", effort: "low" })],
+        ] as const) {
+            const response = await routes.request(path, init);
+            expect(response.status).toBe(409);
+            expect(await errorBody(response)).toEqual({ error: "conflict", message: SETUP_RUN_CONFLICT });
+        }
+        expect(readFileSync(env.configPath, "utf8")).toBe(before);
     });
 
     test("scenario: telemetry while the server boots — `telemetry` answers 200 and is saved", async () => {

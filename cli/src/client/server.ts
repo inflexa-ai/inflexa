@@ -15,15 +15,19 @@ import { describeCause } from "../lib/cause.ts";
 import { CLIENT_START_FLAG } from "../lib/child_flags.ts";
 import { fail } from "../lib/cli.ts";
 import { selfInvocation } from "../lib/self_invocation.ts";
+import { SIGINT_EXIT_CODE, stopForSignal } from "../lib/shutdown.ts";
 import { withinDeadline } from "../lib/timer.ts";
 import { env, printable, visibleBootError, visibleText } from "../lib/env.ts";
 import { rmResult, type FsError } from "../lib/fs.ts";
 import {
     acquireInstanceLock,
     foreignHost,
+    instanceLockHolder,
+    instanceLockPath,
     isProcessAlive,
     releaseInstanceLock,
     SERVER_SPAWN_LOCK_KEY,
+    SETUP_RUN_LOCK_KEY,
     type LockOutcome,
     type ProcessIdentity,
 } from "../lib/lock.ts";
@@ -45,9 +49,12 @@ export const SERVER_START_WAIT_MS = 30_000;
  */
 export const SERVER_STOP_WAIT_MS: Record<ShutdownMode, number> = { now: 60_000, drain: SHUTDOWN_DRAIN_LIMIT_MS + 60_000 };
 
-/** `GET /api/v1/server`: the boot phase of the server, its boot error, and its model connection. */
-export function fetchServerState(opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<ServerState, ClientError> {
-    return request<ServerState>("GET", "/api/v1/server", {}, opts).map(visibleState);
+/**
+ * `GET /api/v1/server`: the boot phase of the server, its boot error, and its model connection. A read that `signal`
+ * ends gives `aborted`.
+ */
+export function fetchServerState(opts: ClientOpts = DEFAULT_CLIENT_OPTS, signal?: AbortSignal): ResultAsync<ServerState, ClientError> {
+    return request<ServerState>("GET", "/api/v1/server", signal === undefined ? {} : { signal }, opts).map(visibleState);
 }
 
 /** `POST /api/v1/server/boot`: boot again after a failed boot. The server answers 202 with its state at once. */
@@ -76,8 +83,11 @@ export type ServerLookup =
     | { readonly kind: "none" }
     /** The file names a process that is gone: a server that a crash or a kill ended. */
     | { readonly kind: "stale"; readonly discovery: ServerDiscovery }
-    /** The process of the file lives, but its port did not answer within the probe limit. */
-    | { readonly kind: "silent"; readonly discovery: ServerDiscovery }
+    /**
+     * The process of the file lives, but its port did not answer within the probe limit. `probe` is `aborted` when the
+     * port took the probe and the limit ended it, and `unreachable` when no listener took it.
+     */
+    | { readonly kind: "silent"; readonly discovery: ServerDiscovery; readonly probe: "aborted" | "unreachable" }
     | { readonly kind: "answering"; readonly discovery: ServerDiscovery; readonly state: ServerState };
 
 /** A server that answered: its discovery file, and the state that it sent. */
@@ -142,7 +152,8 @@ export async function lookupServer(opts: ServerLookupOpts = DEFAULT_SERVER_LOOKU
     if (read.isErr()) return err({ type: "discovery_unreadable", path: opts.discoveryPath, cause: read.error.cause });
     const discovery = read.value;
     if (discovery === null) return ok({ kind: "none" });
-    const probe = await fetchServerState(serverClient(discovery, opts.fetch, opts.probeTimeoutMs));
+    // The probe limit is the signal of the request, thus a port that takes the probe and does not answer gives `aborted`.
+    const probe = await fetchServerState(serverClient(discovery, opts.fetch, opts.probeTimeoutMs), AbortSignal.timeout(opts.probeTimeoutMs));
     if (probe.isOk()) return ok({ kind: "answering", discovery, state: probe.value });
     // A server of a different host listens on the loopback address of that host, thus no answer here says
     // nothing of it. It holds the runtime lock of the shared data folder, and a server here could not boot.
@@ -154,7 +165,7 @@ export async function lookupServer(opts: ServerLookupOpts = DEFAULT_SERVER_LOOKU
             return err({ type: "refused", discovery, error: probe.error });
         case "unreachable":
         case "aborted":
-            return ok(opts.isProcessAlive(discoveryProcess(discovery)) ? { kind: "silent", discovery } : { kind: "stale", discovery });
+            return ok(opts.isProcessAlive(discoveryProcess(discovery)) ? { kind: "silent", discovery, probe: probe.error.type } : { kind: "stale", discovery });
         default: {
             const exhaustive: never = probe.error;
             throw new Error(`unhandled client error: ${JSON.stringify(exhaustive)}`);
@@ -576,6 +587,84 @@ export async function serverOnOtherPortProblem(
 export async function refuseServerOnOtherPort(command: string): Promise<void> {
     const problem = await serverOnOtherPortProblem(command);
     if (problem !== null) fail(problem);
+}
+
+/**
+ * Take the marker of a setup run for `command`, then read the phase of a live server. Gives the release of the marker,
+ * or the refusal.
+ *
+ * The marker is on disk before the read, and the setup gate of the server reads it before its first await (SetupService
+ * `missing`). Thus a boot that the read does not see waits for the end of the run. The run refuses each state in which a
+ * boot can read the settings now, or in which that is not known: see {@link setupRunRefusal}.
+ *
+ * Until the release, SIGINT stops the process through the shutdown chain, thus the exit hook of src/index.ts removes the
+ * marker. The default SIGINT ends the process with no exit hook.
+ */
+export async function claimSetupRun(command: string, opts: ServerLookupOpts = DEFAULT_SERVER_LOOKUP_OPTS): Promise<Result<() => void, string>> {
+    const held = acquireInstanceLock(SETUP_RUN_LOCK_KEY);
+    if (!held.acquired) return err(`An \`${command}\` run holds the setup (pid ${held.holderPid}). Run \`${command}\` again when it ends.`);
+    const onInterrupt = (): void => stopForSignal(SIGINT_EXIT_CODE);
+    process.on("SIGINT", onInterrupt);
+    const release = (): void => {
+        process.off("SIGINT", onInterrupt);
+        releaseInstanceLock(SETUP_RUN_LOCK_KEY);
+    };
+    // The acquire passes when the lock file cannot be written. It also keeps a record of this pid with a different start,
+    // which the gate reads as a dead run. The release then removes that record.
+    const refusal =
+        instanceLockHolder(SETUP_RUN_LOCK_KEY) === process.pid
+            ? (await lookupServer(opts)).match(
+                  (lookup) => setupRunRefusal(command, lookup),
+                  // A listener that refuses the probe is no server of this data home when the pid of the file is gone.
+                  (e) => (e.type === "refused" && !opts.isProcessAlive(discoveryProcess(e.discovery)) ? null : describeServerError(e)),
+              )
+            : `The marker of the setup run, ${printable(instanceLockPath(SETUP_RUN_LOCK_KEY))}, does not hold this run: the write failed, or the file held a process that is gone. ` +
+              `Without the marker, a boot of the server can read the settings that \`${command}\` writes. Run \`${command}\` again.`;
+    if (refusal === null) return ok(release);
+    release();
+    return err(refusal);
+}
+
+/**
+ * Why a setup run must not write now, from the lookup of the server, or `null`. A server in `starting` reads the settings
+ * now, and a server that runs a setup step writes them. A server of a different API version reads no marker. A silent
+ * server can be in `starting`. A lookup error refuses for the same reason, except a refused probe of a dead pid.
+ */
+function setupRunRefusal(command: string, lookup: ServerLookup): string | null {
+    switch (lookup.kind) {
+        case "none":
+        case "stale":
+            return null;
+        case "silent":
+            // A file with no start token (each file on Windows) names a pid that a different process can hold now, as
+            // ensureServer reads it. A port that took the probe still names a live server.
+            return lookup.discovery.processStart === null && lookup.probe === "unreachable"
+                ? null
+                : `An Inflexa server runs (pid ${lookup.discovery.pid}) and does not answer, thus its boot phase is not known. Run \`${command}\` again when it answers.`;
+        case "answering": {
+            const { state, discovery } = lookup;
+            if (state.apiVersion !== API_VERSION) {
+                return (
+                    `The Inflexa server (pid ${discovery.pid}) speaks API version ${state.apiVersion}, and this inflexa speaks ${API_VERSION}. ` +
+                    `That server does not wait for \`${command}\`. Stop it with \`inflexa server stop\`, then run \`${command}\` again.`
+                );
+            }
+            if (state.phase === "starting") {
+                return (
+                    `An Inflexa server boots now (pid ${discovery.pid}). Its boot reads the settings that \`${command}\` writes. ` +
+                    `Run \`${command}\` again when the boot ends.`
+                );
+            }
+            if (state.phase !== "ready" && state.setupBusy) {
+                return `The Inflexa server (pid ${discovery.pid}) runs a setup step: an engine selection or a Postgres job. Run \`${command}\` again when the step ends.`;
+            }
+            return null;
+        }
+        default: {
+            const exhaustive: never = lookup;
+            throw new Error(`unhandled server lookup: ${JSON.stringify(exhaustive)}`);
+        }
+    }
 }
 
 /**

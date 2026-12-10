@@ -65,7 +65,7 @@ import { CONTAINER_ENV_VALUE_ERROR, isContainerEnvValue } from "../../modules/in
 import type { ModelAccess } from "../../modules/proxy/models.ts";
 import { apiError, holdConnection, internalError, readBody, type ServerEnv } from "../http.ts";
 import type { ServerBoot } from "../boot.ts";
-import type { SetupService } from "../setup.ts";
+import { SETUP_RUN_CONFLICT, type SetupService } from "../setup.ts";
 import { readMachineSandboxReadiness } from "../sandbox_gate.ts";
 
 /** The upper bound of the model probe of an embedding endpoint. A hung endpoint must not hold the request. */
@@ -150,11 +150,12 @@ const openFolderBody = z.discriminatedUnion("target", [
 const ABSENT_STAT_CODES: ReadonlySet<string> = new Set(["ENOENT", "ENOTDIR", "ELOOP"]);
 
 /**
- * The 409 `conflict` of a change to `setting` while a boot runs, or `null` when no boot runs. A boot reads a setting at
- * one of its steps, thus a change during the boot would not reach the boot, or would split it. A boot can start during
+ * The 409 `conflict` of a change to `setting` while a boot runs or an `inflexa setup` run writes the settings, or `null`.
+ * A boot reads a setting at one of its steps, thus a change during the boot would not reach the boot, or would split it. A boot can start during
  * an await, thus a route reads this after its own awaits, just before the write.
  */
-function bootConflict(c: Context, boot: Pick<ServerBoot<unknown>, "state">, setting: string): Response | null {
+function bootConflict(c: Context, boot: Pick<ServerBoot<unknown>, "state">, setup: Pick<SetupService, "setupRun">, setting: string): Response | null {
+    if (setup.setupRun() !== null) return apiError(c, "conflict", SETUP_RUN_CONFLICT);
     if (boot.state().phase !== "starting") return null;
     return apiError(c, "conflict", `${setting} cannot change while the server boots. Try again when the boot ends.`);
 }
@@ -167,7 +168,7 @@ function bootConflict(c: Context, boot: Pick<ServerBoot<unknown>, "state">, sett
  */
 export function machineRoutes(
     boot: Pick<ServerBoot<unknown>, "start" | "state">,
-    setup: Pick<SetupService, "busy">,
+    setup: Pick<SetupService, "busy" | "setupRun">,
     opts: MachineRouteOpts = DEFAULT_MACHINE_ROUTE_OPTS,
 ): Hono<ServerEnv> {
     const routes = new Hono<ServerEnv>();
@@ -216,7 +217,7 @@ export function machineRoutes(
                 fieldErrors: { model: ["not served"] },
             });
         }
-        const booting = bootConflict(c, boot, "The model of an agent");
+        const booting = bootConflict(c, boot, setup, "The model of an agent");
         if (booting !== null) return booting;
         // The config is the durable truth, thus a failed write stops before a runtime change that it would disagree with.
         return writeAgentSelection(role, selection).match(
@@ -259,7 +260,7 @@ export function machineRoutes(
         const stack = body.value.runtime !== undefined || body.value.postgres !== undefined;
         if (stack && setup.busy()) return apiError(c, "conflict", "A setup step runs: an engine selection or a Postgres job. Wait for its end.");
         if (stack || body.value.embedding !== undefined) {
-            const booting = bootConflict(c, boot, "The engine, the Postgres, and the embedding settings");
+            const booting = bootConflict(c, boot, setup, "The engine, the Postgres, and the embedding settings");
             if (booting !== null) return booting;
         }
         const embedding = body.value.embedding;

@@ -745,6 +745,21 @@ export function App(props: AppProps): JSX.Element {
         switch (step) {
             case undefined:
                 return null;
+            case "terminal_setup":
+                return () => (
+                    <ConfirmDialog
+                        title="Setup in a terminal"
+                        message="An `inflexa setup` run in a terminal changes the settings that the server boots with. The server boots when that run ends. Boot again now?"
+                        defaultActive="cancel"
+                        confirmLabel="boot again"
+                        cancelLabel="not now"
+                        onConfirm={() => {
+                            dialogClose();
+                            void recoverServerBoot("boot_again", bootRecoveryOpts(renderer));
+                        }}
+                        onCancel={() => dialogClose("cancel")}
+                    />
+                );
             case "engine": {
                 const status = await fetchSetupStatus();
                 if (status.isErr()) {

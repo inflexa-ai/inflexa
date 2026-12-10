@@ -8,7 +8,7 @@ import { present } from "../lib/present.ts";
 import type { ConnectionMode } from "../modules/infra/compose.ts";
 import type { PostgresConnection } from "../modules/infra/postgres_types.ts";
 import type { ConfigError } from "../lib/config.ts";
-import type { EngineRefusal, PostgresStackOpts, PostgresStepFault } from "../modules/infra/setup.ts";
+import type { EngineRefusal, PostgresStackOpts, PostgresStepFault, SetupRefusal } from "../modules/infra/setup.ts";
 import { createSetupService, type SetupConnection, type SetupService, type SetupServiceOpts } from "../server/setup.ts";
 
 /** The first time of the clock of {@link setupMachine}, as ISO 8601. */
@@ -27,6 +27,7 @@ export const TEST_POSTGRES_CONNECTION: PostgresConnection = { host: "localhost",
  */
 export function fakeSetupOpts(over: Partial<SetupServiceOpts> = {}): SetupServiceOpts {
     return {
+        setupRunHolder: () => null,
         selectedRuntime: () => runtimes.docker,
         probeEngine: () => Promise.resolve(ok(undefined)),
         postgresFinished: () => true,
@@ -66,6 +67,8 @@ export type StackCall = { rt: ContainerRuntime; mode: ConnectionMode; conn: Post
 
 /** The machine of {@link setupMachine}: the reads that a test changes, and the calls of each step. */
 export type SetupWorld = {
+    /** The pid of the live `inflexa setup` run that holds its marker, or `null`. */
+    setupRun: number | null;
     selected: ContainerRuntime | null;
     answering: Set<ContainerRuntime["id"]>;
     postgresFinished: boolean;
@@ -90,6 +93,7 @@ export type SetupWorld = {
 export function setupMachine(over: Partial<SetupServiceOpts> = {}): { world: SetupWorld; service: SetupService } {
     let clock = Date.parse(SETUP_CLOCK_START);
     const world: SetupWorld = {
+        setupRun: null,
         selected: null,
         answering: new Set(["docker"]),
         postgresFinished: false,
@@ -104,6 +108,7 @@ export function setupMachine(over: Partial<SetupServiceOpts> = {}): { world: Set
         stack: () => Promise.resolve(ok(undefined)),
     };
     const opts = fakeSetupOpts({
+        setupRunHolder: () => world.setupRun,
         selectedRuntime: () => world.selected,
         probeEngine: (rt) => {
             world.probes.push(rt.id);
@@ -115,10 +120,12 @@ export function setupMachine(over: Partial<SetupServiceOpts> = {}): { world: Set
         connection: () => world.connection,
         providerCredentials: (kind) => Promise.resolve({ present: world.credential, email: kind === undefined ? null : (world.emails[kind] ?? null) }),
         embedding: () => world.embedding,
-        selectEngine: (rt) => {
+        selectEngine: (rt, refusal) => {
             if (!world.answering.has(rt.id)) {
                 return Promise.resolve(err({ type: "engine_refused", reason: "not_running", message: `${rt.label} is installed but not running.` }));
             }
+            const refused = refusal();
+            if (refused !== null) return Promise.resolve(err({ type: "refused", message: refused }));
             world.selections.push(rt.id);
             world.selected = rt;
             return Promise.resolve(ok(undefined));
@@ -174,9 +181,11 @@ export function heldEngineSelection(): { world: SetupWorld; service: SetupServic
     const called = Promise.withResolvers<undefined>();
     const release = Promise.withResolvers<undefined>();
     const machine = setupMachine({
-        selectEngine: (rt) => {
+        selectEngine: (rt, refusal) => {
             called.resolve(undefined);
-            return release.promise.then((): Result<void, EngineRefusal | ConfigError> => {
+            return release.promise.then((): Result<void, SetupRefusal | EngineRefusal | ConfigError> => {
+                const refused = refusal();
+                if (refused !== null) return err({ type: "refused", message: refused });
                 machine.world.selections.push(rt.id);
                 machine.world.selected = rt;
                 return ok(undefined);

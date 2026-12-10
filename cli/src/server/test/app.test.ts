@@ -23,7 +23,7 @@ import type { MachineSandboxReadiness } from "../../api/machine.ts";
 import { fetchSetupStatus, selectSetupEngine, startPostgresSetup } from "../../client/setup.ts";
 import { runtimes } from "../../lib/container.ts";
 import { awaitOk } from "../../test_support/result.ts";
-import { heldPostgresStack, setupMachine } from "../../test_support/setup.ts";
+import { heldPostgresStack, idleSetup, setupMachine } from "../../test_support/setup.ts";
 import * as sandboxGate from "../sandbox_gate.ts";
 import type { SetupService } from "../setup.ts";
 import { createBrowserSessionStore, type BrowserSessionStore } from "../browser_session.ts";
@@ -451,6 +451,11 @@ describe("the web GUI", () => {
 });
 
 describe("GET /api/v1/server", () => {
+    /** The body of `state` while no setup step runs. */
+    function idleState(state: ServerBootState, stopping: ShutdownMode | null): ServerState {
+        return state.phase === "ready" ? { ...state, stopping } : { ...state, setupBusy: false, stopping };
+    }
+
     test("gives the state of each phase as the boot holds it", async () => {
         const states: ServerBootState[] = [
             {
@@ -490,7 +495,7 @@ describe("GET /api/v1/server", () => {
                 headers: AUTH,
             });
             expect(response.status).toBe(200);
-            expect(await response.json()).toEqual({ ...state, stopping: null });
+            expect(await response.json()).toEqual(idleState(state, null));
         }
     });
 
@@ -500,7 +505,7 @@ describe("GET /api/v1/server", () => {
             const lifecycle = recordingLifecycle(0);
             const app = buildApp(idleAppDeps(TOKEN, { boot: heldBoot(state).boot, lifecycle }));
             const read = async (): Promise<unknown> => (await app.request("/api/v1/server", { headers: AUTH })).json();
-            expect(await read()).toEqual({ ...state, stopping: null });
+            expect(await read()).toEqual(idleState(state, null));
 
             const stop = await app.request("/api/v1/server/shutdown", {
                 method: "POST",
@@ -508,7 +513,36 @@ describe("GET /api/v1/server", () => {
                 body: JSON.stringify({ mode: "drain" }),
             });
             expect(stop.status).toBe(202);
-            expect(await read()).toEqual({ ...state, stopping: "drain" });
+            expect(await read()).toEqual(idleState(state, "drain"));
+        }
+    });
+});
+
+describe("the setup step of the server state", () => {
+    test("GET /api/v1/server and POST /api/v1/server/boot give `setupBusy` in each phase except `ready` (scenario: A setup run does not start while a setup step of the server runs)", async () => {
+        const failed: ServerBootState = {
+            ...identity,
+            phase: "failed",
+            bootError: { code: "infra_unready", message: "y", detailLines: [] },
+            attemptStartedAt: identity.startedAt,
+            failedAt: identity.startedAt,
+            failedStep: null,
+        };
+        const setupRequired: ServerBootState = { ...identity, phase: "setup_required", missing: ["postgres"], postgresJob: null };
+        const ready: ServerBootState = { ...identity, phase: "ready", connection: { provider: "anthropic", mode: "cliproxy", model: "claude-test" } };
+        for (const busy of [true, false]) {
+            const setup: SetupService = { ...idleSetup(), busy: () => busy };
+            for (const state of [STARTING, setupRequired, failed]) {
+                const app = buildApp(idleAppDeps(TOKEN, { boot: heldBoot(state).boot, setup }));
+                expect(await (await app.request("/api/v1/server", { headers: AUTH })).json()).toEqual({ ...state, setupBusy: busy, stopping: null });
+                expect(await (await app.request("/api/v1/server/boot", { method: "POST", headers: AUTH })).json()).toEqual({
+                    ...state,
+                    setupBusy: busy,
+                    stopping: null,
+                });
+            }
+            const app = buildApp(idleAppDeps(TOKEN, { boot: heldBoot(ready).boot, setup }));
+            expect(await (await app.request("/api/v1/server", { headers: AUTH })).json()).toEqual({ ...ready, stopping: null });
         }
     });
 });
@@ -557,7 +591,7 @@ describe("POST /api/v1/server/boot", () => {
             headers: AUTH,
         });
         expect(response.status).toBe(202);
-        expect(await response.json()).toEqual({ ...failed, stopping: null });
+        expect(await response.json()).toEqual({ ...failed, setupBusy: false, stopping: null });
         expect(fake.starts()).toBe(1);
     });
 
@@ -566,7 +600,7 @@ describe("POST /api/v1/server/boot", () => {
         const fake = heldBoot(setupRequired);
         const response = await buildApp(idleAppDeps(TOKEN, { boot: fake.boot })).request("/api/v1/server/boot", { method: "POST", headers: AUTH });
         expect(response.status).toBe(202);
-        expect(await response.json()).toEqual({ ...setupRequired, stopping: null });
+        expect(await response.json()).toEqual({ ...setupRequired, setupBusy: false, stopping: null });
         expect(fake.starts()).toBe(1);
     });
 
@@ -840,7 +874,7 @@ describe("GET /api/v1/server/activity", () => {
     const readyBoot: ServerBoot<PoolRuntime> = { state: () => STARTING, runtime: () => runtime, start: () => Promise.resolve() };
 
     async function activity(boot: ServerBoot<PoolRuntime>, opts: ServerRouteOpts, lifecycle: ServerLifecycle = idleLifecycle()): Promise<unknown> {
-        const response = await serverRoutes(boot, lifecycle, opts).request("/activity");
+        const response = await serverRoutes(boot, idleSetup(), lifecycle, opts).request("/activity");
         expect(response.status).toBe(200);
         return await jsonBody(response);
     }

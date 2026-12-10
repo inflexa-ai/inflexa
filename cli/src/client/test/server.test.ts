@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -15,14 +15,17 @@ import {
     isProcessAlive,
     machineId,
     processIdentity,
+    readLockFile,
     releaseInstanceLock,
     SERVER_SPAWN_LOCK_KEY,
+    SETUP_RUN_LOCK_KEY,
 } from "../../lib/lock.ts";
 import { replaceProperty } from "../../test_support/replace_property.ts";
 import { assertTestSandbox } from "../../test_support/sandbox.ts";
 import { runStackChild, srcPath } from "../../test_support/stack_child.ts";
 import { readServerDiscovery } from "../api.ts";
 import {
+    claimSetupRun,
     describeInstall,
     describeServerError,
     ensureServer,
@@ -60,6 +63,7 @@ const STARTING: ServerState = {
     startedAt: DISCOVERY.startedAt,
     phase: "starting",
     boot: { attemptStartedAt: DISCOVERY.startedAt, step: null, done: [] },
+    setupBusy: false,
     stopping: null,
 };
 const FAILED: ServerState = {
@@ -71,6 +75,7 @@ const FAILED: ServerState = {
     attemptStartedAt: DISCOVERY.startedAt,
     failedAt: DISCOVERY.startedAt,
     failedStep: null,
+    setupBusy: false,
     stopping: null,
 };
 
@@ -78,7 +83,8 @@ type MachineWorld = {
     file: ServerDiscovery | null;
     activity: ServerActivity;
     stops: number[];
-    listening: Map<number, { state: ServerState; status?: number }>;
+    /** `hangs`: the port takes the probe and gives no answer until the probe limit aborts it. */
+    listening: Map<number, { state: ServerState; status?: number; hangs?: true }>;
     live: Set<number>;
     lockHeldBy: number | null;
     starts: number;
@@ -99,7 +105,7 @@ function machine(): { opts: EnsureServerOpts; world: MachineWorld } {
         file: null,
         activity: IDLE,
         stops: [],
-        listening: new Map<number, { state: ServerState; status?: number }>(),
+        listening: new Map<number, { state: ServerState; status?: number; hangs?: true }>(),
         live: new Set<number>(),
         lockHeldBy: null,
         starts: 0,
@@ -116,11 +122,14 @@ function machine(): { opts: EnsureServerOpts; world: MachineWorld } {
         discoveryPath: "/test/server.dev.json",
         readDiscovery: () => ok(world.file),
         isProcessAlive: (process) => world.live.has(process.pid),
-        fetch: (url) => {
+        fetch: (url, init) => {
             const { port: portText, pathname } = new URL(url);
             const port = Number(portText);
             const listener = world.listening.get(port);
             if (listener === undefined) return Promise.reject(new Error("ECONNREFUSED"));
+            if (listener.hangs === true) {
+                return new Promise((_resolve, reject) => init.signal?.addEventListener("abort", () => reject(new Error("aborted"))));
+            }
             if (pathname === "/api/v1/server/activity") return Promise.resolve(Response.json(world.activity));
             if (pathname === "/api/v1/server/shutdown") {
                 const pid = world.file?.pid ?? -1;
@@ -399,7 +408,10 @@ describe("lookupServer", () => {
         world.file = DISCOVERY;
         expect((await lookupServer(opts))._unsafeUnwrap()).toEqual({ kind: "stale", discovery: DISCOVERY });
         world.live.add(DISCOVERY.pid);
-        expect((await lookupServer(opts))._unsafeUnwrap()).toEqual({ kind: "silent", discovery: DISCOVERY });
+        expect((await lookupServer(opts))._unsafeUnwrap()).toEqual({ kind: "silent", discovery: DISCOVERY, probe: "unreachable" });
+        world.listening.set(DISCOVERY.port, { state: STARTING, hangs: true });
+        expect((await lookupServer({ ...opts, probeTimeoutMs: 5 }))._unsafeUnwrap()).toEqual({ kind: "silent", discovery: DISCOVERY, probe: "aborted" });
+        world.listening.delete(DISCOVERY.port);
         world.file = null;
         expect((await lookupServer(opts))._unsafeUnwrap()).toEqual({ kind: "none" });
         expect(world.removed).toEqual([]);
@@ -600,6 +612,170 @@ describe("refuseWhileServerAnswers", () => {
         expect(await failureOf(() => refuseWhileServerAnswers("inflexa down", unreadable))).toBe(
             `Could not read the server discovery file ${printable(opts.discoveryPath)} (Error: EACCES).`,
         );
+    });
+});
+
+// The real marker of `lib/lock.ts` under the key of a setup run, and a server in memory.
+describe("claimSetupRun", () => {
+    const marker = (): string => instanceLockPath(SETUP_RUN_LOCK_KEY);
+    const SETUP_REQUIRED: ServerState = { ...FAILED, phase: "setup_required", missing: ["postgres"], postgresJob: null };
+    const READY: ServerState = { ...FAILED, phase: "ready", connection: { provider: "anthropic", mode: "cliproxy", model: "claude-test" } };
+
+    beforeEach(() => {
+        assertTestSandbox(env.locksDir);
+        rmSync(marker(), { force: true });
+    });
+    afterEach(() => {
+        rmSync(marker(), { force: true });
+    });
+
+    test("a server that boots refuses the run, and the marker is gone (scenario: A setup run does not start while the server boots)", async () => {
+        const { opts, world } = machine();
+        runServer(world, DISCOVERY, STARTING);
+        const listeners = process.listenerCount("SIGINT");
+
+        expect((await claimSetupRun("inflexa setup", opts))._unsafeUnwrapErr()).toBe(
+            `An Inflexa server boots now (pid ${DISCOVERY.pid}). Its boot reads the settings that \`inflexa setup\` writes. Run \`inflexa setup\` again when the boot ends.`,
+        );
+        expect(existsSync(marker())).toBe(false);
+        expect(process.listenerCount("SIGINT")).toBe(listeners);
+    });
+
+    test("a server whose state is not known refuses the run: a silent server, a file that cannot be read, a server of a different host, and a refusing listener of a live pid", async () => {
+        const silent = machine();
+        silent.world.file = BUSY_DISCOVERY;
+        silent.world.live.add(BUSY_DISCOVERY.pid);
+        expect((await claimSetupRun("inflexa setup", silent.opts))._unsafeUnwrapErr()).toBe(
+            `An Inflexa server runs (pid ${DISCOVERY.pid}) and does not answer, thus its boot phase is not known. Run \`inflexa setup\` again when it answers.`,
+        );
+
+        const unreadable = machine();
+        const unreadableOpts = {
+            ...unreadable.opts,
+            readDiscovery: () => err({ type: "io_failed" as const, op: "read" as const, cause: new Error("EACCES") }),
+        };
+        expect((await claimSetupRun("inflexa setup", unreadableOpts))._unsafeUnwrapErr()).toBe(
+            `Could not read the server discovery file ${printable(unreadable.opts.discoveryPath)} (Error: EACCES).`,
+        );
+
+        const otherHost = machine();
+        otherHost.world.file = { ...DISCOVERY, machine: "0123456789abcdef0123456789abcdef", host: "node-b" };
+        expect((await claimSetupRun("inflexa setup", otherHost.opts))._unsafeUnwrapErr()).toContain("node-b");
+
+        const refusing = machine();
+        refusing.world.file = DISCOVERY;
+        refusing.world.live.add(DISCOVERY.pid);
+        refusing.world.listening.set(DISCOVERY.port, { state: STARTING, status: 401 });
+        expect((await claimSetupRun("inflexa setup", refusing.opts)).isErr()).toBe(true);
+
+        expect(existsSync(marker())).toBe(false);
+    });
+
+    test("a server of a different API version refuses the run", async () => {
+        const older = machine();
+        runServer(older.world, DISCOVERY, { ...FAILED, apiVersion: API_VERSION - 1 });
+        expect((await claimSetupRun("inflexa setup", older.opts))._unsafeUnwrapErr()).toBe(
+            `The Inflexa server (pid ${DISCOVERY.pid}) speaks API version ${API_VERSION - 1}, and this inflexa speaks ${API_VERSION}. ` +
+                "That server does not wait for `inflexa setup`. Stop it with `inflexa server stop`, then run `inflexa setup` again.",
+        );
+        expect(existsSync(marker())).toBe(false);
+    });
+
+    test("a server that runs a setup step refuses the run, in each phase that shows the step (scenario: A setup run does not start while a setup step of the server runs)", async () => {
+        // `failed` shows no Postgres job, thus only `setupBusy` tells the run that a job of a failed server writes the settings.
+        for (const state of [
+            { ...SETUP_REQUIRED, setupBusy: true },
+            { ...FAILED, setupBusy: true },
+        ]) {
+            const { opts, world } = machine();
+            runServer(world, DISCOVERY, state);
+            expect((await claimSetupRun("inflexa setup", opts))._unsafeUnwrapErr()).toBe(
+                `The Inflexa server (pid ${DISCOVERY.pid}) runs a setup step: an engine selection or a Postgres job. Run \`inflexa setup\` again when the step ends.`,
+            );
+            expect(existsSync(marker())).toBe(false);
+        }
+    });
+
+    test("a server whose file has no start token, and whose port takes the probe and does not answer, refuses the run", async () => {
+        // On Windows a discovery file never has a start token. A port that takes the probe is a live server, not a reused pid.
+        const { opts, world } = machine();
+        world.file = DISCOVERY;
+        world.live.add(DISCOVERY.pid);
+        world.listening.set(DISCOVERY.port, { state: STARTING, hangs: true });
+
+        expect((await claimSetupRun("inflexa setup", { ...opts, probeTimeoutMs: 5 }))._unsafeUnwrapErr()).toBe(
+            `An Inflexa server runs (pid ${DISCOVERY.pid}) and does not answer, thus its boot phase is not known. Run \`inflexa setup\` again when it answers.`,
+        );
+        expect(existsSync(marker())).toBe(false);
+    });
+
+    test("a marker that cannot be written refuses the run", async () => {
+        const { opts } = machine();
+        mkdirSync(env.locksDir, { recursive: true });
+        chmodSync(env.locksDir, 0o500);
+        try {
+            expect((await claimSetupRun("inflexa setup", opts))._unsafeUnwrapErr()).toStartWith(
+                `The marker of the setup run, ${printable(marker())}, does not hold this run: the write failed`,
+            );
+        } finally {
+            chmodSync(env.locksDir, 0o700);
+        }
+        expect(existsSync(marker())).toBe(false);
+    });
+
+    test("no server, a stale file, a silent file with no start token whose port takes no probe, a refusing listener of a dead pid, or a server in a phase other than `starting` lets the run hold the marker until the release", async () => {
+        const cases: ((world: MachineWorld) => void)[] = [
+            () => undefined,
+            (world) => (world.file = DISCOVERY),
+            (world) => {
+                // A silent file with no start token, and no listener on its port, names a pid that a different process can hold now.
+                world.file = DISCOVERY;
+                world.live.add(DISCOVERY.pid);
+            },
+            (world) => {
+                world.file = DISCOVERY;
+                world.listening.set(DISCOVERY.port, { state: STARTING, status: 401 });
+            },
+            (world) => runServer(world, DISCOVERY, READY),
+            (world) => runServer(world, DISCOVERY, FAILED),
+            (world) => runServer(world, DISCOVERY, SETUP_REQUIRED),
+        ];
+        const listeners = process.listenerCount("SIGINT");
+        for (const arrange of cases) {
+            const { opts, world } = machine();
+            arrange(world);
+
+            const release = (await claimSetupRun("inflexa setup", opts))._unsafeUnwrap();
+            expect(readLockFile(marker())._unsafeUnwrap()?.holder?.pid).toBe(process.pid);
+            expect(process.listenerCount("SIGINT")).toBe(listeners + 1);
+
+            release();
+            expect(existsSync(marker())).toBe(false);
+            expect(process.listenerCount("SIGINT")).toBe(listeners);
+        }
+    });
+
+    test("a marker of this pid with the start of a process that is gone refuses the run, and the release removes it, thus the next run holds", async () => {
+        const { opts } = machine();
+        mkdirSync(env.locksDir, { recursive: true });
+        writeFileSync(marker(), JSON.stringify({ ...processIdentity(process.pid), start: "the start of a process that is gone" }));
+
+        expect((await claimSetupRun("inflexa setup", opts))._unsafeUnwrapErr()).toContain("the file held a process that is gone");
+        expect(existsSync(marker())).toBe(false);
+        const release = (await claimSetupRun("inflexa setup", opts))._unsafeUnwrap();
+        release();
+    });
+
+    test("a second run refuses while a live run holds the marker, and the marker of the first run stays", async () => {
+        const { opts } = machine();
+        mkdirSync(env.locksDir, { recursive: true });
+        const first = JSON.stringify(processIdentity(process.ppid));
+        writeFileSync(marker(), first);
+
+        expect((await claimSetupRun("inflexa setup", opts))._unsafeUnwrapErr()).toBe(
+            `An \`inflexa setup\` run holds the setup (pid ${process.ppid}). Run \`inflexa setup\` again when it ends.`,
+        );
+        expect(readFileSync(marker(), "utf8")).toBe(first);
     });
 });
 

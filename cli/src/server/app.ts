@@ -72,7 +72,7 @@ export function buildApp(deps: AppDeps, opts: AppOpts = DEFAULT_APP_OPTS): Hono<
     app.use("/api/*", credentialAuth(deps.token, sessions));
     app.route(SIGN_IN_PATH, browserSessionRoutes(sessions));
     app.route("/api/v1/license", licenseRoutes(license));
-    app.route("/api/v1/server", serverRoutes(deps.boot, deps.lifecycle));
+    app.route("/api/v1/server", serverRoutes(deps.boot, deps.setup, deps.lifecycle));
     app.route("/api/v1/setup", setupRoutes(deps.boot, deps.setup, license));
     app.route("/api/v1/setup/connection", setupConnectionRoutes(deps.boot, deps.setup, deps.lifecycle));
     app.route("/api/v1/fs", fsRoutes(deps.boot));
