@@ -54,7 +54,14 @@ import { str256, type Str256 } from "../../lib/types.ts";
 import { addInputs, applyInputsDiff, createAnalysis, findAnalysis, removeInput, renameAnalysisAndMoveWorkspace } from "../../modules/analysis/analysis.ts";
 import { describeContext, resolveContext, type ResolvedContext } from "../../modules/analysis/context.ts";
 import { inputAbsolutePaths, matchInputRefs } from "../../modules/analysis/input.ts";
-import { defaultOutputSubdir, disposeWorkspace, locateExistingOutputDir, locateOrEnsureOutputDir, resolveOutputDir, workspaceDataDir } from "../../modules/analysis/output.ts";
+import {
+    defaultOutputSubdir,
+    disposeWorkspace,
+    locateExistingOutputDir,
+    locateOrEnsureOutputDir,
+    resolveOutputDir,
+    workspaceDataDir,
+} from "../../modules/analysis/output.ts";
 import { probeHardlinks } from "../../modules/staging/staging.ts";
 import { recoverAnchors, resolveAnchor } from "../../modules/anchor/anchor.ts";
 import { fileKindOf } from "../../modules/fs/file_kind.ts";
@@ -71,7 +78,18 @@ import { busyReasonsOf, workspaceBusyReasons, type BusyFacts } from "../busy_gat
 import { countLiveDurableWorkByAnalysis, type LiveDurableWork } from "../durable_work.ts";
 import { profileWorkInFlight } from "../profile_queue.ts";
 import { hasRunningTurn } from "../turns.ts";
-import { apiError, holdConnection, internalError, listEnvelope, parsePage, readBody, requireRuntime, type PoolRuntime, type ServerEnv } from "../http.ts";
+import {
+    apiError,
+    holdConnection,
+    internalError,
+    listEnvelope,
+    MAX_BODY_BYTES,
+    parsePage,
+    readBody,
+    requireRuntime,
+    type PoolRuntime,
+    type ServerEnv,
+} from "../http.ts";
 import { present } from "../../lib/present.ts";
 import { toProjectView } from "./projects.ts";
 
@@ -197,6 +215,12 @@ const patchBody = z.object({
     project: z.string().min(1).nullable().optional(),
 });
 
+/**
+ * The body limit of a route that carries a list of input paths. The count of the inputs of an analysis has no bound,
+ * and a client sends the whole set, thus the limit holds about 100 000 paths of 150 bytes.
+ */
+const INPUT_PATHS_BODY_MAX_BYTES = 16 * MAX_BODY_BYTES;
+
 const addPathsBody = z.object({ paths: z.array(absolutePath) });
 
 const linkProbeBody = z.object({ folder: absolutePath, paths: z.array(absolutePath) });
@@ -256,7 +280,7 @@ export function analysisCollectionRoutes<R extends PoolRuntime>(boot: ServerBoot
     // Before a create with inputs: will staging copy them? The workspace of the new analysis will be under
     // `<folder>/.inflexa/analyses`, and the probe links into the nearest folder of that path that exists.
     routes.post("/link-probe", async (c) => {
-        const body = await readBody(c, linkProbeBody);
+        const body = await readBody(c, linkProbeBody, { maxBytes: INPUT_PATHS_BODY_MAX_BYTES });
         if (body.isErr()) return body.error;
         const copyWarning = await probeHardlinks(body.value.paths, join(body.value.folder, ".inflexa", "analyses"));
         return c.json({ copyWarning } satisfies LinkProbeResult);
@@ -302,7 +326,7 @@ export function analysisCollectionRoutes<R extends PoolRuntime>(boot: ServerBoot
     });
 
     routes.post("/", async (c) => {
-        const body = await readBody(c, createBody);
+        const body = await readBody(c, createBody, { maxBytes: INPUT_PATHS_BODY_MAX_BYTES });
         if (body.isErr()) return body.error;
         const name = validName(c, body.value.name);
         if (name.isErr()) return name.error;
@@ -539,7 +563,7 @@ export function analysisRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts:
     });
 
     routes.post("/inputs", async (c) => {
-        const body = await readBody(c, addPathsBody);
+        const body = await readBody(c, addPathsBody, { maxBytes: INPUT_PATHS_BODY_MAX_BYTES });
         if (body.isErr()) return body.error;
         const missing = await refuseMissing(c, body.value.paths);
         if (missing !== null) return missing;
@@ -552,14 +576,14 @@ export function analysisRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts:
     });
 
     routes.post("/inputs/link-probe", async (c) => {
-        const body = await readBody(c, addPathsBody);
+        const body = await readBody(c, addPathsBody, { maxBytes: INPUT_PATHS_BODY_MAX_BYTES });
         if (body.isErr()) return body.error;
         const copyWarning = await copyWarningOf(c.req.param("analysisId") ?? "", body.value.paths);
         return c.json({ copyWarning: copyWarning.copyWarning ?? null } satisfies LinkProbeResult);
     });
 
     routes.put("/inputs", async (c) => {
-        const body = await readBody(c, addPathsBody);
+        const body = await readBody(c, addPathsBody, { maxBytes: INPUT_PATHS_BODY_MAX_BYTES });
         if (body.isErr()) return body.error;
         const analysisId = c.req.param("analysisId") ?? "";
         const current = listAnalysisInputs(analysisId);
@@ -597,11 +621,16 @@ export function analysisRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts:
             return apiError(c, "internal_error", `Failed to remove ${failedRemovals.map((i) => i.path).join(", ")}${already}.`);
         }
         const copyWarning = await copyWarningOf(analysisId, toAdd);
-        return c.json({ added: await inputViews(outcome.added), removed: await inputViews(outcome.removed), notInputs: [], ...copyWarning } satisfies InputsChange);
+        return c.json({
+            added: await inputViews(outcome.added),
+            removed: await inputViews(outcome.removed),
+            notInputs: [],
+            ...copyWarning,
+        } satisfies InputsChange);
     });
 
     routes.post("/inputs/remove", async (c) => {
-        const body = await readBody(c, removePathsBody);
+        const body = await readBody(c, removePathsBody, { maxBytes: INPUT_PATHS_BODY_MAX_BYTES });
         if (body.isErr()) return body.error;
         const analysisId = c.req.param("analysisId") ?? "";
         const current = listAnalysisInputs(analysisId);

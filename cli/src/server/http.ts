@@ -1,10 +1,11 @@
 import type { Context, Env, MiddlewareHandler } from "hono";
-import { err, ok, ResultAsync, type Result } from "neverthrow";
+import { err, ok, type Result } from "neverthrow";
 import { z, type ZodType } from "zod";
 import type { Querier } from "@inflexa-ai/harness/state/db.js";
 
 import { API_ERROR_STATUS, DEFAULT_PER_PAGE, MAX_PER_PAGE, type ApiError, type ApiErrorCode, type ListEnvelope, type PageQuery } from "../api/common.ts";
 import { type RuntimeUnavailableDetails, type ServerBootState } from "../api/server.ts";
+import { readPrefix } from "../lib/bytes.ts";
 import { getLogger } from "../lib/log.ts";
 import { isAsciiDigits } from "../lib/text.ts";
 import { runEvery } from "../lib/timer.ts";
@@ -107,21 +108,35 @@ export function internalError(c: Context, cause: unknown, action: string): Respo
     return apiError(c, "internal_error", "The server failed to handle the request.");
 }
 
+/** The byte limit of a JSON body that {@link readBody} reads, for a route that states no limit of its own. */
+export const MAX_BODY_BYTES = 1024 * 1024;
+
 /** Options of {@link readBody}. */
 export type ReadBodyOpts = {
     /** True for a route that a client can call with no body: an empty body then reads as `{}`. */
     readonly optional?: boolean;
+    /** The byte limit of the body, for a route that states its own limit. The default is {@link MAX_BODY_BYTES}. */
+    readonly maxBytes?: number;
 };
 
 /**
- * The JSON body of the request, validated by `schema`. The error channel holds the response to send: 400
- * `invalid_json` for a body that is not JSON, and 400 `validation_error` with the zod `flattenError` output
- * in `details` for a body that `schema` refuses.
+ * The JSON body of the request, validated by `schema`. The error channel holds the response to send: 413
+ * `body_too_large` for a body above the limit, 400 `invalid_json` for a body that is not JSON, and 400
+ * `validation_error` with the zod `flattenError` output in `details` for a body that `schema` refuses.
  */
 export async function readBody<T>(c: Context, schema: ZodType<T>, opts: ReadBodyOpts = {}): Promise<Result<T, Response>> {
-    const text = await ResultAsync.fromPromise(c.req.text(), () => null);
-    if (text.isErr()) return err(apiError(c, "invalid_json", "The body is not JSON."));
-    const parsed = JSON.parseResult(opts.optional === true && text.value.trim() === "" ? "{}" : text.value, schema);
+    const maxBytes = opts.maxBytes ?? MAX_BODY_BYTES;
+    const tooLarge = (): Response => apiError(c, "body_too_large", `The body is larger than ${maxBytes} bytes.`);
+    // A chunked body has no `Content-Length`, thus the bound of the read is the limit, and the header only refuses early.
+    if (Number(c.req.header("Content-Length")) > maxBytes) {
+        // The refusal does not wait for the cancel, and a cancel that fails changes nothing.
+        void c.req.raw.body?.cancel().catch(() => undefined);
+        return err(tooLarge());
+    }
+    const body = await readPrefix(c.req.raw.body, maxBytes);
+    if (body.end === "bound") return err(tooLarge());
+    if (body.end === "fault") return err(apiError(c, "invalid_json", "The body is not JSON."));
+    const parsed = JSON.parseResult(opts.optional === true && body.text.trim() === "" ? "{}" : body.text, schema);
     if (parsed.isOk()) return ok(parsed.value);
     if (parsed.error.type === "malformed") return err(apiError(c, "invalid_json", "The body is not JSON."));
     return err(apiError(c, "validation_error", "A field of the body is not correct.", z.flattenError(parsed.error.error)));

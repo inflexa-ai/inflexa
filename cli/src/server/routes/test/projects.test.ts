@@ -7,6 +7,7 @@ import { getAnalysis } from "../../../db/primary_query.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { freshDb } from "../../../test_support/db.ts";
 import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
+import { MAX_BODY_BYTES } from "../../http.ts";
 import { projectRoutes } from "../projects.ts";
 import { anyOf } from "../../../test_support/matchers.ts";
 
@@ -51,6 +52,16 @@ describe("POST /api/v1/projects", () => {
             expect(response.status).toBe(400);
             expect(await response.json()).toMatchObject({ error: "validation_error", details: { fieldErrors: anyOf(Object) } });
         }
+    });
+
+    test("scenario: a body above the limit — 413 `body_too_large`, and no project exists", async () => {
+        const name = "x".repeat(MAX_BODY_BYTES - '{"name":""}'.length + 1);
+
+        const response = await post({ name });
+
+        expect(response.status).toBe(413);
+        expect((await errorBody(response)).error).toBe("body_too_large");
+        expect(projectPageBody.parse(await jsonBody(routes.request("/"))).projects).toEqual([]);
     });
 
     test("400 `invalid_json` for a body that is not JSON", async () => {

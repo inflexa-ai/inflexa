@@ -7,7 +7,7 @@ import { customizationFixture } from "../../../test_support/customization.ts";
 import { awaitOk } from "../../../test_support/result.ts";
 import { customizationRoutes } from "../../../server/routes/customization.ts";
 import { createCustomizationService } from "../service.ts";
-import { createDirectoryTemplateCatalog, PIN_MARKER } from "../template_files.ts";
+import { createDirectoryTemplateCatalog, MAX_TEMPLATE_FILE_BYTES, PIN_MARKER } from "../template_files.ts";
 
 function writeSampleTemplateDir(root: string, name: string, opts: { alphaDefault?: number; body?: string } = {}): string {
     const dir = join(root, name);
@@ -144,5 +144,23 @@ describe("custom templates — catalog, service, and freeze-at-pin", () => {
 
         const delRes = await app.request("/templates/http-de", { method: "DELETE" });
         expect(delRes.status).toBe(200);
+    });
+
+    it("scenario: a file at the limit of the store — a template file of control characters at the limit is saved", async () => {
+        const fixture = customizationFixture();
+        const service = createCustomizationService(fixture.opts);
+        const app = customizationRoutes(service);
+        await awaitOk(service.importTemplate(writeSampleTemplateDir(join(fixture.root, "staging"), "limit-de")));
+        // JSON writes each control character as six bytes, thus the body is above the default body limit.
+        const content = "\u0001".repeat(MAX_TEMPLATE_FILE_BYTES);
+
+        const response = await app.request("/templates/limit-de/file", {
+            method: "PUT",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ path: "helpers.R", content }),
+        });
+
+        expect(response.status).toBe(200);
+        expect((await awaitOk(service.readTemplateFile("limit-de", "helpers.R"))).content).toBe(content);
     });
 });

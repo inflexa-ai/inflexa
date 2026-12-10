@@ -1475,7 +1475,13 @@ export function createCustomizationService(opts: CustomizationOpts): Customizati
                             yaml = Bun.YAML.stringify({ ...frontmatter, description: edit.description.trim() }, null, 2).trimEnd();
                         }
                         const body = prompt === undefined ? split.body : prompt.trim();
-                        return writeFileResult(file.path, `---\n${yaml}\n---\n\n${body}\n`, "write the agent file");
+                        const content = `---\n${yaml}\n---\n\n${body}\n`;
+                        // A new prompt obeys the limit of a write of the whole file. An edit of the frontmatter alone keeps a larger
+                        // file that an import or a person wrote.
+                        if (prompt !== undefined && Buffer.byteLength(content, "utf8") > PROMPT_FILE_LIMIT) {
+                            return err({ type: "agent_file_too_large", id, limit: PROMPT_FILE_LIMIT });
+                        }
+                        return writeFileResult(file.path, content, "write the agent file");
                     });
                 })
                 .andThen(() => findDetail(id)),

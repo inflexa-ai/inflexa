@@ -52,7 +52,7 @@ const WAITING: ServerBootState = {
 
 function routesWith(
     over: Partial<MachineRouteOpts> = {},
-    boot: Pick<ServerBoot<unknown>, "start"> = heldBoot<unknown>(WAITING).boot,
+    boot: Pick<ServerBoot<unknown>, "start" | "state"> = heldBoot<unknown>(WAITING).boot,
     setup: Pick<SetupService, "busy"> = idleSetup(),
 ): ReturnType<typeof machineRoutes> {
     return machineRoutes(boot, setup, { ...DEFAULT_MACHINE_ROUTE_OPTS, checkHost: (baseURL) => checkEndpointHost(baseURL, PUBLIC_NAMES), ...over });
@@ -625,9 +625,11 @@ describe("a settings change starts a boot attempt", () => {
     });
 });
 
+/** A Postgres connection that a settings change can save: no reserved port, no default port. */
+const POSTGRES = { host: "localhost", port: 9999, database: "inflexa", user: "me", password: "inflexa" };
+
 // A setup step that runs uses the engine and the Postgres settings: a change of either one under it would split the step.
 describe("a settings change during a setup step", () => {
-    const POSTGRES = { host: "localhost", port: 9999, database: "inflexa", user: "me", password: "inflexa" };
     const BUSY = { error: "conflict" as const, message: "A setup step runs: an engine selection or a Postgres job. Wait for its end." };
 
     type RunningStep = { readonly service: SetupService; end(): Promise<void> };
@@ -720,6 +722,78 @@ describe("a settings change during a setup step", () => {
 
         expect(response.status).toBe(200);
         expect(persistedConfig()).toMatchObject({ runtime: "podman", postgres: { port: 9999, user: "me" } });
+    });
+});
+
+// The boot reads the engine selection and the Postgres settings: a change of either one during the boot would split it.
+describe("a settings change while the server boots", () => {
+    const IDENTITY = { version: "0.0.0-test", apiVersion: API_VERSION, startedAt: "2026-12-10T08:00:00.000Z" } as const;
+    const STARTING: ServerBootState = { ...IDENTITY, phase: "starting", boot: { attemptStartedAt: IDENTITY.startedAt, step: null, done: [] } };
+    const FAILED: ServerBootState = {
+        ...IDENTITY,
+        phase: "failed",
+        bootError: { code: "infra_unready", message: "The engine does not answer.", detailLines: [] },
+        attemptStartedAt: IDENTITY.startedAt,
+        failedAt: IDENTITY.startedAt,
+        failedStep: "container_engine",
+    };
+    const READY: ServerBootState = { ...IDENTITY, phase: "ready", connection: { provider: "anthropic", mode: "cliproxy", model: "m" } };
+    const BOOTING = { error: "conflict" as const, message: "The server boots: it reads the engine and the Postgres settings. Try again when the boot ends." };
+
+    test("scenario: an engine change while the server boots — `runtime` or `postgres` answers 409 `conflict`, and the config does not change", async () => {
+        const before = readFileSync(env.configPath, "utf8");
+        const boot = heldBoot<unknown>(STARTING);
+        const routes = routesWith({}, boot.boot);
+
+        for (const body of [
+            { runtime: "podman" },
+            { runtime: null },
+            { postgres: POSTGRES },
+            { runtime: "podman", telemetry: true, embedding: { mode: "off" } },
+        ]) {
+            const response = await routes.request("/settings", json("PATCH", body));
+            expect(response.status).toBe(409);
+            expect(await errorBody(response)).toEqual(BOOTING);
+        }
+
+        expect(readFileSync(env.configPath, "utf8")).toBe(before);
+        expect(boot.starts()).toBe(0);
+    });
+
+    test("scenario: a boot that starts during the host lookup refuses the engine change with 409", async () => {
+        let state: ServerBootState = WAITING;
+        const boot: Pick<ServerBoot<unknown>, "start" | "state"> = { state: () => state, start: () => Promise.resolve() };
+        const checkHost = (): Promise<Result<void, HostRefusal>> => {
+            state = STARTING;
+            return Promise.resolve(ok(undefined));
+        };
+
+        const response = await routesWith({ checkHost }, boot).request(
+            "/settings",
+            json("PATCH", { runtime: "podman", embedding: { mode: "api-key", apiKey: "sk-1", baseURL: "https://embeddings.example.com/v1" } }),
+        );
+
+        expect(response.status).toBe(409);
+        expect(await errorBody(response)).toEqual(BOOTING);
+        expect(persistedConfig()["runtime"]).toBeUndefined();
+        expect(persistedConfig()["embedding"]).toBeUndefined();
+    });
+
+    test("scenario: telemetry while the server boots — `telemetry` answers 200 and is saved", async () => {
+        const response = await routesWith({}, heldBoot<unknown>(STARTING).boot).request("/settings", json("PATCH", { telemetry: true }));
+
+        expect(response.status).toBe(200);
+        expect(persistedConfig()).toMatchObject({ telemetry: true });
+    });
+
+    test.each([
+        ["failed", FAILED],
+        ["ready", READY],
+    ] as const)("scenario: an engine change after the boot ends — in `%s`, `runtime` answers 200 and is saved", async (_phase, state) => {
+        const response = await routesWith({}, heldBoot<unknown>(state).boot).request("/settings", json("PATCH", { runtime: "podman" }));
+
+        expect(response.status).toBe(200);
+        expect(persistedConfig()["runtime"]).toBe("podman");
     });
 });
 

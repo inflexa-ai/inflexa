@@ -1,10 +1,23 @@
 import { describe, expect, test } from "bun:test";
 import { Hono } from "hono";
+import { z } from "zod";
 
 import type { BootStepRunning, ServerBootState } from "../../api/server.ts";
 import { errorBody } from "../../test_support/response_body.ts";
 import type { ServerBoot } from "../boot.ts";
-import { apiError, listEnvelope, loggedPath, parseCount, parsePage, requireRuntime, sseResponse, type ServerEnv } from "../http.ts";
+import {
+    apiError,
+    listEnvelope,
+    loggedPath,
+    MAX_BODY_BYTES,
+    parseCount,
+    parsePage,
+    readBody,
+    requireRuntime,
+    sseResponse,
+    type ReadBodyOpts,
+    type ServerEnv,
+} from "../http.ts";
 import { present } from "../../lib/present.ts";
 import { describeCause } from "../../lib/cause.ts";
 
@@ -24,6 +37,155 @@ describe("apiError", () => {
         expect(await detailed.json()).toEqual({ error: "busy", message: "work runs", details: { reasons: ["turn"] } });
 
         expect((await app.request("/down")).status).toBe(503);
+    });
+});
+
+describe("readBody", () => {
+    const CHUNK_BYTES = 64 * 1024;
+
+    /** A JSON body of exactly `bytes` bytes: `{"a":"x…x"}`. */
+    function bodyOf(bytes: number): string {
+        return JSON.stringify({ a: "x".repeat(bytes - '{"a":""}'.length) });
+    }
+
+    /** A route that reads `{a}` with `opts`, and the count of the reads that passed `readBody`. */
+    function bodyRoute(opts: ReadBodyOpts = {}): { app: Hono; reads: () => number } {
+        let reads = 0;
+        const app = new Hono().post("/", async (c) => {
+            const body = await readBody(c, z.object({ a: z.string() }).partial(), opts);
+            if (body.isErr()) return body.error;
+            reads += 1;
+            return c.json({ bytes: body.value.a?.length ?? 0 });
+        });
+        return { app, reads: () => reads };
+    }
+
+    /**
+     * A body stream of `CHUNK_BYTES` chunks of spaces, up to four times the default limit, and the bytes that it gave and
+     * whether its reader cancelled it. The end is far past the limit, and it keeps a read with no limit from a hang.
+     */
+    function chunkedBody(): { stream: ReadableStream<Uint8Array>; given: () => number; cancelled: () => boolean } {
+        let given = 0;
+        let cancelled = false;
+        const chunk = new Uint8Array(CHUNK_BYTES).fill(0x20);
+        const stream = new ReadableStream<Uint8Array>({
+            pull(controller) {
+                if (given >= 4 * MAX_BODY_BYTES) return controller.close();
+                given += CHUNK_BYTES;
+                controller.enqueue(chunk);
+            },
+            cancel() {
+                cancelled = true;
+            },
+        });
+        return { stream, given: () => given, cancelled: () => cancelled };
+    }
+
+    const post = (body: BodyInit, headers: Record<string, string> = {}): RequestInit => ({ method: "POST", headers, body });
+
+    test("scenario: a body above the limit — 413 `body_too_large`, and the route makes no change", async () => {
+        const route = bodyRoute();
+
+        const response = await route.app.request("/", post(bodyOf(MAX_BODY_BYTES + 1)));
+
+        expect(response.status).toBe(413);
+        expect(await errorBody(response)).toEqual({ error: "body_too_large", message: `The body is larger than ${MAX_BODY_BYTES} bytes.` });
+        expect(route.reads()).toBe(0);
+    });
+
+    test("scenario: a body at the limit — the route reads the body", async () => {
+        const route = bodyRoute();
+
+        const response = await route.app.request("/", post(bodyOf(MAX_BODY_BYTES)));
+
+        expect(response.status).toBe(200);
+        expect(route.reads()).toBe(1);
+    });
+
+    test("a `Content-Length` above the limit refuses before the first read of the body", async () => {
+        const route = bodyRoute();
+        const body = chunkedBody();
+
+        const response = await route.app.request("/", post(body.stream, { "Content-Length": String(MAX_BODY_BYTES + 1) }));
+
+        expect(response.status).toBe(413);
+        expect(body.given()).toBeLessThanOrEqual(CHUNK_BYTES);
+        expect(route.reads()).toBe(0);
+    });
+
+    test("scenario: a body with no length — the read stops at the limit, and the stream is cancelled", async () => {
+        const route = bodyRoute();
+        const body = chunkedBody();
+
+        const response = await route.app.request("/", post(body.stream));
+
+        expect(response.status).toBe(413);
+        expect((await errorBody(response)).error).toBe("body_too_large");
+        expect(body.cancelled()).toBe(true);
+        // The reader holds the limit and the chunk that goes past it. The stream can queue one chunk more.
+        expect(body.given()).toBeLessThanOrEqual(MAX_BODY_BYTES + 2 * CHUNK_BYTES);
+        expect(route.reads()).toBe(0);
+    });
+
+    test("`maxBytes` sets the limit of one route, above and below the default", async () => {
+        const larger = bodyRoute({ maxBytes: 2 * MAX_BODY_BYTES });
+        expect((await larger.app.request("/", post(bodyOf(2 * MAX_BODY_BYTES)))).status).toBe(200);
+        expect((await larger.app.request("/", post(bodyOf(2 * MAX_BODY_BYTES + 1)))).status).toBe(413);
+
+        const smaller = bodyRoute({ maxBytes: 16 });
+        expect((await smaller.app.request("/", post(bodyOf(16)))).status).toBe(200);
+        expect((await smaller.app.request("/", post(bodyOf(17)))).status).toBe(413);
+    });
+
+    test("the limit counts bytes, not characters", async () => {
+        const route = bodyRoute({ maxBytes: 16 });
+        // 13 characters, and 18 bytes in UTF-8.
+        const response = await route.app.request("/", post(JSON.stringify({ a: "é".repeat(5) })));
+        expect(response.status).toBe(413);
+    });
+
+    test("an optional route reads a blank body as `{}`, and a body that is not JSON is 400 `invalid_json`", async () => {
+        const route = bodyRoute({ optional: true });
+        expect(await (await route.app.request("/", post("  \n"))).json()).toEqual({ bytes: 0 });
+        expect((await errorBody(await route.app.request("/", post("{ not json")))).error).toBe("invalid_json");
+    });
+
+    test("a body whose read fails is 400 `invalid_json`", async () => {
+        const route = bodyRoute();
+        const failing = new ReadableStream<Uint8Array>({
+            pull(controller) {
+                controller.error(new Error("the client went away"));
+            },
+        });
+
+        const response = await route.app.request("/", post(failing));
+
+        expect(response.status).toBe(400);
+        expect((await errorBody(response)).error).toBe("invalid_json");
+    });
+
+    test("over a real listener, a chunked body and a `Content-Length` body above the limit get the JSON 413, and a body at the limit gets 200", async () => {
+        const route = bodyRoute();
+        const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: route.app.fetch });
+        const url = `http://127.0.0.1:${present(server.port, "the port of the test server")}/`;
+        const outcome = (init: RequestInit): Promise<string> =>
+            fetch(url, init).then(
+                async (response) => `${response.status} ${await response.text()}`,
+                (cause: unknown) => `failed: ${describeCause(cause)}`,
+            );
+        try {
+            expect(await outcome(post(chunkedBody().stream))).toBe(
+                `413 ${JSON.stringify({ error: "body_too_large", message: `The body is larger than ${MAX_BODY_BYTES} bytes.` })}`,
+            );
+            // A body with a `Content-Length` above the limit is refused before its read, and the server still serves.
+            expect(await outcome(post(bodyOf(MAX_BODY_BYTES + 1)))).toBe(
+                `413 ${JSON.stringify({ error: "body_too_large", message: `The body is larger than ${MAX_BODY_BYTES} bytes.` })}`,
+            );
+            expect(await outcome(post(bodyOf(MAX_BODY_BYTES)))).toBe(`200 ${JSON.stringify({ bytes: MAX_BODY_BYTES - '{"a":""}'.length })}`);
+            expect(route.reads()).toBe(1);
+        } finally {
+            await server.stop(true);
+        }
     });
 });
 
