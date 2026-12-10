@@ -150,6 +150,16 @@ const openFolderBody = z.discriminatedUnion("target", [
 const ABSENT_STAT_CODES: ReadonlySet<string> = new Set(["ENOENT", "ENOTDIR", "ELOOP"]);
 
 /**
+ * The 409 `conflict` of a change to `setting` while a boot runs, or `null` when no boot runs. A boot reads a setting at
+ * one of its steps, thus a change during the boot would not reach the boot, or would split it. A boot can start during
+ * an await, thus a route reads this after its own awaits, just before the write.
+ */
+function bootConflict(c: Context, boot: Pick<ServerBoot<unknown>, "state">, setting: string): Response | null {
+    if (boot.state().phase !== "starting") return null;
+    return apiError(c, "conflict", `${setting} cannot change while the server boots. Try again when the boot ends.`);
+}
+
+/**
  * The routes of the machine (draft 2.1 and 2.6) that are not the package store: the signed-in account, the
  * models and the efforts of the agents, the models of the connection, the server keys of the config, the sandbox
  * readiness of the machine (`GET /sandbox`), and the open of a known folder in the file manager (`POST /open-directory`).
@@ -206,6 +216,8 @@ export function machineRoutes(
                 fieldErrors: { model: ["not served"] },
             });
         }
+        const booting = bootConflict(c, boot, "The model of an agent");
+        if (booting !== null) return booting;
         // The config is the durable truth, thus a failed write stops before a runtime change that it would disagree with.
         return writeAgentSelection(role, selection).match(
             () => {
@@ -242,14 +254,13 @@ export function machineRoutes(
                 return apiError(c, "validation_error", host.error.reason, { formErrors: [], fieldErrors: { embedding: [host.error.reason] } });
             }
         }
-        // A setup step that runs, and a boot that runs, use the engine and the Postgres settings: a change under either
-        // one would split it. The boot reads the engine selection one time, thus a change would start the engine that the
-        // person turned off.
-        if (body.value.runtime !== undefined || body.value.postgres !== undefined) {
-            if (setup.busy()) return apiError(c, "conflict", "A setup step runs: an engine selection or a Postgres job. Wait for its end.");
-            if (boot.state().phase === "starting") {
-                return apiError(c, "conflict", "The server boots: it reads the engine and the Postgres settings. Try again when the boot ends.");
-            }
+        // A setup step that runs uses the engine and the Postgres settings: a change under it would split it. The boot reads
+        // the engine selection one time, thus a change would start the engine that the person turned off.
+        const stack = body.value.runtime !== undefined || body.value.postgres !== undefined;
+        if (stack && setup.busy()) return apiError(c, "conflict", "A setup step runs: an engine selection or a Postgres job. Wait for its end.");
+        if (stack || body.value.embedding !== undefined) {
+            const booting = bootConflict(c, boot, "The engine, the Postgres, and the embedding settings");
+            if (booting !== null) return booting;
         }
         const embedding = body.value.embedding;
         if (embedding?.mode === "api-key" && embedding.apiKey === undefined && readConfig().embedding.apiKey === undefined) {

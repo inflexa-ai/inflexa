@@ -35,7 +35,7 @@ const realFetch = globalThis.fetch;
 let server: TestServer;
 
 beforeEach(() => {
-    // The settings route refuses a Postgres change while the server boots, thus the server waits for its setup.
+    // The settings route refuses a Postgres or an embedding change while the server boots, thus the server waits for its setup.
     const startedAt = new Date().toISOString();
     const waiting = heldBoot({ version: "0.0.0-test", apiVersion: API_VERSION, startedAt, phase: "setup_required", missing: ["embedding"], postgresJob: null });
     server = startTestServer({ boot: waiting.boot });
@@ -513,7 +513,7 @@ describe("ConfigApp save (rendered, real keyboard bus)", () => {
             setup.mockInput.pressKey("s");
             await settle(setup);
 
-            expect(frame(setup)).toContain("Failed to save: The server boots");
+            expect(frame(setup)).toContain("Failed to save: The engine, the Postgres");
             expect(existsSync(env.configPath)).toBe(false);
         } finally {
             setup.renderer.destroy();

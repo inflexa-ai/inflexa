@@ -284,7 +284,8 @@ export function customizationRoutes(service: CustomizationService): Hono<ServerE
         );
     });
 
-    // The fields apply in a fixed order: `enabled`, then `description` and `prompt`, then `attach`, then `detach`. A body with no field reads the agent.
+    // Each field passes its checks before the first write, thus a refused field changes nothing. The writes apply in a fixed
+    // order: `enabled`, then `description` and `prompt`, then `attach`, then `detach`. A body with no field reads the agent.
     routes.patch("/catalog/agents/:id", async (c) => {
         const id = c.req.param("id");
         const body = await readBody(c, patchAgentBody, { maxBytes: FILE_BODY_MAX_BYTES });
@@ -302,11 +303,8 @@ export function customizationRoutes(service: CustomizationService): Hono<ServerE
                     `The built-in agent "${id}" is read-only. \`inflexa agent clone ${id} <new-id>\` makes a copy that you can edit.`,
                 );
         }
-        let result = enabled === undefined ? service.showAgent(id) : service.setAgentEnabled(id, enabled);
-        if (edits) result = result.andThen(() => service.editAgent(id, { description, prompt, promptPath, analysis }));
-        if (attach !== undefined) result = result.andThen(() => service.attach(id, attach.kind, attach.name));
-        if (detach !== undefined) result = result.andThen(() => service.detach(id, detach.kind, detach.name));
-        return (await result).match(
+        const edit = edits ? { description, prompt, promptPath, analysis } : undefined;
+        return (await service.patchAgent(id, { enabled, edit, attach, detach })).match(
             (agent) => c.json(agent satisfies AgentDetail),
             (e) => customizationError(c, e),
         );
