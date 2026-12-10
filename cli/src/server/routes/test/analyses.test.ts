@@ -27,7 +27,7 @@ import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
 import { idleAppDeps, idleBoot } from "../../../test_support/server.ts";
 import { buildApp } from "../../app.ts";
 import type { ServerBoot } from "../../boot.ts";
-import type { PoolRuntime, ServerEnv } from "../../http.ts";
+import { MAX_BODY_BYTES, type PoolRuntime, type ServerEnv } from "../../http.ts";
 import {
     analysisCollectionRoutes,
     analysisRoutes,
@@ -89,6 +89,11 @@ const LIST_DEFAULT: AnalysisListOpts<PoolRuntime> = {
     liveWork: () => errAsync(unusedRead),
     pendingAsks: () => Promise.reject(new Error("the test did not expect this read")),
 };
+
+/** 14 000 paths under `dir`. Each file name alone has 97 bytes, thus the JSON of the set is above 1 MiB for each `dir`. */
+function largeInputSet(dir: string): string[] {
+    return Array.from({ length: 14_000 }, (_, i) => join(dir, `sample-${String(i).padStart(5, "0")}-${"x".repeat(80)}.csv`));
+}
 
 function appWith(
     boot: ServerBoot<PoolRuntime>,
@@ -539,6 +544,18 @@ describe("POST /api/v1/analyses", () => {
         expect(list.total).toBe(0);
     });
 
+    test("an input set above the default body limit reaches the route: each missing input is named", async () => {
+        const dir = tmp();
+        const inputs = largeInputSet(dir);
+        const body = { name: "x", folder: dir, inputs };
+        expect(Buffer.byteLength(JSON.stringify(body))).toBeGreaterThan(MAX_BODY_BYTES);
+
+        const response = await appWith(idleBoot()).request("/api/v1/analyses", json("POST", body));
+
+        expect(response.status).toBe(400);
+        expect((await errorBody(response)).details).toEqual({ missing: inputs });
+    });
+
     test("a blank name is a 400, and an unknown project is a 404", async () => {
         const blank = await appWith(idleBoot()).request("/api/v1/analyses", json("POST", { name: "  ", folder: tmp() }));
         expect(blank.status).toBe(400);
@@ -874,6 +891,28 @@ describe("the inputs of an analysis", () => {
         const missing = await app.request(`/api/v1/analyses/${a.id}/inputs`, json("POST", { paths: [join(dir, "gone.csv")] }));
         expect(missing.status).toBe(400);
         expect((await errorBody(missing)).details).toEqual({ missing: [join(dir, "gone.csv")] });
+    });
+
+    test("scenario: a large input set — each route of an analysis that takes a list of input paths reads a body above the default limit", async () => {
+        const dir = tmp();
+        const a = await seedAnalysis(dir);
+        const app = appWith(idleBoot());
+        const paths = largeInputSet(dir);
+        expect(Buffer.byteLength(JSON.stringify({ paths }))).toBeGreaterThan(MAX_BODY_BYTES);
+
+        const send = (method: "POST" | "PUT", path: string, body: unknown): Promise<Response> => Promise.resolve(app.request(path, json(method, body)));
+
+        // An add and a replacement name each missing path, thus the answer holds the whole set that the route read.
+        for (const method of ["POST", "PUT"] as const) {
+            const response = await send(method, `/api/v1/analyses/${a.id}/inputs`, { paths });
+            expect(response.status).toBe(400);
+            expect((await errorBody(response)).details).toEqual({ missing: paths });
+        }
+        const removed = await send("POST", `/api/v1/analyses/${a.id}/inputs/remove`, { paths });
+        expect(removed.status).toBe(200);
+        expect(z.object({ notInputs: z.array(z.string()) }).parse(await jsonBody(removed)).notInputs).toHaveLength(paths.length);
+        expect((await send("POST", `/api/v1/analyses/${a.id}/inputs/link-probe`, { paths })).status).toBe(200);
+        expect((await send("POST", "/api/v1/analyses/link-probe", { folder: dir, paths })).status).toBe(200);
     });
 
     test("the link probe of an analysis warns for a source that refuses a hardlink, and an add names the same warning", async () => {

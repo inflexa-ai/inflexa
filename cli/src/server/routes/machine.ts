@@ -156,7 +156,7 @@ const ABSENT_STAT_CODES: ReadonlySet<string> = new Set(["ENOENT", "ENOTDIR", "EL
  * None of them needs the runtime: a model switch with no runtime applies at the next boot.
  */
 export function machineRoutes(
-    boot: Pick<ServerBoot<unknown>, "start">,
+    boot: Pick<ServerBoot<unknown>, "start" | "state">,
     setup: Pick<SetupService, "busy">,
     opts: MachineRouteOpts = DEFAULT_MACHINE_ROUTE_OPTS,
 ): Hono<ServerEnv> {
@@ -234,7 +234,7 @@ export function machineRoutes(
         if (body.isErr()) return body.error;
         // The boot that the save starts sends the api key to this host, thus the host obeys the host check of the listing.
         // The save sends no request, thus a name that does not resolve now passes, and the boot probe reports it. The lookup
-        // comes before the busy check, because a setup step can start during it.
+        // comes before the busy check and the phase check, because a setup step or a boot can start during it.
         const apiKeyBase = body.value.embedding?.mode === "api-key" ? body.value.embedding.baseURL : undefined;
         if (apiKeyBase !== undefined) {
             const host = await opts.checkHost(apiKeyBase);
@@ -242,9 +242,14 @@ export function machineRoutes(
                 return apiError(c, "validation_error", host.error.reason, { formErrors: [], fieldErrors: { embedding: [host.error.reason] } });
             }
         }
-        // A setup step that runs uses the engine and the Postgres settings: a change under it would split the step.
-        if ((body.value.runtime !== undefined || body.value.postgres !== undefined) && setup.busy()) {
-            return apiError(c, "conflict", "A setup step runs: an engine selection or a Postgres job. Wait for its end.");
+        // A setup step that runs, and a boot that runs, use the engine and the Postgres settings: a change under either
+        // one would split it. The boot reads the engine selection one time, thus a change would start the engine that the
+        // person turned off.
+        if (body.value.runtime !== undefined || body.value.postgres !== undefined) {
+            if (setup.busy()) return apiError(c, "conflict", "A setup step runs: an engine selection or a Postgres job. Wait for its end.");
+            if (boot.state().phase === "starting") {
+                return apiError(c, "conflict", "The server boots: it reads the engine and the Postgres settings. Try again when the boot ends.");
+            }
         }
         const embedding = body.value.embedding;
         if (embedding?.mode === "api-key" && embedding.apiKey === undefined && readConfig().embedding.apiKey === undefined) {

@@ -43,9 +43,17 @@ import {
 } from "../../api/customization.ts";
 import type { ApiError, ApiErrorCode } from "../../api/common.ts";
 import { mcpServerEntrySchema } from "../../lib/config.ts";
-import { customizationErrorMessage, type CustomizationError, type CustomizationService, type ImportOptions } from "../../modules/customization/service.ts";
+import {
+    customizationErrorMessage,
+    PROMPT_FILE_LIMIT,
+    SKILL_FILE_LIMIT,
+    type CustomizationError,
+    type CustomizationService,
+    type ImportOptions,
+} from "../../modules/customization/service.ts";
+import { MAX_TEMPLATE_FILE_BYTES } from "../../modules/customization/template_files.ts";
 import { getLogger } from "../../lib/log.ts";
-import { apiError, holdConnection, internalError, readBody, sseResponse, type ServerEnv } from "../http.ts";
+import { apiError, holdConnection, internalError, MAX_BODY_BYTES, readBody, sseResponse, type ServerEnv } from "../http.ts";
 
 const attachmentChangeSchema = z.object({ kind: z.enum(ATTACHMENT_KINDS), name: z.string().min(1) });
 
@@ -64,6 +72,11 @@ const cloneAgentBody = z.object({ newId: z.string(), description: z.string().tri
 const importOptions = { analysis: z.string().min(1).optional(), replace: z.boolean().optional() };
 const importBody = z.object({ path: z.string().min(1), ...importOptions });
 const importAgentBody = z.object({ path: z.string().min(1), role: z.string().optional(), ...importOptions });
+/**
+ * The body limit of a route that carries the content of a file. JSON writes one byte of a string as at most six bytes
+ * (`\u0000`), thus a file at the limit of the store reaches the store, which gives its own size error.
+ */
+const FILE_BODY_MAX_BYTES = 6 * Math.max(PROMPT_FILE_LIMIT, SKILL_FILE_LIMIT, MAX_TEMPLATE_FILE_BYTES) + MAX_BODY_BYTES;
 const putAgentFileBody = z.object({ content: z.string() });
 const putSkillFileBody = z.object({ path: z.string().min(1), content: z.string() });
 const putTemplateFileBody = z.object({ path: z.string().min(1), content: z.string() });
@@ -263,7 +276,7 @@ export function customizationRoutes(service: CustomizationService): Hono<ServerE
 
     // The whole file of a custom agent. A new id makes the file, and a file that does not resolve stays a draft.
     routes.put("/catalog/agents/:id/file", async (c) => {
-        const body = await readBody(c, putAgentFileBody);
+        const body = await readBody(c, putAgentFileBody, { maxBytes: FILE_BODY_MAX_BYTES });
         if (body.isErr()) return body.error;
         return (await service.writeAgentFile(c.req.param("id"), body.value.content)).match(
             (agent) => c.json(agent satisfies AgentDetail),
@@ -274,7 +287,7 @@ export function customizationRoutes(service: CustomizationService): Hono<ServerE
     // The fields apply in a fixed order: `enabled`, then `description` and `prompt`, then `attach`, then `detach`. A body with no field reads the agent.
     routes.patch("/catalog/agents/:id", async (c) => {
         const id = c.req.param("id");
-        const body = await readBody(c, patchAgentBody);
+        const body = await readBody(c, patchAgentBody, { maxBytes: FILE_BODY_MAX_BYTES });
         if (body.isErr()) return body.error;
         const { enabled, attach, detach, description, prompt, promptPath, analysis } = body.value;
         if (prompt !== undefined && promptPath !== undefined) return apiError(c, "validation_error", "Give a prompt or a prompt file, not both.");
@@ -356,7 +369,7 @@ export function customizationRoutes(service: CustomizationService): Hono<ServerE
 
     // A `SKILL.md` for a name that no skill has makes a new custom skill.
     routes.put("/skills/:name/file", async (c) => {
-        const body = await readBody(c, putSkillFileBody);
+        const body = await readBody(c, putSkillFileBody, { maxBytes: FILE_BODY_MAX_BYTES });
         if (body.isErr()) return body.error;
         return (await service.writeSkillFile(c.req.param("name"), body.value.path, body.value.content)).match(
             (file) => c.json(file satisfies SkillFileView),
@@ -461,7 +474,7 @@ export function customizationRoutes(service: CustomizationService): Hono<ServerE
     });
 
     routes.put("/templates/:id/file", async (c) => {
-        const body = await readBody(c, putTemplateFileBody);
+        const body = await readBody(c, putTemplateFileBody, { maxBytes: FILE_BODY_MAX_BYTES });
         if (body.isErr()) return body.error;
         return (await service.writeTemplateFile(c.req.param("id"), body.value.path, body.value.content)).match(
             (file) => c.json(file satisfies TemplateFileView),

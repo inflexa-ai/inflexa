@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 
 import { customizationFixture, writeAgentFile, writeSkill, type CustomizationFixture } from "../../../test_support/customization.ts";
 import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
-import { createCustomizationService } from "../../../modules/customization/service.ts";
+import { createCustomizationService, PROMPT_FILE_LIMIT, SKILL_FILE_LIMIT } from "../../../modules/customization/service.ts";
 import { customizationRoutes } from "../customization.ts";
 
 // The routes alone, with no app and no bearer check: `app.test.ts` covers those. Each test has its own directories
@@ -346,6 +346,59 @@ describe("the file routes of agents and skills", () => {
         const removed = await send("DELETE", "/skills/lab-protocols");
         expect(await jsonBody(removed)).toEqual({ deleted: true });
         expect((await send("GET", "/skills/lab-protocols")).status).toBe(404);
+    });
+
+    // JSON writes each control character as six bytes, thus each body below is above the default body limit.
+    test("scenario: a file at the limit of the store — an agent file and an agent prompt of control characters at the limit are saved", async () => {
+        const content = "\u0001".repeat(PROMPT_FILE_LIMIT);
+
+        const file = await send("PUT", "/catalog/agents/plate-runner/file", { content });
+        expect(file.status).toBe(200);
+        expect(await jsonBody(await send("GET", "/catalog/agents/plate-runner/file"))).toMatchObject({ content });
+
+        const path = writeAgentFile(fixture, "mine", "---\nname: mine\ndescription: Mine.\n---\nThe prompt.\n");
+        // The edit writes the frontmatter, a blank line, the prompt, and a line end. The prompt fills the rest of the limit.
+        const frame = "---\nname: mine\ndescription: Mine.\n---\n\n\n";
+        const prompt = "\u0001".repeat(PROMPT_FILE_LIMIT - frame.length);
+        const patch = await send("PATCH", "/catalog/agents/mine", { prompt });
+        expect(patch.status).toBe(200);
+        expect(Buffer.byteLength(readFileSync(path, "utf8"))).toBe(PROMPT_FILE_LIMIT);
+    });
+
+    test("scenario: an inline prompt that makes the agent file larger than its limit is 400, and the agent keeps its prompt", async () => {
+        const path = writeAgentFile(fixture, "mine", "---\nname: mine\ndescription: Mine.\n---\nThe prompt.\n");
+
+        // With the frontmatter, the file is above the limit, and the prompt alone is not.
+        const response = await send("PATCH", "/catalog/agents/mine", { prompt: "x".repeat(PROMPT_FILE_LIMIT - 8) });
+
+        expect(response.status).toBe(400);
+        expect(await errorBody(response)).toEqual({
+            error: "validation_error",
+            message: `The file of the agent "mine" must be at most ${String(PROMPT_FILE_LIMIT)} bytes.`,
+        });
+        expect(readFileSync(path, "utf8")).toContain("The prompt.");
+    });
+
+    test("an edit of the description alone keeps an agent file above the limit", async () => {
+        const prompt = "x".repeat(PROMPT_FILE_LIMIT);
+        const path = writeAgentFile(fixture, "mine", `---\nname: mine\ndescription: Mine.\n---\n\n${prompt}\n`);
+
+        const response = await send("PATCH", "/catalog/agents/mine", { description: "Lipids." });
+
+        expect(response.status).toBe(200);
+        expect(readFileSync(path, "utf8")).toContain("description: Lipids.");
+        expect(readFileSync(path, "utf8")).toContain(prompt);
+    });
+
+    test("scenario: a file at the limit of the store — a skill file of control characters at the limit is saved", async () => {
+        writeSkill(fixture.userSkillsDir, "lab-protocols");
+        const content = "\u0001".repeat(SKILL_FILE_LIMIT);
+
+        const put = await send("PUT", "/skills/lab-protocols/file", { path: "references/raw.txt", content });
+
+        expect(put.status).toBe(200);
+        const read = await send("GET", "/skills/lab-protocols/file?path=references%2Fraw.txt");
+        expect(await jsonBody(read)).toEqual({ skill: "lab-protocols", path: "references/raw.txt", content });
     });
 
     test("a write to a built-in skill is 403, and a path that leaves the skill is 400", async () => {

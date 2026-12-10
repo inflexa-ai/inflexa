@@ -1,17 +1,18 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { testRender } from "@opentui/solid";
 import { z } from "zod";
 
 import type { ServerSettings } from "../../api/machine.ts";
+import { API_VERSION } from "../../api/server.ts";
 import type { ClientOpts } from "../../client/api.ts";
 import { fetchSettings } from "../../client/machine.ts";
 import { env } from "../../lib/env.ts";
 import { unknownRecordSchema } from "../../lib/json_record.ts";
 import { fakeFetch, fetchInputUrl, respondWith } from "../../test_support/fake_fetch.ts";
-import { startTestServer, type TestServer } from "../../test_support/server.ts";
+import { heldBoot, idleBoot, startTestServer, type TestServer } from "../../test_support/server.ts";
 import { ConfigApp } from "../app_config.tsx";
 import { dialogClear, dialogIsOpen } from "../components/dialog/dialog_host.tsx";
 import { present } from "../../lib/present.ts";
@@ -34,7 +35,10 @@ const realFetch = globalThis.fetch;
 let server: TestServer;
 
 beforeEach(() => {
-    server = startTestServer();
+    // The settings route refuses a Postgres change while the server boots, thus the server waits for its setup.
+    const startedAt = new Date().toISOString();
+    const waiting = heldBoot({ version: "0.0.0-test", apiVersion: API_VERSION, startedAt, phase: "setup_required", missing: ["embedding"], postgresJob: null });
+    server = startTestServer({ boot: waiting.boot });
 });
 
 afterEach(async () => {
@@ -491,6 +495,26 @@ describe("ConfigApp save (rendered, real keyboard bus)", () => {
             expect(patchBodies).toHaveLength(1);
             const sent: unknown = parsedJson(patchBodies[0] ?? "", z.json());
             expect(sent).toStrictEqual({ runtime: "docker" });
+        } finally {
+            setup.renderer.destroy();
+        }
+    });
+
+    test("while the server boots, a runtime change is refused: the screen gives the reason, and no config is written", async () => {
+        await server.stop();
+        server = startTestServer({ boot: idleBoot() });
+        const setup = await testRender(await configNode(), { width: 100, height: 44 });
+        try {
+            await settle(setup);
+            setup.mockInput.pressArrow("down"); // telemetry → theme
+            setup.mockInput.pressArrow("down"); // theme → container runtime
+            setup.mockInput.pressArrow("right"); // the next runtime
+            await settle(setup);
+            setup.mockInput.pressKey("s");
+            await settle(setup);
+
+            expect(frame(setup)).toContain("Failed to save: The server boots");
+            expect(existsSync(env.configPath)).toBe(false);
         } finally {
             setup.renderer.destroy();
         }
