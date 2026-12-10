@@ -238,17 +238,19 @@ be accessibility-checked with the SAME `count_tokens` request the list uses when
 answered the listing — a definite `not_found_error` is rejected with a warning that keeps Auto, an
 inconclusive check persists — and SHALL be accepted unchecked when the listing itself was
 unavailable, since that check can then only time out into the same persist. DECLINING the prompt —
-blank, or cancelled — SHALL keep Auto and let setup finish successfully: this step is appended to
+blank, or cancelled — SHALL accept Auto and let setup finish successfully: this step is appended to
 work that has already succeeded and SHALL never fail the command. A non-TTY skips it entirely
 (Auto semantics).
-Accepting Auto SHALL write nothing (the default stays adaptive `model: null` resolution).
+Accepting Auto SHALL save Auto (`null`, `agent-model-selection`) for each agent with no choice, and SHALL keep each
+saved model: a person who runs the setup again for a different setting keeps the models. A rejected id, a skipped step,
+and a proxy with no client key SHALL do the same. A failed save SHALL only warn in an interactive run, and it SHALL fail a batch run, thus the setup step `models` is complete after a cliproxy setup.
 Explicitly choosing a model SHALL persist it to `models.agents.<agent>` for BOTH user-facing
 agents (a deliberate pin). The flow SHALL contain no hardcoded model ids, with ONE declared
 exception: the provider-conventional default table above, which exists solely as a pre-fill for
 direct setups whose endpoint serves no listing, is confirmed by the user and validated before any
 write, and carries a comment naming its rot risk (a stale entry costs one failed validation and
 one edit at setup — never a persisted broken config). Under batch resolution, setup SHALL NOT
-present the selection: without a model answer it writes nothing (Auto semantics); with one, the
+present the selection: without a model answer it accepts Auto; with one, the
 id persists to BOTH agents without any prompt, checked via the accessibility route when the
 provisioned proxy answers — only a definite not-found fails the run; an inconclusive check
 proceeds, because the accessibility check is opportunistic (a pre-staged proxy has no credential
@@ -291,8 +293,8 @@ applies to the direct-endpoint validation above.
 #### Scenario: Accepting Auto keeps the default adaptive
 
 - **WHEN** the user accepts the preselected Auto row (labeled with the elected model)
-- **THEN** no model key is written to config and later launches keep electing the default from
-  the live list
+- **THEN** each agent with no choice gets the saved choice Auto, each saved model stays, and later launches elect the
+  model of an Auto agent from the live list
 
 #### Scenario: An explicit setup pick pins both agents
 
@@ -310,7 +312,7 @@ applies to the direct-endpoint validation above.
 - **WHEN** interactive cliproxy setup reaches the default-model step but the proxy listing is
   unavailable (or nothing it lists is servable)
 - **THEN** setup states which of the two happened and offers a free-text model-id prompt with Auto
-  as the blank default; leaving it blank keeps the adaptive default, entering an id the account can
+  as the blank default; leaving it blank saves Auto for each agent with no choice, entering an id the account can
   serve pins both agents, and a definite `not_found_error` id is rejected with a warning that keeps
   Auto
 
@@ -323,14 +325,13 @@ applies to the direct-endpoint validation above.
 #### Scenario: Declining the manual-entry prompt still completes setup
 
 - **WHEN** the user cancels the manual-entry prompt instead of typing an id
-- **THEN** nothing is written, the default stays adaptive Auto, and setup finishes successfully —
+- **THEN** each agent with no choice gets Auto, and setup finishes successfully —
   an optional step never fails a setup whose real work has already succeeded
 
 #### Scenario: Batch cliproxy without a model answer stays adaptive
 
 - **WHEN** `setup --yes` runs in cliproxy mode with no model answer
-- **THEN** no model prompt is shown, nothing is written to `models.agents`, and the default
-  remains adaptive
+- **THEN** no model prompt is shown, each agent with no choice gets Auto, and each saved model stays
 
 #### Scenario: Batch direct without a model answer fails upfront
 
@@ -702,7 +703,7 @@ Both arms of `models.connection` MUST accept optional `requestTimeoutMs` and `ma
 
 ### Requirement: A client writes a direct connection through the server
 
-`PUT /api/v1/setup/connection` MUST write a direct connection: `provider`, `baseURL`, `protocol?`, `model`, and a `credential` that is a key (`{ kind: "key", key, scheme? }`) or a helper command (`{ kind: "command", command, scheme, format?, ttlMs? }`). The server MUST probe the credential and the model first, and MUST write nothing when a probe does not pass. The key MUST go only into the credential store. A write on the endpoint of the saved connection (the same provider, the same base URL with no trailing slash, and the same protocol, where an absent protocol is the implied one) MUST keep the fields of the connection that it does not set and the pin of each agent, and the model MUST pin only an agent with no pin. A write on a new endpoint MUST pin each agent to the model. A write that succeeds MUST start a boot attempt, or, in `ready`, a restart when the saved `models` block changed or an earlier change did not reach the runtime. The helper command of a write MUST stop after 60 s, and the limit MUST cover the reads of its output. The store MUST keep the endpoint with the key, and a runtime MUST read the stored key only when it names the endpoint of its boot, because the store holds one key. A key or a minted token that an HTTP header cannot carry MUST be refused before the first request, with no text of it in an answer or a log.
+`PUT /api/v1/setup/connection` MUST write a direct connection: `provider`, `baseURL`, `protocol?`, `model?`, and a `credential` that is a key (`{ kind: "key", key, scheme? }`) or a helper command (`{ kind: "command", command, scheme, format?, ttlMs? }`). The server MUST probe the credential and the model first, and MUST write nothing when a probe does not pass. With no `model`, a listing of the endpoint that gives models passes, when a ping of the first listed model proves the credential. The ping is necessary because some endpoints list their models for any key. Only a ping that passes proves it. A ping that gets a 401 or no answer, also after the client went away, MUST refuse the write. Each other answer proves nothing, also a 403, which can refuse only that model, and an answer that the model does not exist, which can come before the read of the credential. Then, and when the endpoint gives no such listing, the answer MUST be 400 `validation_error` with a field error on `model`, thus the client asks for a model, whose own ping decides. The key MUST go only into the credential store. A write on the endpoint of the saved connection (the same provider, the same base URL with no trailing slash, and the same protocol, where an absent protocol is the implied one) MUST keep the fields of the connection that it does not set and the pin of each agent, and the model MUST pin only an agent with no pin. A write on a new endpoint MUST pin each agent to the model, or with no `model` MUST drop the choice of each agent. The setup step `models` is then missing (`server-setup`), but not when `harness.model` gives each agent its choice: that setting holds for each connection, and no route writes it. A write that succeeds MUST start a boot attempt, or, in `ready`, a restart when the saved `models` block changed or an earlier change did not reach the runtime. The helper command of a write MUST stop after 60 s, and the limit MUST cover the reads of its output. The store MUST keep the endpoint with the key, and a runtime MUST read the stored key only when it names the endpoint of its boot, because the store holds one key. A key or a minted token that an HTTP header cannot carry MUST be refused before the first request, with no text of it in an answer or a log.
 
 #### Scenario: A key is stored after the probes pass
 
@@ -798,9 +799,45 @@ Both arms of `models.connection` MUST accept optional `requestTimeoutMs` and `ma
 - **WHEN** a client stores a key through the route
 - **THEN** the key is in no answer, no log line, and no field of `config.json`
 
+#### Scenario: A write with no model waits for the choice of the models
+
+- **GIVEN** a server in `setup_required` with a direct connection that pins each agent, and a different endpoint that lists its models
+- **WHEN** a client sends `PUT /api/v1/setup/connection` for that endpoint with no `model`
+- **THEN** the server saves the connection, `models.agents` holds no choice, and the boot attempt ends in `setup_required` with `models` in `missing`
+
+#### Scenario: A write with no model on the same endpoint keeps the choices
+
+- **GIVEN** a direct connection that pins each agent
+- **WHEN** a client writes a new key for the same endpoint with no `model`
+- **THEN** each agent keeps its model
+
+#### Scenario: An endpoint with no listing asks for a model
+
+- **GIVEN** an endpoint that answers the listing with 404, or with no models
+- **WHEN** a client sends `PUT /api/v1/setup/connection` with no `model`
+- **THEN** the server answers 400 `validation_error` whose `fieldErrors` names `model`, and writes nothing
+
+#### Scenario: A write with no model keeps `harness.model`
+
+- **GIVEN** a config with `harness.model`, and no choice of an agent
+- **WHEN** a client writes a direct connection to a new endpoint with no `model`
+- **THEN** `models` is not missing, and each agent runs `harness.model`
+
+#### Scenario: A message that proves nothing asks for a model
+
+- **GIVEN** an endpoint that lists its models, and answers the message with 403, 500, 529, or a 404 that does not know the model
+- **WHEN** a client sends `PUT /api/v1/setup/connection` with no `model`
+- **THEN** the server answers 400 `validation_error` whose `fieldErrors` names `model`, and writes nothing
+
+#### Scenario: A public listing does not prove a key
+
+- **GIVEN** an endpoint that lists its models for any key, and refuses a message with a bad key
+- **WHEN** a client sends `PUT /api/v1/setup/connection` with a bad key and no `model`
+- **THEN** the server answers 400 `validation_error` with the refusal of the credential, and writes nothing
+
 ### Requirement: A client signs in to a provider through the server
 
-`POST /api/v1/setup/connection/sign-in` with `{ provider: "claude" | "openai" }` MUST start the CLIProxyAPI login of that provider. The SSE answer MUST give `authorize` with the authorization URL and the callback URL first, then `signed_in` or `failed`. A login that succeeds MUST record the cliproxy connection with the provider of the account, and start a boot attempt, or, in `ready`, a restart when the saved `models` block changed or an earlier change did not reach the runtime. The `signed_in` frame MUST say if a restart runs. One connection change MUST run at a time.
+`POST /api/v1/setup/connection/sign-in` with `{ provider: "claude" | "openai" }` MUST start the CLIProxyAPI login of that provider. The SSE answer MUST give `authorize` with the authorization URL and the callback URL first, then `signed_in` or `failed`. A login that succeeds MUST record the cliproxy connection with the provider of the account, and start a boot attempt, or, in `ready`, a restart when the saved `models` block changed or an earlier change did not reach the runtime. A sign-in to a different provider than the saved one MUST drop each model id of `models.agents`, because the id names a model of the other account, and it MUST keep Auto. The `signed_in` frame MUST say if a restart runs. One connection change MUST run at a time.
 
 #### Scenario: A sign-in gives the URL, then the outcome
 
@@ -828,7 +865,13 @@ Both arms of `models.connection` MUST accept optional `requestTimeoutMs` and `ma
 
 - **GIVEN** a direct connection that pins each agent to its model
 - **WHEN** a provider sign-in succeeds
-- **THEN** `models.agents` holds no pin, and the boot elects the default model of the proxy
+- **THEN** `models.agents` holds no choice, and the setup step `models` is missing
+
+#### Scenario: A sign-in to a different provider drops the model ids
+
+- **GIVEN** a cliproxy connection with the provider `anthropic`, Auto for `conversation`, and a model id for `sandbox`
+- **WHEN** a sign-in for `openai` succeeds
+- **THEN** `conversation` keeps Auto, `sandbox` has no choice, and the setup step `models` is missing
 
 #### Scenario: A second change waits for no one
 

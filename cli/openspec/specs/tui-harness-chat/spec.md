@@ -25,6 +25,7 @@ A server in the phase `setup_required` MUST NOT show a failed boot. The boot sto
 - `engine`: a select dialog of the engines of `GET /api/v1/setup`, with the state of each. A choice sends `PUT /api/v1/setup/engine`. A refusal shows its message and offers the step again.
 - `postgres`: a confirm dialog for the default database settings. The confirm sends `POST /api/v1/setup/postgres` with no field. While the job runs, the boot animation renders, and the header shows the step of the job. A failed job offers the step again with its message.
 - `connection`: the `sign_in` recovery.
+- `models`: the model picker for the first agent with no saved choice, with the rows of `agent-model-selection`. A save sends `PUT /api/v1/agents/:role`, and the TUI then offers the next agent with no choice. The server starts the boot after the last choice, thus the TUI MUST send no boot request.
 - `embedding`: a confirm dialog for the built-in local model. The confirm sends `PATCH /api/v1/settings` with the mode `local` and the path of the built-in model.
 
 After each step the TUI follows the boot of the server. The header MUST show `setup needed` in the phase `setup_required`. A command that needs the runtime in the setup state MUST offer the first missing step again, because "not now" closed the offer and the phase did not change. While a Postgres job runs, it MUST offer nothing and say that the database setup runs.
@@ -105,9 +106,9 @@ Ctrl+C at each boot stage MUST quit the TUI through the graceful shutdown path, 
 
 #### Scenario: A fresh machine sets up from the chat
 
-- **GIVEN** a server in `setup_required` with `engine`, `postgres`, and `connection` missing
-- **WHEN** the person opens a chat, selects Docker, confirms the default database, and signs in
-- **THEN** the TUI sends `PUT /api/v1/setup/engine`, then `POST /api/v1/setup/postgres`, then runs `inflexa up`
+- **GIVEN** a server in `setup_required` with `engine`, `postgres`, `connection`, and `models` missing
+- **WHEN** the person opens a chat, selects Docker, confirms the default database, signs in, and selects a model for each agent
+- **THEN** the TUI sends `PUT /api/v1/setup/engine`, then `POST /api/v1/setup/postgres`, then runs `inflexa up`, then sends `PUT /api/v1/agents/:role` for each agent
 - **AND** the chat reaches `ready`, and no dialog said that the boot failed
 
 #### Scenario: An engine that does not answer
@@ -121,6 +122,12 @@ Ctrl+C at each boot stage MUST quit the TUI through the graceful shutdown path, 
 - **GIVEN** a TUI that offers the engine step of a server in `setup_required`
 - **WHEN** the poll ticks and the server is still in `setup_required`
 - **THEN** the dialog stays open, and the TUI follows no new boot
+
+#### Scenario: The models step asks for each agent
+
+- **GIVEN** a server in `setup_required` with only `models` missing, and no saved choice
+- **WHEN** the person selects `Auto` for the chat agent, and then a listed model for the sandbox agent
+- **THEN** the server saves the two choices, and the TUI follows the boot
 
 ### Requirement: The TUI chat drives the shared turn engine over harness contracts
 

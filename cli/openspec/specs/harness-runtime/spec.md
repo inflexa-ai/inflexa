@@ -272,47 +272,6 @@ metadata/summary. Specific to the run engine:
 - **WHEN** a step's post-step pipeline registers its artifacts through the bus adapter
 - **THEN** the file and used-input provenance events are emitted, the result reports the registered paths with their PROV QNames as external ids and zero failures, the local `cortex_artifacts` ledger write (owned by the harness around the seam) proceeds normally, and the step completes — its step activity arriving separately from the scheduler settlement
 
-### Requirement: Local realizations for every conversation dependency
-
-The composition MUST realize the dependency surface of the conversation agent
-from deliberate local wiring. It MUST use again the shared realizations of the
-pool, the embedding, the workspace filesystem, the session tree, the bio keys,
-the authorizer, and the launcher. It MUST supply these values:
-
-- the conversation provider and model, resolved under the `conversation` role, for
-  the chat agent and its conversation sub-agents
-- the utility provider and model, resolved under the `utility` role, for the ad
-  hoc router of the harness
-- a skills path that the config can override, with the release and development
-  defaults and the pre-flight gate
-- an empty local Chrome config
-- the `run_inflexa` host tool, through the `hostTools` factory. The factory MUST give
-  the same list for each turn, thus the tools of a conversation do not change.
-
-The utility role MUST use the same configured connection and the same credential
-realization as the other roles. The CLI MUST NOT supply routing prompts,
-candidate agent ids, or selection decisions.
-
-#### Scenario: Conversation and utility deps resolve to their roles
-
-- **WHEN** the runtime composes a conversation model distinct from utility
-- **THEN** chat/sub-agent traffic uses conversation and ad hoc routing uses utility over the same configured connection
-
-#### Scenario: Report preview degrades visibly, report building does not
-
-- **WHEN** a report session previews its page under a runtime that binds no session-page publisher
-- **THEN** the result carries the page path alone, and report iteration and recording still work
-
-#### Scenario: A report preview under the server carries the URL of the page
-
-- **WHEN** a report session previews its page under the runtime of the local server
-- **THEN** the result carries the page path and the URL of the page on the local server, and report iteration and recording still work
-
-#### Scenario: The conversation agent carries the inflexa CLI host tool
-
-- **WHEN** runtime composes the conversation agent
-- **THEN** `run_inflexa` is present through `hostTools`
-
 ### Requirement: The CLI realizes the workspace-root resolver
 
 The system SHALL wire the harness's `resolveWorkspaceRoot` seam with a realization that maps an analysis id to `join(anchorPath, ".inflexa", "analyses", slug)` by reading the analysis row (slug, anchorId) and resolving the anchor's live path from the database — durable state, so a DBOS-recovered workflow on a fresh process resolves correctly. Every dep bundle that previously carried `sessionsBasePath` (sandbox client, workspace filesystem, composition, data-profile, and conversation deps in `src/modules/harness/runtime.ts`) SHALL receive this realization; no global base path remains in the wiring. The seam is `ResolveWorkspaceRoot = (resourceId: string) => Promise<string>`, and the realization SHALL derive the root off the event loop. Resolution failure for a live workflow SHALL surface per the harness seam contract (a rejected promise across DBOS step boundaries → the step fails durably). The `resolveStepDir` and `buildAgent` realizations of the sandbox-step deps SHALL await the seam, and give `Promise<string>` and `Promise<AgentDefinition>`.
@@ -656,3 +615,41 @@ Each import of a skill, a template, or an agent file MUST give the files to the 
 
 - **WHEN** `inflexa skill import` reads a skill directory with more files than the limit of the pipeline
 - **THEN** the import fails with the refusal of the pipeline, and it writes no file
+
+### Requirement: Local realizations for each conversation dependency
+
+The composition MUST realize the dependency surface of the conversation agent
+from deliberate local wiring. It MUST use again the shared realizations of the
+pool, the embedding, the workspace filesystem, the session tree, the bio keys,
+the authorizer, and the launcher. It MUST supply these values:
+
+- the conversation provider and model, resolved under the `conversation` role, for
+  the chat agent and its conversation sub-agents
+- a skills path that the config can override, with the release and development
+  defaults and the pre-flight gate
+- an empty local Chrome config
+- the `run_inflexa` host tool, through the `hostTools` factory. The factory MUST give
+  the same list for each turn, thus the tools of a conversation do not change.
+
+The CLI MUST NOT supply routing prompts,
+candidate agent ids, or selection decisions.
+
+#### Scenario: The conversation deps resolve to their role
+
+- **WHEN** the runtime composes a conversation model distinct from sandbox
+- **THEN** chat/sub-agent traffic uses conversation and the run engine uses sandbox over the same configured connection
+
+#### Scenario: Report preview degrades visibly, report building does not
+
+- **WHEN** a report session previews its page under a runtime that binds no session-page publisher
+- **THEN** the result carries the page path alone, and report iteration and recording still work
+
+#### Scenario: A report preview under the server carries the URL of the page
+
+- **WHEN** a report session previews its page under the runtime of the local server
+- **THEN** the result carries the page path and the URL of the page on the local server, and report iteration and recording still work
+
+#### Scenario: The conversation agent carries the inflexa CLI host tool
+
+- **WHEN** runtime composes the conversation agent
+- **THEN** `run_inflexa` is present through `hostTools`

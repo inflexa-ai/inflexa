@@ -1265,7 +1265,7 @@ When the gate succeeds, the command MUST read the discovery file. A server whose
 
 #### Scenario: A sign-in finishes the setup
 
-- **GIVEN** a server in `setup_required` with `connection` missing
+- **GIVEN** a server in `setup_required` with only `connection` missing, and a saved choice of each agent
 - **WHEN** the person runs `inflexa up` in a terminal and signs in
 - **THEN** the command sends `POST /api/v1/server/boot`, and the server boots
 
