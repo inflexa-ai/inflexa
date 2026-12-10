@@ -223,8 +223,7 @@ export function endpointRoot(baseURL: string): string {
 }
 
 /**
- * The three model roles: `conversation` (chat and its sub-agents), `sandbox`
- * (durable analysis workers), and `utility` (bounded routing/classification).
+ * The model roles: `conversation` (chat and its sub-agents) and `sandbox` (durable analysis workers).
  * Internal agents — run synthesis, post-step metadata/summary — follow `sandbox`.
  * Derived from the `models.agents` schema keys so the domain type can never drift from the config
  * surface it names.
@@ -235,14 +234,13 @@ export type AgentName = keyof NonNullable<z.infer<typeof modelsConfigSchema>["ag
  * The closed agent set as a runtime list — the source boot iterates for its per-agent resolution. The
  * `satisfies` guard rejects any element that is not a {@link AgentName}, keeping the list honest.
  */
-export const AGENT_NAMES = ["conversation", "sandbox", "utility"] as const satisfies readonly AgentName[];
+export const AGENT_NAMES = ["conversation", "sandbox"] as const satisfies readonly AgentName[];
 
 /**
  * The model role whose model an agent of a catalog role runs on. It follows the backends that the runtime wires: the
  * conversation agent, its planner and analogy agent, and the report thread take the conversation backend
  * (`runtime.ts`, the harness `createConversationAgent` and the report agent of `assembleCoreRuntime`). The step agents,
- * the run agent, and the data profiler take the sandbox backend (`run_deps.ts`, the `dataProfile` bundle). No catalog
- * role runs on `utility`.
+ * the run agent, and the data profiler take the sandbox backend (`run_deps.ts`, the `dataProfile` bundle).
  */
 export function modelRoleOf(role: AgentRole): AgentName {
     switch (role) {
@@ -293,13 +291,12 @@ export type AgentEffort = (typeof AGENT_EFFORTS)[number];
 
 /**
  * The effort of each role when `models.efforts` names none. The conversation agent talks to a person and
- * plans the analysis, thus it reasons deeper. The sandbox and utility agents do many bounded calls, where
+ * plans the analysis, thus it reasons deeper. The sandbox agents do many bounded calls, where
  * `medium` costs less for each call.
  */
 export const DEFAULT_AGENT_EFFORTS: Readonly<Record<AgentName, AgentEffort>> = {
     conversation: "high",
     sandbox: "medium",
-    utility: "medium",
 };
 
 /**

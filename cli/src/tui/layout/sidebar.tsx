@@ -862,7 +862,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
     // section reflects the switch's own authority, not a second boot-phase read.
     const modelsReady = createMemo((): boolean => {
         const c = agentModels().current;
-        return c.conversation !== "" || c.sandbox !== "" || c.utility !== "";
+        return c.conversation !== "" || c.sandbox !== "";
     });
 
     return (
@@ -1138,7 +1138,6 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                         <ConnectionLine />
                         <AgentModelLine label="chat" agent="conversation" />
                         <AgentModelLine label="sandbox" agent="sandbox" />
-                        <AgentModelLine label="utility" agent="utility" />
                     </Show>
                 </Section>
             </ScrollPane>

@@ -56,7 +56,6 @@ function testComposition(overrides: { sandbox?: string; modelProvider?: string }
         resolveWorkspaceRoot,
         conversation: { provider: makeProvider("claude-test"), model: "claude-test" },
         sandbox: { provider: makeProvider(sandboxModel), model: sandboxModel },
-        utility: { provider: makeProvider("claude-utility"), model: "claude-utility" },
         // The connection's configured provider slug (boot feeds it verbatim), shared across agents.
         modelProvider,
         // The REAL swappable holder stamped with the boot name — the same stable handles boot injects, so

@@ -105,8 +105,7 @@ function isSwappable(provider: ChatProvider): provider is SwappableChatProvider 
 // One token per discrete unit of in-flight agent work. Idle ⇔ empty. A Set keyed by a stable id makes
 // enter/leave idempotent, which is what lets DBOS recovery re-emit `run_started` for a reclaimed run
 // without double-counting it. Kinds and their tokens:
-//   chat turn      `chat-turn:<uuid>`     — bracketed in `runChatTurn`; utility
-//                                            routing called by the conversation tool settles inside it.
+//   chat turn      `chat-turn:<uuid>`     — bracketed in `runChatTurn`.
 //   analysis run   `run:<runId>`          — driven by the `prov.run_started`/`prov.run_completed` bus,
 //                                            which covers cli-launched, chat-launched (`execute_analysis`,
 //                                            outliving its turn), AND DBOS-recovered runs (re-emitted).
@@ -354,16 +353,16 @@ export function requestAgentModelChange(agent: AgentName, selection: AgentSelect
  * palette/status are boot-gated, so callers see real values).
  */
 export function currentAgentModels(): Record<AgentName, string> {
-    if (!active) return { conversation: "", sandbox: "", utility: "" };
-    const { conversation, sandbox, utility } = active.current;
-    return { conversation: conversation.model, sandbox: sandbox.model, utility: utility.model };
+    if (!active) return { conversation: "", sandbox: "" };
+    const { conversation, sandbox } = active.current;
+    return { conversation: conversation.model, sandbox: sandbox.model };
 }
 
 /** The effort each agent is CURRENTLY running, or `null` before a runtime installs. */
 export function currentAgentEfforts(): Record<AgentName, AgentEffort> | null {
     if (!active) return null;
-    const { conversation, sandbox, utility } = active.current;
-    return { conversation: conversation.effort, sandbox: sandbox.effort, utility: utility.effort };
+    const { conversation, sandbox } = active.current;
+    return { conversation: conversation.effort, sandbox: sandbox.effort };
 }
 
 /**

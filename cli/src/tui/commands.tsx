@@ -379,9 +379,7 @@ export function ThemePicker(): JSX.Element {
 
 /** Display label for an agent in notices and picker titles. */
 function agentLabel(agent: AgentName): string {
-    if (agent === "conversation") return "Chat";
-    if (agent === "sandbox") return "Sandbox";
-    return "Utility";
+    return agent === "conversation" ? "Chat" : "Sandbox";
 }
 
 /**
@@ -521,8 +519,7 @@ export function ModelPickerDialog(props: {
 }): JSX.Element {
     // A thunk so the fixed-per-mount `props.agent` read lands inside JSX (a tracked scope), satisfying
     // solid/reactivity without destructuring or a disable.
-    const title = (): string =>
-        props.agent === "conversation" ? "Switch chat model" : props.agent === "sandbox" ? "Switch sandbox model" : "Switch utility model";
+    const title = (): string => (props.agent === "conversation" ? "Switch chat model" : "Switch sandbox model");
 
     // The picker's own sub-phase. `picking` shows the list/free-text surface; a commit moves it to
     // `checking` (busy prompt) and then either persists+closes or lands on `error` (stays open, names the
@@ -1534,7 +1531,6 @@ export function modelStatusLines(): string[] {
         `connection: ${boot.connection.provider} ${GLYPHS.middot} ${boot.connection.mode} (${gloss})`,
         agentLine("chat model", "conversation"),
         agentLine("sandbox model", "sandbox"),
-        agentLine("utility model", "utility"),
     ];
 }
 
@@ -3272,13 +3268,6 @@ export const commands: Command[] = [
         description: "Choose the model runs, data profiling, and the sandbox agents use",
         category: "Provider",
         run: (ctx) => openModelPicker(ctx, "sandbox"),
-    },
-    {
-        id: "model.switch-utility",
-        title: "Switch utility model",
-        description: "Choose the model used for bounded routing and classification work",
-        category: "Provider",
-        run: (ctx) => openModelPicker(ctx, "utility"),
     },
     ...customizeCommands,
     {

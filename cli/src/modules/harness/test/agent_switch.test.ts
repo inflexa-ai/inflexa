@@ -65,13 +65,12 @@ function sel(model: string, effort: AgentEffort = "medium"): AgentSelection {
 // that holder's stable emitter at call time — so an event emitted before a swap carries the old name and
 // one after carries the new, exactly as an in-flight run's steps vs. a post-swap run's steps would.
 function setup(
-    models: { conversation: string; sandbox: string; utility: string } = {
+    models: { conversation: string; sandbox: string } = {
         conversation: "claude-conv",
         sandbox: "claude-sand",
-        utility: "claude-utility",
     },
 ): {
-    swappable: Record<"conversation" | "sandbox" | "utility", SwappableChatProvider>;
+    swappable: Record<"conversation" | "sandbox", SwappableChatProvider>;
     rebuildCount: () => number;
     emitterSwapNames: string[];
     emitRunStarted: (runId: string) => void;
@@ -81,7 +80,6 @@ function setup(
     const swappable = {
         conversation: createSwappableProvider(fakeProvider(sel(models.conversation))),
         sandbox: createSwappableProvider(fakeProvider(sel(models.sandbox))),
-        utility: createSwappableProvider(fakeProvider(sel(models.utility))),
     };
     const emitters = createSwappableSandboxEmitters(`anthropic/${models.sandbox}`);
     const emitterSwapNames: string[] = [];
@@ -105,7 +103,6 @@ function setup(
         initialSelections: {
             conversation: sel(models.conversation),
             sandbox: sel(models.sandbox),
-            utility: sel(models.utility),
         },
     });
 
@@ -255,7 +252,6 @@ describe("agent switch — idle applies immediately", () => {
         const h = setup({
             conversation: "same-model",
             sandbox: "same-model",
-            utility: "same-model",
         });
         const sandboxInnerBefore = agentProviderInner(h.swappable.sandbox);
 
@@ -266,25 +262,6 @@ describe("agent switch — idle applies immediately", () => {
         // The sandbox agent's inner is untouched (independent per-agent handles) and no emitter swapped
         // (the conversation agent drives no provenance).
         expect(agentProviderInner(h.swappable.sandbox)).toBe(sandboxInnerBefore);
-        expect(h.emitterSwapNames).toEqual([]);
-    });
-
-    test("switching utility while idle repoints only utility and never swaps sandbox provenance emitters", () => {
-        const h = setup({
-            conversation: "same-model",
-            sandbox: "same-model",
-            utility: "same-model",
-        });
-        const conversationBefore = agentProviderInner(h.swappable.conversation);
-        const sandboxBefore = agentProviderInner(h.swappable.sandbox);
-
-        expect(requestAgentModelChange("utility", sel("claude-utility-new"))).toEqual({
-            status: "applied",
-        });
-
-        expect(agentModel(h.swappable.utility)).toBe("claude-utility-new");
-        expect(agentProviderInner(h.swappable.conversation)).toBe(conversationBefore);
-        expect(agentProviderInner(h.swappable.sandbox)).toBe(sandboxBefore);
         expect(h.emitterSwapNames).toEqual([]);
     });
 
@@ -308,7 +285,6 @@ describe("agent switch — idle applies immediately", () => {
         expect(currentAgentEfforts()).toEqual({
             conversation: "medium",
             sandbox: "high",
-            utility: "medium",
         });
         // The provenance name carries the model only, thus the emitters stay.
         expect(h.emitterSwapNames).toEqual([]);
@@ -353,21 +329,6 @@ describe("agent switch — busy schedules, then lands at settlement", () => {
         leaveTurn();
         expect(agentModel(h.swappable.conversation)).toBe("claude-chat-next");
         expect(pendingAgentSelections().size).toBe(0);
-    });
-
-    test("a utility switch waits for the chat turn that may be using it for routing", () => {
-        const h = setup();
-        const leaveTurn = enterChatTurn();
-
-        expect(requestAgentModelChange("utility", sel("claude-utility-next"))).toEqual({
-            status: "scheduled",
-        });
-        expect(agentModel(h.swappable.utility)).toBe("claude-utility");
-        expect(pendingAgentSelections().get("utility")).toEqual(sel("claude-utility-next"));
-
-        leaveTurn();
-        expect(agentModel(h.swappable.utility)).toBe("claude-utility-next");
-        expect(pendingAgentSelections().has("utility")).toBe(false);
     });
 
     // The gesture under test: switching the chat model WHILE a turn runs. This drives the actual turn engine of the
@@ -512,7 +473,7 @@ describe("agent switch — state notifications + no active runtime", () => {
         expect(requestAgentModelChange("sandbox", sel("whatever"))).toEqual({
             status: "scheduled",
         });
-        expect(currentAgentModels()).toEqual({ conversation: "", sandbox: "", utility: "" });
+        expect(currentAgentModels()).toEqual({ conversation: "", sandbox: "" });
         expect(currentAgentEfforts()).toBeNull();
         expect(pendingAgentSelections().size).toBe(0);
     });

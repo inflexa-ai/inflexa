@@ -213,7 +213,6 @@ describe("resolveModelConnection — agent overrides ride through", () => {
             agents: {
                 conversation: "claude-opus-4-8",
                 sandbox: "claude-sonnet-4-5",
-                utility: "claude-haiku-4-5",
             },
         });
         expect(resolveModelConnection()).toEqual({
@@ -222,7 +221,6 @@ describe("resolveModelConnection — agent overrides ride through", () => {
             agents: {
                 conversation: "claude-opus-4-8",
                 sandbox: "claude-sonnet-4-5",
-                utility: "claude-haiku-4-5",
             },
         });
     });
@@ -258,7 +256,6 @@ describe("resolveModelConnection — agent overrides ride through", () => {
             agents: {
                 conversation: "deepseek-chat",
                 sandbox: "deepseek-reasoner",
-                utility: "deepseek-chat",
             },
         });
         expect(resolveModelConnection()).toEqual({
@@ -269,7 +266,6 @@ describe("resolveModelConnection — agent overrides ride through", () => {
             agents: {
                 conversation: "deepseek-chat",
                 sandbox: "deepseek-reasoner",
-                utility: "deepseek-chat",
             },
         });
     });
@@ -639,13 +635,6 @@ describe("writeAgentModel — persists models.agents spread-preserving", () => {
         expect(resolveModelConnection().agents).toEqual({ sandbox: "claude-sonnet-4-5" });
     });
 
-    test("writes utility alone without manufacturing conversation or sandbox overrides", () => {
-        writeConfigWithModels(undefined);
-        expect(writeAgentModel("utility", "claude-haiku-4-5").isOk()).toBe(true);
-        expect(readModelsBlock()).toEqual({ agents: { utility: "claude-haiku-4-5" } });
-        expect(resolveModelConnection().agents).toEqual({ utility: "claude-haiku-4-5" });
-    });
-
     test("keeps the connection block and the OTHER agent when rewriting one agent", () => {
         writeConfigWithModels({
             connection: { mode: "direct", provider: "anthropic", baseURL: "https://gw.example" },
@@ -688,12 +677,11 @@ describe("writeAgentModel — persists models.agents spread-preserving", () => {
 // The effort half of the per-agent selection: an absent role takes its default, and the palette pick
 // persists spread-preserving beside `models.agents`.
 describe("resolveAgentEfforts — defaults and overrides", () => {
-    test("no models block gives the defaults: the conversation agent deeper than sandbox and utility", () => {
+    test("no models block gives the defaults: the conversation agent deeper than sandbox", () => {
         writeConfigWithModels(undefined);
         expect(resolveAgentEfforts()).toEqual({
             conversation: "high",
             sandbox: "medium",
-            utility: "medium",
         });
         expect(resolveAgentEfforts()).toEqual({ ...DEFAULT_AGENT_EFFORTS });
     });
@@ -703,7 +691,6 @@ describe("resolveAgentEfforts — defaults and overrides", () => {
         expect(resolveAgentEfforts()).toEqual({
             conversation: "high",
             sandbox: "xhigh",
-            utility: "medium",
         });
     });
 
@@ -713,19 +700,36 @@ describe("resolveAgentEfforts — defaults and overrides", () => {
     });
 });
 
+describe("a config file with a role that does not exist", () => {
+    test("scenario: a file with a `utility` key still loads — each role keeps its selection, and the key gives no role", () => {
+        writeConfigWithModels({
+            connection: { mode: "cliproxy", provider: "anthropic", maxRetries: 4 },
+            agents: { conversation: "claude-opus-5-5", sandbox: "claude-sonnet-5-5", utility: "claude-haiku-5-5" },
+            efforts: { sandbox: "low", utility: "high" },
+        });
+
+        expect(resolveModelConnection()).toEqual({
+            mode: "cliproxy",
+            provider: "anthropic",
+            maxRetries: 4,
+            agents: { conversation: "claude-opus-5-5", sandbox: "claude-sonnet-5-5" },
+        });
+        expect(resolveAgentEfforts()).toEqual({ conversation: "high", sandbox: "low" });
+    });
+});
+
 describe("writeAgentSelection — persists the model and the effort in one write, spread-preserving", () => {
     test("writes the agent's model and effort and round-trips through the resolvers", () => {
         writeConfigWithModels(undefined);
-        expect(writeAgentSelection("utility", { model: "claude-haiku-4-5", effort: "low" }).isOk()).toBe(true);
+        expect(writeAgentSelection("sandbox", { model: "claude-haiku-4-5", effort: "low" }).isOk()).toBe(true);
         expect(readModelsBlock()).toEqual({
-            agents: { utility: "claude-haiku-4-5" },
-            efforts: { utility: "low" },
+            agents: { sandbox: "claude-haiku-4-5" },
+            efforts: { sandbox: "low" },
         });
-        expect(resolveModelConnection().agents).toEqual({ utility: "claude-haiku-4-5" });
+        expect(resolveModelConnection().agents).toEqual({ sandbox: "claude-haiku-4-5" });
         expect(resolveAgentEfforts()).toEqual({
             conversation: "high",
-            sandbox: "medium",
-            utility: "low",
+            sandbox: "low",
         });
     });
 

@@ -3,7 +3,7 @@ import type { ContainerRuntimeId } from "../lib/container.ts";
 import type { SandboxImageReadiness, StoreContentState } from "./runs.ts";
 
 /** One agent role of the runtime. The same closed set as `models.agents` of the config. */
-export type AgentName = "conversation" | "sandbox" | "utility";
+export type AgentName = "conversation" | "sandbox";
 
 /** A reasoning effort an agent can run at: one rung of `AGENT_EFFORTS`. */
 export type AgentEffort = (typeof AGENT_EFFORTS)[number];

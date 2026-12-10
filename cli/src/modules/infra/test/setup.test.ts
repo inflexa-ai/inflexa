@@ -1167,7 +1167,7 @@ describe("connection config writes", () => {
 
         expect(readModels()).toEqual({
             connection: { ...SAVED_DIRECT, auth: COMMAND_AUTH },
-            agents: { sandbox: "claude-opus-5", conversation: "claude-sonnet-5", utility: "claude-sonnet-5" },
+            agents: { sandbox: "claude-opus-5", conversation: "claude-sonnet-5" },
         });
     });
 
@@ -1178,7 +1178,7 @@ describe("connection config writes", () => {
 
         expect(readModels()).toEqual({
             connection: { ...SAVED_DIRECT, auth: COMMAND_AUTH },
-            agents: { sandbox: "claude-sonnet-5", conversation: "claude-sonnet-5", utility: "claude-sonnet-5" },
+            agents: { sandbox: "claude-sonnet-5", conversation: "claude-sonnet-5" },
         });
     });
 
@@ -1209,14 +1209,14 @@ describe("connection config writes", () => {
 
         expect(readModels()).toEqual({
             connection: { mode: "direct", ...input, auth: COMMAND_AUTH },
-            agents: { sandbox: "gw-model", conversation: "gw-model", utility: "gw-model" },
+            agents: { sandbox: "gw-model", conversation: "gw-model" },
         });
     });
 
     const STORED_AUTH = { kind: "stored", scheme: "x-api-key" } as const;
     /** A direct connection at a gateway in the form that a person writes: no protocol, and a context window. */
     const SAVED_GATEWAY = { mode: "direct", provider: "anthropic", baseURL: "https://gw.example/v1", auth: STORED_AUTH, contextWindow: 200_000 } as const;
-    const GATEWAY_PINS = { conversation: "claude-sonnet-5", sandbox: "claude-opus-5", utility: "claude-haiku-5" } as const;
+    const GATEWAY_PINS = { conversation: "claude-sonnet-5", sandbox: "claude-opus-5" } as const;
 
     test.each([
         ["a base URL with a trailing slash", SAVED_GATEWAY, { provider: "anthropic", baseURL: "https://gw.example/v1/" }],
@@ -1255,7 +1255,7 @@ describe("connection config writes", () => {
             { model: "gw-model", keepPins: true },
         )._unsafeUnwrap();
 
-        const pinned = { conversation: "gw-model", sandbox: "gw-model", utility: "gw-model" };
+        const pinned = { conversation: "gw-model", sandbox: "gw-model" };
         expect(readModels()).toEqual({
             connection: { mode: "direct", provider: "anthropic", baseURL: "https://gw.example/v1", auth: STORED_AUTH },
             agents: pinned,
@@ -1273,13 +1273,13 @@ describe("connection config writes", () => {
     test("a saved cliproxy block that does not parse is not kept: the record of a sign-in gives a block that resolves with no config error", () => {
         seedConfig({
             telemetry: false,
-            models: { connection: { mode: "cliproxy", provider: "anthropic", requestTimeoutMs: "slow" }, agents: { utility: "claude-haiku-5" } },
+            models: { connection: { mode: "cliproxy", provider: "anthropic", requestTimeoutMs: "slow" }, agents: { sandbox: "claude-haiku-5" } },
         });
 
         recordCliproxyProvider("claude")._unsafeUnwrap();
 
-        expect(readModels()).toEqual({ connection: { mode: "cliproxy", provider: "anthropic" }, agents: { utility: "claude-haiku-5" } });
-        expect(resolveModelConnection()).toEqual({ mode: "cliproxy", provider: "anthropic", agents: { utility: "claude-haiku-5" } });
+        expect(readModels()).toEqual({ connection: { mode: "cliproxy", provider: "anthropic" }, agents: { sandbox: "claude-haiku-5" } });
+        expect(resolveModelConnection()).toEqual({ mode: "cliproxy", provider: "anthropic", agents: { sandbox: "claude-haiku-5" } });
     });
 
     test("a write on the same endpoint keeps a key of the saved direct block that the schema does not declare", () => {
@@ -1295,11 +1295,11 @@ describe("connection config writes", () => {
 
     test("the record of a sign-in keeps a key of the saved cliproxy block that the schema does not declare", () => {
         const saved = { mode: "cliproxy", provider: "anthropic", requestTimeoutMs: 120_000, note: "kept by a person" };
-        seedConfig({ telemetry: false, models: { connection: saved, agents: { utility: "claude-haiku-5" } } });
+        seedConfig({ telemetry: false, models: { connection: saved, agents: { sandbox: "claude-haiku-5" } } });
 
         recordCliproxyProvider("openai")._unsafeUnwrap();
 
-        expect(readModels()).toEqual({ connection: { ...saved, provider: "openai" }, agents: { utility: "claude-haiku-5" } });
+        expect(readModels()).toEqual({ connection: { ...saved, provider: "openai" }, agents: { sandbox: "claude-haiku-5" } });
     });
 
     /** The fields of a saved cliproxy connection: each one is about the local proxy, which each provider shares. */
@@ -1311,12 +1311,12 @@ describe("connection config writes", () => {
     ] as const)("scenario: a sign-in keeps the fields of a cliproxy connection — a sign-in to %s keeps the timeouts and the pins", (_name, kind, slug) => {
         seedConfig({
             telemetry: false,
-            models: { connection: { mode: "cliproxy", provider: "anthropic", ...CLIPROXY_TUNING }, agents: { utility: "claude-haiku-5" } },
+            models: { connection: { mode: "cliproxy", provider: "anthropic", ...CLIPROXY_TUNING }, agents: { sandbox: "claude-haiku-5" } },
         });
 
         recordCliproxyProvider(kind)._unsafeUnwrap();
 
-        expect(readModels()).toEqual({ connection: { mode: "cliproxy", provider: slug, ...CLIPROXY_TUNING }, agents: { utility: "claude-haiku-5" } });
+        expect(readModels()).toEqual({ connection: { mode: "cliproxy", provider: slug, ...CLIPROXY_TUNING }, agents: { sandbox: "claude-haiku-5" } });
     });
 
     test("scenario: a sign-in from a direct connection drops the direct model pins — the connection is only the mode and the provider", () => {
@@ -1327,7 +1327,7 @@ describe("connection config writes", () => {
         expect(readModels()).toEqual({ connection: { mode: "cliproxy", provider: "anthropic" }, efforts: { sandbox: "high" } });
     });
 
-    const ALL_PINS = { conversation: "claude-sonnet-5", sandbox: "claude-opus-5", utility: "claude-sonnet-5" } as const;
+    const ALL_PINS = { conversation: "claude-sonnet-5", sandbox: "claude-opus-5" } as const;
     const STORED_PIN = { model: "claude-sonnet-5", keepPins: true } as const;
 
     // The route restarts a `ready` server only when the write changed the `models` block, thus each writer gives that fact.
@@ -1386,7 +1386,7 @@ describe("connection config writes", () => {
     });
 
     test.each([
-        ["the same provider", { connection: { mode: "cliproxy", provider: "anthropic", ...CLIPROXY_TUNING }, agents: { utility: "claude-haiku-5" } }],
+        ["the same provider", { connection: { mode: "cliproxy", provider: "anthropic", ...CLIPROXY_TUNING }, agents: { sandbox: "claude-haiku-5" } }],
         ["a saved block in a different key order", { connection: { ...CLIPROXY_TUNING, provider: "anthropic", mode: "cliproxy" } }],
     ] as const)("recordCliproxyProvider gives false when the models block keeps each value — %s", (_name, models) => {
         seedConfig({ telemetry: false, models });
@@ -1448,7 +1448,7 @@ function memoryStore(opts: { refuseWrite?: Error; refuseAfterWrite?: Error; refu
 // real config.json of the sandbox (data-loss guard first, as in "connection config writes").
 describe("writeProbedDirectConnection", () => {
     const KEY = "sk-ant-secret-0123456789abcdef";
-    const SEEDED = { telemetry: false, models: { connection: { mode: "cliproxy", provider: "openai" }, agents: { utility: "gpt-5-mini" } } };
+    const SEEDED = { telemetry: false, models: { connection: { mode: "cliproxy", provider: "openai" }, agents: { sandbox: "gpt-5-mini" } } };
     /** The call of a client that stays, in a server state that permits the change. */
     const LIVE: ConnectionChangeCall = { signal: new AbortController().signal, refusal: () => null };
     /** A direct connection whose key is in the store. */
@@ -1497,7 +1497,7 @@ describe("writeProbedDirectConnection", () => {
     const STORED_KEY_VALUE = { provider: "anthropic", baseURL: "https://api.anthropic.com/v1", key: KEY } as const;
 
     test("scenario: a key is stored after the probes pass, and config.json gets the stored source and the pin of each agent, not the key", async () => {
-        seedConfig({ telemetry: false, models: { agents: { utility: "old-model" } } });
+        seedConfig({ telemetry: false, models: { agents: { sandbox: "old-model" } } });
         const endpoint = passingEndpoint();
         const memory = memoryStore();
 
@@ -1507,7 +1507,7 @@ describe("writeProbedDirectConnection", () => {
         expect(memory.removed).toEqual([]);
         expect(recordOrEmpty(readConfig().models)).toEqual({
             connection: { mode: "direct", provider: "anthropic", baseURL: "https://api.anthropic.com/v1", auth: { kind: "stored", scheme: "x-api-key" } },
-            agents: { conversation: "claude-sonnet-5", sandbox: "claude-sonnet-5", utility: "claude-sonnet-5" },
+            agents: { conversation: "claude-sonnet-5", sandbox: "claude-sonnet-5" },
         });
         expect(readConfig().telemetry).toBe(false);
         expect(readFileSync(env.configPath, "utf8")).not.toContain(KEY);
@@ -1644,7 +1644,7 @@ describe("writeProbedDirectConnection", () => {
                 baseURL: "https://api.anthropic.com/v1",
                 auth: { kind: "command", command, scheme: "bearer" },
             },
-            agents: { conversation: "claude-sonnet-5", sandbox: "claude-sonnet-5", utility: "claude-sonnet-5" },
+            agents: { conversation: "claude-sonnet-5", sandbox: "claude-sonnet-5" },
         });
         expect(memory.removed).toEqual([MODEL_KEY_ACCOUNT]);
         expect(memory.held.size).toBe(0);
@@ -2057,7 +2057,7 @@ describe("writeProbedDirectConnection", () => {
     } as const;
 
     test("scenario: a new key for the same connection needs no restart — each value of the models block of config.json stays", async () => {
-        const models = { connection: TUNED_CONNECTION, agents: { conversation: "claude-sonnet-5", sandbox: "claude-opus-5", utility: "claude-sonnet-5" } };
+        const models = { connection: TUNED_CONNECTION, agents: { conversation: "claude-sonnet-5", sandbox: "claude-opus-5" } };
         seedConfig({ telemetry: false, models });
         const memory = memoryStore();
         memory.held.set(MODEL_KEY_ACCOUNT, JSON.stringify({ ...STORED_KEY_VALUE, key: "sk-ant-old-key-0123456789" }));
@@ -2076,7 +2076,7 @@ describe("writeProbedDirectConnection", () => {
         expect(await awaitOk(writeProbedDirectConnection(keyWrite(), LIVE, { doFetch: passingEndpoint().doFetch, store: memory.store }))).toBe(true);
         expect(recordOrEmpty(readConfig().models)).toEqual({
             connection: TUNED_CONNECTION,
-            agents: { sandbox: "claude-opus-5", conversation: "claude-sonnet-5", utility: "claude-sonnet-5" },
+            agents: { sandbox: "claude-opus-5", conversation: "claude-sonnet-5" },
         });
         const first = recordOrEmpty(readConfig().models);
 
@@ -2102,7 +2102,7 @@ describe("writeProbedDirectConnection", () => {
         expect(changed).toBe(true);
         expect(recordOrEmpty(readConfig().models)).toEqual({
             connection: { mode: "direct", provider: "anthropic", baseURL: "https://gw.corp/v1", auth: { kind: "stored", scheme: "x-api-key" } },
-            agents: { sandbox: "claude-sonnet-5", conversation: "claude-sonnet-5", utility: "claude-sonnet-5" },
+            agents: { sandbox: "claude-sonnet-5", conversation: "claude-sonnet-5" },
         });
     });
 
@@ -2300,7 +2300,7 @@ esac
         telemetry: false,
         models: {
             connection: { mode: "direct", provider: "anthropic", baseURL: "https://api.anthropic.com/v1", auth: { kind: "stored", scheme: "x-api-key" } },
-            agents: { conversation: "claude-direct-1", sandbox: "claude-direct-1", utility: "claude-direct-1" },
+            agents: { conversation: "claude-direct-1", sandbox: "claude-direct-1" },
         },
     };
     /** The proxy saves the file through the mount of the credential folder (a temp file and a rename), then prints the path in the container. */
@@ -2874,7 +2874,7 @@ esac
     });
 
     test("a sign-in from a cliproxy connection keeps the pins, gives true for the new provider, and calls no remove", async () => {
-        seedConfig({ telemetry: false, models: { connection: { mode: "cliproxy", provider: "openai" }, agents: { utility: "gpt-5-mini" } } });
+        seedConfig({ telemetry: false, models: { connection: { mode: "cliproxy", provider: "openai" }, agents: { sandbox: "gpt-5-mini" } } });
         const memory = memoryStore();
 
         const changed = await awaitOk(
@@ -2887,12 +2887,12 @@ esac
         );
 
         expect(changed).toBe(true);
-        expect(recordOrEmpty(readConfig().models)).toEqual({ connection: { mode: "cliproxy", provider: "anthropic" }, agents: { utility: "gpt-5-mini" } });
+        expect(recordOrEmpty(readConfig().models)).toEqual({ connection: { mode: "cliproxy", provider: "anthropic" }, agents: { sandbox: "gpt-5-mini" } });
         expect(memory.removed).toEqual([]);
     });
 
     test("a sign-in that records the cliproxy connection of before gives false", async () => {
-        const models = { connection: { mode: "cliproxy", provider: "anthropic", requestTimeoutMs: 120_000 }, agents: { utility: "claude-haiku-5" } };
+        const models = { connection: { mode: "cliproxy", provider: "anthropic", requestTimeoutMs: 120_000 }, agents: { sandbox: "claude-haiku-5" } };
         seedConfig({ telemetry: false, models });
 
         const changed = await awaitOk(
@@ -3823,10 +3823,7 @@ describe("selectDefaultModel", () => {
         rmSync(env.configPath, { force: true });
     });
 
-    const writeBoth = (id: string) =>
-        writeAgentModel("conversation", id)
-            .andThen(() => writeAgentModel("sandbox", id))
-            .andThen(() => writeAgentModel("utility", id));
+    const writeBoth = (id: string) => writeAgentModel("conversation", id).andThen(() => writeAgentModel("sandbox", id));
 
     function deps(over: Partial<Parameters<typeof selectDefaultModel>[0]>): Parameters<typeof selectDefaultModel>[0] {
         return {
@@ -3855,7 +3852,7 @@ describe("selectDefaultModel", () => {
         await selectDefaultModel(
             deps({ candidates: () => Promise.resolve(["claude-pick"]), prompt: () => Promise.resolve({ auto: false, modelId: "claude-pick" }) }),
         );
-        expect(persistedAgents()).toEqual({ conversation: "claude-pick", sandbox: "claude-pick", utility: "claude-pick" });
+        expect(persistedAgents()).toEqual({ conversation: "claude-pick", sandbox: "claude-pick" });
     });
 
     test("the offered list hides a not_found model but keeps an inconclusive one", async () => {
@@ -3917,7 +3914,7 @@ describe("selectDefaultModel", () => {
                 check: (id) => Promise.resolve(id === "claude-x" ? "served" : "not_found"),
             }),
         );
-        expect(persistedAgents()).toEqual({ conversation: "claude-x", sandbox: "claude-x", utility: "claude-x" });
+        expect(persistedAgents()).toEqual({ conversation: "claude-x", sandbox: "claude-x" });
     });
 
     test("no offerable list → manual entry declined keeps Auto — nothing persisted", async () => {
@@ -3959,7 +3956,7 @@ describe("selectDefaultModel", () => {
             }),
         );
         expect(checked).toEqual([]);
-        expect(persistedAgents()).toEqual({ conversation: "claude-unlisted", sandbox: "claude-unlisted", utility: "claude-unlisted" });
+        expect(persistedAgents()).toEqual({ conversation: "claude-unlisted", sandbox: "claude-unlisted" });
     });
 
     test("a sweep that rules out EVERY candidate also routes to manual entry", async () => {
@@ -4318,7 +4315,7 @@ describe("setup() — batch orchestration", () => {
             auth: { kind: "command", command: "printf tok%s _123", scheme: "x-api-key" },
         });
         // A batch model answer pins every model role.
-        expect(models()?.agents).toEqual({ conversation: "m-1", sandbox: "m-1", utility: "m-1" });
+        expect(models()?.agents).toEqual({ conversation: "m-1", sandbox: "m-1" });
         // Token-free by construction: the source was RUN (the probe minted `tok_123` and sent it), and
         // only the command + scheme were written.
         expect(JSON.stringify(readConfig())).not.toContain("tok_123");
@@ -4339,7 +4336,7 @@ describe("setup() — batch orchestration", () => {
         const firstDirect = writes.mock.calls
             .map(([written]) => recordOrEmpty(written.models))
             .find((written) => recordOrEmpty(written.connection).mode === "direct");
-        expect(present(firstDirect).agents).toEqual({ conversation: "m-1", sandbox: "m-1", utility: "m-1" });
+        expect(present(firstDirect).agents).toEqual({ conversation: "m-1", sandbox: "m-1" });
         expect(output).toContain('Model "m-1" set for all model roles.');
     });
 
@@ -4503,7 +4500,7 @@ describe("setup() — batch orchestration", () => {
         await runSetup(batch({ ...directFlags }, { validate: false }));
 
         expect(process.exitCode).toBe(0);
-        expect(models()?.agents).toEqual({ conversation: "m-1", sandbox: "m-1", utility: "m-1" });
+        expect(models()?.agents).toEqual({ conversation: "m-1", sandbox: "m-1" });
         const connection = models()?.connection;
         expect(connection).toBeDefined();
         expect(connection).toHaveProperty("auth", { kind: "command", command: "printf tok%s _123", scheme: "x-api-key" });
@@ -4605,7 +4602,7 @@ describe("setup() — batch orchestration", () => {
             await runSetup(batch({ model: "claude-maybe" }));
 
             expect(process.exitCode).toBe(0);
-            expect(models()?.agents).toEqual({ conversation: "claude-maybe", sandbox: "claude-maybe", utility: "claude-maybe" });
+            expect(models()?.agents).toEqual({ conversation: "claude-maybe", sandbox: "claude-maybe" });
         });
     });
 
@@ -5002,7 +4999,7 @@ describe("setup() — batch orchestration", () => {
             // The connection mode and the wire protocol were both answered, so no select ran at all.
             expect(selects).toEqual([]);
             expect(models()?.connection).toEqual({ mode: "direct", provider: "openai", baseURL: "https://gw.corp/v1", protocol: "openai-compatible" });
-            expect(models()?.agents).toEqual({ conversation: "m-1", sandbox: "m-1", utility: "m-1" });
+            expect(models()?.agents).toEqual({ conversation: "m-1", sandbox: "m-1" });
         });
 
         test("an answered `--base-url` suppresses the ecosystem-adoption ladder entirely", async () => {
@@ -5064,7 +5061,7 @@ describe("setup() — batch orchestration", () => {
         ])("%s", async (_name, listing, pinned) => {
             await runDirectWithListing(listing);
 
-            expect(models()?.agents).toEqual({ conversation: pinned, sandbox: pinned, utility: pinned });
+            expect(models()?.agents).toEqual({ conversation: pinned, sandbox: pinned });
         });
 
         test("a key that a request header cannot carry goes into no request, and the run says so with no text of the key", async () => {
@@ -5086,7 +5083,7 @@ describe("setup() — batch orchestration", () => {
             expect(authorizations.every((authorization) => authorization === null)).toBe(true);
             expect(output).not.toContain("sk-env-key");
             expect(output).toContain(`the key in ${MODEL_API_KEY_VAR} holds a space`);
-            expect(models()?.agents).toEqual({ conversation: "openai", sandbox: "openai", utility: "openai" });
+            expect(models()?.agents).toEqual({ conversation: "openai", sandbox: "openai" });
         });
 
         test("a listing with no end reads as no listing, thus no pre-fill, and the read stops at its bound of 8 MiB", async () => {
@@ -5094,7 +5091,7 @@ describe("setup() — batch orchestration", () => {
 
             await runDirectWithListing(() => new Response(body.stream));
 
-            expect(models()?.agents).toEqual({ conversation: "openai", sandbox: "openai", utility: "openai" });
+            expect(models()?.agents).toEqual({ conversation: "openai", sandbox: "openai" });
             expect(body.pulled()).toBeLessThanOrEqual(LISTING_BOUND + 2 * COUNTED_BODY_CHUNK);
             await body.cancelled;
         }, 10_000);
@@ -5253,7 +5250,7 @@ describe("setup() — batch orchestration", () => {
                 flags: { ...direct, model: "pinned-1" },
                 options: offline,
                 effect: (run) => {
-                    expect(run.agents).toEqual({ conversation: "pinned-1", sandbox: "pinned-1", utility: "pinned-1" });
+                    expect(run.agents).toEqual({ conversation: "pinned-1", sandbox: "pinned-1" });
                 },
             },
             "connection.auth": authCommandCase,

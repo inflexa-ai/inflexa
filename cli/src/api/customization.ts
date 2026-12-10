@@ -1,6 +1,7 @@
 // The wire types of the customization routes: agents, skills, connectors, credentials, and MCP servers.
 
 import type { ApiError } from "./common.ts";
+import type { AgentName } from "./machine.ts";
 
 /** The three kinds of thing that a user attaches to an agent. */
 export const ATTACHMENT_KINDS = ["connector", "mcp", "skill"] as const;
@@ -52,7 +53,7 @@ export type AgentView = {
     /** The built-in agent that a custom agent is a clone of. Absent for an agent that no clone made. */
     clonedFrom?: string;
     /** The model role whose model the agent runs on, from the role of the agent. */
-    modelRole: "conversation" | "sandbox" | "utility";
+    modelRole: AgentName;
     gaps: AgentGapView[];
 };
 

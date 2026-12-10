@@ -296,7 +296,7 @@ describe("PUT / — the write of a direct connection", () => {
                 contextWindow: 200_000,
                 requestTimeoutMs: 120_000,
             },
-            agents: { conversation: "claude-sonnet-5", sandbox: "claude-opus-5", utility: "claude-sonnet-5" },
+            agents: { conversation: "claude-sonnet-5", sandbox: "claude-opus-5" },
         };
         // Written by a person, not by writeConfig: only a person sets `contextWindow`, in the order of the person.
         mkdirSync(dirname(env.configPath), { recursive: true });
@@ -342,7 +342,7 @@ describe("PUT / — the write of a direct connection", () => {
                     auth: { kind: "stored", scheme: "x-api-key" },
                     contextWindow: 200_000,
                 },
-                agents: { conversation: "claude-sonnet-5", sandbox: "claude-opus-5", utility: "claude-haiku-5" },
+                agents: { conversation: "claude-sonnet-5", sandbox: "claude-opus-5" },
             };
             mkdirSync(dirname(env.configPath), { recursive: true });
             writeFileSync(env.configPath, JSON.stringify({ telemetry: false, models }, null, 4));
@@ -371,7 +371,7 @@ describe("PUT / — the write of a direct connection", () => {
     /** A direct connection with a stored key on the Anthropic API, and a pin for each agent. */
     const READY_DIRECT_MODELS = {
         connection: { mode: "direct", provider: "anthropic", baseURL: "https://api.anthropic.com/v1", auth: { kind: "stored", scheme: "x-api-key" } },
-        agents: { conversation: "claude-sonnet-5", sandbox: "claude-sonnet-5", utility: "claude-sonnet-5" },
+        agents: { conversation: "claude-sonnet-5", sandbox: "claude-sonnet-5" },
     } as const;
 
     test("scenario: a new key for the same connection needs no restart — a different writer that changes the models block during the probes does not count as a change of the write", async () => {
@@ -527,7 +527,7 @@ describe("PUT / — the write of a direct connection", () => {
                 baseURL: "https://api.anthropic.com/v1",
                 auth: { kind: "command", command, scheme: "bearer" },
             },
-            agents: { conversation: "claude-sonnet-5", sandbox: "claude-sonnet-5", utility: "claude-sonnet-5" },
+            agents: { conversation: "claude-sonnet-5", sandbox: "claude-sonnet-5" },
         });
         expect(probed).toEqual(["https://api.anthropic.com/v1/models", "https://api.anthropic.com/v1/messages"]);
         expect(held.size).toBe(0);
