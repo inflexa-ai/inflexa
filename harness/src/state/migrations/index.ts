@@ -49,10 +49,16 @@ import { subscribeTheThreadsToARun } from "./20261201120000_subscribe_the_thread
 import { watchTheStepsOfARun } from "./20261202130000_watch_the_steps_of_a_run.js";
 import { watchTheStartOfAStep } from "./20261202140000_watch_the_start_of_a_step.js";
 import { giveEachThreadAnOwner } from "./20261209120000_give_each_thread_an_owner.js";
+
+/** What a host gives the migrations of the state tables. */
+export type CortexStateOpts = {
+    /** The owner of a thread that no source names. Only a host with one person gives it. */
+    readonly ownerOfOwnerlessThreads?: string;
+};
 import { addTheAgentInstances } from "./20261201120100_add_the_agent_instances.js";
 import { addTheRunAgent } from "./20261202120000_add_the_run_agent.js";
 
-export function cortexMigrations(logger: Logger): Record<string, Migration> {
+export function cortexMigrations(logger: Logger, opts: CortexStateOpts = {}): Record<string, Migration> {
     return {
         "20260927120000_baseline": baseline(logger),
         "20260927180000_thread_title_set_by_user": threadTitleSetByUser,
@@ -99,6 +105,6 @@ export function cortexMigrations(logger: Logger): Record<string, Migration> {
         "20261202120000_add_the_run_agent": addTheRunAgent,
         "20261202130000_watch_the_steps_of_a_run": watchTheStepsOfARun,
         "20261202140000_watch_the_start_of_a_step": watchTheStartOfAStep,
-        "20261209120000_give_each_thread_an_owner": giveEachThreadAnOwner,
+        "20261209120000_give_each_thread_an_owner": giveEachThreadAnOwner(opts.ownerOfOwnerlessThreads),
     };
 }

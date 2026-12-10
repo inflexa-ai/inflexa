@@ -70,6 +70,8 @@ export type BootHarnessDeps = {
     /** Connection-budget guard config. */
     readonly connectionBudget: ConnectionBudgetConfig;
     readonly logger: Logger;
+    /** The owner of a thread that no source names, for a host with one person. Absent: such a thread stops the boot. */
+    readonly ownerOfOwnerlessThreads?: string;
     /**
      * Host-specific work that must run AFTER workflow registration and BEFORE
      * DBOS launch (scheduled sweeps, legacy-row reap, agent-switch install). The
@@ -107,7 +109,7 @@ export async function bootHarness(deps: BootHarnessDeps): Promise<BootedHarness>
 
     (deps.initTelemetry ?? noop)();
 
-    await initCortexState(pool, logger);
+    await initCortexState(pool, logger, { ownerOfOwnerlessThreads: deps.ownerOfOwnerlessThreads });
     await assertConnectionBudget({ pool, logger, config: deps.connectionBudget });
 
     const runtime = assembleCoreRuntime(deps.core);

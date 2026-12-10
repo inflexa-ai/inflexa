@@ -46,7 +46,7 @@ describe("the migration that gives each thread an owner", () => {
             dialect: new PostgresDialect({ pool: { connect: () => pool.connect(), end: () => Promise.resolve(), options: pool.options } }),
         });
         try {
-            await giveEachThreadAnOwner.up(db);
+            await giveEachThreadAnOwner().up(db);
         } finally {
             await db.destroy();
         }
@@ -65,11 +65,28 @@ describe("the migration that gives each thread an owner", () => {
             dialect: new PostgresDialect({ pool: { connect: () => pool.connect(), end: () => Promise.resolve(), options: pool.options } }),
         });
         try {
-            await expect(giveEachThreadAnOwner.up(db)).rejects.toThrow("1 threads have no source that names an owner: orphan.");
+            await expect(giveEachThreadAnOwner().up(db)).rejects.toThrow("1 threads have no source that names an owner: orphan.");
         } finally {
             await db.destroy();
         }
 
         expect(await ownerOf("orphan")).toBeNull();
+    });
+    it("gives the owner of the host to each thread that no source names, and makes the owner required", async () => {
+        await thread("orphan");
+        await thread("child-of-orphan", "orphan");
+
+        const db = new Kysely<unknown>({
+            dialect: new PostgresDialect({ pool: { connect: () => pool.connect(), end: () => Promise.resolve(), options: pool.options } }),
+        });
+        try {
+            await giveEachThreadAnOwner("local").up(db);
+        } finally {
+            await db.destroy();
+        }
+
+        expect(await ownerOf("orphan")).toBe("local");
+        expect(await ownerOf("child-of-orphan")).toBe("local");
+        await expect(pool.query("INSERT INTO cortex_analysis_threads (thread_id, analysis_id) VALUES ('new', 'a1')")).rejects.toThrow("user_id");
     });
 });

@@ -1462,6 +1462,8 @@ async function bootHarnessRuntimeOnce(
         // assemble the durable cohort → `beforeLaunch` → launch — plus the
         // graceful-shutdown handle wired to close this pool.
         const booted = await seams.boot({
+            // Inflexa local has one person, thus a session that the person opened and never wrote in is theirs.
+            ownerOfOwnerlessThreads: "local",
             // `usageRecorder` rides on `core` rather than inside either deps bag because
             // `assembleCoreRuntime` owns the stamping: both bag types OMIT the field precisely so an
             // embedder cannot half-wire a ledger the workflows report to and the conversation agent
