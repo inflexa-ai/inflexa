@@ -10,6 +10,8 @@
 	<string>inflexa-pro</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
+	<key>CFBundleIconName</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>ai.inflexa.pro-launcher</string>
 	<key>CFBundleInfoDictionaryVersion</key>

@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import ImageIO
 import Testing
@@ -57,9 +58,12 @@ struct IconTests {
     }
 
     /// The macOS 11 grid puts an 824/1024 rounded rectangle in the middle of the canvas, with a corner radius of
-    /// about 185/1024. macOS 13 to 15 show the icon as it is, and macOS 26 recognizes the shape and shows its own.
-    /// (0.12, 0.12) is in the margin square of the corner but outside the rounded corner.
-    static let transparentPoints: [(Double, Double)] = [(0, 0), (0.05, 0.5), (0.5, 0.05), (0.12, 0.12), (0.88, 0.88)]
+    /// about 185/1024. Finder shows `.VolumeIcon.icns` as it is, and the app reads `AppIcon.icns` only where a
+    /// reader ignores `CFBundleIconName`.
+    /// (0.12, 0.12) and its mirrors are in the margin square of a corner but outside the rounded corner.
+    static let transparentPoints: [(Double, Double)] = [
+        (0, 0), (0.05, 0.5), (0.5, 0.05), (0.95, 0.5), (0.5, 0.95), (0.12, 0.12), (0.88, 0.12), (0.12, 0.88), (0.88, 0.88),
+    ]
     static let opaquePoints: [(Double, Double)] = [(0.5, 0.5), (0.15, 0.5), (0.5, 0.15), (0.85, 0.5), (0.5, 0.85)]
 
     @Test("scenario: each image entry has the rounded shape and the margin", arguments: icons)
@@ -68,29 +72,104 @@ struct IconTests {
         let images = try icnsEntries(file).filter { !Self.nonImageTypes.contains($0.type) }
         try #require(!images.isEmpty)
         for entry in images {
-            let alpha = try alphaPlane(entry.data)
-            func at(_ point: (Double, Double)) -> UInt8 {
-                alpha.value(Int(point.0 * Double(alpha.side)), Int(point.1 * Double(alpha.side)))
-            }
-            #expect(Self.transparentPoints.filter { at($0) > 8 }.isEmpty, "\(icon) \(entry.type): opaque at the corner or in the margin")
-            #expect(Self.opaquePoints.filter { at($0) < 247 }.isEmpty, "\(icon) \(entry.type): transparent inside the rectangle")
+            try expectRoundedShape(alphaPlane(entry.data), marginLimit: 8, "\(icon) \(entry.type)")
         }
+    }
+
+    static let catalog = macosDir.appendingPathComponent("Inflexa Pro.app/Contents/Resources/Assets.car")
+
+    /// macOS 13 to 15 read these bitmaps of `Assets.car` through `CFBundleIconName`. actool renders them from
+    /// `AppIcon.icon`, thus a change of that source can change their shape. actool adds a drop shadow, which reaches an
+    /// alpha of about 56 in the margin of the 32 px bitmap. A full square has 255 there, thus the limit of 128 keeps the
+    /// shadow and refuses a square. `NSImage` gives the 32, 64, 256, 512, and 1024 px representations of the catalog.
+    @Test("scenario: each representation of the AppIcon image of the catalog has the rounded shape and the margin")
+    func catalogRoundedShapeWithMargin() throws {
+        try #require(FileManager.default.fileExists(atPath: Self.catalog.path), "run compile-icon.sh first")
+        // Without the catalog, Bundle.image(forResource:) gives AppIcon.icns, thus the bundle holds only the catalog.
+        let catalogOnly = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString).appendingPathComponent("Catalog.app")
+        let resources = catalogOnly.appendingPathComponent("Contents/Resources")
+        try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: catalogOnly.deletingLastPathComponent()) }
+        try FileManager.default.copyItem(
+            at: Self.macosDir.appendingPathComponent("Inflexa Pro.app/Contents/Info.plist"),
+            to: catalogOnly.appendingPathComponent("Contents/Info.plist")
+        )
+        try FileManager.default.copyItem(at: Self.catalog, to: resources.appendingPathComponent("Assets.car"))
+        let app = try #require(Bundle(url: catalogOnly))
+        let image = try #require(app.image(forResource: "AppIcon"))
+        try #require(!image.representations.isEmpty)
+        for rep in image.representations {
+            var rect = CGRect(x: 0, y: 0, width: rep.pixelsWide, height: rep.pixelsHigh)
+            let cgImage = try #require(rep.cgImage(forProposedRect: &rect, context: nil, hints: nil))
+            try expectRoundedShape(alphaPlane(cgImage), marginLimit: 128, "\(rep.pixelsWide) px")
+        }
+    }
+
+    /// macOS 26 and later show the layers of the catalog. assetutil writes `LayerHasLightingEffects` (the glass) and
+    /// `LayerHasSpecular` only for a layer that has them.
+    @Test("scenario: the source and the catalog have no glass — no layer of the catalog has glass or a specular highlight")
+    func catalogLayersWithoutGlass() throws {
+        try #require(FileManager.default.fileExists(atPath: Self.catalog.path), "run compile-icon.sh first")
+        let assetutil = Process()
+        assetutil.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+        assetutil.arguments = ["assetutil", "--info", Self.catalog.path]
+        let output = Pipe()
+        assetutil.standardOutput = output
+        try assetutil.run()
+        let info = output.fileHandleForReading.readDataToEndOfFile()
+        assetutil.waitUntilExit()
+        try #require(assetutil.terminationStatus == 0)
+        let assets = try #require(JSONSerialization.jsonObject(with: info) as? [[String: Any]])
+        // The layer keys are in the `Layers` array of each IconGroup and IconImageStack, thus the walk visits each level.
+        var layers: [[String: Any]] = []
+        func visit(_ value: Any) {
+            if let object = value as? [String: Any] {
+                layers.append(object)
+                object.values.forEach(visit)
+            } else if let array = value as? [Any] {
+                array.forEach(visit)
+            }
+        }
+        visit(assets)
+        try #require(layers.contains { $0["AssetType"] as? String == "IconImageStack" })
+        let glass = layers.filter { $0["LayerHasLightingEffects"] as? Bool == true || $0["LayerHasSpecular"] as? Bool == true }
+            .map { "\($0["Name"] ?? "?")" }
+        #expect(glass == [], "layers with glass or a specular highlight")
     }
 }
 
-/// The alpha of each pixel of a square PNG, row by row.
+/// The transparent points hold at most `marginLimit` of alpha, and the opaque points are opaque.
+func expectRoundedShape(
+    _ alpha: AlphaPlane, marginLimit: UInt8, _ label: String, sourceLocation: SourceLocation = #_sourceLocation
+) {
+    #expect(
+        IconTests.transparentPoints.filter { alpha.at($0) > marginLimit }.isEmpty,
+        "\(label): opaque at the corner or in the margin", sourceLocation: sourceLocation
+    )
+    #expect(
+        IconTests.opaquePoints.filter { alpha.at($0) < 247 }.isEmpty,
+        "\(label): transparent inside the rectangle", sourceLocation: sourceLocation
+    )
+}
+
+/// The alpha of each pixel of a square image, row by row.
 struct AlphaPlane {
     let side: Int
     let bytes: [UInt8]
 
-    func value(_ x: Int, _ y: Int) -> UInt8 {
-        bytes[y * side + x]
+    /// The alpha at a point given in fractions of the side.
+    func at(_ point: (Double, Double)) -> UInt8 {
+        bytes[Int(point.1 * Double(side)) * side + Int(point.0 * Double(side))]
     }
 }
 
 func alphaPlane(_ png: Data) throws -> AlphaPlane {
     let source = try #require(CGImageSourceCreateWithData(png as CFData, nil))
-    let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+    return try alphaPlane(#require(CGImageSourceCreateImageAtIndex(source, 0, nil)))
+}
+
+func alphaPlane(_ image: CGImage) throws -> AlphaPlane {
     try #require(image.width == image.height)
     let side = image.width
     var bytes = [UInt8](repeating: 0, count: side * side)
