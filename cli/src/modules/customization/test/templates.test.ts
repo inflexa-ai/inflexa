@@ -59,7 +59,7 @@ describe("custom templates — catalog, service, and freeze-at-pin", () => {
         expect(imported.id).toBe("my-de");
         expect(imported.version).toBe(1);
         expect(imported.ref).toBe("custom/my-de@1");
-        expect(imported.draft).toBe(false);
+        expect(imported.invalid).toBe(false);
         expect(imported.pinned).toBe(false);
 
         // Second import without --replace conflicts.

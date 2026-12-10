@@ -3365,10 +3365,10 @@ A refusal MUST answer as follows:
 - 404 `not_found` for an unknown thread, an archived thread, or a thread of a different analysis
 - 404 `not_found` for an unknown plan, or a plan of a different analysis
 - 404 `not_found` for a `newestRunId` that is not `null` when the plan has no run
-- 409 `conflict` with `details.reason` for each other refusal: `superseded`, `plan_invalid`, `packages_missing`, `not_authorized`, and `suspended`
+- 409 `conflict` with `details.reason` for each other refusal: `superseded`, `plan_invalid`, `packages_missing`, `agent_unavailable`, `template_not_shared`, `not_authorized`, and `suspended`
 - 500 `internal_error` for a failed store read or write, and for a failed start of the workflow
 
-A `superseded` refusal MUST carry `details.supersededBy`, the id of the newest plan that revised the plan. A `plan_invalid` refusal carries `details.errors`. A `packages_missing` refusal carries `details.missing` and `details.collisions`, and `details.unavailable` when the store cannot answer. A `not_authorized` refusal MUST carry the `details.kind` of the launch refusal of the harness, `failed` or `credential`. A `failed` refusal also carries `details.transient`. Thus a client can tell a credential failure and a transient failure from a refusal.
+A `superseded` refusal MUST carry `details.supersededBy`, the id of the newest plan that revised the plan. A `plan_invalid` refusal carries `details.errors`. A `packages_missing` refusal carries `details.missing` and `details.collisions`, and `details.unavailable` when the store cannot answer. A `template_not_shared` refusal carries `details.template` and `details.owner`. The catalog of the CLI never gives this refusal, because each template belongs to the user of the install. A `not_authorized` refusal MUST carry the `details.kind` of the launch refusal of the harness, `failed` or `credential`. A `failed` refusal also carries `details.transient`. Thus a client can tell a credential failure and a transient failure from a refusal.
 
 The route needs the harness runtime, thus it MUST answer 503 `unavailable` before the phase is `ready`.
 

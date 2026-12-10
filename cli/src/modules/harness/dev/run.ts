@@ -138,7 +138,10 @@ export async function runSetupOf(deps: Pick<RunTriggerDeps, "catalog" | "model">
             return agent === undefined ? [] : [[agent.id, agent] as const];
         }),
     );
-    return snapshotOfRun(owned, resolved, executors, plan.steps, { executor: deps.model, run: deps.model });
+    const setup = await snapshotOfRun(owned, resolved, executors, plan.steps, { executor: deps.model, run: deps.model });
+    // The catalog of the install holds only the templates of its user, thus no template refuses the snapshot.
+    if (setup.isErr()) throw new Error(`the catalog of the install refused the template ${setup.error.name}`);
+    return setup.value;
 }
 
 /** Outcome of a successful trigger: a fresh launch, or a join onto an already-active run. */

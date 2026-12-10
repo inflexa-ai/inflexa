@@ -48,7 +48,8 @@ function launchedInput(stored: unknown): {
 
 import type { RequestSession, RunSession } from "../../auth/types.js";
 import { makeLocalAuth } from "../../auth/local-auth-context.js";
-import type { RunAuthorizer } from "../../execution/run-authorizer.js";
+import type { AuthorizeRunInput, RunAuthorizer } from "../../execution/run-authorizer.js";
+import { buildCustomTemplateVersion } from "../../catalog/template-files.js";
 import type { GateFailure } from "../../lib/hooks.js";
 import type { RunLauncher } from "../../execution/run-launcher.js";
 import type { ExtendAnalysisFarm } from "../../sandbox/types.js";
@@ -87,6 +88,30 @@ async function executorsOf(catalog: AgentCatalog): Promise<readonly PlannerAgent
 }
 
 const EXECUTORS = await executorsOf(BUILTIN_CATALOG);
+
+/** A catalog whose custom template `my-de` exists, and that the person of the launch cannot use. */
+const UNSHARED_TEMPLATE_CATALOG = createInMemoryCatalog({
+    templates: {
+        list: () => Promise.resolve([]),
+        get: () => Promise.resolve({ kind: "not_shared", name: "my-de", owner: "Ada Lovelace" }),
+    },
+});
+
+const MY_DE_BUILD = buildCustomTemplateVersion({
+    version: 1,
+    templateMarkdown: "---\nname: my-de\ndescription: DE.\nparameters: []\n---\n",
+    files: { "run.R": "x <- 1\n" },
+});
+if (!MY_DE_BUILD.ok) throw new Error(JSON.stringify(MY_DE_BUILD.gaps));
+const MY_DE_TEMPLATE = MY_DE_BUILD.template;
+
+/** A catalog whose custom template `my-de@1` has the version id `tv-1`. */
+const VERSIONED_TEMPLATE_CATALOG = createInMemoryCatalog({
+    templates: {
+        list: () => Promise.resolve([]),
+        get: () => Promise.resolve({ ...MY_DE_TEMPLATE, versionId: "tv-1" }),
+    },
+});
 
 /** A catalog with one custom executor beside the built-in agents, and the drug analyst turned off. */
 const CUSTOM_CATALOG = createInMemoryCatalog({
@@ -140,17 +165,21 @@ function fakeLauncher(opts: { failLaunch?: boolean } = {}): {
 function recordingAuthorizer(): {
     authorizer: RunAuthorizer;
     revokes: string[];
+    inputs: AuthorizeRunInput[];
 } {
     const revokes: string[] = [];
+    const inputs: AuthorizeRunInput[] = [];
     const authorizer: RunAuthorizer = {
-        authorize: () =>
-            okAsync<RunSession, GateFailure>({
+        authorize: (input) => {
+            inputs.push(input);
+            return okAsync<RunSession, GateFailure>({
                 identity: { user: "u-1" },
                 scope: { kind: "analysis", analysisId: "a1" },
                 provenance: { agentId: "executeAnalysis", callPath: ["executeAnalysis"] },
                 runFrame: { runId: "run-test" },
                 auth: makeLocalAuth(),
-            }),
+            });
+        },
         revoke: (_runSession, reason) => {
             revokes.push(reason);
             return okAsync(undefined);
@@ -159,7 +188,7 @@ function recordingAuthorizer(): {
         suspend: () => okAsync(undefined),
         renew: () => okAsync(undefined),
     };
-    return { authorizer, revokes };
+    return { authorizer, revokes, inputs };
 }
 
 /** None of these unit tests reach authorization — the validation/dedup paths
@@ -1369,6 +1398,34 @@ describe("the launch of a stored plan, over a real database", () => {
             expect(await runRows()).toEqual([]);
         });
 
+        it("refuses a template that the person cannot use with template_not_shared, names the template and its owner, and reserves no run", async () => {
+            await seedPlan({ ...validPlan, steps: [{ ...makeStep("step-a"), kind: "template", template: "custom/my-de@1" }] });
+
+            const refusal = (
+                await launchPlanRun(deps({ services: testCatalogServices(UNSHARED_TEMPLATE_CATALOG), runAuthorizer: throwingAuthorizer }), {
+                    session: session(),
+                    planId: PLAN_ID,
+                })
+            )._unsafeUnwrapErr();
+
+            expect(refusal).toEqual({ type: "template_not_shared", name: "my-de", owner: "Ada Lovelace" });
+            expect(await runRows()).toEqual([]);
+        });
+
+        it("gives the run authorizer the version ids that the snapshot of the run pins", async () => {
+            await seedPlan({ ...validPlan, steps: [{ ...makeStep("step-a"), kind: "template", template: "custom/my-de@1" }] });
+            const { authorizer, inputs } = recordingAuthorizer();
+
+            (
+                await launchPlanRun(deps({ services: testCatalogServices(VERSIONED_TEMPLATE_CATALOG), runAuthorizer: authorizer }), {
+                    session: session(),
+                    planId: PLAN_ID,
+                })
+            )._unsafeUnwrap();
+
+            expect(inputs.map((input) => input.pinnedVersionIds)).toEqual([["tv-1"]]);
+        });
+
         it("runs a step on the custom executor that the plan names, and the run keeps the identity of that agent", async () => {
             await seedPlan({ ...validPlan, steps: [{ ...makeStep("step-a"), agent: "flow-cytometry" }] });
             const { launcher, inputs } = fakeLauncher();
@@ -1769,6 +1826,15 @@ describe("the launch of a stored plan, over a real database", () => {
 
             await expect(toolFor({ runAuthorizer: throwingAuthorizer }).run()).rejects.toThrow(PlanAgentUnavailableError);
             await expect(toolFor({ runAuthorizer: throwingAuthorizer }).run()).rejects.toThrow('step step-a names "bulk-transcriptomics-agent"');
+            expect(await runRows()).toEqual([]);
+        });
+
+        it("fails the call with the message that names the template that is not shared and its owner", async () => {
+            await seedPlan({ ...validPlan, steps: [{ ...makeStep("step-a"), kind: "template", template: "custom/my-de@1" }] });
+
+            await expect(toolFor({ services: testCatalogServices(UNSHARED_TEMPLATE_CATALOG), runAuthorizer: throwingAuthorizer }).run()).rejects.toThrow(
+                "This plan uses the template 'my-de'. Ada Lovelace must give you access to it.",
+            );
             expect(await runRows()).toEqual([]);
         });
 

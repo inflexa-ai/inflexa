@@ -453,6 +453,8 @@ export async function runOpenTurn(
                 background: transport.background,
             });
             addChatUsage(runsUsage, run.finish.turnUsage);
+            // The loop continued the reply one time already, thus a second stop at the limit ends the turn as failed.
+            if (run.finish.reason === "length") throw new OutputLimitReached();
             const finish: AgentFinish = { ...run.finish, turnUsage: hasReportedUsage(runsUsage) ? { ...runsUsage } : undefined };
             outcome = finish.reason === "aborted" ? { status: "aborted", finish } : { status: "done", finish };
             // An abort can end the run inside an exchange, and the text of an exchange is a summary, and no reply.
@@ -517,6 +519,16 @@ export function userTextOf(message: ModelMessage): string {
 
 const WORKING_MEMORY_TOOL_ID = "update_working_memory";
 
+/** The reason of a turn whose reply stopped at the output limit of the model, also after the continuation of the loop. */
+export const OUTPUT_LIMIT_REASON = "The reply of the model stopped at its output limit two times.";
+
+class OutputLimitReached extends Error {
+    constructor() {
+        super(OUTPUT_LIMIT_REASON);
+        this.name = "OutputLimitReached";
+    }
+}
+
 /** The provider of the model of a thread. A thread with no model, or a host provider that serves one model only, keeps the host provider. */
 function providerOfThread(hostProvider: ChatProvider, model: string | null, threadId: string, logger: Logger): ChatProvider {
     if (model === null) return hostProvider;
@@ -555,6 +567,7 @@ function compactionPolicy(
  * and each other error gives `internal`.
  */
 function failureCodeOf(err: unknown): string {
+    if (err instanceof OutputLimitReached) return "output_limit";
     if (isTurnCredentialMissing(err)) return "credential";
     const failure = modelFailureOf(err);
     switch (failure.kind) {
@@ -571,6 +584,7 @@ function failureCodeOf(err: unknown): string {
 
 /** The reason of a failed turn. It never holds the error message, because each later turn sends the note to the vendor. */
 function failureReasonOf(err: unknown): string {
+    if (err instanceof OutputLimitReached) return OUTPUT_LIMIT_REASON;
     if (isTurnCredentialMissing(err)) return "The turn has no credential of its user.";
     const failure = modelFailureOf(err);
     switch (failure.kind) {

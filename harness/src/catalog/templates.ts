@@ -60,13 +60,22 @@ export type CustomTemplateVersion = CustomTemplateSummary & {
     readonly files: Readonly<Record<string, string>>;
 };
 
+/** A template that exists, that the person of the catalog cannot use. `owner` is the name of its owner, for a person. */
+export type TemplateNotShared = { readonly kind: "not_shared"; readonly name: string; readonly owner: string };
+
+/** The text that a person reads when a plan names a template that the person cannot use. */
+export function templateNotSharedMessage(refusal: TemplateNotShared): string {
+    return `This plan uses the template '${refusal.name}'. ${refusal.owner} must give you access to it.`;
+}
+
 /**
- * The custom templates of one owner. `get` with a `VersionRef` gives that version of `id@version`, and nothing when the
- * host does not hold it. A host whose published versions never change gives no `pin`.
+ * The custom templates of one owner. `get` with a `VersionRef` gives that version of `id@version`, `not_shared` when
+ * the template exists and the person of the catalog cannot use it, and nothing when the host does not hold it. A host
+ * whose published versions never change gives no `pin`.
  */
 export type TemplateCatalog = {
     readonly list: () => Promise<readonly CustomTemplateSummary[]>;
-    readonly get: (id: string, version: number, at?: VersionRef) => Promise<CustomTemplateVersion | undefined>;
+    readonly get: (id: string, version: number, at?: VersionRef) => Promise<CustomTemplateVersion | TemplateNotShared | undefined>;
     readonly pin?: (id: string, version: number) => Promise<void>;
 };
 

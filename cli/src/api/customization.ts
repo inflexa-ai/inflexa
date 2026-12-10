@@ -49,6 +49,10 @@ export type AgentView = {
     path?: string;
     /** The last change to the file of a custom agent or a draft, as an ISO 8601 time. Absent for a built-in agent. */
     modifiedAt?: string;
+    /** The built-in agent that a custom agent is a clone of. Absent for an agent that no clone made. */
+    clonedFrom?: string;
+    /** The model role whose model the agent runs on, from the role of the agent. */
+    modelRole: "conversation" | "sandbox" | "utility";
     gaps: AgentGapView[];
 };
 
@@ -530,7 +534,7 @@ export type TemplateGapView = {
 export type TemplateVersionSummaryView = {
     version: number;
     ref: string;
-    draft: boolean;
+    invalid: boolean;
     pinned: boolean;
     directory: string;
     modifiedAt?: string;
@@ -547,7 +551,7 @@ export type TemplateView = {
     realizes: string[];
     packages: string[];
     entrypoint?: string;
-    draft: boolean;
+    invalid: boolean;
     pinned: boolean;
     versions: TemplateVersionSummaryView[];
     directory: string;

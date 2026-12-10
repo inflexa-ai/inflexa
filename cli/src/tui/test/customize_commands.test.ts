@@ -11,6 +11,7 @@ function agent(id: string, overrides: Partial<AgentView> = {}): AgentView {
         kind: "custom",
         draft: false,
         role: "executor",
+        modelRole: "sandbox",
         description: `The ${id} agent.`,
         enabled: true,
         canDisable: true,

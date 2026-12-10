@@ -8,6 +8,12 @@ TBD - created by archiving change custom-templates. Update Purpose after archive
 ### Requirement: TemplateCatalog supplies custom templates without reading disk
 The harness SHALL define a `TemplateCatalog` interface on `AgentCatalog` (optional, defaulting to an empty catalog) that lists latest valid custom templates, fetches a versioned custom template (`custom/<id>@<n>`) with its contract, script, and optional companion files, and pins a version when a plan references it. A `custom/<id>@<n>` reference MUST resolve in the `TemplateCatalog` of the analysis of the plan or the run. It MUST NOT resolve in a catalog of the process or of a user. `pin` MUST be optional, for a host whose published versions are immutable.
 
+`get` MUST give a `TemplateNotShared` result, `{ kind: "not_shared", name, owner }`, when the template exists and the person of the catalog cannot use it. `name` is the name of the template, and `owner` is the name of its owner for a person to read. `templateNotSharedMessage` MUST give the text "This plan uses the template '<name>'. <owner> must give you access to it." These readers MUST give that text and use no version of the template:
+
+- the launch of a run, as the refusal `template_not_shared` (refer to the plan-approval capability)
+- the validation of `submit_plan`, as an issue of the step
+- the router of a template step, as a rejected render.
+
 #### Scenario: Empty catalog when host provides none
 - **WHEN** a host omits `templates` on `AgentCatalog`
 - **THEN** the harness treats the custom template catalog as empty and makes no planner discovery changes
@@ -15,6 +21,12 @@ The harness SHALL define a `TemplateCatalog` interface on `AgentCatalog` (option
 #### Scenario: Fetching a versioned custom template
 - **WHEN** the harness resolves `custom/<id>@<n>`
 - **THEN** it reads the contract, entrypoint script, and optional companion files from `TemplateCatalog.get(id, version)`
+
+#### Scenario: A template of another person that is not shared
+
+- **GIVEN** a catalog that answers `not_shared` for `custom/my-de@1`, with the owner `Ada Lovelace`
+- **WHEN** the router of a step renders `custom/my-de@1`
+- **THEN** the render is rejected with the text "This plan uses the template 'my-de'. Ada Lovelace must give you access to it."
 
 #### Scenario: Two analyses with one template id
 - **GIVEN** two analyses whose libraries each hold a different `custom/my-de@1`
@@ -36,6 +48,28 @@ The harness SHALL render custom templates locally using the typed `{{slot}}` lit
 #### Scenario: Knowledge template and custom template coexist
 - **WHEN** both a knowledge client and a `TemplateCatalog` are configured
 - **THEN** `tpl-*` refs route to the knowledge client and `custom/...` refs route to the local renderer
+
+### Requirement: The chat agent renders a template directory of the workspace
+
+The harness MUST give `renderTemplateFiles(files, slots, version?)`. It checks the files with the shared import pipeline, builds the template, and renders the entrypoint with `renderCustomTemplate`. It MUST give one of these results:
+
+- `refused`, with the refusal of the import pipeline, for a broken limit or a directory with no `TEMPLATE.md`
+- `gaps`, with the gaps of the template
+- `rendered`, with the template and the render: the script, or the slot values that the template refuses.
+
+The conversation agent MUST get the tool `render_template` in each host, with no host code. The tool reads a template directory of the analysis with `readWorkspaceItem`, and it renders the files with `renderTemplateFiles`. It runs no script, and it writes no file. A host route that renders a template directory MUST use `renderTemplateFiles`.
+
+#### Scenario: The chat agent renders a template that it wrote
+
+- **GIVEN** a template directory `templates/my-deseq2` in the workspace, with a `TEMPLATE.md` and the entrypoint `run.R`
+- **WHEN** the chat agent calls `render_template` with the path and a value for each slot with no default
+- **THEN** the result holds the rendered script with typed R literals, and the paths of the companion files
+
+#### Scenario: A marker that no parameter declares
+
+- **GIVEN** a template whose entrypoint holds a marker that `parameters` does not declare
+- **WHEN** the chat agent renders the directory
+- **THEN** the result gives the gap, and no script
 
 ### Requirement: Step-level template reference with read-side fallback
 `AnalysisStep` SHALL carry `template?: string` at the step level, independent of `grounding`. Read-side helpers (`resolveTemplateContract`, plan validation, plan views, briefing, and `restoreSkeletonGrounding`) SHALL read `step.template ?? step.grounding?.template` so persisted plans remain readable, while newly submitted template steps set `step.template`.
@@ -69,6 +103,11 @@ The planner SHALL discover custom templates via an inline template index in its 
 #### Scenario: Unknown custom template rejected at submit_plan
 - **WHEN** the planner submits a step with an unknown or unversioned `custom/...` ref
 - **THEN** `submit_plan` rejects the plan with an actionable issue listing valid refs or prompting lookup
+
+#### Scenario: A template that is not shared rejected at submit_plan
+- **GIVEN** a catalog of the analysis that answers `not_shared` for `custom/lab-de@2`
+- **WHEN** the planner submits a step with `custom/lab-de@2`
+- **THEN** `submit_plan` rejects the plan with the text that names the template and its owner
 
 #### Scenario: Pinning custom templates on submit_plan
 - **WHEN** `submit_plan` accepts a plan referencing `custom/<id>@<n>`

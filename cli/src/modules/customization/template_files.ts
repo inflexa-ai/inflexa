@@ -43,7 +43,7 @@ export type StoredTemplateVersion =
           readonly gaps: readonly TemplateGap[];
       }
     | {
-          readonly status: "draft";
+          readonly status: "invalid";
           readonly id: string;
           readonly version: number;
           readonly directory: string;
@@ -188,7 +188,7 @@ export function readStoredTemplateVersion(directory: string, expectedId: string,
                       ? `File "${collected.error.entry}" is not UTF-8 text.`
                       : `Template folder could not be read.`;
         return {
-            status: "draft",
+            status: "invalid",
             id: expectedId,
             version,
             directory,
@@ -207,7 +207,7 @@ export function readStoredTemplateVersion(directory: string, expectedId: string,
     const templateMarkdown = filesMap["TEMPLATE.md"];
     if (templateMarkdown === undefined) {
         return {
-            status: "draft",
+            status: "invalid",
             id: expectedId,
             version,
             directory,
@@ -238,7 +238,7 @@ export function readStoredTemplateVersion(directory: string, expectedId: string,
     }
 
     return {
-        status: "draft",
+        status: "invalid",
         id: expectedId,
         version,
         directory,
@@ -309,13 +309,17 @@ export function writeTemplateFiles(
 }
 
 /** The templates of the directory. A pin freezes a version, thus the next edit of it makes a new version. */
-export function createDirectoryTemplateCatalog(templatesDir: string): TemplateCatalog & { readonly pin: NonNullable<TemplateCatalog["pin"]> } {
+/** The templates of the install. Each template belongs to the user of the install, thus `get` never gives `not_shared`. */
+export function createDirectoryTemplateCatalog(templatesDir: string): Omit<TemplateCatalog, "get"> & {
+    readonly get: (id: string, version: number) => Promise<CustomTemplateVersion | undefined>;
+    readonly pin: NonNullable<TemplateCatalog["pin"]>;
+} {
     return {
         list: () => {
             const groups = readTemplateGroups(templatesDir);
             const summaries: CustomTemplateSummary[] = [];
             for (const group of groups) {
-                // Expose the highest valid version so an incomplete draft of v(n+1) never hides a valid v(n).
+                // Expose the highest valid version so an invalid v(n+1) never hides a valid v(n).
                 let best: Extract<StoredTemplateVersion, { status: "ok" }> | undefined;
                 for (const version of group.versions) {
                     if (version.status === "ok") best = version;

@@ -11,6 +11,7 @@
  * live catalog, thus an org policy and a connector that the host turned off apply at the next step.
  */
 
+import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
 import { stepTemplateOf } from "../schemas/workflow-state.js";
@@ -18,7 +19,7 @@ import type { AnalysisStep } from "../schemas/workflow-state.js";
 import { resolveOwned, type OwnedCatalog } from "./equip.js";
 import { agentIdentityOf, agentOfRole, builtinOfRole, type ResolvedAgent, type ResolvedCatalog } from "./resolve.js";
 import { parseSkillFrontmatter } from "./skill-frontmatter.js";
-import { parseCustomTemplateRef, type TemplateCatalog } from "./templates.js";
+import { parseCustomTemplateRef, type TemplateCatalog, type TemplateNotShared } from "./templates.js";
 import type { SkillInfo, SkillStore, VersionRef } from "./types.js";
 
 const VersionRefSchema = z.union([z.object({ versionId: z.string() }), z.object({ hash: z.string() })]);
@@ -78,7 +79,7 @@ function setupOf(agent: ResolvedAgent, skills: readonly SkillInfo[], model: stri
 /**
  * The snapshot of a run, from the resolved catalog of its analysis at the launch. `executors` maps each agent id of the
  * plan to its agent. A template of a step that the host does not version stays out, and the step reads its current
- * files.
+ * files. A template that the person of the launch cannot use refuses the snapshot.
  */
 export async function snapshotOfRun(
     owned: OwnedCatalog,
@@ -86,7 +87,7 @@ export async function snapshotOfRun(
     executors: ReadonlyMap<string, ResolvedAgent>,
     steps: readonly Pick<AnalysisStep, "template" | "grounding">[],
     models: RunModels,
-): Promise<RunSetupSnapshot> {
+): Promise<Result<RunSetupSnapshot, TemplateNotShared>> {
     const skills = await owned.catalog.skills.list();
     const runAgent = setupOf(agentOfRole(resolved, "run") ?? builtinOfRole("run"), skills, models.run);
     const agents = Object.fromEntries([...executors].map(([id, agent]) => [id, setupOf(agent, skills, models.executor)]));
@@ -96,9 +97,20 @@ export async function snapshotOfRun(
         const parsed = ref === undefined ? undefined : parseCustomTemplateRef(ref);
         if (ref === undefined || parsed === undefined) continue;
         const version = await owned.catalog.templates?.get(parsed.id, parsed.version);
-        if (version?.versionId !== undefined) templates[ref] = version.versionId;
+        if (version === undefined) continue;
+        if ("kind" in version) return err(version);
+        if (version.versionId !== undefined) templates[ref] = version.versionId;
     }
-    return { agents, runAgent, templates };
+    return ok({ agents, runAgent, templates });
+}
+
+/** The version id of each skill and each template that a run pins, once each, sorted. A skill pinned by hash has none. */
+export function pinnedVersionIdsOf(run: RunSetupSnapshot): string[] {
+    const ids = new Set<string>(Object.values(run.templates));
+    for (const agent of [...Object.values(run.agents), run.runAgent]) {
+        for (const ref of Object.values(agent.skills)) if ("versionId" in ref) ids.add(ref.versionId);
+    }
+    return [...ids].sort();
 }
 
 /** The setup of one agent of a run, with the templates of the run. */

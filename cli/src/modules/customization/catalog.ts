@@ -19,7 +19,6 @@ import {
 import { mcpServerEntrySchema, readConfig, type Config, type McpServerEntry } from "../../lib/config.ts";
 import { readAgentFiles } from "./agent_files.ts";
 import { resolveCredentialReferences, type CredentialReader } from "./credentials.ts";
-import { entryAdditions, LOCALLY_EXTENDED_IDS } from "./local_builtins.ts";
 import { createDirectoryTemplateCatalog } from "./template_files.ts";
 
 /** Where the file catalog reads its content. */
@@ -138,13 +137,10 @@ export function createFileCatalog(opts: FileCatalogOpts): FileCatalog {
             const config = currentConfig();
             const changes = config.agents ?? {};
             const entries: AgentEntry[] = [];
-            const builtinKeys = new Set([...Object.keys(changes), ...LOCALLY_EXTENDED_IDS]);
-            for (const key of builtinKeys) {
+            for (const [key, change] of Object.entries(changes)) {
                 const id = builtinIdOf(key);
                 if (id === undefined) continue;
-                const change = changes[key] ?? {};
-                const remove = change.remove ?? {};
-                entries.push({ kind: "builtin", id, enabled: change.enabled ?? true, add: entryAdditions(id, change.add ?? {}, remove), remove });
+                entries.push({ kind: "builtin", id, enabled: change.enabled ?? true, add: change.add ?? {}, remove: change.remove ?? {} });
             }
             const files = readAgentFiles(opts.agentsDir, await knownReferences(config));
             for (const file of files) {

@@ -20,6 +20,12 @@ The settled contracts of the cloud customization (2026-12-08) add more rules. A 
 - **A clone tool.** The `github` slot stays a token slot, and a public repository needs no token. The new tool `clone_github_repo` copies a repository, or one directory of it, into `imports/github/<owner>/<repo>@<sha>/`. It asks for approval with the grant key `github-clone:<owner>/<repo>` and the scope `user`. A read under `imports/` is an `artifact`. A new session event records the clone.
 - **The run snapshot.** A run keeps the resolved setup in its workflow input, and each step keeps its part. A recovery reads the skill and template versions of the snapshot. A project edit never changes a run in progress, but an org policy does. **BREAKING**: a recovery no longer takes a new connector or a new MCP server from the live catalog.
 - **A turn only takes messages of the thread owner.** An open from a person who is not the owner of the thread is refused. **BREAKING** for a host that lets collaborators send into a thread.
+- **The creator skills in each host.** `skill-creator` and `template-creator` become default skills of the chat agent `inflexa` in `BUILTIN_AGENT_INFO`. The CLI no longer adds them. Their text names no host, no draft, and no publish step.
+- **A test render for the chat agent.** The new tool `render_template` renders a template directory of the workspace with sample slot values, through the new function `renderTemplateFiles`. Each host gets the tool with no host code. The CLI route `POST /api/v1/templates/render` uses the same function.
+- **A template that is not shared.** `TemplateCatalog.get` can give `{ kind: "not_shared", name, owner }`. The launch then refuses with `template_not_shared`, and the person reads "This plan uses the template '<name>'. <owner> must give you access to it." **BREAKING** for a host that switches over each `LaunchPlanRunRefusal`.
+- **A sign-in of the organization.** `CredentialOwnerLevel` gets the level `org`. A host names it for an MCP credential that only an admin of the organization signs in, and the pause tells the person that an admin must sign in.
+- **The pins of a run reach the authorizer.** `AuthorizeRunInput` gets the optional `pinnedVersionIds`. The launch of a plan gives each skill and template version id of the run snapshot. A data profile gives none.
+- **A reply at the output limit.** The loop continues a reply that stops with the finish reason `length` one time. A second stop at the limit ends the turn as `failed` with the code `output_limit`, and the person reads the reason.
 
 ## Capabilities
 
@@ -39,13 +45,18 @@ The settled contracts of the cloud customization (2026-12-08) add more rules. A 
 - `chat-turn`: only the owner of a thread opens a turn or queues a message on it.
 - `explicit-input-classification`: a read under `imports/` is an `artifact`.
 - `workspace-layout`: the `imports/` directory of the analysis tree.
-- `work-pause`: an MCP server that needs a sign-in pauses work with no person, with its target and its owner.
+- `harness-session-model`: the run authorizer gets the version ids of the run snapshot.
+- `work-pause`: an MCP server that needs a sign-in pauses work with no person, with its target and its owner. The owner can be `org`.
 - `provenance-seam`: the session event of a clone.
-- `harness-embedder-exports`: the new catalog types on the root barrel.
+- `harness-embedder-exports`: the new catalog types on the root barrel, the template refusal, and the render of a template directory.
+- `agent-skill-assignment`: the chat agent attaches the creator skills in each host.
+- `plan-approval`: the launch refuses a template that the person cannot use.
+- `harness-agent-loop`: the loop continues a reply at the output limit one time.
+- `harness-providers`: a reply at the output limit gets one continuation.
 
 ## Impact
 
 - Harness: `catalog/`, `mcp/`, `connectors/`, `citations/`, `runtime/assemble.ts`, `runtime/boot.ts`, each build site of an agent, `workflows/execute-analysis.ts`, `workflows/sandbox-step.ts`, `app/chat-turn-workflow.ts`, `provenance/`, and `contracts/`. A new harness release.
 - prov-kernel: a new core event for the clone, as a direct edit of `SPEC.md` and the source. A new prov-kernel release.
-- CLI: `AgentCatalogs` and `CatalogEditor` over files, the shared import pipeline, and the mapping of the clone event. The write commands of `run_inflexa` become blocked for the agent. GitHub stays on a token. The CLI specs get direct edits.
+- CLI: the local additions of the built-in agents go away, and the render route calls `renderTemplateFiles`. `AgentCatalogs` and `CatalogEditor` over files, the shared import pipeline, and the mapping of the clone event. The write commands of `run_inflexa` become blocked for the agent. GitHub stays on a token. The CLI specs get direct edits.
 - Cortex, Nexus and Himmel realize the same interfaces in their own changes, after the harness release.

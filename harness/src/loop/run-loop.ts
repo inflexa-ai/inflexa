@@ -274,6 +274,10 @@ export const CONTINUE_REQUEST = "[The model request failed during your reply abo
 /** The harness request after a reply that the model provider declined. The fallback model reads the partial reply, and continues it. */
 export const CONTINUE_DECLINED_REQUEST = "[The model provider stopped your reply above. Continue the reply from where it stopped.]";
 
+/** The harness request after a reply that stopped at the output limit of the model. */
+export const CONTINUE_LENGTH_REQUEST =
+    "[Your reply above stopped at the output limit. Continue the reply from where it stopped, and keep your reasoning short.]";
+
 /** A run that receives no turn accumulator is the turn's root. See `LoopOptions.turnUsage`. */
 export const isTurnRoot = (opts: Pick<LoopOptions, "turnUsage">): boolean => opts.turnUsage === undefined;
 
@@ -636,9 +640,24 @@ function openConversation(
     const series = async (target: SeriesTarget, spec: RequestSeries): Promise<RunEnd> => {
         let current = spec;
         let attempt = 0;
+        // The last request of the series was the continuation of a reply at the output limit.
+        let continuedLength = false;
         for (;;) {
             const stepsBefore = target.steps.length;
+            const messagesBefore = target.messages.length;
             const ended = await runSeries(agent, opts, calls, log, target, current, route);
+            if (ended.kind === "reply" && ended.finishReason === "length") {
+                const used = target.steps.length - stepsBefore;
+                const left = current.maxRequests - used;
+                if (left <= 0 || opts.signal.aborted || (continuedLength && used === 1)) return ended;
+                log.warn("a reply stopped at the output limit, thus the loop continues it", { iterations: target.steps.length });
+                // A call that the limit cut never ran, and the continuation request must not leave it open.
+                answerUnansweredToolCalls(target.messages, messagesBefore);
+                continuedLength = true;
+                current = { ...current, maxRequests: left, requestText: CONTINUE_LENGTH_REQUEST };
+                continue;
+            }
+            continuedLength = false;
             if (ended.kind === "declined") {
                 const left = current.maxRequests - (target.steps.length - stepsBefore);
                 if (left <= 0) return { kind: "reply", finishReason: "content-filter", rawFinishReason: ended.rawFinishReason };

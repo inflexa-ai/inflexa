@@ -45,3 +45,49 @@ A report session thread that a turn spawns MUST get the user of the session of t
 - **GIVEN** a turn of `u1` that holds its thread
 - **WHEN** the turn ends and releases the thread
 - **THEN** the thread holds no active turn id and no active turn user
+
+### Requirement: A turn closes with one outcome
+
+A turn MUST have one status: `open` while it runs or waits in a pause, then `done`, `aborted`, or `failed`. The close MUST set the status one time, in the transaction that stores the last rows of the turn.
+
+The turn MUST select the status from the run:
+
+- A run that returns with the finish reason `aborted` is `aborted`.
+- A run that returns with the finish reason `length` is `failed`. The loop continued the reply one time already, thus the reply stopped at the output limit two times. The reason is "The reply of the model stopped at its output limit two times.", and the code is `output_limit`. The note of the failure shows the reason to the person.
+- A run that returns with a different finish reason is `done`. This includes the finish reasons `content-filter`, `max_iterations`, and `denied`.
+- A run that throws an `AbortError` while the turn is stopped is `aborted`.
+- A run that throws a different error is `failed`.
+
+The close MUST store the usage rollup of the turn and its duration on the turn record. A rollup that reports no quantity is stored as absent. The duration counts from the start time that the host gives, or from the start of the workflow when the host gives none.
+
+A turn whose workflow is canceled closes as `aborted` through the stop of the host. When the write of the close fails, the record stays `open`, and the result carries the store error.
+
+#### Scenario: A clean turn closes as done
+
+- **GIVEN** a turn whose model answers in text after one tool round
+- **WHEN** the turn ends
+- **THEN** the turn record is `done`, with the rollup of the turn and its duration
+
+#### Scenario: A filtered reply closes as done
+
+- **GIVEN** a turn whose model stops with the finish reason `content-filter`
+- **WHEN** the turn ends
+- **THEN** the turn record is `done`, and the outcome carries the finish with that reason
+
+#### Scenario: A reply at the output limit two times closes as failed
+
+- **GIVEN** a turn whose model replies two times with only reasoning, and each reply ends with the finish reason `length`
+- **WHEN** the turn ends
+- **THEN** the turn record is `failed` with the output limit reason, the code is `output_limit`, and the thread holds the note of the failure
+
+#### Scenario: An interrupt closes as aborted
+
+- **GIVEN** a turn that the user stops before the model gives output
+- **WHEN** the turn ends
+- **THEN** the thread holds the opening, and the turn record is `aborted`
+
+#### Scenario: A thrown abort closes as aborted
+
+- **GIVEN** a turn whose run throws an `AbortError` after the user stops the turn
+- **WHEN** the turn ends
+- **THEN** the turn record is `aborted`, and the result carries no failure

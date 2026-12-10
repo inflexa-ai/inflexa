@@ -88,6 +88,15 @@ The work has three parts. The harness part uses this change. prov-kernel has no 
 - [x] 11.1 Run `tsc -p tsconfig.build.json` and the full `bun test` one time in `harness/`. Done when: both pass. Result: the build passes. The suite failed one test, `background/test/call-rows.test.ts`, because the start of the Postgres container went past the hook limit of 5 seconds. The file passes alone.
 - [x] 11.2 Run the CLI typecheck and the CLI tests one time with `bun run harness:local` and `bun run kernel:local`. Done when: both pass. Result: the typecheck passes. The suite failed `modules/harness/test/usage_ledger.test.ts`, because its fake thread row had no person. The fixed file passes.
 
+## 12. The simplified cloud customization
+
+- [x] 12.1 Add `skill-creator` and `template-creator` to the default skills of `inflexa` in `src/contracts/builtins.ts`. Delete `cli/src/modules/customization/local_builtins.ts` and its merge. Done when: `src/catalog/test/builtin-content.test.ts` and the CLI catalog and service tests pass.
+- [x] 12.2 Write the text of both creator skills with no host, no draft, and no publish step. Done when: each skill names `render_template` and the customization tools to save.
+- [x] 12.3 Add `renderTemplateFiles` and the tool `render_template` to the conversation agent, and call `renderTemplateFiles` from the CLI render route. Done when: `src/tools/knowledge/test/render-template.test.ts` and the CLI template tests pass.
+- [x] 12.4 Add `TemplateNotShared` to `TemplateCatalog.get`, and the launch refusal `template_not_shared`. Done when: the launch tests of `src/tools/test/execute-analysis.test.ts` show the refusal and no run row.
+- [x] 12.5 Continue a reply at the output limit one time, and fail the turn at a second stop. Done when: the tests of `src/loop/test/run-loop.test.ts` and `src/app/test/chat-turn.test.ts` failed before the change and pass after it.
+- [x] 12.6 Give `pinnedVersionIds` to `RunAuthorizer.authorize` at the launch of a plan. Done when: the launch test of `src/tools/test/execute-analysis.test.ts` shows the pins of the snapshot, and `src/catalog/test/snapshot.test.ts` shows `pinnedVersionIdsOf`.
+
 ## Workflow follow-up
 
 - Release the harness and prov-kernel, then move the CLI pins (`CLAUDE.md`, "The harness link in CI, and the npm pin at release").

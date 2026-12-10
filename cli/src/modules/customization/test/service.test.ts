@@ -57,6 +57,25 @@ describe("listAgents and showAgent", () => {
         });
     });
 
+    test("each agent names the model role that it runs on, from its role", async () => {
+        writeAgentFile(fixture, "lab-reporter", "---\nname: lab-reporter\ndescription: Reports.\nrole: reporter\n---\nThe prompt.\n");
+
+        const { agents } = await awaitOk(service.listAgents());
+        const modelRoles = Object.fromEntries(agents.map((agent) => [agent.id, agent.modelRole]));
+
+        expect(modelRoles).toMatchObject({
+            inflexa: "conversation",
+            planner: "conversation",
+            analogy: "conversation",
+            reporter: "conversation",
+            analyst: "sandbox",
+            runner: "sandbox",
+            "data-profiler": "sandbox",
+            "lab-reporter": "conversation",
+        });
+        expect(agents.find((agent) => agent.id === "lab-reporter")?.clonedFrom).toBeUndefined();
+    });
+
     test("a built-in agent shows the release defaults, the change of the user, and the resolved attachments", async () => {
         fixture.config = { ...fixture.config, mcp: { lims: LIMS }, agents: { analyst: { add: { mcp: ["lims"] } } } };
 
@@ -174,6 +193,16 @@ describe("clone", () => {
         expect(readFileSync(path, "utf8")).toContain((BUILTIN_AGENTS.find((agent) => agent.id === "analyst")?.prompt ?? "<none>").trim());
     });
 
+    test("a clone of a built-in agent records its source, and a clone of a custom agent records none", async () => {
+        const clone = await awaitOk(service.cloneAgent("analyst", "my-analyst"));
+        const second = await awaitOk(service.cloneAgent("my-analyst", "my-second"));
+
+        expect(clone).toMatchObject({ id: "my-analyst", draft: false, clonedFrom: "analyst" });
+        expect(frontmatterOf(join(fixture.agentsDir, "my-analyst.md"))).toMatchObject({ clonedFrom: "analyst" });
+        expect(second.clonedFrom).toBeUndefined();
+        expect((await awaitOk(service.listAgents())).agents.find((agent) => agent.id === "my-analyst")).toMatchObject({ clonedFrom: "analyst" });
+    });
+
     test("a built-in executor that the user turned off can still be cloned", async () => {
         fixture.config = { ...fixture.config, agents: { "drug-analyst": { enabled: false } } };
 
@@ -190,8 +219,8 @@ describe("clone", () => {
     });
 });
 
-describe("the local additions", () => {
-    test("the chat agent lists the skill creator as a default, and a detach removes it", async () => {
+describe("the creator skills", () => {
+    test("the chat agent lists the creator skills of the harness as defaults, and a detach removes one", async () => {
         writeSkill(fixture.builtinSkillsDir, "skill-creator");
         writeSkill(fixture.builtinSkillsDir, "template-creator");
 

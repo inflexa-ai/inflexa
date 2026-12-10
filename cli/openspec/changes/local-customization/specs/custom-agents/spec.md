@@ -97,7 +97,7 @@ An imported agent MUST get the role that the user chooses with `--role`. With no
 
 ### Requirement: Clone copies an agent of each role
 
-`inflexa agent clone <id> <new-id>` MUST write `agents/<new-id>.md` with the role, the prompt body, the description and the resolved attachments of the agent `<id>`. The clone MUST have no link to its source. A user can clone a built-in agent of each role and a custom agent.
+`inflexa agent clone <id> <new-id>` MUST write `agents/<new-id>.md` with the role, the prompt body, the description and the resolved attachments of the agent `<id>`. The clone MUST have no link to its source: a change of the source never changes the clone. A clone of a built-in agent MUST record the id of its source in the frontmatter field `clonedFrom`, and the agent view MUST give it as `clonedFrom`. A clone of a custom agent and a file that no clone made MUST have no `clonedFrom`. A user can clone a built-in agent of each role and a custom agent.
 
 #### Scenario: A clone of the chat agent
 
@@ -110,11 +110,30 @@ An imported agent MUST get the role that the user chooses with `--role`. With no
 - **WHEN** the user clones `analyst` to `my-analyst`
 - **THEN** `agents/my-analyst.md` holds the prompt of `analyst`, its connectors, its skills and `lims`
 
+#### Scenario: A clone records its built-in source
+
+- **WHEN** the user clones `analyst` to `my-analyst`, and then clones `my-analyst` to `my-second`
+- **THEN** the view of `my-analyst` gives `clonedFrom: "analyst"`, and the view of `my-second` gives no `clonedFrom`
+
 #### Scenario: A release does not change a clone
 
 - **GIVEN** a clone of `analyst`
 - **WHEN** a release changes the prompt of `analyst`
 - **THEN** the file of the clone is unchanged
+
+### Requirement: Each agent view names the model role of the agent
+
+The view of each agent MUST give `modelRole`: the model role whose model the agent runs on. The role of the agent selects it, as the runtime wires the backends:
+
+- `chat`, `planner`, `analogy` and `reporter` run on `conversation`.
+- `executor`, `run` and `profiler` run on `sandbox`.
+- No role runs on `utility`.
+
+#### Scenario: A custom reporter runs on the conversation model
+
+- **GIVEN** a custom agent file with the role `reporter`
+- **WHEN** a client lists the agents
+- **THEN** the view of the agent gives `modelRole: "conversation"`, and the view of `analyst` gives `modelRole: "sandbox"`
 
 ### Requirement: The user chooses the agent of a role
 

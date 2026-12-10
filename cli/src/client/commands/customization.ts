@@ -405,7 +405,7 @@ function printTemplates(list: TemplateList): void {
         const flags: string[] = [];
         if (t.language !== undefined) flags.push(t.language);
         if (t.pinned) flags.push("pinned");
-        if (t.draft) flags.push("draft");
+        if (t.invalid) flags.push("invalid");
         const suffix = flags.length > 0 ? ` (${flags.join(", ")})` : "";
         console.log(`  ${t.ref.padEnd(width)}  ${t.description || t.label}${suffix}`);
         for (const gap of t.gaps) {
@@ -431,7 +431,7 @@ export async function templateShow(id: string, flags: JsonFlag & { version?: str
         printJson(tpl);
         return;
     }
-    const meta = [tpl.language, tpl.pinned ? "pinned" : "editable", tpl.draft ? "draft" : "valid"].filter(Boolean).join(", ");
+    const meta = [tpl.language, tpl.pinned ? "pinned" : "editable", tpl.invalid ? "invalid" : "valid"].filter(Boolean).join(", ");
     console.log(`\n  ${tpl.label}  (${tpl.ref}; ${meta})`);
     console.log(`  ${tpl.directory}`);
     if (tpl.realizes.length > 0) console.log(`  realizes: ${tpl.realizes.join(", ")}`);
@@ -457,7 +457,7 @@ export async function templateExport(
 export async function templateImport(dirs: readonly string[], flags: ImportFlags, opts: ClientOpts = DEFAULT_CLIENT_OPTS): Promise<void> {
     for (const dir of dirs) {
         const tpl = (await importTemplate(importBodyOf(dir, flags), opts)).match(identity, failOn);
-        console.log(`Imported template "${tpl.ref}" to ${tpl.directory}${tpl.draft ? " (draft)" : ""}.`);
+        console.log(`Imported template "${tpl.ref}" to ${tpl.directory}${tpl.invalid ? " (invalid)" : ""}.`);
         for (const gap of tpl.gaps) console.log(`  ! ${gap.message}`);
         printPrevious(tpl.previous);
     }

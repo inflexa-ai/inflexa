@@ -1,4 +1,10 @@
-import { isCustomTemplateRef, parseCustomTemplateRef, type CustomTemplateVersion, type TemplateCatalog } from "../../catalog/templates.js";
+import {
+    isCustomTemplateRef,
+    parseCustomTemplateRef,
+    templateNotSharedMessage,
+    type CustomTemplateVersion,
+    type TemplateCatalog,
+} from "../../catalog/templates.js";
 import type { KnowledgeRejected, RenderResponse, TemplateSource } from "./client.js";
 import { renderAllSlots } from "./local-slots.js";
 
@@ -74,6 +80,10 @@ export function createTemplateRouter(opts: TemplateRouterOpts): TemplateSource |
                     issues: [{ field: "template", message: `Custom template "${ref}" was not found.` }],
                 },
             };
+        }
+        if ("kind" in template) {
+            const message = templateNotSharedMessage(template);
+            return { ok: false, refusal: { match: "rejected", message, issues: [{ field: "template", message }] } };
         }
         return { ok: true, template };
     };

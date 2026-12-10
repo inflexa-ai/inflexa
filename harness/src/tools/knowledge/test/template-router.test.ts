@@ -115,6 +115,19 @@ describe("createTemplateRouter and run_template", () => {
         expect("id" in knowledgeContract).toBe(true);
     });
 
+    it("rejects a custom template that the person cannot use, with the template and its owner", async () => {
+        const router = createTemplateRouter({
+            custom: { list: () => Promise.resolve([]), get: () => Promise.resolve({ kind: "not_shared", name: "my-de", owner: "Ada Lovelace" }) },
+        });
+
+        const rendered = await router?.render("custom/my-de@1", {});
+
+        expect(rendered).toMatchObject({
+            match: "rejected",
+            message: "This plan uses the template 'my-de'. Ada Lovelace must give you access to it.",
+        });
+    });
+
     it("stages companion files and writes bare script filename without custom/ prefix", async () => {
         const custom = createInMemoryTemplateCatalog([makeCustomTemplate()]);
         const router = createTemplateRouter({ custom });

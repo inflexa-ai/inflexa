@@ -24,6 +24,7 @@ import {
     queryRunsByAnalysis,
     queryStepsByRun,
     readRunSynthesis,
+    templateNotSharedMessage,
     UnknownRunError,
     type AgentSession,
     type ApprovePlanInput,
@@ -644,6 +645,12 @@ function approvalRefusal(c: Context, planId: string, refusal: ApprovePlanRefusal
             });
         case "agent_unavailable":
             return conflict(`Plan ${planId} names an agent that is not available.`, { reason: "agent_unavailable", steps: refusal.steps });
+        case "template_not_shared":
+            return conflict(templateNotSharedMessage({ kind: "not_shared", name: refusal.name, owner: refusal.owner }), {
+                reason: "template_not_shared",
+                template: refusal.name,
+                owner: refusal.owner,
+            });
         case "not_authorized":
             return conflict(
                 `The run was not authorized: ${refusal.reason}`,

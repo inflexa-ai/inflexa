@@ -89,7 +89,13 @@ The agent loop (`runLoop`), the provider seams, and `ToolContext` SHALL each acc
 ### Requirement: RunAuthorizer is the sole constructor of RunSession
 
 `RunAuthorizer.authorize(input)` SHALL be the only seam that produces a
-`RunSession`. It takes a single `AuthorizeRunInput` (`{ auth, scope, provenance, frame }`).
+`RunSession`. It takes a single `AuthorizeRunInput` (`{ auth, scope, provenance, frame, pinnedVersionIds? }`).
+The launch of a plan MUST give `pinnedVersionIds`: the version id of each skill of
+each agent of the run snapshot and of its run agent, and each template version id of
+the snapshot, once each and sorted. It gives the list also when it is empty. A skill
+pinned by hash has no version id. Work with no snapshot, for example a data profile,
+MUST give no `pinnedVersionIds`. Thus a host can bind the mandate of a run to the
+versions that the run reads.
 It is a gate, as the host-hooks spec defines it, and it returns
 `ResultAsync<RunSession, GateFailure>`.
 
@@ -102,6 +108,12 @@ The local realization (`createLocalRunAuthorizer`) issues a durable session with
 no remote mint and no revoke. Embedders may provide their
 own realization, but workflow bodies SHALL NOT re-authorize; the `RunSession`
 rides in workflow input and DBOS replay reconstructs it from input.
+
+#### Scenario: A launch gives the pins of its snapshot
+
+- **GIVEN** a plan with the step template `custom/my-de@1`, whose version id in the catalog of the analysis is `tv-1`
+- **WHEN** a host launches the plan
+- **THEN** the run authorizer gets `pinnedVersionIds: ["tv-1"]`
 
 #### Scenario: Local authorizer issues a RunSession it does not own
 

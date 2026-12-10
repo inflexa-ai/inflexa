@@ -38,6 +38,12 @@ export type AuthorizeRunInput = {
     readonly scope: Scope;
     readonly provenance: Provenance;
     readonly frame: RunFrame;
+    /**
+     * The version ids that the snapshot of a run pins: each skill version of its agents and each template version, once
+     * each, sorted. A launch of a plan gives it, also when it is empty. Work with no snapshot, for example a data
+     * profile, gives none.
+     */
+    readonly pinnedVersionIds?: readonly string[];
 };
 
 /**

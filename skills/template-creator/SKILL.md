@@ -76,9 +76,10 @@ Every `{{name}}` marker in the entrypoint script must appear in `parameters`. Th
 
 Put all `{{slot}}` assignments near the top of the entrypoint script so the rendered script is easy to read and inspect.
 
-## Validate, import, and iterate
+## Try and save the template
 
-1. Build the template folder inside the workspace.
-2. Dry-run render the folder with representative slot values to check for undeclared markers, invalid defaults, or syntax issues.
-3. Import the folder into the custom templates.
-4. To edit an existing template, export it into the workspace, edit the copy, dry-run render again, and import with replace. Versions that a plan already pinned stay frozen; replacing a pinned version writes the next integer version automatically.
+1. Make the template folder in the workspace.
+2. Render the folder with `render_template` and sample slot values. The render shows each marker that `parameters` does not declare, each default that is not valid, and the rendered script. Read the script and look for syntax errors.
+3. Repair the folder, and render it again until the script is correct.
+4. Save the folder into the custom templates of the user with your customization tools. If the template has gaps, the save refuses it and gives each gap.
+5. To change a template that exists, copy its files into the workspace, change the copy, render it again, and save it with the same name. A plan keeps the version that it names, thus a save does not change a plan that exists.

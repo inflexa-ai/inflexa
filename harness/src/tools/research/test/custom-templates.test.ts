@@ -114,6 +114,20 @@ describe("validateCustomTemplates and pinCustomTemplates", () => {
         expect(catalog.pinned.has("lab-de@2")).toBe(true);
     });
 
+    it("rejects a custom template that the person cannot use, with the template and its owner", async () => {
+        const catalog = { list: () => Promise.resolve([]), get: () => Promise.resolve({ kind: "not_shared" as const, name: "lab-de", owner: "Ada Lovelace" }) };
+
+        const issues = await validateCustomTemplates(planWith("custom/lab-de@2"), catalog);
+
+        expect(issues).toEqual([
+            {
+                path: "plan.steps.0.template",
+                code: "semantic",
+                message: "This plan uses the template 'lab-de'. Ada Lovelace must give you access to it.",
+            },
+        ]);
+    });
+
     it("accepts a plan of a catalog with no pin, because its published versions never change", async () => {
         const { pin: _pin, ...immutable } = createInMemoryTemplateCatalog([makeTemplate("lab-de", "DE")]);
         expect(await validateCustomTemplates(planWith("custom/lab-de@2"), immutable)).toEqual([]);

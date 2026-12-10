@@ -13,7 +13,8 @@ import { z } from "zod";
 import type { PlannerAgentMeta } from "../agents/sandbox-catalog.js";
 import { catalogOf, resolveOwned, type CatalogServices } from "../catalog/equip.js";
 import { ownerOf } from "../catalog/owner.js";
-import { snapshotOfRun, type RunModels, type RunSetupSnapshot } from "../catalog/snapshot.js";
+import { pinnedVersionIdsOf, snapshotOfRun, type RunModels, type RunSetupSnapshot } from "../catalog/snapshot.js";
+import { templateNotSharedMessage } from "../catalog/templates.js";
 import type { ResolvedAgent, ResolvedCatalog } from "../catalog/resolve.js";
 import type { CatalogSession } from "../catalog/types.js";
 import type { AgentSession } from "../auth/types.js";
@@ -170,6 +171,17 @@ export class PlanAgentUnavailableError extends Error {
     }
 }
 
+/** A template of the plan exists, and the person who starts the run cannot use it. */
+export class PlanTemplateNotSharedError extends Error {
+    constructor(
+        readonly template: string,
+        readonly owner: string,
+    ) {
+        super(templateNotSharedMessage({ kind: "not_shared", name: template, owner }));
+        this.name = "PlanTemplateNotSharedError";
+    }
+}
+
 function isDedupCollision(err: unknown): boolean {
     return err instanceof RunDedupCollisionError || errorNameOf(err) === "RunDedupCollisionError";
 }
@@ -224,6 +236,7 @@ export type LaunchPlanRunRefusal =
     | { type: "not_authorized"; kind: "failed"; transient: boolean; reason: string }
     | { type: "not_authorized"; kind: "credential"; reason: string }
     | { type: "suspended"; reason: string }
+    | { type: "template_not_shared"; name: string; owner: string }
     | { type: "store_failed"; cause: unknown }
     | { type: "launch_failed"; cause: unknown };
 
@@ -544,6 +557,7 @@ async function launchReservedRun(deps: LaunchPlanRunDeps, args: LaunchTailArgs):
     if (executors.isErr()) return err(executors.error);
     // The run builds each agent from this snapshot, thus an edit of the analysis after the launch never changes the run.
     const setup = await snapshotOfRun(owned, resolved, executors.value, plan.steps, deps.runModels);
+    if (setup.isErr()) return err({ type: "template_not_shared", name: setup.error.name, owner: setup.error.owner });
 
     const linked = await linkPlanPackages(deps.extendAnalysisFarm, analysisId, planId, plan);
     if (linked.isErr()) return err(linked.error);
@@ -565,6 +579,7 @@ async function launchReservedRun(deps: LaunchPlanRunDeps, args: LaunchTailArgs):
             scope: session.scope,
             provenance: session.provenance,
             frame: { runId },
+            pinnedVersionIds: pinnedVersionIdsOf(setup.value),
         }),
     );
     if (authorized.isErr()) {
@@ -596,7 +611,7 @@ async function launchReservedRun(deps: LaunchPlanRunDeps, args: LaunchTailArgs):
         threadId,
         runSession,
         synthesisEnabled: args.mode === "plan",
-        setup,
+        setup: setup.value,
     });
     try {
         await deps.runLauncher.launch(deps.executeAnalysisWorkflow, { workflowId: runId }, wfInput);
@@ -822,6 +837,8 @@ function throwLaunchRefusal(refusal: Exclude<LaunchPlanRunRefusal, { type: "not_
             throw new PlanAgentUnavailableError(refusal.planId, refusal.steps);
         case "packages_missing":
             throw new PlanPackagesMissingError(refusal.missing, refusal.collisions, refusal.unavailable);
+        case "template_not_shared":
+            throw new PlanTemplateNotSharedError(refusal.name, refusal.owner);
         case "store_failed":
             return unwrapOrThrow(err(refusal.cause));
         case "launch_failed":
@@ -853,7 +870,7 @@ export function createExecuteAnalysisTool(
             "Returns runId with status=in_progress, and the handle of the run agent that owns the run. Its asks, its notes, and its report arrive in this conversation as notifications. " +
             "Send a question of why, or a change for the run, to the run agent with send_to_agent. " +
             "A plan that already has an active run returns that run, so a second run of one plan does not start. " +
-            "The launch fails with an error, and no run starts, when the plan is not found or fails validation, when a package of the plan cannot link, or when the run is not authorized.",
+            "The launch fails with an error, and no run starts, when the plan is not found or fails validation, when a package of the plan cannot link, when a template of the plan is not shared with the user, or when the run is not authorized.",
         inputSchema,
         view: {
             input: (input) => input,

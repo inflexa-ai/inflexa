@@ -10,7 +10,7 @@ import {
     testCatalogServices,
 } from "../memory.js";
 import { resolveCatalog } from "../resolve.js";
-import { agentSnapshotOf, pinnedCatalog, snapshotOfRun, type RunSetupSnapshot } from "../snapshot.js";
+import { agentSnapshotOf, pinnedCatalog, pinnedVersionIdsOf, snapshotOfRun, type RunSetupSnapshot } from "../snapshot.js";
 import type { TemplateCatalog } from "../templates.js";
 import { buildCustomTemplateVersion } from "../template-files.js";
 import type { AgentCatalog, AgentEntry, McpServerConfig, SkillStore, VersionRef } from "../types.js";
@@ -55,7 +55,7 @@ async function launchSnapshot(catalog: AgentCatalog): Promise<RunSetupSnapshot> 
     const resolved = await resolveCatalog(catalog);
     const agent = resolved.agents.get("lab-analyst");
     if (agent === undefined) throw new Error("no lab-analyst");
-    return snapshotOfRun(owned, resolved, new Map([["lab-analyst", agent]]), [], { executor: "step-model", run: "run-model" });
+    return (await snapshotOfRun(owned, resolved, new Map([["lab-analyst", agent]]), [], { executor: "step-model", run: "run-model" }))._unsafeUnwrap();
 }
 
 async function stepEquipment(catalog: AgentCatalog, run: RunSetupSnapshot) {
@@ -148,13 +148,15 @@ describe("a build from the snapshot", () => {
             },
         };
         const catalog = createInMemoryCatalog({ agents: [LAB_ANALYST], templates });
-        const run = await snapshotOfRun(
-            { owner: { kind: "analysis", analysisId: "a1" }, catalog },
-            await resolveCatalog(catalog),
-            new Map(),
-            [{ template: "custom/my-de@1" }],
-            TEST_RUN_MODELS,
-        );
+        const run = (
+            await snapshotOfRun(
+                { owner: { kind: "analysis", analysisId: "a1" }, catalog },
+                await resolveCatalog(catalog),
+                new Map(),
+                [{ template: "custom/my-de@1" }],
+                TEST_RUN_MODELS,
+            )
+        )._unsafeUnwrap();
         expect(run.templates).toEqual({ "custom/my-de@1": "tv-1" });
 
         const { pinned } = await stepEquipment(catalog, run);
@@ -164,6 +166,25 @@ describe("a build from the snapshot", () => {
 
     it("reads a template that the host does not version at its current files", async () => {
         const catalog = createInMemoryCatalog({ agents: [LAB_ANALYST], templates: createInMemoryTemplateCatalog([]) });
+        const run = (
+            await snapshotOfRun(
+                { owner: { kind: "analysis", analysisId: "a1" }, catalog },
+                await resolveCatalog(catalog),
+                new Map(),
+                [{ template: "custom/my-de@1" }],
+                TEST_RUN_MODELS,
+            )
+        )._unsafeUnwrap();
+        expect(run.templates).toEqual({});
+    });
+
+    it("refuses a template that the person of the launch cannot use, with its name and its owner", async () => {
+        const templates: TemplateCatalog = {
+            list: () => Promise.resolve([]),
+            get: () => Promise.resolve({ kind: "not_shared", name: "my-de", owner: "Ada Lovelace" }),
+        };
+        const catalog = createInMemoryCatalog({ agents: [LAB_ANALYST], templates });
+
         const run = await snapshotOfRun(
             { owner: { kind: "analysis", analysisId: "a1" }, catalog },
             await resolveCatalog(catalog),
@@ -171,6 +192,22 @@ describe("a build from the snapshot", () => {
             [{ template: "custom/my-de@1" }],
             TEST_RUN_MODELS,
         );
-        expect(run.templates).toEqual({});
+
+        expect(run._unsafeUnwrapErr()).toEqual({ kind: "not_shared", name: "my-de", owner: "Ada Lovelace" });
+    });
+});
+
+describe("pinnedVersionIdsOf", () => {
+    it("gives each skill and template version id of a run once, sorted, and leaves out a skill pinned by hash", async () => {
+        const run = await launchSnapshot(
+            createInMemoryCatalog({ agents: [LAB_ANALYST], skills: createInMemorySkillStore([{ name: "qc", description: "QC." }]) }),
+        );
+        const pinned: RunSetupSnapshot = {
+            agents: { "lab-analyst": { ...run.runAgent, skills: { qc: { versionId: "sv-2" }, notes: { hash: "h-1" } } } },
+            runAgent: { ...run.runAgent, skills: { qc: { versionId: "sv-2" } } },
+            templates: { "custom/my-de@1": "tv-1" },
+        };
+
+        expect(pinnedVersionIdsOf(pinned)).toEqual(["sv-2", "tv-1"]);
     });
 });
