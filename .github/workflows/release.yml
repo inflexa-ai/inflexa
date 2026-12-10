@@ -85,6 +85,10 @@ jobs:
               ;;
           esac
 
+      # The tests read the catalog, and the build copies it into the app.
+      - name: Compile the icon of the macOS launcher
+        run: cli/launcher/macos/compile-icon.sh
+
       - name: Test the macOS launcher
         run: swift test --package-path cli/launcher/macos
 
@@ -227,6 +231,7 @@ jobs:
           codesign --verify --strict --verbose=2 "$app"
           test -f "$app/Contents/Resources/install.sh"
           test -f "$app/Contents/Resources/AppIcon.icns"
+          test -f "$app/Contents/Resources/Assets.car"
           test "$(readlink "$mnt/Applications")" = /Applications
           test -f "$mnt/.VolumeIcon.icns"
           test "$(xattr -px com.apple.FinderInfo "$mnt" | tr -d ' \n' | cut -c17-18)" = 04

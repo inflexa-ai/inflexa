@@ -4,3 +4,4 @@
 
 # The SwiftPM build of the macOS launcher.
 launcher/macos/.build/
+launcher/macos/Inflexa Pro.app/Contents/Resources/Assets.car
