@@ -7,6 +7,7 @@ import { randomUUIDv7, type Spawn, type Subprocess } from "bun";
 import { endlessLoop } from "../../test_support/endless_loop.ts";
 import { awaitOk } from "../../test_support/result.ts";
 import { faultyBody } from "../../test_support/stream.ts";
+import { processesOf } from "../../test_support/processes.ts";
 import { until } from "../../test_support/until.ts";
 import { createCredentialSource, credentialErrorMessage, type CredentialError, type CredentialSourceOpts } from "../credential.ts";
 
@@ -240,15 +241,6 @@ describe("createCredentialSource — the stored kind", () => {
         expect(credentialErrorMessage({ type: "stored_key_absent" }, "show")).toBe("the credential store holds no key for the model connection");
     });
 });
-
-/** The pids of each process whose command line holds `pattern`. `pgrep` leaves out its own process. */
-function processesOf(pattern: string): string[] {
-    const found = Bun.spawnSync(["pgrep", "-f", pattern]);
-    return found.stdout
-        .toString()
-        .split("\n")
-        .filter((line) => line !== "");
-}
 
 /** What the process of a spawn gives the call in place of its own: each field that is set. */
 type ProcessOverrides = {

@@ -8,6 +8,7 @@ import { err, ok, type Result } from "neverthrow";
 import {
     CAPTURE_TIMEOUT_CODE,
     capture,
+    DEFAULT_ENGINE_START_OPTS,
     ContainerRuntimeError,
     ENGINE_QUERY_TIMEOUT_MS,
     EngineNotReadyError,
@@ -32,7 +33,9 @@ import {
     type SandboxExecutorProbes,
 } from "../container.ts";
 import { runAfter } from "../timer.ts";
+import { processesOf } from "../../test_support/processes.ts";
 import { awaitOk } from "../../test_support/result.ts";
+import { until } from "../../test_support/until.ts";
 
 describe("runtime mountArg", () => {
     test("docker uses the bare host:container form", () => {
@@ -689,6 +692,63 @@ describe("capture with a deadline", () => {
         expect(result.code).toBe(CAPTURE_TIMEOUT_CODE);
         expect(result.stderr).toContain("did not end within 100 ms");
         expect(Date.now() - started).toBeLessThan(5_000);
+    });
+
+    const shell: ContainerRuntime = { ...runtimes.docker, bin: "/bin/sh" };
+
+    /** The duration of a `sleep` that names the processes of one test, whose children do not outlive the test. */
+    function ownSleep(): string {
+        const child = `sleep 20.${Date.now() % 100_000}`;
+        onTestFinished(() => void Bun.spawnSync(["pkill", "-KILL", "-f", child]));
+        return child;
+    }
+
+    test("the deadline also ends a child of the client that holds the pipes, and the output before it stays in the result", async () => {
+        const child = ownSleep();
+        const started = Date.now();
+
+        const result = await capture(shell, ["-c", `echo Starting >&2; ${child} & wait`], { timeoutMs: 300 });
+
+        expect(result.code).toBe(CAPTURE_TIMEOUT_CODE);
+        expect(result.stderr).toStartWith("Starting\n");
+        expect(result.stderr).toContain("did not end within 300 ms");
+        expect(Date.now() - started).toBeLessThan(10_000);
+        // SIGKILL ends the group at once, but the process table drops an orphan only after its reap.
+        await until(() => processesOf(child).length === 0);
+        expect(processesOf(child)).toEqual([]);
+    });
+
+    test("a client that exits and leaves a child on the pipes does not hold the result past the deadline", async () => {
+        const child = ownSleep();
+        const started = Date.now();
+
+        const result = await capture(shell, ["-c", `${child} & echo done`], { timeoutMs: 300 });
+
+        expect(result.code).toBe(CAPTURE_TIMEOUT_CODE);
+        expect(Date.now() - started).toBeLessThan(10_000);
+    });
+
+    test("the deadline of an engine start ends the start command, and not a process that the command started, for example a virtual machine", async () => {
+        const child = ownSleep();
+        const started = Date.now();
+
+        const result = await DEFAULT_ENGINE_START_OPTS.run(["/bin/sh", "-c", `${child} & wait`], 300);
+
+        expect(result.code).toBe(CAPTURE_TIMEOUT_CODE);
+        expect(Date.now() - started).toBeLessThan(10_000);
+        // A kill of the group would come before the result, and one turn of the process table shows it.
+        await Bun.sleep(50);
+        expect(processesOf(child)).not.toEqual([]);
+    });
+
+    test("only a call with a deadline gets its own process group", async () => {
+        const groupOf = ["-c", "ps -o pgid= -p $$"];
+        const own = Bun.spawnSync(["ps", "-o", "pgid=", "-p", String(process.pid)])
+            .stdout.toString()
+            .trim();
+
+        expect((await capture(shell, groupOf)).stdout.trim()).toBe(own);
+        expect((await capture(shell, groupOf, { timeoutMs: 10_000 })).stdout.trim()).not.toBe(own);
     });
 });
 
