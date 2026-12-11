@@ -383,7 +383,8 @@ describe("the thread routes", () => {
     test("GET {A}/threads gives the page state of each report, and a conversation gives null", async () => {
         const pages = new Map<string, ReportPageState>([
             ["report-none", { state: "none" }],
-            ["report-draft", { state: "draft" }],
+            ["report-draft", { state: "draft", rendered: false }],
+            ["report-rendered", { state: "draft", rendered: true }],
             ["report-recorded", { state: "recorded", versionId: "v-1", recordedAt: new Date("2026-12-09T10:00:00.000Z") }],
         ]);
         const store = memoryStore(
@@ -391,6 +392,7 @@ describe("the thread routes", () => {
                 conversationThread(),
                 reportThread({ threadId: "report-none" }),
                 reportThread({ threadId: "report-draft" }),
+                reportThread({ threadId: "report-rendered" }),
                 reportThread({ threadId: "report-recorded" }),
             ],
             pages,
@@ -403,13 +405,14 @@ describe("the thread routes", () => {
         expect(list.threads.map((thread) => [thread.id, thread.reportPage])).toEqual([
             [T, null],
             ["report-none", { state: "none" }],
-            ["report-draft", { state: "draft" }],
+            ["report-draft", { state: "draft", rendered: false }],
+            ["report-rendered", { state: "draft", rendered: true }],
             ["report-recorded", { state: "recorded", versionId: "v-1", recordedAt: "2026-12-09T10:00:00.000Z" }],
         ]);
     });
 
     test("GET {T} gives no page state", async () => {
-        const response = await routesWith({ store: memoryStore([reportThread()], new Map([["thread-report", { state: "draft" }]])) }).request(
+        const response = await routesWith({ store: memoryStore([reportThread()], new Map([["thread-report", { state: "draft", rendered: true }]])) }).request(
             `/${A}/threads/thread-report`,
         );
 

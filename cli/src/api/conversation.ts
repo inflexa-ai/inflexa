@@ -45,9 +45,11 @@ export type ListedThreadSummary = ThreadSummary & { reportPage: ReportPageSummar
 
 /**
  * The state of the page of a report: `none` (no draft), `draft` (a draft and no recorded version), or `recorded`. A
- * recorded version wins over a draft. `recordedAt` is ISO 8601.
+ * recorded version wins over a draft. `rendered` is true when a preview rendered a page, also when the draft changed
+ * after that. It is the marker of the render, not a check of the disk, thus a request for the page can still give 404.
+ * `recordedAt` is ISO 8601.
  */
-export type ReportPageSummary = { state: "none" } | { state: "draft" } | { state: "recorded"; versionId: string; recordedAt: string };
+export type ReportPageSummary = { state: "none" } | { state: "draft"; rendered: boolean } | { state: "recorded"; versionId: string; recordedAt: string };
 
 /**
  * Why a thread waits for a person: `results` of background work that the next message reads, an `approval` of an ask
