@@ -643,7 +643,7 @@ describe("the icon at /favicon.ico", () => {
 });
 
 describe("the bundle of Inflexa Pro at /gui/", () => {
-    test("the page: /gui/ has `Cache-Control: no-cache` and a CSP of its own origin with the hash of its inline script", async () => {
+    test("the page: /gui/ has `Cache-Control: no-cache` and a CSP of its own origin that permits WebAssembly, not `eval`, and its inline script by hash", async () => {
         const app = await readyApp();
         const response = await app.request("/gui/");
         expect(response.status).toBe(200);
@@ -652,8 +652,12 @@ describe("the bundle of Inflexa Pro at /gui/", () => {
         expect(response.headers.get("Content-Type")).toStartWith("text/html");
         expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
         expect(response.headers.get("Content-Security-Policy")).toBe(
-            `script-src 'self' ${cspSource(THEME_SCRIPT)}; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'`,
+            `script-src 'self' 'wasm-unsafe-eval' ${cspSource(THEME_SCRIPT)}; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'`,
         );
+        // A browser replaces the policy of its stored page only with the policy that the 304 carries.
+        const unchanged = await app.request("/gui/", { headers: { "If-None-Match": response.headers.get("ETag") ?? "" } });
+        expect(unchanged.status).toBe(304);
+        expect(unchanged.headers.get("Content-Security-Policy")).toBe(response.headers.get("Content-Security-Policy"));
     });
 
     test("a deep link: /gui/analyses/a1 answers 200 with index.html and the CSP of the page", async () => {
