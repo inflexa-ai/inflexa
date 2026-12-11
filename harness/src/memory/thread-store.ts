@@ -227,11 +227,13 @@ export type ListRecentThreadsInput = {
 
 /**
  * The page of a report session. `recorded` wins over `draft`, because a recorded report keeps its draft row.
+ * `rendered` is true when a preview rendered a page of the draft, and it stays true when the draft changes later. It is
+ * the marker of the render, not a check of the disk, thus a request for the page can still find no page.
  * `recordedAt` is the time of the newest record of the version, or its `created_at` when no record stamped one.
  */
 export type ReportPageState =
     | { readonly state: "none" }
-    | { readonly state: "draft" }
+    | { readonly state: "draft"; readonly rendered: boolean }
     | { readonly state: "recorded"; readonly versionId: string; readonly recordedAt: Date };
 
 /** A thread of a listing. `reportPage` is `null` for a thread that is not a `report`. */
@@ -391,6 +393,7 @@ type ListedThreadRow = ThreadRow & {
     readonly report_version_id: string | null;
     readonly report_recorded_at: Date | null;
     readonly report_has_draft: boolean;
+    readonly report_is_rendered: boolean;
 };
 
 function toListedThread(row: ListedThreadRow): ListedThread {
@@ -402,7 +405,7 @@ function reportPageOf(row: ListedThreadRow): ReportPageState | null {
     if (row.report_version_id !== null && row.report_recorded_at !== null) {
         return { state: "recorded", versionId: row.report_version_id, recordedAt: row.report_recorded_at };
     }
-    return row.report_has_draft ? { state: "draft" } : { state: "none" };
+    return row.report_has_draft ? { state: "draft", rendered: row.report_is_rendered } : { state: "none" };
 }
 
 function toThread(row: ThreadRow): Thread {
@@ -896,7 +899,8 @@ export function createThreadStore(pool: ThreadStorePool): ThreadStore {
                     `SELECT page.*,
                   version.version_id AS report_version_id,
                   version.recorded_at AS report_recorded_at,
-                  COALESCE(session.has_draft, false) AS report_has_draft
+                  COALESCE(session.has_draft, false) AS report_has_draft,
+                  COALESCE(session.is_rendered, false) AS report_is_rendered
            FROM (SELECT ${THREAD_COLUMNS}
                    FROM cortex_analysis_threads
                   WHERE ${scope}
@@ -906,7 +910,8 @@ export function createThreadStore(pool: ThreadStorePool): ThreadStore {
                                 FROM cortex_report_versions v
                                WHERE page.thread_type = 'report' AND v.thread_id = page.thread_id
                                LIMIT 1) AS version ON true
-           LEFT JOIN LATERAL (SELECT s.document IS NOT NULL AS has_draft
+           LEFT JOIN LATERAL (SELECT s.document IS NOT NULL AS has_draft,
+                                     s.rendered_document_hash IS NOT NULL AS is_rendered
                                 FROM cortex_report_session_state s
                                WHERE page.thread_type = 'report' AND s.thread_id = page.thread_id
                                LIMIT 1) AS session ON true

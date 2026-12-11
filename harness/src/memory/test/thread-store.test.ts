@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { Pool } from "pg";
 import type { ResultAsync } from "neverthrow";
 
+import { createReportSessionRuntime } from "../../app/report-session-runtime.js";
 import type { DbError } from "../../lib/db-result.js";
 import { countingQuerier } from "../../__tests__/setup/counting-querier.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
@@ -1359,14 +1360,19 @@ describe("listThreads gives the page state of each report", () => {
         (await upsertAnalysis(pool, ANALYSIS_A, null))._unsafeUnwrap();
     });
 
-    it("gives none, draft, none for a pin with no draft, recorded, and null for a conversation", async () => {
+    it("a report with no page, a report with a draft, a draft with a rendered page, a pinned report with no draft, a recorded report, and a conversation", async () => {
         (await store.createThread({ userId: "u-1", threadId: "conv", analysisId: ANALYSIS_A }))._unsafeUnwrap();
         await seedReport("r-none");
         await seedReport("r-draft");
+        await seedReport("r-rendered");
         await seedReport("r-pinned");
         await seedReport("r-recorded");
         (await sessions().writeSnapshot({ threadId: "r-draft", analysisId: ANALYSIS_A, snapshot: citedSnapshot }))._unsafeUnwrap();
         expect((await sessions().persistDocument({ threadId: "r-draft", document: validDraftDocument, expected: null }))._unsafeUnwrap()).toBe("persisted");
+        (await sessions().writeSnapshot({ threadId: "r-rendered", analysisId: ANALYSIS_A, snapshot: citedSnapshot }))._unsafeUnwrap();
+        expect((await sessions().persistDocument({ threadId: "r-rendered", document: validDraftDocument, expected: null }))._unsafeUnwrap()).toBe("persisted");
+        // The gateway is the one that `preview_report` stamps through.
+        expect(await createReportSessionRuntime({ pool }).gateway.stampRendered("r-rendered", "sha256:rendered")).toEqual({ outcome: "stamped" });
         (await sessions().writeSnapshot({ threadId: "r-pinned", analysisId: ANALYSIS_A, snapshot: citedSnapshot }))._unsafeUnwrap();
         (await sessions().writeSnapshot({ threadId: "r-recorded", analysisId: ANALYSIS_A, snapshot: citedSnapshot }))._unsafeUnwrap();
         expect((await sessions().persistDocument({ threadId: "r-recorded", document: validDraftDocument, expected: null }))._unsafeUnwrap()).toBe("persisted");
@@ -1388,7 +1394,8 @@ describe("listThreads gives the page state of each report", () => {
 
         expect(stateOf("conv")).toBeNull();
         expect(stateOf("r-none")).toEqual({ state: "none" });
-        expect(stateOf("r-draft")).toEqual({ state: "draft" });
+        expect(stateOf("r-draft")).toEqual({ state: "draft", rendered: false });
+        expect(stateOf("r-rendered")).toEqual({ state: "draft", rendered: true });
         expect(stateOf("r-pinned")).toEqual({ state: "none" });
         // A recorded report keeps its draft row, and the version wins over it.
         expect(stateOf("r-recorded")).toEqual({ state: "recorded", versionId: version.versionId, recordedAt: recorded.createdAt });
@@ -1396,6 +1403,21 @@ describe("listThreads gives the page state of each report", () => {
         expect(reportsOnly.threads.map((thread) => [thread.threadId, thread.reportPage?.state])).toEqual(
             page.threads.filter((thread) => thread.threadType === "report").map((thread) => [thread.threadId, thread.reportPage?.state]),
         );
+    });
+
+    it("a draft that changed after its render stays rendered", async () => {
+        await seedReport("r-changed");
+        (await sessions().writeSnapshot({ threadId: "r-changed", analysisId: ANALYSIS_A, snapshot: citedSnapshot }))._unsafeUnwrap();
+        expect((await sessions().persistDocument({ threadId: "r-changed", document: validDraftDocument, expected: null }))._unsafeUnwrap()).toBe("persisted");
+        expect((await sessions().stampRendered("r-changed", "sha256:rendered"))._unsafeUnwrap()).toBe("stamped");
+        const changed = { ...validDraftDocument, title: "A changed title" };
+        expect((await sessions().persistDocument({ threadId: "r-changed", document: changed, expected: validDraftDocument }))._unsafeUnwrap()).toBe(
+            "persisted",
+        );
+
+        const page = (await store.listThreads({ analysisId: ANALYSIS_A }))._unsafeUnwrap();
+
+        expect(presentAt(page.threads, 0).reportPage).toEqual({ state: "draft", rendered: true });
     });
 
     it("keeps the version id and gives the time of the newest record when a record replaces the version", async () => {
