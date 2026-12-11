@@ -23,7 +23,7 @@ import { runAgentHandleOf } from "../../../../agents/run-agent.js";
 import { answerRunAsk, openRunAsksOf, type RunAsk } from "../../../../agents/run-asks.js";
 import { RUN_AGENT_OUTCOME_TOPIC, RunAgentOutcomeSchema, registerRunAgentTurns, type RunAgentOutcome } from "../../../../agents/run-agent-turn.js";
 import { makeFakeWorkspaceFs } from "../../../../agents/sandbox/__fixtures__/deps.js";
-import { createThreadWatches, type ThreadWatches } from "../../../../app/thread-stream.js";
+import { createThreadWatches, readThread, type ThreadEvent, type ThreadWatches } from "../../../../app/thread-stream.js";
 import { createInMemoryCatalog, testCatalogServices, testRunSetup } from "../../../../catalog/memory.js";
 import { putItem } from "../../../../inbox/items.js";
 import { defaultKindRegistry } from "../../../../inbox/kinds.js";
@@ -234,6 +234,39 @@ async function runningStep(run: RunCase, stepId: string, askId?: string): Promis
 }
 
 describe("the wake turn of a run agent", () => {
+    it("is live, with no record yet, in a read with no cursor and in a read from the start of the thread", async () => {
+        const run = await runOf(FIXED);
+        await putRunItem(run, "step.reported", { stepId: "T2S1", reason: "The input has no batch column." });
+        let release: () => void = () => undefined;
+        const released = new Promise<void>((resolve) => (release = resolve));
+        let asked: () => void = () => undefined;
+        const request = new Promise<void>((resolve) => (asked = resolve));
+        const turnId = await wakeTurn(run, [
+            async () => {
+                asked();
+                await released;
+                return reply([text("Noted.")]);
+            },
+        ]);
+        await request;
+        const signal = AbortSignal.timeout(10_000);
+        const start = { turnId: null, frameOffset: -1, frameIndex: -1, shownChars: 0, itemSeq: 0, callSeq: 0, partSeq: 0 };
+        const started = async (read: AsyncGenerator<ThreadEvent>): Promise<string | undefined> => {
+            for await (const event of read) if (event.type === "turn-started") return event.turnId;
+            return undefined;
+        };
+        try {
+            const { rows } = await rig.pool.query("SELECT 1 FROM cortex_thread_turns WHERE thread_id = $1", [run.runThreadId]);
+            expect(rows).toEqual([]);
+            // The turn waits for its reply until both reads gave its start.
+            expect(await started(readThread({ pool: rig.pool, kinds, watches }, run.runThreadId, { signal }))).toBe(turnId);
+            expect(await started(readThread({ pool: rig.pool, kinds, watches }, run.runThreadId, { after: start, signal }))).toBe(turnId);
+        } finally {
+            release();
+        }
+        await DBOS.retrieveWorkflow(turnId).getResult();
+    });
+
     it("takes a step report during the run with no outcome, and ends the run with report after the steps ended", async () => {
         const run = await runOf(FIXED);
         await putRunItem(run, "step.reported", { stepId: "T2S1", reason: "The input has no batch column." });

@@ -966,7 +966,9 @@ The OpenSpec capability `thread-stream` holds the requirements.
   `itemSeq`, `callSeq`, and `partSeq` are values of one event sequence
   (`cortex_thread_event_seq`). A host puts `encodeThreadCursor` in the SSE `id`.
   `ChatTurns.threadCursor` gives the cursor after the latest turn record, and a
-  host reads it before the page of the thread.
+  host reads it before the page of the thread. The turn of a cursor must be of
+  the thread: its record or the input of its workflow shows it. For each other
+  turn, the read starts before the first turn of the thread.
 - **Latest state** — an `item` or a `background-item` event gives the state of
   the row when the reader reads it. A reader that reads after two changes gets
   the latest state one time. A `call-part` event gives each part of a promoted

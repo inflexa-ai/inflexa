@@ -27,11 +27,12 @@ import { callPartsOfThreadAfter } from "../background/call-parts.js";
 import { backgroundChangesAfter, backgroundOf, type BackgroundItem } from "../background/descriptor.js";
 import { signalTargetOfThread } from "../inbox/thread-events.js";
 import type { SignalListener } from "../inbox/signals.js";
-import { tryQuery, type DbError } from "../lib/db-result.js";
+import { tryQuery, type Connectable, type DbError } from "../lib/db-result.js";
 import { safeParseJsonAs } from "../lib/parse-json.js";
 import { unwrapOrThrow } from "../lib/result.js";
 import { CHAT_STREAM_KEY, readTurnStream, type ChatStreamSource, type TurnStreamEvent } from "../loop/chat-stream.js";
 import type { TurnOrigin } from "../memory/ai-sdk-message-storage.js";
+import { createThreadStore } from "../memory/thread-store.js";
 import type { Querier } from "../state/db.js";
 
 /**
@@ -82,13 +83,20 @@ export type ThreadEvent = (
 ) & { readonly cursor: ThreadCursor };
 
 export type ReadThreadOptions = {
-    /** The cursor of the last event that the client got. Absent: the read starts at the turn in flight or at the next turn. */
+    /**
+     * The cursor of the last event that the client got. Absent: the read starts at the turn in flight or at the next turn.
+     * A cursor whose turn is not of the thread starts before the first turn, and it keeps its item, call, and part sequences.
+     */
     readonly after?: ThreadCursor;
     readonly signal: AbortSignal;
 };
 
 const ThreadCursorSchema = z.object({
-    turnId: z.string().nullable(),
+    // Postgres takes no NUL in a text parameter, thus a read with such an id fails.
+    turnId: z
+        .string()
+        .refine((id) => !id.includes("\0"))
+        .nullable(),
     frameOffset: z.number().int().min(-1),
     frameIndex: z.number().int().min(-1),
     shownChars: z.number().int().min(0),
@@ -194,7 +202,7 @@ export function createThreadWatches(signals?: () => SignalListener): ThreadWatch
 }
 
 export type ThreadStreamDeps = {
-    readonly pool: Querier;
+    readonly pool: Querier & Connectable;
     /** The kinds of the inbox, for the title of a held item. */
     readonly kinds: KindRegistry;
     readonly watches: ThreadWatches;
@@ -316,6 +324,22 @@ function readItemChanges(pool: Querier, kinds: KindRegistry, threadId: string, a
 const TurnOriginSchema = z.enum(["user", "notification"]);
 const TurnInputSchema = z.tuple([z.looseObject({ origin: TurnOriginSchema.optional() })]);
 
+/**
+ * The thread and the analysis of a turn, from the input of its workflow: a turn of a chat or a wake turn of a run agent,
+ * a step, or a child that runs the turn of an instance. The scope of a child names the thread of its caller.
+ */
+const TurnOwnerSchema = z.tuple([
+    z.union([
+        z.looseObject({ turnId: z.string(), threadId: z.string(), analysisId: z.string() }),
+        z
+            .looseObject({ instance: z.looseObject({ threadId: z.string() }), analysisId: z.string() })
+            .transform(({ instance, analysisId }) => ({ threadId: instance.threadId, analysisId })),
+        z
+            .looseObject({ payload: z.looseObject({ instanceThreadId: z.string() }), scope: z.looseObject({ analysisId: z.string() }) })
+            .transform(({ payload, scope }) => ({ threadId: payload.instanceThreadId, analysisId: scope.analysisId })),
+    ]),
+]);
+
 /** A turn that the reader starts: its record when it has one. */
 type TurnRef = { readonly turnId: string; readonly record?: TurnRecord };
 
@@ -332,10 +356,22 @@ export async function* readThread(deps: ThreadStreamDeps, threadId: string, opti
     let cursor: ThreadCursor;
 
     const statusOf = (turnId: string): ReturnType<ReturnType<ChatStreamSource["retrieveWorkflow"]>["getStatus"]> => client.retrieveWorkflow(turnId).getStatus();
+    /**
+     * Whether a turn is of the thread: the thread has its record, or the input of its workflow names the thread. The
+     * claim is no proof, because it names a turn and not the workflow. The row of the thread must agree with the input.
+     */
+    const isOfThread = async (turnId: string): Promise<boolean> => {
+        if (unwrapOrThrow(await readRecord(pool, threadId, { turnId })) !== undefined) return true;
+        const input = TurnOwnerSchema.safeParse((await statusOf(turnId))?.input);
+        if (!input.success || input.data[0].threadId !== threadId) return false;
+        const thread = unwrapOrThrow(await createThreadStore(pool).getThread(threadId));
+        return thread?.analysisId === input.data[0].analysisId;
+    };
+
     // The claimed turn with no workflow yet, and when the reader saw it first.
     let claimSeen: { readonly turnId: string; readonly at: number } | undefined;
 
-    /** The turn after the turn of the cursor: the next record, else the claimed turn when its workflow exists. */
+    /** The turn after the turn of the cursor: the next record, else the claimed turn when its workflow exists and it is of the thread. */
     const nextTurn = async (after: string | null): Promise<TurnRef | "starting" | undefined> => {
         const current = after === null ? undefined : unwrapOrThrow(await readRecord(pool, threadId, { turnId: after }));
         // A turn that ended with no record has no place among the records: the records that opened after its start follow it.
@@ -356,6 +392,7 @@ export async function* readThread(deps: ThreadStreamDeps, threadId: string, opti
             claimSeen = { turnId: claimed, at: since };
             return Date.now() - since < CLAIM_START_WAIT_MS ? "starting" : undefined;
         }
+        if (record === undefined && !(await isOfThread(claimed))) return undefined;
         return { turnId: claimed, record };
     };
 
@@ -512,12 +549,16 @@ export async function* readThread(deps: ThreadStreamDeps, threadId: string, opti
 
     try {
         if (options.after !== undefined) {
-            cursor = options.after;
+            const { after } = options;
+            // An error here gives a loop, because a client opens the stream again with the same cursor. A start at the turn in
+            // flight loses the turns that ended after the cursor. Thus the read starts before the first turn of the thread.
+            cursor =
+                after.turnId === null || (await isOfThread(after.turnId)) ? after : { ...after, turnId: null, frameOffset: -1, frameIndex: -1, shownChars: 0 };
         } else {
             const seqs = unwrapOrThrow(await readLastSeqs(pool, threadId));
             const claimed = unwrapOrThrow(await readClaim(pool, threadId));
             const status = claimed === undefined ? null : await statusOf(claimed);
-            const inFlight = claimed !== undefined && status !== null && ACTIVE_STATUSES.has(status.status);
+            const inFlight = claimed !== undefined && status !== null && ACTIVE_STATUSES.has(status.status) && (await isOfThread(claimed));
             const latest = inFlight ? undefined : unwrapOrThrow(await readRecord(pool, threadId, "latest"));
             cursor = { turnId: latest?.turnId ?? null, frameOffset: -1, frameIndex: -1, shownChars: 0, ...seqs };
             for (const item of unwrapOrThrow(await backgroundOf(pool, threadId))) {

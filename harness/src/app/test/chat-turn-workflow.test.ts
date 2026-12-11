@@ -90,6 +90,7 @@ let credentialAfterRestart: AuthContext | undefined = makeLocalAuth();
 let credentialThrows = false;
 let credentialAsync = false;
 let refuseTurnStart = false;
+let turnStarted: (() => Promise<void>) | undefined;
 let dropCredentialBeforeChild = false;
 let credentialDelayMs = 10;
 const startedTurns: { readonly analysisId: string; readonly threadId: string; readonly turnId: string; readonly origin: string }[] = [];
@@ -528,6 +529,7 @@ const turns = registerChatTurns({
     onTurnStarted: (turn) => {
         startedTurns.push(turn);
         if (refuseTurnStart) throw new Error("the host refused the turn");
+        return turnStarted?.();
     },
     get askGateway() {
         return createAskGateway({ pool: rig.pool });
@@ -3103,6 +3105,50 @@ describe("the stream of a thread", () => {
         }
     });
 
+    it("gives the first turn of a new conversation live to a reader that opened the stream before the thread had a row", async () => {
+        gateRunning = false;
+        provider = scriptedModel([callTools(text("Looking."), toolCall("ng1", "gate", {})), reply([text("Done.")])]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        const threads = createThreadStore(rig.pool);
+        const queries = spyOn(rig.pool, "query");
+        const reader = threadReader(threadId);
+        let atHook: { readonly thread: unknown; readonly records: unknown; readonly started: ThreadEvent | undefined } | undefined;
+        // The hook runs before the turn stores its record or asks the model, and the turn waits for it.
+        turnStarted = async () => {
+            const startedEvent = () => reader.events().find((event) => event.type === "turn-started");
+            await waitUntil(() => startedEvent() !== undefined, 2_000).catch(() => undefined);
+            atHook = {
+                thread: (await threads.getThread(threadId))._unsafeUnwrap(),
+                records: await turnRecords(threadId),
+                started: startedEvent(),
+            };
+        };
+        try {
+            // The reader asks for the claim the second time after the first answer, thus it found no turn before the open.
+            const claimReads = () =>
+                queries.mock.calls.filter(
+                    ([sql, values]: unknown[]) =>
+                        typeof sql === "string" && sql.startsWith("SELECT active_turn_id") && Array.isArray(values) && values[0] === threadId,
+                );
+            await waitUntil(() => claimReads().length >= 2, 2_000);
+            expect((await threads.getThread(threadId))._unsafeUnwrap()).toBeNull();
+
+            const turnId = await startTurn(threadId, "the first message");
+            await waitUntil(() => gateRunning);
+            expect(atHook).toMatchObject({ thread: { threadId, analysisId: ANALYSIS }, records: [], started: { turnId, origin: "user" } });
+            // The turn waits for its gate, thus each event here is live.
+            await waitUntil(() => reader.events().some((event) => event.type === "frame" && event.frame.type === "text-delta"), 1_500);
+            expect(reader.events().some(endedOf(turnId))).toBe(false);
+
+            openGate();
+            await waitUntil(() => reader.events().some(endedOf(turnId)));
+        } finally {
+            turnStarted = undefined;
+            queries.mockRestore();
+            await reader.stop();
+        }
+    });
+
     it("continues from the cursor of a frame with the next frame and gives no frame twice", async () => {
         const words = Array.from({ length: 14 }, (_, n) => text(`w${n} `));
         provider = scriptedModel([reply(words)]).provider;
@@ -3416,9 +3462,11 @@ describe("the stream of a thread", () => {
 
     it("ends a turn that failed before its first write as failed, and a read from its end gives the later turn", async () => {
         credentialAfterRestart = makeLocalAuth();
-        provider = scriptedModel([reply([text("Later answer.")])]).provider;
+        provider = scriptedModel([reply([text("Earlier answer.")]), reply([text("Later answer.")])]).provider;
         const threadId = `thread-${rig.nextWorkflowId()}`;
-        await newThreadOf(threadId);
+        // The earlier turn has a record, thus a read that does not take the cursor gives it again.
+        const earlier = await startTurn(threadId, "an earlier question");
+        await DBOS.retrieveWorkflow(earlier).getResult();
         // The agents of the test resolve no agent for a report thread, thus its turn fails before it writes anything.
         await rig.pool.query("UPDATE cortex_analysis_threads SET thread_type = 'report' WHERE thread_id = $1", [threadId]);
         const reader = threadReader(threadId);
@@ -3431,7 +3479,7 @@ describe("the stream of a thread", () => {
             await waitUntil(() => reader.events().some(endedOf(failed)), 10_000);
             ended = reader.events().find(endedOf(failed));
             expect(ended).toMatchObject({ outcome: "failed" });
-            expect(await turnRecords(threadId)).toEqual([]);
+            expect(await turnRecords(threadId)).toHaveLength(1);
         } finally {
             await reader.stop();
         }
@@ -3967,5 +4015,80 @@ describe("start_agent with a planner in a chat turn workflow", () => {
         releasePlanners();
         await DBOS.retrieveWorkflow(`${turnId}-p1`).getResult();
         await DBOS.retrieveWorkflow(`${turnId}-p2`).getResult();
+    });
+
+    it("gives the live turn of a planner, which has no record yet, to a read with no cursor and to a read from the start of the thread", async () => {
+        await seedAnalysis();
+        let release: () => void = () => undefined;
+        const released = new Promise<void>((resolve) => (release = resolve));
+        let asked = false;
+        plannerProvider = scriptedModel([
+            async () => {
+                asked = true;
+                await released;
+                return callTools(
+                    toolCall("s1", "submit", { plan: candidate, runner_brief: { goal: "Compare the groups.", matters: [], limits: [], latitude: "fixed" } }),
+                );
+            },
+        ]).provider;
+        provider = scriptedModel([callTools(toolCall("p1", "start_agent", planStart("Which genes differ?"))), reply([text("Planned.")])]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        const turnId = await startTurn(threadId, "plan it");
+        await waitUntil(() => asked);
+        const plannerTurn = `${turnId}-p1`;
+        const plannerThread = instanceThreadIdOf(threadId, "planner", plannerTurn);
+        const start: ThreadCursor = { turnId: null, frameOffset: -1, frameIndex: -1, shownChars: 0, itemSeq: 0, callSeq: 0, partSeq: 0 };
+        const readers = [threadReader(plannerThread), threadReader(plannerThread, start)];
+        try {
+            expect(await turnRecords(plannerThread)).toEqual([]);
+            for (const reader of readers) {
+                await waitUntil(() => reader.events().some((event) => event.type === "turn-started"), 2_000);
+                expect(reader.events().find((event) => event.type === "turn-started")).toMatchObject({ turnId: plannerTurn });
+                expect(reader.events().some(endedOf(plannerTurn))).toBe(false);
+            }
+
+            release();
+            for (const reader of readers) await waitUntil(() => reader.events().some(endedOf(plannerTurn)));
+        } finally {
+            release();
+            for (const reader of readers) await reader.stop();
+            await turns.outcome(turnId);
+        }
+    });
+
+    it("continues the turn of a planner from a cursor inside it when the turn has no record and no claim", async () => {
+        await seedAnalysis();
+        plannerProvider = scriptedModel([
+            callTools(toolCall("s1", "submit", { plan: candidate, runner_brief: { goal: "Compare the groups.", matters: [], limits: [], latitude: "fixed" } })),
+        ]).provider;
+        provider = scriptedModel([callTools(toolCall("p1", "start_agent", planStart("Which genes differ?"))), reply([text("Planned.")])]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        const turnId = await startTurn(threadId, "plan it");
+        await turns.outcome(turnId);
+        const plannerTurn = `${turnId}-p1`;
+        await DBOS.retrieveWorkflow(plannerTurn).getResult();
+        const plannerThread = instanceThreadIdOf(threadId, "planner", plannerTurn);
+        const start: ThreadCursor = { turnId: null, frameOffset: -1, frameIndex: -1, shownChars: 0, itemSeq: 0, callSeq: 0, partSeq: 0 };
+        const reader = threadReader(plannerThread, start);
+        try {
+            await waitUntil(() => reader.events().some(endedOf(plannerTurn)));
+        } finally {
+            await reader.stop();
+        }
+        // A planner turn that ends before its run stores no record, and its end releases the thread.
+        await rig.pool.query("DELETE FROM cortex_thread_turns WHERE thread_id = $1", [plannerThread]);
+        await rig.pool.query("UPDATE cortex_analysis_threads SET active_turn_id = NULL WHERE thread_id = $1", [plannerThread]);
+
+        const turnEvents = reader.events().filter((event) => event.type === "frame" || event.type === "turn-ended");
+        expect(turnEvents.length).toBeGreaterThan(3);
+        const again = threadReader(plannerThread, turnEvents[1]?.cursor);
+        try {
+            await waitUntil(() => again.events().some(endedOf(plannerTurn)));
+            const later = again.events().filter((event) => event.type !== "item");
+            const bodyOf = (event: ThreadEvent): unknown => (event.type === "frame" ? event.frame : event.type);
+            expect(later.map(bodyOf)).toEqual(turnEvents.slice(2).map(bodyOf));
+        } finally {
+            await again.stop();
+        }
     });
 });

@@ -35,13 +35,15 @@ import { makeLocalAuth } from "../../../../auth/local-auth-context.js";
 import type { RunChargeOutcome } from "../../../../billing/run-charge.js";
 import { createInMemoryCatalog, testCatalogServices, testRunSetup } from "../../../../catalog/memory.js";
 import type { ArtifactRegistry } from "../../../../execution/artifact-registry.js";
+import { createAgentInstances, type AgentInstances } from "../../../../agents/instances.js";
+import { createThreadWatches, readThread, type ThreadEvent } from "../../../../app/thread-stream.js";
 import { createRunCanceler } from "../../../../execution/run-canceler.js";
 import { RUN_AGENT_OUTCOME_TOPIC } from "../../../../agents/run-agent-turn.js";
 import { defaultKindRegistry } from "../../../../inbox/kinds.js";
 import { withTransaction } from "../../../../lib/db-result.js";
 import type { GateFailure } from "../../../../lib/hooks.js";
 import { unwrapOrThrow } from "../../../../lib/result.js";
-import { insertRunAgent } from "../../../../state/agent-instances.js";
+import { insertRunAgent, runAgentThreadIdOf, stepThreadIdOf } from "../../../../state/agent-instances.js";
 import { createWorkingMemory } from "../../../../memory/working-memory.js";
 import { unusedChatProvider } from "../../../../providers/__fixtures__/chat-provider.js";
 import type { SandboxClient } from "../../../../sandbox/client.js";
@@ -93,6 +95,8 @@ type RunCase = {
     readonly sandboxClient: SandboxClient;
     readonly artifactRegistry: ArtifactRegistry;
     readonly runCharge: ExecuteAnalysisDeps["runCharge"];
+    /** The agent instances of the steps. Absent: a step claims no thread. */
+    readonly instances?: AgentInstances;
     /** The ids of the steps whose child workflow started, in start order. */
     readonly childStarts: string[];
     /** The charge closes and the revokes, in order. */
@@ -119,6 +123,7 @@ function stepDeps(current: RunCase, stepId: string): SandboxStepDeps {
         embedding: { dimensions: 3, embed: (texts: readonly string[]) => okAsync(texts.map(() => [0, 0, 0])) },
         leases: fakeLeases(leaseOverClient(current.sandboxClient, SANDBOX_REF)),
         artifactRegistry: current.artifactRegistry,
+        instances: current.instances,
         workspaceFs: makeFakeWorkspaceFs(),
         resolveWorkspaceRoot: () => Promise.resolve(workspaceRoot),
         model: "test-step-model",
@@ -258,7 +263,9 @@ const acceptingRegistry: ArtifactRegistry = {
 /** Make the analysis, the plan, and the run row, and the case of the run. The run id is the id of the parent workflow. */
 async function prepareRun(
     prefix: string,
-    values: Partial<Pick<RunCase, "sandboxClient" | "artifactRegistry" | "runCharge">> & { readonly scripts: Readonly<Record<string, readonly ScriptStep[]>> },
+    values: Partial<Pick<RunCase, "sandboxClient" | "artifactRegistry" | "runCharge" | "instances">> & {
+        readonly scripts: Readonly<Record<string, readonly ScriptStep[]>>;
+    },
 ): Promise<{ runId: string; planId: string; current: RunCase }> {
     const runId = rig.nextWorkflowId(`${prefix}-`);
     const analysisId = `a-${runId}`;
@@ -285,6 +292,7 @@ async function prepareRun(
                 return okAsync(undefined);
             },
         },
+        instances: values.instances,
         childStarts: [],
         ends,
     };
@@ -387,6 +395,52 @@ describe("the pause of a run", () => {
         expect((await queryPausesOfWork(rig.pool, current.analysisId, runId))._unsafeUnwrap()).toEqual([]);
         expect(current.ends).toEqual(["close:ok", "revoke:workflow-completed"]);
         expect(await analysisStatus(current.analysisId)).toBe("active");
+    }, 60_000);
+
+    it("gives the live turn of a step to a read with no cursor and to a read from the start of its thread, and then its end", async () => {
+        const watches = createThreadWatches();
+        const { runId, planId, current } = await prepareRun("run-pause-step-stream", {
+            scripts: { S1: [failedRequest(402, "Payment Required"), ...completesStep()] },
+            instances: createAgentInstances({
+                pool: rig.pool,
+                kinds,
+                watches,
+                wake: () => Promise.resolve(),
+                stillRuns: () => Promise.resolve(true),
+            }),
+        });
+        const handle = await DBOS.startWorkflow(parent, { workflowID: runId })({ analysisId: current.analysisId, planId });
+        const row = await waitForPause(current, runId);
+        const stepThread = stepThreadIdOf(runAgentThreadIdOf(runId), "S1");
+
+        const controller = new AbortController();
+        const start = { turnId: null, frameOffset: -1, frameIndex: -1, shownChars: 0, itemSeq: 0, callSeq: 0, partSeq: 0 };
+        const reads = [undefined, start].map((after) => {
+            const events: ThreadEvent[] = [];
+            const done = (async () => {
+                for await (const event of readThread({ pool: rig.pool, kinds, watches, fallbackMs: 50 }, stepThread, { after, signal: controller.signal }))
+                    events.push(event);
+            })();
+            return { events, done };
+        });
+        const turnEventsOf = (events: readonly ThreadEvent[]): string[] =>
+            events.flatMap((event) => (event.type === "turn-started" || event.type === "turn-ended" ? [`${event.type}:${event.turnId}`] : []));
+        try {
+            for (const read of reads) {
+                await waitFor("the start of the turn of the step", () => Promise.resolve(turnEventsOf(read.events)[0]));
+                expect(turnEventsOf(read.events)).toEqual([`turn-started:${row.workflowId}`]);
+            }
+
+            await resume(current, runId);
+            expect((await handle.getResult()).status).toBe("completed");
+            for (const read of reads) {
+                await waitFor("the end of the turn of the step", () => Promise.resolve(turnEventsOf(read.events)[1]));
+                expect(turnEventsOf(read.events)).toEqual([`turn-started:${row.workflowId}`, `turn-ended:${row.workflowId}`]);
+            }
+        } finally {
+            controller.abort();
+            await Promise.all(reads.map((read) => read.done));
+        }
     }, 60_000);
 
     it("two steps of one run that wait in paused each name their step", async () => {
