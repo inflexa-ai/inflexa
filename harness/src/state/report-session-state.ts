@@ -106,7 +106,10 @@ export type ReportSessionState = {
     readonly snapshot: ReportSnapshot | null;
     /** The derivations of the session, in the order that they landed. A row with no list reads as empty. */
     readonly derivations: readonly DerivationRecord[];
-    /** The hash of the draft that the last preview rendered, or `null` before the first preview. */
+    /**
+     * The hash of the draft that the last preview rendered, or `null` before the first preview. The thread list reads
+     * its presence as `rendered`, thus no write sets it back to `null`.
+     */
     readonly renderedDocumentHash: string | null;
     /** The hash that the last eyes capture saw, or `null` before the first look. */
     readonly seenDocumentHash: string | null;
