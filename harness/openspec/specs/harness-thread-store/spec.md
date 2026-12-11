@@ -561,7 +561,7 @@ If no source names a person for a thread, the migration MUST stop with an error 
 Each thread that `listThreads` gives MUST carry `reportPage`. It MUST be `null` for a thread whose type is not `report`. For a report thread it MUST be one of these states:
 
 - `none`: the thread has no draft document and no recorded version.
-- `draft`: the thread has a draft document and no recorded version.
+- `draft`: the thread has a draft document and no recorded version. It carries `rendered`, which is true when a preview of the session wrote a page and stamped the render. It is the marker of the stamp, not a check of the disk. A change of the draft after a render MUST keep `rendered` true, because the page of the last preview stays.
 - `recorded`: the thread has a recorded version. It carries the id of the version and the time of its newest record. A version that no record stamped gives the time of the version.
 
 A recorded version MUST win over a draft. The order of the threads MUST stay the order of the listing. The read MUST send no statement more than a listing without the state.
@@ -574,9 +574,21 @@ A recorded version MUST win over a draft. The order of the threads MUST stay the
 
 #### Scenario: A report with a draft
 
-- **GIVEN** a report thread whose session state holds a draft document, and no version
+- **GIVEN** a report thread whose session state holds a draft document that no preview rendered, and no version
 - **WHEN** `listThreads` runs for its analysis
-- **THEN** the thread carries `reportPage` with the state `draft`
+- **THEN** the thread carries `reportPage` with the state `draft` and `rendered` false
+
+#### Scenario: A draft with a rendered page
+
+- **GIVEN** a report thread whose session state holds a draft document that a preview rendered, and no version
+- **WHEN** `listThreads` runs for its analysis
+- **THEN** the thread carries `reportPage` with the state `draft` and `rendered` true
+
+#### Scenario: A draft that changed after its render
+
+- **GIVEN** a report thread whose draft document changed after a preview rendered it, and no version
+- **WHEN** `listThreads` runs for its analysis
+- **THEN** the thread carries `reportPage` with the state `draft` and `rendered` true
 
 #### Scenario: A pinned report with no draft
 
