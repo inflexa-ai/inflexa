@@ -470,7 +470,8 @@ const ACTIVATION_HEADERS: Readonly<Record<string, string>> = {
 /**
  * The CSP of the `index.html` of a bundle: scripts and connections of this origin, and each inline script of the file
  * by its hash. The inline theme script of the first paint thus runs, and an injected script does not. A plugin, a
- * `<base>` change, and a frame of the page in a different origin are refused too.
+ * `<base>` change, and a frame of the page in a different origin are refused too. `'wasm-unsafe-eval'` lets the page
+ * compile the WebAssembly module of its code highlighter.
  */
 async function pageCsp(indexPath: string): Promise<string> {
     const hashes: string[] = [];
@@ -496,7 +497,7 @@ async function pageCsp(indexPath: string): Promise<string> {
             getLogger("server").warn({ err: cause, path: indexPath }, "could not read the inline scripts of index.html for its CSP");
             return "";
         });
-    return `script-src 'self'${hashes.map((hash) => ` ${hash}`).join("")}; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'`;
+    return `script-src 'self' 'wasm-unsafe-eval'${hashes.map((hash) => ` ${hash}`).join("")}; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'`;
 }
 
 /**
