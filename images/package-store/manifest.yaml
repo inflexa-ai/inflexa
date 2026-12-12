@@ -246,6 +246,11 @@ r:
 
         # Network
         - WGCNA
+        - name: GENIE3
+          reason: >
+            Inference of gene-regulatory networks from expression data with
+            tree-based ensembles. It calculates the weight of each regulatory
+            link between candidate regulators and target genes.
 
         # Single-cell
         - SingleCellExperiment
