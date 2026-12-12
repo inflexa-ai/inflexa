@@ -343,6 +343,12 @@ r:
     github:
         # Cell type deconvolution
         - AlmogAngel/xCell2
+        - name: Danko-Lab/BayesPrism/BayesPrism@19052052a6f30833b27e2148294459b0ba2f923e
+          reason: >
+            Bayesian deconvolution of bulk RNA-seq with a single-cell reference.
+            It gives the cell type fractions and the expression of each cell type
+            in each sample. The package is in the BayesPrism folder of the
+            repository, and the repository has no tag, thus the entry pins a commit.
 
         # Immune deconvolution
         - omnideconv/immunedeconv
