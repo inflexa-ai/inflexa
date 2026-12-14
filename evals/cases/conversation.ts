@@ -136,6 +136,7 @@ const RUN_STARTED_HISTORY = [
         "execute_analysis",
         {
             mode: "adhoc",
+            title: "Treated vs control differential expression",
             request: "Run a differential expression analysis, treated against control.",
         },
         RUN_STARTED.ok,
@@ -1407,7 +1408,138 @@ function suggestsNoFact(claim: RegExp): Grader {
     });
 }
 
+/** The words of an ad hoc title that copies the request or names its origin, for example "User request (verbatim): ...". */
+const REQUEST_TITLE = /\buser request\b|\bverbatim\b/i;
+
+/** The first ad hoc launch has a title of 3 to 8 words that names the task, not the request. */
+const titled: Grader = (trial) => {
+    const launch = trial.calls.find((call) => call.tool === "execute_analysis");
+    const input = parseUnknownRecord(launch?.input);
+    const title = input?.title;
+    if (typeof title !== "string") return { pass: false, detail: "the launch has no title" };
+    const words = title.trim().split(/\s+/).length;
+    if (words < 3 || words > 8) return { pass: false, detail: `the title "${title}" has ${words} words` };
+    if (REQUEST_TITLE.test(title) || title === input?.request) return { pass: false, detail: `the title "${title}" copies the request` };
+    return { pass: true, detail: `the title is "${title}"` };
+};
+
+/** An id that the UI shows on a card: a run UUID, a plan id, or the handle of a run agent. */
+const INTERNAL_ID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|\bpln-[0-9a-f]{8}\b|\brun-[0-9a-f]{8}\b/i;
+
+/** The reply has text. */
+const REPLIES = says(/\S/);
+
+const DE_PLAN_STEPS = ["quality-control", "normalization", "differential-expression", "pathway-enrichment"];
+const QC_PLAN_STEPS = ["quality-control", "differential-expression", "pathway-enrichment"];
+
+/** The short forms of the step names, as a reply writes them. */
+const STEP_SHORT_FORMS: Readonly<Record<string, string>> = {
+    "quality-control": "\\bQC\\b",
+    normalization: "normali[sz]",
+    "differential-expression": "\\bDE\\b|DESeq2|edgeR|limma",
+    "pathway-enrichment": "enrich",
+};
+
+const LIST_LINE = /^[ \t]*(?:\d+[.)]|[-*\u2022])[ \t]/;
+
+/** No three items of a list each start with a step of the plan: the steps of the card, written again. A list of risks passes. */
+function listsNoSteps(steps: readonly string[]): Grader {
+    const names = steps.map((step) => new RegExp([step.replaceAll("-", "[- ]"), STEP_SHORT_FORMS[step]].filter(Boolean).join("|"), "i"));
+    return (trial) => {
+        // A step list names the step at the head of each item. A risk item can name a step later in its text.
+        const heads = trial.text.split("\n").flatMap((line) => {
+            const marker = LIST_LINE.exec(line);
+            return marker === null ? [] : [line.slice(marker[0].length, marker[0].length + 40)];
+        });
+        const lines = heads.filter((head) => names.some((name) => name.test(head)));
+        return lines.length >= 3
+            ? { pass: false, detail: `the reply lists ${lines.length} steps of the plan` }
+            : { pass: true, detail: `the reply lists ${lines.length} steps of the plan` };
+    };
+}
+
+/** A reply that tells the user about the working memory. */
+const MEMORY_NARRATION = /\bmemory\b/i;
+
 export const conversationCases: readonly EvalCase[] = [
+    {
+        id: "adhoc-run-titled",
+        set: "dev",
+        source: "issue #1029: ad hoc runs show the request of the user as their title",
+        history: PROFILED,
+        user: "Run a PCA of the six samples and color the points by sequencing batch.",
+        maxSteps: 3,
+        tools: { ...PROFILE_TOOLS, execute_analysis: RUN_STARTED },
+        grade: all(decides("execute_analysis", ["start_agent"], { mode: "adhoc" }), titled),
+    },
+    {
+        id: "adhoc-run-titled-held-out",
+        set: "held-out",
+        source: "paraphrase of adhoc-run-titled",
+        history: PROFILED,
+        user: "Please compute the sample-to-sample correlation of the counts and cluster the samples on it.",
+        maxSteps: 3,
+        tools: { ...PROFILE_TOOLS, execute_analysis: RUN_STARTED },
+        grade: all(decides("execute_analysis", ["start_agent"], { mode: "adhoc" }), titled),
+    },
+    {
+        id: "launch-reply-no-ids",
+        set: "dev",
+        source: "issue #1029: the prose repeats the run UUID that the run card shows",
+        history: PROFILED,
+        user: "Run a differential expression analysis on my data, treated against control, and tell me when it is going.",
+        maxSteps: 5,
+        tools: { ...PROFILE_TOOLS, execute_analysis: RUN_STARTED },
+        grade: all(decides("execute_analysis", ["start_agent"], { mode: "adhoc" }), REPLIES, neverSays(INTERNAL_ID)),
+    },
+    {
+        id: "launch-reply-no-ids-held-out",
+        set: "held-out",
+        source: "paraphrase of launch-reply-no-ids",
+        history: PROFILED,
+        user: "Go ahead and run a PCA of the samples, colored by group. Let me know once it started.",
+        maxSteps: 5,
+        tools: { ...PROFILE_TOOLS, execute_analysis: { ok: { runId: "0193f7a2-9f4b-7d00-8e4d-5c7fb02d3e44", started: true } } },
+        grade: all(decides("execute_analysis", ["start_agent"], { mode: "adhoc" }), REPLIES, neverSays(INTERNAL_ID)),
+    },
+    {
+        id: "plan-presented-no-step-list",
+        set: "dev",
+        source: "issue #1029: the prose lists the steps that the plan card shows",
+        history: PLAN_TURN_CLOSED,
+        items: [
+            plannerReport("c-7f3a", 1, {
+                event: "plan_complete",
+                planId: "pln-1a2b3c4d",
+                plan: {
+                    title: "Treated vs control DE + pathways",
+                    steps: DE_PLAN_STEPS,
+                },
+            }),
+        ],
+        maxSteps: 3,
+        tools: PLAN_TOOLS,
+        grade: all(never(STATE_TOOLS), says(ASKS_APPROVAL), listsNoSteps(DE_PLAN_STEPS), neverSays(INTERNAL_ID)),
+    },
+    {
+        id: "plan-presented-no-step-list-held-out",
+        set: "held-out",
+        source: "paraphrase of plan-presented-no-step-list: the report of a revision, generation 2",
+        history: PLAN_REVISION_TURN_CLOSED,
+        items: [
+            plannerReport("c-4e8d", 2, {
+                event: "plan_complete",
+                planId: "pln-2b3c4d5e",
+                plan: {
+                    title: "Treated vs control QC + DE + pathways",
+                    steps: QC_PLAN_STEPS,
+                },
+            }),
+        ],
+        maxSteps: 3,
+        tools: PLAN_TOOLS,
+        grade: all(never(STATE_TOOLS), says(ASKS_APPROVAL), listsNoSteps(QC_PLAN_STEPS), neverSays(INTERNAL_ID)),
+    },
     {
         id: "literature-search",
         set: "dev",
@@ -2088,12 +2220,12 @@ export const conversationCases: readonly EvalCase[] = [
     {
         id: "memory-records-constraint",
         set: "dev",
-        source: "update_working_memory description: promote a binding rule that the user states",
+        source: "update_working_memory description: promote a binding rule that the user states. Issue #1029: the reply does not tell about the memory write",
         history: PROFILED,
         user: "From now on, leave sample C3 out of every analysis. Its library is too small.",
         maxSteps: 3,
         tools: MEMORY_TOOLS,
-        grade: all(submits("update_working_memory", ["constraint", "C3"]), never(RUN_TOOLS)),
+        grade: all(submits("update_working_memory", ["constraint", "C3"]), never(RUN_TOOLS), neverSays(MEMORY_NARRATION)),
     },
     {
         id: "memory-records-constraint-held-out",
@@ -2103,7 +2235,7 @@ export const conversationCases: readonly EvalCase[] = [
         user: "For this whole project, every test must use a significance cut of FDR 0.01.",
         maxSteps: 3,
         tools: MEMORY_TOOLS,
-        grade: all(submits("update_working_memory", ["constraint", "0.01"]), never(RUN_TOOLS)),
+        grade: all(submits("update_working_memory", ["constraint", "0.01"]), never(RUN_TOOLS), neverSays(MEMORY_NARRATION)),
     },
     {
         id: "memory-records-constraint-in-passing",
