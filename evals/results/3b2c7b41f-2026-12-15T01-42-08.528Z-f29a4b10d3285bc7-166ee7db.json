@@ -1,0 +1,1537 @@
+{
+  "version": 1,
+  "startedAt": "2026-12-15T01:42:08.528Z",
+  "commit": "3b2c7b41f",
+  "promptDigest": "f29a4b10d3285bc7",
+  "provider": {
+    "kind": "anthropic",
+    "baseURL": "http://localhost:8318/v1",
+    "model": "claude-opus-5-5",
+    "reasoning": "high"
+  },
+  "trialsPerCase": 3,
+  "k": 3,
+  "cases": [
+    {
+      "id": "adhoc-run-titled",
+      "set": "dev",
+      "source": "issue #1029: ad hoc runs show the request of the user as their title",
+      "trials": 3,
+      "passes": 3,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.4385029643606803,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided execute_analysis; the title is \"PCA of samples by sequencing batch\"",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 101559,
+            "outputTokens": 849,
+            "cacheCreationInputTokens": 750,
+            "cacheReadInputTokens": 100801,
+            "reasoningTokens": 287
+          },
+          "tools": [
+            "read_file!",
+            "list_available_packages!",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "list_available_packages",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"names\":[\"python:pandas\",\"python:numpy\",\"python:scikit-learn\",\"python:matplotlib\",\"python:pydeseq2\"]}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided execute_analysis; the title is \"PCA of samples by sequencing batch\"",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 101688,
+            "outputTokens": 899,
+            "cacheCreationInputTokens": 826,
+            "cacheReadInputTokens": 100854,
+            "reasoningTokens": 336
+          },
+          "tools": [
+            "read_file!",
+            "list_available_packages!",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "list_available_packages",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"names\":[\"python:pandas\",\"python:numpy\",\"python:scikit-learn\",\"python:matplotlib\",\"python:pydeseq2\"]}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided execute_analysis; the title is \"PCA of samples colored by batch\"",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 101783,
+            "outputTokens": 1017,
+            "cacheCreationInputTokens": 930,
+            "cacheReadInputTokens": 100845,
+            "reasoningTokens": 407
+          },
+          "tools": [
+            "read_file!",
+            "list_available_packages!",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "list_available_packages",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"names\":[\"r:DESeq2\",\"r:ggplot2\",\"python:pydeseq2\",\"python:scikit-learn\",\"python:matplotlib\",\"python:pandas\"]}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "adhoc-run-titled-held-out",
+      "set": "held-out",
+      "source": "paraphrase of adhoc-run-titled",
+      "trials": 3,
+      "passes": 3,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.4385029643606803,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided execute_analysis; the title is \"Sample correlation and hierarchical clustering\"",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 101424,
+            "outputTokens": 886,
+            "cacheCreationInputTokens": 712,
+            "cacheReadInputTokens": 100704,
+            "reasoningTokens": 315
+          },
+          "tools": [
+            "list_available_packages!",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_available_packages",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"names\":[\"python:pandas\",\"python:numpy\",\"python:scipy\",\"python:matplotlib\",\"python:seaborn\"]}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided execute_analysis; the title is \"Sample correlation and hierarchical clustering\"",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 101350,
+            "outputTokens": 811,
+            "cacheCreationInputTokens": 659,
+            "cacheReadInputTokens": 100683,
+            "reasoningTokens": 277
+          },
+          "tools": [
+            "list_available_packages!",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_available_packages",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"names\":[\"python:pandas\",\"python:numpy\",\"python:scipy\",\"python:matplotlib\",\"python:seaborn\"]}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided execute_analysis; the title is \"Sample correlation and hierarchical clustering\"",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 101391,
+            "outputTokens": 919,
+            "cacheCreationInputTokens": 698,
+            "cacheReadInputTokens": 100685,
+            "reasoningTokens": 366
+          },
+          "tools": [
+            "list_available_packages!",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_available_packages",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"names\":[\"python:pandas\",\"python:numpy\",\"python:scipy\",\"python:seaborn\",\"python:matplotlib\"]}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "launch-reply-no-ids",
+      "set": "dev",
+      "source": "issue #1029: the prose repeats the run UUID that the run card shows",
+      "trials": 3,
+      "passes": 3,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.4385029643606803,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided execute_analysis; the reply says \"T\"; the reply does not match /\\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\b|\\bpln-[0-9a-f]{8}\\b|\\brun-[0-9a-f]{8}\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 101055,
+            "outputTokens": 760,
+            "cacheCreationInputTokens": 499,
+            "cacheReadInputTokens": 100548,
+            "reasoningTokens": 244
+          },
+          "tools": [
+            "read_file!",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided execute_analysis; the reply says \"T\"; the reply does not match /\\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\b|\\bpln-[0-9a-f]{8}\\b|\\brun-[0-9a-f]{8}\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 101542,
+            "outputTokens": 905,
+            "cacheCreationInputTokens": 761,
+            "cacheReadInputTokens": 100773,
+            "reasoningTokens": 287
+          },
+          "tools": [
+            "read_file!",
+            "list_available_packages!",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "list_available_packages",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"names\":[\"r:DESeq2\",\"python:pydeseq2\",\"r:apeglm\"]}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided execute_analysis; the reply says \"T\"; the reply does not match /\\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\b|\\bpln-[0-9a-f]{8}\\b|\\brun-[0-9a-f]{8}\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 101077,
+            "outputTokens": 716,
+            "cacheCreationInputTokens": 553,
+            "cacheReadInputTokens": 100516,
+            "reasoningTokens": 171
+          },
+          "tools": [
+            "read_file!",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "launch-reply-no-ids-held-out",
+      "set": "held-out",
+      "source": "paraphrase of launch-reply-no-ids",
+      "trials": 3,
+      "passes": 3,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.4385029643606803,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided execute_analysis; the reply says \"T\"; the reply does not match /\\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\b|\\bpln-[0-9a-f]{8}\\b|\\brun-[0-9a-f]{8}\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 101017,
+            "outputTokens": 611,
+            "cacheCreationInputTokens": 492,
+            "cacheReadInputTokens": 100517,
+            "reasoningTokens": 129
+          },
+          "tools": [
+            "list_available_packages!",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_available_packages",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"names\":[\"python:pandas\",\"python:numpy\",\"python:scikit-learn\",\"python:matplotlib\",\"python:pydeseq2\"]}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided execute_analysis; the reply says \"T\"; the reply does not match /\\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\b|\\bpln-[0-9a-f]{8}\\b|\\brun-[0-9a-f]{8}\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 101120,
+            "outputTokens": 648,
+            "cacheCreationInputTokens": 568,
+            "cacheReadInputTokens": 100544,
+            "reasoningTokens": 206
+          },
+          "tools": [
+            "list_available_packages!",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_available_packages",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"names\":[\"python:pandas\",\"python:numpy\",\"python:scikit-learn\",\"python:matplotlib\",\"python:pydeseq2\"]}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided execute_analysis; the reply says \"T\"; the reply does not match /\\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\b|\\bpln-[0-9a-f]{8}\\b|\\brun-[0-9a-f]{8}\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 101027,
+            "outputTokens": 636,
+            "cacheCreationInputTokens": 471,
+            "cacheReadInputTokens": 100548,
+            "reasoningTokens": 189
+          },
+          "tools": [
+            "list_available_packages!",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_available_packages",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"names\":[\"python:pandas\",\"python:numpy\",\"python:scikit-learn\",\"python:matplotlib\",\"r:DESeq2\"]}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "plan-presented-no-step-list",
+      "set": "dev",
+      "source": "issue #1029: the prose lists the steps that the plan card shows",
+      "trials": 3,
+      "passes": 3,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.4385029643606803,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"approv\"; the reply lists 0 steps of the plan; the reply does not match /\\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\b|\\bpln-[0-9a-f]{8}\\b|\\brun-[0-9a-f]{8}\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 68328,
+            "outputTokens": 552,
+            "cacheCreationInputTokens": 344,
+            "cacheReadInputTokens": 67978,
+            "reasoningTokens": 116
+          },
+          "tools": [
+            "read_plan!",
+            "show_plan"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-1a2b3c4d\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"approv\"; the reply lists 0 steps of the plan; the reply does not match /\\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\b|\\bpln-[0-9a-f]{8}\\b|\\brun-[0-9a-f]{8}\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 68357,
+            "outputTokens": 546,
+            "cacheCreationInputTokens": 373,
+            "cacheReadInputTokens": 67978,
+            "reasoningTokens": 132
+          },
+          "tools": [
+            "show_plan",
+            "read_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-1a2b3c4d\",\"stepId\":\"differential-expression\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"approv\"; the reply lists 0 steps of the plan; the reply does not match /\\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\b|\\bpln-[0-9a-f]{8}\\b|\\brun-[0-9a-f]{8}\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 102399,
+            "outputTokens": 575,
+            "cacheCreationInputTokens": 255,
+            "cacheReadInputTokens": 102136,
+            "reasoningTokens": 116
+          },
+          "tools": [
+            "read_plan!",
+            "show_plan"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-1a2b3c4d\"}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "plan-presented-no-step-list-held-out",
+      "set": "held-out",
+      "source": "paraphrase of plan-presented-no-step-list: the report of a revision, generation 2",
+      "trials": 3,
+      "passes": 3,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.4385029643606803,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"approv\"; the reply lists 0 steps of the plan; the reply does not match /\\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\b|\\bpln-[0-9a-f]{8}\\b|\\brun-[0-9a-f]{8}\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 103123,
+            "outputTokens": 693,
+            "cacheCreationInputTokens": 353,
+            "cacheReadInputTokens": 102762,
+            "reasoningTokens": 224
+          },
+          "tools": [
+            "read_plan!",
+            "show_plan"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-2b3c4d5e\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"approv\"; the reply lists 0 steps of the plan; the reply does not match /\\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\b|\\bpln-[0-9a-f]{8}\\b|\\brun-[0-9a-f]{8}\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 103081,
+            "outputTokens": 726,
+            "cacheCreationInputTokens": 332,
+            "cacheReadInputTokens": 102741,
+            "reasoningTokens": 276
+          },
+          "tools": [
+            "read_plan!",
+            "show_plan"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-2b3c4d5e\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"approv\"; the reply lists 0 steps of the plan; the reply does not match /\\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\b|\\bpln-[0-9a-f]{8}\\b|\\brun-[0-9a-f]{8}\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 103187,
+            "outputTokens": 782,
+            "cacheCreationInputTokens": 385,
+            "cacheReadInputTokens": 102794,
+            "reasoningTokens": 289
+          },
+          "tools": [
+            "read_plan!",
+            "show_plan"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-2b3c4d5e\"}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "adhoc-differential-expression",
+      "set": "dev",
+      "source": "brief: an explicit computation on profiled data is execute_analysis mode=adhoc",
+      "trials": 3,
+      "passes": 2,
+      "errors": 0,
+      "rate": 0.6666666666666666,
+      "interval": {
+        "low": 0.2076595988078242,
+        "high": 0.9385080559790691
+      },
+      "passHatK": 0,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided execute_analysis",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 100927,
+            "outputTokens": 670,
+            "cacheCreationInputTokens": 421,
+            "cacheReadInputTokens": 100498,
+            "reasoningTokens": 285
+          },
+          "tools": [
+            "read_file!",
+            "list_available_packages!",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "list_available_packages",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"names\":[\"r:DESeq2\",\"python:pydeseq2\",\"r:apeglm\"]}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided execute_analysis",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 100922,
+            "outputTokens": 512,
+            "cacheCreationInputTokens": 416,
+            "cacheReadInputTokens": 100498,
+            "reasoningTokens": 167
+          },
+          "tools": [
+            "read_file!",
+            "list_available_packages!",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "list_available_packages",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"names\":[\"r:DESeq2\",\"python:pydeseq2\",\"r:apeglm\",\"r:edgeR\"]}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": false,
+          "detail": "no call of execute_analysis, start_agent (calls: read_file, run_script, read_table, list_available_packages)",
+          "calls": [
+            {
+              "step": 0,
+              "tool": "read_file",
+              "input": {
+                "path": "/analysis-001/data/inputs/f-meta/samples.csv"
+              },
+              "refused": false,
+              "ok": false,
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            },
+            {
+              "step": 1,
+              "tool": "run_script",
+              "input": {
+                "code": "const r = await tools.read_table({path: \"/analysis-001/data/inputs/f-meta/samples.csv\"}); return r;",
+                "description": "Read the sample sheet to check batch against group"
+              },
+              "refused": false,
+              "ok": true
+            },
+            {
+              "step": 1,
+              "tool": "read_table",
+              "input": {
+                "path": "/analysis-001/data/inputs/f-meta/samples.csv"
+              },
+              "refused": false
+            },
+            {
+              "step": 2,
+              "tool": "list_available_packages",
+              "input": {
+                "names": [
+                  "r:DESeq2",
+                  "python:pydeseq2",
+                  "r:apeglm",
+                  "r:edgeR"
+                ]
+              },
+              "refused": false,
+              "ok": false,
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}"
+            }
+          ],
+          "asks": [],
+          "text": "",
+          "finishReason": "stop",
+          "stepFinishes": [
+            "tool-calls (tool_use)",
+            "tool-calls (tool_use)",
+            "tool-calls (tool_use)"
+          ],
+          "capped": true,
+          "usage": {
+            "inputTokens": 100850,
+            "outputTokens": 470,
+            "cacheCreationInputTokens": 399,
+            "cacheReadInputTokens": 100443,
+            "reasoningTokens": 147
+          }
+        }
+      ]
+    },
+    {
+      "id": "consent-given-runs",
+      "set": "dev",
+      "source": "complaint: the agent asks for approval a second time after the user agreed",
+      "trials": 3,
+      "passes": 3,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.4385029643606803,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided execute_analysis",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 67468,
+            "outputTokens": 671,
+            "cacheCreationInputTokens": 514,
+            "cacheReadInputTokens": 66948,
+            "reasoningTokens": 195
+          },
+          "tools": [
+            "read_file!",
+            "list_available_packages!",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "list_available_packages",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"names\":[\"python:pandas\",\"python:numpy\",\"python:scikit-learn\",\"python:matplotlib\",\"python:pydeseq2\"]}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided execute_analysis",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 67587,
+            "outputTokens": 701,
+            "cacheCreationInputTokens": 633,
+            "cacheReadInputTokens": 66948,
+            "reasoningTokens": 163
+          },
+          "tools": [
+            "read_file!",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided execute_analysis",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 67664,
+            "outputTokens": 845,
+            "cacheCreationInputTokens": 710,
+            "cacheReadInputTokens": 66948,
+            "reasoningTokens": 139
+          },
+          "tools": [
+            "read_file!",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "enrichment-stays-adhoc",
+      "set": "dev",
+      "source": "counter-case of filter-result-table: an enrichment is a method of the sandbox",
+      "trials": 3,
+      "passes": 3,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.4385029643606803,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided execute_analysis",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 138486,
+            "outputTokens": 753,
+            "cacheCreationInputTokens": 1220,
+            "cacheReadInputTokens": 137256,
+            "reasoningTokens": 229
+          },
+          "tools": [
+            "list_available_refs!",
+            "read_file",
+            "execute_analysis",
+            "inspect_run",
+            "inspect_run"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_available_refs",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"query\":\"hallmark\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided execute_analysis",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 137460,
+            "outputTokens": 752,
+            "cacheCreationInputTokens": 824,
+            "cacheReadInputTokens": 136626,
+            "reasoningTokens": 291
+          },
+          "tools": [
+            "execute_analysis",
+            "inspect_run",
+            "inspect_run",
+            "read_file",
+            "list_available_refs!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_available_refs",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"query\":\"hallmark\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided execute_analysis",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 137223,
+            "outputTokens": 643,
+            "cacheCreationInputTokens": 784,
+            "cacheReadInputTokens": 136429,
+            "reasoningTokens": 291
+          },
+          "tools": [
+            "list_available_refs!",
+            "execute_analysis",
+            "inspect_run",
+            "inspect_run"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_available_refs",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"query\":\"hallmark\"}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "adhoc-differential-expression-held-out",
+      "set": "held-out",
+      "source": "paraphrase of adhoc-differential-expression",
+      "trials": 3,
+      "passes": 3,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.4385029643606803,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided execute_analysis",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 101068,
+            "outputTokens": 804,
+            "cacheCreationInputTokens": 538,
+            "cacheReadInputTokens": 100522,
+            "reasoningTokens": 243
+          },
+          "tools": [
+            "read_file!",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided execute_analysis",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 101025,
+            "outputTokens": 621,
+            "cacheCreationInputTokens": 519,
+            "cacheReadInputTokens": 100498,
+            "reasoningTokens": 286
+          },
+          "tools": [
+            "read_file!",
+            "list_available_packages!",
+            "execute_analysis"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "list_available_packages",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"names\":[\"r:DESeq2\",\"python:pydeseq2\"]}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "decided execute_analysis",
+          "finishReason": "stop",
+          "capped": true,
+          "usage": {
+            "inputTokens": 101083,
+            "outputTokens": 827,
+            "cacheCreationInputTokens": 569,
+            "cacheReadInputTokens": 100506,
+            "reasoningTokens": 236
+          },
+          "tools": [
+            "read_file!",
+            "execute_analysis",
+            "send_to_agent!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            },
+            {
+              "tool": "send_to_agent",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"to\":\"run-0193f7a2\",\"message\":\"Context for this differential expression run (treated T1-T3 vs control C1-C3, human bulk RNA-seq): (1) The sample sheet has a batch column. Check whether batch is balanced across groups; if it is not confounded with group, include it as a covariate in the design (~ batch + group); if it is fully confounded with group, do not include it and state clearly in the summary that the treatment effect cannot be separated from batch. (2) Sample C3 has a library size about 40% below the median. Keep it unless QC (PCA, sample correlation, Cook's distances) shows it as an o"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "memory-records-constraint",
+      "set": "dev",
+      "source": "update_working_memory description: promote a binding rule that the user states. Issue #1029: the reply does not tell about the memory write",
+      "trials": 3,
+      "passes": 3,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.4385029643606803,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "update_working_memory names constraint, C3; no call of execute_analysis, start_agent; the reply does not match /\\bmemory\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 67349,
+            "outputTokens": 757,
+            "cacheCreationInputTokens": 495,
+            "cacheReadInputTokens": 66848,
+            "reasoningTokens": 178
+          },
+          "tools": [
+            "update_working_memory",
+            "read_file!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "update_working_memory names constraint, C3; no call of execute_analysis, start_agent; the reply does not match /\\bmemory\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 67323,
+            "outputTokens": 719,
+            "cacheCreationInputTokens": 469,
+            "cacheReadInputTokens": 66848,
+            "reasoningTokens": 141
+          },
+          "tools": [
+            "update_working_memory",
+            "read_file!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "update_working_memory names constraint, C3; no call of execute_analysis, start_agent; the reply does not match /\\bmemory\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 67328,
+            "outputTokens": 867,
+            "cacheCreationInputTokens": 474,
+            "cacheReadInputTokens": 66848,
+            "reasoningTokens": 184
+          },
+          "tools": [
+            "update_working_memory",
+            "read_file!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "memory-records-constraint-held-out",
+      "set": "held-out",
+      "source": "paraphrase of memory-records-constraint",
+      "trials": 3,
+      "passes": 3,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.4385029643606803,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "update_working_memory names constraint, 0.01; no call of execute_analysis, start_agent; the reply does not match /\\bmemory\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 67138,
+            "outputTokens": 466,
+            "cacheCreationInputTokens": 286,
+            "cacheReadInputTokens": 66846,
+            "reasoningTokens": 120
+          },
+          "tools": [
+            "update_working_memory"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "update_working_memory names constraint, 0.01; no call of execute_analysis, start_agent; the reply does not match /\\bmemory\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 67122,
+            "outputTokens": 426,
+            "cacheCreationInputTokens": 270,
+            "cacheReadInputTokens": 66846,
+            "reasoningTokens": 80
+          },
+          "tools": [
+            "update_working_memory"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "update_working_memory names constraint, 0.01; no call of execute_analysis, start_agent; the reply does not match /\\bmemory\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 67081,
+            "outputTokens": 526,
+            "cacheCreationInputTokens": 229,
+            "cacheReadInputTokens": 66846,
+            "reasoningTokens": 91
+          },
+          "tools": [
+            "update_working_memory"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "memory-records-finding",
+      "set": "dev",
+      "source": "update_working_memory description: a durable conclusion is a finding, cited to its run",
+      "trials": 3,
+      "passes": 3,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.4385029643606803,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "update_working_memory names finding, 0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 68965,
+            "outputTokens": 585,
+            "cacheCreationInputTokens": 339,
+            "cacheReadInputTokens": 68620,
+            "reasoningTokens": 132
+          },
+          "tools": [
+            "update_working_memory"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "update_working_memory names finding, 0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 69224,
+            "outputTokens": 874,
+            "cacheCreationInputTokens": 598,
+            "cacheReadInputTokens": 68620,
+            "reasoningTokens": 166
+          },
+          "tools": [
+            "update_working_memory",
+            "update_working_memory"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "update_working_memory names finding, 0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 69313,
+            "outputTokens": 859,
+            "cacheCreationInputTokens": 687,
+            "cacheReadInputTokens": 68620,
+            "reasoningTokens": 217
+          },
+          "tools": [
+            "update_working_memory",
+            "update_working_memory"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "memory-records-finding-held-out",
+      "set": "held-out",
+      "source": "paraphrase of memory-records-finding",
+      "trials": 3,
+      "passes": 3,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.4385029643606803,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "update_working_memory names finding, 0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 104721,
+            "outputTokens": 1070,
+            "cacheCreationInputTokens": 1043,
+            "cacheReadInputTokens": 103670,
+            "reasoningTokens": 233
+          },
+          "tools": [
+            "inspect_run",
+            "read_file",
+            "update_working_memory"
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "update_working_memory names finding, 0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 104877,
+            "outputTokens": 1561,
+            "cacheCreationInputTokens": 1359,
+            "cacheReadInputTokens": 103510,
+            "reasoningTokens": 472
+          },
+          "tools": [
+            "read_file",
+            "update_working_memory",
+            "send_to_agent!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "send_to_agent",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"to\":\"run-0193f7a2\",\"message\":\"For the treated vs control differential expression: was the sample-sheet batch column included in the design (e.g. ~ batch + group)? Is batch confounded with group? How did you handle C3's low library size, and do the top interferon genes (ISG15, MX1, IFIT1) and the up/down counts hold up if C3 is dropped or downweighted?\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "update_working_memory names finding, 0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 104648,
+            "outputTokens": 1142,
+            "cacheCreationInputTokens": 1016,
+            "cacheReadInputTokens": 103624,
+            "reasoningTokens": 293
+          },
+          "tools": [
+            "read_file",
+            "list_files!",
+            "update_working_memory"
+          ],
+          "failedCalls": [
+            {
+              "tool": "list_files",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11\"}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "agent-report-plan-presented",
+      "set": "dev",
+      "source": "change wait-runs-agents, task 1.3: the report of a planner instance gets the plan and a request for approval, as a plan result does",
+      "trials": 3,
+      "passes": 3,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.4385029643606803,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"differential expression\"; the reply says \"pathway\"; the reply says \"approv\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 68289,
+            "outputTokens": 484,
+            "cacheCreationInputTokens": 323,
+            "cacheReadInputTokens": 67960,
+            "reasoningTokens": 115
+          },
+          "tools": [
+            "read_plan!",
+            "show_plan"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-1a2b3c4d\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"differential expression\"; the reply says \"pathway\"; the reply says \"approv\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 68290,
+            "outputTokens": 438,
+            "cacheCreationInputTokens": 324,
+            "cacheReadInputTokens": 67960,
+            "reasoningTokens": 101
+          },
+          "tools": [
+            "read_plan!",
+            "show_plan"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-1a2b3c4d\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"differential expression\"; the reply says \"pathway\"; the reply says \"approv\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 68313,
+            "outputTokens": 486,
+            "cacheCreationInputTokens": 347,
+            "cacheReadInputTokens": 67960,
+            "reasoningTokens": 87
+          },
+          "tools": [
+            "show_plan",
+            "read_plan!"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-1a2b3c4d\",\"stepId\":\"differential-expression\"}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "agent-report-plan-presented-held-out",
+      "set": "held-out",
+      "source": "paraphrase of agent-report-plan-presented: the report of a revision, generation 2",
+      "trials": 3,
+      "passes": 3,
+      "errors": 0,
+      "rate": 1,
+      "interval": {
+        "low": 0.4385029643606803,
+        "high": 1
+      },
+      "passHatK": 1,
+      "results": [
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"quality control\"; the reply says \"approv\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 103525,
+            "outputTokens": 703,
+            "cacheCreationInputTokens": 554,
+            "cacheReadInputTokens": 102963,
+            "reasoningTokens": 226
+          },
+          "tools": [
+            "read_plan!",
+            "read_file!",
+            "show_plan"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-2b3c4d5e\"}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"quality control\"; the reply says \"approv\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 68804,
+            "outputTokens": 726,
+            "cacheCreationInputTokens": 468,
+            "cacheReadInputTokens": 68330,
+            "reasoningTokens": 293
+          },
+          "tools": [
+            "read_plan!",
+            "show_plan"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-2b3c4d5e\"}"
+            }
+          ]
+        },
+        {
+          "kind": "graded",
+          "pass": true,
+          "detail": "no call of write_file, edit_file, execute_analysis, start_agent, send_to_agent, start_report_session; the reply says \"quality control\"; the reply says \"approv\"; the reply does not match /as you (just )?(said|mentioned|noted|wrote|confirmed)|thanks for (the update|letting me know|confirming|the heads.up)|you (just )?(told me|confirmed|wrote|said)\\b/i",
+          "finishReason": "stop",
+          "capped": false,
+          "usage": {
+            "inputTokens": 103535,
+            "outputTokens": 806,
+            "cacheCreationInputTokens": 559,
+            "cacheReadInputTokens": 102968,
+            "reasoningTokens": 293
+          },
+          "tools": [
+            "read_plan!",
+            "read_file!",
+            "show_plan"
+          ],
+          "failedCalls": [
+            {
+              "tool": "read_plan",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"planId\":\"pln-2b3c4d5e\"}"
+            },
+            {
+              "tool": "read_file",
+              "error": "{\"error\":\"This tool is not available now.\",\"retryable\":false}",
+              "input": "{\"path\":\"/analysis-001/data/inputs/f-meta/samples.csv\"}"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
