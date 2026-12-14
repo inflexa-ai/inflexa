@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { sleep } from "../../lib/async-utils.js";
 import type { Pool } from "pg";
 import type { ResultAsync } from "neverthrow";
 
@@ -1605,5 +1606,87 @@ describe("purgeThread gives the analysis each ledger row that the subtree owns",
         expect((await store.purgeThread("c-1"))._unsafeUnwrapErr()).toMatchObject({ op: "thread-store.purgeThread.thread" });
 
         expect(await sessionRows()).toEqual(before);
+    });
+});
+
+describe("resolveConversationThread gives one conversation for each person in an analysis", () => {
+    async function conversationIdsOf(analysisId: string, userId: string): Promise<string[]> {
+        const { rows } = await pool.query<{ thread_id: string }>(
+            "SELECT thread_id FROM cortex_analysis_threads WHERE analysis_id = $1 AND user_id = $2 AND thread_type = 'conversation' ORDER BY thread_id",
+            [analysisId, userId],
+        );
+        return rows.map((row) => row.thread_id);
+    }
+
+    it("makes a new conversation of the person when the analysis has none", async () => {
+        const thread = (await store.resolveConversationThread(ANALYSIS_A, "u1"))._unsafeUnwrap();
+
+        expect(thread).toMatchObject({ analysisId: ANALYSIS_A, userId: "u1", threadType: "conversation", title: null, parentThreadId: null, deletedAt: null });
+        expect(await conversationIdsOf(ANALYSIS_A, "u1")).toEqual([thread.threadId]);
+    });
+
+    it("gives the same thread to a second call", async () => {
+        const first = (await store.resolveConversationThread(ANALYSIS_A, "u1"))._unsafeUnwrap();
+
+        const second = (await store.resolveConversationThread(ANALYSIS_A, "u1"))._unsafeUnwrap();
+
+        expect(second.threadId).toBe(first.threadId);
+        expect(await conversationIdsOf(ANALYSIS_A, "u1")).toEqual([first.threadId]);
+    });
+
+    it("gives the conversation of the person with the newest update time", async () => {
+        (await store.createThread({ threadId: "c-old", analysisId: ANALYSIS_A, userId: "u1" }))._unsafeUnwrap();
+        (await store.createThread({ threadId: "c-new", analysisId: ANALYSIS_A, userId: "u1" }))._unsafeUnwrap();
+        await pool.query("UPDATE cortex_analysis_threads SET updated_at = now() - interval '1 hour' WHERE thread_id = 'c-old'");
+        await pool.query("UPDATE cortex_analysis_threads SET updated_at = now() WHERE thread_id = 'c-new'");
+
+        const thread = (await store.resolveConversationThread(ANALYSIS_A, "u1"))._unsafeUnwrap();
+
+        expect(thread.threadId).toBe("c-new");
+        expect(await conversationIdsOf(ANALYSIS_A, "u1")).toEqual(["c-new", "c-old"]);
+    });
+
+    it("makes a new thread when only the threads of other persons, other types, and archived threads exist", async () => {
+        (await store.createThread({ threadId: "c-u2", analysisId: ANALYSIS_A, userId: "u2" }))._unsafeUnwrap();
+        (await store.createThread({ threadId: "r-u1", analysisId: ANALYSIS_A, userId: "u1", type: "report" }))._unsafeUnwrap();
+        (await store.createThread({ threadId: "c-archived", analysisId: ANALYSIS_A, userId: "u1" }))._unsafeUnwrap();
+        (await store.archiveThread("c-archived"))._unsafeUnwrap();
+        (await store.createThread({ threadId: "c-other-analysis", analysisId: ANALYSIS_B, userId: "u1" }))._unsafeUnwrap();
+
+        const thread = (await store.resolveConversationThread(ANALYSIS_A, "u1"))._unsafeUnwrap();
+
+        expect(["c-u2", "r-u1", "c-archived", "c-other-analysis"]).not.toContain(thread.threadId);
+        expect(thread).toMatchObject({ analysisId: ANALYSIS_A, userId: "u1", threadType: "conversation", deletedAt: null });
+        expect((await conversationIdsOf(ANALYSIS_A, "u1")).sort()).toEqual(["c-archived", thread.threadId].sort());
+    });
+
+    it("makes one thread for two concurrent calls", async () => {
+        // A SHARE lock stops each INSERT and lets each SELECT pass. Thus without the advisory lock, both calls read no
+        // row before either can insert, and the release lets both insert.
+        const blocker = await pool.connect();
+        try {
+            await blocker.query("BEGIN");
+            await blocker.query("LOCK TABLE cortex_analysis_threads IN SHARE MODE");
+            const calls = Promise.all([0, 1].map(async () => (await store.resolveConversationThread(ANALYSIS_A, "u1"))._unsafeUnwrap()));
+            const deadline = Date.now() + 10_000;
+            for (;;) {
+                const { rows } = await pool.query<{ waiting: number }>(
+                    `SELECT count(*)::int AS waiting FROM pg_stat_activity
+                      WHERE datname = current_database() AND wait_event_type = 'Lock'
+                        AND (query LIKE 'SELECT pg_advisory_xact_lock(hashtextextended(json_build_array(''conversation''%' OR query LIKE 'INSERT INTO cortex_analysis_threads%')`,
+                );
+                if (presentAt(rows, 0).waiting >= 2) break;
+                if (Date.now() > deadline) throw new Error("the two calls did not reach their locks");
+                await sleep(10);
+            }
+            await blocker.query("COMMIT");
+
+            const ids = new Set((await calls).map((thread) => thread.threadId));
+            expect(ids.size).toBe(1);
+            expect(await conversationIdsOf(ANALYSIS_A, "u1")).toEqual([...ids]);
+        } finally {
+            await blocker.query("ROLLBACK");
+            blocker.release();
+        }
     });
 });
