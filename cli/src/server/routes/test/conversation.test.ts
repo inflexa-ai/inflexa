@@ -157,6 +157,7 @@ function memoryStore(rows: Thread[], pages: ReadonlyMap<string, ReportPageState>
             };
             return okAsync(page);
         },
+        resolveConversationThread: () => errAsync(UNUSED),
         listRecentThreads: () => errAsync(UNUSED),
     };
     return Object.assign(store, { listed, purged });
