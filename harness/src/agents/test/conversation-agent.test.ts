@@ -162,6 +162,16 @@ describe("createConversationAgent", () => {
         expect((await buildAgent()).systemPrompt).toBe(systemPrompt);
     });
 
+    test("the prompt carries the quiet rules", async () => {
+        const prompt = collapseWhitespace((await buildAgent()).systemPrompt);
+
+        expect(prompt).toContain(
+            "In your reply, do not write a run id, a plan id, or another id of the platform, and do not list the steps of a plan or a run",
+        );
+        expect(prompt).toContain("Do not tell the user that you wrote the working memory, that the conversation was compacted, or that the data was profiled");
+        expect(prompt).toContain("a title of 3 to 8 words that names the task");
+    });
+
     test("exposes the expected leaf and loop-driving tools", async () => {
         const agent = await buildAgent();
         const ids = new Set([...agent.tools, ...(agent.scriptTools ?? [])].map((t) => t.id));
@@ -358,7 +368,7 @@ describe("createConversationAgent", () => {
     });
 
     test("the ad hoc agent of execute_analysis is one of the enabled executors", async () => {
-        const adhoc = { mode: "adhoc", request: "Score the compounds.", agent: "drug-analyst" };
+        const adhoc = { mode: "adhoc", title: "Compound scores", request: "Score the compounds.", agent: "drug-analyst" };
         const schemaOf = async (catalog?: AgentCatalog) =>
             presentFind((await buildAgent(undefined, undefined, undefined, catalog)).tools, (t) => t.id === "execute_analysis").inputSchema;
 
