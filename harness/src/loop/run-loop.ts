@@ -564,6 +564,8 @@ export function withRunScript(agent: AgentDefinition, logger?: Logger): AgentDef
     if (asking !== undefined) throw new Error(`the script tool ${asking.id} of agent ${agent.id} asks an approval or starts a workflow`);
     const ownStep = scriptTools.find((tool) => tool.ownStep === true);
     if (ownStep !== undefined) throw new Error(`the script tool ${ownStep.id} of agent ${agent.id} must run as its own durable step`);
+    const quiet = scriptTools.find((tool) => tool.quiet === true);
+    if (quiet !== undefined) throw new Error(`the script tool ${quiet.id} of agent ${agent.id} is quiet, but a script shows each of its calls`);
     return { ...agent, tools: [...agent.tools, createRunScriptTool(scriptTools, agent.scriptRuntime, { scratch: agent.scriptScratch, logger })] };
 }
 

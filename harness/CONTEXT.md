@@ -647,7 +647,7 @@ Other facts:
 - **`describeCall(input) => string` is the call-time counterpart of
   `description`** (the `tool-call-detail` capability). `description`
   self-describes the tool at attach time. `describeCall` self-describes one
-  invocation, thus a surface renders four `update_working_memory` calls as four
+  invocation, thus a surface renders four `read_file` calls as four
   distinct lines. The decision is required: give a function or `"none"`. The
   function is synchronous, pure, and typed against `z.infer<Schema>`. The
   function is colocated with the schema, because that is the one place where
@@ -778,6 +778,13 @@ Other facts:
   inside the step of the call. A write from a step is at-least-once, and each
   reader keeps the latest part for each id
   ([harness-durable-runtime](openspec/specs/harness-durable-runtime/spec.md)).
+
+  A quiet tool (`quiet: true`, for example `update_working_memory`) is plumbing
+  of the agent. The adapter writes no event for its call, and the model still
+  reads the result. A quiet tool must be inline, and it cannot ask an approval
+  or be a script tool. The loop writes the events of a refused call from the
+  body of the workflow, thus a refused quiet call still shows
+  ([tool-call-detail](openspec/specs/tool-call-detail/spec.md)).
 
 ### Memory
 

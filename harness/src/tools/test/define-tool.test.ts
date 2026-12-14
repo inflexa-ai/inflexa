@@ -424,6 +424,16 @@ describe("the background class of a tool", () => {
         ).toThrow('defineTool("planner"): a tool that starts a workflow cannot be inline');
     });
 
+    it("refuses a quiet tool that is not inline or that asks an approval", () => {
+        const refusal = 'defineTool("hush"): a quiet tool must be inline and cannot ask an approval';
+        const execute = () => Promise.resolve(ok({ done: true }));
+        expect(() => defineTool({ ...base, id: "hush", quiet: true, execute })).toThrow(refusal);
+        expect(() => defineTool({ ...base, id: "hush", quiet: true, inline: true, approval: () => ({ title: "Run", command: "go" }), execute })).toThrow(
+            refusal,
+        );
+        expect(defineTool({ ...base, id: "hush", quiet: true, inline: true, execute }).quiet).toBe(true);
+    });
+
     it("refuses an inline tool that the model can start in the background, and names the tool", () => {
         expect(() => defineTool({ ...base, id: "wait", inline: true, backgroundable: true, execute: () => Promise.resolve(ok({ done: true })) })).toThrow(
             'defineTool("wait"): a tool that the model can start in the background cannot be inline or start a workflow',

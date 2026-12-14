@@ -35,6 +35,8 @@ import { storedMessagesToChat } from "../../memory/conversation-display-replay.j
 import { createThreadHistory } from "../../memory/thread-history.js";
 import { subscribeThread } from "../../state/run-subscriptions.js";
 import { createThreadStore } from "../../memory/thread-store.js";
+import { createWorkingMemory } from "../../memory/working-memory.js";
+import { createUpdateWorkingMemoryTool } from "../../tools/memory/update-working-memory.js";
 import { createAiSdkProvider } from "../../providers/ai-sdk.js";
 import type { ResolveRequestHeaders } from "../../providers/request-headers.js";
 import type { ChatProvider } from "../../providers/types.js";
@@ -612,6 +614,8 @@ function hanging(onHang: () => void): ScriptStep {
 
 beforeAll(async () => {
     rig = await setupDbosForTests("chat_turn_workflow");
+    // The memory tool reads the pool of the rig, thus it joins the agent after the rig starts.
+    agent.tools.push(createUpdateWorkingMemoryTool(createWorkingMemory(rig.pool), rig.pool));
     if (!DBOS.isInitialized()) await DBOS.launch();
 });
 
@@ -636,6 +640,24 @@ describe("a chat turn as a workflow", () => {
         expect((await roles(threadId)).filter((role) => role !== "user")).toEqual(["assistant", "tool", "assistant"]);
         const status = await DBOS.getWorkflowStatus(turnId);
         expect(JSON.stringify(status?.input)).not.toContain(SECRET);
+    });
+
+    it("streams and stores no frame of a quiet memory write, and the write lands", async () => {
+        const scripted = scriptedModel([
+            callTools(toolCall("c1", "update_working_memory", { section: "goal", text: "Find the drivers of resistance" })),
+            reply([text("Noted.")]),
+        ]);
+        provider = scripted.provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+
+        const turnId = await startTurn(threadId);
+        const frames = await readAll(turnId);
+
+        expect(textOf(frames)).toBe("Noted.");
+        expect(frames.filter((frame) => frame.type === "tool-started" || frame.type === "tool-finished")).toEqual([]);
+        expect(JSON.stringify(await transcriptOf(threadId))).not.toContain("update_working_memory");
+        expect(JSON.stringify((await createThreadHistory(rig.pool).loadAll(threadId))._unsafeUnwrap())).toContain('"toolName":"update_working_memory"');
+        expect((await createWorkingMemory(rig.pool).load(ANALYSIS))._unsafeUnwrap().goal).toBe("Find the drivers of resistance");
     });
 
     it("continues a crash after a tool step from the checkpoints, and the display of the round keeps the tool part", async () => {

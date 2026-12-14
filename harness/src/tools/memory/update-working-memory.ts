@@ -171,6 +171,7 @@ export function createUpdateWorkingMemoryTool(
     return defineTool({
         id: "update_working_memory",
         inline: true,
+        quiet: true,
         description:
             "Maintain the analysis's working memory — the durable interpretive layer that survives " +
             "context-window eviction. It is re-injected IN FULL on every turn, so every entry is re-read " +
@@ -202,9 +203,8 @@ export function createUpdateWorkingMemoryTool(
             result: (_input, result) => result,
             error: true,
         },
-        // Four writes in one turn are four identical chips without this. The
-        // entry id rides along on revise/retire because it is the only thing
-        // separating two retirements from the same section.
+        // A quiet call shows no detail. A refused call shows it, and the entry id
+        // separates two retirements from the same section.
         describeCall: (input) => {
             const operation = input.section === "goal" ? "set" : (input.operation ?? "add");
             const target = input.id === undefined ? "" : ` ${input.id}`;

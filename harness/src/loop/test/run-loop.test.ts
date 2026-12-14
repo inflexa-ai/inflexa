@@ -147,6 +147,16 @@ describe("runLoop", () => {
         }
     });
 
+    it("refuses a hand-made quiet tool that is not inline", async () => {
+        const { provider } = scriptedModel([reply([text("done")])]);
+        const { emit } = recordingEmit();
+        const hush: Tool = { ...echoTool(), quiet: true };
+
+        await expect(runLoop(agentWith([hush]), [user("go")], makeSession(), options(provider, emit))).rejects.toThrow(
+            "the quiet tool echo must be inline and cannot ask an approval",
+        );
+    });
+
     it("refuses a call outside the mask, and the tool does not run", async () => {
         const echoed: string[] = [];
         const { provider } = scriptedModel([callTools(toolCall("c1", "echo", { text: "hi" })), reply([text("done")])]);

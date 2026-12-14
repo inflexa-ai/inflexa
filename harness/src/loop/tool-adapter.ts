@@ -161,6 +161,9 @@ function unavailableTool(name: string): Tool {
  * that is an alias of a declared tool stays unknown, thus the repair of the loop maps it to the declared tool.
  */
 export function adaptTools(tools: readonly Tool[], run: ToolRunContext): ToolSet {
+    // A hand-made `Tool` skips the check of `defineTool`, and a quiet call that moves to the background or asks would hide its outcome.
+    const loud = tools.find((tool) => tool.quiet === true && (tool.inline !== true || tool.approval !== undefined));
+    if (loud !== undefined) throw new Error(`the quiet tool ${loud.id} must be inline and cannot ask an approval`);
     const callLock = createCallLock();
     const declared = adaptToolSet(tools, run, callLock);
     const declaredIds = new Set(tools.map((tool) => tool.id));
@@ -328,13 +331,15 @@ async function runToolCall(
 ): Promise<ToolCallOutput> {
     const { toolCallId } = options;
     const { input, background: startsInBackground } = tool.backgroundable === true ? splitBackground(rawInput) : { input: rawInput, background: false };
-    const detail = computeDetail(tool, input, run.log);
+    const quiet = tool.quiet === true;
+    const detail = quiet ? undefined : computeDetail(tool, input, run.log);
     // Only a root call shows values: no reader shows the values of a sub-agent call or of a nested call of a script.
-    const showsValues = run.source.callPath.length <= 1;
+    const showsValues = !quiet && run.source.callPath.length <= 1;
     // The emit and the call start before the first await: a call that runs in the body of a workflow takes its
     // function ids in the order of the calls, thus a replay gives each call its own child.
     const shownInput = showsValues ? viewInputValue(tool, input, run.log) : undefined;
-    const started = run.emit({
+    const emit: EmitFn = quiet ? () => Promise.resolve() : run.emit;
+    const started = emit({
         type: "tool-started",
         source: run.source,
         toolUseId: toolCallId,
@@ -394,7 +399,7 @@ async function runToolCall(
     const [, done] = await Promise.all([started, settling]);
     if ("kind" in done) {
         const placeholder: ToolCallOutput = { outcome: "backgrounded", callId: done.callId, shortId: done.shortId, text: done.text };
-        await run.emit({
+        await emit({
             type: "tool-finished",
             source: run.source,
             toolUseId: toolCallId,
@@ -411,7 +416,7 @@ async function runToolCall(
     // The values come from the output before the cut for the model, thus a host shows the start and the end of the whole text.
     const shownError = showsValues && settled.output.outcome === "error" ? viewErrorValue(tool, settled.output.text) : undefined;
     const output = await cutLongOutput(settled.output, tool, toolCallId, run);
-    await run.emit({
+    await emit({
         type: "tool-finished",
         source: run.source,
         toolUseId: toolCallId,
@@ -464,7 +469,7 @@ async function settleCall(tool: Tool, input: unknown, ctx: ToolContext, run: Too
         // input already validated, and the guard inside the compute.
         return {
             output: okOutput(tool.id, result.value, run),
-            detail: computeResultDetail(tool, data, result.value, run.log),
+            detail: tool.quiet === true ? undefined : computeResultDetail(tool, data, result.value, run.log),
             result: showsValues ? viewResultValue(tool, data, result.value, run.log) : undefined,
         };
     } catch (err) {
