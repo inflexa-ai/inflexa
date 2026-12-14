@@ -184,8 +184,9 @@ export type LoopOptions = {
     readonly onRound?: (round: AgentRound) => Promise<void>;
     /**
      * The compaction policy. Each request then sends the view of the transcript, and the loop compacts
-     * before a task request whose view passes the budget. A durable loop passes no policy, because
-     * `recordsAfter` reads the database outside a step.
+     * before a task request whose view passes the budget. A durable loop calls `recordsAfter` in the body of its
+     * workflow, outside a step: a replay reads the database again, and the model step that read the records
+     * replays from its checkpoint.
      */
     readonly compaction?: CompactionPolicy;
     /**
