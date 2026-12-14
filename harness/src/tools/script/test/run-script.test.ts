@@ -522,6 +522,14 @@ describe("withRunScript", () => {
         expect(() => withRunScript({ ...agent, scriptTools: [exec] })).toThrow("the script tool pubmed of agent a must run as its own durable step");
     });
 
+    test("refuses a quiet script tool", () => {
+        const hush: Tool = { ...pubmed, quiet: true };
+
+        expect(() => withRunScript({ ...agent, scriptTools: [hush] })).toThrow(
+            "the script tool pubmed of agent a is quiet, but a script shows each of its calls",
+        );
+    });
+
     test("refuses a script tool that asks an approval", () => {
         const asking = defineTool({
             id: "write_note",

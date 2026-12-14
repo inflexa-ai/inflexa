@@ -234,6 +234,8 @@ export type Tool<Input = unknown, Output = unknown> = {
     readonly inline?: boolean;
     /** See {@link ToolDefinition.backgroundable}. */
     readonly backgroundable?: boolean;
+    /** See {@link ToolDefinition.quiet}. */
+    readonly quiet?: boolean;
     /** See {@link ToolDefinition.summarize}. Absent when the tool takes the cut model view of its output. */
     summarize?(output: Output): BackgroundSummary;
     execute(input: Input, ctx: ToolContext): Promise<Result<Output, ToolError>>;
@@ -255,7 +257,7 @@ export type ToolDefinition<Schema extends z.ZodType<z.output<Schema>>, Output, O
      * One line that names what THIS call does — the call-time counterpart of
      * `description`. `description` self-describes the tool at attach time, so an
      * agent knows what it holds. `describeCall` self-describes one invocation, so
-     * a surface can render four `update_working_memory` calls as four distinct
+     * a surface can render four `read_file` calls as four distinct
      * lines instead of four identical chips.
      *
      * The decision is REQUIRED. Give a hook, or give the literal `"none"`.
@@ -388,6 +390,13 @@ export type ToolDefinition<Schema extends z.ZodType<z.output<Schema>>, Output, O
      */
     readonly backgroundable?: boolean;
     /**
+     * A call of the tool emits no call events, thus no reader of the conversation shows it. The call runs, and the model
+     * reads its result. A call that the loop refuses or denies still has its events, because the loop writes them from
+     * the body of the workflow, where a write that a later release skips changes the replay. A quiet tool must be inline,
+     * and it cannot ask an approval or be a script tool, because the user must see such a call.
+     */
+    readonly quiet?: boolean;
+    /**
      * The text of the notification of a background call of the tool that ended, and the reference to its full output.
      * Absent: the notification holds the model view of the output, cut to the cap of a tool result.
      */
@@ -431,6 +440,12 @@ export function defineTool<Schema extends z.ZodType<z.output<Schema>>, Output ex
         throw new Error(`defineTool("${def.id}"): a tool that the model can start in the background cannot be inline or start a workflow.`);
     }
 
+    if (def.quiet === true && (def.inline !== true || typeof def.approval === "function")) {
+        throw new Error(
+            `defineTool("${def.id}"): a quiet tool must be inline and cannot ask an approval, because the user must see a call that moves to the background or asks.`,
+        );
+    }
+
     if (def.startsWorkflow === true && def.concurrent !== true) {
         throw new Error(`defineTool("${def.id}"): a tool that starts a workflow must declare concurrent: true, because it cannot wait for its turn.`);
     }
@@ -460,6 +475,7 @@ export function defineTool<Schema extends z.ZodType<z.output<Schema>>, Output ex
     if (def.resultCap !== undefined) packaged = { ...packaged, resultCap: def.resultCap };
     if (def.inline === true) packaged = { ...packaged, inline: true };
     if (def.backgroundable === true) packaged = { ...packaged, backgroundable: true };
+    if (def.quiet === true) packaged = { ...packaged, quiet: true };
     if (typeof def.summarize === "function") packaged.summarize = def.summarize.bind(def);
     if (def.startsWorkflow === true) return { ...packaged, startsWorkflow: true };
     return packaged;
