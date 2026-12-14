@@ -50,6 +50,8 @@
  * analysis removes it.
  */
 
+import { randomUUID } from "node:crypto";
+
 import { type ResultAsync, errAsync, okAsync } from "neverthrow";
 
 import { type DbError, type Connectable, tryMutation, tryQuery, withTransaction } from "../lib/db-result.js";
@@ -333,6 +335,13 @@ export type ThreadStore = {
      * archived thread is never in it.
      */
     listRecentThreads(input: ListRecentThreadsInput): ResultAsync<Thread[], DbError>;
+    /**
+     * The conversation of one person in one analysis: the newest live `conversation` thread of that person, by
+     * `updated_at`, with no change. When none exists, a new one with a random id and no title. Concurrent calls for one
+     * pair give one thread, because the table has no unique key on the pair and the call serializes on an advisory lock. The
+     * read after the lock sees the commit of the call before it only at the isolation level READ COMMITTED, the Postgres default.
+     */
+    resolveConversationThread(analysisId: string, userId: string): ResultAsync<Thread, DbError>;
 };
 
 type ThreadRow = {
@@ -956,5 +965,47 @@ export function createThreadStore(pool: ThreadStorePool): ThreadStore {
         ).map(({ rows }) => rows.map(toThread));
     }
 
-    return { createThread, getThread, updateTitle, setAutoTitle, setModel, archiveThread, unarchiveThread, purgeThread, listThreads, listRecentThreads };
+    function resolveConversationThread(analysisId: string, userId: string): ResultAsync<Thread, DbError> {
+        return withTransaction(pool, "thread-store.resolveConversationThread", (client) =>
+            // A JSON array encodes the pair without ambiguity, thus ("a:b", "c") and ("a", "b:c") lock different keys.
+            // A hash collision with another key only makes the two transactions wait for each other.
+            tryQuery("thread-store.resolveConversationThread.lock", () =>
+                client.query("SELECT pg_advisory_xact_lock(hashtextextended(json_build_array('conversation', $1::text, $2::text)::text, 0))", [
+                    analysisId,
+                    userId,
+                ]),
+            )
+                .andThen(() =>
+                    tryQuery("thread-store.resolveConversationThread.read", () =>
+                        client.query<ThreadRow>(
+                            `SELECT ${THREAD_COLUMNS}
+         FROM cortex_analysis_threads
+         WHERE analysis_id = $1 AND user_id = $2 AND thread_type = 'conversation'
+           AND deleted_at IS NULL
+         ORDER BY updated_at DESC, thread_id
+         LIMIT 1`,
+                            [analysisId, userId],
+                        ),
+                    ),
+                )
+                .andThen(({ rows }) => {
+                    if (rows[0]) return okAsync<Thread, DbError>(toThread(rows[0]));
+                    return insertRow(client, { threadId: randomUUID(), analysisId, userId }).map(({ thread }) => thread);
+                }),
+        );
+    }
+
+    return {
+        createThread,
+        getThread,
+        updateTitle,
+        setAutoTitle,
+        setModel,
+        archiveThread,
+        unarchiveThread,
+        purgeThread,
+        listThreads,
+        listRecentThreads,
+        resolveConversationThread,
+    };
 }
