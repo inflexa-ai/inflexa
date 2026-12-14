@@ -71,6 +71,7 @@ type ExecuteAnalysisToolInput = {
     mode: "plan" | "adhoc";
     planId?: string;
     request?: string;
+    title?: string;
     agent?: string;
     packages?: string[];
 };
@@ -89,6 +90,15 @@ function inputSchemaFor(executors: readonly PlannerAgentMeta[]): z.ZodType<Execu
                 .min(1)
                 .optional()
                 .describe("mode=adhoc only, and required there: the computational request of the user, in the words of the user. Omit it for mode=plan."),
+            title: z
+                .string()
+                .trim()
+                .min(1)
+                .max(80)
+                .optional()
+                .describe(
+                    'mode=adhoc only, and required there: the name of the run, 3-8 words that name the scientific task, for example "Marker genes of cluster 4". It is the heading of the run in the UI. Never copy the request. Omit it for mode=plan.',
+                ),
             agent: z
                 .enum(executorIdTuple(executors))
                 .optional()
@@ -106,12 +116,16 @@ function inputSchemaFor(executors: readonly PlannerAgentMeta[]): z.ZodType<Execu
         .superRefine((value, ctx) => {
             if (
                 value.mode === "plan" &&
-                (value.planId === undefined || value.request !== undefined || value.agent !== undefined || value.packages !== undefined)
+                (value.planId === undefined ||
+                    value.request !== undefined ||
+                    value.title !== undefined ||
+                    value.agent !== undefined ||
+                    value.packages !== undefined)
             ) {
-                ctx.addIssue({ code: "custom", message: "plan mode requires planId and forbids request, agent, and packages" });
+                ctx.addIssue({ code: "custom", message: "plan mode requires planId and forbids request, title, agent, and packages" });
             }
-            if (value.mode === "adhoc" && (value.request === undefined || value.planId !== undefined)) {
-                ctx.addIssue({ code: "custom", message: "adhoc mode requires request and forbids planId" });
+            if (value.mode === "adhoc" && (value.request === undefined || value.title === undefined || value.planId !== undefined)) {
+                ctx.addIssue({ code: "custom", message: "adhoc mode requires request and title, and forbids planId" });
             }
         });
 }
@@ -397,11 +411,6 @@ function validateStoredPlan(raw: unknown, planId: string): AnalysisPlan {
     return parsed.value;
 }
 
-function adHocTitle(request: string): string {
-    const compact = collapseWhitespace(request);
-    return compact.length <= 80 ? compact : `${compact.slice(0, 77)}…`;
-}
-
 /** How a dropped entry reads to the step agent, in the terms of its own reason. */
 const DROP_REASON_TEXT: Record<DroppedPackage["reason"], string> = {
     unparsable: "does not parse",
@@ -438,10 +447,14 @@ function adHocCaveats(step: AdHocStep): string[] {
     return caveats;
 }
 
-export function buildAdHocPlan(request: string, step: AdHocStep, createdAt = new Date().toISOString()): AnalysisPlan {
+export function buildAdHocPlan(
+    { request, title }: { readonly request: string; readonly title: string },
+    step: AdHocStep,
+    createdAt = new Date().toISOString(),
+): AnalysisPlan {
     const caveats = adHocCaveats(step);
     const plan: AnalysisPlan = {
-        title: adHocTitle(request),
+        title: collapseWhitespace(title),
         analytical_narrative: `Execute one targeted analysis step for the explicit request: ${request}`,
         created_at: createdAt,
         steps: [
@@ -500,7 +513,7 @@ function adHocPackageResolver(deps: ExecuteAnalysisToolDeps, analysisId: string)
 
 async function persistedAdHocPlan(
     deps: ExecuteAnalysisToolDeps,
-    args: { analysisId: string; request: string; agent: string; packages: readonly string[]; planId: string; session: CatalogSession },
+    args: { analysisId: string; request: string; title: string; agent: string; packages: readonly string[]; planId: string; session: CatalogSession },
 ): Promise<AnalysisPlan> {
     const existing = unwrapOrThrow(await loadPlan(deps.pool, args.planId, { analysisId: args.analysisId }));
     if (existing) return validateStoredPlan(existing, args.planId);
@@ -508,7 +521,7 @@ async function persistedAdHocPlan(
     const logger = (deps.logger ?? createNoopLogger()).named("execute-analysis-tool").with({ analysisId: args.analysisId });
     const { packages, droppedPackages } = await validateAdHocPackages(args.packages, adHocPackageResolver(deps, args.analysisId), logger);
     const resolved = await resolveOwned(catalogOf(deps.services, ownerOf("executor", args.session), args.session));
-    const candidate = buildAdHocPlan(args.request, {
+    const candidate = buildAdHocPlan(args, {
         agentId: args.agent,
         maxSteps: resolved.agents.get(args.agent)?.defaultMaxSteps,
         packages,
@@ -878,7 +891,7 @@ export function createExecuteAnalysisTool(
         },
         // The mode is what a user most needs to see here — an approved plan
         // running is a different event from an ad hoc request.
-        describeCall: (input) => (input.mode === "plan" ? `plan ${input.planId ?? ""}` : `ad hoc: ${input.request ?? ""}`),
+        describeCall: (input) => (input.mode === "plan" ? `plan ${input.planId ?? ""}` : `ad hoc: ${input.title ?? ""}`),
         execute: async (input, ctx) => {
             const analysisId = ctx.session.scope.analysisId;
             let planId: string;
@@ -898,10 +911,11 @@ export function createExecuteAnalysisTool(
                     const callKey = durableCallKey(ctx.invocationId);
                     return launchPlanRun(deps, { session: ctx.session, planId, runId: callKey === undefined ? undefined : callRunId(callKey) });
                 }
-                if (input.request === undefined) throw new Error("adhoc mode requires request");
+                if (input.request === undefined || input.title === undefined) throw new Error("adhoc mode requires request and title");
                 const plan = await persistedAdHocPlan(deps, {
                     analysisId,
                     request: input.request,
+                    title: input.title,
                     agent: input.agent ?? AD_HOC_DEFAULT_AGENT_ID,
                     packages: input.packages ?? [],
                     planId,

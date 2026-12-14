@@ -34,6 +34,7 @@ function launchedInput(stored: unknown): {
     steps: Array<{ id: string; depends_on: string[] }>;
     agentByStepId: Record<string, string>;
     synthesisEnabled: boolean;
+    planSummary: string;
     planStepById: Record<string, { question: string; acceptance_criteria: string[] }>;
 } {
     return z
@@ -41,6 +42,7 @@ function launchedInput(stored: unknown): {
             steps: z.array(z.object({ id: z.string(), depends_on: z.array(z.string()) })),
             agentByStepId: z.record(z.string(), z.string()),
             synthesisEnabled: z.boolean(),
+            planSummary: z.string(),
             planStepById: z.record(z.string(), z.object({ question: z.string(), acceptance_criteria: z.array(z.string()) })),
         })
         .parse(stored);
@@ -340,6 +342,9 @@ const validPlan = {
     created_at: "2026-01-01T00:00:00Z",
 };
 
+/** The title of each ad hoc launch of this file. */
+const AD_HOC_TITLE = "Ad hoc test run";
+
 describe("createExecuteAnalysisTool plan mode", () => {
     it("exposes one flat refined schema with mode, planId, request, agent, and packages", () => {
         const tool = executeAnalysisTool({
@@ -351,11 +356,20 @@ describe("createExecuteAnalysisTool plan mode", () => {
             },
         });
 
-        expect(Object.keys(parseUnknownRecord(tool.jsonSchema.properties) ?? {}).sort()).toEqual(["agent", "mode", "packages", "planId", "request"]);
+        expect(Object.keys(parseUnknownRecord(tool.jsonSchema.properties) ?? {}).sort()).toEqual(["agent", "mode", "packages", "planId", "request", "title"]);
         expect(tool.inputSchema.safeParse({ mode: "plan", planId: PLAN_ID }).success).toBe(true);
-        expect(tool.inputSchema.safeParse({ mode: "adhoc", request: "Compute this" }).success).toBe(true);
+        expect(tool.inputSchema.safeParse({ mode: "adhoc", title: AD_HOC_TITLE, request: "Compute this" }).success).toBe(true);
         expect(tool.inputSchema.safeParse({ mode: "plan", request: "wrong" }).success).toBe(false);
         expect(tool.inputSchema.safeParse({ mode: "adhoc", planId: PLAN_ID, request: "wrong" }).success).toBe(false);
+        expect(tool.inputSchema.safeParse({ mode: "adhoc", request: "Compute this" }).success).toBe(false);
+        expect(tool.inputSchema.safeParse({ mode: "plan", planId: PLAN_ID, title: "A title" }).success).toBe(false);
+        expect(tool.inputSchema.safeParse({ mode: "adhoc", title: "x".repeat(81), request: "Compute this" }).success).toBe(false);
+        expect(tool.inputSchema.safeParse({ mode: "adhoc", title: "x".repeat(80), request: "Compute this" }).success).toBe(true);
+        expect(tool.inputSchema.safeParse({ mode: "adhoc", title: "   ", request: "Compute this" }).success).toBe(false);
+        expect(tool.inputSchema.safeParse({ mode: "adhoc", title: ` ${"x".repeat(80)} `, request: "Compute this" })).toMatchObject({
+            success: true,
+            data: { title: "x".repeat(80) },
+        });
     });
 
     it("throws PlanNotFoundError when no row matches the (analysis, plan) tuple", async () => {
@@ -601,14 +615,20 @@ describe("createExecuteAnalysisTool ad hoc mode", () => {
         });
 
         const first = (
-            await tool.execute({ mode: "adhoc", request: "Compare marker expression between these clusters" }, fakeContext("call-adhoc-1", emitted))
+            await tool.execute(
+                { mode: "adhoc", title: AD_HOC_TITLE, request: "Compare marker expression between these clusters" },
+                fakeContext("call-adhoc-1", emitted),
+            )
         )._unsafeUnwrap();
         // Simulate a terminal DBOS outcome. A duplicate tool delivery must still
         // return this exact run. Its launch names the same run id, and the
         // launcher starts one workflow for one run id.
         presentGet(runs, first.runId, "the launched run").status = "completed";
         const replay = (
-            await tool.execute({ mode: "adhoc", request: "Compare marker expression between these clusters" }, fakeContext("call-adhoc-1", emitted))
+            await tool.execute(
+                { mode: "adhoc", title: AD_HOC_TITLE, request: "Compare marker expression between these clusters" },
+                fakeContext("call-adhoc-1", emitted),
+            )
         )._unsafeUnwrap();
 
         expect(replay.runId).toBe(first.runId);
@@ -616,6 +636,7 @@ describe("createExecuteAnalysisTool ad hoc mode", () => {
         expect(launchedInput(inputs[0]).steps).toEqual([{ id: "T1S1", depends_on: [] }]);
         expect(launchedInput(inputs[0]).agentByStepId).toEqual({ T1S1: "analyst" });
         expect(launchedInput(inputs[0]).synthesisEnabled).toBe(false);
+        expect(launchedInput(inputs[0]).planSummary).toBe(AD_HOC_TITLE);
         expect(plans.size).toBe(1);
         expect(emitted).toHaveLength(2);
     });
@@ -630,7 +651,7 @@ describe("createExecuteAnalysisTool ad hoc mode", () => {
         });
 
         const launched = (
-            await tool.execute({ mode: "adhoc", request: "Compare marker expression between these clusters" }, fakeContext("call-person"))
+            await tool.execute({ mode: "adhoc", title: AD_HOC_TITLE, request: "Compare marker expression between these clusters" }, fakeContext("call-person"))
         )._unsafeUnwrap();
 
         expect(presentGet(runs, launched.runId, "the launched run").user_id).toBe("user-1");
@@ -650,8 +671,8 @@ describe("createExecuteAnalysisTool ad hoc mode", () => {
         });
         const request = "Calculate descriptors for the supplied compounds";
 
-        const first = (await tool.execute({ mode: "adhoc", request, agent: "drug-analyst" }, fakeContext("call-1")))._unsafeUnwrap();
-        const second = (await tool.execute({ mode: "adhoc", request, agent: "drug-analyst" }, fakeContext("call-2")))._unsafeUnwrap();
+        const first = (await tool.execute({ mode: "adhoc", title: AD_HOC_TITLE, request, agent: "drug-analyst" }, fakeContext("call-1")))._unsafeUnwrap();
+        const second = (await tool.execute({ mode: "adhoc", title: AD_HOC_TITLE, request, agent: "drug-analyst" }, fakeContext("call-2")))._unsafeUnwrap();
 
         expect(second.runId).not.toBe(first.runId);
         expect(launches).toHaveLength(2);
@@ -678,7 +699,12 @@ describe("createExecuteAnalysisTool ad hoc mode", () => {
 
         const result = (
             await tool.execute(
-                { mode: "adhoc", request: "Cluster these cells and score the markers", packages: ["scanpy", "python:igraph"] },
+                {
+                    mode: "adhoc",
+                    title: "Cluster marker comparison",
+                    request: "Cluster these cells and score the markers",
+                    packages: ["scanpy", "python:igraph"],
+                },
                 fakeContext("call-adhoc-packages"),
             )
         )._unsafeUnwrap();
@@ -711,11 +737,15 @@ describe("createExecuteAnalysisTool ad hoc mode", () => {
         });
         const request = "Fit a gradient boosting model on these features";
 
-        await expect(tool.execute({ mode: "adhoc", request, packages: ["xgboost"] }, fakeContext("call-adhoc-collision-1"))).rejects.toThrow(
-            PlanPackagesMissingError,
-        );
-        await expect(tool.execute({ mode: "adhoc", request, packages: ["xgboost"] }, fakeContext("call-adhoc-collision-2"))).rejects.toThrow("python:xgboost");
-        await expect(tool.execute({ mode: "adhoc", request, packages: ["xgboost"] }, fakeContext("call-adhoc-collision-3"))).rejects.toThrow("r:xgboost");
+        await expect(
+            tool.execute({ mode: "adhoc", title: AD_HOC_TITLE, request, packages: ["xgboost"] }, fakeContext("call-adhoc-collision-1")),
+        ).rejects.toThrow(PlanPackagesMissingError);
+        await expect(
+            tool.execute({ mode: "adhoc", title: AD_HOC_TITLE, request, packages: ["xgboost"] }, fakeContext("call-adhoc-collision-2")),
+        ).rejects.toThrow("python:xgboost");
+        await expect(
+            tool.execute({ mode: "adhoc", title: AD_HOC_TITLE, request, packages: ["xgboost"] }, fakeContext("call-adhoc-collision-3")),
+        ).rejects.toThrow("r:xgboost");
         expect(launches).toHaveLength(0);
         expect(runs.size).toBe(0);
     });
@@ -738,7 +768,9 @@ describe("createExecuteAnalysisTool ad hoc mode", () => {
             },
         });
 
-        (await tool.execute({ mode: "adhoc", request: "Summarize the staged table" }, fakeContext("call-adhoc-no-packages")))._unsafeUnwrap();
+        (
+            await tool.execute({ mode: "adhoc", title: AD_HOC_TITLE, request: "Summarize the staged table" }, fakeContext("call-adhoc-no-packages"))
+        )._unsafeUnwrap();
 
         const stored = storedAdHocPlan([...plans.values()][0]);
         expect(presentAt(stored.steps, 0).packages).toEqual([]);
@@ -759,8 +791,16 @@ describe("the input of execute_analysis", () => {
     });
 
     it("accepts an ad hoc input with no agent, or with the drug analyst", () => {
-        expect(tool.inputSchema.safeParse({ mode: "adhoc", request: "Compare the clusters" }).success).toBe(true);
-        expect(tool.inputSchema.safeParse({ mode: "adhoc", request: "Fit the exposure", agent: "drug-analyst", packages: ["pkpy"] }).success).toBe(true);
+        expect(tool.inputSchema.safeParse({ mode: "adhoc", title: AD_HOC_TITLE, request: "Compare the clusters" }).success).toBe(true);
+        expect(
+            tool.inputSchema.safeParse({
+                mode: "adhoc",
+                title: "Cluster marker comparison",
+                request: "Fit the exposure",
+                agent: "drug-analyst",
+                packages: ["pkpy"],
+            }).success,
+        ).toBe(true);
     });
 
     it("lists each executor of the catalog, a custom one too, and no agent that the catalog turned off", async () => {
@@ -775,15 +815,15 @@ describe("the input of execute_analysis", () => {
             await executorsOf(CUSTOM_CATALOG),
         );
 
-        expect(custom.inputSchema.safeParse({ mode: "adhoc", request: "Gate the T cells", agent: "flow-cytometry" }).success).toBe(true);
-        expect(custom.inputSchema.safeParse({ mode: "adhoc", request: "Fit the exposure", agent: "drug-analyst" }).success).toBe(false);
+        expect(custom.inputSchema.safeParse({ mode: "adhoc", title: AD_HOC_TITLE, request: "Gate the T cells", agent: "flow-cytometry" }).success).toBe(true);
+        expect(custom.inputSchema.safeParse({ mode: "adhoc", title: AD_HOC_TITLE, request: "Fit the exposure", agent: "drug-analyst" }).success).toBe(false);
         expect(custom.description).not.toContain("drug-analyst");
         expect(JSON.stringify(custom.jsonSchema)).toContain("flow-cytometry");
     });
 
     it("refuses an unknown agent, and an agent or packages in plan mode", () => {
         const refused = [
-            { mode: "adhoc", request: "Compare the clusters", agent: "single-cell" },
+            { mode: "adhoc", title: AD_HOC_TITLE, request: "Compare the clusters", agent: "single-cell" },
             { mode: "plan", planId: PLAN_ID, agent: "analyst" },
             { mode: "plan", planId: PLAN_ID, packages: ["scanpy"] },
         ];
@@ -799,8 +839,19 @@ describe("buildAdHocPlan", () => {
     };
     const CREATED_AT = "2026-01-01T00:00:00Z";
 
+    it("takes the title of the input, not the request", () => {
+        const plan = buildAdHocPlan({ request: "User request (verbatim): compare the clusters", title: "Cluster  comparison\n" }, route, CREATED_AT);
+
+        expect(plan.title).toBe("Cluster comparison");
+        expect(presentAt(plan.steps, 0).question).toBe("User request (verbatim): compare the clusters");
+    });
+
     it("writes the validated packages onto the one step", () => {
-        const plan = buildAdHocPlan("Compare the clusters", { ...route, packages: ["scanpy", "r:Seurat"] }, CREATED_AT);
+        const plan = buildAdHocPlan(
+            { request: "Compare the clusters", title: "Cluster comparison" },
+            { ...route, packages: ["scanpy", "r:Seurat"] },
+            CREATED_AT,
+        );
 
         expect(presentAt(plan.steps, 0).packages).toEqual(["scanpy", "r:Seurat"]);
         expect(presentAt(plan.steps, 0).caveats).toBeUndefined();
@@ -808,7 +859,7 @@ describe("buildAdHocPlan", () => {
 
     it("names each dropped entry with its reason", () => {
         const plan = buildAdHocPlan(
-            "Compare the clusters",
+            { request: "Compare the clusters", title: "Cluster comparison" },
             {
                 ...route,
                 packages: ["scanpy"],
@@ -830,7 +881,7 @@ describe("buildAdHocPlan", () => {
     });
 
     it("says that a step with no packages was linked nothing", () => {
-        const plan = buildAdHocPlan("Compare the clusters", route, CREATED_AT);
+        const plan = buildAdHocPlan({ request: "Compare the clusters", title: "Cluster comparison" }, route, CREATED_AT);
 
         expect(presentAt(plan.steps, 0).packages).toEqual([]);
         expect(presentAt(plan.steps, 0).caveats).toEqual([expect.stringContaining("declares no packages")]);

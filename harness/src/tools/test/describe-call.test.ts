@@ -224,7 +224,9 @@ describe("describeCall — conversation roster", () => {
         );
 
         expect(describeCall(tool, { mode: "plan", planId: "plan-42" })).toBe("plan plan-42");
-        expect(describeCall(tool, { mode: "adhoc", request: "compare cluster 3 against cluster 5" })).toBe("ad hoc: compare cluster 3 against cluster 5");
+        expect(describeCall(tool, { mode: "adhoc", title: "Cluster 3 vs cluster 5", request: "compare cluster 3 against cluster 5" })).toBe(
+            "ad hoc: Cluster 3 vs cluster 5",
+        );
     });
 
     it("inspect_data_profile names the scope, and the page of the file records", () => {
