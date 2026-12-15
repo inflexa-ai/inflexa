@@ -56,7 +56,7 @@ Conversation turns SHALL persist model and display projections atomically, but t
 
 One conversation display recorder SHALL observe every top-level provider-text, tool-lifecycle, durable conversation-data, and approval event that the live surface observes. It SHALL produce complete UI messages whose parts preserve visible emission order, copy payloads at receipt, exclude transient parts, and fold reconciling parts latest-wins by stable id — a tool call reaching its finished state and an approval reaching its terminal status being the same operation, each replacing in the position it first took.
 
-The recorder SHALL exclude the display parts of a sub-agent, and an entry SHALL hold no text of the sub-agent. It SHALL keep each tool call of a sub-agent as one entry of the `data-subagent-activity` part of its root tool call (see the chat-frame-translation capability). An entry holds the agent, the call path, the tool name, the one-line detail, the start and end times, and the outcome. It SHALL NOT hold a message, a tool input, or a tool output of the sub-agent. A frame of a sub-agent that names no root tool call, for example a frame of the compaction exchange, SHALL leave no record.
+The recorder SHALL exclude the display parts of a sub-agent, and an entry SHALL hold no text of the sub-agent. It SHALL keep each tool call of a sub-agent as one entry of the `data-subagent-activity` part of its root tool call (see the chat-frame-translation capability). An entry holds the agent, the call path, the tool name, the one-line detail, the start and end times, and the outcome. It SHALL NOT hold a message, a tool input, or a tool output of the sub-agent. A frame of a sub-agent that names no root tool call SHALL leave no record.
 
 The recorder SHALL record each call's outcome and detail as the live surface received them, rather than leaving either to be recomputed later. A call SHALL be recorded `incomplete` when it is dispatched and overwritten with its real outcome when it finishes, so the record is honest at every instant and a turn ending mid-call needs no closing pass. Stamping an unfinished call a failure or a success would report something nothing produced. The same SHALL apply to an entry of a sub-agent call: an entry with no outcome when its round closes SHALL be stored `incomplete`, with no end time.
 
@@ -88,7 +88,7 @@ The recorder SHALL record each call's outcome and detail as the live surface rec
 
 #### Scenario: A nested exchange with no root call leaves no record
 
-- **WHEN** the compaction exchange of the turn makes a tool call
+- **WHEN** a sub-agent loop whose source names no root tool call makes a tool call
 - **THEN** no stored part holds an entry for that call
 
 #### Scenario: Calls finishing out of order keep their observed positions

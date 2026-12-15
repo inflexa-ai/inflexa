@@ -13,9 +13,9 @@ The turn MUST NOT write the opening before the run. It MUST give the loop the us
 
 A turn with the origin `notification` has no user message. Its opening holds the turn-start marker, the items that started it, and the context records.
 
-A turn-start compaction comes before the opening. After a turn-start summary, the opening holds the user message and no context record, because the records after the marker restate the context. When the exchange gives no summary, the opening keeps its context records. A mid-turn compaction before the first request comes directly after the opening.
+A turn-start pass comes before the opening. After a turn-start marker, the opening holds the user message and no context record, because the records after the marker restate the context. When the pass fails, the opening keeps its context records. A mid-turn pass before the first request comes directly after the opening.
 
-A turn that ends before the loop sent its user message MUST store no user message and no turn record. An abort or a throw during the turn-start compaction ends a turn at that point. The result then carries `opened: false`.
+A turn that ends before the loop sent its user message MUST store no user message and no turn record. An abort or a throw during the turn-start pass ends a turn at that point. The result then carries `opened: false`.
 
 The row of the user message carries the author of the turn and the display projection of the user message. A context record has no display projection.
 
@@ -33,22 +33,22 @@ The row of the user message carries the author of the turn and the display proje
 
 #### Scenario: A turn-start compaction comes before the opening
 
-- **GIVEN** a `conversation` thread whose last reply carries input tokens over the turn-start budget, and an exchange that gives a summary
+- **GIVEN** a `conversation` thread whose last reply carries input tokens over the hard cap, and an observer that gives observations
 - **WHEN** a turn runs
-- **THEN** the thread holds the exchange, the summary marker and its records, and then the user message, in this order
+- **THEN** the thread holds the observation marker and its records, and then the user message, in this order
 - **AND** the turn record starts at the user message
 
 #### Scenario: A mid-turn compaction request comes after the opening
 
-- **GIVEN** a `report` thread whose last reply carries input tokens over the budget of the turn
-- **WHEN** the turn sends its first model request
-- **THEN** that request ends with the opening and then the compaction request, and the store holds the opening already
+- **GIVEN** a `report` thread whose last reply carries input tokens under the hard cap, and a first round whose request passes the hard cap
+- **WHEN** the turn sends its second model request
+- **THEN** the store holds the opening and the first round before the observation marker, and the request starts with the seed and then the marker
 
 #### Scenario: A turn that ends in the turn-start compaction stores no opening
 
-- **GIVEN** a turn whose signal aborts during the turn-start exchange
+- **GIVEN** a turn whose signal aborts during the turn-start pass
 - **WHEN** the turn ends
-- **THEN** the thread holds the exchange and no user message of the turn
+- **THEN** the thread holds no marker and no user message of the turn
 - **AND** no turn record exists for the turn, and the result carries `opened: false`
 
 #### Scenario: A wake turn opens with no user message
@@ -117,7 +117,7 @@ A record carries its kind and its hash in the harness namespace, and it is a syn
 
 ### Requirement: The turn stores each round when it completes
 
-The turn MUST give `runLoop` a round sink. For each round, the sink MUST store the messages of the round and the display projection of the round in one transaction. The display projection holds the parts that the frames of the round in the stream of the turn carry. The two rounds of a compaction obey their own rule (see "The chat turn stores each compaction round").
+The turn MUST give `runLoop` a round sink. For each round, the sink MUST store the messages of the round and the display projection of the round in one transaction. The display projection holds the parts that the frames of the round in the stream of the turn carry. The round of a pass obeys its own rule (see "The chat turn stores each compaction round").
 
 The display projection MUST keep the order of those frames in the stream. A text that streams before a tool call MUST come before the part of that call. A text after the call MUST come after it. The turn workflow, a turn workflow that recovers from its checkpoints, and the turn in the process of a test MUST give the same order.
 
@@ -149,9 +149,9 @@ A host MUST NOT append a record of its own to a thread while a turn of that thre
 
 #### Scenario: A compaction stores two rounds
 
-- **GIVEN** a turn whose root loop compacts between two rounds
+- **GIVEN** a turn whose root loop runs a pass between two rounds
 - **WHEN** the turn ends
-- **THEN** the thread holds the first round, the exchange, the marker with its records, and the second round, in this order
+- **THEN** the thread holds the first round, the marker with its records, and the second round, in this order
 
 #### Scenario: A replayed round keeps its display parts
 
@@ -318,155 +318,6 @@ The requests of such a loop start less than 5 minutes apart, thus a 1-hour write
 - **GIVEN** a turn whose tool runs the planner
 - **WHEN** the planner loop sends a request
 - **THEN** the request carries the 5-minute cache directive
-
-### Requirement: The root loop of a chat turn compacts the conversation
-
-The chat turn MUST give the root loop a compaction policy when the agent of the thread declares compaction rules, `AgentDefinition.compaction` (see the harness-agent-loop capability). The budgets MUST come from those rules. An agent with no rules gets no policy, and its conversation never compacts. The chat turn MUST NOT take a budget from the host.
-
-The agents of a chat thread declare these rules:
-
-- The conversation agent has a turn-start budget of 200,000 tokens, and a budget of 200,000 tokens during a turn.
-- The report session agent has no turn-start budget, and a budget of 250,000 tokens during a turn. A report session is one long turn that holds page captures.
-
-The budgets apply to the input tokens that the provider reports for a request.
-
-When the provider gives the context window of the model, the window sets the budgets:
-
-- The budget during a turn is 90% of the window. A compaction during a turn stops the work of the turn, thus it is a fail-safe.
-- The turn-start budget is the declared turn-start budget, but not more than 75% of the window.
-- When the provider gives no window, the declared budgets apply.
-
-The chat turn MUST add the mechanism of the policy to the rules:
-
-- The exchange uses the model of the turn, and it streams no text delta to the surface.
-- The turn selects the variant of the exchange from the declared tools of the agent.
-- On a `conversation` thread, the agent declares `update_working_memory`. The mask lets only that tool run, and the request asks for the memory edits first.
-- A `report` thread reads a frozen copy of working memory, and its agent declares no `update_working_memory`. Its mask is `"none"`, and its request has only the summary step.
-- The request of a `conversation` thread asks for a summary in plain text. The summary leaves out each fact that a memory edit accepted, and it carries each fact that the memory refused. The request gives the number of replies that the memory edits can use.
-- The request of a `report` thread asks for a summary in plain text that leaves out what working memory holds.
-- A `report` thread keeps its first turn, the seed, in front of each view.
-
-The summary gives these facts:
-
-- the last request of the person in its exact words
-- on a `report` thread, the goals and each change that the person made to the brief
-- the decisions, with their reasons
-- the approaches that failed or that the person ruled out, with the reasons
-- the open questions
-- the file paths, the run ids, and the other exact values that the work uses
-- the state of the work in progress
-
-A mid-turn compaction puts the user message of the turn before the marker. Thus the summary carries that request. A turn-start compaction comes before the user message of the turn. Thus the next request carries that message in its exact words, after the summary.
-
-After a marker, the turn MUST add a record of each kind that the new view holds no copy of. It MUST also add a record of each kind whose hash differs from the latest copy in the new view. After a summary marker, the new view holds no copy. Thus each kind comes back: the analysis context when it exists, the run activity, and the working memory on a `conversation` thread.
-
-The sub-agent loops of the turn MUST get no policy.
-
-#### Scenario: A small thread does not compact
-
-- **GIVEN** a thread whose last reply carries 10,000 input tokens of its request
-- **WHEN** a turn runs
-- **THEN** no exchange runs, and the thread holds no marker
-
-#### Scenario: A conversation thread compacts at the turn start by the reported tokens
-
-- **GIVEN** a `conversation` thread whose last reply carries 160,000 input tokens of its request
-- **WHEN** a turn runs
-- **THEN** a turn-start compaction runs before the user message joins the conversation
-- **AND** its summary marker carries the trigger `turn-start`
-- **AND** the first task request holds the summary marker, the context records, and then the user message
-
-#### Scenario: A report thread runs no turn-start compaction
-
-- **GIVEN** a `report` thread whose last reply carries 240,000 input tokens of its request
-- **WHEN** a turn runs
-- **THEN** no exchange runs
-
-#### Scenario: An agent with no rules does not compact
-
-- **GIVEN** a thread whose agent declares no compaction rules, and whose last reply carries 500,000 input tokens of its request
-- **WHEN** a turn runs
-- **THEN** the root loop gets no policy, and no exchange runs
-
-#### Scenario: The summary does not reach the surface
-
-- **GIVEN** a turn whose root loop compacts
-- **WHEN** the exchange replies with a summary
-- **THEN** the emit sink of the host gets no text delta of the summary
-
-#### Scenario: The working memory follows the summary
-
-- **GIVEN** a `conversation` thread whose exchange adds a constraint to working memory
-- **WHEN** the root loop sends the request after the marker
-- **THEN** the request holds the summary marker and, after it, the context records, and the working-memory record holds the constraint
-
-#### Scenario: A report turn keeps the seed and adds no working-memory record
-
-- **GIVEN** a `report` thread whose root loop compacts
-- **WHEN** the root loop sends the request after the marker
-- **THEN** the request starts with the seed and then the summary marker, and no working-memory record follows the marker
-
-#### Scenario: A report exchange runs no tool
-
-- **GIVEN** a `report` thread whose root loop compacts
-- **WHEN** the exchange calls a tool of the report agent
-- **THEN** the tool does not run, and the call gets the error result of the mask `"none"`
-- **AND** the request of the exchange has no memory step
-
-#### Scenario: A sub-agent loop does not compact
-
-- **GIVEN** a turn whose tool runs the planner
-- **WHEN** a request of the planner loop reports input tokens over the budget of the turn
-- **THEN** the planner loop runs no exchange
-
-### Requirement: The chat turn stores each compaction round
-
-The round sink of the turn MUST store the two rounds of a compaction, each in one transaction: the exchange, and then the marker with its records. The exchange MUST carry no display projection. The marker round MUST carry the divider of the marker on the row of the marker (see the harness-thread-history capability).
-
-The turn record, the paged read of whole turns, and the tail retract read the user message as the first row of a turn. Thus the sink MUST write the rounds of a turn-start compaction with `appendTurn`, before the opening, with no turn record. The turn opens at the user message, after those rounds.
-
-The display recorder MUST NOT take the text of an exchange message as the text of a round. Thus the summary never shows as a reply of the assistant, live or after a reload.
-
-After a marker round, the recorder MUST give the later rounds of the turn a new assistant id. The divider separates the rounds before it from the rounds after it. Thus the replay gives two assistant messages, and the two must not share an id. The stream announces the new id before the next event (see the chat-frame-translation capability).
-
-The rows of a mid-turn compaction belong to the turn that made them. A tail retract removes them with that turn, and the view then goes back to the previous marker. The rows of a turn-start compaction come before the user message of the turn. Thus a tail retract of that turn keeps them, and a turn-start summary stays in the view. The host makes no new call for a compaction.
-
-#### Scenario: A reload shows the divider between two rounds
-
-- **GIVEN** a turn that compacts between its first and its second round
-- **WHEN** `loadAll` reads the thread and the transcript replay runs
-- **THEN** the replay gives the user message, an assistant message, the divider, and an assistant message
-- **AND** the two assistant messages carry two different ids
-
-#### Scenario: A reload shows a turn-start divider before the user message
-
-- **GIVEN** a turn that starts with a turn-start compaction with a summary
-- **WHEN** `loadAll` reads the thread and the transcript replay runs
-- **THEN** the replay gives the divider, then the user message of the turn, and then its assistant message
-
-#### Scenario: The summary is not a reply
-
-- **GIVEN** a turn that compacts with a summary
-- **WHEN** the transcript replay runs
-- **THEN** no assistant message of the replay holds the text of the summary
-
-#### Scenario: The next turn starts from the summary
-
-- **GIVEN** a `conversation` thread whose last turn compacted
-- **WHEN** the next turn is prepared
-- **THEN** its history starts with the summary marker and its records, and then the later rounds
-
-#### Scenario: A retract removes the mid-turn compaction of the last turn
-
-- **GIVEN** a thread whose last turn did a mid-turn compaction after an earlier summary marker
-- **WHEN** `retractLastTurn` removes the last turn
-- **THEN** no row of the exchange or of the new marker remains, and the next turn starts from the earlier summary marker
-
-#### Scenario: A retract keeps the turn-start compaction of the last turn
-
-- **GIVEN** a thread whose last turn started with a turn-start compaction with a summary
-- **WHEN** `retractLastTurn` removes the last turn
-- **THEN** the rows of the exchange and of the marker remain, and the next turn starts from that summary marker
 
 ### Requirement: A chat turn opens before it runs
 
@@ -915,3 +766,145 @@ The turn of an open MUST take its id from the thread id and the message id, thus
 - **WHEN** a host opens a turn on that thread with a session of `u2`
 - **THEN** the result is `not_thread_owner`, the inbox of the thread holds no new item, and the running turn takes nothing
 
+### Requirement: The root loop of a chat turn compacts through the observation log
+
+The chat turn MUST give the root loop a compaction policy when the agent of the thread declares compaction rules, `AgentDefinition.compaction`. The hard cap MUST come from those rules, and the chat turn MUST NOT take a cap from the host. An agent with no rules gets no policy, and its conversation never compacts. The passes use the observer model of the runtime, and they stream no text delta to the surface. The sub-agent loops of the turn MUST get no policy.
+
+#### Scenario: A small thread does not compact
+
+- **GIVEN** a warm thread whose last reply carries 10,000 input tokens of its request
+- **WHEN** a turn runs
+- **THEN** no pass runs, and the thread holds no marker
+
+#### Scenario: An agent with no rules does not compact
+
+- **GIVEN** a thread whose agent declares no compaction rules, and whose last reply carries 500,000 input tokens of its request
+- **WHEN** a turn runs
+- **THEN** the root loop gets no policy, and no pass runs
+
+#### Scenario: The log does not reach the surface
+
+- **GIVEN** a turn whose root loop runs a pass
+- **WHEN** the observer replies
+- **THEN** the emit sink of the host gets no text delta of the observer
+
+#### Scenario: A sub-agent loop does not compact
+
+- **GIVEN** a turn whose tool runs the planner
+- **WHEN** a request of the planner loop reports input tokens over the hard cap of the turn
+- **THEN** the planner loop runs no pass
+
+### Requirement: The agents of a chat thread declare a hard cap
+
+The conversation agent MUST declare a hard cap of 180,000 tokens. The report session agent MUST declare a hard cap of 250,000 tokens, because a report session is one long turn that holds page captures. The cap applies to the input tokens that the provider reports for a request. When the provider gives the context window of the model, the cap is the declared cap, but not more than 90% of the window.
+
+#### Scenario: A conversation thread compacts at the turn start by the reported tokens
+
+- **GIVEN** a `conversation` thread whose last reply carries 190,000 input tokens of its request
+- **WHEN** a turn runs
+- **THEN** a turn-start pass runs before the user message joins the conversation
+- **AND** its observation marker carries the trigger `turn-start`
+- **AND** the first task request holds the observation marker, the context records, and then the user message
+
+#### Scenario: The window lowers the hard cap
+
+- **GIVEN** a provider with a context window of 100,000 tokens, and a last reply that carries 95,000 input tokens of its request
+- **WHEN** a turn runs
+- **THEN** a turn-start pass runs, because the hard cap is 90,000 tokens
+
+### Requirement: The context comes back after a marker
+
+After a marker, the turn MUST add a record of each kind that the new view holds no copy of, and of each kind whose hash differs from the latest copy in the new view. Thus each kind comes back: the analysis context when it exists, the run activity, and the working memory on a `conversation` thread. A `report` thread keeps its first turn, the seed, in front of each view, and it gets no working-memory record.
+
+#### Scenario: The working memory follows the marker
+
+- **GIVEN** a `conversation` thread whose working memory holds a constraint
+- **WHEN** the root loop sends the request after a marker
+- **THEN** the request holds the observation marker and, after it, the context records, and the working-memory record holds the constraint
+
+#### Scenario: A report turn keeps the seed and adds no working-memory record
+
+- **GIVEN** a `report` thread whose root loop runs a pass
+- **WHEN** the root loop sends the request after the marker
+- **THEN** the request starts with the seed and then the observation marker, and no working-memory record follows the marker
+
+### Requirement: The chat turn stores the round of each pass
+
+The round sink MUST store the round of a pass in one transaction: the marker and its records. The row of the marker MUST carry its divider (see the harness-thread-history capability). The requests of a pass MUST NOT be stored as messages, because they are not requests of the conversation. The display recorder MUST NOT take the text of a marker as the text of a round. Thus the log never shows as a reply, live or after a reload.
+
+#### Scenario: The log is not a reply
+
+- **GIVEN** a turn that runs a pass
+- **WHEN** the transcript replay runs
+- **THEN** no assistant message of the replay holds the text of the log
+
+#### Scenario: The next turn starts from the log
+
+- **GIVEN** a `conversation` thread whose last turn ran a pass
+- **WHEN** the next turn is prepared
+- **THEN** its history starts with the observation marker and its records, and then the later rounds
+
+### Requirement: A turn-start pass lands before the opening
+
+The sink MUST write the round of a turn-start pass with `appendTurn`, before the opening, with no turn record, because the turn record, the paged read, and the tail retract read the user message as the first row of a turn. Thus a tail retract of that turn keeps the marker. The rows of a mid-turn pass belong to their turn, and a tail retract removes them with it.
+
+#### Scenario: A reload shows a turn-start divider before the user message
+
+- **GIVEN** a turn that starts with a turn-start pass that gives a marker
+- **WHEN** `loadAll` reads the thread and the transcript replay runs
+- **THEN** the replay gives the divider, then the user message of the turn, and then its assistant message
+
+#### Scenario: A retract removes the mid-turn compaction of the last turn
+
+- **GIVEN** a thread whose last turn ran a mid-turn pass after an earlier observation marker
+- **WHEN** `retractLastTurn` removes the last turn
+- **THEN** no row of the new marker remains, and the next turn starts from the earlier observation marker
+
+#### Scenario: A retract keeps the turn-start compaction of the last turn
+
+- **GIVEN** a thread whose last turn started with a turn-start pass that gave a marker
+- **WHEN** `retractLastTurn` removes the last turn
+- **THEN** the row of the marker remains, and the next turn starts from that marker
+
+### Requirement: A marker starts a new assistant message
+
+After a marker round, the recorder MUST give the later rounds of the turn a new assistant id, and the stream MUST announce the new id before the next event (see the chat-frame-translation capability). Thus the replay gives two assistant messages around the divider, with two different ids.
+
+#### Scenario: A reload shows the divider between two rounds
+
+- **GIVEN** a turn that runs a pass between its first and its second round
+- **WHEN** `loadAll` reads the thread and the transcript replay runs
+- **THEN** the replay gives the user message, an assistant message, the divider, and an assistant message
+- **AND** the two assistant messages carry two different ids
+
+### Requirement: The chat turn decides a cold start from recorded times
+
+A turn start is cold when the time from the last stored row of the thread to the start of the turn passes the TTL of the prompt-cache policy of the turn. A policy `"off"` makes each start cold. A thread with no stored row has no cold start. The preparation of the turn MUST read the time of the last row in its durable step, and the start time MUST come from the input of the turn. Thus a replay of the turn decides the same.
+
+#### Scenario: A return after the TTL is cold
+
+- **GIVEN** a thread whose last row is 2 hours old, and a turn with the 1-hour cache policy
+- **WHEN** the turn starts
+- **THEN** the policy marks the start as cold
+
+#### Scenario: A return inside the TTL is warm
+
+- **GIVEN** a thread whose last row is 10 minutes old, and a turn with the 1-hour cache policy
+- **WHEN** the turn starts
+- **THEN** the policy marks the start as not cold
+
+### Requirement: A turn replays its passes
+
+The requests of a pass MUST be durable steps of the turn workflow. A turn that recovers after a pass MUST replay the recorded requests, and it MUST send no request of the pass again. A turn workflow that started before the observation log MUST run with no compaction policy, because its recorded steps hold no pass.
+
+#### Scenario: A turn from before the change runs with no pass
+
+- **GIVEN** a turn workflow that started before the observation log, and a thread over the hard cap
+- **WHEN** the turn recovers after the upgrade
+- **THEN** the turn runs no pass and no exchange
+
+#### Scenario: A recovered turn does not observe again
+
+- **GIVEN** a turn workflow that ran a turn-start pass and then stopped before its first task request completed
+- **WHEN** the turn recovers from its checkpoints and ends
+- **THEN** the observer model gets no second request, and the thread holds one observation marker
