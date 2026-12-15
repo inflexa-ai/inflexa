@@ -42,8 +42,8 @@ public struct Inflexa: Equatable, Sendable {
     public let searchPath: String
 }
 
-/// The result of a start: the `inflexa` to open, and the dialog text of an upgrade that failed. A failed upgrade does
-/// not stop the open, because the installed `inflexa` can work.
+/// The result of a start: the `inflexa` to open, and the dialog text of an upgrade, or of a put-back of the previous
+/// binary, that failed. Such a failure does not stop the open, because the installed `inflexa` can work.
 public struct Started: Equatable, Sendable {
     public let inflexa: Inflexa
     public let upgradeFailure: String?
@@ -124,7 +124,7 @@ public struct Launcher: Sendable {
         let path = searchPath(loginPath())
         return withLog(.start) { log in
             guard let found = findExecutable("inflexa", path: path) else {
-                if run("Installing Inflexa", "/bin/bash", [installer], path: path, log: log, limit: limits.upgrade) != 0 {
+                if run("Installing Inflexa", "/bin/bash", [installer], path: path, log: log, limit: limits.upgrade) != .exited(0) {
                     return .failure(Failure(step: .install, message: log.withOutput("The install of Inflexa failed:")))
                 }
                 guard let installed = findExecutable("inflexa", path: path) else {
@@ -134,7 +134,7 @@ public struct Launcher: Sendable {
                 return .success(Started(inflexa: Inflexa(executable: installed, searchPath: path), upgradeFailure: nil))
             }
             let inflexa = Inflexa(executable: found, searchPath: path)
-            return .success(Started(inflexa: inflexa, upgradeFailure: upgradeIfLower(inflexa, log: log)))
+            return .success(Started(inflexa: inflexa, upgradeFailure: restoreOrUpgrade(inflexa, log: log)))
         }
     }
 
@@ -152,7 +152,7 @@ public struct Launcher: Sendable {
 
     private func step(_ step: Step, _ title: String, _ message: String, _ inflexa: Inflexa, _ arguments: [String], limit: Double? = nil) -> Failure? {
         let result: Result<Void, Failure> = withLog(step) { log in
-            run(title, inflexa.executable, arguments, path: inflexa.searchPath, log: log, limit: limit) == 0
+            run(title, inflexa.executable, arguments, path: inflexa.searchPath, log: log, limit: limit) == .exited(0)
                 ? .success(())
                 : .failure(Failure(step: step, message: log.withOutput(message)))
         }
@@ -176,13 +176,13 @@ public struct Launcher: Sendable {
         let file = (tempDir as NSString).appendingPathComponent("inflexa-pro.path.\(UUID().uuidString)")
         guard FileManager.default.createFile(atPath: file, contents: nil, attributes: [.posixPermissions: 0o600]) else { return nil }
         defer { try? FileManager.default.removeItem(atPath: file) }
-        let ran: Result<Int32?, Failure> = withLog(.start) { log in
+        let ran: Result<RunEnd, Failure> = withLog(.start) { log in
             .success(run(
                 "Looking for Inflexa", shell, ["-l", "-c", loginPathCommand],
                 path: inheritedPath, environment: [loginPathFileVariable: file], log: log, limit: limits.loginShell
             ))
         }
-        guard case .success(0) = ran, let handle = FileHandle(forReadingAtPath: file) else { return nil }
+        guard case .success(.exited(0)) = ran, let handle = FileHandle(forReadingAtPath: file) else { return nil }
         defer { try? handle.close() }
         let path = String(decoding: (try? handle.read(upToCount: loginPathBytes)) ?? Data(), as: UTF8.self)
         guard !path.contains("\n") else { return nil }
@@ -191,18 +191,29 @@ public struct Launcher: Sendable {
         return absolute.isEmpty ? nil : absolute
     }
 
-    /// Upgrades `inflexa` when `inflexa --version` gives a SemVer version that is lower than the app. Each value
-    /// is local, thus a normal open makes no network call.
-    private func upgradeIfLower(_ inflexa: Inflexa, log: Log) -> String? {
-        guard let app = SemanticVersion(appVersion),
-              run("Looking for Inflexa", inflexa.executable, ["--version"], path: inflexa.searchPath, log: log, limit: limits.version, stderr: false) == 0,
-              let installed = SemanticVersion(lastLine(log.tail(logTailBytes))),
-              installed < app
-        else { return nil }
+    /// Runs `inflexa --version` once, when the app can use the answer: to put back the binary of the last update, or to
+    /// upgrade an `inflexa` whose SemVer version is lower than the app. Each value is local, thus a normal open makes no
+    /// network call.
+    ///
+    /// An update of install.sh keeps the binary that ran before it at `<binary>.prev`. When the new binary does not run,
+    /// and `.prev` runs, `.prev` goes back to its place, and the open runs no upgrade: the upgrade would install the
+    /// release that does not run again. When neither runs, the fault is outside the binary, for example a bad
+    /// `config.json`, and the app changes no file. A `--version` past its limit is no proof of a bad binary: the first
+    /// run of a new binary can be slow, for example while macOS scans it. Thus a timeout changes no file.
+    private func restoreOrUpgrade(_ inflexa: Inflexa, log: Log) -> String? {
+        let app = SemanticVersion(appVersion)
+        let previous = previousBinary(inflexa.executable)
+        guard app != nil || previous != nil else { return nil }
+        switch run("Looking for Inflexa", inflexa.executable, ["--version"], path: inflexa.searchPath, log: log, limit: limits.version, stderr: false) {
+        case .exited(0): break
+        case .pastLimit: return nil
+        case .exited, .broken: return previous.flatMap { restore($0, inflexa, log: log) }
+        }
+        guard let app, let installed = SemanticVersion(lastLine(log.tail(logTailBytes))), installed < app else { return nil }
 
         let title = "Upgrading Inflexa \(installed)"
         let failed = "The upgrade of Inflexa \(installed) failed:"
-        let status: Int32?
+        let status: RunEnd
         switch installChannel(inflexa.executable) {
         case let .homebrew(prefix):
             status = run(title, "\(prefix)/bin/brew", ["upgrade", homebrewFormula], path: inflexa.searchPath, log: log, limit: limits.upgrade)
@@ -219,17 +230,27 @@ public struct Launcher: Sendable {
         case .installer:
             status = run(title, inflexa.executable, ["upgrade"], path: inflexa.searchPath, log: log, limit: limits.upgrade)
         }
-        return status == 0 ? nil : log.withOutput(failed)
+        return status == .exited(0) ? nil : log.withOutput(failed)
+    }
+
+    /// Puts `previous.previous` in the place of `previous.binary` when `--version` of it succeeds. Returns the reason
+    /// for the dialog when the rename fails.
+    private func restore(_ previous: PreviousBinary, _ inflexa: Inflexa, log: Log) -> String? {
+        guard run("Looking for Inflexa", previous.previous, ["--version"], path: inflexa.searchPath, log: log, limit: limits.version, stderr: false) == .exited(0)
+        else { return nil }
+        guard rename(previous.previous, previous.binary) == 0 else {
+            return "The app could not put back \(previous.previous): \(String(cString: strerror(errno)))."
+        }
+        return nil
     }
 
     /// Runs a child with stdout in the log, which it empties first, and with stderr there too unless `stderr` is
-    /// false. While the child runs, it sends the last output line to `progress`. Returns the exit status, or nil when
-    /// the child cannot start, when a signal ends it, or when it runs past `limit` seconds. Past the limit, the app
-    /// sends SIGTERM, then SIGKILL after the grace, and returns at most one more grace later.
+    /// false. While the child runs, it sends the last output line to `progress`. Past the limit, the app sends SIGTERM,
+    /// then SIGKILL after the grace, and returns at most one more grace later.
     private func run(
         _ title: String, _ executable: String, _ arguments: [String], path: String, environment: [String: String] = [:], log: Log,
         limit: Double? = nil, stderr: Bool = true
-    ) -> Int32? {
+    ) -> RunEnd {
         progress(Status(title: title, line: ""))
         let child: Child
         do {
@@ -242,7 +263,7 @@ public struct Launcher: Sendable {
             child = try Child(executable, arguments, environment: env, stdout: output, stderr: stderr ? output : nil)
         } catch {
             try? log.writer.write(contentsOf: Data("\(error.localizedDescription)\n".utf8))
-            return nil
+            return .broken
         }
         let deadline = limit.map { DispatchTime.now() + $0 }
         while !child.wait(until: .now() + progressSeconds) {
@@ -252,11 +273,11 @@ public struct Launcher: Sendable {
                     child.signal(SIGKILL)
                     _ = child.wait(until: .now() + limits.grace)
                 }
-                return nil
+                return .pastLimit
             }
             progress(Status(title: title, line: lastLine(log.tail(logTailBytes))))
         }
-        return child.status
+        return child.status.map(RunEnd.exited) ?? .broken
     }
 
     /// Makes the temporary output file, gives it to `body`, and deletes it. A file that the app cannot make fails
@@ -276,6 +297,16 @@ public struct Launcher: Sendable {
         }
         return body(Log(writer: writer, reader: reader))
     }
+}
+
+/// How a child of `run` ended.
+enum RunEnd: Equatable {
+    /// The child exited with this status.
+    case exited(Int32)
+    /// The child did not start, or a signal ended it.
+    case broken
+    /// The child ran past its limit, and the app ended it.
+    case pastLimit
 }
 
 /// The app as the owner of the server. The start, each click, and Quit run on one serial queue, one after the other,
@@ -516,11 +547,7 @@ enum Channel: Equatable {
 }
 
 func installChannel(_ executable: String) -> Channel {
-    let resolved = realpath(executable, nil).map { pointer in
-        defer { free(pointer) }
-        return String(cString: pointer)
-    } ?? executable
-    let parts = resolved.split(separator: "/").map(String.init)
+    let parts = resolvedPath(executable).split(separator: "/").map(String.init)
     if let modules = parts.firstIndex(of: "node_modules"), parts[(modules + 1)...].contains("@inflexa-ai") {
         let global = modules > 0 && parts[modules - 1] == "lib"
         return .npm(prefix: global ? "/" + parts[..<(modules - 1)].joined(separator: "/") : nil)
@@ -529,6 +556,28 @@ func installChannel(_ executable: String) -> Channel {
         return .homebrew(prefix: "/" + parts[..<cellar].joined(separator: "/"))
     }
     return .installer
+}
+
+/// `path` with its links resolved, or `path` when it does not resolve.
+func resolvedPath(_ path: String) -> String {
+    realpath(path, nil).map { pointer in
+        defer { free(pointer) }
+        return String(cString: pointer)
+    } ?? path
+}
+
+/// The binary of an install.sh install, and the binary that ran before its last update. The rule is the one of
+/// `previousBinary` in `cli/src/modules/update/apply.ts`: `<binary>.prev` beside the binary with its links resolved.
+struct PreviousBinary: Equatable {
+    let binary: String
+    let previous: String
+}
+
+/// The previous binary of `executable`, or nil when no `.prev` is there. Homebrew and npm keep no `.prev`.
+func previousBinary(_ executable: String) -> PreviousBinary? {
+    let binary = resolvedPath(executable)
+    let previous = "\(binary).prev"
+    return FileManager.default.isExecutableFile(atPath: previous) ? PreviousBinary(binary: binary, previous: previous) : nil
 }
 
 /// A SemVer 2.0.0 version (https://semver.org/spec/v2.0.0.html). The order is the precedence of section 11, and

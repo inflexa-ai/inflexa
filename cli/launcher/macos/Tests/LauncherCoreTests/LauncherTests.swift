@@ -1266,6 +1266,156 @@ struct UpgradeTests {
     }
 }
 
+@Suite("macos-launcher: the app puts back the previous binary")
+struct RestoreTests {
+    func contents(_ path: String) -> String? {
+        try? String(contentsOfFile: path, encoding: .utf8)
+    }
+
+    @Test("scenario: a new binary that does not run — the app puts back inflexa.prev, runs no upgrade, and runs inflexa gui")
+    func newBinaryFails() throws {
+        let box = try Sandbox()
+        let binary = "\(box.searchDirs[0])/inflexa"
+        try box.fakeInflexa(at: binary, commands: ["--version": "exit 1"])
+        try box.fakeInflexa(at: "\(binary).prev", version: "0.29.5\n")
+        let previous = contents("\(binary).prev")
+
+        #expect(box.launcher(appVersion: "0.30.0").launch() == nil)
+        #expect(contents(binary) == previous)
+        #expect(!FileManager.default.fileExists(atPath: "\(binary).prev"))
+        #expect(box.calls() == ["--version", "--version", "gui"])
+        #expect(box.lines("inflexa.path") == [binary, "\(resolved(binary)).prev", binary])
+    }
+
+    @Test("scenario: a previous binary that does not run either — the app changes no file, and runs inflexa gui")
+    func bothFail() throws {
+        let box = try Sandbox()
+        let binary = "\(box.searchDirs[0])/inflexa"
+        try box.fakeInflexa(at: binary, output: "new", commands: ["--version": "exit 1"])
+        try box.fakeInflexa(at: "\(binary).prev", output: "previous", commands: ["--version": "exit 1"])
+        let (current, previous) = (contents(binary), contents("\(binary).prev"))
+
+        #expect(box.launcher(appVersion: "0.30.0").launch() == nil)
+        #expect(contents(binary) == current)
+        #expect(contents("\(binary).prev") == previous)
+        #expect(box.calls() == ["--version", "--version", "gui"])
+    }
+
+    @Test("scenario: a binary that runs — the app keeps both files", arguments: ["1.0", "0.29.6"])
+    func binaryRuns(appVersion: String) throws {
+        let box = try Sandbox()
+        let binary = "\(box.searchDirs[0])/inflexa"
+        try box.fakeInflexa(at: binary, version: "0.29.6\n")
+        try box.fakeInflexa(at: "\(binary).prev", output: "previous", version: "0.29.5\n")
+        let (current, previous) = (contents(binary), contents("\(binary).prev"))
+
+        #expect(box.launcher(appVersion: appVersion).launch() == nil)
+        #expect(contents(binary) == current)
+        #expect(contents("\(binary).prev") == previous)
+        #expect(box.calls() == ["--version", "gui"])
+    }
+
+    @Test("an inflexa that runs through a link — the app puts back the .prev beside the real file, and the link stays")
+    func throughLink() throws {
+        let box = try Sandbox()
+        let real = "\(box.root)/install/inflexa"
+        try box.fakeInflexa(at: real, commands: ["--version": "exit 1"])
+        try box.fakeInflexa(at: "\(real).prev", version: "0.29.5\n")
+        try box.link("\(box.searchDirs[0])/inflexa", to: real)
+        let previous = contents("\(real).prev")
+
+        #expect(box.launcher().launch() == nil)
+        #expect(contents(real) == previous)
+        #expect(!FileManager.default.fileExists(atPath: "\(real).prev"))
+        #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: "\(box.searchDirs[0])/inflexa")) == real)
+        #expect(box.calls() == ["--version", "--version", "gui"])
+    }
+
+    @Test("a rename that fails — the start gives the reason, and runs inflexa gui")
+    func renameFails() throws {
+        let box = try Sandbox()
+        let dir = "\(box.root)/locked"
+        let binary = "\(dir)/inflexa"
+        try box.fakeInflexa(at: binary, commands: ["--version": "exit 1"])
+        try box.fakeInflexa(at: "\(binary).prev", version: "0.29.5\n")
+        try box.link("\(box.searchDirs[0])/inflexa", to: binary)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir) }
+        let launcher = box.launcher()
+
+        let started = try launcher.start().get()
+
+        #expect(started.upgradeFailure == "The app could not put back \(resolved(binary)).prev: Permission denied.")
+        #expect(launcher.open(started.inflexa) == nil)
+        #expect(FileManager.default.fileExists(atPath: "\(binary).prev"))
+    }
+
+    @Test("a new binary whose --version runs past its limit — a slow start is no fault of the binary: the app keeps both files")
+    func newBinaryPastLimit() throws {
+        try untilHangReached(from: 0.2) { limit in
+            let box = try Sandbox()
+            let binary = "\(box.searchDirs[0])/inflexa"
+            let printed = "\(box.records)/version.printed"
+            try box.fakeInflexa(at: binary, output: "new", commands: ["--version": "touch \(box.quote(printed))\nexec sleep 60"])
+            try box.fakeInflexa(at: "\(binary).prev", output: "previous", version: "0.29.5\n")
+            let (current, previous) = (contents(binary), contents("\(binary).prev"))
+            let limits = Limits(loginShell: 60, version: limit, upgrade: 60, stop: 60, open: 60, grace: sigtermGrace)
+
+            let begin = Date()
+            let failure = box.launcher(appVersion: "0.30.0", limits: limits).launch()
+            let elapsed = Date().timeIntervalSince(begin)
+
+            #expect(failure == nil)
+            #expect(elapsed < 30)
+            #expect(contents(binary) == current)
+            #expect(contents("\(binary).prev") == previous)
+            guard FileManager.default.fileExists(atPath: printed) else { return false }
+            #expect(box.calls() == ["--version", "gui"])
+            return true
+        }
+    }
+
+    @Test("a new binary that a signal ends — the app puts back inflexa.prev")
+    func newBinarySignaled() throws {
+        let box = try Sandbox()
+        let binary = "\(box.searchDirs[0])/inflexa"
+        try box.fakeInflexa(at: binary, commands: ["--version": "kill -9 $$"])
+        try box.fakeInflexa(at: "\(binary).prev", version: "0.29.5\n")
+        let previous = contents("\(binary).prev")
+
+        #expect(box.launcher(appVersion: "0.30.0").launch() == nil)
+        #expect(contents(binary) == previous)
+        #expect(!FileManager.default.fileExists(atPath: "\(binary).prev"))
+        #expect(box.calls() == ["--version", "--version", "gui"])
+    }
+
+    @Test("a new binary that the system cannot start — random bytes with mode 755: the app puts back inflexa.prev")
+    func newBinaryDoesNotStart() throws {
+        let box = try Sandbox()
+        let binary = "\(box.searchDirs[0])/inflexa"
+        try box.fakeInflexa(at: "\(binary).prev", version: "0.29.5\n")
+        let previous = contents("\(binary).prev")
+        let bytes = Data((0..<4096).map { _ in UInt8.random(in: 0...255) })
+        // A random first byte of `#` with a second byte of `!` would make the file a script.
+        try Data([0] + bytes).write(to: URL(fileURLWithPath: binary))
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binary)
+
+        #expect(box.launcher(appVersion: "0.30.0").launch() == nil)
+        #expect(contents(binary) == previous)
+        #expect(!FileManager.default.fileExists(atPath: "\(binary).prev"))
+        #expect(box.calls() == ["--version", "gui"])
+    }
+
+    @Test("no .prev and a development app version — the app runs no --version")
+    func noPreviousNoVersion() throws {
+        let box = try Sandbox()
+        try box.fakeInflexa(at: "\(box.searchDirs[0])/inflexa", commands: ["--version": "exit 1"])
+
+        #expect(box.launcher().launch() == nil)
+        #expect(box.calls() == ["gui"])
+    }
+}
+
 @Suite("macos-launcher: installChannel")
 struct ChannelTests {
     @Test("a link into <prefix>/Cellar/inflexa is Homebrew, with the prefix before Cellar")
