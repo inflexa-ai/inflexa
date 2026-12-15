@@ -545,6 +545,9 @@ python:
             # These two are 13 MB because geopandas and shapely are already here.
             - libpysal
             - esda
+            - name: inflexa-mdvtools
+              version: ">=1.3.0.post2"
+              reason: "Builds the MDV project of the mdv-preparation pack from an AnnData or a SpatialData store. The import name is mdvtools; 1.3.0.post2 is the first release that accepts pandas 3."
 
             # Genomics
             - biopython
