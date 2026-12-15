@@ -23,7 +23,7 @@ import { onShutdown, setSignalStop, shutdown, shutdownStarted, SIGINT_EXIT_CODE 
 import { runEvery } from "../lib/timer.ts";
 import { watchAnalysisActivity } from "../modules/analysis/activity.ts";
 import { watchPendingFlush } from "../modules/libs/store.ts";
-import { ownInstall } from "../modules/update/channel.ts";
+import { ownInstall, stableExecutable } from "../modules/update/channel.ts";
 import { buildApp } from "./app.ts";
 import { createServerBoot, DEFAULT_SERVER_BOOT_OPTS } from "./boot.ts";
 import { BROWSER_SESSION_LIMIT, createBrowserSessionStore, type BrowserSessionStore } from "./browser_session.ts";
@@ -537,7 +537,9 @@ function boundServerLog(path: string): () => void {
 /**
  * Spawn the detached child of `inflexa server start`, with its stdout and stderr appended to `logPath`. Its
  * working folder is the home folder, so that a long-lived server holds no folder of the person open. Its environment
- * requests the file pool of the server, which the runtime of the child reads at its first file call.
+ * requests the file pool of the server, which the runtime of the child reads at its first file call. The child runs
+ * the stable path of the install: the successor of a restart after `brew upgrade` must run the new keg, not the
+ * keg of this process.
  */
 export function spawnDetachedServer<C extends Pick<Subprocess, "unref">>(
     logPath: string,
@@ -550,13 +552,16 @@ export function spawnDetachedServer<C extends Pick<Subprocess, "unref">>(
             fd = openSync(logPath, "a", 0o600);
             writeSync(fd, `\n--- inflexa server ${pkg.version}, started ${new Date().toISOString()} ---\n`);
             const child = serveOpts.spawn({
-                cmd: selfInvocation([
-                    "server",
-                    "start",
-                    SERVE_DETACHED_CHILD_FLAG,
-                    ...(predecessor === undefined ? [] : [SERVE_AFTER_PID_FLAG, String(predecessor.pid)]),
-                    ...(predecessor === undefined || predecessor.start === null ? [] : [SERVE_AFTER_START_FLAG, predecessor.start]),
-                ]),
+                cmd: selfInvocation(
+                    [
+                        "server",
+                        "start",
+                        SERVE_DETACHED_CHILD_FLAG,
+                        ...(predecessor === undefined ? [] : [SERVE_AFTER_PID_FLAG, String(predecessor.pid)]),
+                        ...(predecessor === undefined || predecessor.start === null ? [] : [SERVE_AFTER_START_FLAG, predecessor.start]),
+                    ],
+                    stableExecutable(),
+                ),
                 cwd: homedir(),
                 env: serverChildEnv(undefined),
                 detached: true,

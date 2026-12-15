@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { respondWith, fetchInputUrl } from "../../../test_support/fake_fetch.ts";
-import { applyErrorMessage, applyUpdate, releaseAsset } from "../apply.ts";
+import { applyErrorMessage, applyUpdate, installStaged, previousBinary, releaseAsset, restorePrevious, stageUpdate } from "../apply.ts";
 import { awaitOk } from "../../../test_support/result.ts";
 
 const roots: string[] = [];
@@ -75,7 +75,7 @@ describe("applyUpdate", () => {
 
         await awaitOk(applyUpdate("0.17.0", { targetPath: target, platformKey: "linux-x64", fetch: serveRelease("inflexa-linux-x64", NEW_BINARY) }));
 
-        expect(readdirSync(dir)).toEqual(["inflexa"]);
+        expect(readdirSync(dir).toSorted()).toEqual(["inflexa", "inflexa.prev"]);
     });
 
     test("refuses a body that does not match the released checksum, and keeps the old binary", async () => {
@@ -132,17 +132,95 @@ describe("applyUpdate", () => {
         expect(result._unsafeUnwrapErr()).toEqual({ type: "manifest_failed", status: 404 });
     });
 
-    test("sweeps the file a previous Windows update left beside the target", async () => {
-        const dir = root();
-        const target = join(dir, "inflexa");
+    test("keeps the binary that ran before as .prev", async () => {
+        const target = join(root(), "inflexa");
         writeFileSync(target, "the old inflexa");
-        // Windows cannot delete the binary it is running, so the update that moved it aside could not
-        // reclaim it either. The next update is the first moment that file is removable.
-        writeFileSync(`${target}.old`, "an older inflexa");
 
         await awaitOk(applyUpdate("0.17.0", { targetPath: target, platformKey: "linux-x64", fetch: serveRelease("inflexa-linux-x64", NEW_BINARY) }));
 
-        expect(existsSync(`${target}.old`)).toBe(false);
+        expect(readFileSync(previousBinary(target), "utf8")).toBe("the old inflexa");
+        expect(readFileSync(target, "utf8")).toBe(NEW_BINARY);
+    });
+
+    test("replaces the .prev of an earlier update", async () => {
+        const target = join(root(), "inflexa");
+        writeFileSync(target, "the old inflexa");
+        writeFileSync(previousBinary(target), "an older inflexa");
+
+        await awaitOk(applyUpdate("0.17.0", { targetPath: target, platformKey: "linux-x64", fetch: serveRelease("inflexa-linux-x64", NEW_BINARY) }));
+
+        expect(readFileSync(previousBinary(target), "utf8")).toBe("the old inflexa");
+    });
+
+    test("a failed download changes nothing beside the target", async () => {
+        const dir = root();
+        const target = join(dir, "inflexa");
+        writeFileSync(target, "the old inflexa");
+        const fetchRelease = serveRelease("inflexa-linux-x64", NEW_BINARY);
+
+        const result = await applyUpdate("0.17.0", {
+            targetPath: target,
+            platformKey: "linux-x64",
+            fetch: (input, init) =>
+                fetchInputUrl(input).endsWith("/SHA256SUMS") ? fetchRelease(input, init) : Promise.resolve(new Response("", { status: 500 })),
+        });
+
+        expect(result._unsafeUnwrapErr().type).toBe("download_failed");
+        expect(readdirSync(dir)).toEqual(["inflexa"]);
+        expect(readFileSync(target, "utf8")).toBe("the old inflexa");
+    });
+
+    test("a stage leaves the target alone until the install", async () => {
+        const dir = root();
+        const target = join(dir, "inflexa");
+        writeFileSync(target, "the old inflexa");
+
+        const staged = await awaitOk(
+            stageUpdate("0.17.0", { targetPath: target, platformKey: "linux-x64", fetch: serveRelease("inflexa-linux-x64", NEW_BINARY) }),
+        );
+
+        expect(readFileSync(target, "utf8")).toBe("the old inflexa");
+        expect(readFileSync(staged.staged, "utf8")).toBe(NEW_BINARY);
+        expect(existsSync(previousBinary(target))).toBe(false);
+    });
+});
+
+describe("installStaged", () => {
+    test("a swap that fails gives swap_failed, keeps the target, and drops the staged file", async () => {
+        const dir = root();
+        const target = join(dir, "inflexa");
+        writeFileSync(target, "the old inflexa");
+        // A folder that is not empty at the name of .prev: the swap cannot remove it.
+        mkdirSync(join(previousBinary(target), "held"), { recursive: true });
+        const staged = await awaitOk(
+            stageUpdate("0.17.0", { targetPath: target, platformKey: "linux-x64", fetch: serveRelease("inflexa-linux-x64", NEW_BINARY) }),
+        );
+
+        expect(installStaged(staged)._unsafeUnwrapErr()).toMatchObject({ type: "swap_failed", path: target });
+
+        expect(readFileSync(target, "utf8")).toBe("the old inflexa");
+        expect(readdirSync(dir).toSorted()).toEqual(["inflexa", "inflexa.prev"]);
+    });
+});
+
+describe("restorePrevious", () => {
+    test("puts the binary that ran before back in place", async () => {
+        const target = join(root(), "inflexa");
+        writeFileSync(target, "the old inflexa");
+        await awaitOk(applyUpdate("0.17.0", { targetPath: target, platformKey: "linux-x64", fetch: serveRelease("inflexa-linux-x64", NEW_BINARY) }));
+
+        await awaitOk(restorePrevious(target));
+
+        expect(readFileSync(target, "utf8")).toBe("the old inflexa");
+        expect(existsSync(previousBinary(target))).toBe(false);
+    });
+
+    test("with no .prev it fails and keeps the target", () => {
+        const target = join(root(), "inflexa");
+        writeFileSync(target, "the new inflexa");
+
+        expect(restorePrevious(target)._unsafeUnwrapErr()).toMatchObject({ type: "swap_failed", path: target });
+        expect(readFileSync(target, "utf8")).toBe("the new inflexa");
     });
 });
 
