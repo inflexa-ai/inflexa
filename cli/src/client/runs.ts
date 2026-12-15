@@ -8,7 +8,6 @@ import type {
     ChatContext,
     DataProfileView,
     FarmHealResult,
-    ProfileRerunResult,
     RunDecisionList,
     RunDetail,
     RunList,
@@ -89,27 +88,14 @@ export function cancelRun(analysisId: string, runId: string, opts: ClientOpts = 
     return request<CancelRunResult>("POST", `${analysisPath(analysisId)}/run/${encodeURIComponent(runId)}/cancel`, {}, opts);
 }
 
-/**
- * `GET {A}/chat-context`: run the profile parity drive of a chat open, then give the profile state and the
- * outcome of the drive. The response waits for the dispatch of a profile, not for its end. A profile that the drive
- * starts for `threadId` ends with an item in the inbox of that thread.
- */
-export function fetchChatContext(analysisId: string, threadId?: string, opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<ChatContext, ClientError> {
-    const query = threadId === undefined ? "" : `?${new URLSearchParams({ threadId }).toString()}`;
-    return request<ChatContext>("GET", `${analysisPath(analysisId)}/chat-context${query}`, {}, opts);
+/** `GET {A}/chat-context`: the agent of the conversation and the profile state, at the open of a chat. */
+export function fetchChatContext(analysisId: string, opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<ChatContext, ClientError> {
+    return request<ChatContext>("GET", `${analysisPath(analysisId)}/chat-context`, {}, opts);
 }
 
 /** `GET {A}/data-profile`: the profile state, its workflow id, and its usage. A read only. */
 export function fetchDataProfile(analysisId: string, opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<DataProfileView, ClientError> {
     return request<DataProfileView>("GET", `${analysisPath(analysisId)}/data-profile`, {}, opts);
-}
-
-/**
- * `POST {A}/data-profile/rerun`: profile the analysis again, on the request of the user. The response gives the outcome
- * of the dispatch. A profile that the drive starts for `threadId` ends with an item in the inbox of that thread.
- */
-export function rerunDataProfile(analysisId: string, threadId?: string, opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<ProfileRerunResult, ClientError> {
-    return request<ProfileRerunResult>("POST", `${analysisPath(analysisId)}/data-profile/rerun`, threadId === undefined ? {} : { body: { threadId } }, opts);
 }
 
 /** `POST {A}/farm/heal`: compose the missing package farm of the analysis from the catalog. */

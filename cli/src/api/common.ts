@@ -12,6 +12,8 @@ export type ApiErrorCode =
     | "not_found"
     | "conflict"
     | "busy"
+    | "other_file_system"
+    | "too_many_sources"
     | "locked"
     | "agent_thread"
     | "body_too_large"
@@ -29,6 +31,8 @@ export const API_ERROR_STATUS = {
     not_found: 404,
     conflict: 409,
     busy: 409,
+    other_file_system: 409,
+    too_many_sources: 409,
     locked: 409,
     agent_thread: 409,
     body_too_large: 413,

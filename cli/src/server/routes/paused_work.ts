@@ -1,10 +1,10 @@
 import { Hono, type Context } from "hono";
-import { ResultAsync, type Result } from "neverthrow";
+import { err, ok, ResultAsync, type Result } from "neverthrow";
 import type { ChatTurnSession, Work, WorkHold, WorkResume, WorkStop, WorkSurface } from "@inflexa-ai/harness";
 
 import type { HeldWork, PausedWork, PausedWorkList, ResumedWork, StoppedWork } from "../../api/paused_work.ts";
 import type { DbError } from "../../db/errors.ts";
-import { listAnalysisNames } from "../../db/primary_query.ts";
+import { getAnalysis, listAnalysisNames } from "../../db/primary_query.ts";
 import { noteAnalysisActivity } from "../../modules/analysis/activity.ts";
 import { resolveModelConnection } from "../../modules/harness/config.ts";
 import { buildChatSession } from "../../modules/harness/turn.ts";
@@ -20,7 +20,7 @@ export type PausedWorkRouteOpts = {
      * The session of a resume. For a turn, the harness puts its credential for the turn. Real: the session of a
      * chat turn of the analysis, with no thread.
      */
-    readonly session: (analysisId: string) => ChatTurnSession;
+    readonly session: (analysisId: string, projectId: string) => ChatTurnSession;
     /** The name of each analysis of the list that has a SQLite row. Real: `listAnalysisNames`. */
     readonly analysisNames: (ids: readonly string[]) => Result<Map<string, string>, DbError>;
 };
@@ -28,9 +28,16 @@ export type PausedWorkRouteOpts = {
 /** The production {@link PausedWorkRouteOpts}. */
 export const DEFAULT_PAUSED_WORK_ROUTE_OPTS: PausedWorkRouteOpts = {
     connection: resolveModelConnection,
-    session: (analysisId) => buildChatSession(analysisId),
+    session: (analysisId, projectId) => buildChatSession(analysisId, projectId),
     analysisNames: listAnalysisNames,
 };
+
+/** The session of a work route: the analysis with its project now, or the response of a read that failed or of an analysis that is gone. */
+function sessionOf(c: Context, opts: PausedWorkRouteOpts, analysisId: string): Result<ChatTurnSession, Response> {
+    return getAnalysis(analysisId)
+        .mapErr((e) => internalError(c, e, "read the analysis"))
+        .andThen((analysis) => (analysis === null ? err(apiError(c, "not_found", "Analysis not found.")) : ok(opts.session(analysisId, analysis.projectId))));
+}
 
 /**
  * The routes under `{A}/paused-work`: the list of the paused work of the analysis, and the resume and the hold of one
@@ -50,7 +57,9 @@ export function pausedWorkRoutes<R extends { readonly work: WorkSurface }>(
     routes.post("/:workId/resume", runtime, async (c) => {
         const analysisId = c.req.param("analysisId") ?? "";
         const workId = c.req.param("workId");
-        const resumed = await ResultAsync.fromPromise(c.get("runtime").work.resume(opts.session(analysisId), workId), (cause) => cause);
+        const session = sessionOf(c, opts, analysisId);
+        if (session.isErr()) return session.error;
+        const resumed = await ResultAsync.fromPromise(c.get("runtime").work.resume(session.value, workId), (cause) => cause);
         return resumed.match(
             (outcome: WorkResume) => {
                 switch (outcome.kind) {
@@ -74,7 +83,9 @@ export function pausedWorkRoutes<R extends { readonly work: WorkSurface }>(
     routes.post("/:workId/hold", runtime, async (c) => {
         const analysisId = c.req.param("analysisId") ?? "";
         const workId = c.req.param("workId");
-        const held = await ResultAsync.fromPromise(c.get("runtime").work.hold(opts.session(analysisId), workId), (cause) => cause);
+        const session = sessionOf(c, opts, analysisId);
+        if (session.isErr()) return session.error;
+        const held = await ResultAsync.fromPromise(c.get("runtime").work.hold(session.value, workId), (cause) => cause);
         return held.match(
             (outcome: WorkHold) => {
                 switch (outcome.kind) {
@@ -109,7 +120,9 @@ export function workRoutes<R extends { readonly work: WorkSurface }>(
     routes.post("/:workId/stop", runtime, async (c) => {
         const analysisId = c.req.param("analysisId") ?? "";
         const workId = c.req.param("workId");
-        const stopped = await ResultAsync.fromPromise(c.get("runtime").work.stop(opts.session(analysisId), workId), (cause) => cause);
+        const session = sessionOf(c, opts, analysisId);
+        if (session.isErr()) return session.error;
+        const stopped = await ResultAsync.fromPromise(c.get("runtime").work.stop(session.value, workId), (cause) => cause);
         return stopped.match(
             (outcome: WorkStop) => {
                 switch (outcome.kind) {

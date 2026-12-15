@@ -1,0 +1,139 @@
+import { realpath, stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { dirname, isAbsolute, normalize, resolve, sep } from "node:path";
+import { randomUUIDv7 } from "bun";
+import { err, ok, type Result } from "neverthrow";
+import PQueue from "p-queue";
+
+import type { SourceRef } from "../../db/primary_query.ts";
+import { dataRoot, env } from "../../lib/env.ts";
+import type { SourceRule } from "../../types/source.ts";
+
+/** A path that the rules let in: its canonical real path, and whether it is a folder. */
+export type CheckedSource = { realPath: string; isFolder: boolean };
+
+/** The `(st_dev, st_ino)` of a folder, as one string, thus a second path to one folder compares equal. */
+type Identity = string;
+
+/** The folders that the rules protect, read from the disk at each check, thus a moved data root counts. */
+export type ProtectedFolders = {
+    /** The home folder and each folder above it, with the root folder. */
+    readonly homeAndAbove: ReadonlySet<Identity>;
+    /** The data root, the default data root, and the config folder. */
+    readonly cliFolders: ReadonlySet<Identity>;
+    /** The folders of {@link cliFolders}, and each folder above them. */
+    readonly cliFoldersAndAbove: ReadonlySet<Identity>;
+    /** The real paths of the protected folders and of each folder above them, for the rules that read no disk. */
+    readonly realPaths: ReadonlySet<string>;
+};
+
+/** The protected folders of the CLI: the home folder, the data root, the default data root, and the config folder. */
+export const DEFAULT_PROTECTED_PATHS = { home: homedir(), cli: [dataRoot.path, dataRoot.defaultPath, dirname(env.configPath)] } as const;
+
+async function identityOf(path: string): Promise<Identity | null> {
+    return stat(path).then(
+        (facts) => `${facts.dev}:${facts.ino}`,
+        () => null,
+    );
+}
+
+/** Each folder from `path` up to the root folder, `path` first. */
+function selfAndAbove(path: string): string[] {
+    const chain = [path];
+    for (let parent = dirname(path); parent !== chain.at(-1); parent = dirname(parent)) chain.push(parent);
+    return chain;
+}
+
+async function identitiesOf(paths: readonly string[]): Promise<Set<Identity>> {
+    const found = await Promise.all(paths.map(identityOf));
+    return new Set(found.flatMap((identity) => (identity === null ? [] : [identity])));
+}
+
+/**
+ * Read the identities of the protected folders. A protected folder that does not exist protects nothing, because
+ * no source can be at, under, or above a folder that is not there.
+ */
+export async function readProtectedFolders(paths: { home: string; cli: readonly string[] } = DEFAULT_PROTECTED_PATHS): Promise<ProtectedFolders> {
+    const cliReal = (await Promise.all(paths.cli.map((path) => realpath(path).catch(() => null)))).flatMap((path) => (path === null ? [] : [path]));
+    const homeReal = await realpath(paths.home).catch(() => paths.home);
+    const homeChain = selfAndAbove(homeReal);
+    const cliChains = cliReal.flatMap(selfAndAbove);
+    return {
+        homeAndAbove: await identitiesOf(homeChain),
+        cliFolders: await identitiesOf(cliReal),
+        cliFoldersAndAbove: await identitiesOf(cliChains),
+        realPaths: new Set([...homeChain, ...cliChains]),
+    };
+}
+
+/** True when a segment of the absolute `path` starts with a dot. */
+function hasDotSegment(path: string): boolean {
+    return path.split(sep).some((segment) => segment.startsWith("."));
+}
+
+/** How a path reaches the rules: a person gives an absolute path, and the agent can give a path relative to the folder of its analysis. */
+export type SourceRequest = { given: string; agentBase: string | null };
+
+/**
+ * Apply the source rules of the project-sources spec to a given path. The path is normalized first (a relative
+ * path of the agent joined to the real path of the folder of the analysis), the dot rule reads the normalized path,
+ * `realpath(3)` resolves it with no open of a file, and the rules of an identity read the real path and each folder
+ * above it. Thus one location gets one answer, whatever the form of its path, and a bind mount or a second path of
+ * a protected folder is refused too.
+ */
+// TODO(extend): refuse a real path that breaks the path rule of the harness (the length and the forbidden
+// characters), when the harness exports the rule of its source records (project-staging).
+export async function checkSourcePath(request: SourceRequest, folders: ProtectedFolders): Promise<Result<CheckedSource, SourceRule>> {
+    const base = request.agentBase;
+    if (base === null && !isAbsolute(request.given)) return err("unresolved");
+    const normalized = base === null ? normalize(request.given) : resolve(base, request.given);
+    if (hasDotSegment(normalized)) return err("dot_segment");
+    const realPath = await realpath(normalized).catch(() => null);
+    if (realPath === null) return err("unresolved");
+    if (base !== null && realPath !== normalized) return err("not_real_path");
+    if (hasDotSegment(realPath)) return err("dot_segment");
+    const facts = await stat(realPath).catch(() => null);
+    if (facts === null) return err("unresolved");
+    const own = `${facts.dev}:${facts.ino}`;
+    if (folders.homeAndAbove.has(own)) return err("root_or_home");
+    if (folders.cliFoldersAndAbove.has(own)) return err("protected_folder");
+    const above = await identitiesOf(selfAndAbove(dirname(realPath)));
+    for (const identity of above) if (folders.cliFolders.has(identity)) return err("protected_folder");
+    return ok({ realPath, isFolder: facts.isDirectory() });
+}
+
+/**
+ * The rules that read no disk, for a source with no pass in the channel: the dot rule, and a compare of the stored
+ * path with the real paths of the protected folders and of each folder above them. The other rules need the disk,
+ * and the first pass applies them.
+ */
+export function stringRuleOf(storedPath: string, folders: Pick<ProtectedFolders, "realPaths">): SourceRule | null {
+    if (hasDotSegment(storedPath)) return "dot_segment";
+    if (folders.realPaths.has(storedPath)) return "root_or_home";
+    return null;
+}
+
+/** A path that a source rule refused, and the rule. */
+export type RefusedSource = { path: string; rule: SourceRule };
+
+/** How many paths of one request the rules check at one time. */
+const CHECK_WIDTH = 8;
+
+/**
+ * Apply the source rules to each path of a request, at most {@link CHECK_WIDTH} at one time, and give a source
+ * reference with a new id for each path, in the order of `paths`. The first refused path refuses the request. The
+ * write of the references keeps the id of a path that a source holds already.
+ */
+export async function checkSourcePaths(paths: readonly string[], agentBase: string | null): Promise<Result<SourceRef[], RefusedSource>> {
+    if (paths.length === 0) return ok([]);
+    const folders = await readProtectedFolders();
+    const queue = new PQueue({ concurrency: CHECK_WIDTH });
+    const checked = await Promise.all(paths.map((given) => queue.add(() => checkSourcePath({ given, agentBase }, folders))));
+    const refs: SourceRef[] = [];
+    for (const [index, result] of checked.entries()) {
+        // `checked` has one result for each path, in the order of `paths`.
+        if (result.isErr()) return err({ path: paths[index] ?? "", rule: result.error });
+        refs.push({ id: randomUUIDv7(), path: result.value.realPath, isDir: result.value.isFolder });
+    }
+    return ok(refs);
+}

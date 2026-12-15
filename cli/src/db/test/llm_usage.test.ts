@@ -21,7 +21,7 @@ import {
     listRunUsageByStep,
     listSessionUsageByAgent,
     listSessionUsageByModel,
-    listUsageTotalsByAnalysis,
+    listUsageTotalsByScope,
     type LlmUsageTotals,
 } from "../primary_query.ts";
 import { asStr256 } from "../../lib/types.ts";
@@ -463,7 +463,7 @@ describe("the real ledger's shape", () => {
 
         // A duplicate id and an analysis with no rows at all: the map is total over what was ASKED for,
         // so a picker draws every row it listed without a second lookup or a missing-key branch.
-        const totals = listUsageTotalsByAnalysis(["ana-1", "ana-2", "ana-1", "ana-never"])._unsafeUnwrap();
+        const totals = listUsageTotalsByScope("analysis", ["ana-1", "ana-2", "ana-1", "ana-never"])._unsafeUnwrap();
 
         expect(totals.size).toBe(3);
         expect(totals.get("ana-1")).toEqual({ calls: 52, inputTokens: 875_850, outputTokens: 46_489 });
@@ -478,7 +478,23 @@ describe("the real ledger's shape", () => {
     test("an empty list of analyses answers with an empty map", () => {
         // `IN ()` is a syntax error in SQLite, so the short-circuit is what keeps a picker with nothing
         // to draw from failing rather than rendering nothing.
-        expect(listUsageTotalsByAnalysis([])._unsafeUnwrap().size).toBe(0);
+        expect(listUsageTotalsByScope("analysis", [])._unsafeUnwrap().size).toBe(0);
+    });
+
+    test("totals of the sources of a page: the kind keeps a source and an analysis with one id apart", () => {
+        upsertLlmUsage(
+            entry({ recordKey: "src-1", scopeKind: "source", scopeId: "s1", threadId: undefined, usage: { inputTokens: 300, outputTokens: 30 } }),
+        )._unsafeUnwrap();
+        upsertLlmUsage(
+            entry({ recordKey: "src-2", scopeKind: "source", scopeId: "s1", threadId: undefined, usage: { inputTokens: 5, outputTokens: 1 } }),
+        )._unsafeUnwrap();
+        upsertLlmUsage(entry({ recordKey: "ana-s1", scopeKind: "analysis", scopeId: "s1", usage: { inputTokens: 9_999, outputTokens: 999 } }))._unsafeUnwrap();
+
+        const totals = listUsageTotalsByScope("source", ["s1", "s2"])._unsafeUnwrap();
+
+        expect(totals.get("s1")).toEqual({ calls: 2, inputTokens: 305, outputTokens: 31 });
+        expect(totals.get("s2")).toEqual({ calls: 0 });
+        expect(listUsageTotalsByScope("analysis", ["s1"])._unsafeUnwrap().get("s1")).toEqual({ calls: 1, inputTokens: 9_999, outputTokens: 999 });
     });
 
     test("the grains still sum per quantity to the headline with the profile partitioned out", () => {
@@ -534,7 +550,7 @@ describe("absent means not reported, at every new read", () => {
             ["session inclusive", getSessionUsageTotalsIncludingRuns("ana-1", THREAD)._unsafeUnwrap()],
             ["session by model", present(listSessionUsageByModel("ana-1", THREAD)._unsafeUnwrap()[0]).totals],
             ["session by agent", present(listSessionUsageByAgent("ana-1", THREAD)._unsafeUnwrap()[0]).totals],
-            ["batched analysis totals", present(listUsageTotalsByAnalysis(["ana-1"])._unsafeUnwrap().get("ana-1"))],
+            ["batched analysis totals", present(listUsageTotalsByScope("analysis", ["ana-1"])._unsafeUnwrap().get("ana-1"))],
         ];
 
         for (const [name, totals] of reads) {
@@ -555,7 +571,7 @@ describe("absent means not reported, at every new read", () => {
         expect(getRunUsageTotals("ana-1", "run-quiet")._unsafeUnwrap()).toEqual({ calls: 2 });
         expect(getSessionUsageTotalsIncludingRuns("ana-1", "thr-quiet")._unsafeUnwrap()).toEqual({ calls: 2 });
         expect(listSessionUsageByAgent("ana-1", "thr-quiet")._unsafeUnwrap()).toEqual([{ agentId: "orchestrator", totals: { calls: 2 } }]);
-        expect(listUsageTotalsByAnalysis(["ana-1"])._unsafeUnwrap().get("ana-1")).not.toHaveProperty("outputTokens");
+        expect(listUsageTotalsByScope("analysis", ["ana-1"])._unsafeUnwrap().get("ana-1")).not.toHaveProperty("outputTokens");
     });
 
     test("an analysis that never profiled reports zero profile calls rather than nothing at all", () => {
@@ -570,15 +586,17 @@ describe("usage rows outlive the analysis they attribute to", () => {
     // reintroduce the failure mode the FK-less design exists to avoid.
     function seedAnalysis(id: string, slug: string): void {
         insertAnchor({ id: `anc-${id}`, createdAt: 1, updatedAt: 1, cachedPath: `/tmp/${id}`, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
-        insertAnalysis({
-            id,
-            createdAt: 1,
-            updatedAt: 1,
-            name: asStr256(id),
-            slug,
-            anchorId: `anc-${id}`,
-            projectId: null,
-        })._unsafeUnwrap();
+        insertAnalysis(
+            {
+                id,
+                createdAt: 1,
+                updatedAt: 1,
+                name: asStr256(id),
+                slug,
+                anchorId: `anc-${id}`,
+            },
+            { type: "folder", newProjectId: `prj-${id}` },
+        )._unsafeUnwrap();
     }
 
     test("deleting an analysis leaves its usage rows intact and readable", () => {

@@ -263,7 +263,7 @@ export async function acquireModel(): Promise<Result<void, EmbeddingSetupError>>
 function buildProbeSession(): AgentSession {
     return {
         identity: { user: "local" },
-        scope: { kind: "analysis", analysisId: "embedding-setup-verify" },
+        scope: { kind: "analysis", analysisId: "embedding-setup-verify", projectId: "embedding-probe" },
         provenance: { agentId: "embedding-setup-verify", callPath: ["embedding-setup-verify"] },
         auth: makeLocalAuth(),
     };

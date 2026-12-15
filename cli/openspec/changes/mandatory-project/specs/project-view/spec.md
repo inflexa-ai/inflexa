@@ -12,7 +12,7 @@ Each `Scope` of an analysis that the CLI builds MUST carry `projectId`, read fro
 
 ### Requirement: The CLI realizes ResolveProjectView from SQLite
 
-The CLI MUST give `resolveProjectView` to the harness, and the port MUST read only SQLite, with no file system call, because the harness resolves the view at each host read. For an analysis scope, the view MUST hold each source of the project with its root and its name (the base name of its path, cleaned by the name rule), in the order of its attach to the project, newest first, and each other analysis of the project with its name, by `last_activity_at` descending. It MUST give a source only when the source has a pass in the channel and the source rules do not refuse it (`project-sources`). It MUST leave out each sibling that has a row in `legacy_input_moves`, and MUST hide no other sibling. It MUST reject a session whose `projectId` is not `analyses.project_id` of its analysis. For an analysis that SQLite does not hold, the view MUST be `{ siblings: [] }`. For a source scope, the view MUST hold that source and its root, and no sibling, when SQLite holds the source and the same test of its pass passes. Else the port MUST reject.
+The CLI MUST give `resolveProjectView` to the harness, and the port MUST read only SQLite, with no file system call, because the harness resolves the view at each host read. Each read of the port MUST be bounded by the bounds of the harness, and MUST NOT read each sibling of the project. For an analysis scope, the view MUST hold each source of the project with its root and its name (the base name of its path, cleaned by the name rule), in the order of its attach to the project, newest first. It MUST list the 50 other analyses of the project with the newest `last_activity_at`, with their names, and each analysis that the call asks for when it is another analysis of the project. Its readable set MUST be `all` when no analysis of the project has a row in `legacy_input_moves`, else each analysis but the marked ones while they are at most 1000, else the 1000 unmarked analyses with the newest `last_activity_at`. It MUST give a source only when the source has a pass in the channel and the source rules do not refuse it (`project-sources`). It MUST leave out of the list and of the readable set each sibling that has a row in `legacy_input_moves`, and MUST hide no other sibling. It MUST reject a session whose `projectId` is not `analyses.project_id` of its analysis. For an analysis that SQLite does not hold, the view MUST be the empty view of the harness: no project, no sibling, and an empty readable set. For a source scope, the view MUST hold that source and its root, no sibling, and an empty readable set, when SQLite holds the source and the same test of its pass passes. Else the port MUST reject.
 
 The server MUST run the legacy move of each marked analysis in the background at its start, and of each marked sibling of the project at each open of an analysis chat, with one attempt in flight for each analysis and at most 4 at a time. The move MUST read the marker `.inflexa/id` at the folder of the analysis, and MUST act only when the marker names the anchor of the analysis. It MUST rename `data/inputs` of the workspace to `.inflexa/legacy-inputs/<slug>` of that folder, or find none, and then delete the row. A missing or different marker, or a failed rename, MUST keep the row.
 
@@ -26,7 +26,13 @@ The server MUST run the legacy move of each marked analysis in the background at
 
 - **GIVEN** analyses `a1` and `a2` of one project, where `a2` has a row in `legacy_input_moves` and its disk is not connected
 - **WHEN** the harness resolves the view of a session of `a1`
-- **THEN** the view has no sibling `a2`, and the port makes no call on the disk of `a2`
+- **THEN** the view has no sibling `a2`, its readable set leaves out `a2`, and the port makes no call on the disk of `a2`
+
+#### Scenario: A project with many analyses
+
+- **GIVEN** project `p1` with 60 other analyses than `a1`
+- **WHEN** the harness resolves the view of a session of `a1`, and asks for the analysis of `p1` with the oldest activity
+- **THEN** the view lists the 50 analyses with the newest activity and the asked analysis, and its readable set is `all`
 
 #### Scenario: The disk of the sibling returns
 

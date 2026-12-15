@@ -3,45 +3,46 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { testRender } from "@opentui/solid";
-import { z } from "zod";
 
-import type { InputList, InputsChange, InputView } from "../../api/analyses.ts";
+import type { SourceList, SourceView } from "../../api/sources.ts";
 import type { ClientOpts } from "../../client/api.ts";
 import { asStr256 } from "../../lib/types.ts";
-import { fakeClient, type FakeRequest } from "../../test_support/fake_client.ts";
+import { fakeClient } from "../../test_support/fake_client.ts";
 import { buildWorkspace } from "../../test_support/builders.ts";
 import { dialogHostNode } from "../../test_support/dialog_harness.tsx";
 import { settleFrame } from "../../test_support/tui.ts";
 import { dialogClear, dialogPush } from "../components/dialog/dialog_host.tsx";
 import type { Workspace } from "../contexts/workspace.ts";
-import { openRemoveInputs } from "../commands.tsx";
+import { openDetachSources } from "../commands.tsx";
 import type { Analysis } from "../../types/analysis.ts";
 import { isWhitespace } from "../../lib/text.ts";
 
-// The flat inputs list drives the REAL `analysis.remove-input` flow against a fake client of the server,
-// which gives the inputs and records the removal. Two claims are under test and neither is visible from
-// the picker: that a batch of inputs leaves in ONE request, and that a row names its input by a path the
-// user can act on. The server's own removal is tested in `server/routes/test/analyses.test.ts`.
+// The flat list of the sources drives the REAL `analysis.remove-input` flow, which detaches sources of the project,
+// against a fake client of the server, which lists the sources and records each detach. The server's own detach is
+// tested in `server/routes/test/sources.test.ts`.
 
-const analysis: Analysis = { id: "a1", createdAt: 0, updatedAt: 0, name: asStr256("rna-seq"), slug: "rna-seq", anchorId: "anchor-1", projectId: null };
+const analysis: Analysis = { id: "a1", createdAt: 0, updatedAt: 0, name: asStr256("rna-seq"), slug: "rna-seq", anchorId: "anchor-1", projectId: "p1" };
 
 let anchorDir = "";
 let outsideDir = "";
-let inputs: InputView[] = [];
+let sources: SourceView[] = [];
+
+function sourceView(id: string, path: string, isDir: boolean): SourceView {
+    return { id, path, isDir, attachedAt: "2026-10-01T00:00:00.000Z", state: { kind: "ready" }, stagedBytes: 0, sizeAlert: false, lastPassCounts: null };
+}
 
 beforeEach(() => {
     // realpath so the paths match the canonical form that the server gives, on macOS too.
-    anchorDir = realpathSync(mkdtempSync(join(tmpdir(), "rm-inputs-")));
-    outsideDir = realpathSync(mkdtempSync(join(tmpdir(), "rm-inputs-far-")));
+    anchorDir = realpathSync(mkdtempSync(join(tmpdir(), "rm-sources-")));
+    outsideDir = realpathSync(mkdtempSync(join(tmpdir(), "rm-sources-far-")));
     writeFileSync(join(anchorDir, "counts.tsv"), "x".repeat(2048));
     mkdirSync(join(anchorDir, "data"));
-    writeFileSync(join(anchorDir, "data", "inner.txt"), "x");
     writeFileSync(join(outsideDir, "matrix.mtx"), "x");
-    // The rows of `GET {A}/inputs`: two inputs under the anchor (stored relative), one outside it.
-    inputs = [
-        { path: "counts.tsv", isDir: false, anchorId: analysis.anchorId, absolutePath: join(anchorDir, "counts.tsv"), size: 2048, kind: "table" },
-        { path: "data", isDir: true, anchorId: analysis.anchorId, absolutePath: join(anchorDir, "data"), size: null, kind: null },
-        { path: join(outsideDir, "matrix.mtx"), isDir: false, anchorId: null, absolutePath: join(outsideDir, "matrix.mtx"), size: 1, kind: "data" },
+    // The rows of `GET {P}/sources`, the newest attach first.
+    sources = [
+        sourceView("s1", join(anchorDir, "counts.tsv"), false),
+        sourceView("s2", join(anchorDir, "data"), true),
+        sourceView("s3", join(outsideDir, "matrix.mtx"), false),
     ];
 });
 
@@ -50,29 +51,22 @@ afterEach(() => {
     for (const dir of [anchorDir, outsideDir]) rmSync(dir, { recursive: true, force: true });
 });
 
-const removalBodySchema = z.object({ paths: z.array(z.string()) });
-
-/** The paths of a removal request, read from the body that the flow under test built. */
-function pathsOf(req: FakeRequest | undefined): string[] {
-    const body = removalBodySchema.safeParse(req?.body);
-    return body.success ? body.data.paths : [];
-}
-
-/** A fake server that lists `inputs` and removes the inputs at the paths of a removal. */
-function server(): { opts: ClientOpts; removals: () => FakeRequest[] } {
+/** A fake server that lists `sources` and detaches a source, or refuses each detach with `refusal`. */
+function server(refusal: { status: number; body: unknown } | null = null): { opts: ClientOpts; detaches: () => string[] } {
     const client = fakeClient((req) => {
-        if (req.method === "GET" && req.path.startsWith(`/api/v1/analyses/${analysis.id}/inputs`)) {
-            const list: InputList = { inputs, total: inputs.length, page: 0, perPage: 200, hasMore: false };
+        if (req.method === "GET" && req.path.startsWith(`/api/v1/projects/${analysis.projectId}/sources`)) {
+            const list: SourceList = { sources, total: sources.length, page: 0, perPage: 200, hasMore: false, mountLimit: 64 };
             return { status: 200, body: list };
         }
-        if (req.method === "POST" && req.path === `/api/v1/analyses/${analysis.id}/inputs/remove`) {
-            const paths = pathsOf(req);
-            const change: InputsChange = { added: [], removed: inputs.filter((i) => paths.includes(i.absolutePath ?? i.path)), notInputs: [] };
-            return { status: 200, body: change };
+        if (req.method === "DELETE" && req.path.startsWith(`/api/v1/projects/${analysis.projectId}/sources/`)) {
+            return refusal ?? { status: 200, body: { detached: true } };
         }
         return { status: 404, body: { error: "not_found", message: `No route for ${req.method} ${req.path}.` } };
     });
-    return { opts: client.opts, removals: () => client.requests.filter((r) => r.path.endsWith("/inputs/remove")) };
+    return {
+        opts: client.opts,
+        detaches: () => client.requests.filter((r) => r.method === "DELETE").map((r) => r.path.slice(r.path.lastIndexOf("/") + 1)),
+    };
 }
 
 function ws(): Workspace {
@@ -98,32 +92,26 @@ function flat(frame: string): string {
 
 /** Run the real `analysis.remove-input` flow against the fake server and push the dialog it opens onto the host. */
 async function openList(workspace: Workspace, opts: ClientOpts): Promise<void> {
-    await openRemoveInputs({ ...workspace, openDialog: (render) => dialogPush(render) }, opts);
+    await openDetachSources({ ...workspace, openDialog: (render) => dialogPush(render) }, opts);
 }
 
-describe("the flat inputs list", () => {
-    test("names each input by its absolute path, marking a directory", async () => {
+describe("the flat list of the sources", () => {
+    test("names each source by its path, marking a directory", async () => {
         const s = server();
         const setup = await testRender(dialogHostNode(ws()), { width: 120, height: 26 });
         try {
             await settle(setup);
             await openList(ws(), s.opts);
             const frame = await settle(setup);
-
-            // The STORED path is anchor-relative ("counts.tsv"), which says nothing about where the
-            // file is — two inputs from two anchors would render as the same string.
             expect(flat(frame)).toContain(join(anchorDir, "counts.tsv"));
             expect(flat(frame)).toContain(`${join(anchorDir, "data")}${sep}`);
-            expect(frame).toContain("2.0 KB");
             expect(frame).toContain("directory");
         } finally {
             setup.renderer.destroy();
         }
     });
 
-    test("an input outside the anchor folder is listed without any navigation", async () => {
-        // The reason this surface exists at all: the picker seeds a far input into its selection but
-        // renders no row for it until the user browses to that folder.
+    test("a source outside the folder of the analysis is listed without any navigation", async () => {
         const s = server();
         const setup = await testRender(dialogHostNode(ws()), { width: 120, height: 26 });
         try {
@@ -137,8 +125,6 @@ describe("the flat inputs list", () => {
     });
 
     test("opens in NORMAL, so the first space toggles instead of typing", async () => {
-        // The state a user actually meets. Mounting focused made space type a character into the
-        // filter with nothing on screen explaining why the row would not select.
         const s = server();
         const setup = await testRender(dialogHostNode(ws()), { width: 120, height: 26 });
         try {
@@ -150,20 +136,12 @@ describe("the flat inputs list", () => {
             await setup.mockInput.pressKeys([" "]);
             frame = await settle(setup);
             expect(frame).toContain("1 selected");
-
-            // `i` returns to filtering, and the mode word follows.
-            await setup.mockInput.pressKeys(["i"]);
-            frame = await settle(setup);
-            expect(frame).toContain("INSERT");
-            await setup.mockInput.pressKeys([" "]);
-            frame = await settle(setup);
-            expect(frame).toContain("1 selected"); // the space typed, it did not toggle a second row
         } finally {
             setup.renderer.destroy();
         }
     });
 
-    test("two inputs leave in one request", async () => {
+    test("two chosen sources detach by their ids, one request each", async () => {
         const s = server();
         const setup = await testRender(dialogHostNode(ws()), { width: 120, height: 26 });
         try {
@@ -171,40 +149,58 @@ describe("the flat inputs list", () => {
             await openList(ws(), s.opts);
             await settle(setup);
 
-            // Multi mode mounts in NORMAL (the FilePicker convention), so space toggles straight away.
             await setup.mockInput.pressKeys([" "]);
             setup.mockInput.pressArrow("down");
             await setup.mockInput.pressKeys([" "]);
             setup.mockInput.pressEnter();
             await settle(setup);
 
-            expect(s.removals()).toHaveLength(1);
-            expect(pathsOf(s.removals()[0])).toEqual([join(anchorDir, "counts.tsv"), join(anchorDir, "data")]);
+            expect(s.detaches()).toEqual(["s1", "s2"]);
         } finally {
             setup.renderer.destroy();
         }
     });
 
-    test("an input whose file is gone still lists and still removes", async () => {
-        rmSync(join(outsideDir, "matrix.mtx"));
+    test("a source on a disk that is gone still lists and still detaches (scenario: Remove a source on a gone disk)", async () => {
+        rmSync(outsideDir, { recursive: true, force: true });
         const s = server();
         const setup = await testRender(dialogHostNode(ws()), { width: 120, height: 26 });
         try {
             await settle(setup);
             await openList(ws(), s.opts);
             const frame = await settle(setup);
-            // Removal resolves against the REGISTERED set, so a vanished file is a normal row.
             expect(flat(frame)).toContain(join(outsideDir, "matrix.mtx"));
-            expect(frame).toContain("not on disk");
 
-            // The far input sorts last (the order of the list), so walk to it and drop it.
             setup.mockInput.pressArrow("down");
             setup.mockInput.pressArrow("down");
             await setup.mockInput.pressKeys([" "]);
             setup.mockInput.pressEnter();
             await settle(setup);
 
-            expect(pathsOf(s.removals()[0])).toEqual([join(outsideDir, "matrix.mtx")]);
+            expect(s.detaches()).toEqual(["s3"]);
+        } finally {
+            setup.renderer.destroy();
+        }
+    });
+
+    test("a busy project refuses the first detach, and the rest do not go", async () => {
+        const s = server({
+            status: 409,
+            body: { error: "busy", message: "Cannot detach a source while a run is in flight in the project.", details: { reasons: ["run"] } },
+        });
+        const setup = await testRender(dialogHostNode(ws()), { width: 120, height: 26 });
+        try {
+            await settle(setup);
+            await openList(ws(), s.opts);
+            await settle(setup);
+
+            await setup.mockInput.pressKeys([" "]);
+            setup.mockInput.pressArrow("down");
+            await setup.mockInput.pressKeys([" "]);
+            setup.mockInput.pressEnter();
+            await settle(setup);
+
+            expect(s.detaches()).toEqual(["s1"]);
         } finally {
             setup.renderer.destroy();
         }

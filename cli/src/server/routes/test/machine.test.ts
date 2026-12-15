@@ -8,7 +8,7 @@ import { z } from "zod";
 
 import { EMBEDDING_API_KEY_HEADER, type MachineSandboxReadiness } from "../../../api/machine.ts";
 import { API_VERSION, type ServerBootState } from "../../../api/server.ts";
-import { insertAnalysis, insertAnalysisInput, insertAnchor } from "../../../db/primary_mutation.ts";
+import { insertAnchor } from "../../../db/primary_mutation.ts";
 import { env } from "../../../lib/env.ts";
 import { checkEndpointHost, type HostRefusal, type ResolveHost } from "../../../lib/model_endpoint.ts";
 import { unknownRecordSchema } from "../../../lib/json_record.ts";
@@ -18,7 +18,7 @@ import { CONTAINER_ENV_VALUE_ERROR } from "../../../modules/infra/setup_answers.
 import type { OpenExternalError } from "../../../lib/open_external.ts";
 import { writeMarker } from "../../../modules/anchor/marker.ts";
 import { writeAuthFile } from "../../../test_support/auth0_child.ts";
-import { freshDb } from "../../../test_support/db.ts";
+import { attachTestSource, freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
 import { assertTestSandbox } from "../../../test_support/sandbox.ts";
 import { heldBoot, idleLifecycle } from "../../../test_support/server.ts";
@@ -1475,16 +1475,18 @@ describe("GET /api/v1/sandbox", () => {
 describe("POST /api/v1/open-directory", () => {
     const homes: string[] = [];
 
-    /** The routes with an opener that records each target, so no test starts a real opener. */
-    function opener(failure: OpenExternalError | null = null): { routes: ReturnType<typeof machineRoutes>; opened: string[] } {
+    /** The routes with a reveal that records each item and its pinned folder, so no test starts a real file manager. */
+    function opener(failure: OpenExternalError | null = null): { routes: ReturnType<typeof machineRoutes>; opened: string[]; pinned: string[] } {
         const opened: string[] = [];
+        const pinned: string[] = [];
         const routes = routesWith({
-            openExternal: (target) => {
-                opened.push(target);
+            reveal: (item, folder) => {
+                opened.push(item);
+                pinned.push(folder);
                 return failure === null ? ok(undefined) : err(failure);
             },
         });
-        return { routes, opened };
+        return { routes, opened, pinned };
     }
 
     async function seedAnalysis(): Promise<{ id: string; home: string }> {
@@ -1493,26 +1495,16 @@ describe("POST /api/v1/open-directory", () => {
         const anchorId = randomUUIDv7();
         (await writeMarker(home, anchorId))._unsafeUnwrap();
         insertAnchor({ id: anchorId, createdAt: 1, updatedAt: 1, cachedPath: home, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
-        const analysis = insertAnalysis({
+        const analysis = insertTestAnalysis({
             id: randomUUIDv7(),
             createdAt: 1,
             updatedAt: 1,
             name: asStr256("Alpha"),
             slug: "alpha",
             anchorId,
-            projectId: null,
-        })._unsafeUnwrap();
+            projectId: "p1",
+        });
         return { id: analysis.id, home };
-    }
-
-    /** A second tracked folder, so an anchored input reference has a live anchor outside the analysis home. */
-    async function seedInputAnchor(): Promise<{ anchorId: string; home: string }> {
-        const home = mkdtempSync(join(tmpdir(), "inflexa-open-input-"));
-        homes.push(home);
-        const anchorId = randomUUIDv7();
-        (await writeMarker(home, anchorId))._unsafeUnwrap();
-        insertAnchor({ id: anchorId, createdAt: 1, updatedAt: 1, cachedPath: home, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
-        return { anchorId, home };
     }
 
     beforeEach(() => {
@@ -1667,15 +1659,27 @@ describe("POST /api/v1/open-directory", () => {
         expect(opened).toEqual([wsRoot]);
     });
 
-    test("a nested `workspace` path to the output folder of a step opens and answers `opened: true`", async () => {
+    test("A page opens the folder of a step output: the server reveals it, with the step folder as its pinned folder", async () => {
         const { id, home } = await seedAnalysis();
         const stepOutput = join(home, defaultOutputSubdir("alpha"), "runs", "r1", "s1", "output");
         mkdirSync(stepOutput, { recursive: true });
-        const { routes, opened } = opener();
+        const { routes, opened, pinned } = opener();
         const response = await routes.request("/open-directory", json("POST", { target: "workspace", analysisId: id, path: "runs/r1/s1/output" }));
         expect(response.status).toBe(200);
         expect(await jsonBody(response)).toEqual({ opened: true });
         expect(opened).toEqual([stepOutput]);
+        expect(pinned).toEqual([join(home, defaultOutputSubdir("alpha"), "runs", "r1", "s1")]);
+    });
+
+    test("A package folder of an agent is revealed, never launched: the route hands the folder only to the reveal", async () => {
+        const { id, home } = await seedAnalysis();
+        const bundle = join(home, defaultOutputSubdir("alpha"), "runs", "r1", "s1", "work", "x.app");
+        mkdirSync(join(bundle, "Contents", "MacOS"), { recursive: true });
+        const { routes, opened, pinned } = opener();
+        const response = await routes.request("/open-directory", json("POST", { target: "workspace", analysisId: id, path: "runs/r1/s1/work/x.app" }));
+        expect(response.status).toBe(200);
+        expect(opened).toEqual([bundle]);
+        expect(pinned).toEqual([join(home, defaultOutputSubdir("alpha"), "runs", "r1", "s1")]);
     });
 
     test("a `workspace` path with a `..` segment is 400 `validation_error`, and opens nothing", async () => {
@@ -1761,7 +1765,7 @@ describe("POST /api/v1/open-directory", () => {
         const { routes, opened } = opener();
         for (const body of [
             { target: "workspace", analysisId: unknownId, path: "runs/r1" },
-            { target: "input", analysisId: unknownId, path: "/datasets", anchorId: null },
+            { target: "source", projectId: unknownId, sourceId: unknownId },
         ]) {
             const response = await routes.request("/open-directory", json("POST", body));
             expect(response.status).toBe(404);
@@ -1770,96 +1774,71 @@ describe("POST /api/v1/open-directory", () => {
         expect(opened).toEqual([]);
     });
 
-    test("`input` opens the folder of a registered input and answers `opened: true`", async () => {
-        const { id } = await seedAnalysis();
-        const input = await seedInputAnchor();
-        mkdirSync(join(input.home, "data"));
-        insertAnalysisInput({ path: "data", isDir: true, analysisId: id, anchorId: input.anchorId })._unsafeUnwrap();
+    test("`source` reveals the folder of a folder source and answers `opened: true` (scenario: A page opens the folder of a source)", async () => {
+        const { id, home } = await seedAnalysis();
+        const trial = join(home, "trial");
+        mkdirSync(trial);
+        const sourceId = attachTestSource(id, trial, true);
         const { routes, opened } = opener();
-        const response = await routes.request("/open-directory", json("POST", { target: "input", analysisId: id, path: "data", anchorId: input.anchorId }));
+        const response = await routes.request("/open-directory", json("POST", { target: "source", projectId: "p1", sourceId }));
         expect(response.status).toBe(200);
         expect(await jsonBody(response)).toEqual({ opened: true });
-        expect(opened).toEqual([join(input.home, "data")]);
+        expect(opened).toEqual([trial]);
     });
 
-    test("an unanchored registered directory input opens its absolute path and answers `opened: true`", async () => {
+    test("`source` reveals the folder that holds a file source", async () => {
         const { id, home } = await seedAnalysis();
-        const dataset = join(home, "datasets");
-        mkdirSync(dataset, { recursive: true });
-        insertAnalysisInput({ path: dataset, isDir: true, analysisId: id, anchorId: null })._unsafeUnwrap();
+        const counts = join(home, "counts.csv");
+        writeFileSync(counts, "a,b\n");
+        const sourceId = attachTestSource(id, counts, false);
         const { routes, opened } = opener();
-        const response = await routes.request("/open-directory", json("POST", { target: "input", analysisId: id, path: dataset, anchorId: null }));
+        const response = await routes.request("/open-directory", json("POST", { target: "source", projectId: "p1", sourceId }));
         expect(response.status).toBe(200);
-        expect(await jsonBody(response)).toEqual({ opened: true });
-        expect(opened).toEqual([dataset]);
+        expect(opened).toEqual([home]);
     });
 
-    test("a registered input whose reference is a file is 409 `conflict` without a disk probe, and opens nothing", async () => {
+    test("a source of another project is 404 `not_found`, and opens nothing", async () => {
         const { id, home } = await seedAnalysis();
-        // The reference names nothing on disk: a disk probe would answer 404, the record alone answers 409.
-        const ref = join(home, "never-on-disk");
-        insertAnalysisInput({ path: ref, isDir: false, analysisId: id, anchorId: null })._unsafeUnwrap();
+        mkdirSync(join(home, "trial"));
+        const sourceId = attachTestSource(id, join(home, "trial"), true);
         const { routes, opened } = opener();
-        const response = await routes.request("/open-directory", json("POST", { target: "input", analysisId: id, path: ref, anchorId: null }));
-        expect(response.status).toBe(409);
-        expect(await errorBody(response)).toHaveProperty("error", "conflict");
-        expect(opened).toEqual([]);
-    });
-
-    test("a registered folder input whose path holds a file now is 409 `conflict`, and opens nothing", async () => {
-        const { id } = await seedAnalysis();
-        const input = await seedInputAnchor();
-        writeFileSync(join(input.home, "data"), "was a folder");
-        insertAnalysisInput({ path: "data", isDir: true, analysisId: id, anchorId: input.anchorId })._unsafeUnwrap();
-        const { routes, opened } = opener();
-        const response = await routes.request("/open-directory", json("POST", { target: "input", analysisId: id, path: "data", anchorId: input.anchorId }));
-        expect(response.status).toBe(409);
-        expect(await errorBody(response)).toHaveProperty("error", "conflict");
-        expect(opened).toEqual([]);
-    });
-
-    test("an input reference with a wrong anchor is 404 `not_found`, and opens nothing", async () => {
-        const { id } = await seedAnalysis();
-        const input = await seedInputAnchor();
-        mkdirSync(join(input.home, "data"));
-        insertAnalysisInput({ path: "data", isDir: true, analysisId: id, anchorId: input.anchorId })._unsafeUnwrap();
-        const { routes, opened } = opener();
-        const response = await routes.request("/open-directory", json("POST", { target: "input", analysisId: id, path: "data", anchorId: randomUUIDv7() }));
+        const response = await routes.request("/open-directory", json("POST", { target: "source", projectId: "other-project", sourceId }));
         expect(response.status).toBe(404);
         expect(await errorBody(response)).toHaveProperty("error", "not_found");
         expect(opened).toEqual([]);
     });
 
-    test("an input reference that matches no registered input is 404 `not_found`, and opens nothing", async () => {
-        const { id } = await seedAnalysis();
+    test("a source that the source rules refuse now is 409 `conflict`, and opens nothing", async () => {
+        const { id, home } = await seedAnalysis();
+        const hidden = join(home, ".hidden");
+        mkdirSync(hidden);
+        // Migration 14 can carry a refused input into a source, thus the row exists although an attach would refuse it.
+        const sourceId = attachTestSource(id, hidden, true);
         const { routes, opened } = opener();
-        const response = await routes.request("/open-directory", json("POST", { target: "input", analysisId: id, path: "/not/registered", anchorId: null }));
-        expect(response.status).toBe(404);
-        expect(await errorBody(response)).toHaveProperty("error", "not_found");
-        expect(opened).toEqual([]);
-    });
-
-    test("a registered input whose anchor folder is gone is 409 `conflict`, and opens nothing", async () => {
-        const { id } = await seedAnalysis();
-        const input = await seedInputAnchor();
-        mkdirSync(join(input.home, "data"));
-        insertAnalysisInput({ path: "data", isDir: true, analysisId: id, anchorId: input.anchorId })._unsafeUnwrap();
-        rmSync(input.home, { recursive: true, force: true });
-        const { routes, opened } = opener();
-        const response = await routes.request("/open-directory", json("POST", { target: "input", analysisId: id, path: "data", anchorId: input.anchorId }));
+        const response = await routes.request("/open-directory", json("POST", { target: "source", projectId: "p1", sourceId }));
         expect(response.status).toBe(409);
         expect(await errorBody(response)).toHaveProperty("error", "conflict");
         expect(opened).toEqual([]);
     });
 
-    test("a registered input whose folder is missing on disk is 404 `not_found`, and opens nothing", async () => {
-        const { id } = await seedAnalysis();
-        const input = await seedInputAnchor();
-        insertAnalysisInput({ path: "data", isDir: true, analysisId: id, anchorId: input.anchorId })._unsafeUnwrap();
+    test("a folder source that is missing on disk is 404 `not_found`, and opens nothing", async () => {
+        const { id, home } = await seedAnalysis();
+        const sourceId = attachTestSource(id, join(home, "gone"), true);
         const { routes, opened } = opener();
-        const response = await routes.request("/open-directory", json("POST", { target: "input", analysisId: id, path: "data", anchorId: input.anchorId }));
+        const response = await routes.request("/open-directory", json("POST", { target: "source", projectId: "p1", sourceId }));
         expect(response.status).toBe(404);
         expect(await errorBody(response)).toHaveProperty("error", "not_found");
+        expect(opened).toEqual([]);
+    });
+
+    test("a folder source whose path holds a file now is 409 `conflict`, and opens nothing", async () => {
+        const { id, home } = await seedAnalysis();
+        writeFileSync(join(home, "data"), "was a folder");
+        const sourceId = attachTestSource(id, join(home, "data"), true);
+        const { routes, opened } = opener();
+        const response = await routes.request("/open-directory", json("POST", { target: "source", projectId: "p1", sourceId }));
+        expect(response.status).toBe(409);
+        expect(await errorBody(response)).toHaveProperty("error", "conflict");
         expect(opened).toEqual([]);
     });
 
@@ -1956,15 +1935,12 @@ describe("POST /api/v1/open-directory", () => {
         const { id, home } = await seedAnalysis();
         const sealed = join(home, "sealed");
         mkdirSync(join(sealed, "dataset"), { recursive: true });
-        insertAnalysisInput({ path: join(sealed, "dataset"), isDir: true, analysisId: id, anchorId: null })._unsafeUnwrap();
+        const sourceId = attachTestSource(id, join(sealed, "dataset"), true);
         // No search permission on the parent: the `stat` of the folder fails with EACCES, not an absent code.
         chmodSync(sealed, 0o000);
         const { routes, opened } = opener();
         try {
-            const response = await routes.request(
-                "/open-directory",
-                json("POST", { target: "input", analysisId: id, path: join(sealed, "dataset"), anchorId: null }),
-            );
+            const response = await routes.request("/open-directory", json("POST", { target: "source", projectId: "p1", sourceId }));
             expect(response.status).toBe(500);
             expect(await errorBody(response)).toHaveProperty("error", "internal_error");
         } finally {

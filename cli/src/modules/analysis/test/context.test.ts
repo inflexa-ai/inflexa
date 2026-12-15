@@ -12,7 +12,7 @@ function analysis(name: string): Analysis {
         name: asStr256(name),
         slug: "slug",
         anchorId: "anchor1",
-        projectId: null,
+        projectId: "p1",
     };
 }
 

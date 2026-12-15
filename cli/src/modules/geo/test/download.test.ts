@@ -3,12 +3,12 @@ import { chmodSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { insertAnalysis, insertAnchor } from "../../../db/primary_mutation.ts";
+import { insertAnchor } from "../../../db/primary_mutation.ts";
 import { acquireInstanceLock, releaseInstanceLock } from "../../../lib/lock.ts";
 import { splitWhitespace } from "../../../lib/text.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { runCliAsync } from "../../../test_support/cli.ts";
-import { freshDb } from "../../../test_support/db.ts";
+import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { startTestServer, type TestServer } from "../../../test_support/server.ts";
 import { writeMarker } from "../../anchor/marker.ts";
 import { describeGeoDownloadError } from "../download.ts";
@@ -36,7 +36,7 @@ async function anchorAt(id: string, dir: string): Promise<void> {
 }
 
 function analysisOn(id: string, name: string, anchorId: string): void {
-    insertAnalysis({ id, createdAt: 1, updatedAt: 1, name: asStr256(name), slug: name, anchorId, projectId: null })._unsafeUnwrap();
+    insertTestAnalysis({ id, createdAt: 1, updatedAt: 1, name: asStr256(name), slug: name, anchorId, projectId: "p1" });
 }
 
 let server: TestServer;

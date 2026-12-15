@@ -1,11 +1,14 @@
-import { describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { Hono } from "hono";
 import { err, ok } from "neverthrow";
 import { z } from "zod";
-import type { ChatTurnSession, Work, WorkSurface } from "@inflexa-ai/harness";
+import { analysisScopeOf, type ChatTurnSession, type Work, type WorkSurface } from "@inflexa-ai/harness";
 
 import type { ServerBootState } from "../../../api/server.ts";
 import type { DbError } from "../../../db/errors.ts";
+import { insertAnchor } from "../../../db/primary_mutation.ts";
+import { asStr256 } from "../../../lib/types.ts";
+import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { jsonBody } from "../../../test_support/response_body.ts";
 import { idleBoot } from "../../../test_support/server.ts";
 import type { ServerBoot } from "../../boot.ts";
@@ -37,6 +40,13 @@ const pausedWorkBody = z.looseObject({
 });
 
 const A = "analysis-1";
+
+// A work route reads the project of the analysis from SQLite for the session of the person.
+beforeEach(() => {
+    freshDb();
+    insertAnchor({ id: "anchor-1", createdAt: 1, updatedAt: 1, cachedPath: "/tmp/a", markerWritten: false, lastSeen: 1 })._unsafeUnwrap();
+    insertTestAnalysis({ id: A, createdAt: 1, updatedAt: 1, name: asStr256("a"), slug: "a", anchorId: "anchor-1", projectId: "p1" });
+});
 const PAUSED_AT = "2026-10-27T10:00:00.000Z";
 
 /** A turn whose model endpoint refused the credential. */
@@ -82,19 +92,19 @@ function fakePausedWork(
         threadsWaitingForPerson: () => Promise.resolve([]),
         attention: () => Promise.resolve([]),
         stop: (session, workId) => {
-            const work = items.find((item) => item.workId === workId && item.analysisId === session.scope.analysisId);
+            const work = items.find((item) => item.workId === workId && item.analysisId === analysisScopeOf(session.scope).analysisId);
             if (work === undefined) return Promise.resolve({ kind: "not_found" });
             stopped.push(workId);
             return Promise.resolve({ kind: "stopped", work });
         },
         resume: (session, workId) => {
             resumed.push({ session, workId });
-            const work = items.find((item) => item.workId === workId && item.analysisId === session.scope.analysisId);
+            const work = items.find((item) => item.workId === workId && item.analysisId === analysisScopeOf(session.scope).analysisId);
             return Promise.resolve(work === undefined ? { kind: "not_found" } : { kind: "resumed", workflows: work.waiting.length });
         },
         hold: (session, workId) => {
             held.push(workId);
-            const work = items.find((item) => item.workId === workId && item.analysisId === session.scope.analysisId);
+            const work = items.find((item) => item.workId === workId && item.analysisId === analysisScopeOf(session.scope).analysisId);
             return Promise.resolve(
                 work === undefined ? { kind: "not_found" } : { kind: "held", workflows: work.waiting.filter((wait) => wait.state === "retrying").length },
             );
@@ -350,7 +360,7 @@ describe("POST {A}/paused-work/:workId/resume", () => {
         expect(await jsonBody(response)).toEqual({ workId: "run-1", workflows: 2 });
         expect(paused.resumed).toHaveLength(1);
         expect(paused.resumed[0]?.workId).toBe("run-1");
-        expect(paused.resumed[0]?.session.scope).toEqual({ kind: "analysis", analysisId: A });
+        expect(paused.resumed[0]?.session.scope).toEqual({ kind: "analysis", analysisId: A, projectId: "p1" });
     });
 
     test("a renewal that the host refuses gives 403 `forbidden` with its reason", async () => {

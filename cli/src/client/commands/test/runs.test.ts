@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test, type Mock } from "bun:test";
 import { ok } from "neverthrow";
 
-import type { DataProfileView, ProfileRerunResult, RunDetail, RunList, RunSummary } from "../../../api/runs.ts";
+import type { RunDetail, RunList, RunSummary } from "../../../api/runs.ts";
 import type { ClientOpts } from "../../api.ts";
-import { profileRun, profileStatus, runStatus } from "../runs.ts";
+import { runStatus } from "../runs.ts";
 import { present } from "../../../lib/present.ts";
 
 // The moved dev commands, driven in this process against a fake server: each request answers from a table
@@ -62,35 +62,6 @@ function printed(): string {
     return logged.mock.calls.map((call) => call.join(" ")).join("\n");
 }
 
-describe("inflexa profile --status", () => {
-    test("an analysis that was never profiled says so", async () => {
-        const never: DataProfileView = { status: null };
-        const { opts } = serverOf({ "GET /api/v1/analyses/a1/data-profile": never });
-        await profileStatus(ANALYSIS, opts);
-        expect(printed()).toContain('"liver" has never been profiled. Run `inflexa profile` to start.');
-    });
-
-    test("a profile row prints its status, its times, and its error", async () => {
-        const failed: DataProfileView = {
-            status: "failed",
-            error: "no readable files",
-            startedAt: "2026-10-01T10:00:00.000Z",
-            completedAt: "2026-10-01T10:01:00.000Z",
-            result: null,
-            workflowId: "wf",
-            seedInputCount: 1,
-        };
-        const { opts } = serverOf({ "GET /api/v1/analyses/a1/data-profile": failed });
-        await profileStatus(ANALYSIS, opts);
-        const text = printed();
-        expect(text).toContain('Profile status for "liver" (a1):');
-        expect(text).toContain("status:     failed");
-        expect(text).toContain("started:    2026-10-01T10:00:00.000Z");
-        expect(text).toContain("completed:  2026-10-01T10:01:00.000Z");
-        expect(text).toContain("error:      no readable files");
-    });
-});
-
 describe("inflexa run --status", () => {
     test("each run prints with its plan title and its steps", async () => {
         const runs: RunList = {
@@ -143,33 +114,5 @@ describe("inflexa run --status", () => {
         const { opts } = serverOf({ "GET /api/v1/analyses/a1/runs": { runs: [], total: 0, page: 0, perPage: 50, hasMore: false } satisfies RunList });
         await runStatus(ANALYSIS, opts);
         expect(printed()).toContain('"liver" has no runs yet. Launch one with `inflexa run --plan <file>`.');
-    });
-});
-
-describe("inflexa profile", () => {
-    const profile = (status: "pending" | "running" | "completed"): DataProfileView => ({
-        status,
-        error: null,
-        startedAt: status === "pending" ? null : "2026-10-01T10:00:00.000Z",
-        completedAt: status === "completed" ? "2026-10-01T10:02:00.000Z" : null,
-        result: null,
-        workflowId: status === "pending" ? null : "wf",
-        seedInputCount: 2,
-    });
-
-    test("asks the server for the re-profile, then reads the profile until it completes", async () => {
-        const rerun: ProfileRerunResult = { outcome: { kind: "triggered", restarted: true, materialized: true } };
-        const { opts, requests } = serverOf({
-            "POST /api/v1/analyses/a1/data-profile/rerun": rerun,
-            "GET /api/v1/analyses/a1/data-profile": [profile("pending"), profile("running"), profile("completed")],
-        });
-        await profileRun(ANALYSIS, { client: opts, pollMs: 1 });
-
-        expect(requests).toEqual([
-            "POST /api/v1/analyses/a1/data-profile/rerun",
-            "GET /api/v1/analyses/a1/data-profile",
-            "GET /api/v1/analyses/a1/data-profile",
-            "GET /api/v1/analyses/a1/data-profile",
-        ]);
     });
 });

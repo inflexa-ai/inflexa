@@ -16,9 +16,10 @@ import type { StoreEcosystem, StoreFlightRow, StoreFlightStatus, TransferKind, T
 import type { DbError } from "./errors.ts";
 import type { Anchor } from "../types/anchor.ts";
 import type { Project } from "../types/project.ts";
-import type { Analysis, AnalysisInput } from "../types/analysis.ts";
+import type { Analysis, AnalysisId } from "../types/analysis.ts";
 import type { PickerPin, RecentFile } from "../types/picker.ts";
-import { asStr256, type IdOrName } from "../lib/types.ts";
+import type { Source, SourceChannel, SourceState } from "../types/source.ts";
+import { asStr256, type IdOrName, type Str256 } from "../lib/types.ts";
 import { tryQuery } from "./util.ts";
 
 /** A row of the columnar `anchors` table — one typed column per field (not a JSON blob), so identity and path stay filterable and joinable in SQL. */
@@ -63,29 +64,33 @@ export function listAnchors(): Result<Anchor[], DbError> {
 // --- Data model: projects ---
 
 /** A row of the columnar `projects` table — one typed column per field. */
-type ProjectRow = {
+export type ProjectRow = {
     id: string;
     created_at: number;
     updated_at: number;
     name: string;
     description: string | null;
     tags: string;
+    anchor_id: string | null;
 };
 
-function projectFromRow(r: ProjectRow): Project {
+/** The {@link Project} of a row of `projects`. The mutations read a project row in their own transaction, thus they share this map. */
+export function projectFromRow(r: ProjectRow): Project {
     return {
         id: r.id,
         createdAt: r.created_at,
         updatedAt: r.updated_at,
-        // Trusted source: the name was validated through `str256` before it was ever stored.
+        // Trusted source: the name was validated through `str256`, or made by the name rule, before it was ever stored.
         name: asStr256(r.name),
         description: r.description,
         // tags are stored comma-joined; they hold no commas (comma-split on input), so the round-trip is lossless.
         tags: r.tags ? r.tags.split(",").filter(Boolean) : [],
+        anchorId: r.anchor_id,
     };
 }
 
-const PROJECT_COLS = "id, created_at, updated_at, name, description, tags";
+/** The columns of {@link ProjectRow}, in the house order. */
+export const PROJECT_COLS = "id, created_at, updated_at, name, description, tags, anchor_id";
 
 /** A project with the count of the analyses grouped under it. */
 export type ProjectWithCount = {
@@ -95,8 +100,8 @@ export type ProjectWithCount = {
 
 /**
  * One page of the projects, newest first, each with its analysis count, plus the count of all projects. The
- * analysis count is a correlated subquery over `idx_analyses_project`, thus one statement serves the page with
- * no query for each project. `id` breaks a tie of `created_at`, so the pages do not overlap.
+ * analysis count is a correlated subquery over `idx_analyses_project_activity`, thus one statement serves the page
+ * with no query for each project. `id` breaks a tie of `created_at`, so the pages do not overlap.
  */
 export function listProjectPage(page: { limit: number; offset: number }): Result<{ items: ProjectWithCount[]; total: number }, DbError> {
     return tryQuery("listProjectPage", (conn) => {
@@ -112,17 +117,44 @@ export function listProjectPage(page: { limit: number; offset: number }): Result
 }
 
 /**
- * The project with exactly this id and its analysis count, in one statement. A name never matches: the id
- * comes from a route path. `null` when the row is gone. The count is the subquery of {@link listProjectPage}.
+ * Resolve an id-or-name reference to a single project and its analysis count in ONE query: an exact `id` hit wins
+ * over a `name` hit (both columns are unique), as in {@link findProjectByRef}. `null` when nothing matches. The
+ * count is the subquery of {@link listProjectPage}. See CLAUDE.md → "Resolving an id-or-name reference".
  */
-export function getProjectWithCount(id: string): Result<ProjectWithCount | null, DbError> {
+export function getProjectWithCount(ref: IdOrName): Result<ProjectWithCount | null, DbError> {
     return tryQuery("getProjectWithCount", (conn) => {
         const row = conn
-            .query<ProjectRow & { analysis_count: number }, [string]>(
-                `SELECT ${PROJECT_COLS}, (SELECT COUNT(*) FROM analyses WHERE analyses.project_id = projects.id) AS analysis_count FROM projects WHERE id = ?`,
+            .query<ProjectRow & { analysis_count: number }, { $ref: string }>(
+                `SELECT ${PROJECT_COLS}, (SELECT COUNT(*) FROM analyses WHERE analyses.project_id = projects.id) AS analysis_count
+                 FROM projects WHERE id = $ref OR name = $ref ORDER BY (id = $ref) DESC LIMIT 1`,
             )
-            .get(id);
+            .get({ $ref: ref });
         return row ? { project: projectFromRow(row), analysisCount: row.analysis_count } : null;
+    });
+}
+
+/** The project whose home is the folder of `anchorId`, or `null` when that folder has no project. */
+export function getProjectOfAnchor(anchorId: string): Result<Project | null, DbError> {
+    return tryQuery("getProjectOfAnchor", (conn) => {
+        const row = conn.query<ProjectRow, [string]>(`SELECT ${PROJECT_COLS} FROM projects WHERE anchor_id = ?`).get(anchorId);
+        return row ? projectFromRow(row) : null;
+    });
+}
+
+/**
+ * The distinct cached paths of the folders of the analyses of a project, in one statement. An analysis whose
+ * anchor row is gone gives no path. The `DISTINCT` is over the path, not the anchor: two anchors can hold one
+ * cached path, and the caller `stat`s each folder once.
+ */
+export function listAnchorPathsOfProject(projectId: string): Result<string[], DbError> {
+    return tryQuery("listAnchorPathsOfProject", (conn) => {
+        // The statement selects `cached_path` by name, so the row shape below holds.
+        const rows = conn
+            .query<{ cached_path: string }, [string]>(
+                "SELECT DISTINCT n.cached_path FROM analyses a JOIN anchors n ON n.id = a.anchor_id WHERE a.project_id = ?",
+            )
+            .all(projectId);
+        return rows.map((r) => r.cached_path);
     });
 }
 
@@ -150,7 +182,8 @@ type AnalysisRow = {
     name: string;
     slug: string;
     anchor_id: string;
-    project_id: string | null;
+    /** Never NULL: the triggers of migration 14 refuse a NULL project. */
+    project_id: string;
 };
 
 function analysisFromRow(r: AnalysisRow): Analysis {
@@ -285,53 +318,6 @@ export function listAnalysisPage(page: {
             items: rows.map((r) => ({ analysis: analysisFromRow(r), anchorPath: r.anchor_cached_path, lastActivityAt: r.last_activity_at })),
             total,
         };
-    });
-}
-
-/** The count of the input refs of an analysis. */
-export function countAnalysisInputs(analysisId: string): Result<number, DbError> {
-    return tryQuery(
-        "countAnalysisInputs",
-        (conn) => conn.query<{ n: number }, [string]>("SELECT COUNT(*) AS n FROM analysis_inputs WHERE analysis_id = ?").get(analysisId)?.n ?? 0,
-    );
-}
-
-/** An analysis's input refs. `path` is relative-to-anchor when `anchorId` is set, absolute otherwise. */
-export function listAnalysisInputs(analysisId: string): Result<AnalysisInput[], DbError> {
-    return tryQuery("listAnalysisInputs", (conn) => {
-        const rows = conn
-            .query<
-                {
-                    path: string;
-                    is_dir: number;
-                    analysis_id: string;
-                    anchor_id: string | null;
-                },
-                [string]
-            >("SELECT path, is_dir, analysis_id, anchor_id FROM analysis_inputs WHERE analysis_id = ?")
-            .all(analysisId);
-        return rows.map((r) => ({
-            path: r.path,
-            isDir: r.is_dir === 1,
-            analysisId: r.analysis_id,
-            anchorId: r.anchor_id,
-        }));
-    });
-}
-
-/**
- * One page of the input refs of an analysis, in the order of their insert, plus the count of all of them.
- * The table has no id column, thus the implicit `rowid` orders the pages.
- */
-export function listAnalysisInputPage(analysisId: string, page: { limit: number; offset: number }): Result<{ items: AnalysisInput[]; total: number }, DbError> {
-    return tryQuery("listAnalysisInputPage", (conn) => {
-        const rows = conn
-            .query<{ path: string; is_dir: number; analysis_id: string; anchor_id: string | null }, [string, number, number]>(
-                "SELECT path, is_dir, analysis_id, anchor_id FROM analysis_inputs WHERE analysis_id = ? ORDER BY rowid LIMIT ? OFFSET ?",
-            )
-            .all(analysisId, page.limit, page.offset);
-        const total = conn.query<{ n: number }, [string]>("SELECT COUNT(*) AS n FROM analysis_inputs WHERE analysis_id = ?").get(analysisId)?.n ?? 0;
-        return { items: rows.map((r) => ({ path: r.path, isDir: r.is_dir === 1, analysisId: r.analysis_id, anchorId: r.anchor_id })), total };
     });
 }
 
@@ -476,10 +462,15 @@ const LLM_USAGE_TOTAL_COLS = `COUNT(*) AS calls,
      SUM(cache_read_input_tokens) AS cache_read_input_tokens,
      SUM(reasoning_tokens) AS reasoning_tokens`;
 
-// The ledger stores the harness `Scope` discriminant alongside the workload id, so a per-analysis read
-// has to name the variant it wants. Must stay equal to the analysis variant's `kind` in the harness's
-// Scope union, which is what the recorder writes into the column.
-const ANALYSIS_SCOPE = "analysis";
+/**
+ * The harness `Scope` discriminant that the ledger stores beside the workload id: an analysis, or the profile of a
+ * source. Each value must stay equal to the `kind` of its variant in the `Scope` union of the harness, which is what
+ * the recorder writes into the column.
+ */
+export type UsageScopeKind = "analysis" | "source";
+
+// A per-analysis read has to name the variant it wants.
+const ANALYSIS_SCOPE: UsageScopeKind = "analysis";
 
 /**
  * The grain reads' row order: lexicographic over the quantities AS REPORTED, biggest first.
@@ -516,37 +507,37 @@ export function getAnalysisUsageTotals(analysisId: string): Result<LlmUsageTotal
 }
 
 /**
- * The same headline as {@link getAnalysisUsageTotals}, for SEVERAL analyses in one round trip — what a
- * picker listing analyses side by side needs, so it does not issue a query per row it draws.
+ * The headline totals of SEVERAL ids of one scope kind in one round trip — what a list of analyses, or a page of
+ * the sources of a project, needs, so it does not issue a query per row it draws. The kind keeps an analysis and a
+ * source with the same id apart.
  *
- * Keyed by analysis id rather than returned as a list of groups because the caller's access pattern is
- * a lookup per rendered row; a list would only be scanned back into one. The map is TOTAL over
- * `analysisIds`: an analysis with no ledger rows is present with `calls: 0` and every quantity absent,
- * so this answers exactly what one {@link getAnalysisUsageTotals} call per id would, and a caller never
- * has to decide whether a missing key means "nothing recorded" or "id not asked for". Duplicate ids
+ * Keyed by id rather than returned as a list of groups because the caller's access pattern is a lookup per
+ * rendered row; a list would only be scanned back into one. The map is TOTAL over `ids`: an id with no ledger rows
+ * is present with `calls: 0` and every quantity absent, so this answers exactly what one total per id would, and a
+ * caller never has to decide whether a missing key means "nothing recorded" or "id not asked for". Duplicate ids
  * collapse, as a keyed answer must.
  *
  * An empty list short-circuits without touching the database — `IN ()` is a syntax error in SQLite,
  * and there is nothing to ask anyway.
  */
-export function listUsageTotalsByAnalysis(analysisIds: readonly string[]): Result<Map<string, LlmUsageTotals>, DbError> {
-    return tryQuery("listUsageTotalsByAnalysis", (conn) => {
+export function listUsageTotalsByScope(scopeKind: UsageScopeKind, ids: readonly string[]): Result<Map<string, LlmUsageTotals>, DbError> {
+    return tryQuery("listUsageTotalsByScope", (conn) => {
         // Seeded before the query so the map is total over the input, not over the rows that came back.
-        const totals = new Map<string, LlmUsageTotals>(analysisIds.map((id) => [id, { calls: 0 }]));
+        const totals = new Map<string, LlmUsageTotals>(ids.map((id) => [id, { calls: 0 }]));
         if (totals.size === 0) return totals;
 
         // One placeholder per DISTINCT id (the map already deduped), which keeps the bound-parameter
         // count at the smallest it can be. SQLite's ceiling is 32766 parameters — far above any list a
         // picker draws, and a caller handing over more would fail loudly rather than silently truncate.
         // TODO(robustness): chunk the ids if a caller ever legitimately needs more than that.
-        const ids = [...totals.keys()];
+        const distinct = [...totals.keys()];
         const rows = conn
             .query<LlmUsageTotalsRow & { scope_id: string }, string[]>(
                 `SELECT scope_id, ${LLM_USAGE_TOTAL_COLS}
-                 FROM llm_usage WHERE scope_kind = ? AND scope_id IN (${ids.map(() => "?").join(", ")})
+                 FROM llm_usage WHERE scope_kind = ? AND scope_id IN (${distinct.map(() => "?").join(", ")})
                  GROUP BY scope_id`,
             )
-            .all(ANALYSIS_SCOPE, ...ids);
+            .all(scopeKind, ...distinct);
         for (const r of rows) totals.set(r.scope_id, llmUsageTotalsFromRow(r));
         return totals;
     });
@@ -1189,5 +1180,430 @@ export function listRecentFiles(opts: { analysisId: string | null; limit: number
             isDir: r.is_dir === 1,
             analysisId: r.analysis_id,
         }));
+    });
+}
+
+// --- Data model: the sources of a project ---
+
+/** A source as an attach names it and as the view mounts it: the id, the canonical real path, and the kind. */
+export type SourceRef = Pick<Source, "id" | "path" | "isDir">;
+
+/** A row of the columnar `sources` table. */
+type SourceRow = {
+    id: string;
+    created_at: number;
+    updated_at: number;
+    path: string;
+    is_dir: number;
+};
+
+/** A row of `source_states` of one channel, or the NULL columns of the `LEFT JOIN` of a source with no pass in that channel. */
+type SourceStateCols = {
+    staged_bytes: number | null;
+    profile_pending: number | null;
+    refused_rule: string | null;
+};
+
+function sourceStateFromCols(r: SourceStateCols): SourceState | null {
+    // `staged_bytes` is NOT NULL in the table, thus a NULL comes only from a missing row of the LEFT JOIN.
+    if (r.staged_bytes === null) return null;
+    return { stagedBytes: r.staged_bytes, profilePending: r.profile_pending === 1, refusedRule: r.refused_rule };
+}
+
+/** A source of a page, with the time of its attach to the project, its state in the channel, and the counts of the report of its last pass. */
+export type SourcePageItem = {
+    source: Source;
+    /** The time in epoch milliseconds of the first attach of the source to the project. */
+    attachedAt: number;
+    /** `null` when the source had no pass in the channel. */
+    state: SourceState | null;
+    /** The `counts` object of the report of the last pass of the channel, as JSON text, or `null` with no report. The pass owns its shape. */
+    lastPassCountsJson: string | null;
+};
+
+/** A row of a read of {@link SourcePageItem}: the source, the attach time of the link, the state, and the counts of the report. */
+type SourcePageRow = SourceRow & SourceStateCols & { attached_at: number; counts: string | null };
+
+function sourcePageItemFromRow(r: SourcePageRow): SourcePageItem {
+    return {
+        source: { id: r.id, createdAt: r.created_at, updatedAt: r.updated_at, path: r.path, isDir: r.is_dir === 1 },
+        attachedAt: r.attached_at,
+        state: sourceStateFromCols(r),
+        lastPassCountsJson: r.counts,
+    };
+}
+
+/**
+ * One page of the sources of a project, the newest attach first, with the source id to break a tie, plus the count
+ * of all its sources. The page sorts and pages the links first, then joins the rows of the page only: a form that
+ * joins before the sort puts each report of the project into the sorter. The `LEFT JOIN`s keep a source with no
+ * pass in the channel. The page gives the counts of a report and no path of it; {@link getSourceReport} gives the
+ * whole report.
+ */
+export function listSourcesOfProject(
+    projectId: string,
+    channel: SourceChannel,
+    page: { limit: number; offset: number },
+): Result<{ items: SourcePageItem[]; total: number }, DbError> {
+    return tryQuery("listSourcesOfProject", (conn) => {
+        // The statement selects each column of the row type by name, so the row shape below holds.
+        const rows = conn
+            .query<SourcePageRow, [string, SourceChannel, number, number]>(
+                `SELECT s.id, s.created_at, s.updated_at, s.path, s.is_dir, pg.attached_at,
+                        st.staged_bytes, st.profile_pending, st.refused_rule, json_extract(r.report, '$.counts') AS counts
+                 FROM (SELECT source_id, attached_at FROM project_sources WHERE project_id = ?1
+                       ORDER BY attached_at DESC, source_id DESC LIMIT ?3 OFFSET ?4) pg
+                 JOIN sources s ON s.id = pg.source_id
+                 LEFT JOIN source_states st ON st.source_id = pg.source_id AND st.channel = ?2
+                 LEFT JOIN source_reports r ON r.source_id = pg.source_id AND r.channel = ?2
+                 ORDER BY pg.attached_at DESC, pg.source_id DESC`,
+            )
+            .all(projectId, channel, page.limit, page.offset);
+        const total = conn.query<{ n: number }, [string]>("SELECT COUNT(*) AS n FROM project_sources WHERE project_id = ?").get(projectId)?.n ?? 0;
+        return { items: rows.map(sourcePageItemFromRow), total };
+    });
+}
+
+/**
+ * One source of a project in the shape of an item of {@link listSourcesOfProject}, in one statement on the primary
+ * key of `project_sources`: `attachedAt` is the attach time of the link of this project. `null` when the project
+ * holds no link to the source, also when another project holds it. {@link getSourceReport} gives the whole report.
+ */
+export function getProjectSource(projectId: string, sourceId: string, channel: SourceChannel): Result<SourcePageItem | null, DbError> {
+    return tryQuery("getProjectSource", (conn) => {
+        // The statement selects each column of the row type by name, so the row shape below holds.
+        const row = conn
+            .query<SourcePageRow, [string, string, SourceChannel]>(
+                `SELECT s.id, s.created_at, s.updated_at, s.path, s.is_dir, ps.attached_at,
+                        st.staged_bytes, st.profile_pending, st.refused_rule, json_extract(r.report, '$.counts') AS counts
+                 FROM project_sources ps
+                 JOIN sources s ON s.id = ps.source_id
+                 LEFT JOIN source_states st ON st.source_id = ps.source_id AND st.channel = ?3
+                 LEFT JOIN source_reports r ON r.source_id = ps.source_id AND r.channel = ?3
+                 WHERE ps.project_id = ?1 AND ps.source_id = ?2`,
+            )
+            .get(projectId, sourceId, channel);
+        return row ? sourcePageItemFromRow(row) : null;
+    });
+}
+
+/**
+ * The sources of a project that a sandbox can mount in a channel: each source with a row of the channel and no rule
+ * that refused it, the newest attach first, with the source id to break a tie. A source with no row had no pass and
+ * has no `files/`. It gives each such source, with no limit, because the read tools of the harness resolve each one;
+ * the harness mounts the first 64. It reads no file system.
+ */
+export function listViewSources(projectId: string, channel: SourceChannel): Result<SourceRef[], DbError> {
+    return tryQuery("listViewSources", (conn) => {
+        // The statement selects `id`, `path`, and `is_dir` by name, so the row shape below holds.
+        const rows = conn
+            .query<{ id: string; path: string; is_dir: number }, [string, SourceChannel]>(
+                `SELECT s.id, s.path, s.is_dir
+                 FROM project_sources ps
+                 JOIN source_states st ON st.source_id = ps.source_id AND st.channel = ?2 AND st.refused_rule IS NULL
+                 JOIN sources s ON s.id = ps.source_id
+                 WHERE ps.project_id = ?1
+                 ORDER BY ps.attached_at DESC, ps.source_id DESC`,
+            )
+            .all(projectId, channel);
+        return rows.map((r) => ({ id: r.id, path: r.path, isDir: r.is_dir === 1 }));
+    });
+}
+
+/**
+ * The sources linked to a project, at most `limit`, in the order of {@link listSourcesOfProject}: the newest attach
+ * first, with the source id to break a tie. It reads no state of a channel, thus a source with no pass is in. The
+ * subquery sorts and cuts the links before the join, thus a project above the limit reads only the rows that it gives.
+ */
+export function listSourceRefsOfProject(projectId: string, limit: number): Result<SourceRef[], DbError> {
+    return tryQuery("listSourceRefsOfProject", (conn) => {
+        // The statement selects `id`, `path`, and `is_dir` by name, so the row shape below holds.
+        const rows = conn
+            .query<{ id: string; path: string; is_dir: number }, [string, number]>(
+                `SELECT s.id, s.path, s.is_dir
+                 FROM (SELECT source_id, attached_at FROM project_sources WHERE project_id = ?1
+                       ORDER BY attached_at DESC, source_id DESC LIMIT ?2) pg
+                 JOIN sources s ON s.id = pg.source_id
+                 ORDER BY pg.attached_at DESC, pg.source_id DESC`,
+            )
+            .all(projectId, limit);
+        return rows.map((r) => ({ id: r.id, path: r.path, isDir: r.is_dir === 1 }));
+    });
+}
+
+/** The source of a source scope when the view of {@link listViewSources} holds it in the channel, else `null`, and then the port rejects. */
+export function getViewSource(sourceId: string, channel: SourceChannel): Result<SourceRef | null, DbError> {
+    return tryQuery("getViewSource", (conn) => {
+        const row = conn
+            .query<{ id: string; path: string; is_dir: number }, [string, SourceChannel]>(
+                `SELECT s.id, s.path, s.is_dir FROM sources s
+                 JOIN source_states st ON st.source_id = s.id AND st.channel = ?2 AND st.refused_rule IS NULL
+                 WHERE s.id = ?1`,
+            )
+            .get(sourceId, channel);
+        return row ? { id: row.id, path: row.path, isDir: row.is_dir === 1 } : null;
+    });
+}
+
+/**
+ * The state of a source in one channel and the report of its last pass, in one statement, or `null` when the
+ * channel has no row of the source: the next pass is its first pass in the channel. The report is JSON text, and
+ * the pass owns its shape.
+ */
+export function getSourceState(sourceId: string, channel: SourceChannel): Result<{ state: SourceState; reportJson: string | null } | null, DbError> {
+    return tryQuery("getSourceState", (conn) => {
+        const row = conn
+            .query<{ staged_bytes: number; profile_pending: number; refused_rule: string | null; report: string | null }, [string, SourceChannel]>(
+                `SELECT st.staged_bytes, st.profile_pending, st.refused_rule, r.report
+                 FROM source_states st
+                 LEFT JOIN source_reports r ON r.source_id = st.source_id AND r.channel = st.channel
+                 WHERE st.source_id = ?1 AND st.channel = ?2`,
+            )
+            .get(sourceId, channel);
+        if (!row) return null;
+        return {
+            state: { stagedBytes: row.staged_bytes, profilePending: row.profile_pending === 1, refusedRule: row.refused_rule },
+            reportJson: row.report,
+        };
+    });
+}
+
+/** The whole report of the last pass of a source in one channel, with its paths, as JSON text, or `null` with no report in the channel. Only the detail of one source reads it. */
+export function getSourceReport(sourceId: string, channel: SourceChannel): Result<string | null, DbError> {
+    return tryQuery("getSourceReport", (conn) => {
+        const row = conn
+            .query<{ report: string }, [string, SourceChannel]>("SELECT report FROM source_reports WHERE source_id = ? AND channel = ?")
+            .get(sourceId, channel);
+        return row?.report ?? null;
+    });
+}
+
+/** The ids of the sources with no project. The start sweep deletes each one, the same as a detach. */
+export function listOrphanSources(): Result<string[], DbError> {
+    return tryQuery("listOrphanSources", (conn) => {
+        // The statement selects `id` by name, so the row shape below holds.
+        const rows = conn
+            .query<{ id: string }, []>("SELECT id FROM sources s WHERE NOT EXISTS (SELECT 1 FROM project_sources ps WHERE ps.source_id = s.id)")
+            .all();
+        return rows.map((r) => r.id);
+    });
+}
+
+/**
+ * The ids of the list that name a source row, in one statement. The start sweep calls it for each chunk of 500
+ * candidate ids from Postgres. The ids ride as one JSON array parameter, thus no list passes the ceiling of
+ * bound parameters. An empty list sends no query.
+ */
+export function listSourceIds(ids: readonly string[]): Result<Set<string>, DbError> {
+    return tryQuery("listSourceIds", (conn) => {
+        const param = jsonIdsParam(ids);
+        if (param === null) return new Set<string>();
+        // The statement selects `id` by name, so the row shape below holds.
+        const rows = conn.query<{ id: string }, [string]>("SELECT id FROM sources WHERE id IN (SELECT value FROM json_each(?))").all(param);
+        return new Set(rows.map((r) => r.id));
+    });
+}
+
+/**
+ * The ids of the sources whose profile waits in one channel. The partial index `idx_source_states_pending` holds
+ * an entry only while a mark is set, thus the read follows the count of the marks, not the count of the sources.
+ * The table `CHECK` keeps each refused source out.
+ */
+export function listPendingProfiles(channel: SourceChannel): Result<string[], DbError> {
+    return tryQuery("listPendingProfiles", (conn) => {
+        // The statement selects `source_id` by name, so the row shape below holds.
+        const rows = conn
+            .query<{ source_id: string }, [SourceChannel]>("SELECT source_id FROM source_states WHERE channel = ? AND profile_pending = 1")
+            .all(channel);
+        return rows.map((r) => r.source_id);
+    });
+}
+
+/**
+ * The SQL test that `column` is the path `prefix` or a path under it on a true path boundary: a range on
+ * `sqlite_autoindex_sources_2` (`'0'` is the character after `/`), then the boundary test inside the range. A form
+ * with a top-level `OR` scans the whole index. `column` and `prefix` are SQL text, a column and a parameter such as
+ * `?1`, never a value, because the text goes into the statement as it is. The test does not hold for the prefix `/`,
+ * and a prefix that is not canonical matches nothing: `/data/` tests the character after `/data/`.
+ */
+export function underPathSql(column: string, prefix: string): string {
+    return `(${column} >= ${prefix} AND ${column} < ${prefix} || '0' AND (${column} = ${prefix} OR substr(${column}, length(${prefix}) + 1, 1) = '/'))`;
+}
+
+/**
+ * The count of the sources at `prefix` or under it on a true path boundary, linked or not: the sources that a
+ * relocate from `prefix` moves. The caller refuses `/` and a prefix that is not canonical first, as the relocate
+ * does, because {@link underPathSql} does not hold for them.
+ */
+export function countSourcesUnder(prefix: string): Result<number, DbError> {
+    return tryQuery("countSourcesUnder", (conn) => {
+        const row = conn.query<{ n: number }, [string]>(`SELECT COUNT(*) AS n FROM sources WHERE ${underPathSql("path", "?1")}`).get(prefix);
+        // A bare aggregate with no GROUP BY always yields one row, thus the fallback cannot run.
+        return row?.n ?? 0;
+    });
+}
+
+// --- Data model: the siblings of an analysis, and the legacy marks ---
+
+/** Another analysis of the project of an analysis, with the cached path of its folder. */
+export type ProjectSibling = {
+    id: AnalysisId;
+    name: Str256;
+    slug: string;
+    /** The time in epoch milliseconds of its newest activity. */
+    lastActivityAt: number;
+    anchorPath: string;
+};
+
+type ProjectSiblingRow = { id: string; name: string; slug: string; last_activity_at: number; cached_path: string };
+
+function projectSiblingFromRow(r: ProjectSiblingRow): ProjectSibling {
+    return {
+        id: r.id,
+        // Trusted source: the name was validated through `str256` before it was ever stored.
+        name: asStr256(r.name),
+        slug: r.slug,
+        lastActivityAt: r.last_activity_at,
+        anchorPath: r.cached_path,
+    };
+}
+
+/**
+ * The other analyses of a project, the newest activity first, with the id to break a tie, at most `limit`, in one
+ * statement on `idx_analyses_project_activity` with no sort. It leaves out an analysis with a legacy mark, until the
+ * legacy move deletes the mark, and an analysis whose anchor row is gone, because its workspace root is not known.
+ * The range stops at `limit` kept rows, thus each marked analysis above the last kept row is read too. It reads no
+ * file system.
+ */
+export function listProjectSiblings(projectId: string, analysisId: string, limit: number): Result<ProjectSibling[], DbError> {
+    return tryQuery("listProjectSiblings", (conn) => {
+        const rows = conn
+            .query<ProjectSiblingRow, [string, string, number]>(
+                `SELECT a.id, a.name, a.slug, a.last_activity_at, n.cached_path
+                 FROM analyses a JOIN anchors n ON n.id = a.anchor_id
+                 WHERE a.project_id = ?1 AND a.id <> ?2
+                   AND NOT EXISTS (SELECT 1 FROM legacy_input_moves m WHERE m.analysis_id = a.id)
+                 ORDER BY a.last_activity_at DESC, a.id DESC LIMIT ?3`,
+            )
+            .all(projectId, analysisId, limit);
+        return rows.map(projectSiblingFromRow);
+    });
+}
+
+/**
+ * The analyses among `ids` that {@link listProjectSiblings} can give: another analysis of the project, with no legacy
+ * mark and with an anchor row, the newest activity first, in one statement. An id of another project, the own id, a
+ * marked id, and an unknown id give no row. An empty list sends no query.
+ *
+ * The `CROSS JOIN` fixes `json_each` as the outer loop, thus each id probes the primary key of `analyses`. The
+ * database has no statistics, and with a plain `JOIN` SQLite drives from `idx_analyses_project_activity` and reads
+ * each analysis of the project. The sort reads only the rows of the ids.
+ */
+export function listAskedSiblings(projectId: string, analysisId: string, ids: readonly string[]): Result<ProjectSibling[], DbError> {
+    return tryQuery("listAskedSiblings", (conn) => {
+        const param = jsonIdsParam(ids);
+        if (param === null) return [];
+        const rows = conn
+            .query<ProjectSiblingRow, [string, string, string]>(
+                `SELECT a.id, a.name, a.slug, a.last_activity_at, n.cached_path
+                 FROM json_each(?3) j CROSS JOIN analyses a ON a.id = j.value
+                 JOIN anchors n ON n.id = a.anchor_id
+                 WHERE a.project_id = ?1 AND a.id <> ?2
+                   AND NOT EXISTS (SELECT 1 FROM legacy_input_moves m WHERE m.analysis_id = a.id)
+                 ORDER BY a.last_activity_at DESC, a.id DESC`,
+            )
+            .all(projectId, analysisId, param);
+        return rows.map(projectSiblingFromRow);
+    });
+}
+
+/**
+ * The ids of the analyses of a project that have a legacy mark, whatever their anchor row, at most `limit`, in the
+ * order of the id, in one statement.
+ *
+ * The `CROSS JOIN` makes the marks the outer loop, thus the read follows the count of the marks of each project, not
+ * the count of the analyses of this project. No write adds a mark after migration 14, and each legacy move deletes
+ * one, thus the marks only go down. With a plain `JOIN` SQLite reads each analysis of the project to find no mark.
+ */
+export function listMarkedAnalysisIds(projectId: string, limit: number): Result<AnalysisId[], DbError> {
+    return tryQuery("listMarkedAnalysisIds", (conn) => {
+        // The statement selects `analysis_id` by name, so the row shape below holds.
+        const rows = conn
+            .query<{ analysis_id: string }, [string, number]>(
+                `SELECT m.analysis_id FROM legacy_input_moves m CROSS JOIN analyses a ON a.id = m.analysis_id
+                 WHERE a.project_id = ?1 ORDER BY m.analysis_id LIMIT ?2`,
+            )
+            .all(projectId, limit);
+        return rows.map((r) => r.analysis_id);
+    });
+}
+
+/**
+ * The ids of the analyses that {@link listProjectSiblings} gives, in its order, at most `limit`, in one statement on
+ * `idx_analyses_project_activity` with no sort. Each marked analysis above the last kept row is read too.
+ */
+export function listUnmarkedSiblingIds(projectId: string, analysisId: string, limit: number): Result<AnalysisId[], DbError> {
+    return tryQuery("listUnmarkedSiblingIds", (conn) => {
+        // The statement selects `id` by name, so the row shape below holds.
+        const rows = conn
+            .query<{ id: string }, [string, string, number]>(
+                `SELECT a.id FROM analyses a JOIN anchors n ON n.id = a.anchor_id
+                 WHERE a.project_id = ?1 AND a.id <> ?2
+                   AND NOT EXISTS (SELECT 1 FROM legacy_input_moves m WHERE m.analysis_id = a.id)
+                 ORDER BY a.last_activity_at DESC, a.id DESC LIMIT ?3`,
+            )
+            .all(projectId, analysisId, limit);
+        return rows.map((r) => r.id);
+    });
+}
+
+/** An analysis whose old `data/inputs` tree can still be in its workspace, with what the legacy move compares and renames. */
+export type LegacyInputMove = {
+    analysisId: AnalysisId;
+    slug: string;
+    /** The move acts only when the marker at `anchorPath` names this anchor. */
+    anchorId: string;
+    anchorPath: string;
+};
+
+type LegacyInputMoveRow = { analysis_id: string; slug: string; anchor_id: string; cached_path: string };
+
+function legacyInputMoveFromRow(r: LegacyInputMoveRow): LegacyInputMove {
+    return { analysisId: r.analysis_id, slug: r.slug, anchorId: r.anchor_id, anchorPath: r.cached_path };
+}
+
+/**
+ * One keyset page of the legacy marks: the marks after `afterAnalysisId`, in the order of the analysis id, at most
+ * `limit`. Pass `""` for the first page. An empty page ends the read. A mark whose anchor row is gone stays out.
+ */
+export function listLegacyInputMoves(afterAnalysisId: string, limit: number): Result<LegacyInputMove[], DbError> {
+    return tryQuery("listLegacyInputMoves", (conn) => {
+        const rows = conn
+            .query<LegacyInputMoveRow, [string, number]>(
+                `SELECT m.analysis_id, a.slug, a.anchor_id, n.cached_path
+                 FROM legacy_input_moves m
+                 JOIN analyses a ON a.id = m.analysis_id
+                 JOIN anchors n ON n.id = a.anchor_id
+                 WHERE m.analysis_id > ?1
+                 ORDER BY m.analysis_id LIMIT ?2`,
+            )
+            .all(afterAnalysisId, limit);
+        return rows.map(legacyInputMoveFromRow);
+    });
+}
+
+/** The legacy marks of the analyses of one project, in one statement. A mark whose anchor row is gone stays out. */
+export function listLegacyInputMovesOfProject(projectId: string): Result<LegacyInputMove[], DbError> {
+    return tryQuery("listLegacyInputMovesOfProject", (conn) => {
+        const rows = conn
+            .query<LegacyInputMoveRow, [string]>(
+                `SELECT a.id AS analysis_id, a.slug, a.anchor_id, n.cached_path
+                 FROM analyses a
+                 JOIN legacy_input_moves m ON m.analysis_id = a.id
+                 JOIN anchors n ON n.id = a.anchor_id
+                 WHERE a.project_id = ?1`,
+            )
+            .all(projectId);
+        return rows.map(legacyInputMoveFromRow);
     });
 }

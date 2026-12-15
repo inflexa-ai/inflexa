@@ -73,7 +73,7 @@ const EXPECTED_DEV_OFF: Record<string, string> = {
     "inflexa agent set": "auto(description,prompt,promptFile)+exact+workspace",
     "inflexa agent show": "auto(json)",
     "inflexa agent use": "auto()",
-    "inflexa analysis set-project": "approval",
+    "inflexa analysis set-project": "blocked",
     "inflexa auth login": "blocked",
     "inflexa auth logout": "approval",
     "inflexa auth whoami": "auto()",
@@ -87,9 +87,6 @@ const EXPECTED_DEV_OFF: Record<string, string> = {
     "inflexa geo download": "approval+transfer",
     "inflexa gui": "blocked",
     "inflexa help": "auto()",
-    "inflexa inputs add": "blocked",
-    "inflexa inputs ls": "auto(analysis)",
-    "inflexa inputs remove": "blocked",
     "inflexa ls": "auto(project)",
     "inflexa mcp add": "approval+exact",
     "inflexa mcp auth": "blocked",
@@ -115,7 +112,7 @@ const EXPECTED_DEV_OFF: Record<string, string> = {
     "inflexa refs list": "blocked",
     "inflexa refs path": "blocked",
     "inflexa refs verify": "blocked",
-    "inflexa relocate": "approval",
+    "inflexa relocate": "blocked",
     "inflexa repair": "approval",
     "inflexa resume": "blocked",
     "inflexa sandbox pull": "approval",
@@ -134,6 +131,9 @@ const EXPECTED_DEV_OFF: Record<string, string> = {
     "inflexa skill ls": "auto(json)",
     "inflexa skill rm": "approval",
     "inflexa skill show": "auto(json)",
+    "inflexa source add": "blocked",
+    "inflexa source ls": "auto(project,json)",
+    "inflexa source rm": "blocked",
     "inflexa status": "approval",
     "inflexa store add": "approval+own",
     "inflexa store cancel": "approval",
@@ -157,11 +157,10 @@ const EXPECTED_DEV_OFF: Record<string, string> = {
 };
 
 // The full surface (dev channel ON) — the release table plus the dev-only entry points. `chat` is a
-// blocked TUI launcher; `profile`/`run` stay approval.
+// blocked TUI launcher; `run` stays approval.
 const EXPECTED_DEV_ON: Record<string, string> = {
     ...EXPECTED_DEV_OFF,
     "inflexa chat": "blocked",
-    "inflexa profile": "approval",
     "inflexa run": "approval",
 };
 
@@ -210,9 +209,6 @@ const EXPECTED_KINDS: Record<string, string> = {
     "inflexa geo download": "instance",
     "inflexa gui": "instance",
     "inflexa help": "standalone",
-    "inflexa inputs add": "instance",
-    "inflexa inputs ls": "instance",
-    "inflexa inputs remove": "instance",
     "inflexa ls": "instance",
     "inflexa mcp add": "instance",
     "inflexa mcp auth": "instance",
@@ -227,7 +223,6 @@ const EXPECTED_KINDS: Record<string, string> = {
     "inflexa mcp search": "instance",
     "inflexa new": "instance",
     "inflexa open": "instance",
-    "inflexa profile": "instance",
     "inflexa project ls": "instance",
     "inflexa project new": "instance",
     "inflexa prov export": "instance",
@@ -259,6 +254,9 @@ const EXPECTED_KINDS: Record<string, string> = {
     "inflexa skill ls": "instance",
     "inflexa skill rm": "instance",
     "inflexa skill show": "instance",
+    "inflexa source add": "instance",
+    "inflexa source ls": "instance",
+    "inflexa source rm": "instance",
     "inflexa template export": "instance",
     "inflexa template import": "instance",
     "inflexa template ls": "instance",

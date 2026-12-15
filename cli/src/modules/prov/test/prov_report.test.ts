@@ -6,8 +6,8 @@ import { randomUUIDv7 } from "bun";
 import { ProvDocument } from "@inflexa-ai/tsprov";
 import { z } from "zod";
 
-import { freshDb } from "../../../test_support/db.ts";
-import { insertAnchor, insertAnalysis } from "../../../db/primary_mutation.ts";
+import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
+import { insertAnchor } from "../../../db/primary_mutation.ts";
 import { getAnalysisIntegrity, getAnalysisProvenance } from "../../../db/primary_query.ts";
 import { Bus } from "../../../lib/bus.ts";
 import { unknownRecordSchema } from "../../../lib/json_record.ts";
@@ -34,7 +34,7 @@ const analysis: Analysis = {
     name: asStr256("My Analysis"),
     slug: "my-analysis",
     anchorId: "anchor1",
-    projectId: null,
+    projectId: "p1",
 };
 
 // The agent performs every report act, so the system actor stamps them all, with the model that
@@ -107,7 +107,7 @@ describe("report provenance recorder (report bus members → kernel dispatch →
         initProvenanceRecording(); // idempotent: subscribes once across the whole test run
 
         insertAnchor({ id: "anchor1", createdAt: 1, updatedAt: 1, cachedPath: "/tmp/x", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
-        insertAnalysis(analysis)._unsafeUnwrap();
+        insertTestAnalysis(analysis);
     });
 
     afterEach(() => {

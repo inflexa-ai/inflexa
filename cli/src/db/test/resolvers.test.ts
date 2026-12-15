@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test } from "bun:test";
+import { randomUUIDv7 } from "bun";
 
 import { freshDb } from "../../test_support/db.ts";
 import { createProject, insertAnalysis, insertAnchor } from "../primary_mutation.ts";
@@ -16,17 +17,20 @@ function anchor(id: string): Anchor {
 }
 
 // Seed an analysis with a caller-chosen id (insertAnalysis takes a fully-formed row), so the
-// id-first ordering can be exercised deterministically. Requires its anchor to exist (FK).
+// id-first ordering can be exercised deterministically. Requires its anchor to exist (FK), and it joins
+// the project of that folder, which the first analysis of the folder makes.
 function seedAnalysis(id: string, name: string, slug: string, anchorId: string): void {
-    insertAnalysis({
-        id,
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-        name: asStr256(name),
-        slug,
-        anchorId,
-        projectId: null,
-    })._unsafeUnwrap();
+    insertAnalysis(
+        {
+            id,
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+            name: asStr256(name),
+            slug,
+            anchorId,
+        },
+        { type: "folder", newProjectId: randomUUIDv7() },
+    )._unsafeUnwrap();
 }
 
 describe("findProjectByRef", () => {

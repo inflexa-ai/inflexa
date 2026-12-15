@@ -4,9 +4,9 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
 import { echartHtml, materializeTarget } from "../artifact_open.ts";
-import { insertAnalysis, insertAnchor } from "../../../db/primary_mutation.ts";
+import { insertAnchor } from "../../../db/primary_mutation.ts";
 import { asStr256 } from "../../../lib/types.ts";
-import { freshDb } from "../../../test_support/db.ts";
+import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { writeMarker } from "../../anchor/marker.ts";
 import { invalidateWorkspaceRoot, workspaceRootForAnalysisId } from "../../analysis/output.ts";
 import type { OpenTarget } from "../../../types/session.ts";
@@ -56,7 +56,7 @@ describe("materializeTarget — the workspace presentations directory", () => {
         const home = tmp();
         (await writeMarker(home, "A1"))._unsafeUnwrap();
         insertAnchor({ id: "A1", createdAt: 1, updatedAt: 1, cachedPath: home, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
-        insertAnalysis({ id: analysisId, createdAt: 1, updatedAt: 1, name: asStr256("A"), slug, anchorId: "A1", projectId: null })._unsafeUnwrap();
+        insertTestAnalysis({ id: analysisId, createdAt: 1, updatedAt: 1, name: asStr256("A"), slug, anchorId: "A1", projectId: "p1" });
         const root = (await workspaceRootForAnalysisId(analysisId))._unsafeUnwrap();
         mkdirSync(root, { recursive: true });
         return root;

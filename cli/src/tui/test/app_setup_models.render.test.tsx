@@ -23,7 +23,7 @@ const analysis: Analysis = {
     name: asStr256("setup-models-test"),
     slug: "setup-models-test",
     anchorId: "anchor-setup-models",
-    projectId: null,
+    projectId: "p1",
 };
 
 const choiceBody = z.object({ model: z.string().nullable(), effort: z.enum(AGENT_EFFORTS) });

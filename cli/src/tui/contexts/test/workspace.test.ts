@@ -19,7 +19,7 @@ const VIEW_A: AnalysisView = {
     name: "Alpha",
     slug: "alpha",
     anchorId: "anchor-a",
-    projectId: null,
+    projectId: "p1",
 };
 const VIEW_B: AnalysisView = { ...VIEW_A, id: "b1", name: "Bravo", slug: "bravo", anchorId: "anchor-b", projectId: "p1" };
 const A = toAnalysis(VIEW_A);
@@ -31,15 +31,16 @@ const PROJECT: ProjectView = {
     name: "Liver",
     description: null,
     tags: [],
+    anchorId: null,
 };
 
 function initFor(analysis: Analysis): WorkspaceInit {
     return { analysis, sessionId: "s1", workingDir: "/dir1", openDialog: () => {}, closeDialog: () => {}, quit: async () => {} };
 }
 
-/** The body of `GET {A}` for `view`, with its project and its input count. */
-function detail(view: AnalysisView, project: ProjectView | null, inputCount: number): AnalysisDetail {
-    return { ...view, project, anchor: null, outputDir: null, inputCount, busy: [] };
+/** The body of `GET {A}` for `view`, with its project and its source count. */
+function detail(view: AnalysisView, project: ProjectView, sourceCount: number): AnalysisDetail {
+    return { ...view, project, anchor: null, outputDir: null, sourceCount, busy: [] };
 }
 
 /** Fakes plus recorders: each scope read parks until the test settles it. */
@@ -80,13 +81,13 @@ describe("openSession — analysis swap", () => {
     test("refreshScope reads the open analysis again, as after an input change", async () => {
         const t = makeOpts();
         const ws = createWorkspace(initFor(A), t.opts);
-        await t.settle("a1", detail(VIEW_A, null, 1));
+        await t.settle("a1", detail(VIEW_A, PROJECT, 1));
 
         void ws.refreshScope();
-        await t.settle("a1", detail(VIEW_A, null, 2));
+        await t.settle("a1", detail(VIEW_A, PROJECT, 2));
 
         expect(t.reads).toEqual(["a1", "a1"]);
-        expect(ws.inputCount).toBe(2);
+        expect(ws.sourceCount).toBe(2);
     });
 
     test("only an open of an analysis records a sighting of its folder: a read again does not", () => {
@@ -103,10 +104,10 @@ describe("openSession — analysis swap", () => {
     test("refreshScope takes the name that a different client gave the analysis", async () => {
         const t = makeOpts();
         const ws = createWorkspace(initFor(A), t.opts);
-        await t.settle("a1", detail(VIEW_A, null, 1));
+        await t.settle("a1", detail(VIEW_A, PROJECT, 1));
 
         void ws.refreshScope();
-        await t.settle("a1", detail({ ...VIEW_A, name: "Alpha renamed", slug: "alpha-renamed", updatedAt: "2026-10-03T00:00:00.000Z" }, null, 1));
+        await t.settle("a1", detail({ ...VIEW_A, name: "Alpha renamed", slug: "alpha-renamed", updatedAt: "2026-10-03T00:00:00.000Z" }, PROJECT, 1));
 
         expect(ws.analysis?.name).toBe(asStr256("Alpha renamed"));
         expect(ws.analysis?.slug).toBe("alpha-renamed");
@@ -115,11 +116,11 @@ describe("openSession — analysis swap", () => {
     test("a read changes the fields of the analysis in place, thus an effect keyed on the object does not run again", async () => {
         const t = makeOpts();
         const ws = createWorkspace(initFor(A), t.opts);
-        await t.settle("a1", detail(VIEW_A, null, 1));
+        await t.settle("a1", detail(VIEW_A, PROJECT, 1));
         const before = ws.analysis;
 
         void ws.refreshScope();
-        await t.settle("a1", detail({ ...VIEW_A, name: "Alpha renamed" }, null, 1));
+        await t.settle("a1", detail({ ...VIEW_A, name: "Alpha renamed" }, PROJECT, 1));
 
         expect(ws.analysis?.name).toBe(asStr256("Alpha renamed"));
         expect(ws.analysis).toBe(before);
@@ -136,10 +137,10 @@ describe("openSession — analysis swap", () => {
         expect(ws.sessionId).toBe("s2");
         expect(ws.workingDir).toBe("/dir2");
         expect(ws.project).toBeNull();
-        expect(ws.inputCount).toBeNull();
+        expect(ws.sourceCount).toBeNull();
         await t.settle("b1", detail(VIEW_B, PROJECT, 3));
         expect(ws.project?.name).toBe("Liver");
-        expect(ws.inputCount).toBe(3);
+        expect(ws.sourceCount).toBe(3);
     });
 
     test("same-analysis session swap: no explicit abort, session/dir updated in place, project read again", () => {
@@ -167,6 +168,6 @@ describe("openSession — analysis swap", () => {
 
         expect(ws.analysis?.id).toBe("a1");
         expect(ws.project).toBeNull();
-        expect(ws.inputCount).toBeNull();
+        expect(ws.sourceCount).toBeNull();
     });
 });

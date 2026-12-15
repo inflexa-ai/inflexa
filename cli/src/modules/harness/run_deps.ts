@@ -11,7 +11,9 @@ import {
     type KnowledgeClient,
     type Logger,
     type Pool,
+    type ResolveProjectView,
     type ResolveWorkspaceRoot,
+    type ResourceCoordinates,
     type RunAuthorizer,
     type SandboxClient,
     type SandboxStepInput,
@@ -64,6 +66,8 @@ export type RunEngineComposition = {
     readonly workspaceFs: WorkspaceFilesystem;
     /** The workspace-root seam realization (analysis id → `<anchor>/.inflexa/analyses/<slug>`). */
     readonly resolveWorkspaceRoot: ResolveWorkspaceRoot;
+    /** The view port of the project (`project-view`), which the parent workflow reads for the project map of its steps. */
+    readonly resolveProjectView: ResolveProjectView;
     /** The conversation agent's backend — drives the chat agent and its sub-agents; not read by the run-engine bundles. */
     readonly conversation: AgentBackend;
     /** The sandbox agent's backend — drives step agents, data profile, run synthesis, and post-step metadata. */
@@ -94,11 +98,11 @@ export type RunEngineComposition = {
      */
     readonly refStorePath: string;
     /**
-     * Host path of the farm `inflexa.lock` of each analysis, resolved with the analysis id of the
+     * Host path of the farm `inflexa.lock` of each analysis, resolved with the resource of the
      * session. The tool re-reads the file per call, thus a farm that a link extended mid-session
      * answers the next call.
      */
-    readonly farmLockFile: (analysisId: string) => string;
+    readonly farmLockFile: (resource: ResourceCoordinates) => string;
     /**
      * Host path of the image inventory record at the store root, which the catalog build packs
      * beside the graph. Passed unconditionally, exactly as {@link RunEngineComposition.refStorePath}
@@ -210,6 +214,7 @@ export function buildExecuteAnalysisDeps(
         embedding: comp.embedding,
         sandboxStepCallable,
         resolveWorkspaceRoot: comp.resolveWorkspaceRoot,
+        resolveProjectView: comp.resolveProjectView,
         synthesisModel: comp.sandbox.model,
         runCharge: createNoopRunCharge(),
         runAuthorizer,

@@ -1,8 +1,12 @@
+import { randomUUIDv7 } from "bun";
 import type { Database } from "bun:sqlite";
 import { rmSync } from "node:fs";
 
 import { env } from "../lib/env.ts";
 import { closeDb, db } from "../db/primary.ts";
+import { attachSources, insertAnalysis } from "../db/primary_mutation.ts";
+import { findProjectByRef, getAnalysis } from "../db/primary_query.ts";
+import type { Analysis } from "../types/analysis.ts";
 import { assertTestSandbox } from "./sandbox.ts";
 
 /**
@@ -31,4 +35,27 @@ export function resetDb(): void {
 export function freshDb(): Database {
     resetDb();
     return db()._unsafeUnwrap();
+}
+
+/**
+ * Insert `analysis` for a test, in the folder project of its anchor: a new folder project with the id
+ * `analysis.projectId` when the folder has none. A test that makes a project first and passes its id joins that
+ * project. Gives the analysis as the database holds it: its project is the folder project when the folder had one.
+ */
+export function insertTestAnalysis(analysis: Analysis): Analysis {
+    const { projectId, ...rest } = analysis;
+    const named = findProjectByRef(projectId)._unsafeUnwrap()?.id === projectId;
+    const outcome = insertAnalysis(rest, named ? { type: "named", projectId } : { type: "folder", newProjectId: projectId })._unsafeUnwrap();
+    if (outcome?.type !== "inserted") throw new Error(`the test analysis ${analysis.id} was not inserted: ${JSON.stringify(outcome)}`);
+    return outcome.analysis;
+}
+
+/** Attach `path` as a source of the project of the analysis `analysisId`, for a test, and give the id of the source. */
+export function attachTestSource(analysisId: string, path: string, isDir: boolean): string {
+    const analysis = getAnalysis(analysisId)._unsafeUnwrap();
+    if (analysis === null) throw new Error(`no test analysis ${analysisId}`);
+    const outcome = attachSources(analysis.projectId, [{ id: randomUUIDv7(), path, isDir }])._unsafeUnwrap();
+    const source = outcome.type === "attached" ? outcome.sources[0] : undefined;
+    if (source === undefined) throw new Error(`the test source ${path} was not attached: ${JSON.stringify(outcome)}`);
+    return source.id;
 }

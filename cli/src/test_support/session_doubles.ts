@@ -80,7 +80,7 @@ export function sessionScopeDouble(analysis: Analysis | null, sessionId: string 
         workingDir: "/work",
         project: null,
         anchor: null,
-        inputCount: null,
+        sourceCount: null,
         openDialog: () => {
             dialogs += 1;
         },

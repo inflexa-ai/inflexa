@@ -223,6 +223,7 @@ function recordingSeams(calls: string[]): BootSeams {
                 observer: conversation.observer,
                 usageRecorder: deps.core.usageRecorder ?? createNoopUsageRecorder(),
                 askGateway,
+                resolveProjectView: deps.core.resolveProjectView,
             });
             lastChatTurns = chatTurns;
             return {
@@ -257,6 +258,7 @@ function recordingSeams(calls: string[]): BootSeams {
                             }),
                         sandboxStep: () => Promise.resolve({ status: "complete", durationMs: 0, finishReason: null, error: null }),
                         dataProfile: async () => {},
+                        sourceProfile: async () => {},
                         extractValues: () => Promise.resolve(ok({})),
                         deriveTableExec: () =>
                             Promise.resolve(
@@ -276,6 +278,12 @@ function recordingSeams(calls: string[]): BootSeams {
                     citationResolver: createCitationResolver(),
                     // The offline boot approves no plan, thus the stand-in refuses every thread.
                     approvePlan: () => errAsync({ type: "thread_not_found" }),
+                    // The offline boot profiles no source.
+                    triggerSourceProfile: () => errAsync({ kind: "launch_failed", cause: new Error("the offline boot profiles no source") }),
+                    removeSourceProfile: () => okAsync(undefined),
+                    reconcileSourceProfiles: () => okAsync([]),
+                    // The offline boot indexes no file, thus no row moves.
+                    moveFileIndexToProject: () => okAsync(0),
                     // The offline boot opens no MCP connection, thus there is nothing to close.
                     closeMcpConnections: () => Promise.resolve(),
                     closeSignals: () => Promise.resolve(),
@@ -1309,7 +1317,7 @@ describe("bootHarnessRuntime — the usage-recorder seam", () => {
             recordKey: `boot-probe-${randomUUIDv7()}`,
             agentId: "tui-chat",
             callPath: ["tui-chat"],
-            scope: { kind: "analysis", analysisId: "ana-boot-probe", threadId: "thr-boot-probe" },
+            scope: { kind: "analysis", analysisId: "ana-boot-probe", projectId: "p-test", threadId: "thr-boot-probe" },
             usage: { inputTokens: 1, outputTokens: 1 },
         };
     }

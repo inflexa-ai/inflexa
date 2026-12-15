@@ -45,6 +45,8 @@ import {
     type WorkSurface,
     type RunLauncher,
     type ThreadAgentResolver,
+    type ResolveProjectView,
+    type ResourceCoordinates,
 } from "@inflexa-ai/harness";
 
 import { ensureRuntime, readConfig, resolveRefsDir, type RefsDirError } from "../../lib/config.ts";
@@ -66,6 +68,7 @@ import { withinDeadline } from "../../lib/timer.ts";
 import { notifyProfileSettledActivity } from "../analysis/activity.ts";
 import { workspaceRootForAnalysisId } from "../analysis/output.ts";
 import { analysisFarmPath, linkPackagesIntoFarm, resolveAnalysisFarm } from "../libs/composition.ts";
+import { describeViewRefusal, projectViewOf } from "../project/project.ts";
 import { readPoolInventorySections } from "../libs/packages.ts";
 import { classifyPoolMiss } from "../libs/store_flight.ts";
 import { resolveEmbedder, type EmbeddingResolveError } from "../embedding/resolve.ts";
@@ -95,7 +98,7 @@ import type { ContentError } from "./content_extract.ts";
 import { createEphemeralEyes } from "./eyes.ts";
 import { createRunInflexaTool } from "./inflexa_tool.ts";
 import { createLaunchDirTool } from "./launch_dir_tool.ts";
-import { createManageInputsTool } from "./inputs_tool.ts";
+import { createManageSourcesTool } from "./sources_tool.ts";
 import { createProvenanceSeam, createSwappableSandboxEmitters, installProvenanceSeam } from "./prov_bridge.ts";
 import { buildExecuteAnalysisDeps, buildSandboxStepDeps, type RunEngineComposition, type AgentBackend } from "./run_deps.ts";
 import { createUsageRecorder } from "./usage_recorder.ts";
@@ -386,7 +389,7 @@ async function probeEmbeddingProvider(provider: EmbeddingProvider): Promise<Resu
     // a session.
     const probeSession: AgentSession = {
         identity: { user: "local" },
-        scope: { kind: "analysis", analysisId: "embedding-boot-probe" },
+        scope: { kind: "analysis", analysisId: "embedding-boot-probe", projectId: "embedding-probe" },
         provenance: { agentId: "embedding-boot-probe", callPath: ["embedding-boot-probe"] },
         auth: makeLocalAuth(),
     };
@@ -815,6 +818,23 @@ export function buildAuthInjectingFetch(source: CredentialSource, underlying: In
 }
 
 /**
+ * The id of the package farm of a resource: the analysis id, or `source-{id}` for a source (`source-dev-{id}` in the
+ * dev channel). The channels share the package store, and each channel runs its own profile of a source.
+ */
+export function farmIdOf(resource: ResourceCoordinates): string {
+    switch (resource.resourceType) {
+        case "analysis":
+            return resource.resourceId;
+        case "source":
+            return `${env.isDevelopment ? "source-dev" : "source"}-${resource.resourceId}`;
+        default: {
+            const exhaustive: never = resource.resourceType;
+            throw new Error(`unhandled resource type: ${String(exhaustive)}`);
+        }
+    }
+}
+
+/**
  * The page-asset lookup of the report preview, bound over the materialized assets directory.
  *
  * A compiled binary carries no `node_modules` tree, thus the module resolution that the preview tool does
@@ -1004,9 +1024,9 @@ async function bootHarnessRuntimeOnce(
 
     // The `inflexa.lock` of the farm of each analysis — the inventory of what a sandbox
     // of that analysis can import. One runtime serves each analysis of the machine, thus
-    // the harness resolves the path with the analysis id of each session. The tool
+    // the harness resolves the path with the resource of each session. The tool
     // re-reads the file per call, so a farm that grows mid-session reaches the next call.
-    const farmLockFile = (id: string): string => join(analysisFarmPath(env.packageStoreDir, id), "inflexa.lock");
+    const farmLockFile = (resource: ResourceCoordinates): string => join(analysisFarmPath(env.packageStoreDir, farmIdOf(resource)), "inflexa.lock");
 
     // The image inventory record the catalog build packs at the store root, beside the graph.
     // The path is static, thus the boot stats nothing: the tool re-reads the file per call, so a
@@ -1057,6 +1077,17 @@ async function bootHarnessRuntimeOnce(
                 (e) => {
                     throw new Error(e.type === "workspace_unavailable" ? e.message : `workspace root for ${analysisId}: ${e.type}`);
                 },
+            );
+        // The view port (project-view): SQLite only, and a rejection for each refusal, because the harness fails the
+        // read or the sandbox that asked, and never falls back to a wider view. The same sanctioned boundary throw.
+        const resolveProjectView: ResolveProjectView = (session, ask) =>
+            Promise.resolve(
+                projectViewOf(session, ask).match(
+                    (view) => view,
+                    (e) => {
+                        throw new Error(describeViewRefusal(e));
+                    },
+                ),
             );
 
         // Shared backends built ONCE so the profile workflow, the sandbox-step
@@ -1160,7 +1191,7 @@ async function bootHarnessRuntimeOnce(
             // analysis keeps the everything-available reach of the old images.
             farmSource: {
                 kind: "per-analysis",
-                resolve: (id) => resolveAnalysisFarm(env.packageStoreDir, id),
+                resolve: (resource) => resolveAnalysisFarm(env.packageStoreDir, farmIdOf(resource)),
             },
             // The published image owns the interpreters, conda, and Node. The declared
             // value keys the resolver env and the orient-core prompt text of the harness.
@@ -1173,7 +1204,6 @@ async function bootHarnessRuntimeOnce(
             // for the whole process lifetime and defeat that re-check.
             refStorePath: refsDir,
             resourceLimits: resourcePolicy.perStep,
-            resolveWorkspaceRoot,
             // The docker backend's diagnostics (lib-store degradation, recovery
             // adoption) are observable only through this seam — unset, they fall to
             // the harness's noop logger and vanish.
@@ -1183,7 +1213,7 @@ async function bootHarnessRuntimeOnce(
             executor: detected.executor,
             ...engineOptions,
         });
-        const workspaceFs = createWorkspaceFilesystem({ resolveWorkspaceRoot });
+        const workspaceFs = createWorkspaceFilesystem({ resolveWorkspaceRoot, resolveProjectView });
         // One authorizer instance, shared by the parent workflow's terminal revoke,
         // the run-trigger flow's async-edge authorize, AND the conversation agent's
         // execute_analysis tool (the local realization is stateless, so
@@ -1254,6 +1284,7 @@ async function bootHarnessRuntimeOnce(
             sandboxClient,
             workspaceFs,
             resolveWorkspaceRoot,
+            resolveProjectView,
             // Both user-facing agents carried on the one composition. The run-engine
             // bundles draw `sandbox`; `conversation` rides so boot has a single carrier for the
             // conversation assembly and the handle. Each carries its resolved model bare (the API
@@ -1325,7 +1356,7 @@ async function bootHarnessRuntimeOnce(
         const hostTools = [
             createRunInflexaTool(),
             createLaunchDirTool(),
-            createManageInputsTool(),
+            createManageSourcesTool(),
             ...(knowledge ? [createKnowledgeRecommendTool({ client: knowledge })] : []),
         ];
         const conversation: ConversationAssemblyDeps = {
@@ -1381,9 +1412,9 @@ async function bootHarnessRuntimeOnce(
                 ),
             chrome: {},
             // Host-supplied conversation tools: drive the local `inflexa` CLI as a subprocess
-            // (run_inflexa), see candidate files in the launch folder (list_launch_dir), and add/remove
-            // this analysis's inputs in-process (manage_inputs) — the last must be in-process so it
-            // mutates under the chat's own lock and its provenance/parity events stay on this bus.
+            // (run_inflexa), see candidate files in the launch folder (list_launch_dir), and list or
+            // attach the sources of the project in-process (manage_sources), whose approval shows the
+            // real path and the copy warning.
             // `knowledge_recommend` rides the same host tools when the knowledge plane is bound, thus the
             // conversation agent can orient a method question before it plans, with no harness change.
             scriptRuntime: codemodeRuntime(),
@@ -1481,6 +1512,7 @@ async function bootHarnessRuntimeOnce(
             // The page-asset lookup rides on `core` for the same reason: one supply point for the whole
             // runtime. It is present in a release build only, where the extract above staged the bytes.
             core: {
+                resolveProjectView,
                 // Inflexa local has one library, thus each owner of the harness reads the same catalog.
                 catalogs: singleCatalog(catalog),
                 // A local install runs the MCP servers of its own person, thus a local (stdio) server is permitted.

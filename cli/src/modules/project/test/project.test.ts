@@ -1,9 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { randomUUIDv7 } from "bun";
 
 import { runCliAsync } from "../../../test_support/cli.ts";
-import { freshDb } from "../../../test_support/db.ts";
+import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { startTestServer, type TestServer } from "../../../test_support/server.ts";
+import { createProject, insertAnchor, updateAnalysisProject } from "../../../db/primary_mutation.ts";
 import { findProjectByRef } from "../../../db/primary_query.ts";
+import { asStr256 } from "../../../lib/types.ts";
+import { lockProjectOfAnalysis, lockProjects } from "../project.ts";
 
 // e2e: drive the real `inflexa` binary as a subprocess. The command is a client of the local server, thus
 // each test starts a server in this process (startTestServer) over the sandboxed DB that freshDb() lays
@@ -70,3 +74,70 @@ describe("the server check (e2e)", () => {
         server = startTestServer();
     });
 });
+
+describe("the lock of each project", () => {
+    beforeEach(() => {
+        freshDb();
+    });
+
+    test("a second holder of one project waits for the release", async () => {
+        const events: string[] = [];
+        const first = await lockProjects(["p1"]);
+        const second = lockProjects(["p1"]).then((release) => {
+            events.push("second");
+            release();
+        });
+        await Bun.sleep(5);
+        events.push("first releases");
+        first();
+        await second;
+        expect(events).toEqual(["first releases", "second"]);
+    });
+
+    test("two holders of the same two projects take them in the order of the ids, thus neither waits for the other", async () => {
+        const one = lockProjects(["p2", "p1"]);
+        const two = lockProjects(["p1", "p2"]);
+        (await one)();
+        (await two)();
+    });
+
+    test("a release frees each lock, and a second call of it does nothing", async () => {
+        const release = await lockProjects(["p1", "p2"]);
+        release();
+        release();
+        (await lockProjects(["p1"]))();
+        (await lockProjects(["p2"]))();
+    });
+
+    test("the lock of the project of an analysis reads the project again under the lock, and follows a move", async () => {
+        const target = createProject({ name: asStr256("target"), description: null, tags: [] })._unsafeUnwrap();
+        const analysis = insertTestAnalysis({
+            id: "a1",
+            createdAt: 1,
+            updatedAt: 1,
+            name: asStr256("A"),
+            slug: "a",
+            anchorId: anchorOf("/data/a"),
+            projectId: "source-project",
+        });
+        const moving = await lockProjects([analysis.projectId]);
+        const held = lockProjectOfAnalysis("a1");
+        // The holder of the old project moves the analysis, then releases: the waiter reads the new project and locks it.
+        updateAnalysisProject("a1", target.id)._unsafeUnwrap();
+        moving();
+        const result = (await held)._unsafeUnwrap();
+        expect(result?.projectId).toBe(target.id);
+        result?.release();
+    });
+
+    test("an analysis that is gone gives null", async () => {
+        expect((await lockProjectOfAnalysis("nope"))._unsafeUnwrap()).toBeNull();
+    });
+});
+
+/** An anchor row at `path`, for a test analysis. */
+function anchorOf(path: string): string {
+    const id = randomUUIDv7();
+    insertAnchor({ id, createdAt: 1, updatedAt: 1, cachedPath: path, markerWritten: false, lastSeen: 1 })._unsafeUnwrap();
+    return id;
+}

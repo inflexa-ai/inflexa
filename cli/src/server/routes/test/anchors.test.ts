@@ -7,12 +7,13 @@ import type { AnalysisPurgeOutcome, DbError as PgError } from "@inflexa-ai/harne
 
 import type { BusyReason } from "../../../api/analyses.ts";
 import type { ServerBootState } from "../../../api/server.ts";
-import { insertAnalysis, insertAnalysisInput, insertAnchor } from "../../../db/primary_mutation.ts";
-import { getAnchor, listAnalysesByAnchor, listAnalysisInputs } from "../../../db/primary_query.ts";
+import { insertAnchor } from "../../../db/primary_mutation.ts";
+import { getAnchor, listAnalysesByAnchor, listSourceRefsOfProject } from "../../../db/primary_query.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { readMarker, writeMarker } from "../../../modules/anchor/marker.ts";
-import { freshDb } from "../../../test_support/db.ts";
+import { attachTestSource, freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { hungMarker, releaseHungMarker } from "../../../test_support/hung_marker.ts";
+import { stringContaining } from "../../../test_support/matchers.ts";
 import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
 import { idleBoot } from "../../../test_support/server.ts";
 import type { ServerBoot } from "../../boot.ts";
@@ -67,15 +68,15 @@ function tmp(): string {
 function seedDead(id: string, analyses: string[] = []): void {
     insertAnchor({ id, createdAt: 1, updatedAt: 1, cachedPath: `/gone/${id}`, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
     for (const analysisId of analyses) {
-        insertAnalysis({
+        insertTestAnalysis({
             id: analysisId,
             createdAt: 1,
             updatedAt: 1,
             name: asStr256(analysisId),
             slug: analysisId,
             anchorId: id,
-            projectId: null,
-        })._unsafeUnwrap();
+            projectId: "p1",
+        });
     }
 }
 
@@ -176,7 +177,7 @@ describe("POST /api/v1/anchors/relocate", () => {
         const routes = anchorRoutes(idleBoot<Handle>(), opts().opts);
 
         const preview = await jsonBody(post(routes, "/relocate", { fromPath: "/old/place", toPath: target, dryRun: true }));
-        expect(preview).toEqual({ dryRun: true, relocated: [{ anchorId: "A1", before: "/old/place", after: target }], rawInputs: 0, markerMissing: true });
+        expect(preview).toEqual({ dryRun: true, relocated: [{ anchorId: "A1", before: "/old/place", after: target }], sources: 0, markerMissing: true });
         expect(getAnchor("A1")._unsafeUnwrap()?.cachedPath).toBe("/old/place");
 
         await post(routes, "/relocate", { fromPath: "/old/place", toPath: target });
@@ -188,20 +189,74 @@ describe("POST /api/v1/anchors/relocate", () => {
         expect(response.status).toBe(404);
     });
 
-    test("a prefix: each anchor under the tree, and the absolute inputs under it", async () => {
+    test("a prefix: each anchor under the tree, and each source under it (scenario: Batch rewrite a moved prefix)", async () => {
         insertAnchor({ id: "A1", createdAt: 1, updatedAt: 1, cachedPath: "/old/tree/a", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
         insertAnchor({ id: "A2", createdAt: 1, updatedAt: 1, cachedPath: "/elsewhere", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
-        insertAnalysis({ id: "X", createdAt: 1, updatedAt: 1, name: asStr256("x"), slug: "x", anchorId: "A2", projectId: null })._unsafeUnwrap();
-        insertAnalysisInput({ path: "/old/tree/raw.csv", isDir: false, analysisId: "X", anchorId: null })._unsafeUnwrap();
+        insertTestAnalysis({ id: "X", createdAt: 1, updatedAt: 1, name: asStr256("x"), slug: "x", anchorId: "A2", projectId: "p1" });
+        const sourceId = attachTestSource("X", "/old/tree/raw.csv", false);
         const routes = anchorRoutes(idleBoot<Handle>(), opts().opts);
 
         const preview = await jsonBody(post(routes, "/relocate", { from: "/old/tree", to: "/new/tree", dryRun: true }));
-        expect(preview).toHaveProperty("relocated", [{ anchorId: "A1", before: "/old/tree/a", after: "/new/tree/a" }]);
+        expect(preview).toMatchObject({ relocated: [{ anchorId: "A1", before: "/old/tree/a", after: "/new/tree/a" }], sources: 1 });
+        expect(listSourceRefsOfProject("p1", 10)._unsafeUnwrap()).toEqual([{ id: sourceId, path: "/old/tree/raw.csv", isDir: false }]);
 
         const applied = await jsonBody(post(routes, "/relocate", { from: "/old/tree", to: "/new/tree" }));
-        expect(applied).toHaveProperty("rawInputs", 1);
+        expect(applied).toHaveProperty("sources", 1);
         expect(getAnchor("A1")._unsafeUnwrap()?.cachedPath).toBe("/new/tree/a");
-        expect(listAnalysisInputs("X")._unsafeUnwrap()[0]?.path).toBe("/new/tree/raw.csv");
+        expect(listSourceRefsOfProject("p1", 10)._unsafeUnwrap()).toEqual([{ id: sourceId, path: "/new/tree/raw.csv", isDir: false }]);
+    });
+
+    test("a prefix with no anchor under it moves the sources under it (scenario: A relocate after a passive heal moves the sources)", async () => {
+        insertAnchor({ id: "A2", createdAt: 1, updatedAt: 1, cachedPath: "/archive/trial", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
+        insertTestAnalysis({ id: "X", createdAt: 1, updatedAt: 1, name: asStr256("x"), slug: "x", anchorId: "A2", projectId: "p1" });
+        attachTestSource("X", "/data/trial/counts", true);
+
+        const applied = await jsonBody(post(anchorRoutes(idleBoot<Handle>(), opts().opts), "/relocate", { from: "/data/trial", to: "/archive/trial" }));
+
+        expect(applied).toMatchObject({ relocated: [], sources: 1 });
+        expect(getAnchor("A2")._unsafeUnwrap()?.cachedPath).toBe("/archive/trial");
+        expect(
+            listSourceRefsOfProject("p1", 10)
+                ._unsafeUnwrap()
+                .map((source) => source.path),
+        ).toEqual(["/archive/trial/counts"]);
+    });
+
+    test("each form refuses the root folder before the dry run, and changes nothing (scenario: The root folder is refused as a prefix)", async () => {
+        insertAnchor({ id: "A1", createdAt: 1, updatedAt: 1, cachedPath: "/data", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
+        insertTestAnalysis({ id: "X", createdAt: 1, updatedAt: 1, name: asStr256("x"), slug: "x", anchorId: "A1", projectId: "p1" });
+        attachTestSource("X", "/data/counts", true);
+        const routes = anchorRoutes(idleBoot<Handle>(), opts().opts);
+
+        for (const body of [
+            { from: "/data", to: "/", dryRun: true },
+            { from: "/", to: "/data" },
+            { fromPath: "/data", toPath: "/" },
+        ]) {
+            const response = await post(routes, "/relocate", body);
+            expect(response.status).toBe(400);
+            expect(await errorBody(response)).toMatchObject({
+                error: "validation_error",
+                message: 'relocate cannot move "/" or move a folder to "/"; name the folder that moved',
+            });
+        }
+        expect(getAnchor("A1")._unsafeUnwrap()?.cachedPath).toBe("/data");
+        expect(
+            listSourceRefsOfProject("p1", 10)
+                ._unsafeUnwrap()
+                .map((source) => source.path),
+        ).toEqual(["/data/counts"]);
+    });
+
+    test("a prefix that is not canonical is refused with 400, and names the prefix", async () => {
+        const response = await post(anchorRoutes(idleBoot<Handle>(), opts().opts), "/relocate", { from: "/data/", to: "/archive" });
+        expect(response.status).toBe(400);
+        expect(await errorBody(response)).toMatchObject({ error: "validation_error", message: stringContaining("/data/") });
+    });
+
+    test("a prefix with no anchor and no source relocates nothing (scenario: Empty prefix set is a no-op)", async () => {
+        const preview = await jsonBody(post(anchorRoutes(idleBoot<Handle>(), opts().opts), "/relocate", { from: "/nothing", to: "/else", dryRun: true }));
+        expect(preview).toMatchObject({ relocated: [], sources: 0 });
     });
 });
 

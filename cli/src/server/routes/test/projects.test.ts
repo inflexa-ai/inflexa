@@ -1,11 +1,17 @@
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { randomUUIDv7 } from "bun";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { z } from "zod";
 
-import { insertAnalysis, insertAnchor } from "../../../db/primary_mutation.ts";
-import { getAnalysis } from "../../../db/primary_query.ts";
+import { db } from "../../../db/primary.ts";
+import { attachSources, insertAnchor } from "../../../db/primary_mutation.ts";
+import { getAnalysis, listSourceRefsOfProject } from "../../../db/primary_query.ts";
 import { asStr256 } from "../../../lib/types.ts";
-import { freshDb } from "../../../test_support/db.ts";
+import { createAnalysis } from "../../../modules/analysis/analysis.ts";
+import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
+import { awaitOk } from "../../../test_support/result.ts";
 import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
 import { MAX_BODY_BYTES } from "../../http.ts";
 import { projectRoutes } from "../projects.ts";
@@ -80,7 +86,7 @@ describe("GET /api/v1/projects", () => {
         const now = Date.now();
         const anchorId = randomUUIDv7();
         insertAnchor({ id: anchorId, createdAt: now, updatedAt: now, cachedPath: "/tmp/a", markerWritten: false, lastSeen: now })._unsafeUnwrap();
-        insertAnalysis({ id: randomUUIDv7(), createdAt: now, updatedAt: now, name: asStr256("a"), slug: "a", anchorId, projectId: third.id })._unsafeUnwrap();
+        insertTestAnalysis({ id: randomUUIDv7(), createdAt: now, updatedAt: now, name: asStr256("a"), slug: "a", anchorId, projectId: third.id });
 
         const first = projectPageBody.parse(await jsonBody(routes.request("/?perPage=2")));
         expect(first.projects.map((p) => [p.name, p.analysisCount])).toEqual([
@@ -102,7 +108,7 @@ describe("GET /api/v1/projects/:projectId", () => {
         const anchorId = randomUUIDv7();
         insertAnchor({ id: anchorId, createdAt: now, updatedAt: now, cachedPath: "/tmp/a", markerWritten: false, lastSeen: now })._unsafeUnwrap();
         for (const slug of ["a", "b"]) {
-            insertAnalysis({ id: randomUUIDv7(), createdAt: now, updatedAt: now, name: asStr256(slug), slug, anchorId, projectId: project.id })._unsafeUnwrap();
+            insertTestAnalysis({ id: randomUUIDv7(), createdAt: now, updatedAt: now, name: asStr256(slug), slug, anchorId, projectId: project.id });
         }
 
         const response = await routes.request(`/${project.id}`);
@@ -111,30 +117,102 @@ describe("GET /api/v1/projects/:projectId", () => {
         expect(await jsonBody(response)).toEqual({ ...project, analysisCount: 2 });
     });
 
-    test("404 `not_found` for an unknown id, and for a project name", async () => {
+    test("gives the project by its name too, and 404 `not_found` for an unknown reference", async () => {
         const project = projectBody.parse(await jsonBody(post({ name: "trial-42" })));
 
-        for (const ref of ["nope", project.name]) {
-            const response = await routes.request(`/${ref}`);
-            expect(response.status).toBe(404);
-            expect(await response.json()).toEqual({ error: "not_found", message: "Project not found." });
+        const byName = await routes.request(`/${project.name}`);
+        expect(byName.status).toBe(200);
+        expect(await jsonBody(byName)).toEqual({ ...project, analysisCount: 0 });
+
+        const response = await routes.request("/nope");
+        expect(response.status).toBe(404);
+        expect(await response.json()).toEqual({ error: "not_found", message: "Project not found." });
+    });
+});
+
+describe("GET /api/v1/projects/of-folder", () => {
+    let dir = "";
+    beforeEach(() => {
+        dir = realpathSync(mkdtempSync(join(tmpdir(), "inflexa-pof-")));
+    });
+    afterEach(() => {
+        rmSync(dir, { recursive: true, force: true });
+    });
+
+    test("gives the project of the nearest folder with a marker, also from a subfolder", async () => {
+        const created = await awaitOk(createAnalysis({ cwd: dir, name: asStr256("qc") }));
+        mkdirSync(join(dir, "raw", "lane1"), { recursive: true });
+
+        for (const path of [dir, join(dir, "raw", "lane1")]) {
+            const response = await routes.request(`/of-folder?path=${encodeURIComponent(path)}`);
+            expect(response.status).toBe(200);
+            expect(projectBody.parse(await jsonBody(response)).id).toBe(created.project.id);
+        }
+    });
+
+    test("404 `not_found` for a folder with no marker at or above it", async () => {
+        const response = await routes.request(`/of-folder?path=${encodeURIComponent(dir)}`);
+        expect(response.status).toBe(404);
+        expect(await errorBody(response)).toMatchObject({ error: "not_found", message: `No folder at or above ${dir} holds an Inflexa analysis.` });
+    });
+
+    test("400 `validation_error` for a path that is not absolute, or no path", async () => {
+        for (const query of ["?path=data", ""]) {
+            const response = await routes.request(`/of-folder${query}`);
+            expect(response.status).toBe(400);
+            expect((await errorBody(response)).error).toBe("validation_error");
         }
     });
 });
 
 describe("DELETE /api/v1/projects/:projectId", () => {
-    test("removes the project, keeps its analyses with no project, and 404 for an unknown id", async () => {
+    test("scenario: a project with two analyses gives 409 `conflict` with the count, and the project and its analyses stay", async () => {
         const project = projectBody.parse(await jsonBody(post({ name: "Liver" })));
         const now = Date.now();
         const anchorId = randomUUIDv7();
-        const analysisId = randomUUIDv7();
         insertAnchor({ id: anchorId, createdAt: now, updatedAt: now, cachedPath: "/tmp/a", markerWritten: false, lastSeen: now })._unsafeUnwrap();
-        insertAnalysis({ id: analysisId, createdAt: now, updatedAt: now, name: asStr256("a"), slug: "a", anchorId, projectId: project.id })._unsafeUnwrap();
+        const analysisIds = ["a", "b"].map((slug) => {
+            const id = randomUUIDv7();
+            insertTestAnalysis({ id, createdAt: now, updatedAt: now, name: asStr256(slug), slug, anchorId, projectId: project.id });
+            return id;
+        });
+
+        const response = await routes.request(`/${project.id}`, { method: "DELETE" });
+
+        expect(response.status).toBe(409);
+        expect(await errorBody(response)).toEqual({
+            error: "conflict",
+            message: "The project holds 2 analyses. Move or delete its analyses first.",
+            details: { analysisCount: 2 },
+        });
+        expect(projectBody.parse(await jsonBody(routes.request(`/${project.id}`))).id).toBe(project.id);
+        expect(analysisIds.map((id) => getAnalysis(id)._unsafeUnwrap()?.projectId)).toEqual([project.id, project.id]);
+    });
+
+    test("scenario: an empty project goes with its source, a source of another project stays, and 404 after", async () => {
+        const project = projectBody.parse(await jsonBody(post({ name: "Liver" })));
+        const other = projectBody.parse(await jsonBody(post({ name: "Kidney" })));
+        const own = { id: randomUUIDv7(), path: "/data/liver/counts", isDir: true };
+        const shared = { id: randomUUIDv7(), path: "/data/shared/ref", isDir: true };
+        attachSources(project.id, [own, shared])._unsafeUnwrap();
+        attachSources(other.id, [shared])._unsafeUnwrap();
 
         const deleted = await routes.request(`/${project.id}`, { method: "DELETE" });
+
         expect(deleted.status).toBe(200);
         expect(await deleted.json()).toEqual({ deleted: true });
-        expect(getAnalysis(analysisId)._unsafeUnwrap()?.projectId).toBeNull();
+        expect(
+            listSourceRefsOfProject(other.id, 10)
+                ._unsafeUnwrap()
+                .map((source) => source.path),
+        ).toEqual([shared.path]);
+        expect(
+            db()
+                ._unsafeUnwrap()
+                .query<{ path: string }, []>("SELECT path FROM sources ORDER BY path")
+                .all()
+                .map((row) => row.path),
+        ).toEqual([shared.path]);
 
         const again = await routes.request(`/${project.id}`, { method: "DELETE" });
         expect(again.status).toBe(404);

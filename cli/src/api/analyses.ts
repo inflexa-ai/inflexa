@@ -1,8 +1,8 @@
 import type { DataProfileLifecycleStatus } from "@inflexa-ai/harness/contracts/index.js";
 
 import type { ListEnvelope } from "./common.ts";
-import type { FileKind } from "./fs.ts";
 import type { ProjectView } from "./projects.ts";
+import type { AttachedSourceView } from "./sources.ts";
 import type { RunStatus } from "./runs.ts";
 import type { UsageTotals } from "./usage.ts";
 
@@ -15,7 +15,7 @@ export type AnalysisView = {
     /** Unique within the anchor. It keys the workspace folder `<anchor>/.inflexa/analyses/<slug>`. */
     slug: string;
     anchorId: string;
-    projectId: string | null;
+    projectId: string;
 };
 
 /** The order of `GET /api/v1/analyses`: `activity` is the time of the newest activity, `created` is the creation time. Both are newest first. */
@@ -54,7 +54,7 @@ export type AnalysisSummary = AnalysisView & {
     anchorPath: string | null;
     /** Absent when the ledger read failed: a list with no figures is better than no list. */
     usage?: UsageTotals;
-    /** The time of the newest activity: a row change, a turn, an applied ask answer, an input change, a run start or end, or a profile settle. */
+    /** The time of the newest activity: a row change, a turn, an applied ask answer, a run start or end, or a profile settle. */
     lastActivityAt: string;
     /** `true` when the cached anchor path exists on disk at the request. */
     folderPresent: boolean;
@@ -85,27 +85,21 @@ export type AnchorView = {
 /**
  * Why the workspace folder of an analysis must not move or be retired now:
  *
- * - `chat_turn` — a chat turn of the analysis runs or waits in a pause.
- * - `data_profile` — a data profile of the analysis is queued or runs.
- * - `run` — a run of the analysis has a live durable workflow.
+ * - `chat_turn` — a chat turn of the analysis, or of an analysis of its project for a delete, runs or waits in a pause.
+ * - `run` — a run has a live durable workflow.
  * - `run_state_unreadable` — the run ledger or the workflow status cannot be read, thus the folder cannot be shown idle.
- * - `profile_state_unreadable` — the data profile ledger cannot be read, thus the folder cannot be shown idle.
  */
-export type BusyReason = "chat_turn" | "data_profile" | "run" | "run_state_unreadable" | "profile_state_unreadable";
+export type BusyReason = "chat_turn" | "run" | "run_state_unreadable";
 
 /** The end of a sentence that starts "Cannot X while …", for each {@link BusyReason}. */
 export function describeBusyReason(reason: BusyReason): string {
     switch (reason) {
         case "chat_turn":
             return "a chat turn is running or paused";
-        case "data_profile":
-            return "a data profile is running";
         case "run":
             return "a run is in flight";
         case "run_state_unreadable":
             return "the run ledger is unreadable, so the workspace cannot be confirmed idle";
-        case "profile_state_unreadable":
-            return "the data profile ledger is unreadable, so the workspace cannot be confirmed idle";
         default: {
             const exhaustive: never = reason;
             throw new Error(`unhandled busy reason: ${JSON.stringify(exhaustive)}`);
@@ -115,12 +109,13 @@ export function describeBusyReason(reason: BusyReason): string {
 
 /** One analysis with its scope: the body of `GET {A}`, `POST /api/v1/analyses`, and `PATCH {A}`. */
 export type AnalysisDetail = AnalysisView & {
-    project: ProjectView | null;
+    project: ProjectView;
     /** `null` when the anchor row is gone. */
     anchor: AnchorView | null;
     /** The workspace folder `<anchor>/.inflexa/analyses/<slug>`. `null` when the anchor folder cannot be located or is not writable. */
     outputDir: string | null;
-    inputCount: number;
+    /** The count of the sources of the project of the analysis. */
+    sourceCount: number;
     /** Empty when the workspace folder can move. */
     busy: BusyReason[];
 };
@@ -130,30 +125,34 @@ export type CreateAnalysisRequest = {
     name: string;
     /** The absolute path of the folder that becomes the anchor of the analysis. It must be writable. */
     folder: string;
-    /** A project by id or by name. */
+    /** A project by id or by name. Absent: the project of the folder, else a new project of the folder. */
     project?: string;
-    /** Absolute paths of the first inputs. */
-    inputs?: string[];
+    /** Absolute paths that become sources of the project. */
+    sources?: string[];
 };
 
 /** The body of a `POST /api/v1/analyses` response (201). */
 export type CreateAnalysisResponse = AnalysisDetail & {
-    /** Present when staging will copy a first input: a hardlink from its volume into the analysis folder failed. */
+    /** `true` when the creation made the project of the analysis: the folder had no project. */
+    projectCreated: boolean;
+    /** The sources that the creation attached to the project, with their real paths. */
+    sources: AttachedSourceView[];
+    /** Present when staging will copy a new source, because the sources dir cannot clone it. */
     copyWarning?: string;
 };
 
-/** The body of `PATCH {A}`. A rename gives 409 `busy` while work holds the workspace folder. */
+/**
+ * The body of `PATCH {A}`. A rename changes only the name. A change of the project gives 409 `busy` while the
+ * analysis has work, and 409 `other_file_system` when the project holds an analysis on another file system.
+ */
 export type UpdateAnalysisRequest = {
     name?: string;
-    /** A project by id or by name, or `null` to clear the project. */
-    project?: string | null;
+    /** A project by id or by name. */
+    project?: string;
 };
 
 /** The body of a `PATCH {A}` response. */
-export type UpdateAnalysisResponse = AnalysisDetail & {
-    /** Set when a rename could not move the workspace folder. The row has the new name, and the folder stays at `subdir` under the anchor. */
-    workspaceNotMoved?: { subdir: string };
-};
+export type UpdateAnalysisResponse = AnalysisDetail;
 
 /** What `DELETE {A}` does with the workspace folder: `keep` moves it to `.inflexa/analyses_archived/`, `delete` removes it. */
 export type WorkspaceDisposalMode = "keep" | "delete";
@@ -229,59 +228,15 @@ export type OutputDirView = {
     path: string;
 };
 
-/** An input of an analysis. */
-export type InputView = {
-    /** The stored reference: relative to `anchorId` when it is set, else absolute. */
-    path: string;
-    isDir: boolean;
-    /** The tracked folder that holds the input, or `null` for an input outside each tracked folder. */
-    anchorId: string | null;
-    /** The canonical absolute path. `null` when the anchor folder of the input cannot be located. */
-    absolutePath: string | null;
-    /** The byte size of the file. `null` for a folder, for an input with no absolute path, and for a path that cannot be read. */
-    size: number | null;
-    /** The kind of the name of the stored path, from the one extension map. `null` for a folder and for an extension that the map does not name. */
-    kind: FileKind | null;
-};
-
-/** The body of `GET {A}/inputs`. */
-export type InputList = ListEnvelope<"inputs", InputView>;
-
-/**
- * The body of `PUT {A}/inputs`, `POST {A}/inputs`, and `POST {A}/inputs/remove`. Each path of an add or of a
- * replacement is absolute. A path of a removal is absolute, or the stored `path` of an input.
- */
-export type InputPathsRequest = {
-    paths: string[];
-};
-
-/**
- * The body of an input change response. The server starts a new data profile after a change.
- *
- * A replacement keeps each input whose anchor folder cannot be located: the client could not show it, thus
- * the set that the client sent cannot hold it.
- */
-export type InputsChange = {
-    added: InputView[];
-    removed: InputView[];
-    /** The paths of a removal that match no input. */
-    notInputs: string[];
-    /** Present when staging will copy an added input: a hardlink from its volume into the analysis folder failed. */
-    copyWarning?: string;
-};
-
-/** The body of `POST /api/v1/analyses/link-probe`: the folder that will hold a new analysis, and its first inputs. */
-export type LinkProbeRequest = {
+/** The body of `POST /api/v1/analyses/clone-probe`: the folder that will hold a new analysis, and the paths of its first sources. */
+export type CloneProbeRequest = {
     /** The absolute path of the folder that becomes the anchor of the analysis. */
     folder: string;
-    /** Absolute paths of the inputs. */
+    /** Absolute paths of the sources. */
     paths: string[];
 };
 
-/**
- * The body of `POST /api/v1/analyses/link-probe` and `POST {A}/inputs/link-probe`. `copyWarning` is present when a
- * real hardlink from the volume of an input into the analysis folder failed, thus staging will copy its files.
- */
-export type LinkProbeResult = {
+/** The body of a clone probe response. `copyWarning` is present when staging will copy a source, because the sources dir cannot clone it. */
+export type CloneProbeResult = {
     copyWarning: string | null;
 };

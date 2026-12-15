@@ -148,7 +148,7 @@ function joinOwnVersionValues(root: Command, argv: readonly string[]): string[] 
  */
 /** The groups of the root help, in the order of the help, with the top-level commands of each. A test fails for a command in no group. */
 const HELP_GROUPS: readonly (readonly [heading: string, commands: readonly string[]])[] = [
-    ["Analyses:", ["new", "ls", "resume", "open", "status", "usage", "inputs", "profile", "run", "chat", "analysis", "project"]],
+    ["Analyses:", ["new", "ls", "resume", "open", "status", "usage", "source", "run", "chat", "analysis", "project"]],
     ["Agents:", ["agent", "skill", "template", "connector", "credential", "mcp"]],
     ["Data:", ["geo", "refs"]],
     ["Provenance:", ["prov", "repair", "relocate", "prune"]],
@@ -220,8 +220,8 @@ export function buildProgram(): Command {
             .command("new")
             .description("Create an analysis anchored at the current directory and open its chat")
             .argument("[name]", "Analysis name (prompted when omitted)")
-            .argument("[paths...]", "Input files or folders to attach to the analysis")
-            .option("--project <name>", "Group the analysis under a project"),
+            .argument("[paths...]", "Files or folders to attach as sources of the project")
+            .option("--project <name>", "Make the analysis in this project, not in the project of the folder"),
         "instance",
         // A TUI launcher that creates the analysis during target resolution (before its first
         // frame), so it must be refused before any state exists — hence blocked, not prompted.
@@ -269,7 +269,7 @@ export function buildProgram(): Command {
     registerAction(
         cli
             .command("open")
-            .description("Open an analysis's workspace (inputs, run artifacts, reports, provenance) in the file browser")
+            .description("Show an analysis's workspace (run artifacts, reports, provenance) in the file browser, and list the sources of its project")
             .argument("<idOrName>", "Analysis whose workspace to open, by id or name"),
         "instance",
         { kind: "approval" },
@@ -378,54 +378,58 @@ export function buildProgram(): Command {
         },
     );
 
-    const inputs = cli.command("inputs").description("Manage an analysis's input files (add, remove, list)");
+    const source = cli.command("source").description("Manage the sources of a project: the folders and files that its analyses read");
 
-    // Read-only listing of the current registered inputs. `--analysis` only selects WHICH analysis to
-    // list, so it leaves the command read-only and is safe-listed.
+    // Read-only listing of the sources. `--project` only selects WHICH project to list, and `--json` only shapes the
+    // output, so both leave the command read-only and are safe-listed.
     registerAction(
-        inputs.command("ls").description("List the analysis's current inputs").option("--analysis <id|name>", "Operate on a specific analysis"),
+        source
+            .command("ls")
+            .description("List the sources of the project, the newest attach first")
+            .option("--project <id|name>", "The project (default: the project of the nearest folder with an analysis)")
+            .option("--json", "Print the list as JSON"),
         "instance",
-        { kind: "auto", safeFlags: ["analysis"] },
-        async (options: { analysis?: string }) => {
-            const { inputsLs } = await import("../client/commands/analyses.ts");
-            await inputsLs({ analysis: options.analysis });
+        { kind: "auto", safeFlags: ["project", "json"] },
+        async (options: { project?: string; json?: boolean }) => {
+            const { sourceLs } = await import("../client/commands/sources.ts");
+            await sourceLs(options);
         },
     );
 
-    // `blocked` for the agent, not `approval`: during a chat the agent changes the inputs with its
-    // `manage_inputs` tool, which records them in the provenance of the turn. This subcommand is the
-    // terminal (human) surface, a client of the same server.
+    // `blocked` for the agent, not `approval`: during a chat the agent attaches with its `manage_sources` tool,
+    // whose approval shows the real path and the copy warning. This subcommand is the terminal surface of a person.
     registerAction(
-        inputs
+        source
             .command("add")
-            .description("Add files or folders as inputs to the analysis")
-            .argument("<paths...>", "Files or folders to add as inputs")
-            .option("--analysis <id|name>", "Operate on a specific analysis"),
+            .description("Attach folders or files to the project as sources")
+            .argument("<paths...>", "Folders or files to attach")
+            .option("--project <id|name>", "The project (default: the project of the nearest folder with an analysis)"),
         "instance",
         {
             kind: "blocked",
-            reason: "`inflexa inputs add` is the terminal surface for a human. During a chat, add inputs with the `manage_inputs` tool instead.",
+            reason: "`inflexa source add` is the terminal surface for a person. During a chat, attach a source with the `manage_sources` tool instead.",
         },
-        async (paths: string[], options: { analysis?: string }) => {
-            const { inputsAdd } = await import("../client/commands/analyses.ts");
-            await inputsAdd({ analysis: options.analysis }, paths);
+        async (paths: string[], options: { project?: string }) => {
+            const { sourceAdd } = await import("../client/commands/sources.ts");
+            await sourceAdd(paths, options);
         },
     );
 
+    // `blocked`: a detach changes what each analysis of the project reads, thus only a person detaches.
     registerAction(
-        inputs
-            .command("remove")
-            .description("Remove inputs from the analysis")
-            .argument("<paths...>", "Input paths to remove")
-            .option("--analysis <id|name>", "Operate on a specific analysis"),
+        source
+            .command("rm")
+            .description("Detach a source from the project")
+            .argument("<path>", "The source to detach: its stored path, or a path that resolves to it")
+            .option("--project <id|name>", "The project (default: the project of the nearest folder with an analysis)"),
         "instance",
         {
             kind: "blocked",
-            reason: "`inflexa inputs remove` is the terminal surface for a human. During a chat, remove inputs with the `manage_inputs` tool instead.",
+            reason: "`inflexa source rm` detaches a source from each analysis of the project. Only the user detaches a source. Ask the user to run it themselves.",
         },
-        async (paths: string[], options: { analysis?: string }) => {
-            const { inputsRemove } = await import("../client/commands/analyses.ts");
-            await inputsRemove({ analysis: options.analysis }, paths);
+        async (path: string, options: { project?: string }) => {
+            const { sourceRm } = await import("../client/commands/sources.ts");
+            await sourceRm(path, options);
         },
     );
 
@@ -443,25 +447,7 @@ export function buildProgram(): Command {
             return resolveSingleAnalysisOrFail({ analysis: ref }, emptyHint, { touch: false });
         }
 
-        // The deliberate harness entry point: stages files and boots the embedded
-        // runtime, which no passive flow may do (no-litter policy).
-        registerAction(
-            cli
-                .command("profile")
-                .description("Stage the analysis's inputs and run a data profile in the harness sandbox")
-                .option("--analysis <id|name>", "Operate on a specific analysis")
-                .option("--status", "Show the profile run state instead of starting a run"),
-            "instance",
-            { kind: "approval" },
-            async (options: { analysis?: string; status?: boolean }) => {
-                const { profileRun, profileStatus } = await import("../client/commands/runs.ts");
-                const analysis = await devAnalysis(options.analysis, "No analysis here. Run `inflexa` to start one, add inputs, then profile.");
-                if (options.status) await profileStatus(analysis);
-                else await profileRun(analysis);
-            },
-        );
-
-        // The other deliberate harness entry point: launches a full `executeAnalysis` run
+        // The deliberate harness entry point: launches a full `executeAnalysis` run
         // from a validated plan file (boots the embedded runtime — no passive flow may).
         registerAction(
             cli
@@ -475,7 +461,7 @@ export function buildProgram(): Command {
             async (analysis: string | undefined, options: { plan?: string; status?: boolean }) => {
                 if (options.status) {
                     const { runStatus } = await import("../client/commands/runs.ts");
-                    await runStatus(await devAnalysis(analysis, "No analysis here. Run `inflexa` to start one, add inputs, then `inflexa run`."));
+                    await runStatus(await devAnalysis(analysis, "No analysis here. Run `inflexa` to start one, add a source, then `inflexa run`."));
                     return;
                 }
                 // oxlint-disable-next-line no-restricted-imports -- the registration gate is the one sanctioned crossing into dev/ (dev-commands spec), and `devCommandsEnabled()` keeps the lazy import out of a release build
@@ -619,21 +605,26 @@ export function buildProgram(): Command {
     registerAction(
         analysisCmd
             .command("set-project")
-            .description("Attach, move, or clear an analysis's project grouping (omit project to clear)")
+            .description("Move an analysis into another project")
             .argument("<analysis>", "Analysis to move, by id or name")
-            .argument("[project]", "Target project, by id or name (omit to clear the grouping)"),
+            .argument("<project>", "Target project, by id or name"),
         "instance",
-        { kind: "approval" },
-        async (analysisRef: string, projectRef: string | undefined) => {
+        {
+            kind: "blocked",
+            reason:
+                "`inflexa analysis set-project` changes the project of an analysis, and with it the sources and the sibling analyses that it reads. " +
+                "Only the user moves an analysis. Ask the user to run it themselves.",
+        },
+        async (analysisRef: string, projectRef: string) => {
             const { analysisSetProject } = await import("../client/commands/analyses.ts");
-            await analysisSetProject(analysisRef, projectRef ?? null);
+            await analysisSetProject(analysisRef, projectRef);
         },
     );
 
     // Real git-style nested subcommands — the reason for moving off cac, which could
     // not match a two-word command like `project new` (it compares only the first
     // positional token to a command name).
-    const project = cli.command("project").description("Manage projects (optional grouping of analyses)");
+    const project = cli.command("project").description("Manage projects: each analysis belongs to one project, and reads its sources");
 
     registerAction(
         project
@@ -1330,7 +1321,12 @@ export function buildProgram(): Command {
             .option("--from <prefix>", "Path prefix to rewrite from (bulk mode)")
             .option("--to <prefix>", "Path prefix to rewrite to (bulk mode)"),
         "instance",
-        { kind: "approval" },
+        {
+            kind: "blocked",
+            reason:
+                "`inflexa relocate` rewrites the paths of the sources under a moved folder, and with them what each analysis of their projects reads. " +
+                "Only the user relocates a folder. Ask the user to run it themselves.",
+        },
         async (fromPath: string | undefined, toPath: string | undefined, options: { from?: string; to?: string }) => {
             const { anchorRelocate } = await import("../client/commands/anchors.ts");
             await anchorRelocate({ fromPath, toPath, from: options.from, to: options.to });
@@ -1367,10 +1363,10 @@ export function buildProgram(): Command {
     );
 
     // GEO datasets → the analysis's folder. `download`, not `add`: it fetches a Series host-side and
-    // stops, so naming it `add` would promise the one thing it does not do and collide with `inputs add`,
-    // which is how files become inputs. It writes files, so it is approval-gated; it records no input
-    // rows, emits no provenance, and boots no runtime, so it never contends for the analysis lock.
-    // Enrolment stays the user's separate, explicit step (`manage_inputs` in chat, `inputs add` here).
+    // stops, so naming it `add` would promise the one thing it does not do and collide with `source add`,
+    // which is how files become sources. It writes files, so it is approval-gated; it attaches no source,
+    // emits no provenance, and boots no runtime, so it never contends for the analysis lock.
+    // The attach stays the user's separate, explicit step (`manage_sources` in chat, `source add` here).
     const geo = cli.command("geo").description("Work with NCBI GEO gene-expression datasets");
     registerAction(
         geo

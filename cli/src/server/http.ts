@@ -1,3 +1,5 @@
+import { isAbsolute } from "node:path";
+
 import type { Context, Env, MiddlewareHandler } from "hono";
 import { err, ok, type Result } from "neverthrow";
 import { z, type ZodType } from "zod";
@@ -110,6 +112,12 @@ export function internalError(c: Context, cause: unknown, action: string): Respo
 
 /** The byte limit of a JSON body that {@link readBody} reads, for a route that states no limit of its own. */
 export const MAX_BODY_BYTES = 1024 * 1024;
+
+/** The body limit of a route that carries a list of source paths (local-server, "A JSON body has a byte limit"). */
+export const SOURCE_PATHS_BODY_MAX_BYTES = 16 * MAX_BODY_BYTES;
+
+/** A path of a request body. The client resolves a relative path against its own folder, never the server. */
+export const absolutePath = z.string().refine((path) => isAbsolute(path), "The path must be absolute.");
 
 /** Options of {@link readBody}. */
 export type ReadBodyOpts = {

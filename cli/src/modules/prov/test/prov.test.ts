@@ -7,9 +7,9 @@ import { z } from "zod";
 
 import { env } from "../../../lib/env.ts";
 
-import { freshDb } from "../../../test_support/db.ts";
+import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { db } from "../../../db/primary.ts";
-import { insertAnchor, insertAnalysis } from "../../../db/primary_mutation.ts";
+import { insertAnchor } from "../../../db/primary_mutation.ts";
 import { getAnalysisProvenance } from "../../../db/primary_query.ts";
 import { Bus } from "../../../lib/bus.ts";
 import { unknownRecordSchema } from "../../../lib/json_record.ts";
@@ -71,7 +71,7 @@ const analysis: Analysis = {
     name: asStr256("My Analysis"),
     slug: "my-analysis",
     anchorId: "anchor1",
-    projectId: null,
+    projectId: "p1",
 };
 
 // `id` = the email the cli keys user agents by (the kernel derives the QName from `id`).
@@ -688,7 +688,7 @@ describe("provenance recorder (bus → in-memory doc → column)", () => {
         resetSigningForTests(join(tmpDir, "prov_key.json"));
 
         insertAnchor({ id: "anchor1", createdAt: 1, updatedAt: 1, cachedPath: "/tmp/x", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
-        insertAnalysis(analysis)._unsafeUnwrap();
+        insertTestAnalysis(analysis);
 
         expect(getAnalysisProvenance("a1")._unsafeUnwrap()).toBeNull();
 
@@ -728,7 +728,7 @@ describe("provenance recorder (bus → in-memory doc → column)", () => {
         resetSigningForTests(join(tmpDir, "prov_key.json"));
 
         insertAnchor({ id: "anchor1", createdAt: 1, updatedAt: 1, cachedPath: "/tmp/x", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
-        insertAnalysis(analysis)._unsafeUnwrap();
+        insertTestAnalysis(analysis);
 
         Bus.emit("inflexa", { type: "prov.analysis_created", analysisId: "a1", actor: system });
         await flushProvenanceAsync();
@@ -765,7 +765,7 @@ describe("provenance recorder (bus → in-memory doc → column)", () => {
         resetSigningForTests(join(tmpDir, "prov_key.json"));
 
         insertAnchor({ id: "anchor1", createdAt: 1, updatedAt: 1, cachedPath: "/tmp/x", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
-        insertAnalysis(analysis)._unsafeUnwrap();
+        insertTestAnalysis(analysis);
 
         Bus.emit("inflexa", { type: "prov.analysis_created", analysisId: "a1", actor: system });
         await flushProvenanceAsync();
@@ -802,7 +802,7 @@ describe("provenance recorder (bus → in-memory doc → column)", () => {
         resetSigningForTests(join(tmpDir, "prov_key.json"));
 
         insertAnchor({ id: "anchor1", createdAt: 1, updatedAt: 1, cachedPath: "/tmp/x", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
-        insertAnalysis(analysis)._unsafeUnwrap();
+        insertTestAnalysis(analysis);
 
         // First flush: creation event.
         Bus.emit("inflexa", { type: "prov.analysis_created", analysisId: "a1", actor: system });
@@ -868,7 +868,7 @@ describe("export attestation (writeAttestation via the full export path)", () =>
         resetSigningForTests(join(tmpDir, "prov_key.json"));
 
         insertAnchor({ id: "anchor1", createdAt: 1, updatedAt: 1, cachedPath: "/tmp/x", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
-        insertAnalysis(analysis)._unsafeUnwrap();
+        insertTestAnalysis(analysis);
 
         Bus.emit("inflexa", { type: "prov.analysis_created", analysisId: "a1", actor: system });
         await flushProvenanceAsync();
@@ -934,7 +934,7 @@ describe("verifyProvenance end-to-end (bus → flush → verify)", () => {
         resetSigningForTests(join(tmpDir, "prov_key.json"));
 
         insertAnchor({ id: "anchor1", createdAt: 1, updatedAt: 1, cachedPath: "/tmp/x", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
-        insertAnalysis(analysis)._unsafeUnwrap();
+        insertTestAnalysis(analysis);
 
         Bus.emit("inflexa", { type: "prov.analysis_created", analysisId: "a1", actor: system });
         await flushProvenanceAsync();
@@ -975,7 +975,7 @@ describe("provenance recorder handles execution events (bus → flush → signed
         resetSigningForTests(join(tmpDir, "prov_key.json"));
 
         insertAnchor({ id: "anchor1", createdAt: 1, updatedAt: 1, cachedPath: "/tmp/x", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
-        insertAnalysis(analysis)._unsafeUnwrap();
+        insertTestAnalysis(analysis);
 
         Bus.emit("inflexa", { type: "prov.analysis_created", analysisId: "a1", actor: system });
         Bus.emit("inflexa", { type: "prov.run_started", analysisId: "a1", actor: system, run: runRef });
@@ -1030,7 +1030,7 @@ describe("provenance recorder handles execution events (bus → flush → signed
         resetSigningForTests(join(tmpDir, "prov_key.json"));
 
         insertAnchor({ id: "anchor1", createdAt: 1, updatedAt: 1, cachedPath: "/tmp/x", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
-        insertAnalysis(analysis)._unsafeUnwrap();
+        insertTestAnalysis(analysis);
 
         // The run start reaches the recorder first, which is the order that a model clock would get wrong:
         // the approval is applied later, yet its payload time is before the start of the run.
@@ -1083,7 +1083,7 @@ describe("provenance recorder handles execution events (bus → flush → signed
         resetSigningForTests(join(tmpDir, "prov_key.json"));
 
         insertAnchor({ id: "anchor1", createdAt: 1, updatedAt: 1, cachedPath: "/tmp/x", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
-        insertAnalysis(analysis)._unsafeUnwrap();
+        insertTestAnalysis(analysis);
 
         Bus.emit("inflexa", { type: "prov.analysis_created", analysisId: "a1", actor: system });
         Bus.emit("inflexa", { type: "prov.run_started", analysisId: "a1", actor: system, run: runRef });
@@ -1181,7 +1181,7 @@ describe("provenance recorder handles execution events (bus → flush → signed
         resetSigningForTests(join(tmpDir, "prov_key.json"));
 
         insertAnchor({ id: "anchor1", createdAt: 1, updatedAt: 1, cachedPath: "/tmp/x", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
-        insertAnalysis(analysis)._unsafeUnwrap();
+        insertTestAnalysis(analysis);
 
         // Seed the stored column with a document a defect would produce: two same-QName run activities
         // whose start times DIFFER. Serialize RAW (no unify) so BOTH records survive into the bytes —
@@ -1225,7 +1225,7 @@ describe("provenance recorder handles execution events (bus → flush → signed
         resetSigningForTests(join(tmpDir, "prov_key.json"));
 
         insertAnchor({ id: "anchor1", createdAt: 1, updatedAt: 1, cachedPath: "/tmp/x", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
-        insertAnalysis(analysis)._unsafeUnwrap();
+        insertTestAnalysis(analysis);
 
         Bus.emit("inflexa", { type: "prov.run_started", analysisId: "a1", actor: system, run: runRef });
         // First terminal outcome: budget-canceled.
@@ -1270,13 +1270,13 @@ describe("resolveAnalysisForProv (ambiguity-aware analysis resolution)", () => {
     });
 
     function mkAnalysis(id: string, name: string, slug: string, createdAt: number): Analysis {
-        return { id, createdAt, updatedAt: createdAt, name: asStr256(name), slug, anchorId: "anchor1", projectId: null };
+        return { id, createdAt, updatedAt: createdAt, name: asStr256(name), slug, anchorId: "anchor1", projectId: "p1" };
     }
 
     test("three same-named analyses fail as ambiguous, carrying every candidate newest-first", () => {
-        insertAnalysis(mkAnalysis("id-1", "dup", "dup-1", 100))._unsafeUnwrap();
-        insertAnalysis(mkAnalysis("id-2", "dup", "dup-2", 200))._unsafeUnwrap();
-        insertAnalysis(mkAnalysis("id-3", "dup", "dup-3", 300))._unsafeUnwrap();
+        insertTestAnalysis(mkAnalysis("id-1", "dup", "dup-1", 100));
+        insertTestAnalysis(mkAnalysis("id-2", "dup", "dup-2", 200));
+        insertTestAnalysis(mkAnalysis("id-3", "dup", "dup-3", 300));
 
         const err = resolveAnalysisForProv("dup")._unsafeUnwrapErr();
         expect(err.type).toBe("ambiguous");
@@ -1288,8 +1288,8 @@ describe("resolveAnalysisForProv (ambiguity-aware analysis resolution)", () => {
 
     test("a candidate whose anchor row is gone still lists, with a null path", () => {
         insertAnchor({ id: "anchor2", createdAt: 1, updatedAt: 1, cachedPath: "/tmp/y", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
-        insertAnalysis(mkAnalysis("id-a", "dup", "dup-a", 100))._unsafeUnwrap();
-        insertAnalysis({ ...mkAnalysis("id-b", "dup", "dup-b", 200), anchorId: "anchor2" })._unsafeUnwrap();
+        insertTestAnalysis(mkAnalysis("id-a", "dup", "dup-a", 100));
+        insertTestAnalysis({ ...mkAnalysis("id-b", "dup", "dup-b", 200), anchorId: "anchor2" });
 
         // The user owns both the DB file and the folders, so a dangling anchor reference is a
         // legitimate state (e.g. an out-of-band restore); the FK pragma cannot see it happen, so
@@ -1310,15 +1310,15 @@ describe("resolveAnalysisForProv (ambiguity-aware analysis resolution)", () => {
     });
 
     test("an exact id resolves even when the ref is also another analysis's name", () => {
-        insertAnalysis(mkAnalysis("shared", "Base", "base", 100))._unsafeUnwrap();
-        insertAnalysis(mkAnalysis("id-9", "shared", "shared-name", 200))._unsafeUnwrap();
+        insertTestAnalysis(mkAnalysis("shared", "Base", "base", 100));
+        insertTestAnalysis(mkAnalysis("id-9", "shared", "shared-name", 200));
 
         // Two rows match ("shared" hits one id and one name) — the id row sorts first and wins.
         expect(resolveAnalysisForProv("shared")._unsafeUnwrap().id).toBe("shared");
     });
 
     test("a unique name resolves with no ambiguity failure", () => {
-        insertAnalysis(mkAnalysis("id-solo", "solo", "solo", 100))._unsafeUnwrap();
+        insertTestAnalysis(mkAnalysis("id-solo", "solo", "solo", 100));
         expect(resolveAnalysisForProv("solo")._unsafeUnwrap().id).toBe("id-solo");
     });
 });

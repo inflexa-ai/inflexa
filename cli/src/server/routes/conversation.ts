@@ -74,6 +74,7 @@ import {
 import { readCredentialVerdict, type CredentialStateError, type CredentialVerdict } from "../../modules/infra/credential_state.ts";
 import { MODEL_API_KEY_VAR, providerKindForSlug } from "../../modules/infra/setup.ts";
 import { startPendingFlushChild } from "../../modules/libs/store.ts";
+import { lockProjectOfAnalysis } from "../../modules/project/project.ts";
 import type { ServerBoot } from "../boot.ts";
 import { listLiveTurns, type LiveTurn } from "../durable_work.ts";
 import {
@@ -647,6 +648,14 @@ async function openChatTurn<R extends Pick<ConversationRuntime, "chatTurns">>(
     if (newTurnsRefused())
         return apiError(c, "draining", "The Inflexa server is stopping and starts no new chat turn. Send the message again after it starts again.");
     const releaseOpening = holdOpening();
+    // The lock of the project holds until the turn opened or ended (project-view): a move of the analysis cannot pass
+    // between the read of its project and the start of the work.
+    const held = await lockProjectOfAnalysis(analysisId);
+    if (held.isErr() || held.value === null) {
+        releaseOpening();
+        return held.isErr() ? internalError(c, held.error, "lock the project of the analysis") : apiError(c, "not_found", "Analysis not found.");
+    }
+    const { release: releaseProject, projectId } = held.value;
     const runtime = c.get("runtime");
     const controller = new AbortController();
     let markOpened: (turnId: string) => void = () => undefined;
@@ -657,7 +666,7 @@ async function openChatTurn<R extends Pick<ConversationRuntime, "chatTurns">>(
     const settled = opts
         .runTurn({
             chatTurns: runtime.chatTurns,
-            session: buildChatSession(analysisId, threadId),
+            session: buildChatSession(analysisId, projectId, threadId),
             signal: controller.signal,
             analysisId,
             threadId,
@@ -673,6 +682,7 @@ async function openChatTurn<R extends Pick<ConversationRuntime, "chatTurns">>(
         .catch((cause: unknown): TurnOutcome => ({ kind: "failed", opened: false, reason: describeCause(cause) }));
 
     const early = await Promise.race([opened, settled]);
+    releaseProject();
     if (typeof early !== "string") {
         releaseOpening();
         if (early.kind !== "queued") return refusalOf(c, early);

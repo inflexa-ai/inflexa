@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test";
+import { insertTestAnalysis } from "../../test_support/db.ts";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 
 import { runCliAsync } from "../../test_support/cli.ts";
 import { cliServerScope } from "../../test_support/server.ts";
-import { createProject, insertAnalysis, insertAnchor } from "../../db/primary_mutation.ts";
+import { createProject, insertAnchor } from "../../db/primary_mutation.ts";
 import { asStr256 } from "../../lib/types.ts";
 
 const e2e = cliServerScope();
@@ -17,15 +18,15 @@ function tmp(): string {
 // process, which reads the sandboxed database that the seed wrote; the child opens no database.
 function seedAnalysis(): void {
     insertAnchor({ id: "anc1", createdAt: 1, updatedAt: 1, cachedPath: "/home/proj", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
-    insertAnalysis({
+    insertTestAnalysis({
         id: "ana1",
         createdAt: Date.now(),
         updatedAt: Date.now(),
         name: asStr256("My Analysis"),
         slug: "my-analysis",
         anchorId: "anc1",
-        projectId: null,
-    })._unsafeUnwrap();
+        projectId: "p1",
+    });
 }
 
 describe("read commands (e2e)", () => {

@@ -1,9 +1,12 @@
+import { isAbsolute } from "node:path";
+
 import { Hono } from "hono";
 import { z } from "zod";
 
 import type { DeleteProjectResponse, ProjectSummary, ProjectView } from "../../api/projects.ts";
 import { createProject, deleteProject } from "../../db/primary_mutation.ts";
-import { getProjectWithCount, listProjectPage } from "../../db/primary_query.ts";
+import { getProjectOfAnchor, getProjectWithCount, listProjectPage } from "../../db/primary_query.ts";
+import { findMarkerUpwards } from "../../modules/anchor/marker.ts";
 import { str256 } from "../../lib/types.ts";
 import type { Project } from "../../types/project.ts";
 import { apiError, internalError, listEnvelope, parsePage, readBody, type ServerEnv } from "../http.ts";
@@ -35,6 +38,22 @@ export function projectRoutes(): Hono<ServerEnv> {
         );
     });
 
+    // The project of the nearest folder at or above `path` that has a marker: the default project of a command of the
+    // sources. A read: it records no sighting and heals nothing.
+    routes.get("/of-folder", async (c) => {
+        const path = c.req.query("path");
+        if (path === undefined || !isAbsolute(path)) {
+            return apiError(c, "validation_error", "`path` must be an absolute path.", { fieldErrors: { path: ["The path must be absolute."] } });
+        }
+        const found = await findMarkerUpwards(path);
+        if (found.isErr()) return internalError(c, found.error, "read the marker of the folder");
+        if (found.value === null) return apiError(c, "not_found", `No folder at or above ${path} holds an Inflexa analysis.`);
+        const project = getProjectOfAnchor(found.value.marker.anchorId);
+        if (project.isErr()) return internalError(c, project.error, "read the project of the folder");
+        if (project.value === null) return apiError(c, "not_found", `The folder ${found.value.dir} has no project.`);
+        return c.json(toProjectView(project.value) satisfies ProjectView);
+    });
+
     routes.get("/:projectId", (c) =>
         getProjectWithCount(c.req.param("projectId")).match(
             (found) =>
@@ -63,13 +82,24 @@ export function projectRoutes(): Hono<ServerEnv> {
         );
     });
 
-    // The analyses of the project stay. Each one loses its project, in the same transaction as the delete.
+    // The foreign key of `analyses.project_id` refuses the delete of a project with an analysis, in the delete
+    // statement itself. The count is read after the refusal, for the message only.
     routes.delete("/:projectId", (c) => {
         const projectId = c.req.param("projectId");
-        return deleteProject(projectId).match(
-            (changed) => (changed === 0 ? apiError(c, "not_found", "Project not found.") : c.json({ deleted: true } satisfies DeleteProjectResponse)),
-            (e) => internalError(c, e, "delete a project"),
+        const deleted = deleteProject(projectId);
+        if (deleted.isOk()) {
+            // TODO(extend): clean up the roots, the records, and the farms of `deletedSourceIds` in the queue of each
+            // source, when the pass of the sources lands (task 3.7). No pass stages a source yet, thus none exists.
+            return deleted.value.deleted === 0 ? apiError(c, "not_found", "Project not found.") : c.json({ deleted: true } satisfies DeleteProjectResponse);
+        }
+        if (deleted.error.type !== "project_not_empty") return internalError(c, deleted.error, "delete a project");
+        const count = getProjectWithCount(projectId).match(
+            (found) => found?.analysisCount ?? 0,
+            () => 0,
         );
+        return apiError(c, "conflict", `The project holds ${count === 1 ? "1 analysis" : `${count} analyses`}. Move or delete its analyses first.`, {
+            analysisCount: count,
+        });
     });
 
     return routes;
@@ -84,5 +114,6 @@ export function toProjectView(project: Project): ProjectView {
         name: project.name,
         description: project.description,
         tags: project.tags,
+        anchorId: project.anchorId,
     };
 }

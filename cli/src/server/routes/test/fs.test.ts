@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { randomUUIDv7 } from "bun";
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { homedir, tmpdir, userInfo } from "node:os";
@@ -9,16 +10,9 @@ import { err, errAsync, ok, okAsync } from "neverthrow";
 import { z } from "zod";
 
 import type { ApiError } from "../../../api/common.ts";
-import {
-    addPin,
-    deleteAnalysis,
-    insertAnalysis,
-    insertAnalysisInput,
-    insertAnchor,
-    recordAnalysisActivity,
-    recordRecentFile,
-} from "../../../db/primary_mutation.ts";
+import { addPin, deleteAnalysis, insertAnchor, recordAnalysisActivity, recordRecentFile } from "../../../db/primary_mutation.ts";
 import { db } from "../../../db/primary.ts";
+import { getAnalysis } from "../../../db/primary_query.ts";
 import { entryDetails } from "../../../lib/folder_listing.ts";
 import { subsequenceScore } from "../../../lib/fuzzy.ts";
 import type { LockOutcome } from "../../../lib/lock.ts";
@@ -27,7 +21,7 @@ import { invalidateWorkspaceRoot, workspaceRootForAnalysisId } from "../../../mo
 import { writeMarker } from "../../../modules/anchor/marker.ts";
 import { DEFAULT_SEARCH_LIMITS, spawnWalkChildWith, type SearchIndexCache, type SearchLimits, type WalkSpawner } from "../../../modules/fs/search_index.ts";
 import { readFolderEntries } from "../../../modules/fs/walk_child.ts";
-import { freshDb } from "../../../test_support/db.ts";
+import { attachTestSource, freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
 import { SPEC_FILE_TYPES } from "../../../test_support/file_types.ts";
 import { idleBoot } from "../../../test_support/server.ts";
@@ -52,7 +46,7 @@ const entryBody = z.looseObject({
     mode: maybe,
     modifiedAt: z.string().nullish(),
     itemCount: maybe,
-    isInput: maybe,
+    isSource: maybe,
     origin: maybe,
 });
 const folderListBody = z.looseObject({ entries: z.array(entryBody), folder: z.looseObject({ path: z.string(), readable: maybe }), total: z.number() });
@@ -61,7 +55,7 @@ const pinBody = z.looseObject({ id: z.string(), path: z.string() });
 const pinListBody = z.looseObject({ pins: z.array(pinBody) });
 const recentsBody = z.looseObject({ entries: z.array(entryBody) });
 const placeItemBody = z.union([
-    z.looseObject({ kind: z.literal("inputs"), label: z.string(), count: z.number(), entries: z.array(entryBody) }),
+    z.looseObject({ kind: z.literal("sources"), label: z.string(), count: z.number(), entries: z.array(entryBody) }),
     z.looseObject({
         kind: z.enum(["workspace", "run", "step", "home", "desktop", "documents", "downloads", "analysis", "drive", "pin"]),
         label: z.string(),
@@ -164,7 +158,7 @@ describe("the analysis guard of the fs routes", () => {
     beforeEach(() => {
         freshDb();
         insertAnchor({ id: "A1", createdAt: 1, updatedAt: 1, cachedPath: root, markerWritten: false, lastSeen: 1 })._unsafeUnwrap();
-        insertAnalysis({ id: "a1", createdAt: 1, updatedAt: 1, name: asStr256("Study"), slug: "study", anchorId: "A1", projectId: null })._unsafeUnwrap();
+        insertTestAnalysis({ id: "a1", createdAt: 1, updatedAt: 1, name: asStr256("Study"), slug: "study", anchorId: "A1", projectId: "p1" });
         acquired = [];
         outcome = { acquired: true };
         guarded = fsRoutes(idleBoot(), {
@@ -302,7 +296,7 @@ describe("GET /api/v1/fs/list", () => {
             writable: null,
             hidden: false,
             itemCount: null,
-            isInput: false,
+            isSource: false,
             origin: null,
         });
     });
@@ -462,7 +456,7 @@ describe("GET /api/v1/fs/list", () => {
         for (const entry of body.entries) {
             expect(Object.keys(entry).sort()).toEqual([
                 "hidden",
-                "isInput",
+                "isSource",
                 "itemCount",
                 "kind",
                 "language",
@@ -528,7 +522,7 @@ describe("GET /api/v1/fs/list namePrefix", () => {
     });
 });
 
-describe("GET /api/v1/fs/list isInput and origin", () => {
+describe("GET /api/v1/fs/list isSource and origin", () => {
     const identity = { version: "0.0.0-test", apiVersion: 1, startedAt: "2026-10-02T00:00:00.000Z" } as const;
     const runtime = { pool: standInPool };
     const readyBoot: ServerBoot<PoolRuntime> = {
@@ -574,7 +568,7 @@ describe("GET /api/v1/fs/list isInput and origin", () => {
         outside = realpathSync(mkdtempSync(join(tmpdir(), "inflexa-fs-outside-")));
         (await writeMarker(home, "A1"))._unsafeUnwrap();
         insertAnchor({ id: "A1", createdAt: 1, updatedAt: 1, cachedPath: home, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
-        insertAnalysis({ id: "a1", createdAt: 1, updatedAt: 1, name: asStr256("Study"), slug: "study", anchorId: "A1", projectId: null })._unsafeUnwrap();
+        insertTestAnalysis({ id: "a1", createdAt: 1, updatedAt: 1, name: asStr256("Study"), slug: "study", anchorId: "A1", projectId: "p1" });
         workspace = (await workspaceRootForAnalysisId("a1"))._unsafeUnwrap();
     });
 
@@ -584,8 +578,8 @@ describe("GET /api/v1/fs/list isInput and origin", () => {
         rmSync(outside, { recursive: true, force: true });
     });
 
-    function declareInput(path: string, isDir: boolean): void {
-        insertAnalysisInput({ path, isDir, analysisId: "a1", anchorId: null })._unsafeUnwrap();
+    function declareSource(path: string, isDir: boolean): void {
+        attachTestSource("a1", path, isDir);
     }
 
     function seedOutput(): string {
@@ -596,85 +590,58 @@ describe("GET /api/v1/fs/list isInput and origin", () => {
         return output;
     }
 
-    test("gives isInput false and origin null for each entry without an analysis id", async () => {
+    test("gives isSource false and origin null for each entry without an analysis id (scenario: No analysis)", async () => {
         const output = seedOutput();
-        declareInput(output, true);
+        declareSource(output, true);
         rows = [{ path: "runs/r1/s1/output/de.csv", runId: "r1", stepId: "s1" }];
         const body = await listAs(readyBoot, output, "");
-        expect(body.entries.map((e) => [e.name, e.isInput, e.origin])).toEqual([
+        expect(body.entries.map((e) => [e.name, e.isSource, e.origin])).toEqual([
             ["de.csv", false, null],
             ["other.csv", false, null],
         ]);
         expect(calls).toEqual([]);
     });
 
-    test("marks an entry that is a declared input folder, with a boundary-safe test", async () => {
+    test("marks an entry that is a folder source, with a boundary-safe test (scenario: A declared input folder)", async () => {
         mkdirSync(join(outside, "study"));
         mkdirSync(join(outside, "study-old"));
         writeFileSync(join(outside, "study", "counts.csv"), "x");
-        declareInput(join(outside, "study"), true);
+        declareSource(join(outside, "study"), true);
 
         const parent = await listAs(readyBoot, outside, "&analysisId=a1");
-        expect(parent.entries.map((e) => [e.name, e.isInput])).toEqual([
+        expect(parent.entries.map((e) => [e.name, e.isSource])).toEqual([
             ["study", true],
             ["study-old", false],
         ]);
         const inside = await listAs(readyBoot, join(outside, "study"), "&analysisId=a1");
-        expect(inside.entries.map((e) => [e.name, e.isInput])).toEqual([["counts.csv", true]]);
+        expect(inside.entries.map((e) => [e.name, e.isSource])).toEqual([["counts.csv", true]]);
     });
 
-    test("marks an entry that is a declared input file", async () => {
+    test("marks an entry that is a file source", async () => {
         writeFileSync(join(outside, "counts.csv"), "x");
         writeFileSync(join(outside, "other.csv"), "x");
-        declareInput(join(outside, "counts.csv"), false);
+        declareSource(join(outside, "counts.csv"), false);
         const body = await listAs(readyBoot, outside, "&analysisId=a1");
-        expect(body.entries.map((e) => [e.name, e.isInput])).toEqual([
+        expect(body.entries.map((e) => [e.name, e.isSource])).toEqual([
             ["counts.csv", true],
             ["other.csv", false],
         ]);
     });
 
-    test("marks only the path of a declared input file, and not a sibling or a path inside it", async () => {
+    test("marks only the path of a file source, and not a sibling or a path inside it", async () => {
         mkdirSync(join(outside, "sub"));
         writeFileSync(join(outside, "sub", "x.csv"), "x");
         writeFileSync(join(outside, "sub.bak"), "x");
-        // The row says file while the disk holds a folder: a file input never marks a path inside it.
-        declareInput(join(outside, "sub"), false);
+        // The row says file while the disk holds a folder: a file source never marks a path inside it.
+        declareSource(join(outside, "sub"), false);
 
         const parent = await listAs(readyBoot, outside, "&analysisId=a1");
-        expect(parent.entries.map((e) => [e.name, e.isInput])).toEqual([
+        expect(parent.entries.map((e) => [e.name, e.isSource])).toEqual([
             ["sub", true],
             ["sub.bak", false],
         ]);
         const inside = await listAs(readyBoot, join(outside, "sub"), "&analysisId=a1");
-        expect(inside.entries.map((e) => [e.name, e.isInput])).toEqual([["x.csv", false]]);
-    });
-
-    test("marks the entry of an input that is stored relative to its anchor", async () => {
-        mkdirSync(join(home, "data"));
-        writeFileSync(join(home, "data", "counts.csv"), "x");
-        writeFileSync(join(home, "data", "other.csv"), "x");
-        insertAnalysisInput({ path: "data/counts.csv", isDir: false, analysisId: "a1", anchorId: "A1" })._unsafeUnwrap();
-
-        const body = await listAs(readyBoot, join(home, "data"), "&analysisId=a1");
-        expect(body.entries.map((e) => [e.name, e.isInput])).toEqual([
-            ["counts.csv", true],
-            ["other.csv", false],
-        ]);
-    });
-
-    test("marks no entry for an input whose anchor folder cannot be located, and still marks the located inputs", async () => {
-        writeFileSync(join(outside, "lost.csv"), "x");
-        writeFileSync(join(outside, "kept.csv"), "x");
-        insertAnchor({ id: "A2", createdAt: 1, updatedAt: 1, cachedPath: join(outside, "gone"), markerWritten: false, lastSeen: 1 })._unsafeUnwrap();
-        insertAnalysisInput({ path: "lost.csv", isDir: false, analysisId: "a1", anchorId: "A2" })._unsafeUnwrap();
-        declareInput(join(outside, "kept.csv"), false);
-
-        const body = await listAs(readyBoot, outside, "&analysisId=a1");
-        expect(body.entries.map((e) => [e.name, e.isInput])).toEqual([
-            ["kept.csv", true],
-            ["lost.csv", false],
-        ]);
+        expect(inside.entries.map((e) => [e.name, e.isSource])).toEqual([["x.csv", false]]);
     });
 
     test("gives the kind and the item count of each entry with an analysis id as without one", async () => {
@@ -695,8 +662,8 @@ describe("GET /api/v1/fs/list isInput and origin", () => {
         expect(facts(without)).toEqual(facts(withAnalysis));
     });
 
-    test("500 `internal_error` when the read of the declared inputs fails, with no ledger read", async () => {
-        db()._unsafeUnwrap().run("ALTER TABLE analysis_inputs RENAME TO analysis_inputs_unreadable");
+    test("500 `internal_error` when the read of the sources of the project fails, with no ledger read", async () => {
+        db()._unsafeUnwrap().run("ALTER TABLE project_sources RENAME TO project_sources_unreadable");
         const response = await listWith(readyBoot).request(`/list?path=${encodeURIComponent(outside)}&analysisId=a1`);
         expect(response.status).toBe(500);
         expect(await errorBody(response)).toHaveProperty("error", "internal_error");
@@ -1235,7 +1202,7 @@ describe("GET /api/v1/fs/search", () => {
                 type: "file",
                 kind: "figure",
                 language: "text",
-                isInput: false,
+                isSource: false,
                 origin: null,
             },
             subpath: "figures",
@@ -1644,7 +1611,7 @@ describe("the pins of the picker", () => {
     test("a pin shows in each analysis", async () => {
         insertAnchor({ id: "A1", createdAt: 1, updatedAt: 1, cachedPath: root, markerWritten: false, lastSeen: 1 })._unsafeUnwrap();
         for (const id of ["a1", "a2"]) {
-            insertAnalysis({ id, createdAt: 1, updatedAt: 1, name: asStr256(id), slug: id, anchorId: "A1", projectId: null })._unsafeUnwrap();
+            insertTestAnalysis({ id, createdAt: 1, updatedAt: 1, name: asStr256(id), slug: id, anchorId: "A1", projectId: "p1" });
         }
         mkdirSync(join(root, "refs"));
         expect((await postPin({ path: join(root, "refs") }, "?analysisId=a1")).status).toBe(201);
@@ -1759,7 +1726,7 @@ describe("POST /api/v1/fs/folders", () => {
             link: null,
             hidden: false,
             itemCount: 0,
-            isInput: false,
+            isSource: false,
             origin: null,
         });
         expect(readdirSync(join(root, "results"))).toEqual([]);
@@ -1840,7 +1807,7 @@ describe("the recent files of the picker", () => {
         picker = fsRoutes(idleBoot(), { ...DEFAULT_FS_ROUTE_OPTS, acquireLock: (analysisId) => acquire(analysisId) });
         insertAnchor({ id: "A1", createdAt: 1, updatedAt: 1, cachedPath: root, markerWritten: false, lastSeen: 1 })._unsafeUnwrap();
         for (const id of ["a1", "a2"]) {
-            insertAnalysis({ id, createdAt: 1, updatedAt: 1, name: asStr256(id), slug: id, anchorId: "A1", projectId: null })._unsafeUnwrap();
+            insertTestAnalysis({ id, createdAt: 1, updatedAt: 1, name: asStr256(id), slug: id, anchorId: "A1", projectId: "p1" });
         }
     });
 
@@ -1873,7 +1840,7 @@ describe("the recent files of the picker", () => {
         expect(response.status).toBe(200);
         expect(await jsonBody(response)).toEqual({ recorded: true });
         const body = await recents();
-        expect(body.entries.map((e) => [e.path, e.kind, e.type, e.isInput, e.origin])).toEqual([[join(root, "a.csv"), "table", "file", false, null]]);
+        expect(body.entries.map((e) => [e.path, e.kind, e.type, e.isSource, e.origin])).toEqual([[join(root, "a.csv"), "table", "file", false, null]]);
     });
 
     test("the row holds no kind and no origin", async () => {
@@ -2092,7 +2059,7 @@ describe("the recent files of the picker", () => {
     });
 });
 
-describe("GET /api/v1/fs/recents isInput and origin", () => {
+describe("GET /api/v1/fs/recents isSource and origin", () => {
     const identity = { version: "0.0.0-test", apiVersion: 1, startedAt: "2026-10-02T00:00:00.000Z" } as const;
     const runtime = { pool: standInPool };
     const readyBoot: ServerBoot<PoolRuntime> = {
@@ -2112,7 +2079,7 @@ describe("GET /api/v1/fs/recents isInput and origin", () => {
         home = realpathSync(mkdtempSync(join(tmpdir(), "inflexa-fs-recents-")));
         (await writeMarker(home, "A1"))._unsafeUnwrap();
         insertAnchor({ id: "A1", createdAt: 1, updatedAt: 1, cachedPath: home, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
-        insertAnalysis({ id: "a1", createdAt: 1, updatedAt: 1, name: asStr256("Study"), slug: "study", anchorId: "A1", projectId: null })._unsafeUnwrap();
+        insertTestAnalysis({ id: "a1", createdAt: 1, updatedAt: 1, name: asStr256("Study"), slug: "study", anchorId: "A1", projectId: "p1" });
         workspace = (await workspaceRootForAnalysisId("a1"))._unsafeUnwrap();
     });
 
@@ -2121,12 +2088,12 @@ describe("GET /api/v1/fs/recents isInput and origin", () => {
         rmSync(home, { recursive: true, force: true });
     });
 
-    test("marks an input and gives the origin of a file of the workspace, with one ledger read", async () => {
+    test("marks a source and gives the origin of a file of the workspace, with one ledger read", async () => {
         const output = join(workspace, "runs", "r1", "s1", "output");
         mkdirSync(output, { recursive: true });
         writeFileSync(join(output, "de.csv"), "x");
         writeFileSync(join(output, "other.csv"), "x");
-        insertAnalysisInput({ path: output, isDir: true, analysisId: "a1", anchorId: null })._unsafeUnwrap();
+        attachTestSource("a1", output, true);
         for (const name of ["de.csv", "other.csv"]) {
             recordRecentFile({ path: join(output, name), isDir: false, analysisId: "a1", cap: 100 })._unsafeUnwrap();
         }
@@ -2144,7 +2111,7 @@ describe("GET /api/v1/fs/recents isInput and origin", () => {
 
         expect(response.status).toBe(200);
         const body = recentsBody.parse(await jsonBody(response));
-        expect(body.entries.map((e) => [e.name, e.isInput, e.origin]).sort()).toEqual([
+        expect(body.entries.map((e) => [e.name, e.isSource, e.origin]).sort()).toEqual([
             ["de.csv", true, { runId: "r1", stepId: "s1" }],
             ["other.csv", true, null],
         ]);
@@ -2204,7 +2171,7 @@ describe("GET /api/v1/fs/places", () => {
     }
 
     function addAnalysis(id: string, slug: string, withFolder: boolean): void {
-        insertAnalysis({ id, createdAt: 1, updatedAt: 1, name: asStr256(`Name ${slug}`), slug, anchorId: "A1", projectId: null })._unsafeUnwrap();
+        insertTestAnalysis({ id, createdAt: 1, updatedAt: 1, name: asStr256(`Name ${slug}`), slug, anchorId: "A1", projectId: "p1" });
         if (withFolder) mkdirSync(join(home, ".inflexa", "analyses", slug), { recursive: true });
     }
 
@@ -2222,7 +2189,7 @@ describe("GET /api/v1/fs/places", () => {
         volumes = realpathSync(mkdtempSync(join(tmpdir(), "inflexa-fs-places-volumes-")));
         (await writeMarker(home, "A1"))._unsafeUnwrap();
         insertAnchor({ id: "A1", createdAt: 1, updatedAt: 1, cachedPath: home, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
-        insertAnalysis({ id: "a1", createdAt: 1, updatedAt: 1, name: asStr256("Study"), slug: "study", anchorId: "A1", projectId: null })._unsafeUnwrap();
+        insertTestAnalysis({ id: "a1", createdAt: 1, updatedAt: 1, name: asStr256("Study"), slug: "study", anchorId: "A1", projectId: "p1" });
         workspace = (await workspaceRootForAnalysisId("a1"))._unsafeUnwrap();
         mkdirSync(workspace, { recursive: true });
     });
@@ -2399,16 +2366,16 @@ describe("GET /api/v1/fs/places", () => {
 
     describe("the places of an analysis", () => {
         function declare(path: string, isDir = false): void {
-            insertAnalysisInput({ path, isDir, analysisId: "a1", anchorId: null })._unsafeUnwrap();
+            attachTestSource("a1", path, isDir);
         }
 
-        function inputsOf(body: z.infer<typeof placesBody>): Extract<z.infer<typeof placeItemBody>, { kind: "inputs" }> {
-            const item = itemsOf(body, "analysis").find((found) => found.kind === "inputs");
-            if (item?.kind !== "inputs") throw new Error("the analysis section has no inputs item");
+        function sourcesOf(body: z.infer<typeof placesBody>): Extract<z.infer<typeof placeItemBody>, { kind: "sources" }> {
+            const item = itemsOf(body, "analysis").find((found) => found.kind === "sources");
+            if (item?.kind !== "sources") throw new Error("the analysis section has no sources item");
             return item;
         }
 
-        test("gives the workspace, the inputs, the run, and the step in order", async () => {
+        test("gives the workspace, the sources, the run, and the step in order (scenario: A run with its step)", async () => {
             mkdirSync(join(workspace, "runs", "r1", "s1"), { recursive: true });
             runIds = ["r1"];
 
@@ -2416,7 +2383,7 @@ describe("GET /api/v1/fs/places", () => {
 
             expect(itemsOf(body, "analysis")).toEqual([
                 { kind: "workspace", label: "Study", path: workspace },
-                { kind: "inputs", label: "Inputs", count: 0, entries: [] },
+                { kind: "sources", label: "Sources", count: 0, entries: [] },
                 { kind: "run", label: "r1", path: join(workspace, "runs", "r1") },
                 { kind: "step", label: "s1", path: join(workspace, "runs", "r1", "s1") },
             ]);
@@ -2465,7 +2432,7 @@ describe("GET /api/v1/fs/places", () => {
 
             const items = itemsOf(await places("?analysisId=a1", idleBoot()), "analysis");
 
-            expect(items.map((item) => item.kind)).toEqual(["workspace", "inputs"]);
+            expect(items.map((item) => item.kind)).toEqual(["workspace", "sources"]);
             expect(runCalls).toBe(0);
             expect(originCalls).toBe(0);
         });
@@ -2477,39 +2444,45 @@ describe("GET /api/v1/fs/places", () => {
 
             const items = itemsOf(await places("?analysisId=a1"), "analysis");
 
-            expect(items.map((item) => item.kind)).toEqual(["workspace", "inputs"]);
+            expect(items.map((item) => item.kind)).toEqual(["workspace", "sources"]);
             expect(runCalls).toBe(1);
         });
 
         test("gives no workspace item when the workspace folder does not exist", async () => {
             rmSync(workspace, { recursive: true });
-            expect(itemsOf(await places("?analysisId=a1"), "analysis").map((item) => item.kind)).toEqual(["inputs"]);
+            expect(itemsOf(await places("?analysisId=a1"), "analysis").map((item) => item.kind)).toEqual(["sources"]);
         });
 
-        test("gives the count of all declared inputs and the entry of each one that exists", async () => {
+        test("gives the count of all sources of the project and the entry of each one that exists (scenario: The inputs of the analysis)", async () => {
             writeFileSync(join(root, "a.csv"), "x");
             declare(join(root, "a.csv"));
             declare(join(root, "gone.csv"));
 
-            const inputs = inputsOf(await places("?analysisId=a1"));
+            const sources = sourcesOf(await places("?analysisId=a1"));
 
-            expect(inputs.count).toBe(2);
-            expect(inputs.entries).toHaveLength(1);
-            expect(inputs.entries[0]).toMatchObject({ name: "a.csv", path: join(root, "a.csv"), isInput: true, kind: "table", type: "file" });
+            expect(sources.count).toBe(2);
+            expect(sources.entries).toHaveLength(1);
+            expect(sources.entries[0]).toMatchObject({ name: "a.csv", path: join(root, "a.csv"), isSource: true, kind: "table", type: "file" });
         });
 
-        test("gives the entries of the first 200 declared inputs and the count of all of them", async () => {
+        test("gives the entries of the first 200 sources, the newest attach first, and the count of all of them", async () => {
+            // Only migration 14 leaves a project above 64 sources, thus the rows go in with SQL.
+            const projectId = getAnalysis("a1")._unsafeUnwrap()?.projectId ?? "";
+            const conn = db()._unsafeUnwrap();
             for (let i = 0; i < 205; i += 1) {
                 const path = join(root, `in-${String(i).padStart(3, "0")}.csv`);
                 writeFileSync(path, "x");
-                declare(path);
+                const id = randomUUIDv7();
+                conn.query("INSERT INTO sources (id, created_at, updated_at, path, is_dir) VALUES (?, 1, 1, ?, 0)").run(id, path);
+                conn.query("INSERT INTO project_sources (attached_at, project_id, source_id) VALUES (?, ?, ?)").run(i, projectId, id);
             }
 
-            const inputs = inputsOf(await places("?analysisId=a1"));
+            const sources = sourcesOf(await places("?analysisId=a1"));
 
-            expect(inputs.count).toBe(205);
-            expect(inputs.entries).toHaveLength(200);
-            expect(inputs.entries.some((entry) => entry.name === "in-204.csv")).toBe(false);
+            expect(sources.count).toBe(205);
+            expect(sources.entries).toHaveLength(200);
+            expect(sources.entries.some((entry) => entry.name === "in-204.csv")).toBe(true);
+            expect(sources.entries.some((entry) => entry.name === "in-004.csv")).toBe(false);
         });
 
         test("reads the runs one time and the origins one time for a request", async () => {
@@ -2520,15 +2493,15 @@ describe("GET /api/v1/fs/places", () => {
             originRows = [{ path: "runs/r1/s1/output/de.csv", runId: "r1", stepId: "s1" }];
             runIds = ["r1", "r2"];
 
-            const inputs = inputsOf(await places("?analysisId=a1"));
+            const sources = sourcesOf(await places("?analysisId=a1"));
 
-            expect(inputs.entries[0]).toMatchObject({ name: "de.csv", isInput: true, origin: { runId: "r1", stepId: "s1" } });
+            expect(sources.entries[0]).toMatchObject({ name: "de.csv", isSource: true, origin: { runId: "r1", stepId: "s1" } });
             expect(runCalls).toBe(1);
             expect(originCalls).toBe(1);
         });
 
-        test("500 `internal_error` when the inputs cannot be read", async () => {
-            const read = spyOn(await import("../../../db/primary_query.ts"), "listAnalysisInputPage").mockImplementation(() =>
+        test("500 `internal_error` when the sources cannot be read", async () => {
+            const read = spyOn(await import("../../../db/primary_query.ts"), "listSourceRefsOfProject").mockImplementation(() =>
                 err({ type: "query_failed", op: "test", cause: "down" }),
             );
             try {

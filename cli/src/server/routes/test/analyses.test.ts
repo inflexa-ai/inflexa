@@ -2,26 +2,25 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { randomUUIDv7 } from "bun";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { Hono } from "hono";
-import { err, errAsync, okAsync, ResultAsync } from "neverthrow";
+import { errAsync, okAsync, ResultAsync } from "neverthrow";
 import type { AnalysisPurgeOutcome, DataProfileSummary, DbError as PgError, LatestRunSummary } from "@inflexa-ai/harness";
 import type { Querier } from "@inflexa-ai/harness/state/db.js";
 import { z } from "zod";
 
 import type { BusyReason } from "../../../api/analyses.ts";
 import type { ServerBootState } from "../../../api/server.ts";
-import { createProject, insertAnalysis, insertAnalysisInput, insertAnchor, recordAnalysisActivity, upsertLlmUsage } from "../../../db/primary_mutation.ts";
-import { getAnalysis, getAnchor, listAnalysisInputs } from "../../../db/primary_query.ts";
-import { Bus } from "../../../lib/bus.ts";
+import { createProject, insertAnchor, recordAnalysisActivity, upsertLlmUsage } from "../../../db/primary_mutation.ts";
+import { getAnalysis, getAnchor, listAnalyses, listProjectPage } from "../../../db/primary_query.ts";
 import { instanceLockPath, processIdentity } from "../../../lib/lock.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { defaultOutputSubdir, disposeWorkspace, type WorkspaceDisposal, type WorkspaceError } from "../../../modules/analysis/output.ts";
-import { removeInput } from "../../../modules/analysis/analysis.ts";
+import { lockProjects } from "../../../modules/project/project.ts";
 import { writeMarker } from "../../../modules/anchor/marker.ts";
 import type { Analysis } from "../../../types/analysis.ts";
-import type { BusEvent } from "../../../types/events.ts";
-import { freshDb } from "../../../test_support/db.ts";
+import { attachTestSource, freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
+import { stringContaining } from "../../../test_support/matchers.ts";
 import { hungMarker, releaseHungMarker } from "../../../test_support/hung_marker.ts";
 import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
 import { idleAppDeps, idleBoot } from "../../../test_support/server.ts";
@@ -54,13 +53,7 @@ const analysisContext = z.looseObject({
 const analysisDetail = z.looseObject({
     anchor: z.looseObject({ path: z.string().nullable() }).nullable(),
     outputDir: z.string().nullable(),
-    project: z.looseObject({ id: z.string() }).nullable(),
-});
-const inputList = z.looseObject({ inputs: z.array(z.looseObject({ path: z.string() })) });
-const inputsChange = z.looseObject({
-    added: z.array(z.looseObject({ path: z.string() })),
-    removed: z.array(z.looseObject({ path: z.string() })),
-    notInputs: z.array(z.string()),
+    project: z.looseObject({ id: z.string() }),
 });
 const outputDirView = z.looseObject({ path: z.string() });
 
@@ -124,16 +117,16 @@ async function seedAnalysis(dir: string, name = "Alpha", over: Partial<Analysis>
     const anchorId = randomUUIDv7();
     (await writeMarker(dir, anchorId))._unsafeUnwrap();
     insertAnchor({ id: anchorId, createdAt: 1, updatedAt: 1, cachedPath: dir, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
-    return insertAnalysis({
+    return insertTestAnalysis({
         id: randomUUIDv7(),
         createdAt: 1,
         updatedAt: 1,
         name: asStr256(name),
         slug: name.toLowerCase(),
         anchorId,
-        projectId: null,
+        projectId: "p1",
         ...over,
-    })._unsafeUnwrap();
+    });
 }
 
 beforeEach(() => {
@@ -279,7 +272,6 @@ function listOptsOf(over: Partial<AnalysisListOpts<PoolRuntime>> = {}): Analysis
         liveWork: () => okAsync(new Map()),
         pendingAsks: () => Promise.resolve([]),
         hasRunningTurn: () => false,
-        profileWorkInFlight: () => false,
         ...over,
     };
 }
@@ -347,7 +339,7 @@ describe("GET /api/v1/analyses: the summary of each analysis", () => {
             runtimeReads += 1;
             return okAsync([]);
         };
-        const listOpts = listOptsOf({ latestRuns: count, profiles: count, hasRunningTurn: () => true, profileWorkInFlight: () => true });
+        const listOpts = listOptsOf({ latestRuns: count, profiles: count, hasRunningTurn: () => true });
 
         const { status, list } = await listOf(idleBoot(), listOpts);
 
@@ -359,7 +351,7 @@ describe("GET /api/v1/analyses: the summary of each analysis", () => {
             profile: null,
             latestRun: null,
             pendingAsks: null,
-            busy: ["chat_turn", "data_profile"],
+            busy: ["chat_turn"],
         });
         expect(runtimeReads).toBe(0);
     });
@@ -404,7 +396,7 @@ describe("GET /api/v1/analyses: the summary of each analysis", () => {
         expect(second).toMatchObject({ id: idle.id, profile: null, latestRun: null, pendingAsks: 0, busy: [] });
     });
 
-    test("a running profile row reads as busy `data_profile`, as `GET {A}` does", async () => {
+    test("a running profile row holds no folder: the list shows the profile, and no busy reason", async () => {
         const a = await seedAnalysis(tmp(), "Alpha");
         const listOpts = listOptsOf({
             profiles: () =>
@@ -415,7 +407,7 @@ describe("GET /api/v1/analyses: the summary of each analysis", () => {
 
         const { list } = await listOf(readyBoot, listOpts);
 
-        expect(list.analyses[0]).toMatchObject({ profile: { status: "running", profiledFiles: null, completedAt: null }, busy: ["data_profile"] });
+        expect(list.analyses[0]).toMatchObject({ profile: { status: "running", profiledFiles: null, completedAt: null }, busy: [] });
     });
 
     test("a failed newest-run read leaves `latestRun` null and fails nothing", async () => {
@@ -427,13 +419,13 @@ describe("GET /api/v1/analyses: the summary of each analysis", () => {
         expect(list.analyses[0]).toMatchObject({ latestRun: null, busy: [] });
     });
 
-    test("a failed profile read leaves `profile` null and adds `profile_state_unreadable`", async () => {
+    test("a failed profile read leaves `profile` null, and adds no busy reason", async () => {
         await seedAnalysis(tmp(), "Alpha");
 
         const { status, list } = await listOf(readyBoot, listOptsOf({ profiles: () => errAsync(new Error("boom")) }));
 
         expect(status).toBe(200);
-        expect(list.analyses[0]).toMatchObject({ profile: null, busy: ["profile_state_unreadable"] });
+        expect(list.analyses[0]).toMatchObject({ profile: null, busy: [] });
     });
 
     test("a failed live-work read adds `run_state_unreadable`", async () => {
@@ -521,39 +513,75 @@ describe("GET /api/v1/analyses: the summary of each analysis", () => {
 });
 
 describe("POST /api/v1/analyses", () => {
-    test("201 with the new analysis: its anchor, its workspace folder, and its first inputs", async () => {
+    test("201 with the new analysis: its anchor, its workspace folder, its new folder project, and its first sources", async () => {
         const dir = tmp();
         writeFileSync(join(dir, "a.csv"), "x");
         const response = await appWith(idleBoot()).request(
             "/api/v1/analyses",
-            json("POST", { name: " Liver RNA ", folder: dir, inputs: [join(dir, "a.csv")] }),
+            json("POST", { name: " Liver RNA ", folder: dir, sources: [join(dir, "a.csv")] }),
         );
         expect(response.status).toBe(201);
-        const detail = analysisDetail.parse(await jsonBody(response));
-        expect(detail).toMatchObject({ name: "Liver RNA", slug: "liver-rna", inputCount: 1, busy: [], project: null });
+        const body = await jsonBody(response);
+        const detail = analysisDetail.parse(body);
+        expect(body).toMatchObject({ name: "Liver RNA", slug: "liver-rna", sourceCount: 1, busy: [], projectCreated: true });
+        expect(body).toMatchObject({ sources: [{ path: join(dir, "a.csv"), isDir: false }] });
+        expect(detail.project).toMatchObject({ name: basename(dir) });
         expect(detail.anchor?.path).toBe(dir);
         expect(detail.outputDir).toBe(join(dir, ".inflexa", "analyses", "liver-rna"));
     });
 
-    test("a missing input is a 400 that names it, and no analysis is made", async () => {
+    test("the second analysis of a folder joins its project, and names it", async () => {
         const dir = tmp();
-        const response = await appWith(idleBoot()).request("/api/v1/analyses", json("POST", { name: "x", folder: dir, inputs: [join(dir, "gone.csv")] }));
+        const first = analysisDetail.parse(await jsonBody(appWith(idleBoot()).request("/api/v1/analyses", json("POST", { name: "QC", folder: dir }))));
+        const second = await jsonBody(appWith(idleBoot()).request("/api/v1/analyses", json("POST", { name: "DE", folder: dir })));
+        expect(second).toMatchObject({ projectCreated: false, project: { id: first.project.id } });
+    });
+
+    test("a path that a source rule refuses is a 400 that names the path and the rule, and no analysis is made", async () => {
+        const dir = tmp();
+        mkdirSync(join(dir, ".ssh"));
+        const response = await appWith(idleBoot()).request("/api/v1/analyses", json("POST", { name: "x", folder: dir, sources: [join(dir, ".ssh")] }));
         expect(response.status).toBe(400);
-        expect((await errorBody(response)).message).toBe(`no such file: ${join(dir, "gone.csv")}`);
+        expect(await errorBody(response)).toMatchObject({ error: "validation_error", details: { path: join(dir, ".ssh"), rule: "dot_segment" } });
         const list = analysisList.parse(await jsonBody(appWith(idleBoot()).request("/api/v1/analyses")));
         expect(list.total).toBe(0);
     });
 
-    test("an input set above the default body limit reaches the route: each missing input is named", async () => {
+    test("a path that does not exist is a 400 with the rule `unresolved`", async () => {
         const dir = tmp();
-        const inputs = largeInputSet(dir);
-        const body = { name: "x", folder: dir, inputs };
+        const response = await appWith(idleBoot()).request("/api/v1/analyses", json("POST", { name: "x", folder: dir, sources: [join(dir, "gone.csv")] }));
+        expect(response.status).toBe(400);
+        expect(await errorBody(response)).toMatchObject({ details: { path: join(dir, "gone.csv"), rule: "unresolved" } });
+    });
+
+    test("65 file paths are a 409 `too_many_sources` that asks for the folder, and no analysis and no project are made (scenario: A creation with too many paths)", async () => {
+        const dir = tmp();
+        const paths = Array.from({ length: 65 }, (_, index) => {
+            const path = join(dir, `s${index}.csv`);
+            writeFileSync(path, "x");
+            return path;
+        });
+        const response = await appWith(idleBoot()).request("/api/v1/analyses", json("POST", { name: "qc", folder: dir, sources: paths }));
+        expect(response.status).toBe(409);
+        expect(await errorBody(response)).toMatchObject({
+            error: "too_many_sources",
+            message: stringContaining("Name the folder that holds the files"),
+            details: { current: 0, requested: 65 },
+        });
+        expect(listAnalyses()._unsafeUnwrap()).toEqual([]);
+        expect(listProjectPage({ limit: 10, offset: 0 })._unsafeUnwrap().total).toBe(0);
+    });
+
+    test("a source set above the default body limit reaches the route (scenario: A large input set)", async () => {
+        const dir = tmp();
+        const sources = largeInputSet(dir);
+        const body = { name: "x", folder: dir, sources };
         expect(Buffer.byteLength(JSON.stringify(body))).toBeGreaterThan(MAX_BODY_BYTES);
 
         const response = await appWith(idleBoot()).request("/api/v1/analyses", json("POST", body));
 
         expect(response.status).toBe(400);
-        expect((await errorBody(response)).details).toEqual({ missing: inputs });
+        expect(await errorBody(response)).toMatchObject({ details: { rule: "unresolved" } });
     });
 
     test("a blank name is a 400, and an unknown project is a 404", async () => {
@@ -563,6 +591,79 @@ describe("POST /api/v1/analyses", () => {
 
         const unknown = await appWith(idleBoot()).request("/api/v1/analyses", json("POST", { name: "x", folder: tmp(), project: "nope" }));
         expect(unknown.status).toBe(404);
+    });
+
+    test("a join of a project on another file system is a 409 `other_file_system` that names the folder", async () => {
+        const project = createProject({ name: asStr256("cohort"), description: null, tags: [] })._unsafeUnwrap();
+        const lab = tmp();
+        const qc = tmp();
+        const devices: Record<string, number> = { [lab]: 1, [qc]: 2 };
+        const listOpts: AnalysisListOpts<PoolRuntime> = {
+            ...LIST_DEFAULT,
+            joinCheck: { deviceOf: (path) => Promise.resolve(devices[path] ?? null), deadlineMs: 2_000 },
+        };
+        const app = appWith(idleBoot(), IDLE, listOpts);
+        expect((await app.request("/api/v1/analyses", json("POST", { name: "A", folder: lab, project: "cohort" }))).status).toBe(201);
+
+        const response = await app.request("/api/v1/analyses", json("POST", { name: "B", folder: qc, project: project.id }));
+
+        expect(response.status).toBe(409);
+        expect(await errorBody(response)).toMatchObject({ error: "other_file_system", details: { folder: lab } });
+    });
+});
+
+describe("POST /api/v1/analyses/clone-probe", () => {
+    const probing = (clones: boolean, devices: Record<string, number>): AnalysisListOpts<PoolRuntime> => ({
+        ...LIST_DEFAULT,
+        copyProbe: { sourcesDir: "/sources", clones: () => Promise.resolve(clones), deviceOf: (path) => Promise.resolve(devices[path] ?? null) },
+    });
+
+    test("no warning when the sources dir clones and each path is on its device", async () => {
+        const dir = tmp();
+        writeFileSync(join(dir, "a.csv"), "x");
+        const app = appWith(idleBoot(), IDLE, probing(true, { "/sources": 1, [join(dir, "a.csv")]: 1 }));
+        expect(await jsonBody(app.request("/api/v1/analyses/clone-probe", json("POST", { folder: dir, paths: [join(dir, "a.csv")] })))).toEqual({
+            copyWarning: null,
+        });
+    });
+
+    test("a warning for a path on another volume, and for a sources dir that cannot clone", async () => {
+        const dir = tmp();
+        writeFileSync(join(dir, "a.csv"), "x");
+        const other = await jsonBody(
+            appWith(idleBoot(), IDLE, probing(true, { "/sources": 1, [join(dir, "a.csv")]: 2 })).request(
+                "/api/v1/analyses/clone-probe",
+                json("POST", { folder: dir, paths: [join(dir, "a.csv")] }),
+            ),
+        );
+        expect(other).toEqual({ copyWarning: stringContaining("another volume") });
+        const noClone = await jsonBody(
+            appWith(idleBoot(), IDLE, probing(false, {})).request("/api/v1/analyses/clone-probe", json("POST", { folder: dir, paths: [join(dir, "a.csv")] })),
+        );
+        expect(noClone).toEqual({ copyWarning: stringContaining("cannot clone") });
+    });
+
+    test("a refused path gets no probe: 400 `validation_error` (scenario: A refused path gets no probe)", async () => {
+        const dir = tmp();
+        mkdirSync(join(dir, ".git"));
+        const probed: string[] = [];
+        const listOpts: AnalysisListOpts<PoolRuntime> = {
+            ...LIST_DEFAULT,
+            copyProbe: {
+                sourcesDir: "/sources",
+                clones: () => Promise.resolve(true),
+                deviceOf: (path) => {
+                    probed.push(path);
+                    return Promise.resolve(1);
+                },
+            },
+        };
+        const response = await appWith(idleBoot(), IDLE, listOpts).request(
+            "/api/v1/analyses/clone-probe",
+            json("POST", { folder: dir, paths: [join(dir, ".git")] }),
+        );
+        expect(response.status).toBe(400);
+        expect(probed).toEqual([]);
     });
 });
 
@@ -607,17 +708,19 @@ describe("the analysis guard", () => {
 });
 
 describe("GET {A}", () => {
-    test("the analysis with its anchor, its input count, and the busy reasons of the gate", async () => {
+    test("the analysis with its anchor, its project, the source count of the project, and the busy reasons of the gate", async () => {
         const dir = tmp();
         const a = await seedAnalysis(dir);
-        insertAnalysisInput({ path: "in.csv", isDir: false, analysisId: a.id, anchorId: a.anchorId })._unsafeUnwrap();
-        const busy: AnalysisRouteOpts<PoolRuntime> = { ...IDLE, busyReasons: () => Promise.resolve(["data_profile"]) };
+        attachTestSource(a.id, join(dir, "in.csv"), false);
+        const busy: AnalysisRouteOpts<PoolRuntime> = { ...IDLE, busyReasons: () => Promise.resolve(["run"]) };
 
-        const detail = analysisDetail.parse(await jsonBody(appWith(idleBoot(), busy).request(`/api/v1/analyses/${a.id}`)));
+        const detail = await jsonBody(appWith(idleBoot(), busy).request(`/api/v1/analyses/${a.id}`));
         expect(detail).toMatchObject({
             id: a.id,
-            inputCount: 1,
-            busy: ["data_profile"],
+            projectId: a.projectId,
+            project: { id: a.projectId },
+            sourceCount: 1,
+            busy: ["run"],
             anchor: { id: a.anchorId, path: dir, cachedPath: dir, markerWritten: true },
         });
     });
@@ -658,41 +761,86 @@ describe("GET {A}", () => {
 });
 
 describe("PATCH {A}", () => {
-    test("a rename while work holds the folder is a 409 `busy` that names the work, and nothing changes", async () => {
-        const a = await seedAnalysis(tmp());
-        const busy: AnalysisRouteOpts<PoolRuntime> = { ...IDLE, busyReasons: () => Promise.resolve(["chat_turn", "run"]) };
-        const response = await appWith(idleBoot(), busy).request(`/api/v1/analyses/${a.id}`, json("PATCH", { name: "Beta" }));
-        expect(response.status).toBe(409);
-        expect(await errorBody(response)).toEqual({
-            error: "busy",
-            message: "Cannot rename while a chat turn is running or paused.",
-            details: { reasons: ["chat_turn", "run"] },
-        });
-        expect(getAnalysis(a.id)._unsafeUnwrap()?.name).toBe(asStr256("Alpha"));
-    });
-
-    test("a rename moves the workspace folder to the new slug", async () => {
+    test("a rename during work renames, and keeps the slug and the workspace folder (scenario: A rename during a turn) (scenario: A rename during a run)", async () => {
         const dir = tmp();
         const a = await seedAnalysis(dir);
-        mkdirSync(join(dir, ".inflexa", "analyses", "alpha"), { recursive: true });
-        const updated = await jsonBody(appWith(idleBoot()).request(`/api/v1/analyses/${a.id}`, json("PATCH", { name: "Beta" })));
-        expect(updated).toMatchObject({ name: "Beta", slug: "beta" });
-        expect(updated).not.toHaveProperty("workspaceNotMoved");
-        expect(existsSync(join(dir, ".inflexa", "analyses", "beta"))).toBe(true);
+        mkdirSync(join(dir, ".inflexa", "analyses", "alpha", "runs"), { recursive: true });
+        const busy: AnalysisRouteOpts<PoolRuntime> = { ...IDLE, busyReasons: () => Promise.resolve(["chat_turn", "run"]) };
+
+        const updated = await jsonBody(appWith(idleBoot(), busy).request(`/api/v1/analyses/${a.id}`, json("PATCH", { name: "Batch 43" })));
+
+        expect(updated).toMatchObject({ name: "Batch 43", slug: "alpha" });
+        expect(existsSync(join(dir, ".inflexa", "analyses", "alpha", "runs"))).toBe(true);
+        expect(existsSync(join(dir, ".inflexa", "analyses", "batch-43"))).toBe(false);
     });
 
-    test("sets and clears the project by name, and an unknown project changes nothing", async () => {
+    test("moves the analysis into a project by name, and an unknown project changes nothing (scenario: Move an analysis to a project)", async () => {
         const project = createProject({ name: asStr256("Liver"), description: null, tags: [] })._unsafeUnwrap();
         const a = await seedAnalysis(tmp());
         const set = analysisDetail.parse(await jsonBody(appWith(idleBoot()).request(`/api/v1/analyses/${a.id}`, json("PATCH", { project: "Liver" }))));
-        expect(set.project?.id).toBe(project.id);
+        expect(set.project.id).toBe(project.id);
 
         const unknown = await appWith(idleBoot()).request(`/api/v1/analyses/${a.id}`, json("PATCH", { project: "nope" }));
         expect(unknown.status).toBe(404);
         expect(getAnalysis(a.id)._unsafeUnwrap()?.projectId).toBe(project.id);
+    });
 
-        const cleared = analysisDetail.parse(await jsonBody(appWith(idleBoot()).request(`/api/v1/analyses/${a.id}`, json("PATCH", { project: null }))));
-        expect(cleared.project).toBeNull();
+    test("`project: null` is a 400 `validation_error`, and the analysis keeps its project (scenario: A null project is refused)", async () => {
+        const a = await seedAnalysis(tmp());
+        const response = await appWith(idleBoot()).request(`/api/v1/analyses/${a.id}`, json("PATCH", { project: null }));
+        expect(response.status).toBe(400);
+        expect((await errorBody(response)).error).toBe("validation_error");
+        expect(getAnalysis(a.id)._unsafeUnwrap()?.projectId).toBe(a.projectId);
+    });
+
+    test("a move while the analysis has work is a 409 `busy` that names the work, and the analysis keeps its project (scenario: A move during a run)", async () => {
+        createProject({ name: asStr256("Liver"), description: null, tags: [] })._unsafeUnwrap();
+        const a = await seedAnalysis(tmp());
+        const asked: (readonly string[])[] = [];
+        const busy: AnalysisRouteOpts<PoolRuntime> = {
+            ...IDLE,
+            busyReasons: (ids) => {
+                asked.push(ids);
+                return Promise.resolve(["run"]);
+            },
+        };
+        const response = await appWith(idleBoot(), busy).request(`/api/v1/analyses/${a.id}`, json("PATCH", { project: "Liver", name: "Beta" }));
+        expect(response.status).toBe(409);
+        expect(await errorBody(response)).toEqual({
+            error: "busy",
+            message: "Cannot move the analysis while a run is in flight.",
+            details: { reasons: ["run"] },
+        });
+        expect(asked).toEqual([[a.id]]);
+        expect(getAnalysis(a.id)._unsafeUnwrap()).toMatchObject({ projectId: a.projectId, name: "Alpha" });
+    });
+
+    test("a move into a project on another volume is a 409 `other_file_system` that names its folder (scenario: A move to a project on another volume is refused)", async () => {
+        const lab = tmp();
+        const qc = tmp();
+        const p2 = createProject({ name: asStr256("p2"), description: null, tags: [] })._unsafeUnwrap();
+        await seedAnalysis(lab, "Lab", { projectId: p2.id });
+        const x = await seedAnalysis(qc, "X", { projectId: "p-x" });
+        const devices: Record<string, number> = { [lab]: 1, [qc]: 2 };
+        const opts: AnalysisRouteOpts<PoolRuntime> = { ...IDLE, joinCheck: { deviceOf: (path) => Promise.resolve(devices[path] ?? null), deadlineMs: 2_000 } };
+
+        const response = await appWith(idleBoot(), opts).request(`/api/v1/analyses/${x.id}`, json("PATCH", { project: p2.id }));
+
+        expect(response.status).toBe(409);
+        expect(await errorBody(response)).toMatchObject({ error: "other_file_system", details: { folder: lab } });
+        expect(getAnalysis(x.id)._unsafeUnwrap()?.projectId).toBe("p-x");
+    });
+
+    test("a move waits for the locks of the old and the new project", async () => {
+        const target = createProject({ name: asStr256("Liver"), description: null, tags: [] })._unsafeUnwrap();
+        const a = await seedAnalysis(tmp());
+        const release = await lockProjects([target.id]);
+        const response = Promise.resolve(appWith(idleBoot()).request(`/api/v1/analyses/${a.id}`, json("PATCH", { project: target.id })));
+        for (let turn = 0; turn < 20; turn += 1) await Bun.sleep(1);
+        expect(getAnalysis(a.id)._unsafeUnwrap()?.projectId).toBe(a.projectId);
+        release();
+        expect((await response).status).toBe(200);
+        expect(getAnalysis(a.id)._unsafeUnwrap()?.projectId).toBe(target.id);
     });
 });
 
@@ -702,14 +850,22 @@ describe("DELETE {A} — the ordered delete", () => {
 
     /** The steps of the delete as fakes that record their order. */
     function ladder(
-        out: { onDisk?: boolean; exported?: boolean; flushed?: boolean; disposalError?: WorkspaceError; purgeError?: PgError; busy?: BusyReason[] } = {},
+        out: {
+            onDisk?: boolean;
+            exported?: boolean;
+            flushed?: boolean;
+            disposalError?: WorkspaceError;
+            purgeError?: PgError;
+            busy?: (analysisIds: readonly string[]) => BusyReason[];
+        } = {},
     ): {
         opts: AnalysisRouteOpts<PoolRuntime>;
         steps: string[];
     } {
         const steps: string[] = [];
         const opts: AnalysisRouteOpts<PoolRuntime> = {
-            busyReasons: () => Promise.resolve(out.busy ?? []),
+            busyReasons: (analysisIds) => Promise.resolve(out.busy?.(analysisIds) ?? []),
+            joinCheck: DEFAULT_ANALYSIS_ROUTE_OPTS.joinCheck,
             hasWorkspaceOnDisk: () => Promise.resolve(out.onDisk ?? true),
             flushProvenance: () => {
                 steps.push("flush");
@@ -738,7 +894,6 @@ describe("DELETE {A} — the ordered delete", () => {
                 steps.push("remove-farm");
                 return Promise.resolve();
             },
-            removeInput: DEFAULT_ANALYSIS_ROUTE_OPTS.removeInput,
         };
         return { opts, steps };
     }
@@ -850,18 +1005,58 @@ describe("DELETE {A} — the ordered delete", () => {
         expect(l.steps).toEqual(["dispose:archive", "purge", "delete-row", "remove-farm"]);
     });
 
-    test("409 `busy` while work holds the folder, and 503 `unavailable` with no runtime", async () => {
+    test("409 `busy` while work of the project holds the folder, and 503 `unavailable` with no runtime", async () => {
         const a = await seedAnalysis(tmp());
-        const busy = ladder({ busy: ["run"] });
+        const busy = ladder({ busy: () => ["run"] });
         const refused = await appWith(readyBoot, busy.opts).request(`/api/v1/analyses/${a.id}`, { method: "DELETE" });
         expect(refused.status).toBe(409);
-        expect((await errorBody(refused)).message).toBe("Cannot delete while a run is in flight.");
+        expect((await errorBody(refused)).message).toBe("Cannot delete while a run is in flight in the project of the analysis.");
         expect(busy.steps).toEqual([]);
 
         const cold = ladder();
         const unavailable = await appWith(idleBoot(), cold.opts).request(`/api/v1/analyses/${a.id}`, { method: "DELETE" });
         expect(unavailable.status).toBe(503);
         expect(cold.steps).toEqual([]);
+    });
+});
+
+describe("DELETE {A} waits for the work of its project", () => {
+    test("a run of a sibling refuses the delete with 409 `busy`, and the gate reads each analysis of the project (scenario: A sibling runs)", async () => {
+        const a1 = await seedAnalysis(tmp(), "A1");
+        const a2 = await seedAnalysis(tmp(), "A2");
+        const asked: (readonly string[])[] = [];
+        const opts: AnalysisRouteOpts<PoolRuntime> = {
+            ...IDLE,
+            busyReasons: (ids) => {
+                asked.push(ids);
+                return Promise.resolve(ids.includes(a2.id) ? ["run"] : []);
+            },
+        };
+        const response = await appWith(readyBoot, opts).request(`/api/v1/analyses/${a1.id}`, { method: "DELETE" });
+        expect(response.status).toBe(409);
+        expect(await errorBody(response)).toMatchObject({ error: "busy", details: { reasons: ["run"] } });
+        expect([...(asked[0] ?? [])].sort()).toEqual([a1.id, a2.id].sort());
+        expect(getAnalysis(a1.id)._unsafeUnwrap()).not.toBeNull();
+    });
+
+    test("the delete waits for the lock of the project", async () => {
+        const a = await seedAnalysis(tmp());
+        const release = await lockProjects([a.projectId]);
+        const steps: string[] = [];
+        const opts: AnalysisRouteOpts<PoolRuntime> = {
+            ...IDLE,
+            disposeWorkspace: () => {
+                steps.push("dispose");
+                return okAsync<WorkspaceDisposal, WorkspaceError>({ kind: "absent" });
+            },
+            purgeAnalysis: () => okAsync({ threads: 0, messages: 0, workflows: 0, vectorIndexDropped: false }),
+        };
+        const response = Promise.resolve(appWith(readyBoot, opts).request(`/api/v1/analyses/${a.id}`, { method: "DELETE" }));
+        for (let turn = 0; turn < 20; turn += 1) await Bun.sleep(1);
+        expect(steps).toEqual([]);
+        release();
+        expect((await response).status).toBe(200);
+        expect(steps).toEqual(["dispose"]);
     });
 });
 
@@ -872,248 +1067,5 @@ describe("POST {A}/output-dir", () => {
         const view = outputDirView.parse(await jsonBody(appWith(idleBoot()).request(`/api/v1/analyses/${a.id}/output-dir`, { method: "POST" })));
         expect(view.path).toBe(join(dir, ".inflexa", "analyses", "alpha"));
         expect(existsSync(view.path)).toBe(true);
-    });
-});
-
-describe("the inputs of an analysis", () => {
-    test("POST adds, GET lists with the absolute path, and a missing path is a 400", async () => {
-        const dir = tmp();
-        const a = await seedAnalysis(dir);
-        writeFileSync(join(dir, "a.csv"), "x");
-        const app = appWith(idleBoot());
-
-        const added = inputsChange.parse(await jsonBody(app.request(`/api/v1/analyses/${a.id}/inputs`, json("POST", { paths: [join(dir, "a.csv")] }))));
-        expect(added.added).toEqual([{ path: "a.csv", isDir: false, anchorId: a.anchorId, absolutePath: join(dir, "a.csv"), size: 1, kind: "table" }]);
-
-        const list = inputList.parse(await jsonBody(app.request(`/api/v1/analyses/${a.id}/inputs`)));
-        expect(list).toMatchObject({ total: 1, inputs: [{ path: "a.csv", absolutePath: join(dir, "a.csv") }] });
-
-        const missing = await app.request(`/api/v1/analyses/${a.id}/inputs`, json("POST", { paths: [join(dir, "gone.csv")] }));
-        expect(missing.status).toBe(400);
-        expect((await errorBody(missing)).details).toEqual({ missing: [join(dir, "gone.csv")] });
-    });
-
-    test("scenario: a large input set — each route of an analysis that takes a list of input paths reads a body above the default limit", async () => {
-        const dir = tmp();
-        const a = await seedAnalysis(dir);
-        const app = appWith(idleBoot());
-        const paths = largeInputSet(dir);
-        expect(Buffer.byteLength(JSON.stringify({ paths }))).toBeGreaterThan(MAX_BODY_BYTES);
-
-        const send = (method: "POST" | "PUT", path: string, body: unknown): Promise<Response> => Promise.resolve(app.request(path, json(method, body)));
-
-        // An add and a replacement name each missing path, thus the answer holds the whole set that the route read.
-        for (const method of ["POST", "PUT"] as const) {
-            const response = await send(method, `/api/v1/analyses/${a.id}/inputs`, { paths });
-            expect(response.status).toBe(400);
-            expect((await errorBody(response)).details).toEqual({ missing: paths });
-        }
-        const removed = await send("POST", `/api/v1/analyses/${a.id}/inputs/remove`, { paths });
-        expect(removed.status).toBe(200);
-        expect(z.object({ notInputs: z.array(z.string()) }).parse(await jsonBody(removed)).notInputs).toHaveLength(paths.length);
-        expect((await send("POST", `/api/v1/analyses/${a.id}/inputs/link-probe`, { paths })).status).toBe(200);
-        expect((await send("POST", "/api/v1/analyses/link-probe", { folder: dir, paths })).status).toBe(200);
-    });
-
-    test("the link probe of an analysis warns for a source that refuses a hardlink, and an add names the same warning", async () => {
-        const dir = tmp();
-        const a = await seedAnalysis(dir);
-        writeFileSync(join(dir, "near.csv"), "n");
-        const app = appWith(idleBoot());
-        const probe = z.object({ copyWarning: z.string().nullable() });
-
-        const near = probe.parse(await jsonBody(app.request(`/api/v1/analyses/${a.id}/inputs/link-probe`, json("POST", { paths: [join(dir, "near.csv")] }))));
-        expect(near.copyWarning).toBeNull();
-        // A root-owned system binary refuses a hardlink on both platforms, thus staging would copy it.
-        const far = probe.parse(await jsonBody(app.request(`/api/v1/analyses/${a.id}/inputs/link-probe`, json("POST", { paths: ["/bin/ls"] }))));
-        expect(far.copyWarning).toContain("put the analysis folder on the same volume as the data");
-        const fresh = probe.parse(await jsonBody(app.request("/api/v1/analyses/link-probe", json("POST", { folder: dir, paths: ["/bin/ls"] }))));
-        expect(fresh.copyWarning).toContain("Staging will copy /bin/ls");
-
-        const added = z
-            .looseObject({ copyWarning: z.string().optional() })
-            .parse(await jsonBody(app.request(`/api/v1/analyses/${a.id}/inputs`, json("POST", { paths: ["/bin/ls"] }))));
-        expect(added.copyWarning).toBe(far.copyWarning ?? "");
-    });
-
-    test("GET gives the size and the kind of a file, a file with no mapped extension, a folder, and a missing path", async () => {
-        const dir = tmp();
-        const a = await seedAnalysis(dir);
-        writeFileSync(join(dir, "counts.csv"), "x".repeat(1204));
-        writeFileSync(join(dir, "notes.zzz"), "x".repeat(12));
-        mkdirSync(join(dir, "runs.csv"));
-        const stored = [
-            { path: "counts.csv", isDir: false },
-            { path: "notes.zzz", isDir: false },
-            // A folder whose name has a mapped extension: the stat decides, not the name.
-            { path: "runs.csv", isDir: true },
-            { path: "gone.csv", isDir: false },
-            // With no stat, the stored isDir decides: a missing folder has no kind, although its name maps to one.
-            { path: "gone-folder.csv", isDir: true },
-        ];
-        for (const input of stored) insertAnalysisInput({ ...input, analysisId: a.id, anchorId: a.anchorId })._unsafeUnwrap();
-
-        const list = inputList.parse(await jsonBody(appWith(idleBoot()).request(`/api/v1/analyses/${a.id}/inputs`)));
-        const byPath = new Map(list.inputs.map((i) => [i.path, i]));
-        expect(byPath.get("counts.csv")).toMatchObject({ size: 1204, kind: "table" });
-        expect(byPath.get("notes.zzz")).toMatchObject({ size: 12, kind: null });
-        expect(byPath.get("runs.csv")).toMatchObject({ size: null, kind: null });
-        expect(byPath.get("gone.csv")).toMatchObject({ size: null, kind: "table" });
-        expect(byPath.get("gone-folder.csv")).toMatchObject({ size: null, kind: null });
-    });
-
-    test("POST gives the size and the kind of the added input", async () => {
-        const dir = tmp();
-        const a = await seedAnalysis(dir);
-        writeFileSync(join(dir, "counts.csv"), "x".repeat(1204));
-
-        const res = await appWith(idleBoot()).request(`/api/v1/analyses/${a.id}/inputs`, json("POST", { paths: [join(dir, "counts.csv")] }));
-        const change = inputsChange.parse(await jsonBody(res));
-        expect(change.added).toMatchObject([{ path: "counts.csv", size: 1204, kind: "table" }]);
-    });
-
-    test("GET gives no size and no kind for the input of a folder that cannot be located", async () => {
-        const dir = tmp();
-        const a = await seedAnalysis(dir);
-        insertAnchor({ id: "lost", createdAt: 1, updatedAt: 1, cachedPath: "/gone/forever", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
-        insertAnalysisInput({ path: "far.csv", isDir: false, analysisId: a.id, anchorId: "lost" })._unsafeUnwrap();
-        insertAnalysisInput({ path: "wide", isDir: true, analysisId: a.id, anchorId: "lost" })._unsafeUnwrap();
-
-        const list = inputList.parse(await jsonBody(appWith(idleBoot()).request(`/api/v1/analyses/${a.id}/inputs`)));
-        const byPath = new Map(list.inputs.map((i) => [i.path, i]));
-        expect(byPath.get("far.csv")).toMatchObject({ absolutePath: null, size: null, kind: "table" });
-        expect(byPath.get("wide")).toMatchObject({ absolutePath: null, size: null, kind: null });
-    });
-
-    test("GET records no sighting of an anchor folder", async () => {
-        // A listing is not a sighting. `resolveAnchor` writes a `lastSeen` heartbeat by default, and a
-        // write for each row would make it measure the reads of a list.
-        const dir = tmp();
-        const a = await seedAnalysis(dir);
-        insertAnalysisInput({ path: "a.csv", isDir: false, analysisId: a.id, anchorId: a.anchorId })._unsafeUnwrap();
-        await appWith(idleBoot()).request(`/api/v1/analyses/${a.id}/inputs`);
-        expect(getAnchor(a.anchorId)._unsafeUnwrap()?.lastSeen).toBe(1);
-    });
-
-    test("POST remove records no sighting of an anchor folder", async () => {
-        const dir = tmp();
-        const a = await seedAnalysis(dir);
-        insertAnalysisInput({ path: "a.csv", isDir: false, analysisId: a.id, anchorId: a.anchorId })._unsafeUnwrap();
-        insertAnalysisInput({ path: "b.csv", isDir: false, analysisId: a.id, anchorId: a.anchorId })._unsafeUnwrap();
-        await appWith(idleBoot()).request(`/api/v1/analyses/${a.id}/inputs/remove`, json("POST", { paths: [join(dir, "a.csv")] }));
-        expect(
-            listAnalysisInputs(a.id)
-                ._unsafeUnwrap()
-                .map((i) => i.path),
-        ).toEqual(["b.csv"]);
-        expect(getAnchor(a.anchorId)._unsafeUnwrap()?.lastSeen).toBe(1);
-    });
-
-    test("PUT replaces the set, and keeps an input whose folder cannot be located", async () => {
-        const dir = tmp();
-        const a = await seedAnalysis(dir);
-        writeFileSync(join(dir, "old.csv"), "x");
-        writeFileSync(join(dir, "new.csv"), "x");
-        insertAnalysisInput({ path: "old.csv", isDir: false, analysisId: a.id, anchorId: a.anchorId })._unsafeUnwrap();
-        // An anchor whose folder is gone: its input has no absolute path, thus no client could show it.
-        insertAnchor({ id: "lost", createdAt: 1, updatedAt: 1, cachedPath: "/gone/forever", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
-        insertAnalysisInput({ path: "far.csv", isDir: false, analysisId: a.id, anchorId: "lost" })._unsafeUnwrap();
-
-        const change = inputsChange.parse(
-            await jsonBody(appWith(idleBoot()).request(`/api/v1/analyses/${a.id}/inputs`, json("PUT", { paths: [join(dir, "new.csv")] }))),
-        );
-        expect(change.added.map((i) => i.path)).toEqual(["new.csv"]);
-        expect(change.removed.map((i) => i.path)).toEqual(["old.csv"]);
-        expect(
-            listAnalysisInputs(a.id)
-                ._unsafeUnwrap()
-                .map((i) => i.path)
-                .toSorted(),
-        ).toEqual(["far.csv", "new.csv"]);
-    });
-
-    test("PUT tries each removal after a failed one, then answers 500 that names each failed and each removed input", async () => {
-        const dir = tmp();
-        const a = await seedAnalysis(dir);
-        const names = ["one.csv", "two.csv", "three.csv", "four.csv"];
-        for (const path of [...names, "keep.csv"]) {
-            writeFileSync(join(dir, path), "x");
-            insertAnalysisInput({ path, isDir: false, analysisId: a.id, anchorId: a.anchorId })._unsafeUnwrap();
-        }
-        const failing = new Set(["two.csv", "three.csv"]);
-        const opts: AnalysisRouteOpts<PoolRuntime> = {
-            ...IDLE,
-            removeInput: (input) => (failing.has(input.path) ? err({ type: "mutation_failed", op: "delete input", cause: "disk full" }) : removeInput(input)),
-        };
-
-        const res = await appWith(idleBoot(), opts).request(`/api/v1/analyses/${a.id}/inputs`, json("PUT", { paths: [join(dir, "keep.csv")] }));
-
-        expect(res.status).toBe(500);
-        const body = await errorBody(res);
-        expect(body.error).toBe("internal_error");
-        expect(body.message).toContain("two.csv, three.csv");
-        expect(body.message).toContain("one.csv, four.csv");
-        expect(body.message).not.toContain("disk full");
-        expect(
-            listAnalysisInputs(a.id)
-                ._unsafeUnwrap()
-                .map((i) => i.path)
-                .toSorted(),
-        ).toEqual(["keep.csv", "three.csv", "two.csv"]);
-    });
-
-    test("POST remove tries each input after a failed removal, then answers 500 that names each outcome", async () => {
-        const dir = tmp();
-        const a = await seedAnalysis(dir);
-        const names = ["one.csv", "two.csv", "three.csv", "four.csv"];
-        for (const path of names) insertAnalysisInput({ path, isDir: false, analysisId: a.id, anchorId: a.anchorId })._unsafeUnwrap();
-        const failing = new Set(["two.csv", "three.csv"]);
-        const opts: AnalysisRouteOpts<PoolRuntime> = {
-            ...IDLE,
-            removeInput: (input) => (failing.has(input.path) ? err({ type: "mutation_failed", op: "delete input", cause: "disk full" }) : removeInput(input)),
-        };
-        const removedEvents: string[] = [];
-        const onEvent = (event: BusEvent): void => {
-            if (event.type === "prov.input_removed") removedEvents.push(event.input.path);
-        };
-        Bus.on("inflexa", onEvent);
-
-        const res = await appWith(idleBoot(), opts).request(`/api/v1/analyses/${a.id}/inputs/remove`, json("POST", { paths: names }));
-        Bus.off("inflexa", onEvent);
-
-        expect(res.status).toBe(500);
-        const body = await errorBody(res);
-        expect(body.error).toBe("internal_error");
-        for (const name of names) expect(body.message).toContain(name);
-        expect(body.message).toContain("two.csv, three.csv");
-        expect(body.message).toContain("one.csv, four.csv");
-        expect(body.message).not.toContain("disk full");
-        expect(
-            listAnalysisInputs(a.id)
-                ._unsafeUnwrap()
-                .map((i) => i.path)
-                .toSorted(),
-        ).toEqual(["three.csv", "two.csv"]);
-        expect(removedEvents).toEqual(["one.csv", "four.csv"]);
-    });
-
-    test("POST remove matches the absolute path or the stored path, and names the paths that match nothing", async () => {
-        const dir = tmp();
-        const a = await seedAnalysis(dir);
-        insertAnalysisInput({ path: "a.csv", isDir: false, analysisId: a.id, anchorId: a.anchorId })._unsafeUnwrap();
-        insertAnchor({ id: "lost", createdAt: 1, updatedAt: 1, cachedPath: "/gone/forever", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
-        insertAnalysisInput({ path: "far.csv", isDir: false, analysisId: a.id, anchorId: "lost" })._unsafeUnwrap();
-
-        const change = inputsChange.parse(
-            await jsonBody(
-                appWith(idleBoot()).request(
-                    `/api/v1/analyses/${a.id}/inputs/remove`,
-                    json("POST", { paths: [join(dir, "a.csv"), "far.csv", join(dir, "nope.csv")] }),
-                ),
-            ),
-        );
-        expect(change.removed.map((i) => i.path).toSorted()).toEqual(["a.csv", "far.csv"]);
-        expect(change.notInputs).toEqual([join(dir, "nope.csv")]);
-        expect(listAnalysisInputs(a.id)._unsafeUnwrap()).toEqual([]);
     });
 });

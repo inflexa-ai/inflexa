@@ -93,9 +93,8 @@ import { Sidebar } from "./layout/sidebar.tsx";
 import { WhichKey } from "./layout/which_key.tsx";
 import { WorkspaceContext, createWorkspace } from "./contexts/workspace.ts";
 import { TerminalSizeContext } from "./contexts/terminal_size.ts";
-import { watchProfileParity, gatedForceReprofile } from "./hooks/profile_parity.ts";
+import { watchProfileParity } from "./hooks/profile_parity.ts";
 import { watchFarmHeal } from "./hooks/farm_heal.tsx";
-import { fetchInputs } from "../client/analyses.ts";
 import type { Analysis } from "../types/analysis.ts";
 
 type AppProps = {
@@ -899,49 +898,19 @@ export function App(props: AppProps): JSX.Element {
         }
     });
 
-    // Open the DATA PROFILE details view. Snapshots the profile as of open (a
-    // point-in-time view) and hands the composed lines to `ResultsDialog`, reused verbatim. The
-    // optional `r re-profile` footer action drives a DELIBERATE force re-profile: offered only when
-    // one could actually start — boot ready (so the server has a runtime), no profile currently running, and
-    // at least one input to profile. All three are snapshotted at open (the dialog does not track them
-    // changing after it opens); after firing it closes, so the sidebar + toast carry the live outcome.
-    async function openProfile(): Promise<void> {
+    // Open the DATA PROFILE details view. Snapshots the profile as of open (a point-in-time view) and hands the
+    // composed lines to `ResultsDialog`, reused verbatim.
+    // TODO(extend): the re-profile action of one source comes with the details of a source (tasks 5.3 and 3.4).
+    function openProfile(): void {
         const snap = profileSnapshot();
         const analysis = workspace.analysis;
         const name = analysis?.name;
         const title = name ? `Data profile ${GLYPHS.emDash} ${name}` : "Data profile";
-        const running = snap.kind === "loaded" && snap.profile.status === "running";
-        // One input is enough to know: a page of one gives the count of all of them.
-        const hasInputs =
-            analysis !== null &&
-            (await fetchInputs(analysis.id, { page: 0, perPage: 1 })).match(
-                (list) => list.total > 0,
-                () => false,
-            );
-        const canReprofile = bootState().phase === "ready" && !running && hasInputs;
         dialogPush(() => (
             <ResultsDialog
                 title={title}
                 lines={profileDetailLines(snap, pausedProfileOf(analysis?.id))}
                 emptyText="no profile data"
-                // Present the action only when an analysis exists to close over; `enabled` gates whether
-                // it is actually offered (footer hint + key binding).
-                action={
-                    analysis
-                        ? {
-                              key: "r",
-                              label: "re-profile",
-                              enabled: canReprofile,
-                              onAction: () => {
-                                  gatedForceReprofile(analysis, {
-                                      currentAnalysisId: () => workspace.analysis?.id ?? null,
-                                      threadId: workspace.sessionId ?? undefined,
-                                  });
-                                  dialogClose();
-                              },
-                          }
-                        : undefined
-                }
                 onClose={() => dialogClose()}
             />
         ));
@@ -994,7 +963,7 @@ export function App(props: AppProps): JSX.Element {
     // wrapper is its only door.
     function openProfileFromSidebar(): void {
         if (renderer.getSelection()?.getSelectedText()) return;
-        void openProfile();
+        openProfile();
     }
     /** Show the conversation of an agent instance of the open thread: the one instance at once, or a pick of several. */
     function openAgentConversation(agent?: AgentInstance): void {
@@ -1389,7 +1358,7 @@ export function App(props: AppProps): JSX.Element {
             { chord: leaderSeq("]"), run: focusNextSubject, desc: "Next active run or profile", group: "View" },
             { chord: leaderSeq("a"), run: () => runCommandById("analysis.switch"), desc: "Switch analysis", group: "Analysis" },
             { chord: leaderSeq("n"), run: () => runCommandById("analysis.new"), desc: "New analysis", group: "Analysis" },
-            { chord: leaderSeq("d"), run: () => void openProfile(), desc: "Data profile", group: "Analysis" },
+            { chord: leaderSeq("d"), run: () => openProfile(), desc: "Data profile", group: "Analysis" },
             { chord: leaderSeq("r"), run: openRuns, desc: "Runs", group: "Analysis" },
             { chord: leaderSeq("g"), run: () => openAgentConversation(), desc: "Agent conversation", group: "View" },
             // The retry of a transfer row: the sidebar renders a terminal
