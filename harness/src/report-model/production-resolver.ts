@@ -31,6 +31,7 @@ import { computeSha256File } from "../lib/fs-helpers.js";
 import { parseJsonAs } from "../lib/parse-json.js";
 import { resolveWorkspacePath } from "../workspace/paths.js";
 import { checkValueAssertion } from "./assert-rules.js";
+import { parquetFooterFits } from "./parquet-footer.js";
 import { fail, readArtifactTable, resolveCitation, resolveDerivation, selectRow } from "./reference-read.js";
 import { fileTypeHoldsNoCell, snapshotEntry, type ReferenceResolver, type ReportSnapshot, type ResolvedValue } from "./reference-resolver.js";
 
@@ -481,6 +482,7 @@ function toAsyncBuffer(bytes: Uint8Array): AsyncBuffer {
  * reader decodes only the kept columns and the rows of the range. A reader fault is structural doubt.
  */
 async function decodeParquet(bytes: Uint8Array, options: TableDecodeOptions): Promise<TableDecode> {
+    if (!parquetFooterFits(bytes)) return { kind: "unparsable" };
     const file = toAsyncBuffer(bytes);
     try {
         const metadata = await parquetMetadataAsync(file);
