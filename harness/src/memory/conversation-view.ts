@@ -1,6 +1,6 @@
 /**
  * The view of a conversation, which the loop sends and `loadRecent` gives: the head, then the latest
- * summary marker, then the body. An exchange message never joins it, and a drop marker keeps the last
+ * observation or summary marker, then the body. An exchange message never joins it, and a drop marker keeps the last
  * turns of the body without their reasoning. The loop and the reader call this one function, thus the
  * next turn reads back the prefix that the last request sent.
  */
@@ -13,6 +13,7 @@ import {
     compactionMarkerOf,
     inboxItemOf,
     isSyntheticUserMessage,
+    markerLogOf,
     messageAuthorOf,
     requestInputTokensOf,
     turnStartOf,
@@ -145,7 +146,7 @@ function viewParts(messages: readonly ModelMessage[], options: ConversationViewO
         const message = presentAt(messages, source, "the message at the source index");
         if (compactionExchangeOf(message) !== undefined) continue;
         const marker = compactionMarkerOf(message);
-        if (marker?.kind === "summary") {
+        if (marker?.kind === "observation" || marker?.kind === "summary") {
             front = { message, source };
             body = [];
         } else if (marker?.kind === "drop") {
@@ -163,6 +164,18 @@ export function conversationView(messages: readonly ModelMessage[], options: Con
     const { head, front, body } = viewParts(messages, options);
     const entries = [...head, ...(front === undefined ? [] : [front]), ...body];
     return { messages: entries.map((entry) => entry.message), sources: entries.map((entry) => entry.source) };
+}
+
+/**
+ * What a pass reads from a view: the log of its front, and the body, which no pass read. The head of a report thread
+ * stays in front of each view, thus no pass reads it.
+ */
+export function unobservedOf(
+    messages: readonly ModelMessage[],
+    options: ConversationViewOptions,
+): { readonly log: string | undefined; readonly body: ModelMessage[] } {
+    const { front, body } = viewParts(messages, options);
+    return { log: front === undefined ? undefined : markerLogOf(front.message), body: body.map((entry) => entry.message) };
 }
 
 /** The message with no reasoning part, or `undefined` for an assistant message with no part left. */

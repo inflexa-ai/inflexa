@@ -709,14 +709,22 @@ Other facts:
   again.
 
   `LoopOptions.compaction` is an optional compaction policy. With a policy, each
-  request sends the view of the transcript. Before each task request, the loop
-  compares the input tokens of the latest request with the budget. Over the
-  budget, the loop runs an exchange: a follow-up request that asks for memory
-  edits and a summary. Then it appends a summary marker, and the next request
-  starts at the marker.
+  request sends the view of the transcript. The loop compacts through a pass of
+  the observation log (`loop/observation.ts`). A pass runs at the start of a
+  turn when the prompt cache is cold and the unobserved messages hold at least
+  30,000 tokens. A pass also runs before each task request whose latest input
+  passes the hard cap of the policy.
 
-  An exchange with no summary appends no marker, and the run compacts no more. A
-  durable loop passes no policy.
+  A pass sends the messages that no pass read to an observer on a small model,
+  in chunks of at most 50,000 tokens. The observer gives dated observations with
+  a priority, and the loop appends them to the log. A reflector condenses a log
+  over 40,000 tokens. Each request of a pass is its own one-request loop on the
+  observer provider, thus it is a durable model step, and it is not a request
+  of the conversation. Then the loop appends an observation marker with the
+  full log, and the next request starts at the marker.
+
+  A pass with no log appends no marker, and the run compacts no more. Only the
+  root loop of a chat turn gets a policy.
 
   The outcome of an agent comes from `steps`. Each agent has one selector over the
   recorded tool calls and their results, for example `blockerOf`
@@ -801,16 +809,18 @@ Other facts:
 
   The store deletes no row, and stored markers decide what a turn sends.
   `loadRecent` gives the view of the latest marker: the seed of a report thread,
-  then the latest summary marker, then each later message. A compaction exchange
-  never joins the view. A drop marker keeps the newest turns after the summary.
+  then the latest observation marker, then each later message. An older harness
+  stored summary markers, drop markers, and exchange messages. A summary marker
+  is a front of the view as an observation marker is, a drop marker keeps the
+  newest turns after it, and an exchange message never joins the view.
   The view never holds an orphan tool result. It is conversation-scoped.
 - **Working memory** — `cortex_working_memory`, one JSONB row for each analysis.
   It has four sections: `goal`, `constraints`, and `hypotheses` are analysis-flat,
   and `findings` is run-scoped, keyed by `runId`. The agent maintains it section by
   section with one `updateWorkingMemory` tool, and it does not rewrite the whole
   blob. Its Markdown render is a context record after the user message of a turn.
-  A turn stores a new record only when the render changed. A compaction moves the
-  lasting facts into working memory, and a new record comes after the summary.
+  A turn stores a new record only when the render changed. A new record comes
+  after each observation marker.
 - **There is no semantic recall.** A conversation operates inside the view of
   its latest marker only. Refer to
   [harness-thread-store](openspec/specs/harness-thread-store/spec.md).

@@ -216,7 +216,9 @@ Obey these rules:
    discards its message cache when the effort changes.
 
 Compaction is the one exception. The chat thread sends its history from the
-latest compaction marker, thus each compaction starts a new prefix.
+latest observation marker, thus each pass of the observation log starts a new
+prefix. A pass runs at a cold turn start or at the hard cap, thus the prefix
+holds still while the cache is warm.
 
 ### Session model
 
@@ -459,8 +461,8 @@ is an embedder concern.
   failure that a person or time can repair pauses the turn, and
   `CoreRuntime.work` lists, stops, and resumes it. The body runs `runOpenTurn`: the
   root loop runs with a round sink that stores each round in a keyed step, and
-  the turn closes with its outcome. The root loop compacts its view at the
-  conversation budget. The host wraps this in its own request handler, because
+  the turn closes with its outcome. The root loop compacts its view through the
+  observation log, at a cold turn start and at the hard cap. The host wraps this in its own request handler, because
   the harness ships no HTTP route layer.
 - **Thread inbox and background calls** (`inbox/`, `background/`): each item
   for a thread goes into the inbox, and the turn takes the items at a step

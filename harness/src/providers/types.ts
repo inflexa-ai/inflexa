@@ -31,9 +31,8 @@ export type ProviderCapabilities = {
      */
     readonly imageToolResults?: boolean;
     /**
-     * The context window of the model in tokens, when the host knows it. A chat
-     * thread then compacts during a turn at 90% of the window, and before a turn at
-     * 75% of the window at the latest. Absent: the budgets stay as the agent declares them.
+     * The context window of the model in tokens, when the host knows it. The hard cap of a chat thread is then
+     * not more than 90% of the window. Absent: the hard cap stays as the agent declares it.
      */
     readonly contextWindow?: number;
 };

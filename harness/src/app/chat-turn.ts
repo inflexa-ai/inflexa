@@ -4,6 +4,7 @@
  * workflow (`chat-turn-workflow.ts`) gives the transport of a workflow, and a host reaches the turn through it.
  */
 
+import { DBOS } from "@dbos-inc/dbos-sdk";
 import type { LanguageModelMiddleware, ModelMessage, UIMessageStreamWriter } from "ai";
 
 import type { RequestSession } from "../auth/types.js";
@@ -15,12 +16,13 @@ import { presentFirst } from "../lib/present.js";
 import { errorNameOf } from "../lib/thrown.js";
 import type { Querier } from "../state/db.js";
 import { unwrapOrThrow } from "../lib/result.js";
-import { rulesForContextWindow, type CompactionPolicy } from "../loop/compaction.js";
+import { rulesForContextWindow, type CompactionPolicy, type ObserverModel } from "../loop/compaction.js";
+import { observationDate } from "../loop/observation.js";
 import { finalText, runLoop, type AgentFinish, type AgentRound, type LoopInbox, type LoopOptions } from "../loop/run-loop.js";
 import { addChatUsage, hasReportedUsage, type AgentRunUsage } from "../loop/metrics.js";
 import { isTurnCredentialMissing } from "../loop/turn-credentials.js";
 import type { AgentDefinition, EmitFn, LoopMessage } from "../loop/types.js";
-import { compactionExchangeOf, syntheticUserMessage, withTurnStart } from "../memory/ai-sdk-message-storage.js";
+import { syntheticUserMessage, withTurnStart } from "../memory/ai-sdk-message-storage.js";
 import type { ConversationDisplayRecorder } from "../memory/conversation-display-recorder.js";
 import { deriveThreadTitle } from "../memory/derive-thread-title.js";
 import { conversationRecordTurn, createThreadHistory, type ConversationTurn, type TurnClose, type TurnItems } from "../memory/thread-history.js";
@@ -28,7 +30,6 @@ import { createThreadStore, type ThreadType } from "../memory/thread-store.js";
 import { isWorkflowCancellation } from "../runtime/dbos.js";
 import { createWorkingMemory } from "../memory/working-memory.js";
 import { findProviderError, modelFailureOf } from "../providers/errors.js";
-import { MEMORY_COMPACTION_REQUEST, SUMMARY_COMPACTION_REQUEST } from "../prompts/compaction.js";
 import { CONVERSATION_PROMPT_CACHE } from "../providers/prompt-cache.js";
 import type { ChatProvider, PromptCachePolicy } from "../providers/types.js";
 import type { ThreadAgentResolver } from "../runtime/assemble.js";
@@ -73,6 +74,8 @@ export type PrepareChatTurnResult =
           readonly threadType: ThreadType;
           /** The model that the thread runs on. `null`: the model of the host. */
           readonly model: string | null;
+          /** The time of the last stored row of the thread, in epoch milliseconds. `null`: the thread has no row. */
+          readonly lastActivityAt: number | null;
       } & AssembledMessages)
     | { readonly kind: "not_found" }
     | { readonly kind: "not_thread_owner" };
@@ -104,7 +107,12 @@ export async function prepareChatTurn(deps: PrepareChatTurnDeps, params: Prepare
         logger: deps.logger,
     });
 
-    return { kind: "ok", threadType: opened.threadType, model: opened.model, ...assembled };
+    return { kind: "ok", threadType: opened.threadType, model: opened.model, lastActivityAt: await readLastActivityAt(pool, threadId), ...assembled };
+}
+
+/** The time of the last stored row of a thread, in epoch milliseconds. `null`: the thread has no row. */
+export async function readLastActivityAt(pool: Querier & Connectable, threadId: string): Promise<number | null> {
+    return unwrapOrThrow(await createThreadHistory(pool).latestTurnAt(threadId))?.getTime() ?? null;
 }
 
 /**
@@ -207,6 +215,8 @@ export type RunChatTurnDeps = PrepareChatTurnDeps & {
     readonly usageRecorder: UsageRecorder;
     /** The ledger of the asks of a turn. Absent, the loop denies each call that asks for an approval. */
     readonly askGateway?: AskGateway;
+    /** The small model that writes the observation log of a thread. A thread model never moves it. */
+    readonly observer: ObserverModel;
 };
 
 /**
@@ -269,6 +279,8 @@ export type TurnTransport = {
     readonly announce?: (messageId: string) => Promise<void>;
     /** Model middleware inside the step of each model call. */
     readonly modelMiddleware?: readonly LanguageModelMiddleware[];
+    /** Model middleware inside the step of each request of a pass of the observation log. A pass takes no message of the inbox. */
+    readonly passMiddleware?: readonly LanguageModelMiddleware[];
     /** The decision of the user on a call whose tool asks for approval. Absent: the loop denies such a call. */
     readonly approve?: LoopOptions["approve"];
     /** The pause of the turn. A turn workflow gives it. Absent: each failure of a request fails the turn. */
@@ -372,7 +384,7 @@ export async function runOpenTurn(
 
     const storeRound = async (round: AgentRound): Promise<void> => {
         if (!opened() && round.messages[0] !== userMessage) {
-            // A turn-start compaction comes before the user message, thus its rows land before the turn opens. A later
+            // A turn-start pass comes before the user message, thus its marker lands before the turn opens. A later
             // write cannot keep that order, thus a failed write is not tried again, and the next turn compacts again.
             const group = keyed({ modelMessages: round.messages, displayMessages: recorder.takeRound(round.messages) });
             const appended = await transport.durably("chat-turn.compaction-write", async () => await history.appendTurn(turn.threadId, group));
@@ -415,7 +427,15 @@ export async function runOpenTurn(
             return written.isOk();
         });
     };
-    const compaction = compactionPolicy(deps, provider, turn, prepared.threadType, agent);
+    // A turn workflow from before the observation log recorded no pass, thus it runs with no policy.
+    const observes = !DBOS.isInWorkflow() || (await DBOS.patch(OBSERVATION_LOG_PATCH));
+    const compaction = observes
+        ? compactionPolicy(deps, provider, turn, prepared, agent, {
+              cold: isColdStart(prepared.lastActivityAt, params.startedAtMs, params.promptCache ?? CONVERSATION_PROMPT_CACHE),
+              date: observationDate(params.startedAtMs),
+              middleware: transport.passMiddleware,
+          })
+        : undefined;
     let outcome: ChatTurnOutcome;
     let fallbackText: string | undefined;
     // The usage of each run of the loop of the turn. A turn runs its loop again when items wait at its close.
@@ -457,9 +477,8 @@ export async function runOpenTurn(
             if (run.finish.reason === "length") throw new OutputLimitReached();
             const finish: AgentFinish = { ...run.finish, turnUsage: hasReportedUsage(runsUsage) ? { ...runsUsage } : undefined };
             outcome = finish.reason === "aborted" ? { status: "aborted", finish } : { status: "done", finish };
-            // An abort can end the run inside an exchange, and the text of an exchange is a summary, and no reply.
             // The history ends on the reply of the last turn, thus only the messages of this turn can give the text.
-            fallbackText = finalText(run.messages.slice(prepared.history.length).filter((message) => compactionExchangeOf(message) === undefined));
+            fallbackText = finalText(run.messages.slice(prepared.history.length));
             if (outcome.status !== "done" || transport.release === undefined) break;
             // The close and the release are one transaction. An item that came after the last take keeps the turn
             // open, and the next run of the loop takes it.
@@ -517,7 +536,16 @@ export function userTextOf(message: ModelMessage): string {
     return message.content.map((part) => (part.type === "text" ? part.text : "")).join("");
 }
 
-const WORKING_MEMORY_TOOL_ID = "update_working_memory";
+/** The patch of the passes of the observation log in the body of a turn workflow. */
+const OBSERVATION_LOG_PATCH = "observation-log";
+
+const PROMPT_CACHE_TTL_MS = { "5m": 5 * 60_000, "1h": 3_600_000 } as const;
+
+/** A start after the prompt cache of the thread expired. A thread with no row has no cache to expire. */
+function isColdStart(lastActivityAt: number | null, startedAtMs: number, cache: PromptCachePolicy): boolean {
+    if (lastActivityAt === null) return false;
+    return cache === "off" || startedAtMs - lastActivityAt > PROMPT_CACHE_TTL_MS[cache.ttl];
+}
 
 /** The reason of a turn whose reply stopped at the output limit of the model, also after the continuation of the loop. */
 export const OUTPUT_LIMIT_REASON = "The reply of the model stopped at its output limit two times.";
@@ -542,18 +570,17 @@ function compactionPolicy(
     deps: RunChatTurnDeps,
     provider: ChatProvider,
     { analysisId, threadId }: { readonly analysisId: string; readonly threadId: string },
-    threadType: ThreadType,
+    { threadType }: { readonly threadType: ThreadType },
     agent: AgentDefinition,
+    turn: Pick<CompactionPolicy, "cold" | "date" | "middleware">,
 ): CompactionPolicy | undefined {
     if (agent.compaction === undefined) return undefined;
-    // A report thread reads a frozen copy of the working memory, thus its agent declares no memory tool.
-    const remembers = agent.tools.some((tool) => tool.id === WORKING_MEMORY_TOOL_ID);
     const workingMemory = createWorkingMemory(deps.pool);
     return {
         // The capabilities are read for each turn, because a host can switch the model of the conversation between turns.
         ...rulesForContextWindow(agent.compaction, provider.capabilities.contextWindow),
-        request: remembers ? MEMORY_COMPACTION_REQUEST : SUMMARY_COMPACTION_REQUEST,
-        mask: remembers ? { allow: [WORKING_MEMORY_TOOL_ID] } : "none",
+        ...turn,
+        observer: deps.observer,
         keepFirstTurn: threadType === "report",
         recordsAfter: async (view) =>
             contextRecordsFor({ threadType, analysisId, workingMemory, ...(await readTurnContext(deps.pool, analysisId, threadId)) }, view),

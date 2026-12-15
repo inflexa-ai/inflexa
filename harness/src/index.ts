@@ -387,7 +387,7 @@ export type { AskRequest, AskReply } from "./tools/approval/contract.js";
 // Agent loop. No embedder drives the loop: a host runs a chat turn, and the
 // harness runs each loop. These are the types that the turn and an agent carry.
 export type { AgentFinish, AgentRound } from "./loop/run-loop.js";
-export type { CompactionRules } from "./loop/compaction.js";
+export type { CompactionRules, ObserverModel } from "./loop/compaction.js";
 export type { AgentDefinition, EmitFn, EmitEvent, EventSource } from "./loop/types.js";
 export type { KeptToolOutput, ToolOutputStore } from "./loop/tool-output.js";
 

@@ -127,7 +127,7 @@ function compactionDivider(marker: CompactionMarker): ConversationUIMessage {
     const compaction: CompactionPart = {
         type: "data-compaction",
         id: marker.id,
-        status: marker.kind === "summary" ? "done" : "failed",
+        status: marker.kind === "drop" ? "failed" : "done",
         tokensBefore: marker.tokensBefore,
         durationMs: marker.durationMs,
     };

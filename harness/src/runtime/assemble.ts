@@ -22,6 +22,7 @@ import { createReportSessionAgent } from "../agents/report-session-agent.js";
 import { approvePlan, type ApprovePlanInput, type ApprovePlanRefusal, type PlanApproval } from "../app/approve-plan.js";
 import { registerChatTurns, type ChatTurns, type OnTurnStarted } from "../app/chat-turn-workflow.js";
 import type { CredentialFor } from "../loop/turn-credentials.js";
+import type { ObserverModel } from "../loop/compaction.js";
 import { createSignalListener, type SignalListener } from "../inbox/signals.js";
 import { defaultKindRegistry } from "../inbox/kinds.js";
 import { createThreadWatches } from "../app/thread-stream.js";
@@ -152,6 +153,8 @@ export type ConversationAssemblyDeps = Omit<
 > & {
     /** The web-search engine of the host. The `web-search` connector uses it when its settings name no endpoint. */
     readonly webSearch?: WebSearchEngine;
+    /** The small model that writes the observation log of each chat thread, next to the chat model. */
+    readonly observer: ObserverModel;
 };
 
 /**
@@ -720,6 +723,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps): CoreRuntime {
         provenance: deps.provenance,
         agents: agentResolver,
         provider: conversation.provider,
+        observer: conversation.observer,
         usageRecorder,
         askGateway,
         credentialFor: deps.credentialFor,

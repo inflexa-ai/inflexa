@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { fixedTurnAgent } from "../../agents/turn-agent.js";
 import { textOf } from "../../lib/unknown-text.js";
 import { referencedToolOutput } from "../../lib/test/text-shapes.js";
-import { APICallError, type LanguageModelV4CallOptions, type LanguageModelV4Message, type LanguageModelV4ToolResultPart } from "@ai-sdk/provider";
+import { APICallError, type LanguageModelV4CallOptions, type LanguageModelV4Message } from "@ai-sdk/provider";
 import type { ModelMessage, ToolResultPart } from "ai";
 import { err, ok, okAsync } from "neverthrow";
 import type { Pool } from "pg";
@@ -18,17 +18,10 @@ import type { ChatFrame } from "../../contracts/chat-events.js";
 import { toChatFrame } from "../../contracts/chat-frame.js";
 import { createNoopUsageRecorder } from "../../billing/noop-usage-recorder.js";
 import type { LlmUsageRecord, UsageRecorder } from "../../billing/usage-recorder.js";
-import type { CompactionRules } from "../../loop/compaction.js";
+import type { CompactionRules, ObserverModel } from "../../loop/compaction.js";
 import { runLoop } from "../../loop/run-loop.js";
 import type { AgentDefinition, EmitFn } from "../../loop/types.js";
-import {
-    compactionExchangeOf,
-    compactionMarkerOf,
-    contextRecordOf,
-    isInterruptedMessage,
-    turnStartOf,
-    withRequestInputTokens,
-} from "../../memory/ai-sdk-message-storage.js";
+import { compactionMarkerOf, contextRecordOf, isInterruptedMessage, turnStartOf, withRequestInputTokens } from "../../memory/ai-sdk-message-storage.js";
 import { storedMessagesToChat } from "../../memory/conversation-display-replay.js";
 import { createThreadStore } from "../../memory/thread-store.js";
 import { conversationRecordTurn, createThreadHistory, type StoredMessage } from "../../memory/thread-history.js";
@@ -40,25 +33,13 @@ import { ResultError, unwrapOrThrow } from "../../lib/result.js";
 import { isUnknownArray } from "../../lib/unknown-array.js";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
-import { MEMORY_COMPACTION_REQUEST, SUMMARY_COMPACTION_REQUEST } from "../../prompts/compaction.js";
 import type { ChatProvider, ChatUsage } from "../../providers/types.js";
 import type { ThreadAgentResolver } from "../../runtime/assemble.js";
 import { insertRun, seedStepExecutions, updateRunStatus } from "../../state/index.js";
 import { insertRunAgent } from "../../state/agent-instances.js";
 import { createToolOutputStore } from "../../state/tool-outputs.js";
 import type { SessionProvenanceEvent } from "../../provenance/seam.js";
-import {
-    callTools,
-    reasoning,
-    reply,
-    scriptedModel,
-    text,
-    toolCall,
-    type ScriptedModel,
-    type ScriptedReply,
-    type ScriptEntry,
-    type ScriptStep,
-} from "../../testing.js";
+import { callTools, reasoning, reply, scriptedModel, text, toolCall, type ScriptedModel, type ScriptedReply, type ScriptStep } from "../../testing.js";
 import { defineTool, type Tool } from "../../tools/define-tool.js";
 import { viewCode, viewFields, viewJson, viewText } from "../../tools/tool-view.js";
 import { createUpdateWorkingMemoryTool } from "../../tools/memory/update-working-memory.js";
@@ -90,6 +71,9 @@ function turnParams(threadId: string, overrides: Partial<InProcessTurnParams> = 
     };
 }
 const ANALYSIS_B = "analysis-b";
+
+/** An observer that the turns of these tests never call: its script has no reply, thus a call fails the turn. */
+const NO_OBSERVER: ObserverModel = { provider: scriptedModel([]).provider, model: "small-test" };
 
 let pool: Pool;
 let drop: () => Promise<void>;
@@ -469,12 +453,6 @@ function sentMessages(call: LanguageModelV4CallOptions): ModelMessage[] {
     });
 }
 
-/** The outputs of the tool results of a sent tool message, or a failed test on any other message. */
-function sentToolOutputs(message: LanguageModelV4Message): LanguageModelV4ToolResultPart["output"][] {
-    if (message.role !== "tool") throw new Error("expected a tool message");
-    return message.content.flatMap((part) => (part.type === "tool-result" ? [part.output] : []));
-}
-
 describe("the person of the thread that a turn opens", () => {
     it("gives a thread that the open makes the person of the session", async () => {
         const result = await prepareChatTurn({ pool }, { analysisId: ANALYSIS_A, threadId: "t-person", userInput: "hello" }, { identity: { user: "u1" } });
@@ -504,7 +482,7 @@ describe("the person of the thread that a turn opens", () => {
         const model = scriptedModel([reply([text("done")], "stop")]);
 
         await runInProcessTurn(
-            { pool, agents: resolver, provider: model.provider, usageRecorder: createNoopUsageRecorder() },
+            { pool, agents: resolver, provider: model.provider, observer: NO_OBSERVER, usageRecorder: createNoopUsageRecorder() },
             turnParams("t-in-process", {
                 session: makeSession({ user: "u-session", scope: { kind: "analysis", analysisId: ANALYSIS_A, threadId: "t-in-process" } }),
             }),
@@ -538,7 +516,7 @@ describe("the run of a chat turn", () => {
 
     /** The runtime values of a turn over `model`: the values that `CoreRuntime.chatTurns` gives a host. */
     function depsFor(agents: ThreadAgentResolver, model: ScriptedModel, overrides: Partial<RunChatTurnDeps> = {}): RunChatTurnDeps {
-        return { pool, agents, provider: model.provider, usageRecorder: createNoopUsageRecorder(), ...overrides };
+        return { pool, agents, provider: model.provider, observer: NO_OBSERVER, usageRecorder: createNoopUsageRecorder(), ...overrides };
     }
 
     function params(overrides: Partial<InProcessTurnParams> = {}): InProcessTurnParams {
@@ -1382,13 +1360,12 @@ describe("the run of a chat turn", () => {
 
 describe("the compaction of a chat turn", () => {
     const THREAD = "t-compact";
-    const SUMMARY = "The user compares two groups of samples.";
-    /** The input tokens of a request past each budget of the test agents. */
+    const LOG = "- [high] The user compares two groups of samples.";
+    /** The input tokens of a request past the hard cap of the test agents. */
     const OVER = 5_000;
-    const CONVERSATION_RULES: CompactionRules = { turnStartBudget: 1_000, budget: 1_000 };
-    const TURN_START_BUDGET = CONVERSATION_RULES.turnStartBudget;
-    if (TURN_START_BUDGET === undefined) throw new Error("the conversation rules carry no turn-start budget");
-    const REPORT_RULES: CompactionRules = { budget: 1_000 };
+    const HARD_CAP = 1_000;
+    const CONVERSATION_RULES: CompactionRules = { hardCap: HARD_CAP };
+    const REPORT_RULES: CompactionRules = { hardCap: HARD_CAP };
 
     function echoTool(): Tool {
         return defineTool({
@@ -1427,38 +1404,7 @@ describe("the compaction of a chat turn", () => {
         forThread: (type) => ok(fixedTurnAgent(type === "report" ? reportAgent() : conversationAgent())),
     });
 
-    function isExchangeRequest(call: LanguageModelV4CallOptions): boolean {
-        return call.prompt.some((message) => {
-            const content = contentText(message.content);
-            return content === MEMORY_COMPACTION_REQUEST || content === SUMMARY_COMPACTION_REQUEST;
-        });
-    }
-
-    /**
-     * A model that answers the task requests from `task` and the requests of an exchange from `exchange`.
-     * `beforeReply` runs at each request, before the model answers it.
-     */
-    function compactingModel(
-        task: readonly ScriptStep[],
-        exchange: readonly ScriptStep[],
-        options: { readonly contextWindow?: number; readonly beforeReply?: () => Promise<void> } = {},
-    ): ScriptedModel {
-        let taskCalls = 0;
-        let exchangeCalls = 0;
-        const next = async (call: LanguageModelV4CallOptions): Promise<ScriptEntry> => {
-            await options.beforeReply?.();
-            const step = isExchangeRequest(call) ? exchange[exchangeCalls++] : task[taskCalls++];
-            if (step === undefined) throw new Error("no scripted reply");
-            return typeof step === "function" ? step(call) : step;
-        };
-        const capabilities = options.contextWindow === undefined ? {} : { capabilities: { contextWindow: options.contextWindow } };
-        return scriptedModel(
-            Array.from({ length: task.length + exchange.length }, () => next),
-            capabilities,
-        );
-    }
-
-    /** A tool call whose request reported input tokens past each budget. */
+    /** A tool call whose request reported input tokens past the hard cap. */
     const overCall = (id: string): ScriptedReply => reply([toolCall(id, "echo", { label: id })], "tool-calls", { inputTokens: OVER });
     const answer = (value: string): ScriptedReply => reply([text(value)]);
 
@@ -1470,9 +1416,17 @@ describe("the compaction of a chat turn", () => {
         };
     }
 
-    function depsFor(model: ScriptedModel, resolver: ThreadAgentResolver = agents()): RunChatTurnDeps {
-        return { pool, agents: resolver, provider: model.provider, usageRecorder: createNoopUsageRecorder() };
+    function depsFor(chat: ScriptedModel, observer: ScriptedModel, resolver: ThreadAgentResolver = agents()): RunChatTurnDeps {
+        return {
+            pool,
+            agents: resolver,
+            provider: chat.provider,
+            observer: { provider: observer.provider, model: "small-test" },
+            usageRecorder: createNoopUsageRecorder(),
+        };
     }
+
+    const observing = (...logs: readonly string[]): ScriptedModel => scriptedModel(logs.map((log) => answer(log)));
 
     function params(overrides: Partial<InProcessTurnParams> = {}): InProcessTurnParams {
         return turnParams(THREAD, overrides);
@@ -1518,25 +1472,22 @@ describe("the compaction of a chat turn", () => {
     function kindOf(message: ModelMessage): string {
         const marker = compactionMarkerOf(message);
         if (marker !== undefined) return `${marker.kind}-marker`;
-        if (compactionExchangeOf(message) !== undefined) return `exchange-${message.role}`;
         return contextRecordOf(message)?.kind ?? message.role;
     }
 
-    /** Store an earlier turn whose reply reported `inputTokens` for its request. */
-    async function storeMeasuredTurn(inputTokens: number): Promise<void> {
+    /** Store an earlier turn: a question of about `questionTokens` tokens, and a reply that reported `inputTokens` for its request. */
+    async function storeMeasuredTurn(inputTokens: number, questionTokens = 0): Promise<void> {
         const earlier = withRequestInputTokens({ role: "assistant", content: [{ type: "text", text: "an earlier answer" }] }, inputTokens);
         (
             await createThreadHistory(pool).appendTurn(THREAD, {
-                modelMessages: [{ role: "user", content: "an earlier question" }, earlier],
+                modelMessages: [{ role: "user", content: `an earlier question ${"word ".repeat(questionTokens)}` }, earlier],
                 displayMessages: [],
             })
         )._unsafeUnwrap();
     }
 
-    it("stores the opening, a round, the marked exchange, the marker, the records, and the later rounds", async () => {
-        const model = compactingModel([overCall("tu-1"), answer("done")], [answer(SUMMARY)]);
-
-        const result = await runInProcessTurn(depsFor(model), params());
+    it("stores the opening, a round, the marker, the records, and the later rounds", async () => {
+        const result = await runInProcessTurn(depsFor(scriptedModel([overCall("tu-1"), answer("done")]), observing(LOG)), params());
 
         expect(result).toMatchObject({ kind: "ran", outcome: { status: "done" }, opened: true });
         expect((await storedRows()).map((row) => kindOf(row.message))).toEqual([
@@ -1544,50 +1495,56 @@ describe("the compaction of a chat turn", () => {
             "working-memory",
             "assistant",
             "tool",
-            "exchange-user",
-            "exchange-assistant",
-            "summary-marker",
+            "observation-marker",
             "working-memory",
             "assistant",
         ]);
     });
 
-    it("replays the divider between the two assistant messages of the turn, with two ids", async () => {
-        const model = compactingModel([overCall("tu-1"), answer("done")], [answer(SUMMARY)]);
-        await runInProcessTurn(depsFor(model), params());
+    it("sends the observer request to the observer model, and the chat requests to the chat model", async () => {
+        const chat = scriptedModel([overCall("tu-1"), answer("done")]);
+        const observer = observing(LOG);
+
+        await runInProcessTurn(depsFor(chat, observer), params());
+
+        expect(observer.calls).toHaveLength(1);
+        expect(contentText(presentLast(presentFirst(observer.calls).prompt).content)).toContain('"text":"compare the two groups"');
+        expect(chat.calls).toHaveLength(2);
+        expect(contentText(presentFirst(sentMessages(presentAt(chat.calls, 1))).content)).toContain(LOG);
+    });
+
+    it("replays the divider between the two assistant messages of the turn, with two ids, and never the log", async () => {
+        await runInProcessTurn(depsFor(scriptedModel([overCall("tu-1"), answer("done")]), observing(LOG)), params());
 
         const replay = storedMessagesToChat(await storedRows());
 
         expect(replay.map((message) => message.role)).toEqual(["user", "assistant", "system", "assistant"]);
         expect(presentAt(replay, 1).id).not.toBe(presentAt(replay, 3).id);
-        expect(presentAt(replay, 2).parts).toHaveLength(1);
         const [compactionPart] = presentAt(replay, 2).parts;
         if (compactionPart?.type !== "data-compaction") throw new Error("the turn did not store the compaction part");
         const { durationMs, ...storedPart } = compactionPart;
         expect(storedPart).toEqual({ type: "data-compaction", id: presentAt(replay, 2).id, status: "done", tokensBefore: OVER, trigger: "mid-turn" });
         expect(durationMs).toBeTypeOf("number");
-        expect(JSON.stringify(replay)).not.toContain(SUMMARY);
-        expect(presentAt(replay, 3).parts).toEqual([{ type: "text", text: "done" }]);
+        expect(JSON.stringify(replay)).not.toContain(LOG);
     });
 
-    it("starts the next turn with the summary marker and its records, then the later rounds, then the new opening", async () => {
-        await runInProcessTurn(depsFor(compactingModel([overCall("tu-1"), answer("done")], [answer(SUMMARY)])), params());
+    it("starts the next turn with the observation marker and its records, then the later rounds, then the new opening", async () => {
+        await runInProcessTurn(depsFor(scriptedModel([overCall("tu-1"), answer("done")]), observing(LOG)), params());
         const next = scriptedModel([answer("next answer")]);
 
-        await runInProcessTurn(depsFor(next), params({ userInput: "and now?", promptCache: "off" }));
+        await runInProcessTurn(depsFor(next, observing()), params({ userInput: "and now?" }));
 
         const sent = sentMessages(presentFirst(next.calls));
-        expect(sent.map(kindOf)).toEqual(["summary-marker", "working-memory", "assistant", "user"]);
-        expect(contentText(presentFirst(sent).content)).toBe(`[Conversation Summary]\n${SUMMARY}`);
+        expect(sent.map(kindOf)).toEqual(["observation-marker", "working-memory", "assistant", "user"]);
+        expect(contentText(presentFirst(sent).content)).toEndWith(LOG);
         expect(contentText(presentLast(sent).content)).toBe("and now?");
     });
 
-    it("sends no text delta of the exchange to the emit of the host", async () => {
+    it("sends no text delta of the pass to the emit of the host", async () => {
         const deltas: string[] = [];
-        const model = compactingModel([overCall("tu-1"), answer("done")], [answer(SUMMARY)]);
 
         await runInProcessTurn(
-            depsFor(model),
+            depsFor(scriptedModel([overCall("tu-1"), answer("done")]), observing(LOG)),
             params({
                 emit: (event) => {
                     if (event.type === "text-delta") deltas.push(event.text);
@@ -1598,113 +1555,151 @@ describe("the compaction of a chat turn", () => {
         expect(deltas).toEqual(["done"]);
     });
 
-    it("puts a constraint that the exchange added into the working-memory record after the marker", async () => {
-        const memoryEdit = callTools(toolCall("tu-m", "update_working_memory", { section: "constraint", text: "Use an FDR of 0.01.", origin: "user" }));
-        const model = compactingModel([overCall("tu-1"), answer("done")], [memoryEdit, answer(SUMMARY)]);
+    it("puts the working memory into the record after the marker", async () => {
+        (await createWorkingMemory(pool).updateSection(ANALYSIS_A, "goal", { text: "Use an FDR of 0.01." }))._unsafeUnwrap();
+        const chat = scriptedModel([overCall("tu-1"), answer("done")]);
 
-        await runInProcessTurn(depsFor(model), params());
+        await runInProcessTurn(depsFor(chat, observing(LOG)), params());
 
-        const rows = (await storedRows()).map((row) => row.message);
-        const afterMarker = rows.slice(rows.findIndex((message) => compactionMarkerOf(message) !== undefined) + 1);
-        const memory = afterMarker.find((message) => contextRecordOf(message)?.kind === "working-memory");
-        expect(contentText(memory?.content)).toContain("Use an FDR of 0.01.");
-        expect(presentLast(model.calls).prompt.some((message) => contentText(message.content).includes("Use an FDR of 0.01."))).toBe(true);
+        const after = sentMessages(presentLast(chat.calls));
+        expect(after.map(kindOf)).toEqual(["observation-marker", "working-memory"]);
+        expect(contentText(presentAt(after, 1).content)).toContain("Use an FDR of 0.01.");
     });
 
-    it("keeps the seed and the summary marker first on a report turn, runs no tool in the exchange, and adds no working-memory record", async () => {
+    it("keeps the seed and the observation marker first on a report turn, and adds no working-memory record", async () => {
         const store = createThreadStore(pool);
         (await store.createThread({ userId: "user-001", threadId: THREAD, analysisId: ANALYSIS_A, title: "A report", type: "report" }))._unsafeUnwrap();
         (await createThreadHistory(pool).appendTurn(THREAD, conversationRecordTurn("[Report Brief]\nDraft the methods section.")))._unsafeUnwrap();
-        const model = compactingModel([overCall("tu-1"), answer("done")], [callTools(toolCall("tu-x", "echo", { label: "x" })), answer(SUMMARY)]);
+        const chat = scriptedModel([overCall("tu-1"), answer("done")]);
+        const observer = observing(LOG);
 
-        await runInProcessTurn(depsFor(model), params());
+        await runInProcessTurn(depsFor(chat, observer), params());
 
-        const exchange = model.calls.filter(isExchangeRequest);
-        expect(contentText(presentLast(presentFirst(exchange).prompt).content)).toBe(SUMMARY_COMPACTION_REQUEST);
-        const refused = presentFirst(sentToolOutputs(presentLast(presentAt(exchange, 1).prompt)));
-        expect(refused).toMatchObject({ type: "error-text" });
-        expect(JSON.stringify(refused)).toContain("No tool can run for this request");
-        const after = sentMessages(presentLast(model.calls));
-        expect(after.map(kindOf)).toEqual(["user", "summary-marker"]);
+        expect(contentText(presentLast(presentFirst(observer.calls).prompt).content)).not.toContain("Draft the methods section.");
+        const after = sentMessages(presentLast(chat.calls));
+        expect(after.map(kindOf)).toEqual(["user", "observation-marker"]);
         expect(contentText(presentFirst(after).content)).toBe("[Report Brief]\nDraft the methods section.");
     });
 
-    it("removes the exchange and the marker of the last turn at a retract, and the next turn starts from the earlier marker", async () => {
-        await runInProcessTurn(depsFor(compactingModel([overCall("tu-1"), answer("done")], [answer("first summary")])), params());
+    it("removes the marker of the last turn at a retract, and the next turn starts from the earlier marker", async () => {
+        await runInProcessTurn(depsFor(scriptedModel([overCall("tu-1"), answer("done")]), observing("- [high] FIRST")), params());
         await runInProcessTurn(
-            depsFor(compactingModel([overCall("tu-2"), answer("done again")], [answer("second summary")])),
+            depsFor(scriptedModel([overCall("tu-2"), answer("done again")]), observing("- [high] SECOND")),
             params({ userInput: "once more" }),
         );
-        expect((await storedRows()).map((row) => compactionMarkerOf(row.message)?.kind).filter((kind) => kind !== undefined)).toEqual(["summary", "summary"]);
+        expect((await storedRows()).map((row) => compactionMarkerOf(row.message)?.kind).filter((kind) => kind !== undefined)).toEqual([
+            "observation",
+            "observation",
+        ]);
 
         (await createThreadHistory(pool).retractLastTurn(THREAD))._unsafeUnwrap();
 
-        const rows = (await storedRows()).map((row) => row.message);
-        expect(rows.map(kindOf).filter((kind) => kind.startsWith("exchange") || kind.endsWith("marker"))).toEqual([
-            "exchange-user",
-            "exchange-assistant",
-            "summary-marker",
-        ]);
+        expect((await storedRows()).map((row) => kindOf(row.message)).filter((kind) => kind.endsWith("marker"))).toEqual(["observation-marker"]);
         const view = (await createThreadHistory(pool).loadRecent(THREAD))._unsafeUnwrap();
-        expect(presentFirst(view).content).toBe("[Conversation Summary]\nfirst summary");
+        expect(contentText(presentFirst(view).content)).toEndWith("- [high] FIRST");
     });
 
-    it("compacts before the user message when the last request passed the turn-start budget, and sends the user message after the summary", async () => {
-        await storeMeasuredTurn(OVER);
+    it("runs a pass before the user message at a cold start with a large tail, and sends the user message after the marker", async () => {
+        await storeMeasuredTurn(500, 31_000);
         const storedAtRequest: string[][] = [];
-        const model = compactingModel([answer("done")], [answer(SUMMARY)], {
-            beforeReply: async () => {
+        const chat = scriptedModel([
+            async () => {
                 storedAtRequest.push((await storedRows()).map((row) => kindOf(row.message)));
+                return answer("done");
             },
-        });
-
-        await runInProcessTurn(depsFor(model), params());
-
-        const first = presentAt(model.calls, 0);
-        const task = presentAt(model.calls, 1);
-        expect(isExchangeRequest(first)).toBe(true);
-        expect(sentMessages(first).map(kindOf)).toEqual(["user", "assistant", "user"]);
-        expect(contentText(presentLast(first.prompt).content)).toBe(MEMORY_COMPACTION_REQUEST);
-        expect(storedAtRequest).toEqual([
-            ["user", "assistant"],
-            ["user", "assistant", "exchange-user", "exchange-assistant", "summary-marker", "working-memory", "user"],
         ]);
-        expect(sentMessages(task).map(kindOf)).toEqual(["summary-marker", "working-memory", "user"]);
+        const observer = observing(LOG);
+
+        // A cache policy of "off" makes each start of a thread with rows cold.
+        await runInProcessTurn(depsFor(chat, observer), params({ promptCache: "off" }));
+
+        expect(observer.calls).toHaveLength(1);
+        expect(contentText(presentLast(presentFirst(observer.calls).prompt).content)).toContain('"text":"an earlier question');
+        expect(storedAtRequest).toEqual([["user", "assistant", "observation-marker", "working-memory", "user"]]);
+        const task = presentFirst(chat.calls);
+        expect(sentMessages(task).map(kindOf)).toEqual(["observation-marker", "working-memory", "user"]);
         expect(contentText(presentLast(task.prompt).content)).toBe("compare the two groups");
         const marker = (await storedRows()).map((row) => compactionMarkerOf(row.message)).find((found) => found !== undefined);
-        expect(marker).toMatchObject({ kind: "summary", tokensBefore: OVER, trigger: "turn-start" });
+        expect(marker).toMatchObject({ kind: "observation", tokensBefore: 500, trigger: "turn-start" });
     });
 
-    it("opens the turn record on the user message after a turn-start compaction, and stores the author on that row", async () => {
-        await storeMeasuredTurn(OVER);
-        const model = compactingModel([answer("done")], [answer(SUMMARY)]);
+    it("runs no pass at a warm start with a large tail under the hard cap", async () => {
+        await storeMeasuredTurn(500, 31_000);
+        const observer = observing();
 
-        const result = await runInProcessTurn(depsFor(model), params({ author: "dr.chen@lab.example" }));
+        await runInProcessTurn(depsFor(scriptedModel([answer("done")]), observer), params());
+
+        expect(observer.calls).toHaveLength(0);
+    });
+
+    it("scenario: a return after the TTL is cold — a start 2 hours after the last row runs a pass with the 1-hour cache", async () => {
+        await storeMeasuredTurn(500, 31_000);
+        const observer = observing(LOG);
+
+        await runInProcessTurn(depsFor(scriptedModel([answer("done")]), observer), params({ startedAtMs: Date.now() + 2 * 3_600_000 }));
+
+        expect(observer.calls).toHaveLength(1);
+    });
+
+    it("scenario: a return inside the TTL is warm — a start 10 minutes after the last row runs no pass with the 1-hour cache", async () => {
+        await storeMeasuredTurn(500, 31_000);
+        const observer = observing();
+
+        await runInProcessTurn(depsFor(scriptedModel([answer("done")]), observer), params({ startedAtMs: Date.now() + 10 * 60_000 }));
+
+        expect(observer.calls).toHaveLength(0);
+    });
+
+    it("scenario: a thread model does not move the observer — the pass goes to the observer, and the chat to the model of the thread", async () => {
+        (await createThreadStore(pool).createThread({ userId: "user-001", threadId: THREAD, analysisId: ANALYSIS_A, title: "A chat" }))._unsafeUnwrap();
+        (await createThreadStore(pool).setModel(THREAD, "large-2"))._unsafeUnwrap();
+        await storeMeasuredTurn(OVER);
+        const host = scriptedModel([]);
+        const pinned = scriptedModel([answer("done")], { modelId: "large-2" });
+        const observer = observing(LOG);
+        const deps = depsFor({ ...host, provider: { ...host.provider, withModel: () => pinned.provider } }, observer);
+
+        await runInProcessTurn(deps, params());
+
+        expect(observer.calls).toHaveLength(1);
+        expect(pinned.calls).toHaveLength(1);
+        expect(host.calls).toHaveLength(0);
+    });
+
+    it("runs no pass at a cold start with a small tail", async () => {
+        await storeMeasuredTurn(500);
+        const observer = observing();
+
+        await runInProcessTurn(depsFor(scriptedModel([answer("done")]), observer), params({ promptCache: "off" }));
+
+        expect(observer.calls).toHaveLength(0);
+    });
+
+    it("opens the turn record on the user message after a turn-start pass, and stores the author on that row", async () => {
+        await storeMeasuredTurn(OVER);
+
+        const result = await runInProcessTurn(depsFor(scriptedModel([answer("done")]), observing(LOG)), params({ author: "dr.chen@lab.example" }));
 
         expect(result).toMatchObject({ kind: "ran", outcome: { status: "done" }, opened: true });
         const rows = await storedRows();
-        expect(rows.map((row) => kindOf(row.message))).toEqual([
-            "user",
-            "assistant",
-            "exchange-user",
-            "exchange-assistant",
-            "summary-marker",
-            "working-memory",
-            "user",
-            "assistant",
-        ]);
-        expect(rows.flatMap((row) => (row.turn === undefined ? [] : [row.seq]))).toEqual([presentAt(rows, 6).seq]);
-        expect(presentAt(rows, 6).turn).toMatchObject({ status: "done" });
-        expect(presentAt(rows, 6).message.content).toBe("compare the two groups");
-        expect(rows.flatMap((row) => (row.author === undefined ? [] : [[row.seq, row.author]]))).toEqual([[presentAt(rows, 6).seq, "dr.chen@lab.example"]]);
+        expect(rows.map((row) => kindOf(row.message))).toEqual(["user", "assistant", "observation-marker", "working-memory", "user", "assistant"]);
+        expect(rows.flatMap((row) => (row.turn === undefined ? [] : [row.seq]))).toEqual([presentAt(rows, 4).seq]);
+        expect(presentAt(rows, 4).turn).toMatchObject({ status: "done" });
+        expect(presentAt(rows, 4).message.content).toBe("compare the two groups");
+        expect(rows.flatMap((row) => (row.author === undefined ? [] : [[row.seq, row.author]]))).toEqual([[presentAt(rows, 4).seq, "dr.chen@lab.example"]]);
         const replay = storedMessagesToChat(rows);
         expect(replay.map((message) => message.role)).toEqual(["system", "user", "assistant"]);
-        expect(presentFirst(replay).parts).toHaveLength(1);
-        const [compactionPart] = presentFirst(replay).parts;
-        if (compactionPart?.type !== "data-compaction") throw new Error("the turn did not store the compaction part");
-        const { durationMs, ...storedPart } = compactionPart;
-        expect(storedPart).toEqual({ type: "data-compaction", id: presentFirst(replay).id, status: "done", tokensBefore: OVER, trigger: "turn-start" });
-        expect(durationMs).toBeTypeOf("number");
+    });
+
+    it("keeps the marker of a turn-start pass at a retract of that turn, and the next turn starts from it", async () => {
+        await storeMeasuredTurn(OVER);
+        await runInProcessTurn(depsFor(scriptedModel([answer("done")]), observing(LOG)), params());
+
+        (await createThreadHistory(pool).retractLastTurn(THREAD))._unsafeUnwrap();
+
+        expect((await storedRows()).map((row) => kindOf(row.message))).toEqual(["user", "assistant", "observation-marker", "working-memory"]);
+        const view = (await createThreadHistory(pool).loadRecent(THREAD))._unsafeUnwrap();
+        expect(kindOf(presentFirst(view))).toBe("observation-marker");
     });
 
     /** The frames of the compaction before and after the `message-start` of `messageId`. */
@@ -1724,9 +1719,11 @@ describe("the compaction of a chat turn", () => {
 
     it("announces the user id and each assistant id of a mid-turn compaction, and the stored messages carry exactly those ids", async () => {
         const forwarded: TurnEvent[] = [];
-        const model = compactingModel([overCall("tu-1"), answer("done")], [answer(SUMMARY)]);
 
-        await runInProcessTurn(depsFor(model), params({ emit: (event) => void forwarded.push(event) }));
+        await runInProcessTurn(
+            depsFor(scriptedModel([overCall("tu-1"), answer("done")]), observing(LOG)),
+            params({ emit: (event) => void forwarded.push(event) }),
+        );
 
         const replay = storedMessagesToChat(await storedRows());
         const announced = announcedIds(forwarded);
@@ -1744,9 +1741,8 @@ describe("the compaction of a chat turn", () => {
     it("announces each id that a turn-start compaction turn stores, and the stream names one assistant id with no stored message", async () => {
         await storeMeasuredTurn(OVER);
         const forwarded: TurnEvent[] = [];
-        const model = compactingModel([answer("done")], [answer(SUMMARY)]);
 
-        await runInProcessTurn(depsFor(model), params({ emit: (event) => void forwarded.push(event) }));
+        await runInProcessTurn(depsFor(scriptedModel([answer("done")]), observing(LOG)), params({ emit: (event) => void forwarded.push(event) }));
 
         const announced = announcedIds(forwarded);
         // The stream announces the user id and a first assistant id before the `running` part of the compaction, thus before
@@ -1762,14 +1758,10 @@ describe("the compaction of a chat turn", () => {
             before: [{ data: { status: "running", trigger: "turn-start" } }, { data: { status: "done", trigger: "turn-start" } }],
             after: [],
         });
-        // The store holds the divider before the user message, and the reply under the second assistant id. The rounds
-        // of the compaction keep no assistant part, thus the first assistant id has live frames only and no stored message.
         const replay = storedMessagesToChat(await storedRows());
         expect(replay.map((message) => message.role)).toEqual(["system", "user", "assistant"]);
         expect(replay[1]?.id).toBe(announced.user[0]);
         expect(replay[2]?.id).toBe(announced.assistant[1]);
-        expect(replay[0]?.id).toBeTypeOf("string");
-        // The divider is no message of the turn, and the stream names its id as the id of the compaction part.
         const donePart = forwarded.find((event) => {
             if (event.type !== "data-compaction") return false;
             const record = parseUnknownRecord(event.data);
@@ -1779,86 +1771,89 @@ describe("the compaction of a chat turn", () => {
         expect(await storedDisplay()).toEqual(TURN_START_DISPLAY);
     });
 
-    it("stores the exchange request, and no user message and no turn record, when an abort ends the turn-start compaction", async () => {
+    it("stores no marker, no user message, and no turn record when an abort ends the turn-start pass", async () => {
         await storeMeasuredTurn(OVER);
         const controller = new AbortController();
-        const model = compactingModel([], [abortedBy(controller)]);
 
-        const result = await runInProcessTurn(depsFor(model), params({ signal: controller.signal }));
+        const result = await runInProcessTurn(depsFor(scriptedModel([]), scriptedModel([abortedBy(controller)])), params({ signal: controller.signal }));
 
         expect(result).toMatchObject({ kind: "ran", outcome: { status: "aborted" }, opened: false });
         if (result.kind !== "ran") throw new Error("unreachable");
         expect(result.fallbackText ?? "").toBe("");
         const rows = await storedRows();
-        expect(rows.map((row) => kindOf(row.message))).toEqual(["user", "assistant", "exchange-user"]);
+        expect(rows.map((row) => kindOf(row.message))).toEqual(["user", "assistant"]);
         expect(rows.some((row) => row.turn !== undefined)).toBe(false);
-        expect(rows.map((row) => row.message.content)).not.toContain("compare the two groups");
     });
 
-    it("runs no turn-start compaction at the turn-start budget of the agent", async () => {
-        await storeMeasuredTurn(TURN_START_BUDGET);
-        const model = compactingModel([answer("done")], []);
+    it("runs no turn-start pass at the hard cap of the agent", async () => {
+        await storeMeasuredTurn(HARD_CAP);
+        const observer = observing();
 
-        await runInProcessTurn(depsFor(model), params());
+        await runInProcessTurn(depsFor(scriptedModel([answer("done")]), observer), params());
 
-        expect(model.calls.map(isExchangeRequest)).toEqual([false]);
+        expect(observer.calls).toHaveLength(0);
     });
 
-    it("compacts at 80% of a context window that the provider reports below the budget", async () => {
-        await storeMeasuredTurn(TURN_START_BUDGET);
-        const model = compactingModel([answer("done")], [answer(SUMMARY)], { contextWindow: 1_000 });
+    it("runs a pass at 90% of a context window that the provider reports below the hard cap", async () => {
+        await storeMeasuredTurn(HARD_CAP);
+        const observer = observing(LOG);
 
-        await runInProcessTurn(depsFor(model), params());
+        await runInProcessTurn(depsFor(scriptedModel([answer("done")], { capabilities: { contextWindow: 1_000 } }), observer), params());
 
-        expect(model.calls.map(isExchangeRequest)).toEqual([true, false]);
+        expect(observer.calls).toHaveLength(1);
     });
 
-    it("runs no turn-start compaction on a report thread, and compacts before the first request with the user message in the view", async () => {
+    it("runs a turn-start pass on a report thread past the hard cap, and the observer reads no seed", async () => {
         const store = createThreadStore(pool);
         (await store.createThread({ userId: "user-001", threadId: THREAD, analysisId: ANALYSIS_A, title: "A report", type: "report" }))._unsafeUnwrap();
         (await createThreadHistory(pool).appendTurn(THREAD, conversationRecordTurn("[Report Brief]\nDraft the methods section.")))._unsafeUnwrap();
         await storeMeasuredTurn(OVER);
-        const model = compactingModel([answer("done")], [answer(SUMMARY)]);
+        const observer = observing(LOG);
 
-        await runInProcessTurn(depsFor(model), params());
+        await runInProcessTurn(depsFor(scriptedModel([answer("done")]), observer), params());
 
-        expect(model.calls.map(isExchangeRequest)).toEqual([true, false]);
-        expect(presentFirst(model.calls).prompt.map((message) => contentText(message.content))).toContain("compare the two groups");
+        expect(contentText(presentLast(presentFirst(observer.calls).prompt).content)).not.toContain("Draft the methods section.");
         const marker = (await storedRows()).map((row) => compactionMarkerOf(row.message)).find((found) => found !== undefined);
-        expect(marker).toMatchObject({ kind: "summary", trigger: "mid-turn" });
+        expect(marker).toMatchObject({ kind: "observation", trigger: "turn-start" });
     });
 
-    it("closes the turn aborted with the stored exchange request and no marker when an abort ends the exchange", async () => {
+    it("closes the turn aborted with no marker when an abort ends a mid-turn pass", async () => {
         const controller = new AbortController();
-        const model = compactingModel([overCall("tu-1")], [abortedBy(controller)]);
 
-        const result = await runInProcessTurn(depsFor(model), params({ signal: controller.signal }));
+        const result = await runInProcessTurn(
+            depsFor(scriptedModel([overCall("tu-1")]), scriptedModel([abortedBy(controller)])),
+            params({ signal: controller.signal }),
+        );
 
         expect(result).toMatchObject({ kind: "ran", outcome: { status: "aborted" } });
         if (result.kind !== "ran") throw new Error("unreachable");
         expect(result.fallbackText ?? "").toBe("");
         const rows = await storedRows();
-        expect(rows.map((row) => kindOf(row.message))).toEqual(["user", "working-memory", "assistant", "tool", "exchange-user", "user"]);
+        expect(rows.map((row) => kindOf(row.message))).toEqual(["user", "working-memory", "assistant", "tool", "user"]);
         expect(presentFirst(rows).turn?.status).toBe("aborted");
     });
 
-    it("runs no exchange on a thread whose agent declares no compaction rules", async () => {
+    it("runs no pass on a thread whose agent declares no compaction rules", async () => {
         await storeMeasuredTurn(OVER);
-        const model = compactingModel([overCall("tu-1"), answer("done")], []);
+        const observer = observing();
         const { compaction: _compaction, ...noRules } = conversationAgent();
 
-        await runInProcessTurn(depsFor(model, { forThread: () => ok(fixedTurnAgent(noRules)) }), params());
+        await runInProcessTurn(
+            depsFor(scriptedModel([overCall("tu-1"), answer("done")]), observer, { forThread: () => ok(fixedTurnAgent(noRules)) }),
+            params(),
+        );
 
-        expect(model.calls.some(isExchangeRequest)).toBe(false);
+        expect(observer.calls).toHaveLength(0);
         expect((await storedRows()).some((row) => compactionMarkerOf(row.message) !== undefined)).toBe(false);
     });
 
     it("gives no policy to a sub-agent loop of the turn", async () => {
         const SUB_PROMPT = "You are the test sub-agent.";
         const model = scriptedModel([callTools(toolCall("tu-1", "delegate", {})), answer("sub answer"), answer("done")]);
+        const observer = observing();
         const delegate = defineTool({
             id: "delegate",
-            description: "Run a sub-agent over a brief whose last request passed the budget.",
+            description: "Run a sub-agent over a brief whose last request passed the hard cap.",
             inputSchema: z.object({}),
             view: "none",
             describeCall: "none",
@@ -1878,9 +1873,9 @@ describe("the compaction of a chat turn", () => {
         });
         const resolver: ThreadAgentResolver = { forThread: () => ok(fixedTurnAgent({ ...conversationAgent(), tools: [delegate] })) };
 
-        await runInProcessTurn(depsFor(model, resolver), params());
+        await runInProcessTurn(depsFor(model, observer, resolver), params());
 
         expect(model.calls.map((call) => systemOf(call).content === SUB_PROMPT)).toEqual([false, true, false]);
-        expect(model.calls.some(isExchangeRequest)).toBe(false);
+        expect(observer.calls).toHaveLength(0);
     });
 });

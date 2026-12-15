@@ -9,22 +9,22 @@ import {
     compactionMarkerOf,
     contextRecordMessage,
     contextRecordOf,
-    dropMarkerMessage,
     envelopeMessage,
     HARNESS_PROVIDER_NAMESPACE,
     INTERRUPTED_MESSAGE_KEY,
     isInterruptedMessage,
     isSyntheticRecordMessage,
     isSyntheticUserMessage,
-    markCompactionExchange,
+    markerLogOf,
     markInterruptedMessage,
+    observationMarkerMessage,
     parseStoredMessageEnvelope,
     requestInputTokensOf,
-    summaryMarkerMessage,
     SYNTHETIC_MESSAGE_KEY,
     syntheticUserMessage,
     withRequestInputTokens,
 } from "../ai-sdk-message-storage.js";
+import { markCompactionExchange, summaryMarkerMessage, dropMarkerMessage } from "./legacy-markers.js";
 
 describe("interruption marker helpers", () => {
     it("marks a message so isInterruptedMessage reports true", () => {
@@ -114,6 +114,28 @@ describe("compaction marks", () => {
         expect(compactionMarkerOf(storedSummary)).toEqual({ kind: "summary", id: "c-1", tokensBefore: 162_000, durationMs: 21_000 });
         expect(storedDrop.content).toBe("[Compaction Failed]");
         expect(compactionMarkerOf(storedDrop)).toEqual({ kind: "drop", id: "c-2", tokensBefore: 170_000, durationMs: 3_000, keptTurns: 4 });
+    });
+
+    it("round-trips an observation marker with its figures and its log", () => {
+        const marker = observationMarkerMessage("## 2026-12-15\n\n- [high] The user compares two groups.", {
+            kind: "observation",
+            id: "o-1",
+            tokensBefore: 181_000,
+            durationMs: 4_000,
+            trigger: "mid-turn",
+        });
+
+        const stored = throughStorage(marker);
+
+        expect(compactionMarkerOf(stored)).toEqual({ kind: "observation", id: "o-1", tokensBefore: 181_000, durationMs: 4_000, trigger: "mid-turn" });
+        expect(markerLogOf(stored)).toBe("## 2026-12-15\n\n- [high] The user compares two groups.");
+        expect(isSyntheticUserMessage(stored)).toBe(true);
+    });
+
+    it("gives the whole text of a stored summary marker as its log, and no log for another message", () => {
+        expect(markerLogOf(throughStorage(summary))).toBe("[Conversation Summary]\nThe user compares two groups.");
+        expect(markerLogOf(throughStorage(drop))).toBeUndefined();
+        expect(markerLogOf(syntheticUserMessage("plain"))).toBeUndefined();
     });
 
     it("round-trips the trigger of a marker", () => {

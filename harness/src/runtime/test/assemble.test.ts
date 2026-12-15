@@ -703,6 +703,7 @@ describe("the approval of the composition", () => {
             mcp: { stdio: "allow" },
             conversation: {
                 provider: unusedChatProvider(),
+                observer: { provider: unusedChatProvider(), model: "test/small-model" },
                 pool,
                 embedding: refuseEmbedding(),
                 workspaceFs: makeFakeWorkspaceFs(),

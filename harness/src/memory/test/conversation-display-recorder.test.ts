@@ -3,7 +3,8 @@ import { describe, expect, it } from "bun:test";
 import type { ModelMessage } from "ai";
 
 import type { EmitFn } from "../../loop/types.js";
-import { dropMarkerMessage, markCompactionExchange, summaryMarkerMessage, syntheticUserMessage } from "../ai-sdk-message-storage.js";
+import { syntheticUserMessage } from "../ai-sdk-message-storage.js";
+import { markCompactionExchange, summaryMarkerMessage, dropMarkerMessage } from "./legacy-markers.js";
 import { createConversationDisplayRecorder } from "../conversation-display-recorder.js";
 import type { ConversationUIMessage } from "../conversation-display-storage.js";
 import { presentAt } from "../../lib/present.js";

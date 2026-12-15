@@ -253,7 +253,10 @@ export function messageAuthorOf(message: ModelMessage): string | undefined {
     return typeof author === "string" ? author : undefined;
 }
 
-/** The {@link HARNESS_PROVIDER_NAMESPACE} key that holds the compaction id on each message of its exchange, which the view rule skips. */
+/**
+ * The {@link HARNESS_PROVIDER_NAMESPACE} key that holds the compaction id on each message of an exchange, which the view
+ * rule skips. Only an older harness wrote an exchange.
+ */
 export const COMPACTION_EXCHANGE_KEY = "compactionExchange";
 
 /** The {@link HARNESS_PROVIDER_NAMESPACE} key that holds the figures of a compaction marker, which the view rule reads. */
@@ -267,7 +270,9 @@ export type CompactionTrigger = (typeof COMPACTION_TRIGGERS)[number];
 // A row from before the trigger has none.
 const compactionFigures = { id: z.string(), tokensBefore: z.number(), durationMs: z.number(), trigger: z.enum(COMPACTION_TRIGGERS).optional() };
 
+// An older harness wrote `summary` and `drop`. This harness writes `observation`.
 const CompactionMarkerSchema = z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("observation"), ...compactionFigures }),
     z.object({ kind: z.literal("summary"), ...compactionFigures }),
     z.object({ kind: z.literal("drop"), ...compactionFigures, keptTurns: z.number() }),
 ]);
@@ -296,18 +301,6 @@ export function requestInputTokensOf(message: ModelMessage): number | undefined 
     return typeof tokens === "number" && Number.isFinite(tokens) ? tokens : undefined;
 }
 
-/** A copy of `message` whose harness namespace, which no provider reads, holds the compaction id. */
-export function markCompactionExchange(message: ModelMessage, id: string): ModelMessage {
-    const existingOptions = message.providerOptions ?? {};
-    return {
-        ...message,
-        providerOptions: {
-            ...existingOptions,
-            [HARNESS_PROVIDER_NAMESPACE]: { ...existingOptions[HARNESS_PROVIDER_NAMESPACE], [COMPACTION_EXCHANGE_KEY]: id },
-        },
-    };
-}
-
 export function compactionExchangeOf(message: ModelMessage): string | undefined {
     const id = message.providerOptions?.[HARNESS_PROVIDER_NAMESPACE]?.[COMPACTION_EXCHANGE_KEY];
     return typeof id === "string" ? id : undefined;
@@ -322,13 +315,23 @@ function compactionMarkerMessage(text: string, marker: CompactionMarker): ModelM
     };
 }
 
-export function summaryMarkerMessage(summary: string, marker: Extract<CompactionMarker, { kind: "summary" }>): ModelMessage {
-    return compactionMarkerMessage(`[Conversation Summary]\n${summary}`, marker);
+const OBSERVATION_LOG_HEADER = "[Observation Log]\n";
+
+/** The marker of a pass: the header, then the full observation log of the thread. */
+export function observationMarkerMessage(log: string, marker: Extract<CompactionMarker, { kind: "observation" }>): ModelMessage {
+    return compactionMarkerMessage(`${OBSERVATION_LOG_HEADER}${log}`, marker);
 }
 
-/** The marker of a compaction that gave no summary. No view holds it. */
-export function dropMarkerMessage(marker: Extract<CompactionMarker, { kind: "drop" }>): ModelMessage {
-    return compactionMarkerMessage("[Compaction Failed]", marker);
+/**
+ * The log that a marker carries into the next pass: the log of an observation marker, or the whole text of a summary
+ * marker of an older harness. Each other message gives `undefined`.
+ */
+export function markerLogOf(message: ModelMessage): string | undefined {
+    const kind = compactionMarkerOf(message)?.kind;
+    if ((kind !== "observation" && kind !== "summary") || typeof message.content !== "string") return undefined;
+    return kind === "observation" && message.content.startsWith(OBSERVATION_LOG_HEADER)
+        ? message.content.slice(OBSERVATION_LOG_HEADER.length)
+        : message.content;
 }
 
 export function compactionMarkerOf(message: ModelMessage): CompactionMarker | undefined {

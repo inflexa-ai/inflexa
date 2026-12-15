@@ -12,16 +12,14 @@ import { countingQuerier } from "../../__tests__/setup/counting-querier.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import {
     contextRecordMessage,
-    dropMarkerMessage,
     envelopeMessage,
     isInterruptedMessage,
-    markCompactionExchange,
     markInterruptedMessage,
-    summaryMarkerMessage,
     syntheticRecordMessage,
     syntheticUserMessage,
     withTurnStart,
 } from "../ai-sdk-message-storage.js";
+import { markCompactionExchange, summaryMarkerMessage, dropMarkerMessage } from "./legacy-markers.js";
 import { countTokens } from "../count-tokens.js";
 import { storedMessagesToChat } from "../conversation-display-replay.js";
 import type { ConversationUIMessage } from "../conversation-display-storage.js";

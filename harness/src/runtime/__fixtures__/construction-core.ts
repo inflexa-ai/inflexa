@@ -92,6 +92,7 @@ export function constructionSandbox(): CoreSandboxDeps {
 export function conversationDeps(): ConversationAssemblyDeps {
     return {
         provider: unusedChatProvider(),
+        observer: { provider: unusedChatProvider(), model: "test/small-model" },
         pool: new Pool(),
         embedding: refuseEmbedding(),
         workspaceFs: makeFakeWorkspaceFs(),

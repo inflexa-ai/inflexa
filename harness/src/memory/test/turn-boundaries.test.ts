@@ -9,15 +9,8 @@ import type { Pool } from "pg";
 
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { putItem, returnUnstoredItems, takeItems } from "../../inbox/items.js";
-import {
-    dropMarkerMessage,
-    inboxItemMessage,
-    summaryMarkerMessage,
-    inboxItemOf,
-    isSyntheticUserMessage,
-    turnStartOf,
-    withTurnStart,
-} from "../ai-sdk-message-storage.js";
+import { inboxItemMessage, inboxItemOf, isSyntheticUserMessage, turnStartOf, withTurnStart } from "../ai-sdk-message-storage.js";
+import { summaryMarkerMessage, dropMarkerMessage } from "./legacy-markers.js";
 import { storedMessagesToChat } from "../conversation-display-replay.js";
 import { createConversationDisplayRecorder } from "../conversation-display-recorder.js";
 import { turnStarts } from "../conversation-view.js";
