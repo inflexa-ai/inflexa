@@ -6,13 +6,13 @@ import { applyProvEvent, PROV_UNIFY_OPTIONS } from "@inflexa-ai/prov-kernel";
 import { Hono } from "hono";
 import { z } from "zod";
 
-import { insertAnalysis, insertAnchor, updateAnalysisProvenance } from "../../../db/primary_mutation.ts";
+import { insertAnchor, updateAnalysisProvenance } from "../../../db/primary_mutation.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { defaultOutputSubdir, invalidateWorkspaceRoot } from "../../../modules/analysis/output.ts";
 import { writeMarker } from "../../../modules/anchor/marker.ts";
 import { provModel, provSubject } from "../../../modules/prov/document.ts";
 import { loadOrGenerateKeypair, resetSigningForTests } from "../../../modules/prov/signing.ts";
-import { freshDb } from "../../../test_support/db.ts";
+import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { jsonBody } from "../../../test_support/response_body.ts";
 import type { Analysis } from "../../../types/analysis.ts";
 import type { ProvActor, ProvCommandRef, ProvStepRef } from "../../../types/prov.ts";
@@ -34,7 +34,7 @@ const ANALYSIS: Analysis = {
     name: asStr256("Prov Analysis"),
     slug: "prov-analysis",
     anchorId: "anc-1",
-    projectId: null,
+    projectId: "p1",
 };
 
 let home = "";
@@ -43,7 +43,7 @@ let home = "";
 async function seedAnalysis(): Promise<void> {
     (await writeMarker(home, ANALYSIS.anchorId))._unsafeUnwrap();
     insertAnchor({ id: ANALYSIS.anchorId, createdAt: 1, updatedAt: 1, cachedPath: home, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
-    insertAnalysis(ANALYSIS)._unsafeUnwrap();
+    insertTestAnalysis(ANALYSIS);
 }
 
 /** A stored document in which one command of a step wrote `runs/r1/s1/out.csv`. The chain columns are placeholders: the lineage reads only the document. */

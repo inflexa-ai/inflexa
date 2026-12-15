@@ -61,8 +61,6 @@ import type {
     PlanList,
     PlanSummary,
     PlanView,
-    ProfileOutcome,
-    ProfileRerunResult,
     AnswerRunAskBody,
     AnswerRunAskResponse,
     RunAskView,
@@ -83,9 +81,9 @@ import type { UsageTotals } from "../../api/usage.ts";
 import type { DbError as LocalDbError } from "../../db/errors.ts";
 import {
     findAnalysesByRef,
+    getAnalysis,
     getAnalysisDataProfileUsageTotals,
     getRunUsageTotals,
-    listAnalysisInputs,
     listAnalysisUsageByRun,
     listRunUsageByStep,
 } from "../../db/primary_query.ts";
@@ -95,9 +93,9 @@ import { unknownRecordSchema } from "../../lib/json_record.ts";
 import { getLogger } from "../../lib/log.ts";
 import { noteAnalysisActivity } from "../../modules/analysis/activity.ts";
 import { noteDataProfileState } from "../../modules/harness/agent_switch.ts";
-import { ensureProfileAtParity, forceReprofile } from "../../modules/harness/profile_trigger.ts";
 import type { HarnessRuntime } from "../../modules/harness/runtime.ts";
 import { buildChatSession } from "../../modules/harness/turn.ts";
+import { lockProjectOfAnalysis } from "../../modules/project/project.ts";
 import { analysisFarmPath, catalogFarmPath, composeFullFarm, describeFarmCompositionError } from "../../modules/libs/composition.ts";
 import type { Analysis } from "../../types/analysis.ts";
 import type { ServerBoot } from "../boot.ts";
@@ -114,11 +112,9 @@ import {
     type PoolRuntime,
     type ServerEnv,
 } from "../http.ts";
-import { profileWorkPending, serializeProfileWork } from "../profile_queue.ts";
-import { stagingProgress } from "../../modules/staging/staging.ts";
-import { readSandboxReadiness, sandboxRefusal } from "../sandbox_gate.ts";
+import { readSandboxReadiness } from "../sandbox_gate.ts";
 import { newTurnsRefused, runningTurnsByThread } from "../turns.ts";
-import { threadAnalysisId, workspaceRoot } from "./conversation.ts";
+import { workspaceRoot } from "./conversation.ts";
 
 /**
  * How many plans one runs page loads at the same time. A page holds up to 200 runs, and each distinct plan is
@@ -175,21 +171,16 @@ export type RunRoutesOpts<R extends PoolRuntime = HarnessRuntime> = {
     /** The open ask of each run agent of the analysis, by run id. It rejects on a failure. Real: `CoreRuntime.runs.openAsksOf`. */
     readonly runAsks: (runtime: R, analysisId: string) => Promise<ReadonlyMap<string, RunAskView>>;
     /** The answer of the person to the open ask of a run agent. The first answer wins. Real: `CoreRuntime.runs.answerAsk`. */
-    readonly answerRunAsk: (runtime: R, input: { runId: string; askId: string; reply: AnswerRunAskBody }) => Promise<RunAskAnswerOutcome>;
+    readonly answerRunAsk: (
+        runtime: R,
+        input: { session: AgentSession; runId: string; askId: string; reply: AnswerRunAskBody },
+    ) => Promise<RunAskAnswerOutcome>;
     /** The decisions of a run in their order. It rejects on a failure. Real: `CoreRuntime.runs.decisionsOf`. */
     readonly decisionsOf: (runtime: R, runId: string) => Promise<RunDecisionList["decisions"]>;
-    /** The parity drive of a chat open. A profile that it starts for the thread `threadId` ends with an item in the inbox of the thread. */
-    readonly ensureParity: (runtime: R, analysis: Analysis, threadId?: string) => Promise<ProfileOutcome>;
-    /** The deliberate re-profile. A profile that it starts for the thread `threadId` ends with an item in the inbox of the thread. */
-    readonly forceReprofile: (runtime: R, analysis: Analysis, threadId?: string) => Promise<ProfileOutcome>;
-    /** The analysis of a thread, archived or live, or `null` when no row has the id. Real: one primary-key read. */
-    readonly threadAnalysisId: (pool: Querier, threadId: string) => ResultAsync<string | null, DbError>;
     /** Approve a stored plan and start its run with no model call. Each outcome rides the `Result`. */
     readonly approvePlan: (runtime: R, input: ApprovePlanInput) => ResultAsync<PlanApproval, ApprovePlanRefusal>;
     /** The image, the store, and the farm verdict for a sandbox of the analysis. */
-    readonly readiness: (analysisId: string) => Promise<Omit<SandboxReadiness, "inputCount">>;
-    /** Why a profile drive cannot start a sandbox now, or `null` when it can. Each profile route asks it before its drive. */
-    readonly sandboxRefusal: (analysisId: string) => Promise<string | null>;
+    readonly readiness: (analysisId: string) => Promise<SandboxReadiness>;
     /** Compose the farm of the analysis from the catalog closure, when the farm is missing. */
     readonly healFarm: (analysisId: string) => Promise<FarmHealOutcome>;
 };
@@ -231,11 +222,7 @@ export const DEFAULT_RUN_ROUTES_OPTS = {
     decisionsOf: (runtime: Pick<HarnessRuntime, "runs">, runId) => runtime.runs.decisionsOf(runId),
     runAsks: (runtime: Pick<HarnessRuntime, "runs">, analysisId) => runAsksOf(runtime.runs, analysisId),
     answerRunAsk: (runtime: Pick<HarnessRuntime, "runs">, input) => runtime.runs.answerAsk(input),
-    ensureParity: (runtime, analysis, threadId) => ensureProfileAtParity(runtime, analysis, undefined, { threadId }),
-    forceReprofile: (runtime, analysis, threadId) => forceReprofile(runtime, analysis, undefined, { threadId }),
-    threadAnalysisId,
     readiness: readSandboxReadiness,
-    sandboxRefusal,
     healFarm: healAnalysisFarm,
     approvePlan: (runtime: Pick<HarnessRuntime, "approvePlan">, input) => runtime.approvePlan(input),
 } satisfies RunRoutesOpts;
@@ -366,8 +353,15 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
             return apiError(c, "busy", `Cannot approve a plan while ${describeBusyReason("chat_turn")}.`, { reasons: busy });
         }
 
-        const { identity, auth } = buildChatSession(analysisId, threadId);
-        const approval = await opts.approvePlan(c.get("runtime"), { analysisId, threadId, planId, newestRunId, identity, auth });
+        // The lock of the project holds while the approval starts the run (project-view): a move of the analysis
+        // cannot pass between the read of its project and the start of the work.
+        const held = await lockProjectOfAnalysis(analysisId);
+        if (held.isErr()) return internalError(c, held.error, "lock the project of the analysis");
+        if (held.value === null) return apiError(c, "not_found", "Analysis not found.");
+        const { projectId } = held.value;
+        const { identity, auth } = buildChatSession(analysisId, projectId, threadId);
+        const approval = await opts.approvePlan(c.get("runtime"), { analysisId, projectId, threadId, planId, newestRunId, identity, auth });
+        held.value.release();
         return approval.match(
             (result) => {
                 // An approval that found the run active, or a stale view, changed nothing, thus it is no activity.
@@ -419,7 +413,12 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
         const row = await opts.getRun(c.get("runtime").pool, runId);
         if (row.isErr()) return internalError(c, row.error, "read the run");
         if (row.value === null || row.value.analysisId !== analysisId) return runNotFound(c, runId);
-        const answered = await ResultAsync.fromPromise(opts.answerRunAsk(c.get("runtime"), { runId, askId, reply: body.value }), (cause) => cause);
+        const session = personSession(analysisId, "run-ask-answer");
+        if (session.isErr()) return session.error(c);
+        const answered = await ResultAsync.fromPromise(
+            opts.answerRunAsk(c.get("runtime"), { session: session.value, runId, askId, reply: body.value }),
+            (cause) => cause,
+        );
         if (answered.isErr()) return internalError(c, answered.error, "answer the ask of the run agent");
         const outcome = answered.value;
         switch (outcome.kind) {
@@ -432,6 +431,8 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
                 return apiError(c, "conflict", "The ask is already answered.");
             case "invalid":
                 return apiError(c, "validation_error", outcome.error);
+            case "refused":
+                return apiError(c, "forbidden", "Only the person who started the run answers its asks.");
             default: {
                 const exhaustive: never = outcome;
                 throw new Error(`unhandled answer outcome: ${JSON.stringify(exhaustive)}`);
@@ -476,16 +477,11 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
         if (row.isErr()) return internalError(c, row.error, "read the run");
         if (row.value === null || row.value.analysisId !== analysisId) return runNotFound(c, runId);
 
-        // The Cortex cancel session: the local identity, the scope of the analysis, and the `run-cancel`
-        // provenance. The noop run charge and the local run authorizer close and revoke nothing.
-        const session: AgentSession = {
-            identity: { user: "local" },
-            scope: { kind: "analysis", analysisId },
-            provenance: { agentId: "run-cancel", callPath: ["run-cancel"] },
-            auth: makeLocalAuth(),
-        };
+        // The noop run charge and the local run authorizer close and revoke nothing.
+        const session = personSession(analysisId, "run-cancel");
+        if (session.isErr()) return session.error(c);
         // `cancel` rejects: on an unknown run, and when the engine cancel fails, which is safe to retry.
-        const canceled = await ResultAsync.fromPromise(opts.cancelRun(c.get("runtime"), runId, session), (cause) => cause);
+        const canceled = await ResultAsync.fromPromise(opts.cancelRun(c.get("runtime"), runId, session.value), (cause) => cause);
         return canceled.match(
             (result) => c.json(result),
             (cause) => (cause instanceof UnknownRunError ? runNotFound(c, runId) : internalError(c, cause, "cancel the run")),
@@ -506,27 +502,16 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
         );
     });
 
+    // TODO(extend): run a pass of each source of the project of the analysis (tui-harness-chat), when the pass of
+    // the sources lands (task 3.4). Until then the open of a chat stages nothing.
     routes.get("/chat-context", runtimeGate, async (c) => {
-        holdConnection(c);
         const analysisId = analysisParam(c);
-        const runtime = c.get("runtime");
         const analysis = loadAnalysis(analysisId);
         if (analysis.isErr()) return internalError(c, analysis.error, "read the analysis");
         if (analysis.value === null) return analysisNotFound(c, analysisId);
-        const target = analysis.value;
-
-        const thread = await profileThread(c, runtime.pool, analysisId, c.req.query("threadId"), opts);
-        if (thread.isErr()) return thread.error;
-        // A refusal is the outcome of the drive, not an error of the route: the chat opens, and the client shows the reason.
-        const refusal = await opts.sandboxRefusal(analysisId);
-        const parity: Result<ProfileOutcome, unknown> =
-            refusal === null
-                ? await queuedDrive(analysisId, () => opts.ensureParity(runtime, target, thread.value))
-                : ok({ kind: "failed", reason: refusal, materialized: false });
-        if (parity.isErr()) return internalError(c, parity.error, "drive the profile parity");
-        const view = await loadProfileView(runtime.pool, analysisId, opts);
+        const view = await loadProfileView(c.get("runtime").pool, analysisId, opts);
         if (view.isErr()) return internalError(c, view.error, "read the data profile");
-        const body: ChatContext = { analysisId, agentId: CONVERSATION_AGENT_ID, dataProfile: view.value, parity: parity.value };
+        const body: ChatContext = { analysisId, agentId: CONVERSATION_AGENT_ID, dataProfile: view.value };
         return c.json(body);
     });
 
@@ -538,33 +523,9 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
         );
     });
 
-    routes.post("/data-profile/rerun", runtimeGate, async (c) => {
-        holdConnection(c);
-        const analysisId = analysisParam(c);
-        const runtime = c.get("runtime");
-        const analysis = loadAnalysis(analysisId);
-        if (analysis.isErr()) return internalError(c, analysis.error, "read the analysis");
-        if (analysis.value === null) return analysisNotFound(c, analysisId);
-        const target = analysis.value;
-        const request = await readBody(c, rerunBody, { optional: true });
-        if (request.isErr()) return request.error;
-        const thread = await profileThread(c, runtime.pool, analysisId, request.value.threadId, opts);
-        if (thread.isErr()) return thread.error;
-
-        const refusal = await opts.sandboxRefusal(analysisId);
-        if (refusal !== null) return apiError(c, "conflict", refusal);
-        const outcome = await queuedDrive(analysisId, () => opts.forceReprofile(runtime, target, thread.value));
-        if (outcome.isErr()) return internalError(c, outcome.error, "re-profile the analysis");
-        const body: ProfileRerunResult = { outcome: outcome.value };
-        return c.json(body, 202);
-    });
-
     routes.get("/sandbox-readiness", async (c) => {
         holdConnection(c);
-        const analysisId = analysisParam(c);
-        const inputs = listAnalysisInputs(analysisId);
-        if (inputs.isErr()) return internalError(c, inputs.error, "read the inputs of the analysis");
-        const body: SandboxReadiness = { ...(await opts.readiness(analysisId)), inputCount: inputs.value.length };
+        const body: SandboxReadiness = await opts.readiness(analysisParam(c));
         return c.json(body);
     });
 
@@ -575,28 +536,6 @@ export function runRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts: RunR
     });
 
     return routes;
-}
-
-/** The body of `POST {A}/data-profile/rerun`. An empty body names no thread. */
-const rerunBody = z.object({ threadId: z.string().min(1).optional() });
-
-/**
- * The thread that a profile drive reports to: the thread of the request when it is a thread of the analysis. A thread
- * with no row is a new conversation, and its profile reports to nobody. A thread of a different analysis is 404.
- */
-async function profileThread(
-    c: Context,
-    pool: Querier,
-    analysisId: string,
-    threadId: string | undefined,
-    opts: Pick<RunRoutesOpts<PoolRuntime>, "threadAnalysisId">,
-): Promise<Result<string | undefined, Response>> {
-    if (threadId === undefined || threadId === "") return ok(undefined);
-    const owner = await opts.threadAnalysisId(pool, threadId);
-    if (owner.isErr()) return err(internalError(c, owner.error, "read the thread"));
-    if (owner.value === null) return ok(undefined);
-    if (owner.value !== analysisId) return err(apiError(c, "not_found", "Thread not found."));
-    return ok(threadId);
 }
 
 /** True for a status that a run keeps once it ended. */
@@ -664,11 +603,34 @@ function approvalRefusal(c: Context, planId: string, refusal: ApprovePlanRefusal
             return internalError(c, refusal.cause, "approve the plan");
         case "launch_failed":
             return internalError(c, refusal.cause, "start the run of the plan");
+        case "scope_refused":
+            // The ids of a local scope are UUIDs, thus a refusal is a defect of the server.
+            return internalError(c, new Error(refusal.reason), "start the run of the plan");
         default: {
             const exhaustive: never = refusal;
             throw new Error(`unhandled approval refusal: ${JSON.stringify(exhaustive)}`);
         }
     }
+}
+
+/**
+ * The session of the person for an action on a run of the analysis: the local identity, the scope with the project
+ * of the analysis now, and the provenance `agentId`. The error is the response of a read that failed or of an
+ * analysis that is gone.
+ */
+function personSession(analysisId: string, agentId: string): Result<AgentSession, (c: Context) => Response> {
+    return getAnalysis(analysisId)
+        .mapErr((e) => (c: Context) => internalError(c, e, "read the analysis"))
+        .andThen((analysis) =>
+            analysis === null
+                ? err((c: Context) => apiError(c, "not_found", "Analysis not found."))
+                : ok({
+                      identity: { user: "local" },
+                      scope: { kind: "analysis" as const, analysisId, projectId: analysis.projectId },
+                      provenance: { agentId, callPath: [agentId] },
+                      auth: makeLocalAuth(),
+                  }),
+        );
 }
 
 function runNotFound(c: Context, runId: string): Response {
@@ -684,33 +646,15 @@ function loadAnalysis(analysisId: string): Result<Analysis | null, LocalDbError>
     return findAnalysesByRef(analysisId).map((candidates) => candidates.find((candidate) => candidate.id === analysisId) ?? null);
 }
 
-/** Run one profile drive behind the profile work of the analysis, and give its outcome. A drive that throws is the error. */
-async function queuedDrive(analysisId: string, drive: () => Promise<ProfileOutcome>): Promise<Result<ProfileOutcome, unknown>> {
-    const holder: { outcome?: ProfileOutcome } = {};
-    const ran = await ResultAsync.fromPromise(
-        serializeProfileWork(analysisId, async () => {
-            holder.outcome = await drive();
-        }),
-        (cause) => cause,
-    );
-    if (ran.isErr()) return err(ran.error);
-    // `serializeProfileWork` resolves only after the work resolved, thus the holder is set here.
-    return holder.outcome === undefined ? err(new Error("the profile drive gave no outcome")) : ok(holder.outcome);
-}
-
 /**
  * The body of `GET {A}/data-profile`. The read also feeds the agent-switch gauge: a profile that is pending or
  * running holds the sandbox agent busy, and any other state releases it.
  */
 function loadProfileView(pool: Querier, analysisId: string, opts: RunReads): ResultAsync<DataProfileView, DbError> {
     return opts.loadProfile(pool, analysisId).map((row): DataProfileView => {
-        const work: Pick<DataProfileView, "workPending" | "staging"> = {};
-        if (profileWorkPending(analysisId)) work.workPending = true;
-        const staging = stagingProgress(analysisId);
-        if (staging !== null) work.staging = staging;
         if (row === null) {
             noteDataProfileState(analysisId, false);
-            return { status: null, ...work };
+            return { status: null };
         }
         noteDataProfileState(analysisId, row.status === "pending" || row.status === "running");
         const usage = getAnalysisDataProfileUsageTotals(analysisId).unwrapOr(null);
@@ -723,7 +667,6 @@ function loadProfileView(pool: Querier, analysisId: string, opts: RunReads): Res
             workflowId: row.workflowId,
             seedInputCount: row.seedInputCount,
             usage: usage ?? undefined,
-            ...work,
         };
     });
 }

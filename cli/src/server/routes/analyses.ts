@@ -1,4 +1,4 @@
-import { basename, isAbsolute, join } from "node:path";
+import { isAbsolute } from "node:path";
 
 import {
     queryDataProfileStatusByAnalyses,
@@ -11,7 +11,6 @@ import {
 import type { BuiltinProvFormat } from "@inflexa-ai/tsprov";
 import { Hono, type Context } from "hono";
 import { err, ok, ResultAsync, type Result } from "neverthrow";
-import PQueue from "p-queue";
 import { z } from "zod";
 
 import {
@@ -25,95 +24,76 @@ import {
     type BusyReason,
     type DeleteAnalysisResponse,
     type DeleteExportOutcome,
+    type CloneProbeResult,
     type CreateAnalysisResponse,
-    type InputsChange,
-    type InputView,
-    type LinkProbeResult,
     type OutputDirView,
     type ResolvedContextView,
     type UpdateAnalysisResponse,
 } from "../../api/analyses.ts";
 import { MAX_PER_PAGE } from "../../api/common.ts";
 import type { DbError } from "../../db/errors.ts";
-import { deleteAnalysis, updateAnalysisProject } from "../../db/primary_mutation.ts";
+import { deleteAnalysis, renameAnalysis, updateAnalysisProject } from "../../db/primary_mutation.ts";
 import {
-    countAnalysisInputs,
     findAnalysesByRefWithAnchor,
     findProjectByRef,
     getAnalysis,
-    listAnalysisInputPage,
-    listAnalysisInputs,
+    getAnchor,
+    listAnalysesByProject,
     listAnalysisPage,
-    listUsageTotalsByAnalysis,
+    listSourcesOfProject,
+    listUsageTotalsByScope,
 } from "../../db/primary_query.ts";
 import { releaseInstanceLock } from "../../lib/lock.ts";
 import { getLogger } from "../../lib/log.ts";
-import { pathsExistAsync, statResultAsync } from "../../lib/fs.ts";
-import { canonicalPathAsync } from "../../lib/paths.ts";
+import { pathsExistAsync } from "../../lib/fs.ts";
 import { str256, type Str256 } from "../../lib/types.ts";
-import { addInputs, applyInputsDiff, createAnalysis, findAnalysis, removeInput, renameAnalysisAndMoveWorkspace } from "../../modules/analysis/analysis.ts";
+import { createAnalysis, type CreateAnalysisError } from "../../modules/analysis/analysis.ts";
 import { describeContext, resolveContext, type ResolvedContext } from "../../modules/analysis/context.ts";
-import { inputAbsolutePaths, matchInputRefs } from "../../modules/analysis/input.ts";
-import {
-    defaultOutputSubdir,
-    disposeWorkspace,
-    locateExistingOutputDir,
-    locateOrEnsureOutputDir,
-    resolveOutputDir,
-    workspaceDataDir,
-} from "../../modules/analysis/output.ts";
-import { probeHardlinks } from "../../modules/staging/staging.ts";
+import { disposeWorkspace, locateExistingOutputDir, locateOrEnsureOutputDir, resolveOutputDir } from "../../modules/analysis/output.ts";
 import { recoverAnchors, resolveAnchor } from "../../modules/anchor/anchor.ts";
-import { fileKindOf } from "../../modules/fs/file_kind.ts";
 import { analysisPurgeFor } from "../../modules/harness/purge.ts";
 import type { HarnessRuntime } from "../../modules/harness/runtime.ts";
 import { removeAnalysisFarm } from "../../modules/libs/composition.ts";
-import { projectForAnalysis } from "../../modules/project/project.ts";
+import { DEFAULT_JOIN_CHECK_OPTS, folderOnOtherFileSystem, lockProjectOfAnalysis, SOURCE_CHANNEL, type JoinCheckOpts } from "../../modules/project/project.ts";
 import { exportAnalysisProvenance } from "../../modules/prov/export.ts";
 import { flushProvenanceAsync } from "../../modules/prov/prov.ts";
 import { env } from "../../lib/env.ts";
-import type { Analysis, AnalysisInput } from "../../types/analysis.ts";
+import type { Analysis } from "../../types/analysis.ts";
 import type { ServerBoot } from "../boot.ts";
 import { busyReasonsOf, workspaceBusyReasons, type BusyFacts } from "../busy_gate.ts";
 import { countLiveDurableWorkByAnalysis, type LiveDurableWork } from "../durable_work.ts";
-import { profileWorkInFlight } from "../profile_queue.ts";
 import { hasRunningTurn } from "../turns.ts";
 import {
     apiError,
+    absolutePath,
     holdConnection,
     internalError,
     listEnvelope,
-    MAX_BODY_BYTES,
     parsePage,
     readBody,
     requireRuntime,
+    SOURCE_PATHS_BODY_MAX_BYTES,
     type PoolRuntime,
     type ServerEnv,
 } from "../http.ts";
 import { present } from "../../lib/present.ts";
 import { toProjectView } from "./projects.ts";
+import { copyWarningOf, DEFAULT_COPY_PROBE_OPTS, type CopyProbeOpts } from "../../modules/staging/clone.ts";
+import { checkSourcePaths } from "../../modules/staging/rules.ts";
+import { sourceRefused, tooManySources } from "./sources.ts";
 
-/**
- * How many disk reads of one request run at one time: the existence checks of the paths of a body, and the
- * canonical paths of the inputs. A request names its paths, thus the width bounds what a client can ask for.
- */
+/** How many existence checks of the anchor folders of a page run at one time. */
 const DISK_READ_WIDTH = 8;
-
-/** {@link fn} over each item, in the order of `items`, with at most {@link DISK_READ_WIDTH} calls in flight. */
-function mapBounded<T, U>(items: readonly T[], fn: (item: T) => Promise<U>): Promise<U[]> {
-    const queue = new PQueue({ concurrency: DISK_READ_WIDTH });
-    return Promise.all(items.map((item) => queue.add(() => fn(item))));
-}
-
-/** A path of a request body. The client resolves a relative path against its own folder, never the server. */
-export const absolutePath = z.string().refine((path) => isAbsolute(path), "The path must be absolute.");
 
 /**
  * What the analysis routes do beyond SQLite and the disk: the busy gate and the steps of the delete. Tests replace each
  * one. `R` is the runtime handle: the routes only give it, or its pool, to these reads, thus a test gives a small handle.
  */
 export type AnalysisRouteOpts<R extends PoolRuntime = HarnessRuntime> = {
-    readonly busyReasons: (analysisId: string, runtime: R | null) => Promise<BusyReason[]>;
+    /** Why the work of these analyses holds their workspace folders now. Empty when it does not. */
+    readonly busyReasons: (analysisIds: readonly string[], runtime: R | null) => Promise<BusyReason[]>;
+    /** The reads of the check that a move keeps the analyses of a project on one file system. */
+    readonly joinCheck: JoinCheckOpts;
     /** Whether the analysis has a workspace folder on disk now. An unlocatable anchor folder reads as none. */
     readonly hasWorkspaceOnDisk: (analysis: Analysis) => Promise<boolean>;
     /** Drain the in-memory provenance appends into the stored chain. `false` when the flush could not run. */
@@ -123,17 +103,16 @@ export type AnalysisRouteOpts<R extends PoolRuntime = HarnessRuntime> = {
     readonly disposeWorkspace: typeof disposeWorkspace;
     /** Reclaim the Postgres footprint of the analysis. */
     readonly purgeAnalysis: (pool: R["pool"], analysisId: string) => ResultAsync<AnalysisPurgeOutcome, PgError>;
-    /** Delete the SQLite row; its input refs cascade. */
+    /** Delete the SQLite row; its child rows cascade. */
     readonly deleteAnalysis: typeof deleteAnalysis;
     /** Remove the package farm of the analysis. A failure is swallowed: the orphan-farm reaper of `store reclaim` takes a farm that this misses. */
     readonly removeFarm: (analysisId: string) => Promise<void>;
-    /** Remove one input ref and record the removal in the provenance chain. */
-    readonly removeInput: typeof removeInput;
 };
 
 /** The production {@link AnalysisRouteOpts}. */
 export const DEFAULT_ANALYSIS_ROUTE_OPTS: AnalysisRouteOpts = {
-    busyReasons: (analysisId, runtime) => workspaceBusyReasons(analysisId, runtime),
+    busyReasons: (analysisIds, runtime) => workspaceBusyReasons(analysisIds, runtime),
+    joinCheck: DEFAULT_JOIN_CHECK_OPTS,
     hasWorkspaceOnDisk: (analysis) =>
         locateExistingOutputDir(analysis).match(
             (dir) => dir !== null,
@@ -160,12 +139,12 @@ export const DEFAULT_ANALYSIS_ROUTE_OPTS: AnalysisRouteOpts = {
             (e) => getLogger("server").warn({ err: e, analysisId }, "could not remove the farm of a deleted analysis"),
         );
     },
-    removeInput,
 };
 
 /**
- * The reads of the list beyond SQLite: the grouped Postgres reads, the pending asks, the existence checks of the
- * folders, and the two in-memory facts of the busy rule. Tests replace each one. `R` is the runtime handle.
+ * The reads of the collection routes beyond SQLite: the grouped Postgres reads of the list, the pending asks, the
+ * existence checks of the folders, the turn registry of the busy rule, and the file-system check of a
+ * creation. Tests replace each one. `R` is the runtime handle.
  */
 export type AnalysisListOpts<R extends PoolRuntime = HarnessRuntime> = {
     /** The newest run of each analysis of the page. The error channel means the ledger is unreadable. */
@@ -179,7 +158,10 @@ export type AnalysisListOpts<R extends PoolRuntime = HarnessRuntime> = {
     /** Whether each path exists, in the order of `paths`, with at most `width` checks in flight. */
     readonly pathsExist: (paths: readonly string[], width: number) => Promise<boolean[]>;
     readonly hasRunningTurn: (analysisId: string) => boolean;
-    readonly profileWorkInFlight: (analysisId: string) => boolean;
+    /** The reads of the check that a creation keeps the analyses of a project on one file system. */
+    readonly joinCheck: JoinCheckOpts;
+    /** The reads of the copy warning of the sources of a creation. */
+    readonly copyProbe: CopyProbeOpts;
 };
 
 /** The production {@link AnalysisListOpts}. */
@@ -190,7 +172,8 @@ export const DEFAULT_ANALYSIS_LIST_OPTS: AnalysisListOpts = {
     pendingAsks: (runtime) => runtime.askGateway.pending(),
     pathsExist: pathsExistAsync,
     hasRunningTurn,
-    profileWorkInFlight,
+    joinCheck: DEFAULT_JOIN_CHECK_OPTS,
+    copyProbe: DEFAULT_COPY_PROBE_OPTS,
 };
 
 const sortQuery = z.enum(["activity", "created"] satisfies AnalysisSort[]);
@@ -199,7 +182,7 @@ const createBody = z.object({
     name: z.string(),
     folder: absolutePath,
     project: z.string().optional(),
-    inputs: z.array(absolutePath).optional(),
+    sources: z.array(absolutePath).optional(),
 });
 
 const resolveBody = z.object({
@@ -210,23 +193,12 @@ const resolveBody = z.object({
     touch: z.boolean().optional(),
 });
 
+const cloneProbeBody = z.object({ folder: absolutePath, paths: z.array(absolutePath) });
+
 const patchBody = z.object({
     name: z.string().optional(),
-    project: z.string().min(1).nullable().optional(),
+    project: z.string().min(1).optional(),
 });
-
-/**
- * The body limit of a route that carries a list of input paths. The count of the inputs of an analysis has no bound,
- * and a client sends the whole set, thus the limit holds about 100 000 paths of 150 bytes.
- */
-const INPUT_PATHS_BODY_MAX_BYTES = 16 * MAX_BODY_BYTES;
-
-const addPathsBody = z.object({ paths: z.array(absolutePath) });
-
-const linkProbeBody = z.object({ folder: absolutePath, paths: z.array(absolutePath) });
-
-/** A removal also matches the stored, anchor-relative `path` of an input, thus an input whose folder is gone stays removable. */
-const removePathsBody = z.object({ paths: z.array(z.string().min(1)) });
 
 const disposalQuery = z.enum(["keep", "delete"]);
 const exportQuery = z.enum(["none", "prov-json", "prov-n"]);
@@ -277,15 +249,6 @@ export function analysisCollectionRoutes<R extends PoolRuntime>(boot: ServerBoot
         return response;
     });
 
-    // Before a create with inputs: will staging copy them? The workspace of the new analysis will be under
-    // `<folder>/.inflexa/analyses`, and the probe links into the nearest folder of that path that exists.
-    routes.post("/link-probe", async (c) => {
-        const body = await readBody(c, linkProbeBody, { maxBytes: INPUT_PATHS_BODY_MAX_BYTES });
-        if (body.isErr()) return body.error;
-        const copyWarning = await probeHardlinks(body.value.paths, join(body.value.folder, ".inflexa", "analyses"));
-        return c.json({ copyWarning } satisfies LinkProbeResult);
-    });
-
     routes.get("/", async (c) => {
         const page = parsePage(c.req.query("page"), c.req.query("perPage"));
         // An empty value selects the default, the same as an empty `project`.
@@ -304,7 +267,7 @@ export function analysisCollectionRoutes<R extends PoolRuntime>(boot: ServerBoot
         // One grouped ledger read for the page. A failed read leaves `usage` absent: a list that cannot show
         // figures is far better than no list.
         const ids = listed.value.items.map((item) => item.analysis.id);
-        const usage = listUsageTotalsByAnalysis(ids).unwrapOr(null);
+        const usage = listUsageTotalsByScope("analysis", ids).unwrapOr(null);
         const summaries = await summarizePage(
             ids,
             boot.runtime(),
@@ -326,35 +289,51 @@ export function analysisCollectionRoutes<R extends PoolRuntime>(boot: ServerBoot
     });
 
     routes.post("/", async (c) => {
-        const body = await readBody(c, createBody, { maxBytes: INPUT_PATHS_BODY_MAX_BYTES });
+        const body = await readBody(c, createBody, { maxBytes: SOURCE_PATHS_BODY_MAX_BYTES });
         if (body.isErr()) return body.error;
         const name = validName(c, body.value.name);
         if (name.isErr()) return name.error;
 
-        let projectId: string | null = null;
+        let projectId: string | undefined;
         if (body.value.project !== undefined) {
             const project = findProjectByRef(body.value.project);
             if (project.isErr()) return internalError(c, project.error, "resolve the project");
             if (project.value === null) return apiError(c, "not_found", `No project found matching "${body.value.project}".`);
             projectId = project.value.id;
         }
-        // Checked before the create: a missing input after the row lands would leave an analysis behind.
-        const inputs = body.value.inputs ?? [];
-        const missing = await refuseMissing(c, inputs);
-        if (missing !== null) return missing;
-
-        const created = await createAnalysis({ cwd: body.value.folder, name: name.value, inputPaths: inputs, projectId });
-        if (created.isErr()) {
-            const e = created.error;
-            return e.type === "workspace_unavailable"
-                ? apiError(c, "validation_error", e.message, { fieldErrors: { folder: [e.message] } })
-                : internalError(c, e, "create an analysis");
-        }
-        const copyWarning = await copyWarningOf(created.value.id, inputs);
-        return (await analysisDetail(created.value, null, DEFAULT_ANALYSIS_ROUTE_OPTS, { touch: false })).match(
-            (detail) => c.json({ ...detail, ...copyWarning } satisfies CreateAnalysisResponse, 201),
+        const created = await createAnalysis({ cwd: body.value.folder, name: name.value, sourcePaths: body.value.sources, projectId }, opts.joinCheck);
+        if (created.isErr()) return createRefusal(c, created.error, body.value.project);
+        const copyWarning = await copyWarningOf(
+            created.value.sources.map((source) => source.path),
+            opts.copyProbe,
+        );
+        return (await analysisDetail(created.value.analysis, null, DEFAULT_ANALYSIS_ROUTE_OPTS, { touch: false })).match(
+            (detail) =>
+                c.json(
+                    {
+                        ...detail,
+                        projectCreated: created.value.projectCreated,
+                        sources: created.value.sources,
+                        copyWarning: copyWarning ?? undefined,
+                    } satisfies CreateAnalysisResponse,
+                    201,
+                ),
             (e) => internalError(c, e, "read the new analysis"),
         );
+    });
+
+    // Before a create with sources: will staging copy them? The source rules come first, and the probe reads only the
+    // `stat` of each path.
+    routes.post("/clone-probe", async (c) => {
+        const body = await readBody(c, cloneProbeBody, { maxBytes: SOURCE_PATHS_BODY_MAX_BYTES });
+        if (body.isErr()) return body.error;
+        const checked = await checkSourcePaths(body.value.paths, null);
+        if (checked.isErr()) return sourceRefused(c, checked.error.path, checked.error.rule);
+        const copyWarning = await copyWarningOf(
+            checked.value.map((source) => source.path),
+            opts.copyProbe,
+        );
+        return c.json({ copyWarning } satisfies CloneProbeResult);
     });
 
     return routes;
@@ -410,8 +389,6 @@ async function summarizePage<R extends PoolRuntime>(
         const run = runOf.get(id);
         const facts: BusyFacts = {
             turn: opts.hasRunningTurn(id) || (live?.get(id)?.turns ?? 0) > 0,
-            profileDrive: opts.profileWorkInFlight(id),
-            profile: runtime === null ? "unknown" : profiles === null ? "unreadable" : profile?.status === "running" ? "running" : "idle",
             liveRuns: runtime === null ? "unknown" : live === null ? "unreadable" : (live.get(id)?.runs ?? 0),
         };
         return {
@@ -488,44 +465,35 @@ export function analysisRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts:
         const a = analysis.value;
 
         // Each part is validated before the first write, thus a refused part changes nothing.
-        let projectId: string | null | undefined;
-        if (body.value.project === null) projectId = null;
-        else if (body.value.project !== undefined) {
+        let target: string | undefined;
+        if (body.value.project !== undefined) {
             const project = findProjectByRef(body.value.project);
             if (project.isErr()) return internalError(c, project.error, "resolve the project");
             if (project.value === null) return apiError(c, "not_found", `No project found matching "${body.value.project}".`);
-            projectId = project.value.id;
+            target = project.value.id;
         }
         let name: Str256 | undefined;
         if (body.value.name !== undefined) {
             const valid = validName(c, body.value.name);
             if (valid.isErr()) return valid.error;
             name = valid.value;
-            const busy = await opts.busyReasons(a.id, boot.runtime());
-            const [firstBusy] = busy;
-            if (firstBusy !== undefined) return apiError(c, "busy", `Cannot rename while ${describeBusyReason(firstBusy)}.`, { reasons: busy });
         }
 
-        let workspaceNotMoved: UpdateAnalysisResponse["workspaceNotMoved"];
-        if (name !== undefined) {
-            // The slug keys the workspace folder, thus the rename also moves `.inflexa/analyses/<old>/`.
-            const renamed = await renameAnalysisAndMoveWorkspace(a, name);
-            if (renamed.isErr()) return internalError(c, renamed.error, "rename the analysis");
-            if (renamed.value.moveError !== undefined) {
-                getLogger("server").warn({ err: renamed.value.moveError, analysisId: a.id }, "the rename could not move the workspace folder");
-                workspaceNotMoved = { subdir: defaultOutputSubdir(a.slug) };
-            }
+        if (target !== undefined) {
+            const refused = await moveAnalysis(c, a, target, boot.runtime(), opts);
+            if (refused !== null) return refused;
         }
-        if (projectId !== undefined) {
-            const updated = updateAnalysisProject(a.id, projectId);
-            if (updated.isErr()) return internalError(c, updated.error, "set the project of the analysis");
+        // A rename changes only the name: the slug keys the workspace folder, which stays where the creation put it.
+        if (name !== undefined) {
+            const renamed = renameAnalysis(a.id, name);
+            if (renamed.isErr()) return internalError(c, renamed.error, "rename the analysis");
         }
 
         const after = getAnalysis(a.id);
         if (after.isErr()) return internalError(c, after.error, "read the analysis");
         if (after.value === null) return apiError(c, "not_found", "Analysis not found.");
         return (await analysisDetail(after.value, boot.runtime(), opts, { touch: false })).match(
-            (detail) => c.json({ ...detail, workspaceNotMoved } satisfies UpdateAnalysisResponse),
+            (detail) => c.json(detail satisfies UpdateAnalysisResponse),
             (e) => internalError(c, e, "read the analysis"),
         );
     });
@@ -539,10 +507,26 @@ export function analysisRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts:
         }
         const analysis = loadAnalysis(c);
         if (analysis.isErr()) return analysis.error;
-        const busy = await opts.busyReasons(analysis.value.id, c.get("runtime"));
-        const [firstBusy] = busy;
-        if (firstBusy !== undefined) return apiError(c, "busy", `Cannot delete while ${describeBusyReason(firstBusy)}.`, { reasons: busy });
-        return deleteLadder(c, analysis.value, disposalMode.data, exportFormat.data, c.get("runtime"), opts);
+        // The lock of the project holds for the whole delete: a sandbox of each analysis of the project can mount the
+        // workspace folder that the delete retires, thus no work of the project starts until the folder is gone.
+        const held = await lockProjectOfAnalysis(analysis.value.id);
+        if (held.isErr()) return internalError(c, held.error, "lock the project of the analysis");
+        if (held.value === null) return apiError(c, "not_found", "Analysis not found.");
+        try {
+            const members = listAnalysesByProject(held.value.projectId);
+            if (members.isErr()) return internalError(c, members.error, "read the analyses of the project");
+            const busy = await opts.busyReasons(
+                members.value.map((member) => member.id),
+                c.get("runtime"),
+            );
+            const [firstBusy] = busy;
+            if (firstBusy !== undefined) {
+                return apiError(c, "busy", `Cannot delete while ${describeBusyReason(firstBusy)} in the project of the analysis.`, { reasons: busy });
+            }
+            return await deleteLadder(c, analysis.value, disposalMode.data, exportFormat.data, c.get("runtime"), opts);
+        } finally {
+            held.value.release();
+        }
     });
 
     routes.post("/output-dir", async (c) => {
@@ -552,109 +536,6 @@ export function analysisRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts:
             (path) => c.json({ path } satisfies OutputDirView),
             (e) => (e.type === "workspace_unavailable" ? apiError(c, "conflict", e.message) : internalError(c, e, "make the workspace folder")),
         );
-    });
-
-    routes.get("/inputs", async (c) => {
-        const page = parsePage(c.req.query("page"), c.req.query("perPage"));
-        const analysisId = c.req.param("analysisId") ?? "";
-        const listed = listAnalysisInputPage(analysisId, { limit: page.perPage, offset: page.page * page.perPage });
-        if (listed.isErr()) return internalError(c, listed.error, "list the inputs");
-        return c.json(listEnvelope("inputs", await inputViews(listed.value.items), listed.value.total, page));
-    });
-
-    routes.post("/inputs", async (c) => {
-        const body = await readBody(c, addPathsBody, { maxBytes: INPUT_PATHS_BODY_MAX_BYTES });
-        if (body.isErr()) return body.error;
-        const missing = await refuseMissing(c, body.value.paths);
-        if (missing !== null) return missing;
-        const analysisId = c.req.param("analysisId") ?? "";
-        // Each path is absolute, thus the folder that `addInputs` resolves a relative path against is never read.
-        const added = await addInputs(analysisId, body.value.paths, "/");
-        if (added.isErr()) return internalError(c, added.error, "add the inputs");
-        const copyWarning = await copyWarningOf(analysisId, body.value.paths);
-        return c.json({ added: await inputViews(added.value), removed: [], notInputs: [], ...copyWarning } satisfies InputsChange);
-    });
-
-    routes.post("/inputs/link-probe", async (c) => {
-        const body = await readBody(c, addPathsBody, { maxBytes: INPUT_PATHS_BODY_MAX_BYTES });
-        if (body.isErr()) return body.error;
-        const copyWarning = await copyWarningOf(c.req.param("analysisId") ?? "", body.value.paths);
-        return c.json({ copyWarning: copyWarning.copyWarning ?? null } satisfies LinkProbeResult);
-    });
-
-    routes.put("/inputs", async (c) => {
-        const body = await readBody(c, addPathsBody, { maxBytes: INPUT_PATHS_BODY_MAX_BYTES });
-        if (body.isErr()) return body.error;
-        const analysisId = c.req.param("analysisId") ?? "";
-        const current = listAnalysisInputs(analysisId);
-        if (current.isErr()) return internalError(c, current.error, "read the inputs");
-
-        // The diff runs in the canonical path space of the picker of a client. An input whose anchor folder
-        // cannot be located has no absolute path, thus no client could show it, and the replacement keeps it.
-        const absolute = await inputAbsolutePaths(current.value);
-        const canonical = await mapBounded(body.value.paths, canonicalPathAsync);
-        const wanted = new Set(canonical);
-        const have = new Set([...absolute.values()].filter((p) => p !== null));
-        const toAdd = [...new Set(body.value.paths.filter((_, i) => !have.has(canonical[i] ?? "")))];
-        const toRemove = current.value.filter((input) => {
-            const abs = absolute.get(input) ?? null;
-            return abs !== null && !wanted.has(abs);
-        });
-        const missing = await refuseMissing(c, toAdd);
-        if (missing !== null) return missing;
-
-        const outcome = await applyInputsDiff(analysisId, toAdd, toRemove, "/", opts.removeInput);
-        if (outcome.failures.length > 0) {
-            const failedRemovals: AnalysisInput[] = [];
-            for (const failure of outcome.failures) {
-                getLogger("server").error({ err: failure.error, op: failure.op }, "an input change failed");
-                if (failure.op === "remove") failedRemovals.push(failure.input);
-            }
-            // The adds are one batch, and the removals run only after it landed, thus a failed add changed nothing.
-            if (failedRemovals.length === 0) return apiError(c, "internal_error", "The input adds failed, thus nothing changed.");
-            // Each change that landed already emitted its provenance event, thus the message names them.
-            const landed = [
-                ...(outcome.added.length > 0 ? [`added: ${outcome.added.map((i) => i.path).join(", ")}`] : []),
-                ...(outcome.removed.length > 0 ? [`removed: ${outcome.removed.map((i) => i.path).join(", ")}`] : []),
-            ];
-            const already = landed.length > 0 ? ` (${landed.join("; ")})` : "";
-            return apiError(c, "internal_error", `Failed to remove ${failedRemovals.map((i) => i.path).join(", ")}${already}.`);
-        }
-        const copyWarning = await copyWarningOf(analysisId, toAdd);
-        return c.json({
-            added: await inputViews(outcome.added),
-            removed: await inputViews(outcome.removed),
-            notInputs: [],
-            ...copyWarning,
-        } satisfies InputsChange);
-    });
-
-    routes.post("/inputs/remove", async (c) => {
-        const body = await readBody(c, removePathsBody, { maxBytes: INPUT_PATHS_BODY_MAX_BYTES });
-        if (body.isErr()) return body.error;
-        const analysisId = c.req.param("analysisId") ?? "";
-        const current = listAnalysisInputs(analysisId);
-        if (current.isErr()) return internalError(c, current.error, "read the inputs");
-        // A relative path matches a stored `path` only: no folder of the client is known here.
-        const { matched, notInputs } = await matchInputRefs(current.value, body.value.paths, "/");
-        const removed: AnalysisInput[] = [];
-        const failed: AnalysisInput[] = [];
-        // Each input is independent, thus a failed removal does not stop the removals after it.
-        for (const target of matched) {
-            const result = opts.removeInput(target);
-            if (result.isErr()) {
-                getLogger("server").error({ err: result.error, path: target.path }, "an input removal failed");
-                failed.push(target);
-            } else if (result.value !== null) {
-                removed.push(result.value);
-            }
-        }
-        if (failed.length > 0) {
-            // Each removal that landed already emitted its provenance event, thus the message names them.
-            const already = removed.length > 0 ? ` (removed: ${removed.map((i) => i.path).join(", ")})` : "";
-            return apiError(c, "internal_error", `Failed to remove ${failed.map((i) => i.path).join(", ")}${already}.`);
-        }
-        return c.json({ added: [], removed: await inputViews(removed), notInputs } satisfies InputsChange);
     });
 
     return routes;
@@ -719,48 +600,69 @@ function validName(c: Context, raw: string): Result<Str256, Response> {
     });
 }
 
-/** The 400 `validation_error` response for the paths that do not exist, or `null` when each one exists. */
 /**
- * The copy warning of `paths` for the analysis: a real hardlink from the volume of each path into the `data/` folder
- * of its workspace (see `probeHardlinks`). Empty when each link works, or when the analysis or its workspace does
- * not resolve: the probe advises, and the add does not depend on it.
+ * Move an analysis into the project `target` under the locks of its project and of `target`, or give the refusal:
+ * 409 `busy` while the analysis has work, 409 `other_file_system` when `target` holds an analysis on another file
+ * system, and 404 for an analysis or a project that a concurrent delete removed. `null` when the analysis is in
+ * `target` after the call.
  */
-async function copyWarningOf(analysisId: string, paths: readonly string[]): Promise<{ copyWarning?: string }> {
-    if (paths.length === 0) return {};
-    const analysis = findAnalysis(analysisId).unwrapOr(null);
-    if (analysis === null) return {};
-    const dataDir = await workspaceDataDir(analysis).unwrapOr(null);
-    if (dataDir === null) return {};
-    const warning = await probeHardlinks(paths, dataDir);
-    return warning === null ? {} : { copyWarning: warning };
+async function moveAnalysis<R extends PoolRuntime>(
+    c: Context,
+    analysis: Analysis,
+    target: string,
+    runtime: R | null,
+    opts: AnalysisRouteOpts<R>,
+): Promise<Response | null> {
+    const held = await lockProjectOfAnalysis(analysis.id, target);
+    if (held.isErr()) return internalError(c, held.error, "lock the project of the analysis");
+    if (held.value === null) return apiError(c, "not_found", "Analysis not found.");
+    try {
+        if (held.value.projectId === target) return null;
+        const busy = await opts.busyReasons([analysis.id], runtime);
+        const [firstBusy] = busy;
+        if (firstBusy !== undefined) return apiError(c, "busy", `Cannot move the analysis while ${describeBusyReason(firstBusy)}.`, { reasons: busy });
+        const anchor = getAnchor(analysis.anchorId);
+        if (anchor.isErr()) return internalError(c, anchor.error, "read the folder of the analysis");
+        if (anchor.value !== null) {
+            const other = await folderOnOtherFileSystem(target, anchor.value.cachedPath, opts.joinCheck);
+            if (other.isErr()) return internalError(c, other.error, "read the folders of the project");
+            if (other.value !== null) return otherFileSystem(c, other.value);
+        }
+        const updated = updateAnalysisProject(analysis.id, target);
+        if (updated.isErr()) return internalError(c, updated.error, "set the project of the analysis");
+        if (updated.value === null) return apiError(c, "not_found", "Project not found.");
+        if (updated.value === 0) return apiError(c, "not_found", "Analysis not found.");
+        return null;
+    } finally {
+        held.value.release();
+    }
 }
 
-async function refuseMissing(c: Context, paths: readonly string[]): Promise<Response | null> {
-    const exists = await pathsExistAsync(paths, DISK_READ_WIDTH);
-    const missing = paths.filter((_, i) => !exists[i]);
-    return missing.length === 0 ? null : apiError(c, "validation_error", `no such file: ${missing.join(", ")}`, { missing });
+function otherFileSystem(c: Context, folder: string): Response {
+    return apiError(
+        c,
+        "other_file_system",
+        `The project holds an analysis in ${folder}, which is on another file system. The analyses of a project must be on one file system. Name another project.`,
+        { folder },
+    );
 }
 
-/**
- * The wire view of each input, with one `stat` for each located input. The `stat` follows links, as the places
- * route does. The kind comes from the stored name: the canonical path resolves each link, and a link can carry a
- * name with no extension.
- */
-async function inputViews(inputs: readonly AnalysisInput[]): Promise<InputView[]> {
-    const absolute = await inputAbsolutePaths(inputs);
-    return mapBounded(inputs, async (input): Promise<InputView> => {
-        const absolutePath = absolute.get(input) ?? null;
-        const stats = absolutePath === null ? null : await statResultAsync(absolutePath, "stat input").unwrapOr(null);
-        const isDir = stats === null ? input.isDir : stats.isDirectory();
-        return {
-            path: input.path,
-            isDir: input.isDir,
-            anchorId: input.anchorId,
-            absolutePath,
-            size: stats === null || isDir ? null : stats.size,
-            kind: isDir ? null : fileKindOf(basename(input.path)),
-        };
-    });
+/** The response of a creation that wrote no analysis. `projectRef` is the project that the request named. */
+function createRefusal(c: Context, e: CreateAnalysisError, projectRef: string | undefined): Response {
+    switch (e.type) {
+        case "workspace_unavailable":
+            return apiError(c, "validation_error", e.message, { fieldErrors: { folder: [e.message] } });
+        case "source_refused":
+            return sourceRefused(c, e.path, e.rule);
+        case "too_many_sources":
+            return tooManySources(c, e);
+        case "project_gone":
+            return apiError(c, "not_found", `No project found matching "${projectRef ?? ""}".`);
+        case "other_file_system":
+            return otherFileSystem(c, e.folder);
+        default:
+            return internalError(c, e, "create an analysis");
+    }
 }
 
 /**
@@ -775,21 +677,24 @@ async function analysisDetail<R extends PoolRuntime>(
 ): Promise<Result<AnalysisDetail, DbError>> {
     const anchor = await resolveAnchor(analysis.anchorId, resolve);
     if (anchor.isErr()) return err(anchor.error);
-    const inputCount = countAnalysisInputs(analysis.id);
-    if (inputCount.isErr()) return err(inputCount.error);
-    const project = projectForAnalysis(analysis);
+    const project = findProjectByRef(analysis.projectId);
+    if (project.isErr()) return err(project.error);
+    // The foreign key of `analyses.project_id` refuses the delete of a project with an analysis, thus the row exists.
+    const projectView = toProjectView(present(project.value, "the project of an analysis"));
+    const sources = listSourcesOfProject(analysis.projectId, SOURCE_CHANNEL, { limit: 0, offset: 0 });
+    if (sources.isErr()) return err(sources.error);
     const outputDir = await resolveOutputDir(analysis).unwrapOr(null);
-    const busy = await opts.busyReasons(analysis.id, runtime);
+    const busy = await opts.busyReasons([analysis.id], runtime);
     const resolved = anchor.value;
     return ok({
         ...toAnalysisView(analysis),
-        project: project === null ? null : toProjectView(project),
+        project: projectView,
         anchor:
             resolved === null
                 ? null
                 : { id: resolved.anchor.id, path: resolved.path, cachedPath: resolved.anchor.cachedPath, markerWritten: resolved.anchor.markerWritten },
         outputDir,
-        inputCount: inputCount.value,
+        sourceCount: sources.value.total,
         busy,
     });
 }

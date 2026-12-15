@@ -9,9 +9,9 @@ import { z } from "zod";
 import type { ServerBootState } from "../../../api/server.ts";
 import type { DbError } from "../../../db/errors.ts";
 import { db } from "../../../db/primary.ts";
-import { insertAnalysis, insertAnchor } from "../../../db/primary_mutation.ts";
+import { insertAnchor } from "../../../db/primary_mutation.ts";
 import { asStr256 } from "../../../lib/types.ts";
-import { freshDb } from "../../../test_support/db.ts";
+import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { jsonBody } from "../../../test_support/response_body.ts";
 import { conversationThread } from "../../../test_support/threads.ts";
 import type { ServerBoot } from "../../boot.ts";
@@ -72,7 +72,7 @@ function seedAnalysis(name: string): string {
     const anchorId = randomUUIDv7();
     insertAnchor({ id: anchorId, createdAt: now, updatedAt: now, cachedPath: `/tmp/${anchorId}`, markerWritten: false, lastSeen: now })._unsafeUnwrap();
     const id = randomUUIDv7();
-    insertAnalysis({ id, createdAt: now, updatedAt: now, name: asStr256(name), slug: `${name}-${id}`, anchorId, projectId: null })._unsafeUnwrap();
+    insertTestAnalysis({ id, createdAt: now, updatedAt: now, name: asStr256(name), slug: `${name}-${id}`, anchorId, projectId: "p1" });
     return id;
 }
 
@@ -190,11 +190,7 @@ function appOver(
                 decisionsOf: () => Promise.reject(new Error("unused")),
                 runAsks: () => Promise.resolve(new Map()),
                 answerRunAsk: () => Promise.reject(new Error("unused")),
-                ensureParity: () => Promise.reject(new Error("unused")),
-                forceReprofile: () => Promise.reject(new Error("unused")),
-                threadAnalysisId: () => okAsync(null),
                 readiness: () => Promise.reject(new Error("unused")),
-                sandboxRefusal: () => Promise.resolve(null),
                 healFarm: () => Promise.reject(new Error("unused")),
                 approvePlan: () => errAsync({ type: "thread_not_found" }),
                 ...runOpts,

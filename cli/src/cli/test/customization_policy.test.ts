@@ -8,7 +8,7 @@ import { buildAgentSession, buildToolContext } from "../../test_support/builders
 // real registry, thus a command that the registry reclassifies changes the result here.
 
 function makeCtx(): ToolContext {
-    return buildToolContext(buildAgentSession({ scope: { kind: "analysis", analysisId: "an-test" } }));
+    return buildToolContext(buildAgentSession({ scope: { kind: "analysis", analysisId: "an-test", projectId: "p-test" } }));
 }
 
 /** Run one call as the loop does: the approval hook first, then `execute`. Each approval is granted and recorded. */

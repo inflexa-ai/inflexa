@@ -1,6 +1,6 @@
 import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join, resolve, sep } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 
 /**
  * Contract the user's home-directory prefix to `~` for a compact display path.
@@ -48,4 +48,23 @@ export function expandAndResolve(cwd: string, rawPath: string): string {
  */
 export function markerPath(dir: string): string {
     return join(dir, ".inflexa", "id");
+}
+
+/**
+ * The nearest folder at or above `path` that no sandbox can replace: in the workspace of an analysis, the step
+ * folder `runs/{runId}/{stepId}` at or above it, else the workspace root. Both are inside the read-only mount of
+ * the tree, and the one writable mount of a step is the folder `work` below its step folder. Outside a
+ * workspace, a folder pins itself and a file pins the folder that holds it. A reveal that opens a folder opens
+ * this one, thus a folder that an agent swaps for a link cannot move the reveal to another item.
+ */
+export function pinnedFolder(path: string, isFolder: boolean): string {
+    const segments = path.split("/");
+    // The outermost `.inflexa/analyses/<slug>` is the workspace root (`defaultOutputSubdir` of
+    // `modules/analysis/output.ts`, which this layer cannot import); an agent can make the same names below it.
+    const at = segments.findIndex((segment, i) => segment === ".inflexa" && segments[i + 1] === "analyses" && (segments[i + 2] ?? "") !== "");
+    if (at === -1) return isFolder ? path : dirname(path);
+    const rootEnd = at + 3;
+    const stepEnd = rootEnd + 3;
+    const inStep = segments[rootEnd] === "runs" && (segments[rootEnd + 1] ?? "") !== "" && (segments[rootEnd + 2] ?? "") !== "";
+    return segments.slice(0, inStep ? stepEnd : rootEnd).join("/");
 }

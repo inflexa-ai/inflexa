@@ -200,7 +200,7 @@ export function terminalUiRegisterOpts(surface: string): RegisterOpts {
  * hold: the contract is "the flag this command offers reaches its handler", not "every ancestor
  * flag is visible everywhere". A command that deliberately does not offer `--project` (see `geo
  * download`) must not receive one, or the omission is undone by the plumbing that was meant to
- * honour it. A value the command parsed itself always wins, so an explicit `inflexa profile
+ * honour it. A value the command parsed itself always wins, so an explicit `inflexa usage runs
  * --analysis x` still beats anything an ancestor holds. Idempotent, which matters because the root
  * registers this hook too and ancestor hooks fire for a subcommand's action as well — the second
  * pass finds every key already set.

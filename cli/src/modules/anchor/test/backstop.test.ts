@@ -7,9 +7,9 @@ import type { AnalysisPurgeOutcome, DbError as PgError } from "@inflexa-ai/harne
 
 import type { BusyReason } from "../../../api/analyses.ts";
 import { runCliAsync } from "../../../test_support/cli.ts";
-import { freshDb } from "../../../test_support/db.ts";
+import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { startTestServer, type TestServer } from "../../../test_support/server.ts";
-import { insertAnalysis, insertAnchor } from "../../../db/primary_mutation.ts";
+import { insertAnchor } from "../../../db/primary_mutation.ts";
 import { getAnchor, listAnalysesByAnchor } from "../../../db/primary_query.ts";
 import type { Analysis } from "../../../types/analysis.ts";
 import type { Anchor } from "../../../types/anchor.ts";
@@ -91,15 +91,15 @@ describe("prune reclaims Postgres before it touches SQLite", () => {
         const analyses: Analysis[] = [];
         for (let i = 0; i < count; i += 1) {
             analyses.push(
-                insertAnalysis({
+                insertTestAnalysis({
                     id: `analysis-${i}`,
                     createdAt: 1,
                     updatedAt: 1,
                     name: asStr256(`Analysis ${i}`),
                     slug: `analysis-${i}`,
                     anchorId: DEAD_ANCHOR,
-                    projectId: null,
-                })._unsafeUnwrap(),
+                    projectId: "p1",
+                }),
             );
         }
         return analyses;

@@ -1,14 +1,14 @@
 /**
  * list_launch_dir — a read-only conversation-agent tool that enumerates candidate
- * input files in the analysis's anchor/launch folder (the folder the user launched
+ * files in the analysis's anchor/launch folder (the folder the user launched
  * `inflexa` in), so the agent can surface files that exist on disk but are not yet
- * staged as analysis inputs.
+ * sources of the project.
  *
  * The harness's own workspace file tools are scoped to the analysis TREE
  * (`{anchor}/.inflexa/analyses/<slug>/`); the launch folder is its parent and
  * resolves out of scope there. Listing it is a host concept — the harness has no
  * notion of a launch directory — so the CLI injects this tool through the
- * `hostTools` seam. It reuses the staging walk's filter
+ * `hostTools` seam. It reuses the walk filter
  * ({@link STAGING_WALK_FILTER}) so `.git`/`.inflexa`/tooling noise and quarantined
  * junk are never enumerated, and it writes nothing.
  */
@@ -20,10 +20,9 @@ import { ok, type Result } from "neverthrow";
 import PQueue from "p-queue";
 import { z } from "zod";
 
-import { listAnalysisInputs } from "../../db/primary_query.ts";
+import { listSourceRefsOfProject } from "../../db/primary_query.ts";
 import { resolveAnchor, resolvedPathOrCached } from "../anchor/anchor.ts";
 import { findAnalysis } from "../analysis/analysis.ts";
-import { resolveInputPath } from "../analysis/input.ts";
 import { quarantineReason } from "@inflexa-ai/harness/input-scan/quarantine.js";
 import { STAGING_WALK_FILTER, walkFiles } from "../staging/staging.ts";
 import { statResultAsync } from "../../lib/fs.ts";
@@ -31,8 +30,14 @@ import { statResultAsync } from "../../lib/fs.ts";
 /** How many `stat` calls the listing keeps in flight for the sizes. A large launch folder must not fill the thread pool of the server. */
 const SIZE_STAT_WIDTH = 16;
 
-/** One candidate file under the launch folder: its anchor-relative path, size, and whether it is already a registered input. */
-type LaunchDirEntry = { readonly path: string; readonly size: number; readonly registered: boolean };
+/** One candidate file under the launch folder: its anchor-relative path, size, and whether it is already a source of the project, or inside one. */
+type LaunchDirEntry = { readonly path: string; readonly size: number; readonly source: boolean };
+
+/**
+ * The most sources of the project that the marks read. A project holds at most 64 sources, and only a project that
+ * migration 14 filled from the inputs of its analyses holds more.
+ */
+const SOURCE_MARK_CAP = 1_000;
 
 /**
  * The tool outcome as data on the ok channel. `no_analysis` means there is no analysis
@@ -49,26 +54,21 @@ type LaunchDirResult =
     | { readonly status: "listed"; readonly folder: string; readonly entries: readonly LaunchDirEntry[] };
 
 /**
- * Build the set that decides whether a walked file is already an input: the absolute
- * paths of file inputs, plus the absolute paths of directory inputs (a file under any
- * of those is covered). Inputs whose anchor cannot be resolved are skipped — they
- * cannot match a file under this folder anyway.
+ * Build the set that decides whether a walked file is already a source: the paths of the file sources of the project,
+ * plus the paths of its folder sources (a file under any of those is covered).
  */
-async function registrationIndex(analysisId: string): Promise<{ files: Set<string>; dirs: string[] }> {
+function sourceIndex(projectId: string): { files: Set<string>; dirs: string[] } {
     const files = new Set<string>();
     const dirs: string[] = [];
-    // A read failure only costs the registered/unregistered marks, never the listing.
-    const inputs = listAnalysisInputs(analysisId).unwrapOr([]);
-    for (const input of inputs) {
-        const abs = await resolveInputPath(input).unwrapOr(null);
-        if (abs === null) continue;
-        if (input.isDir) dirs.push(abs);
-        else files.add(abs);
+    // A read failure only costs the source marks, never the listing.
+    for (const source of listSourceRefsOfProject(projectId, SOURCE_MARK_CAP).unwrapOr([])) {
+        if (source.isDir) dirs.push(source.path);
+        else files.add(source.path);
     }
     return { files, dirs };
 }
 
-function isRegistered(abs: string, index: { files: Set<string>; dirs: string[] }): boolean {
+function isSource(abs: string, index: { files: Set<string>; dirs: string[] }): boolean {
     if (index.files.has(abs)) return true;
     return index.dirs.some((dir) => abs === dir || abs.startsWith(dir + sep));
 }
@@ -83,9 +83,10 @@ export function createLaunchDirTool(): Tool<Record<string, never>, LaunchDirResu
             "Reach for this whenever the user asks about 'the cwd', 'the current directory', 'this folder/directory', or " +
             "'where I ran/started/launched inflexa' — those phrasings mean THIS folder, not the analysis tree, and the " +
             "workspace file tools cannot see it; only this tool can. " +
-            "Each file comes back with its path relative to the folder, its size, and whether it is ALREADY a registered " +
-            "input — so this is also how you discover candidate files the user may want added as inputs (offer to add only " +
-            "the un-registered ones). Read-only: it registers nothing — use the input-management tool to actually add files.",
+            "Each file comes back with its path relative to the folder, its size, and whether it is ALREADY a source of the " +
+            "project, or inside one — so this is also how you discover candidate files the user may want added as sources " +
+            "(offer to add only the ones that are not). Read-only: it attaches nothing — use the source tool to attach a path " +
+            "after the user agrees.",
         inputSchema: z.object({}),
         view: "none",
         // The schema is empty, thus every call is identical and no detail can tell
@@ -109,7 +110,7 @@ export function createLaunchDirTool(): Tool<Record<string, never>, LaunchDirResu
             const walked = await walkFiles(folder, STAGING_WALK_FILTER);
             if (walked.skipped.includes("")) return ok({ status: "error" as const, message: "could not read the launch folder" });
 
-            const index = await registrationIndex(analysisId);
+            const index = sourceIndex(found.value.projectId);
             const queue = new PQueue({ concurrency: SIZE_STAT_WIDTH });
             const entries: LaunchDirEntry[] = await Promise.all(
                 walked.files
@@ -120,7 +121,7 @@ export function createLaunchDirTool(): Tool<Record<string, never>, LaunchDirResu
                             const size = await statResultAsync(abs, "list_launch_dir:size")
                                 .map((s) => s.size)
                                 .unwrapOr(0);
-                            return { path: rel, size, registered: isRegistered(abs, index) };
+                            return { path: rel, size, source: isSource(abs, index) };
                         }),
                     ),
             );

@@ -22,7 +22,7 @@
 
 import { join } from "node:path";
 
-import { defineTool, viewFields, viewJson, viewText, type AskRequest, type Tool, type ToolError, type ViewFields } from "@inflexa-ai/harness";
+import { analysisScopeOf, defineTool, viewFields, viewJson, viewText, type AskRequest, type Tool, type ToolError, type ViewFields } from "@inflexa-ai/harness";
 import type { Command } from "commander";
 import { ok, type Result } from "neverthrow";
 import { z } from "zod";
@@ -605,7 +605,13 @@ export function createRunInflexaTool(deps: RunInflexaToolDeps = {}): Tool<{ argv
         approval: async (input, { session }): Promise<AskRequest | undefined> => {
             const c = await classifyInflexaArgv(input.argv);
             if (c.kind !== "action") return undefined;
-            const decision = decideAction(c.policy, c.grantKey, c.setOptions, c.operands, analysisTargetOf(c.argv, session.scope.analysisId, analysisIdOf));
+            const decision = decideAction(
+                c.policy,
+                c.grantKey,
+                c.setOptions,
+                c.operands,
+                analysisTargetOf(c.argv, analysisScopeOf(session.scope).analysisId, analysisIdOf),
+            );
             if (decision.kind !== "ask") return undefined;
             const transfer = isTransferPolicy(c.policy);
             const exact = isExactGrantPolicy(c.policy);
@@ -654,7 +660,7 @@ export function createRunInflexaTool(deps: RunInflexaToolDeps = {}): Tool<{ argv
                     c.grantKey,
                     c.setOptions,
                     c.operands,
-                    analysisTargetOf(c.argv, ctx.session.scope.analysisId, analysisIdOf),
+                    analysisTargetOf(c.argv, analysisScopeOf(ctx.session.scope).analysisId, analysisIdOf),
                 );
                 if (decision.kind === "blocked") return ok({ status: "blocked", message: decision.message });
                 // `decision.kind === "spawn"` (an `auto` run within its safeFlags) and an approved `ask`
@@ -675,7 +681,7 @@ export function createRunInflexaTool(deps: RunInflexaToolDeps = {}): Tool<{ argv
             // TRUSTED session scope — the same rationale as the cwd below.
             let argv = c.argv;
             if (argv[0] === "store" && argv[1] === "add") {
-                const scoped = ctx.session.scope;
+                const scoped = analysisScopeOf(ctx.session.scope);
                 const extra = ["--queued"];
                 if (analysisValuesOf(argv).length === 0) extra.push("--analysis", scoped.analysisId);
                 argv = [...argv, ...extra];
@@ -683,7 +689,7 @@ export function createRunInflexaTool(deps: RunInflexaToolDeps = {}): Tool<{ argv
             // An import of the chat reads a relative path inside the workspace of its own analysis, the place where
             // its file tools write. The analysis comes from the trusted session scope, as for `store add` above.
             if (c.kind === "action" && isWorkspacePathPolicy(c.policy) && analysisValuesOf(argv).length === 0)
-                argv = [...argv, "--analysis", ctx.session.scope.analysisId];
+                argv = [...argv, "--analysis", analysisScopeOf(ctx.session.scope).analysisId];
             const cmd = resolveInvocation(argv, { isDevelopment, execPath, scriptPath });
             // Run the child in the analysis's own folder, so a command that resolves its target from the
             // working directory lands on the chat's analysis rather than wherever this process happens to
@@ -693,9 +699,9 @@ export function createRunInflexaTool(deps: RunInflexaToolDeps = {}): Tool<{ argv
             // is a property of the cwd alone, not containment: an argv carrying `--analysis` still
             // retargets, and the approval prompt above — which shows the exact argv — is the boundary
             // there, as it is for every other approval-gated command. Unlocatable is not a failure: the
-            // child then inherits this process's directory.
+            // child then inherits this process's directory, and so does a session of a source scope.
             const scope = ctx.session.scope;
-            const cwd = await resolveAnalysisFolder(scope.analysisId);
+            const cwd = scope.kind === "analysis" ? await resolveAnalysisFolder(scope.analysisId) : undefined;
             // A transfer runs with neither bound: `downloadToFile` ends it when the bytes stop, and a
             // second deadline out here could only ever cut an honest download short (see `TransferTrait`).
             const r = await runSubprocess(cmd, cwd, ctx.signal, transfer ? {} : { timeoutMs, idleTimeoutMs });

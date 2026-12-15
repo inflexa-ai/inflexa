@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { freshDb } from "../../../test_support/db.ts";
+import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import {
     anchorPathForAnalysisId,
     archivedOutputSubdir,
@@ -17,7 +17,7 @@ import {
     workspaceRootForAnalysisId,
 } from "../output.ts";
 import { writeMarker } from "../../anchor/marker.ts";
-import { deleteAnalysis, insertAnalysis, insertAnchor } from "../../../db/primary_mutation.ts";
+import { deleteAnalysis, insertAnchor } from "../../../db/primary_mutation.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import type { Analysis } from "../../../types/analysis.ts";
 
@@ -37,7 +37,7 @@ function analysis(overrides: Partial<Analysis> = {}): Analysis {
         name: asStr256("A"),
         slug: "myslug",
         anchorId: "A1",
-        projectId: null,
+        projectId: "p1",
         ...overrides,
     };
 }
@@ -165,7 +165,7 @@ describe("workspaceDataDir", () => {
 describe("anchorPathForAnalysisId", () => {
     test("resolves the folder the analysis lives in — its anchor, not its workspace", async () => {
         const home = await anchoredHome();
-        insertAnalysis(analysis())._unsafeUnwrap();
+        insertTestAnalysis(analysis());
         // Deliberately the bare home folder: the caller spawns a child there, so it must NOT be the
         // `.inflexa/analyses/<slug>` workspace the other resolver returns.
         expect(await anchorPathForAnalysisId("ana1")).toBe(home);
@@ -178,7 +178,7 @@ describe("anchorPathForAnalysisId", () => {
     test("an analysis whose folder is gone is null (routine desync, never a hard failure)", async () => {
         const gone = tmp();
         insertAnchorAt("A1", gone);
-        insertAnalysis(analysis())._unsafeUnwrap();
+        insertTestAnalysis(analysis());
         rmSync(gone, { recursive: true, force: true }); // the folder can no longer be located
         expect(await anchorPathForAnalysisId("ana1")).toBeNull();
     });
@@ -187,7 +187,7 @@ describe("anchorPathForAnalysisId", () => {
 describe("workspaceRootForAnalysisId", () => {
     test("looks up the analysis row by id and resolves its workspace root", async () => {
         const home = await anchoredHome();
-        insertAnalysis(analysis())._unsafeUnwrap();
+        insertTestAnalysis(analysis());
         expect((await workspaceRootForAnalysisId("ana1"))._unsafeUnwrap()).toBe(join(home, ".inflexa", "analyses", "myslug"));
     });
 
@@ -197,7 +197,7 @@ describe("workspaceRootForAnalysisId", () => {
 
     test("memoizes a resolved root, and `invalidateWorkspaceRoot` forces a re-derivation", async () => {
         await anchoredHome();
-        insertAnalysis(analysis())._unsafeUnwrap();
+        insertTestAnalysis(analysis());
         const first = (await workspaceRootForAnalysisId("ana1"))._unsafeUnwrap();
 
         // Drop the row the derivation reads. Only a memo hit can still answer; a fresh derivation
@@ -211,7 +211,7 @@ describe("workspaceRootForAnalysisId", () => {
 
     test("never caches a failure — the user may be fixing the folder between calls", async () => {
         const home = await anchoredHome();
-        insertAnalysis(analysis())._unsafeUnwrap();
+        insertTestAnalysis(analysis());
         chmodSync(home, 0o555);
         expect((await workspaceRootForAnalysisId("ana1"))._unsafeUnwrapErr().type).toBe("workspace_unavailable");
 
@@ -224,7 +224,7 @@ describe("disposeWorkspace", () => {
     /** Seed a live workspace tree with one run artifact in it. Returns the anchor home. */
     async function seedWorkspace(): Promise<string> {
         const home = await anchoredHome();
-        insertAnalysis(analysis())._unsafeUnwrap();
+        insertTestAnalysis(analysis());
         const root = join(home, ".inflexa", "analyses", "myslug");
         mkdirSync(join(root, "runs", "run-1"), { recursive: true });
         writeFileSync(join(root, "runs", "run-1", "result.csv"), "gene,count");
@@ -274,7 +274,7 @@ describe("disposeWorkspace", () => {
 
     test("a never-created tree is `absent`, not an error", async () => {
         await anchoredHome();
-        insertAnalysis(analysis())._unsafeUnwrap();
+        insertTestAnalysis(analysis());
         expect((await disposeWorkspace(analysis(), "archive"))._unsafeUnwrap().kind).toBe("absent");
     });
 

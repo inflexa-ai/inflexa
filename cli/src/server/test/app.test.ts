@@ -8,14 +8,14 @@ import { err, errAsync, ok, okAsync } from "neverthrow";
 import type { ServerBootState, ServerState, ShutdownMode } from "../../api/server.ts";
 import type { ClientOpts } from "../../client/api.ts";
 import { fetchServerState } from "../../client/server.ts";
-import { insertAnalysis, insertAnchor } from "../../db/primary_mutation.ts";
+import { insertAnchor } from "../../db/primary_mutation.ts";
 import type { FsError } from "../../lib/fs.ts";
 import { releaseInstanceLock } from "../../lib/lock.ts";
 import { asStr256 } from "../../lib/types.ts";
 import { invalidateWorkspaceRoot, workspaceRootForAnalysisId } from "../../modules/analysis/output.ts";
 import { writeMarker } from "../../modules/anchor/marker.ts";
 import { signIn } from "../../test_support/browser_session.ts";
-import { freshDb } from "../../test_support/db.ts";
+import { freshDb, insertTestAnalysis } from "../../test_support/db.ts";
 import { offlineGateOpts } from "../../test_support/license.ts";
 import { errorBody, jsonBody } from "../../test_support/response_body.ts";
 import { heldBoot, idleAppDeps, idleLifecycle, startTestServer, type TestServer } from "../../test_support/server.ts";
@@ -153,7 +153,7 @@ describe("the read route", () => {
         home = realpathSync(mkdtempSync(join(tmpdir(), "inflexa-app-files-")));
         (await writeMarker(home, "A1"))._unsafeUnwrap();
         insertAnchor({ id: "A1", createdAt: 1, updatedAt: 1, cachedPath: home, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
-        insertAnalysis({ id: "a1", createdAt: 1, updatedAt: 1, name: asStr256("A"), slug: "a", anchorId: "A1", projectId: null })._unsafeUnwrap();
+        insertTestAnalysis({ id: "a1", createdAt: 1, updatedAt: 1, name: asStr256("A"), slug: "a", anchorId: "A1", projectId: "p1" });
         const root = (await workspaceRootForAnalysisId("a1"))._unsafeUnwrap();
         mkdirSync(join(root, "runs", "R", "A", "figures"), { recursive: true });
         figure = join(root, "runs", "R", "A", "figures", "volcano.png");
@@ -866,7 +866,6 @@ describe("POST /api/v1/server/restart", () => {
 describe("GET /api/v1/server/activity", () => {
     const counts = (durable: ServerRouteOpts["durableWork"]): ServerRouteOpts => ({
         runningTurnCount: () => 1,
-        profileWorkCount: () => 2,
         durableWork: durable,
     });
     // The route passes the pool of the runtime to the ledger read and reads nothing else of it.
@@ -879,12 +878,12 @@ describe("GET /api/v1/server/activity", () => {
         return await jsonBody(response);
     }
 
-    test("counts the turns, the profile drives, and the durable work of the ledger", async () => {
+    test("counts the turns and the durable work of the ledger", async () => {
         const body = await activity(
             readyBoot,
             counts(() => okAsync({ runs: 3, profiles: 1, turns: 0 })),
         );
-        expect(body).toEqual({ stopping: null, turns: 1, profileDrives: 2, durable: { state: "counted", runs: 3, profiles: 1 } });
+        expect(body).toEqual({ stopping: null, turns: 1, durable: { state: "counted", runs: 3, profiles: 1 } });
     });
 
     test("with no runtime, no workflow runs in the server", async () => {

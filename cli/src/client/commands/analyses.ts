@@ -1,30 +1,28 @@
-import type { AnalysisSummary, AnalysisView, InputView } from "../../api/analyses.ts";
+import type { AnalysisSummary, AnalysisView } from "../../api/analyses.ts";
 import { MAX_PER_PAGE } from "../../api/common.ts";
 import { confirm, fail, promptText, select } from "../../lib/cli.ts";
-import { openExternal } from "../../lib/open_external.ts";
+import { revealExternal } from "../../lib/open_external.ts";
 import { isDirWritable, isFileReadable, pathExistsAsync } from "../../lib/fs.ts";
-import { expandAndResolve, markerPath } from "../../lib/paths.ts";
+import { expandAndResolve, markerPath, pinnedFolder } from "../../lib/paths.ts";
 import { str256, type IdOrName, type Str256 } from "../../lib/types.ts";
 import type { Analysis } from "../../types/analysis.ts";
+import { displayPath } from "../../lib/project_name.ts";
 import { giveCopyNewIdentity } from "../anchors.ts";
 import { DEFAULT_CLIENT_OPTS, describeClientError, type ClientError, type ClientOpts } from "../api.ts";
 import {
-    addInputs,
     createAnalysis,
     createOutputDir,
     fetchAnalyses,
     fetchAnalysis,
-    fetchInputs,
-    removeInputs,
     resolveAnalysisContext,
     toAnalysis,
     updateAnalysis,
     workingDirOf,
 } from "../analyses.ts";
+import { fetchSources, probeNewAnalysisSources } from "../sources.ts";
 
 // The analysis commands as clients of the local server: the launch resolvers of the chat (bare
-// `inflexa`, `new`, `resume`), and the text commands `ls`, `status`, `open`, `analysis set-project`, and
-// `inputs`. The prompts run here, in the terminal of the client, before a renderer takes it over. Each
+// `inflexa`, `new`, `resume`), and the text commands `ls`, `status`, `open`, and `analysis set-project`. The prompts run here, in the terminal of the client, before a renderer takes it over. Each
 // relative path of the user resolves against the folder of THIS process before it goes to the server.
 
 /** The flags that name an analysis or a project instead of the folder, each by id or by name. */
@@ -89,6 +87,9 @@ async function promptName(): Promise<Str256> {
 async function startNewTarget(folder: string, opts: ClientOpts): Promise<ChatTarget> {
     const name = await promptName();
     const created = (await createAnalysis({ name, folder }, opts)).match((v) => v, failClient);
+    console.log(
+        `  Created analysis "${displayPath(created.name)}" in project "${displayPath(created.project.name)}"${created.projectCreated ? " (new project)" : ""}`,
+    );
     return openTarget(created.id, opts);
 }
 
@@ -121,12 +122,18 @@ export async function resolveNewTarget(
                   (s) => s,
                   (e) => fail(e === "empty" ? "A name is required." : "Keep the name to 256 characters or fewer."),
               );
-    const created = (await createAnalysis({ name, folder: cwd, inputs: flags.paths.map((p) => expandAndResolve(cwd, p)), project: flags.project }, opts)).match(
-        (v) => v,
-        failClient,
+    const sources = flags.paths.map((p) => expandAndResolve(cwd, p));
+    // The probe applies the source rules, thus a refused path stops the command before the analysis exists.
+    if (sources.length > 0) {
+        const probe = (await probeNewAnalysisSources({ folder: cwd, paths: sources }, opts)).match((v) => v, failClient);
+        if (probe.copyWarning !== null && !(await confirm(`${probe.copyWarning} Continue?`))) fail("Cancelled. No analysis was made.");
+    }
+    const created = (await createAnalysis({ name, folder: cwd, sources, project: flags.project }, opts)).match((v) => v, failClient);
+    console.log(
+        `\n  Created analysis "${displayPath(created.name)}" in project "${displayPath(created.project.name)}"${created.projectCreated ? " (new project)" : ""}`,
     );
-    console.log(`\n  Created analysis "${created.name}"`);
-    if (created.outputDir !== null) console.log(`  Workspace: ${created.outputDir}\n`);
+    if (created.sources.length > 0) console.log(`  Attached to the project: ${created.sources.map((source) => displayPath(source.path)).join(", ")}`);
+    if (created.outputDir !== null) console.log(`  Workspace: ${displayPath(created.outputDir)}\n`);
     if (created.copyWarning !== undefined) console.log(`  Warning: ${created.copyWarning}\n`);
     return openTarget(created.id, opts);
 }
@@ -342,77 +349,24 @@ export async function analysisStatus(flags: ContextFlags, opts: ClientOpts = DEF
 export async function analysisOpen(ref: IdOrName, opts: ClientOpts = DEFAULT_CLIENT_OPTS): Promise<void> {
     const analysis = await analysisByRefOrFail(ref, opts);
     const { path } = (await createOutputDir(analysis.id, opts)).match((v) => v, failClient);
-    // Fire-and-forget reveal: a missing opener (ENOENT) is not worth a crash — the user still gets the path
-    // to print, and under WSL this routes through wslview/explorer.exe.
-    openExternal(path).match(
+    // Fire-and-forget reveal: a missing opener (ENOENT) is not worth a crash, and Windows reveals nothing — the
+    // user still gets the path to print.
+    revealExternal(path, pinnedFolder(path, true)).match(
         () => undefined,
         () => undefined,
     );
-    console.log(path);
+    console.log(displayPath(path));
+    const sources = (await fetchSources(analysis.projectId, { page: 0, perPage: MAX_PER_PAGE }, opts)).match((v) => v, failClient);
+    if (sources.total === 0) return;
+    console.log(`Sources of the project (${sources.total}):`);
+    for (const source of sources.sources) console.log(`  ${displayPath(source.path)}`);
+    if (sources.hasMore) console.log(`  ... and ${sources.total - sources.sources.length} more. Run \`inflexa source ls\` to see each one.`);
 }
 
-/** `inflexa analysis set-project <analysis> [project]` — attach, move, or clear the project of an analysis. */
-export async function analysisSetProject(analysisRef: IdOrName, projectRef: IdOrName | null, opts: ClientOpts = DEFAULT_CLIENT_OPTS): Promise<void> {
+/** `inflexa analysis set-project <analysis> <project>` — move an analysis into another project. */
+export async function analysisSetProject(analysisRef: IdOrName, projectRef: IdOrName, opts: ClientOpts = DEFAULT_CLIENT_OPTS): Promise<void> {
     const analysis = await analysisByRefOrFail(analysisRef, opts);
-    // One request: the server resolves the project before it writes, thus an unknown project never clears the link.
+    // One request: the server resolves the project before it writes, thus an unknown project changes nothing.
     const updated = (await updateAnalysis(analysis.id, { project: projectRef }, opts)).match((v) => v, failClient);
-    console.log(updated.project ? `Set the project of "${analysis.name}" to "${updated.project.name}".` : `Cleared the project of "${analysis.name}".`);
-}
-
-/** The `empty`-context hint of the inputs commands. */
-const INPUTS_EMPTY_HINT = "No analysis here. Run `inflexa` to start or open one, then manage its inputs.";
-
-/** Printed after a successful change: the server profiles the new input set when its runtime is ready. */
-const REPROFILE_HINT = "  The data profile no longer describes this input set. The server starts a new profile of it.";
-
-/** `inflexa inputs ls` — list the current inputs of the analysis. */
-export async function inputsLs(flags: ContextFlags, opts: ClientOpts = DEFAULT_CLIENT_OPTS): Promise<void> {
-    const analysis = await resolveSingleAnalysisOrFail(flags, INPUTS_EMPTY_HINT, {}, opts);
-    const inputs: InputView[] = [];
-    for (let page = 0; ; page++) {
-        const list = (await fetchInputs(analysis.id, { page, perPage: MAX_PER_PAGE }, opts)).match((v) => v, failClient);
-        inputs.push(...list.inputs);
-        if (!list.hasMore) break;
-    }
-    if (inputs.length === 0) {
-        console.log(`  "${analysis.name}" has no inputs. Add some with \`inflexa inputs add <paths...>\`.`);
-        return;
-    }
-    console.log(`  Inputs for "${analysis.name}":`);
-    for (const input of inputs) console.log(`    ${input.isDir ? "dir " : "file"}  ${input.path}${input.anchorId === null ? "  (absolute)" : ""}`);
-}
-
-/** `inflexa inputs add <paths...>` — add files as inputs. The server refuses a path that does not exist. */
-export async function inputsAdd(flags: ContextFlags, paths: string[], opts: ClientOpts = DEFAULT_CLIENT_OPTS): Promise<void> {
-    const analysis = await resolveSingleAnalysisOrFail(flags, INPUTS_EMPTY_HINT, {}, opts);
-    const cwd = process.cwd();
-    const change = (
-        await addInputs(
-            analysis.id,
-            paths.map((p) => expandAndResolve(cwd, p)),
-            opts,
-        )
-    ).match((v) => v, failClient);
-    console.log(
-        change.added.length === 0
-            ? `  Nothing new to add — those paths are already inputs of "${analysis.name}".`
-            : `  Added ${change.added.length} input(s) to "${analysis.name}": ${change.added.map((i) => i.path).join(", ")}`,
-    );
-    if (change.copyWarning !== undefined) console.log(`  Warning: ${change.copyWarning}`);
-    if (change.added.length > 0) console.log(REPROFILE_HINT);
-}
-
-/** `inflexa inputs remove <paths...>` — drop inputs, matched against the stored set with no check on disk. */
-export async function inputsRemove(flags: ContextFlags, paths: string[], opts: ClientOpts = DEFAULT_CLIENT_OPTS): Promise<void> {
-    const analysis = await resolveSingleAnalysisOrFail(flags, INPUTS_EMPTY_HINT, {}, opts);
-    const cwd = process.cwd();
-    // The absolute form goes to the server; the form that the user typed comes back in the report.
-    const typed = new Map(paths.map((p) => [expandAndResolve(cwd, p), p]));
-    const change = (await removeInputs(analysis.id, [...typed.keys()], opts)).match((v) => v, failClient);
-    const removed = change.removed.map((i) => i.path);
-    const notInputs = change.notInputs.map((p) => typed.get(p) ?? p);
-    if (removed.length > 0) console.log(`  Removed from "${analysis.name}": ${removed.join(", ")}`);
-    if (notInputs.length > 0) console.log(`  Not current inputs (skipped): ${notInputs.join(", ")}`);
-    if (removed.length === 0 && notInputs.length === 0) console.log(`  Nothing to remove.`);
-    if (removed.length > 0) console.log(REPROFILE_HINT);
+    console.log(`Set the project of "${analysis.name}" to "${updated.project.name}".`);
 }

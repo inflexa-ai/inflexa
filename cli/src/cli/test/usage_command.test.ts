@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test";
+import { insertTestAnalysis } from "../../test_support/db.ts";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 
 import { runCliAsync } from "../../test_support/cli.ts";
 import { cliServerScope } from "../../test_support/server.ts";
 import { getAnalysisUsageTotals, getAnchor } from "../../db/primary_query.ts";
-import { insertAnalysis, insertAnchor, upsertLlmUsage } from "../../db/primary_mutation.ts";
+import { insertAnchor, upsertLlmUsage } from "../../db/primary_mutation.ts";
 import { writeMarker } from "../../modules/anchor/marker.ts";
 import { asStr256 } from "../../lib/types.ts";
 import { collapseWhitespace } from "../../lib/text.ts";
@@ -35,15 +36,15 @@ async function seedAnalysis(): Promise<void> {
     const home = tmp();
     (await writeMarker(home, "anc1"))._unsafeUnwrap();
     insertAnchor({ id: "anc1", createdAt: 1, updatedAt: 1, cachedPath: home, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
-    insertAnalysis({
+    insertTestAnalysis({
         id: "ana1",
         createdAt: Date.now(),
         updatedAt: Date.now(),
         name: asStr256("My Analysis"),
         slug: "my-analysis",
         anchorId: "anc1",
-        projectId: null,
-    })._unsafeUnwrap();
+        projectId: "p1",
+    });
 }
 
 function seedUsage(): void {

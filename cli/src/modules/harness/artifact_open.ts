@@ -1,8 +1,9 @@
-import { dirname, join, posix, resolve } from "node:path";
+import { dirname, extname, join, posix, resolve } from "node:path";
 import { validatePath } from "@inflexa-ai/harness/tools/lib/path-validation";
 import { err, ok, type Result, type ResultAsync } from "neverthrow";
 
-import { mkdirResultAsync, pathExistsAsync, writeFileResultAsync } from "../../lib/fs.ts";
+import { mkdirResultAsync, pathExistsAsync, statResultAsync, writeFileResultAsync } from "../../lib/fs.ts";
+import { pinnedFolder } from "../../lib/paths.ts";
 import { classifyRealPath, workspaceReadRoot } from "../analysis/boundary.ts";
 import { workspaceRootForAnalysisId } from "../analysis/output.ts";
 import type { OpenTarget } from "../../types/session.ts";
@@ -80,6 +81,29 @@ export async function resolveEntryPath(analysisId: string, target: OpenTarget): 
             return _exhaustive;
         }
     }
+}
+
+/**
+ * The extensions that a client opens in their default application, compared with no regard to case: their
+ * viewers run no formula, and no script except a PDF reader such as Acrobat Reader, which runs the script of a PDF
+ * in its own sandbox. A browser runs the script of an `html` or `svg` file, and a spreadsheet the formulas of a
+ * `csv` or `xlsx` file, thus each other file is revealed (a decision of the user).
+ */
+const DOCUMENT_EXTENSIONS: ReadonlySet<string> = new Set(["png", "jpg", "jpeg", "gif", "webp", "pdf", "txt", "md"]);
+
+/** How a client shows a ready path: `open` for a document, else `reveal` of the item with its pinned folder. */
+export type OpenAction = { action: "open" | "reveal"; folder: string };
+
+/**
+ * The action of a ready path: `open` only for a regular file whose extension is in the document list, and
+ * `reveal` for each other file and each folder. `folder` is the pinned folder that a reveal of Linux opens.
+ */
+// TODO(extend): an `open` of a file of an agent tree gives a private clone of the descriptor of `ReadAccess.open`
+// under the previews dir (project-view, "A file reference of an agent resolves through ReadAccess").
+export async function openActionOf(path: string): Promise<OpenAction> {
+    const facts = (await statResultAsync(path, "openActionOf")).unwrapOr(null);
+    const document = facts?.isFile() === true && DOCUMENT_EXTENSIONS.has(extname(path).slice(1).toLowerCase());
+    return { action: document ? "open" : "reveal", folder: pinnedFolder(path, facts?.isDirectory() === true) };
 }
 
 /**

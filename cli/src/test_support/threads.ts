@@ -35,6 +35,7 @@ export function conversationThread(over: Partial<Thread> = {}): Thread {
         deletedAt: null,
         model: null,
         userId: "local",
+        projectId: null,
         ...over,
     };
 }
@@ -62,6 +63,7 @@ export function reportThread(over: Partial<Thread> = {}): Thread {
         deletedAt: null,
         model: null,
         userId: "local",
+        projectId: null,
         ...over,
     };
 }

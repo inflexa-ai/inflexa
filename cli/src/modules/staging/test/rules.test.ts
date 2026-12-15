@@ -1,0 +1,110 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import type { Result } from "neverthrow";
+
+import type { SourceRule } from "../../../types/source.ts";
+import { checkSourcePath, readProtectedFolders, stringRuleOf, type CheckedSource, type ProtectedFolders } from "../rules.ts";
+
+// Each test gets its own machine in a temporary folder: a home folder, a data root, and a config folder, thus no
+// rule reads the folders of the person who runs the tests.
+let top = "";
+let home = "";
+let dataRoot = "";
+let config = "";
+let folders: ProtectedFolders;
+
+beforeEach(async () => {
+    top = realpathSync(mkdtempSync(join(tmpdir(), "inflexa-source-rules-")));
+    home = join(top, "home", "ana");
+    dataRoot = join(top, "data", "inflexa");
+    config = join(top, "config", "inflexa");
+    for (const dir of [home, dataRoot, config, join(top, "data", "trial", "counts")]) mkdirSync(dir, { recursive: true });
+    folders = await readProtectedFolders({ home, cli: [dataRoot, config] });
+});
+
+afterEach(() => {
+    rmSync(top, { recursive: true, force: true });
+});
+
+function person(given: string): Promise<Result<CheckedSource, SourceRule>> {
+    return checkSourcePath({ given, agentBase: null }, folders);
+}
+
+describe("the source rules", () => {
+    test("The home folder is refused", async () => {
+        expect((await person(home))._unsafeUnwrapErr()).toBe("root_or_home");
+    });
+
+    test("the root folder and a folder that holds the home folder are refused", async () => {
+        expect((await person("/"))._unsafeUnwrapErr()).toBe("root_or_home");
+        expect((await person(join(top, "home")))._unsafeUnwrapErr()).toBe("root_or_home");
+    });
+
+    test("The data root is refused: a folder that holds it, the root itself, and a folder under it", async () => {
+        mkdirSync(join(dataRoot, "sources", "s1"), { recursive: true });
+        for (const given of [join(top, "data"), dataRoot, join(dataRoot, "sources", "s1"), config]) {
+            expect((await person(given))._unsafeUnwrapErr()).toBe("protected_folder");
+        }
+    });
+
+    test("The output of an analysis is refused by its dot segment, and so is a file source with a dot", async () => {
+        const output = join(top, "data", "trial", ".inflexa", "analyses", "qc", "runs");
+        mkdirSync(output, { recursive: true });
+        writeFileSync(join(top, "data", "trial", ".env"), "KEY=x");
+        expect((await person(output))._unsafeUnwrapErr()).toBe("dot_segment");
+        expect((await person(join(top, "data", "trial", ".env")))._unsafeUnwrapErr()).toBe("dot_segment");
+    });
+
+    test("A second path to the home folder is refused: a link resolves to the home folder", async () => {
+        symlinkSync(home, join(top, "home-view"));
+        expect((await person(join(top, "home-view")))._unsafeUnwrapErr()).toBe("root_or_home");
+    });
+
+    test("A path that does not resolve is refused", async () => {
+        expect((await person(join(top, "data", "trial", "gone")))._unsafeUnwrapErr()).toBe("unresolved");
+    });
+
+    test("a folder that a person names is let in with its real path and its kind", async () => {
+        expect((await person(join(top, "data", "trial", "counts")))._unsafeUnwrap()).toEqual({
+            realPath: join(top, "data", "trial", "counts"),
+            isFolder: true,
+        });
+    });
+
+    test("A relative path of the agent joins the folder of the analysis, in each form", async () => {
+        const base = join(top, "data", "trial");
+        for (const given of ["counts", "./counts", "x/../counts"]) {
+            expect((await checkSourcePath({ given, agentBase: base }, folders))._unsafeUnwrap()).toEqual({ realPath: join(base, "counts"), isFolder: true });
+        }
+    });
+
+    test("one location gets one answer: a dot segment that normalization removes is no dot segment", async () => {
+        const base = join(top, "data", "trial");
+        expect((await person(join(base, ".h", "..", "counts")))._unsafeUnwrap().realPath).toBe(join(base, "counts"));
+        expect((await checkSourcePath({ given: ".h/../counts", agentBase: base }, folders))._unsafeUnwrap().realPath).toBe(join(base, "counts"));
+    });
+
+    test("A link cannot carry an attach of the agent", async () => {
+        const base = join(top, "data", "trial");
+        mkdirSync(join(top, "data", "other"));
+        symlinkSync(join(top, "data", "other"), join(base, "ref"));
+        expect((await checkSourcePath({ given: "ref", agentBase: base }, folders))._unsafeUnwrapErr()).toBe("not_real_path");
+        // A person who names a path through a link gets the real path.
+        expect((await person(join(base, "ref")))._unsafeUnwrap().realPath).toBe(join(top, "data", "other"));
+    });
+
+    test("a relative path of a person is refused, because only the agent has a folder to join it to", async () => {
+        expect((await person("data/trial"))._unsafeUnwrapErr()).toBe("unresolved");
+    });
+});
+
+describe("the rules that read no disk", () => {
+    test("A migrated input that the rules refuse shows as refused: the home folder and a dot segment", () => {
+        expect(stringRuleOf(home, folders)).toBe("root_or_home");
+        expect(stringRuleOf(join(top, "data", "trial", ".inflexa", "analyses", "qc"), folders)).toBe("dot_segment");
+        expect(stringRuleOf(join(top, "data", "trial", "counts"), folders)).toBeNull();
+    });
+});

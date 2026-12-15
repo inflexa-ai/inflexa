@@ -1,114 +1,80 @@
 import { describe, expect, test } from "bun:test";
 import { errAsync, okAsync } from "neverthrow";
-import type { Querier } from "@inflexa-ai/harness/state/db.js";
 
 import { fakePool } from "../../test_support/fake_pool.ts";
-import { busyReasonsOf, DEFAULT_BUSY_GATE_OPTS, workspaceBusyReasons, type BusyFacts, type BusyGateOpts } from "../busy_gate.ts";
+import type { LiveDurableWork } from "../durable_work.ts";
+import { busyReasonsOf, workspaceBusyReasons, type BusyFacts, type BusyGateOpts } from "../busy_gate.ts";
 
-// The gate over a runtime whose pool answers from fixed rows. The gate reads only the pool of the runtime.
+// The gate over a runtime whose pool the reads below never touch: each test gives the live work of each analysis.
 
-/** A pool whose profile ledger row reads `running`, and whose DBOS status table holds the profile workflow as live. */
-function poolWithRunningProfile(analysisId: string): Querier {
-    const workflowId = `dataprofile:${analysisId}:nonce-1`;
-    return fakePool(({ text }) => {
-        if (text.includes("cortex_analysis_state")) {
-            const row = {
-                data_profile_status: "running",
-                data_profile_error: null,
-                data_profile_started_at: "2026-10-02T15:57:11.894Z",
-                data_profile_completed_at: null,
-                data_profile_result: null,
-                data_profile_workflow_id: workflowId,
-                seed_input_count: 1,
-            };
-            return [row];
-        }
-        if (text.includes("workflow_status")) return [{ n: "1", status: "PENDING", workflow_uuid: workflowId }];
-        return [];
-    });
+const runtime = { pool: fakePool(() => []) };
+
+/** The gate with no turn and the live work `work` of each analysis. */
+function gateOf(work: Record<string, Partial<LiveDurableWork>>, turns: readonly string[] = []): BusyGateOpts {
+    return {
+        hasRunningTurn: (analysisId) => turns.includes(analysisId),
+        liveDurableWork: (_pool, analysisIds) => okAsync(new Map(analysisIds.map((id) => [id, { runs: 0, profiles: 0, turns: 0, ...work[id] }]))),
+    };
 }
 
 describe("workspaceBusyReasons", () => {
-    test("a data profile workflow that runs holds the folder, with no profile drive in the queue", async () => {
-        const analysisId = "analysis-1";
-        const runtime = { pool: poolWithRunningProfile(analysisId) };
-        // No turn, no queued drive, and no active run: the running profile workflow is the only work.
-        const opts: BusyGateOpts = {
-            ...DEFAULT_BUSY_GATE_OPTS,
-            hasRunningTurn: () => false,
-            profileWorkInFlight: () => false,
-            liveDurableWork: () => okAsync({ runs: 0, profiles: 0, turns: 0 }),
-        };
-
-        expect(await workspaceBusyReasons(analysisId, runtime, opts)).toContain("data_profile");
+    test("a run of one analysis of the list holds the folders of the list (scenario: A delete during a run of a sibling)", async () => {
+        expect(await workspaceBusyReasons(["a1", "a2"], runtime, gateOf({ a2: { runs: 1 } }))).toEqual(["run"]);
+        expect(await workspaceBusyReasons(["a1"], runtime, gateOf({ a2: { runs: 1 } }))).toEqual([]);
     });
 
-    test("a run with a live workflow holds the folder, and an unreadable ledger reads as busy", async () => {
-        const runtime = { pool: poolWithRunningProfile("analysis-1") };
-        const idle: BusyGateOpts = {
-            ...DEFAULT_BUSY_GATE_OPTS,
-            hasRunningTurn: () => false,
-            profileWorkInFlight: () => false,
-            profileStatus: () => okAsync(null),
-        };
-
-        expect(await workspaceBusyReasons("analysis-1", runtime, { ...idle, liveDurableWork: () => okAsync({ runs: 1, profiles: 0, turns: 0 }) })).toEqual([
-            "run",
-        ]);
-        expect(await workspaceBusyReasons("analysis-1", runtime, { ...idle, liveDurableWork: () => okAsync({ runs: 0, profiles: 0, turns: 0 }) })).toEqual([]);
-        expect(await workspaceBusyReasons("analysis-1", runtime, { ...idle, liveDurableWork: () => errAsync(new Error("down")) })).toEqual([
-            "run_state_unreadable",
-        ]);
+    test("a turn of the registry, or a live turn workflow, of one analysis of the list is a chat turn", async () => {
+        expect(await workspaceBusyReasons(["a1", "a2"], runtime, gateOf({}, ["a2"]))).toEqual(["chat_turn"]);
+        expect(await workspaceBusyReasons(["a1", "a2"], runtime, gateOf({ a1: { turns: 1 } }))).toEqual(["chat_turn"]);
     });
 
-    test("a live turn workflow that the registry does not hold, for example a paused turn after a restart, holds the folder", async () => {
-        const runtime = { pool: poolWithRunningProfile("analysis-1") };
-        const opts: BusyGateOpts = {
-            ...DEFAULT_BUSY_GATE_OPTS,
-            hasRunningTurn: () => false,
-            profileWorkInFlight: () => false,
-            profileStatus: () => okAsync(null),
-            liveDurableWork: () => okAsync({ runs: 0, profiles: 0, turns: 1 }),
-        };
-
-        expect(await workspaceBusyReasons("analysis-1", runtime, opts)).toEqual(["chat_turn"]);
+    test("a running data profile holds no folder (scenario: A running source profile does not block)", async () => {
+        expect(await workspaceBusyReasons(["a1"], runtime, gateOf({ a1: { profiles: 1 } }))).toEqual([]);
     });
 
-    test("a run whose step waits in a pause holds the folder: its workflow is live", async () => {
-        const runtime = { pool: poolWithRunningProfile("analysis-1") };
-        const opts: BusyGateOpts = {
-            ...DEFAULT_BUSY_GATE_OPTS,
-            hasRunningTurn: () => false,
-            profileWorkInFlight: () => false,
-            profileStatus: () => okAsync(null),
-            // The paused step workflow is `PENDING`, thus the live count of the run holds it.
-            liveDurableWork: () => okAsync({ runs: 1, profiles: 0, turns: 0 }),
-        };
+    test("an unreadable ledger reads as busy, and the turn of the registry still shows", async () => {
+        const gate: BusyGateOpts = { hasRunningTurn: () => true, liveDurableWork: () => errAsync(new Error("down")) };
+        expect(await workspaceBusyReasons(["a1"], runtime, gate)).toEqual(["chat_turn", "run_state_unreadable"]);
+    });
 
-        expect(await workspaceBusyReasons("analysis-1", runtime, opts)).toEqual(["run"]);
+    test("with no runtime, only a turn of the registry holds a folder, and the ledger is not read", async () => {
+        const gate: BusyGateOpts = {
+            hasRunningTurn: (id) => id === "a2",
+            liveDurableWork: () => {
+                throw new Error("the gate must not read the ledger with no runtime");
+            },
+        };
+        expect(await workspaceBusyReasons(["a1", "a2"], null, gate)).toEqual(["chat_turn"]);
+        expect(await workspaceBusyReasons(["a1"], null, gate)).toEqual([]);
+    });
+
+    test("one read of the ledger for the whole list", async () => {
+        const lists: (readonly string[])[] = [];
+        const gate: BusyGateOpts = {
+            hasRunningTurn: () => false,
+            liveDurableWork: (_pool, ids) => {
+                lists.push(ids);
+                return okAsync(new Map());
+            },
+        };
+        await workspaceBusyReasons(["a1", "a2", "a3"], runtime, gate);
+        expect(lists).toEqual([["a1", "a2", "a3"]]);
     });
 });
 
 describe("busyReasonsOf", () => {
-    const idle: BusyFacts = { turn: false, profileDrive: false, profile: "idle", liveRuns: 0 };
+    const idle: BusyFacts = { turn: false, liveRuns: 0 };
 
-    test("an idle analysis has no reason", () => {
+    test("idle facts give no reason", () => {
         expect(busyReasonsOf(idle)).toEqual([]);
     });
 
-    test("each fact gives its reason, in the order chat_turn, data_profile, profile_state_unreadable, run", () => {
-        expect(busyReasonsOf({ turn: true, profileDrive: true, profile: "idle", liveRuns: 2 })).toEqual(["chat_turn", "data_profile", "run"]);
-        expect(busyReasonsOf({ ...idle, profile: "running" })).toEqual(["data_profile"]);
-        expect(busyReasonsOf({ ...idle, turn: true, profile: "unreadable", liveRuns: 1 })).toEqual(["chat_turn", "profile_state_unreadable", "run"]);
+    test("the order is chat_turn, then run", () => {
+        expect(busyReasonsOf({ turn: true, liveRuns: 2 })).toEqual(["chat_turn", "run"]);
     });
 
-    test("an unreadable run ledger reads as busy, and an unknown state adds nothing", () => {
+    test("an unreadable ledger is run_state_unreadable, and an unknown state adds nothing", () => {
         expect(busyReasonsOf({ ...idle, liveRuns: "unreadable" })).toEqual(["run_state_unreadable"]);
-        expect(busyReasonsOf({ turn: false, profileDrive: false, profile: "unknown", liveRuns: "unknown" })).toEqual([]);
-    });
-
-    test("a profile drive holds data_profile by itself, and the ledger fact is ignored", () => {
-        expect(busyReasonsOf({ ...idle, profileDrive: true, profile: "running" })).toEqual(["data_profile"]);
-        expect(busyReasonsOf({ ...idle, profileDrive: true, profile: "unreadable" })).toEqual(["data_profile"]);
+        expect(busyReasonsOf({ turn: false, liveRuns: "unknown" })).toEqual([]);
     });
 });

@@ -47,6 +47,7 @@ const PLAN = AnalysisPlanSchema.parse({
 const PARAMS: TriggerAnalysisRunParams = {
     auth: makeLocalAuth(),
     analysisId: "an-1",
+    projectId: "p-1",
     planId: "pln-abc12345",
     planSummary: "Differential expression",
     plan: PLAN,

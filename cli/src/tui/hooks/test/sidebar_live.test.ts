@@ -8,6 +8,7 @@ import type { DataProfileResult } from "@inflexa-ai/harness/contracts/index.js";
 // same central loader the app boots with.
 import "../../../extensions/index.ts";
 import type { AnalysisView } from "../../../api/analyses.ts";
+import type { ProjectView } from "../../../api/projects.ts";
 import type { DataProfileState, DataProfileView, RunDetail, RunStepSummary, RunSummary, StepExecutionStatus } from "../../../api/runs.ts";
 import type { UsageTotals } from "../../../api/usage.ts";
 import { toAnalysis } from "../../../client/analyses.ts";
@@ -36,6 +37,16 @@ import {
     type RunsSnapshot,
 } from "../sidebar_live.ts";
 import { present } from "../../../lib/present.ts";
+
+const PROJECT_VIEW: ProjectView = {
+    id: "p1",
+    createdAt: "2026-10-01T00:00:00.000Z",
+    updatedAt: "2026-10-01T00:00:00.000Z",
+    name: "Liver",
+    description: null,
+    tags: [],
+    anchorId: null,
+};
 
 afterEach(() => {
     __resetSidebarLiveForTest();
@@ -587,19 +598,6 @@ describe("refreshSidebarData — the profile's panel-subject entry", () => {
         expect(hasActiveWork(profileSnapshot(), runsSnapshot())).toBe(true);
     });
 
-    // The server re-profiles an input change after a debounce and the staging. In that window the row still
-    // describes the old input set, and an idle sidebar must keep looking until the new row lands.
-    test("profile work that the server holds arms the poll before the row shows it", async () => {
-        const withWork = (view: DataProfileView): RefreshOpts => ({ ...opts(null, []), loadProfile: () => okAsync({ ...view, workPending: true }) });
-        await refreshSidebarData("A", withWork(viewOf(profileState({ status: "completed" }))));
-        expect(hasActiveWork(profileSnapshot(), runsSnapshot())).toBe(true);
-        await refreshSidebarData("A", withWork({ status: null }));
-        expect(hasActiveWork(profileSnapshot(), runsSnapshot())).toBe(true);
-
-        await refreshSidebarData("A", opts(profileState({ status: "completed" }), []));
-        expect(hasActiveWork(profileSnapshot(), runsSnapshot())).toBe(false);
-    });
-
     test("publishing a profile entry leaves the per-run entries untouched", async () => {
         const active = [runRow({ runId: "run-1", status: "running" })];
         await refreshSidebarData(
@@ -922,25 +920,28 @@ describe("watchSidebarData — a tick reads what a different client changes", ()
             name: "before",
             slug: "before",
             anchorId: "anchor-a",
-            projectId: null,
+            projectId: "p1",
         };
-        let inputCount = 2;
+        let sourceCount = 2;
         const ws = createWorkspace(
             { analysis: toAnalysis(view), sessionId: null, workingDir: "/work", openDialog: () => {}, closeDialog: () => {}, quit: async () => {} },
-            { abortTurn: () => {}, fetchDetail: () => Promise.resolve({ ...view, project: null, anchor: null, outputDir: null, inputCount, busy: [] }) },
+            {
+                abortTurn: () => {},
+                fetchDetail: () => Promise.resolve({ ...view, project: PROJECT_VIEW, anchor: null, outputDir: null, sourceCount, busy: [] }),
+            },
         );
         const poll = mountPoll(ws);
         try {
             await Promise.sleep(0);
-            expect(ws.inputCount).toBe(2);
+            expect(ws.sourceCount).toBe(2);
 
             // A second client renames the analysis and adds an input between two ticks.
             view = { ...view, name: "renamed by the GUI", slug: "renamed-by-the-gui" };
-            inputCount = 3;
+            sourceCount = 3;
             await poll.tick();
 
             expect(ws.analysis?.name).toBe(asStr256("renamed by the GUI"));
-            expect(ws.inputCount).toBe(3);
+            expect(ws.sourceCount).toBe(3);
         } finally {
             poll.dispose();
         }

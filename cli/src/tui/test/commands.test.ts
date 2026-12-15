@@ -1460,47 +1460,71 @@ describe("view.status", () => {
     });
 });
 
-// The busy read before a rename or a delete dialog is not an open of the analysis, thus it must record no
-// sighting of the anchor folder.
-describe("the busy read before a rename or a delete", () => {
-    for (const id of ["analysis.rename", "analysis.delete"]) {
-        test(`${id} reads GET {A} with touch=false`, async () => {
-            const urls: string[] = [];
-            const discover = spyOn(DEFAULT_CLIENT_OPTS, "discover").mockImplementation(() => ok({ baseUrl: "http://server.test", token: "t" }));
-            const fetch = spyOn(DEFAULT_CLIENT_OPTS, "fetch").mockImplementation((url) => {
-                urls.push(url);
-                return Promise.resolve(
-                    new Response(JSON.stringify({ error: "internal_error", message: "down" }), {
-                        status: 500,
-                        headers: { "Content-Type": "application/json" },
-                    }),
-                );
-            });
-            __setBootStateForTest({ phase: "ready", model: "claude-opus-4-8", connection: { provider: "anthropic", mode: "cliproxy" } });
-            __resetNoticesForTest();
-            let dialogs = 0;
-            const ws = buildWorkspace({
-                analysis: buildAnalysis(),
-                openDialog: () => {
-                    dialogs += 1;
-                },
-            });
-
-            try {
-                await present(commands.find((c) => c.id === id)).run(ws);
-            } finally {
-                discover.mockRestore();
-                fetch.mockRestore();
-                __setBootStateForTest({ phase: "idle" });
-            }
-
-            expect(urls).toHaveLength(1);
-            expect(urls[0]).toContain("/analyses/a1?");
-            expect(urls[0]).toContain("&touch=false");
-            expect(dialogs).toBe(0);
-            __resetNoticesForTest();
+// The busy read before a delete dialog is not an open of the analysis, thus it must record no sighting of the anchor
+// folder. A rename changes only the name and moves no folder, thus it reads nothing before its dialog.
+describe("the busy read before a delete", () => {
+    test("analysis.rename opens its dialog with no read of the server", async () => {
+        const urls: string[] = [];
+        const discover = spyOn(DEFAULT_CLIENT_OPTS, "discover").mockImplementation(() => ok({ baseUrl: "http://server.test", token: "t" }));
+        const fetch = spyOn(DEFAULT_CLIENT_OPTS, "fetch").mockImplementation((url) => {
+            urls.push(url);
+            return Promise.resolve(new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } }));
         });
-    }
+        let dialogs = 0;
+        const ws = buildWorkspace({
+            analysis: buildAnalysis(),
+            openDialog: () => {
+                dialogs += 1;
+            },
+        });
+
+        try {
+            await present(commands.find((c) => c.id === "analysis.rename")).run(ws);
+        } finally {
+            discover.mockRestore();
+            fetch.mockRestore();
+        }
+
+        expect(urls).toEqual([]);
+        expect(dialogs).toBe(1);
+    });
+
+    test("analysis.delete reads GET {A} with touch=false", async () => {
+        const urls: string[] = [];
+        const discover = spyOn(DEFAULT_CLIENT_OPTS, "discover").mockImplementation(() => ok({ baseUrl: "http://server.test", token: "t" }));
+        const fetch = spyOn(DEFAULT_CLIENT_OPTS, "fetch").mockImplementation((url) => {
+            urls.push(url);
+            return Promise.resolve(
+                new Response(JSON.stringify({ error: "internal_error", message: "down" }), {
+                    status: 500,
+                    headers: { "Content-Type": "application/json" },
+                }),
+            );
+        });
+        __setBootStateForTest({ phase: "ready", model: "claude-opus-4-8", connection: { provider: "anthropic", mode: "cliproxy" } });
+        __resetNoticesForTest();
+        let dialogs = 0;
+        const ws = buildWorkspace({
+            analysis: buildAnalysis(),
+            openDialog: () => {
+                dialogs += 1;
+            },
+        });
+
+        try {
+            await present(commands.find((c) => c.id === "analysis.delete")).run(ws);
+        } finally {
+            discover.mockRestore();
+            fetch.mockRestore();
+            __setBootStateForTest({ phase: "idle" });
+        }
+
+        expect(urls).toHaveLength(1);
+        expect(urls[0]).toContain("/analyses/a1?");
+        expect(urls[0]).toContain("&touch=false");
+        expect(dialogs).toBe(0);
+        __resetNoticesForTest();
+    });
 });
 
 describe("the palette command that resumes paused work", () => {

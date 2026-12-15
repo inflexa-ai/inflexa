@@ -36,7 +36,7 @@ const analysis: Analysis = {
     name: asStr256("Lineage Analysis"),
     slug: "lineage-analysis",
     anchorId: "anchor1",
-    projectId: null,
+    projectId: "p1",
 };
 const system: ProvActor = { kind: "system", label: "inflexa cli", version: "0.0.1", commit: "abc1234" };
 const model: ProvModelId = "anthropic/claude-sonnet-4-5";

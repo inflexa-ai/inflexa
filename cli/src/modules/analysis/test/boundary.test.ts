@@ -3,47 +3,14 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { insertAnalysis, insertAnchor } from "../../../db/primary_mutation.ts";
+import { insertAnchor } from "../../../db/primary_mutation.ts";
 import { getAnchor } from "../../../db/primary_query.ts";
 import { asStr256 } from "../../../lib/types.ts";
-import { freshDb } from "../../../test_support/db.ts";
+import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { writeMarker } from "../../anchor/marker.ts";
-import { canRead, canWrite, classifyRealPath, workspaceReadRoot, type ReadRoot, type Roots } from "../boundary.ts";
+import { classifyRealPath, workspaceReadRoot, type ReadRoot } from "../boundary.ts";
 import { invalidateWorkspaceRoot } from "../output.ts";
 import { stringContaining } from "../../../test_support/matchers.ts";
-
-const roots: Roots = {
-    writable: ["/work/out"],
-    readable: ["/work/out", "/data/src"],
-};
-
-describe("canWrite", () => {
-    test("allows the writable root itself and its descendants", () => {
-        expect(canWrite(roots, "/work/out")).toBe(true);
-        expect(canWrite(roots, "/work/out/report.md")).toBe(true);
-    });
-
-    test("rejects a sibling that merely shares a path prefix (boundary-safe: /work/outside ∉ /work/out)", () => {
-        expect(canWrite(roots, "/work/outside")).toBe(false);
-    });
-
-    test("rejects a readable-but-not-writable path and anything outside every root", () => {
-        expect(canWrite(roots, "/data/src")).toBe(false);
-        expect(canWrite(roots, "/etc/passwd")).toBe(false);
-    });
-});
-
-describe("canRead", () => {
-    test("allows any readable root and its descendants", () => {
-        expect(canRead(roots, "/data/src/lib.ts")).toBe(true);
-        expect(canRead(roots, "/work/out/report.md")).toBe(true);
-    });
-
-    test("rejects a prefix-sharing sibling and outside paths (boundary-safe: /data/source ∉ /data/src)", () => {
-        expect(canRead(roots, "/data/source")).toBe(false);
-        expect(canRead(roots, "/elsewhere")).toBe(false);
-    });
-});
 
 describe("classifyRealPath", () => {
     let dir = "";
@@ -179,7 +146,7 @@ describe("the workspace root of a read", () => {
     async function seedAnalysis(home: string): Promise<void> {
         (await writeMarker(home, "A1"))._unsafeUnwrap();
         insertAnchor({ id: "A1", createdAt: 1, updatedAt: 1, cachedPath: home, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
-        insertAnalysis({ id: "ana-1", createdAt: 1, updatedAt: 1, name: asStr256("A"), slug: "a", anchorId: "A1", projectId: null })._unsafeUnwrap();
+        insertTestAnalysis({ id: "ana-1", createdAt: 1, updatedAt: 1, name: asStr256("A"), slug: "a", anchorId: "A1", projectId: "p1" });
     }
 
     test("the lookup writes no anchor sighting", async () => {

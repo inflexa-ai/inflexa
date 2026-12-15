@@ -30,15 +30,12 @@ export type Workspace = {
     sessionId: string | null;
     /** The open chat's resolved working directory. */
     workingDir: string;
-    /**
-     * The analysis's linked project, read from the server (`GET {A}`) after each swap; `null` when unlinked,
-     * until the read lands, and when the read fails.
-     */
+    /** The project of the analysis, read from the server (`GET {A}`) after each swap; `null` until the read lands, and when the read fails. */
     project: ProjectView | null;
     /** The home folder of the analysis, from the same read. `null` until it lands, and when the anchor row is gone. */
     anchor: AnchorView | null;
-    /** The count of the inputs of the analysis, from the same read. `null` until it lands. */
-    inputCount: number | null;
+    /** The count of the sources of the project of the analysis, from the same read. `null` until it lands. */
+    sourceCount: number | null;
     /** Push a modal (picker / prompt / results) onto the dialog stack. */
     openDialog: (render: () => JSX.Element) => void;
     /** Pop the top modal. */
@@ -46,9 +43,9 @@ export type Workspace = {
     /** Swap the open chat in place — bind a different thread and/or analysis without a restart. */
     openSession: (threadId: string | null, workingDir: string, analysis: Analysis) => void;
     /**
-     * Read the open analysis and its project, anchor, and input count again: after an input change of this
-     * client, at the end of a turn, whose agent can change the inputs, and at each tick of the poll, which
-     * shows a rename or an input change of a different client. The server pushes nothing. It settles when the
+     * Read the open analysis and its project, anchor, and source count again: after a source change of this
+     * client, at the end of a turn, whose agent can attach a source, and at each tick of the poll, which
+     * shows a rename or a source change of a different client. The server pushes nothing. It settles when the
      * read lands or fails, thus the poll can hold its in-flight guard over it.
      */
     refreshScope: () => Promise<void>;
@@ -104,7 +101,7 @@ export const DEFAULT_WORKSPACE_OPTS: WorkspaceOpts = {
  * for the sidebar/status bar to repaint on an in-place swap the value must be a reactive primitive.
  * Accessors are deliberately avoided, so a `createStore` (which gives plain-property reactive reads)
  * is the mechanism. `openSession` is the SOLE writer of the scope data: it sets the three scope fields,
- * and the `GET {A}` read of each swap and each refresh sets the analysis, the project, the anchor, and the input count. The chat hot state is reset reactively by the `Chat`
+ * and the `GET {A}` read of each swap and each refresh sets the analysis, the project, the anchor, and the source count. The chat hot state is reset reactively by the `Chat`
  * component watching `sessionId`, not by a host callback here. The capability fields are never
  * written through the store. `opts` is injected only by tests.
  */
@@ -121,7 +118,7 @@ export function createWorkspace(init: WorkspaceInit, opts: WorkspaceOpts = DEFAU
             setStore("analysis", reconcile(toAnalysis(detail)));
             setStore("project", reconcile(detail.project));
             setStore("anchor", reconcile(detail.anchor));
-            setStore("inputCount", detail.inputCount);
+            setStore("sourceCount", detail.sourceCount);
         });
     const [store, setStore] = createStore<Workspace>({
         analysis: init.analysis,
@@ -129,7 +126,7 @@ export function createWorkspace(init: WorkspaceInit, opts: WorkspaceOpts = DEFAU
         workingDir: init.workingDir,
         project: null,
         anchor: null,
-        inputCount: null,
+        sourceCount: null,
         openDialog: init.openDialog,
         closeDialog: init.closeDialog,
         quit: init.quit,
@@ -143,7 +140,7 @@ export function createWorkspace(init: WorkspaceInit, opts: WorkspaceOpts = DEFAU
             // leaves that abort to the Chat effect on `sessionId` (resetHotState).
             if (!prev || prev.id !== analysis.id) opts.abortTurn();
             if (prev?.id === analysis.id) setStore({ analysis, sessionId: threadId, workingDir });
-            else setStore({ analysis, sessionId: threadId, workingDir, project: null, anchor: null, inputCount: null });
+            else setStore({ analysis, sessionId: threadId, workingDir, project: null, anchor: null, sourceCount: null });
             // Read again for the same analysis too: a set-project or a rename swaps in place.
             void refreshScope(analysis.id, true);
         },

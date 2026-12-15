@@ -524,7 +524,7 @@ export function requestServerShutdown(
 export function hasActiveWork(activity: ServerActivity): boolean {
     const durable = activity.durable;
     const durableWork = durable.state === "unreadable" || (durable.state === "counted" && durable.runs + durable.profiles > 0);
-    return activity.turns > 0 || activity.profileDrives > 0 || durableWork;
+    return activity.turns > 0 || durableWork;
 }
 
 /** The work of `activity` for a person, for example `1 chat turn, 2 runs`, or `none`. */
@@ -533,7 +533,6 @@ export function describeActivity(activity: ServerActivity): string {
     const durable = activity.durable;
     const parts = [
         count(activity.turns, "chat turn", "chat turns"),
-        count(activity.profileDrives, "profile drive", "profile drives"),
         durable.state === "counted" ? count(durable.runs, "run", "runs") : null,
         durable.state === "counted" ? count(durable.profiles, "data profile", "data profiles") : null,
         durable.state === "unreadable" ? "runs and data profiles unknown (the ledger read failed)" : null,

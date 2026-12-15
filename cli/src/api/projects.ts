@@ -9,6 +9,8 @@ export type ProjectView = {
     name: string;
     description: string | null;
     tags: string[];
+    /** The id of the home folder of the project, or `null` for a project with no folder. */
+    anchorId: string | null;
 };
 
 /** A project of the list, with the count of the analyses under it. */
@@ -26,7 +28,10 @@ export type CreateProjectRequest = {
 /** The body of `GET /api/v1/projects`: newest first. */
 export type ProjectList = ListEnvelope<"projects", ProjectSummary>;
 
-/** The body of a `DELETE /api/v1/projects/:projectId` response. */
+/**
+ * The body of a `DELETE /api/v1/projects/:projectId` response. A project with analyses gives 409 `conflict` with
+ * `details.analysisCount` instead.
+ */
 export type DeleteProjectResponse = {
     deleted: true;
 };

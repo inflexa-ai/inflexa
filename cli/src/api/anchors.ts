@@ -48,8 +48,8 @@ export type RelocatedAnchorView = {
 export type RelocateAnchorResponse = {
     dryRun: boolean;
     relocated: RelocatedAnchorView[];
-    /** The absolute input paths under the moved tree that a prefix relocation rewrote. Zero for one folder and for a dry run. */
-    rawInputs: number;
+    /** The sources at or under the old path that the relocation moved, or would move in a dry run. */
+    sources: number;
     /** One folder only: the target holds no marker of the anchor, although the anchor wrote one. */
     markerMissing: boolean;
 };

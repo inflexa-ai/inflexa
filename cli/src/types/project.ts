@@ -1,13 +1,13 @@
 import type { ID, Str256 } from "@/lib/types";
+import type { AnchorId } from "./anchor";
 
 export type ProjectId = ID;
 
 /**
- * An optional, metadata-only grouping of analyses — the local mirror of the platform's
- * `study.projects`, minus org/billing scoping. It is **never** a storage location and is
- * never required: an analysis can exist without one, and every flow must work with zero
- * projects. Grouping is the whole feature; an analysis points at a project via its
- * `projectId`, not the reverse.
+ * A grouping of analyses — the local mirror of the platform's `study.projects`, minus
+ * org/billing scoping. Each analysis belongs to exactly one project, and points at it via
+ * its `projectId`, not the reverse. A project can have a home folder (`anchorId`): the
+ * project that a new analysis in that folder joins. It is never a storage location.
  */
 export type Project = {
     /** Primary key. */
@@ -23,4 +23,7 @@ export type Project = {
      * therefore hold no commas; the db layer stores them comma-joined.
      */
     tags: string[];
+
+    /** The home folder of the project, or `null` for a project with no folder. At most one project has a given folder. */
+    anchorId: AnchorId | null;
 };

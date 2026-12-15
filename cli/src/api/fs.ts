@@ -50,8 +50,8 @@ export type FolderEntryView = {
      * `null` for each other entry, and for a folder that the server cannot read.
      */
     itemCount: number | null;
-    /** True when the entry is a declared input of the analysis of `analysisId`, or is inside a declared input folder. Always false without `analysisId`. */
-    isInput: boolean;
+    /** True when the entry is a source of the project of the analysis of `analysisId`, or is inside a folder source. Always false without `analysisId`. */
+    isSource: boolean;
     /** The step that wrote the file, from the artifact ledger. `null` when the ledger has no run and step for the path, and without `analysisId`. */
     origin: FileOrigin | null;
 };
@@ -204,7 +204,7 @@ export type RecentFiles = {
     entries: FolderEntryView[];
 };
 
-/** The body of `POST /api/v1/fs/folders`. The response is the {@link FolderEntryView} of the new folder, with `isInput` false and `origin` null. */
+/** The body of `POST /api/v1/fs/folders`. The response is the {@link FolderEntryView} of the new folder, with `isSource` false and `origin` null. */
 export type MakeFolderRequest = {
     /** An absolute path of an existing folder. The server makes the folder in its real path. */
     parent: string;
@@ -240,19 +240,19 @@ export type PinPlace = {
     lost: boolean;
 };
 
-/** The declared inputs of the analysis as one place. It has no path, because the inputs are not in one folder. */
-export type InputsPlace = {
-    kind: "inputs";
-    /** The word `Inputs`. The client takes its own words from `kind`. */
+/** The sources of the project of the analysis as one place. It has no path, because the sources are not in one folder. */
+export type SourcesPlace = {
+    kind: "sources";
+    /** The word `Sources`. The client takes its own words from `kind`. */
     label: string;
-    /** The count of all declared inputs, also the inputs past the cap of `entries`. */
+    /** The count of all sources of the project, also the sources past the cap of `entries`. */
     count: number;
-    /** The entry of each of the first declared inputs that the server can locate and that exists, with `isInput` true. */
+    /** The entry of each of the first sources, in the order of the source list, that exists, with `isSource` true. */
     entries: FolderEntryView[];
 };
 
 /** One item of a section: told by `kind`. */
-export type PlaceItem = FolderPlace | PinPlace | InputsPlace;
+export type PlaceItem = FolderPlace | PinPlace | SourcesPlace;
 
 /** One section of the sidebar. A section with no item stays, with an empty `items`. */
 export type PlaceSection = {

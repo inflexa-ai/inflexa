@@ -1,7 +1,7 @@
 import type { ArtifactError } from "../../api/artifacts.ts";
 import { describeClientError, DEFAULT_CLIENT_OPTS, type ClientOpts } from "../../client/api.ts";
 import { resolveArtifacts } from "../../client/artifacts.ts";
-import { openByHandHint, openExternal } from "../../lib/open_external.ts";
+import { openByHandHint, openDocument, revealExternal } from "../../lib/open_external.ts";
 import type { OpenableEntry, OpenTarget } from "../../types/session.ts";
 import { notify } from "./notice.ts";
 import type { Notice } from "../theme.ts";
@@ -9,7 +9,7 @@ import type { Notice } from "../theme.ts";
 // The shared "open this artifact and toast the outcome" wiring, used by the three open affordances (a card
 // click in `message_block.tsx`, the `o` binding in `app.tsx`, and the "Browse artifacts…" picker in
 // `commands.tsx`). The server resolves the entry and writes its echart or svg file
-// (`POST {A}/artifacts/resolve` with `materialize`), and this client opens the path, because the desktop
+// (`POST {A}/artifacts/resolve` with `materialize`), and this client opens a document or reveals each other item, because the desktop
 // opener runs on the machine of the user. A failed open ALWAYS degrades to a notice — never a crash, never
 // a blocked turn — and carries the resolved path so the user can open it manually (the artifact-open
 // spec's rule).
@@ -32,7 +32,7 @@ function noticeForError(e: ArtifactError): Notice {
     }
 }
 
-/** Resolve `target` through the server, then open the path in the default OS application and toast the outcome. */
+/** Resolve `target` through the server, then open a document or reveal each other item, and toast the outcome. */
 async function openTarget(analysisId: string, target: OpenTarget, opts: ClientOpts): Promise<void> {
     (await resolveArtifacts(analysisId, { entries: [target], materialize: true }, opts)).match(
         ({ entries: [entry] }) => {
@@ -41,12 +41,21 @@ async function openTarget(analysisId: string, target: OpenTarget, opts: ClientOp
                 return;
             }
             const path = entry?.path ?? null;
-            if (path === null) {
+            if (path === null || entry?.action === undefined || entry.folder === undefined) {
                 notify(noticeForError({ type: "unresolved" }));
                 return;
             }
-            openExternal(path).match(
-                () => notify({ kind: "info", text: `Opened ${path}` }),
+            // Only a document opens. Each other file and each folder is revealed, which runs nothing: the
+            // server decides it from the type of the file (artifact-open).
+            if (entry.action === "open") {
+                void openDocument(path).match(
+                    () => notify({ kind: "info", text: `Opened ${path}` }),
+                    (e) => notify({ kind: "warn", text: openByHandHint(e, path) }),
+                );
+                return;
+            }
+            revealExternal(path, entry.folder).match(
+                () => notify({ kind: "info", text: `Revealed ${path}` }),
                 (e) => notify({ kind: "warn", text: openByHandHint(e, path) }),
             );
         },

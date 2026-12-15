@@ -8,7 +8,6 @@ import {
     addPin,
     createProject,
     deleteAnalysis,
-    deleteProject,
     insertAnalysis,
     insertAnchor,
     recordAnalysisActivity,
@@ -20,6 +19,7 @@ import {
 } from "../primary_mutation.ts";
 import {
     findProjectByRef,
+    getAnalysis,
     getAnchor,
     getProjectWithCount,
     getRunSeenBaseline,
@@ -37,8 +37,10 @@ import { present } from "../../lib/present.ts";
 // freshDb() resets + re-migrates the singleton DB before each test; the mutation/query functions
 // drive that same connection (they call db() internally), so writes are read back through the real
 // query layer. FK enforcement is ON (db() sets PRAGMA foreign_keys), which the chain + FK test rely on.
+// Each test gets the project `prj`, because an analysis always has a project.
 beforeEach(() => {
     freshDb();
+    sharedConn().run("INSERT INTO projects (id, created_at, updated_at, name, description, tags, anchor_id) VALUES ('prj', 1, 1, 'Default', NULL, '', NULL)");
 });
 
 /** The shared connection that the db functions drive, without a reset. */
@@ -89,7 +91,7 @@ describe("DbError constraint classification", () => {
         );
     });
 
-    test("an analysis referencing a missing anchor is a foreign_key violation", () => {
+    test("an analysis referencing a missing anchor is a foreign_key violation, not a missing project", () => {
         const orphan: Analysis = {
             id: "ana-fk",
             createdAt: 1,
@@ -97,9 +99,9 @@ describe("DbError constraint classification", () => {
             name: asStr256("Orphan"),
             slug: "orphan",
             anchorId: "ghost-anchor",
-            projectId: null,
+            projectId: "prj",
         };
-        insertAnalysis(orphan).match(
+        seedAnalysis(orphan).match(
             () => {
                 throw new Error("expected a foreign_key violation");
             },
@@ -128,7 +130,12 @@ describe("DbError constraint classification", () => {
 });
 
 function analysis(id: string, createdAt: number, overrides: Partial<Analysis> = {}): Analysis {
-    return { id, createdAt, updatedAt: createdAt, name: asStr256(id), slug: id, anchorId: "anc", projectId: null, ...overrides };
+    return { id, createdAt, updatedAt: createdAt, name: asStr256(id), slug: id, anchorId: "anc", projectId: "prj", ...overrides };
+}
+
+/** Inserts an analysis into the project that it names. */
+function seedAnalysis(a: Analysis): ReturnType<typeof insertAnalysis> {
+    return insertAnalysis(a, { type: "named", projectId: a.projectId });
 }
 
 /** The activity time of one analysis, read through the list page: the column stays off the entity. */
@@ -143,12 +150,12 @@ describe("the activity time of an analysis", () => {
     });
 
     test("an inserted analysis has its creation time as its activity time", () => {
-        insertAnalysis(analysis("a1", 5_000))._unsafeUnwrap();
+        seedAnalysis(analysis("a1", 5_000))._unsafeUnwrap();
         expect(activityOf("a1")).toBe(5_000);
     });
 
     test("recordAnalysisActivity raises the time, never lowers it, and leaves updated_at alone", () => {
-        insertAnalysis(analysis("a1", 5_000))._unsafeUnwrap();
+        seedAnalysis(analysis("a1", 5_000))._unsafeUnwrap();
 
         expect(recordAnalysisActivity("a1", 9_000)._unsafeUnwrap()).toBe(1);
         expect(activityOf("a1")).toBe(9_000);
@@ -163,18 +170,16 @@ describe("the activity time of an analysis", () => {
         expect(recordAnalysisActivity("nope", 9_000)._unsafeUnwrap()).toBe(0);
     });
 
-    test("a rename, a project change, and a project delete raise the time to their write time, never lower", () => {
+    test("a rename and a project change raise the time to their write time, never lower", () => {
         const project = createProject({ name: asStr256("Acme"), description: null, tags: [] })._unsafeUnwrap();
-        insertAnalysis(analysis("a1", 1_000))._unsafeUnwrap();
-        insertAnalysis(analysis("a2", 1_000))._unsafeUnwrap();
-        insertAnalysis(analysis("a3", 1_000, { projectId: project.id }))._unsafeUnwrap();
+        seedAnalysis(analysis("a1", 1_000))._unsafeUnwrap();
+        seedAnalysis(analysis("a2", 1_000))._unsafeUnwrap();
         const before = Date.now();
 
-        renameAnalysis("a1", asStr256("renamed"), "renamed")._unsafeUnwrap();
-        updateAnalysisProject("a2", project.id)._unsafeUnwrap();
-        deleteProject(project.id)._unsafeUnwrap();
+        renameAnalysis("a1", asStr256("renamed"))._unsafeUnwrap();
+        expect(updateAnalysisProject("a2", project.id)._unsafeUnwrap()).toBe(1);
 
-        for (const id of ["a1", "a2", "a3"]) {
+        for (const id of ["a1", "a2"]) {
             const item = listAnalysisPage({ projectId: null, sort: "created", limit: 10, offset: 0 })
                 ._unsafeUnwrap()
                 .items.find((i) => i.analysis.id === id);
@@ -184,8 +189,26 @@ describe("the activity time of an analysis", () => {
 
         recordAnalysisActivity("a1", Date.now() + 100_000)._unsafeUnwrap();
         const later = activityOf("a1");
-        renameAnalysis("a1", asStr256("again"), "again")._unsafeUnwrap();
+        renameAnalysis("a1", asStr256("again"))._unsafeUnwrap();
         expect(activityOf("a1")).toBe(later);
+    });
+});
+
+describe("the rename of an analysis", () => {
+    beforeEach(() => {
+        insertAnchor(anchor("anc"))._unsafeUnwrap();
+    });
+
+    test("a rename changes the name and keeps the slug", () => {
+        seedAnalysis(analysis("a1", 1_000, { name: asStr256("trial"), slug: "trial" }))._unsafeUnwrap();
+
+        expect(renameAnalysis("a1", asStr256("final"))._unsafeUnwrap()).toBe(1);
+
+        expect(getAnalysis("a1")._unsafeUnwrap()).toMatchObject({ name: "final", slug: "trial" });
+    });
+
+    test("a rename of an unknown id changes 0 rows", () => {
+        expect(renameAnalysis("nope", asStr256("final"))._unsafeUnwrap()).toBe(0);
     });
 });
 
@@ -195,8 +218,8 @@ describe("the analysis page orders", () => {
     });
 
     test("activity puts an older analysis with newer activity first, and created does not", () => {
-        insertAnalysis(analysis("old", 1_000))._unsafeUnwrap();
-        insertAnalysis(analysis("new", 2_000))._unsafeUnwrap();
+        seedAnalysis(analysis("old", 1_000))._unsafeUnwrap();
+        seedAnalysis(analysis("new", 2_000))._unsafeUnwrap();
         recordAnalysisActivity("old", 3_000)._unsafeUnwrap();
 
         const ids = (sort: "activity" | "created") =>
@@ -209,7 +232,7 @@ describe("the analysis page orders", () => {
     });
 
     test("each order breaks a tie with the id, thus two pages never overlap", () => {
-        for (const id of ["a", "b", "c"]) insertAnalysis(analysis(id, 1_000))._unsafeUnwrap();
+        for (const id of ["a", "b", "c"]) seedAnalysis(analysis(id, 1_000))._unsafeUnwrap();
 
         for (const sort of ["activity", "created"] as const) {
             const first = listAnalysisPage({ projectId: null, sort, limit: 2, offset: 0 })._unsafeUnwrap();
@@ -222,9 +245,9 @@ describe("the analysis page orders", () => {
 
     test("the project filter applies to the activity order", () => {
         const project = createProject({ name: asStr256("Acme"), description: null, tags: [] })._unsafeUnwrap();
-        insertAnalysis(analysis("in-1", 1_000, { projectId: project.id }))._unsafeUnwrap();
-        insertAnalysis(analysis("in-2", 2_000, { projectId: project.id }))._unsafeUnwrap();
-        insertAnalysis(analysis("out", 3_000))._unsafeUnwrap();
+        seedAnalysis(analysis("in-1", 1_000, { projectId: project.id }))._unsafeUnwrap();
+        seedAnalysis(analysis("in-2", 2_000, { projectId: project.id }))._unsafeUnwrap();
+        seedAnalysis(analysis("out", 3_000))._unsafeUnwrap();
         recordAnalysisActivity("in-1", 9_000)._unsafeUnwrap();
 
         const page = listAnalysisPage({ projectId: project.id, sort: "activity", limit: 10, offset: 0 })._unsafeUnwrap();
@@ -235,23 +258,35 @@ describe("the analysis page orders", () => {
 });
 
 describe("getProjectWithCount", () => {
-    test("gives the project with its analysis count, null for an unknown id, and null for a name", () => {
+    test("a hit by id and a hit by name give the project with its analysis count", () => {
         insertAnchor(anchor("anc"))._unsafeUnwrap();
         const project = createProject({ name: asStr256("trial-42"), description: null, tags: [] })._unsafeUnwrap();
-        insertAnalysis(analysis("a1", 1_000, { projectId: project.id }))._unsafeUnwrap();
-        insertAnalysis(analysis("a2", 2_000, { projectId: project.id }))._unsafeUnwrap();
+        seedAnalysis(analysis("a1", 1_000, { projectId: project.id }))._unsafeUnwrap();
+        seedAnalysis(analysis("a2", 2_000, { projectId: project.id }))._unsafeUnwrap();
 
         expect(getProjectWithCount(project.id)._unsafeUnwrap()).toEqual({ project, analysisCount: 2 });
+        expect(getProjectWithCount("trial-42")._unsafeUnwrap()).toEqual({ project, analysisCount: 2 });
+    });
+
+    test("a name that is the id of another project resolves to the project of that id", () => {
+        insertAnchor(anchor("anc"))._unsafeUnwrap();
+        const target = createProject({ name: asStr256("target"), description: null, tags: [] })._unsafeUnwrap();
+        createProject({ name: asStr256(target.id), description: null, tags: [] })._unsafeUnwrap();
+        seedAnalysis(analysis("a1", 1_000, { projectId: target.id }))._unsafeUnwrap();
+
+        expect(getProjectWithCount(target.id)._unsafeUnwrap()).toEqual({ project: target, analysisCount: 1 });
+    });
+
+    test("no hit gives null", () => {
         expect(getProjectWithCount("nope")._unsafeUnwrap()).toBeNull();
-        expect(getProjectWithCount("trial-42")._unsafeUnwrap()).toBeNull();
     });
 });
 
 describe("the seen state of the runs", () => {
     beforeEach(() => {
         insertAnchor(anchor("anc"))._unsafeUnwrap();
-        insertAnalysis(analysis("a1", 1_000))._unsafeUnwrap();
-        insertAnalysis(analysis("a2", 1_000))._unsafeUnwrap();
+        seedAnalysis(analysis("a1", 1_000))._unsafeUnwrap();
+        seedAnalysis(analysis("a2", 1_000))._unsafeUnwrap();
     });
 
     test("a second mark of a run changes 0 rows and keeps the first time", () => {
@@ -323,8 +358,8 @@ describe("the seen state of the runs", () => {
 describe("the names of a list of analyses", () => {
     beforeEach(() => {
         insertAnchor(anchor("anc"))._unsafeUnwrap();
-        insertAnalysis(analysis("a1", 1_000, { name: asStr256("trial"), slug: "trial" }))._unsafeUnwrap();
-        insertAnalysis(analysis("a2", 1_000, { name: asStr256("bulk"), slug: "bulk" }))._unsafeUnwrap();
+        seedAnalysis(analysis("a1", 1_000, { name: asStr256("trial"), slug: "trial" }))._unsafeUnwrap();
+        seedAnalysis(analysis("a2", 1_000, { name: asStr256("bulk"), slug: "bulk" }))._unsafeUnwrap();
     });
 
     test("an id with no row has no entry", () => {
@@ -419,8 +454,8 @@ describe("the recent files of the picker", () => {
         now = 1_000;
         clock = spyOn(Date, "now").mockImplementation(() => now++);
         insertAnchor(anchor("anc"))._unsafeUnwrap();
-        insertAnalysis(analysis("a1", 1_000))._unsafeUnwrap();
-        insertAnalysis(analysis("a2", 1_000))._unsafeUnwrap();
+        seedAnalysis(analysis("a1", 1_000))._unsafeUnwrap();
+        seedAnalysis(analysis("a2", 1_000))._unsafeUnwrap();
     });
 
     afterEach(() => {

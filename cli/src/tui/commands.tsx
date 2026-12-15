@@ -29,7 +29,6 @@ import { openArtifact } from "./hooks/artifacts.ts";
 import { describeClientError, DEFAULT_CLIENT_OPTS, type ClientError, type ClientOpts } from "../client/api.ts";
 import { resolveArtifacts } from "../client/artifacts.ts";
 import { createProvenanceExport, fetchProvenanceVerification } from "../client/provenance.ts";
-import { gatedForceReprofile } from "./hooks/profile_parity.ts";
 import { fetchRun, fetchRunDecisions, fetchRuns } from "../client/runs.ts";
 import type { RunSummary } from "../api/runs.ts";
 import {
@@ -53,7 +52,6 @@ import { KEYS, chordLabel, keybindLabel, type Chord } from "./keymap.ts";
 import { useWorkspace, type Workspace } from "./contexts/workspace.ts";
 import { GLYPHS, themes, themeIds, type ThemeId } from "../lib/design_system.ts";
 import { AGENT_EFFORTS, readConfig, readConfigForWrite, writeConfig } from "../lib/config.ts";
-import { statResult } from "../lib/fs.ts";
 import { str256, type Str256 } from "../lib/types.ts";
 import {
     createAnalysis,
@@ -61,27 +59,31 @@ import {
     deleteAnalysis,
     fetchAnalyses,
     fetchAnalysis,
-    fetchInputs,
-    probeInputs,
-    probeNewAnalysisInputs,
-    removeInputs,
-    replaceInputs,
     resolveAnalysisContext,
     toAnalysis,
     updateAnalysis,
     workingDirOf,
 } from "../client/analyses.ts";
 import { createProject, deleteProject, fetchProjects } from "../client/projects.ts";
-import { describeBusyReason, type AnalysisSummary, type DeleteAnalysisResponse, type InputView, type WorkspaceDisposalMode } from "../api/analyses.ts";
+import { attachSources, detachSource, fetchSources, probeNewAnalysisSources, probeSources } from "../client/sources.ts";
+import {
+    describeBusyReason,
+    type AnalysisSummary,
+    type CreateAnalysisResponse,
+    type DeleteAnalysisResponse,
+    type WorkspaceDisposalMode,
+} from "../api/analyses.ts";
+import type { SourceView } from "../api/sources.ts";
+import { displayPath } from "../lib/project_name.ts";
 import { DEFAULT_PER_PAGE, MAX_PER_PAGE } from "../api/common.ts";
 import type { ListedThreadSummary, PurgedThread, ReportPageFate, ReportSessionAccess, ThreadList, ThreadSummary } from "../api/conversation.ts";
 import { deleteThread, fetchThread, fetchThreads, mintReportSessionAccess, purgeThread, restoreThread, updateThread } from "../client/conversation.ts";
 import type { ProjectSummary } from "../api/projects.ts";
-import { openByHandHint, openExternal, type OpenExternalError } from "../lib/open_external.ts";
+import { openByHandHint, openUrl, revealExternal, type OpenExternalError } from "../lib/open_external.ts";
 import type { AgentEffort, AgentName, ListedModelView as ListedModel, MeView, ModelList, PutAgentRequest } from "../api/machine.ts";
 import { fetchAgents, fetchMe, fetchModels, fetchSettings, updateAgent } from "../client/machine.ts";
 import { createTransfer } from "../client/store.ts";
-import { contractHome } from "../lib/paths.ts";
+import { contractHome, pinnedFolder } from "../lib/paths.ts";
 import { writeClipboard } from "../lib/clipboard.ts";
 import { useDialogBindings } from "./components/dialog/dialog_host.tsx";
 import { formatTokenFigure } from "../lib/usage_format.ts";
@@ -236,7 +238,7 @@ export type SessionOpts = {
     readonly refreshThread: (analysisId: string, threadId: string) => void;
     /** Ask the server for a fresh grant on the page of a report session. Real: `POST {A}/report-sessions/{T}/access`. */
     readonly mintReportPageAccess: (analysisId: string, threadId: string) => ResultAsync<ReportSessionAccess, ClientError>;
-    /** Open a URL in the default browser of the machine. Real: {@link openExternal}. */
+    /** Open a URL in the default browser of the machine. Real: {@link openUrl}. */
     readonly openUrl: (url: string) => Result<void, OpenExternalError>;
     /** Raise a transient toast. Real: {@link notify}. Injected so refusals and degrades are observable. */
     readonly notify: (notice: Notice) => void;
@@ -286,7 +288,7 @@ export const DEFAULT_SESSION_OPTS: SessionOpts = {
     workingDirFor,
     refreshThread: (analysisId, threadId) => void refreshOpenThread(analysisId, threadId),
     mintReportPageAccess: (analysisId, threadId) => mintReportSessionAccess(analysisId, threadId),
-    openUrl: (url) => openExternal(url),
+    openUrl: (url) => openUrl(url),
     notify,
 };
 
@@ -806,9 +808,9 @@ function NewAnalysisDialog(): JSX.Element {
 }
 
 /**
- * Run `proceed` at once when `copyWarning` is `null`. Otherwise ask first: staging will copy the inputs, which for a
- * large data set takes long and doubles the disk use, and the user can still move the analysis folder instead. A
- * probe that failed proceeds without a question, because the probe only advises.
+ * Run `proceed` at once when `copyWarning` is `null`. Otherwise ask first: staging will copy the sources, which for a
+ * large data set takes long and doubles the disk use. A probe that failed proceeds without a question, because the
+ * probe only advises, and the attach applies the source rules again.
  */
 function confirmCopy(ws: Workspace, copyWarning: string | null, proceed: () => void): void {
     if (copyWarning === null) {
@@ -817,7 +819,7 @@ function confirmCopy(ws: Workspace, copyWarning: string | null, proceed: () => v
     }
     ws.openDialog(() => (
         <ConfirmDialog
-            title="Staging will copy the inputs"
+            title="Staging will copy the sources"
             message={`${copyWarning} Continue?`}
             confirmLabel="continue"
             onCancel={() => ws.closeDialog()}
@@ -829,6 +831,11 @@ function confirmCopy(ws: Workspace, copyWarning: string | null, proceed: () => v
     ));
 }
 
+/** The notice of a new analysis: its project, and whether the creation made that project. */
+function createdNotice(created: CreateAnalysisResponse): string {
+    return `Created analysis "${displayPath(created.name)}" in project "${displayPath(created.project.name)}"${created.projectCreated ? " (new project)" : ""}`;
+}
+
 function NewAnalysisInputsDialog(props: { name: Str256 }): JSX.Element {
     const ws = useWorkspace();
     return (
@@ -836,28 +843,29 @@ function NewAnalysisInputsDialog(props: { name: Str256 }): JSX.Element {
             rootPath={ws.workingDir}
             selectedPaths={new Set<string>()}
             confirmLabel="Create"
-            requireSelection
             onConfirm={(paths) => {
                 ws.closeDialog();
-                // A deliberate action, so minting the anchor marker here is allowed (no-litter policy).
-                // The picker's selection rides in as `inputs` so the new analysis is seeded with
-                // exactly the files the user chose — the server enrolls nothing on its own.
-                // Awaited off the handler: the creation makes the farm, and a farm
-                // failure surfaces its own message here.
+                // A deliberate action, so minting the anchor marker here is allowed (no-litter policy). The
+                // selection becomes sources of the project of the new analysis, and none is attached by default: the
+                // project of the folder can hold its sources already.
                 const name = props.name;
                 const folder = ws.workingDir;
                 const create = (): void => {
-                    void createAnalysis({ name, folder, inputs: paths }).match(
-                        (a) => {
-                            void openAnalysis(ws, toAnalysis(a));
-                            notify({ kind: "info", text: `Created analysis "${a.name}"` });
+                    void createAnalysis({ name, folder, sources: paths }).match(
+                        (created) => {
+                            void openAnalysis(ws, toAnalysis(created));
+                            notify({ kind: "info", text: createdNotice(created) });
                         },
                         (e) => notify({ kind: "error", text: clientErrorText(e) }),
                     );
                 };
-                void probeNewAnalysisInputs({ folder, paths }).match(
+                if (paths.length === 0) {
+                    create();
+                    return;
+                }
+                void probeNewAnalysisSources({ folder, paths }).match(
                     (probe) => confirmCopy(ws, probe.copyWarning, create),
-                    () => create(),
+                    (e) => notify({ kind: "error", text: clientErrorText(e) }),
                 );
             }}
             onCancel={() => ws.closeDialog()}
@@ -1853,11 +1861,8 @@ function ProjectListDialog(props: { projects: ProjectSummary[] }): JSX.Element {
 function SetProjectDialog(props: { projects: ProjectSummary[] }): JSX.Element {
     const ws = useWorkspace();
     const a = ws.analysis;
-    const items: SelectItem<string | null>[] = [
-        { value: null, title: "(none)", description: "Clear project grouping" },
-        // oxlint-disable-next-line solid/reactivity -- seed-once: the dialog mounts one time with the list that its opener read, and a new read opens a new dialog
-        ...props.projects.map((p) => ({ value: p.id, title: p.name, description: p.description ?? undefined })),
-    ];
+    // oxlint-disable-next-line solid/reactivity -- seed-once: the dialog mounts one time with the list that its opener read, and a new read opens a new dialog
+    const items: SelectItem<string>[] = props.projects.map((p) => ({ value: p.id, title: p.name, description: p.description ?? undefined }));
     return (
         <SelectDialog
             title="Set project"
@@ -1865,12 +1870,12 @@ function SetProjectDialog(props: { projects: ProjectSummary[] }): JSX.Element {
             items={items}
             emptyText="No projects — create one first"
             onCancel={() => ws.closeDialog()}
-            onSelect={(projectId: string | null) => {
+            onSelect={(projectId: string) => {
                 ws.closeDialog();
                 if (!a) return;
                 void updateAnalysis(a.id, { project: projectId }).match(
                     (detail) => {
-                        notify({ kind: "info", text: `Project: ${detail.project?.name ?? "none"}` });
+                        notify({ kind: "info", text: `Project: ${detail.project.name}` });
                         // An in-place swap reads the project again, thus the sidebar shows the new one.
                         if (ws.analysis?.id === a.id) ws.openSession(ws.sessionId, ws.workingDir, toAnalysis(detail));
                     },
@@ -1882,30 +1887,39 @@ function SetProjectDialog(props: { projects: ProjectSummary[] }): JSX.Element {
 }
 
 /**
- * Each input of the analysis, one bounded page for each request. `null` after an error notice: a picker
- * seeded with a part of the set would remove the rest on its apply.
+ * Each source of the project, one bounded page for each request. `null` after an error notice: a picker seeded with a
+ * part of the set would detach the rest on its apply.
  */
-async function fetchAllInputs(analysisId: string, client: ClientOpts = DEFAULT_CLIENT_OPTS): Promise<InputView[] | null> {
-    const all: InputView[] = [];
+async function fetchAllSources(projectId: string, client: ClientOpts = DEFAULT_CLIENT_OPTS): Promise<SourceView[] | null> {
+    const all: SourceView[] = [];
     for (let page = 0; ; page++) {
-        const list = await fetchInputs(analysisId, { page, perPage: MAX_PER_PAGE }, client);
+        const list = await fetchSources(projectId, { page, perPage: MAX_PER_PAGE }, client);
         if (list.isErr()) {
-            notify({ kind: "error", text: `Could not read the inputs: ${clientErrorText(list.error)}` });
+            notify({ kind: "error", text: `Could not read the sources: ${clientErrorText(list.error)}` });
             return null;
         }
-        all.push(...list.value.inputs);
+        all.push(...list.value.sources);
         if (!list.value.hasMore) return all;
     }
 }
 
-function AddInputDialog(props: { inputs: InputView[] }): JSX.Element {
+/** Detach each source of `sources` from the project, one at a time, and give the count that went and the first error. */
+async function detachEach(projectId: string, sources: readonly SourceView[], client: ClientOpts): Promise<{ detached: number; failure: string | null }> {
+    let detached = 0;
+    for (const source of sources) {
+        const result = await detachSource(projectId, source.id, client);
+        if (result.isErr()) return { detached, failure: `${displayPath(source.path)}: ${clientErrorText(result.error)}` };
+        detached += 1;
+    }
+    return { detached, failure: null };
+}
+
+function ManageSourcesDialog(props: { projectId: string; sources: SourceView[] }): JSX.Element {
     const ws = useWorkspace();
-    const a = ws.analysis;
-    // Existing inputs in the picker's value space (canonical absolute paths). An input whose anchor
-    // can't be located has no absolute path and stays OUT of the seed — it can't render as a row, and
-    // the server's replacement deliberately never removes what no client could show.
-    // oxlint-disable-next-line solid/reactivity -- seed-once: the dialog mounts one time with the list that its opener read, and a new read opens a new dialog
-    const seed = new Set(props.inputs.flatMap((input) => (input.absolutePath === null ? [] : [input.absolutePath])));
+    // oxlint-disable-next-line solid/reactivity -- seed-once: the dialog mounts one time with the project and the list that its opener read, and a new read opens a new dialog
+    const { projectId, sources } = props;
+    // The sources in the picker's value space (canonical real paths).
+    const seed = new Set(sources.map((source) => source.path));
     return (
         <FilePicker
             rootPath={ws.workingDir}
@@ -1913,30 +1927,34 @@ function AddInputDialog(props: { inputs: InputView[] }): JSX.Element {
             confirmLabel="Apply"
             onConfirm={(paths) => {
                 ws.closeDialog();
-                if (!a) return;
-                // The picker's final set replaces the inputs: the server adds the paths the user picked and
-                // removes the recorded inputs whose rows came back unchecked. Clearing everything is a
-                // legitimate outcome here (unlike new-analysis).
-                const apply = (): void => {
-                    void replaceInputs(a.id, paths).match(
-                        (change) => {
-                            if (change.added.length === 0 && change.removed.length === 0) notify({ kind: "info", text: "Inputs unchanged" });
-                            else notify({ kind: "info", text: `Inputs updated: +${change.added.length} -${change.removed.length}` });
-                            void ws.refreshScope();
-                            // The server re-profiles the new set, and the read arms the poll of the sidebar until the row shows it.
-                            void refreshSidebarData(a.id);
-                        },
-                        (e) => notify({ kind: "error", text: `Input update failed (${clientErrorText(e)})` }),
-                    );
-                };
+                // The picker's final set is the diff: the new paths attach, and the sources whose rows came back
+                // unchecked detach. The server refuses a detach while an analysis of the project has work.
+                const picked = new Set(paths);
                 const added = paths.filter((path) => !seed.has(path));
+                const removed = sources.filter((source) => !picked.has(source.path));
+                const apply = async (): Promise<void> => {
+                    if (added.length > 0) {
+                        const attached = await attachSources(projectId, added);
+                        if (attached.isErr()) {
+                            notify({ kind: "error", text: `Attach failed (${clientErrorText(attached.error)})` });
+                            return;
+                        }
+                    }
+                    const detach = await detachEach(projectId, removed, DEFAULT_CLIENT_OPTS);
+                    if (detach.failure !== null) notify({ kind: "error", text: `Detach failed (${detach.failure})` });
+                    else if (added.length === 0 && removed.length === 0) notify({ kind: "info", text: "Sources unchanged" });
+                    else notify({ kind: "info", text: `Sources updated: +${added.length} -${detach.detached}` });
+                    void ws.refreshScope();
+                    const current = ws.analysis;
+                    if (current !== null) void refreshSidebarData(current.id);
+                };
                 if (added.length === 0) {
-                    apply();
+                    void apply();
                     return;
                 }
-                void probeInputs(a.id, added).match(
-                    (probe) => confirmCopy(ws, probe.copyWarning, apply),
-                    () => apply(),
+                void probeSources(projectId, added).match(
+                    (probe) => confirmCopy(ws, probe.copyWarning, () => void apply()),
+                    (e) => notify({ kind: "error", text: clientErrorText(e) }),
                 );
             }}
             onCancel={() => ws.closeDialog()}
@@ -1945,82 +1963,44 @@ function AddInputDialog(props: { inputs: InputView[] }): JSX.Element {
 }
 
 /**
- * One input row's muted second line: what kind of thing it is, how big, and when it last changed.
- *
- * A directory contributes no size for the same reason the picker's rows do not — measuring it means
- * walking it. The two degraded phrasings are deliberately different facts: an input whose anchor no
- * longer resolves is one we cannot LOCATE, while a resolved path that fails to stat is one we can
- * locate and cannot FIND. Both stay removable either way, so neither is an error.
+ * The flat view of each source of the project, with multi-select detach. It stays apart from "Manage sources",
+ * because the picker renders a far-away source only when the user browses to its folder, thus this list is the only
+ * place that shows each source at once. Exported for tests.
  */
-function inputMetaLine(input: InputView): string {
-    const kind = input.isDir ? "directory" : "file";
-    if (input.absolutePath === null) return `${kind} ${GLYPHS.middot} location unknown`;
-    return statResult(input.absolutePath, "removeInputs:stat").match(
-        (s) =>
-            [kind, input.isDir ? undefined : s.size.formatBytes(), absTimeShort(new Date(s.mtimeMs).toISOString())].filter(Boolean).join(` ${GLYPHS.middot} `),
-        () => `${kind} ${GLYPHS.middot} not on disk`,
-    );
-}
-
-/**
- * The flat view of every registered input, with multi-select removal.
- *
- * It stays a SEPARATE surface from "Manage inputs" rather than folding into that picker, because an
- * analysis may span any number of folders (its anchor is a default root, not a fence). The picker
- * seeds a far-away input into its selection but renders no row for it until the user browses to that
- * folder — so this list is the only place the whole input set is visible at once, and the only way
- * to drop an input without navigating to wherever it lives.
- *
- * Rows are titled by ABSOLUTE path, not the stored `path`: the stored form is anchor-relative, which
- * renders two inputs from different anchors as the same string.
- */
-/** The `analysis.remove-input` command: read the inputs, then open the flat list over them. Exported for tests. */
-export async function openRemoveInputs(ctx: Workspace, client: ClientOpts = DEFAULT_CLIENT_OPTS): Promise<void> {
+export async function openDetachSources(ctx: Workspace, client: ClientOpts = DEFAULT_CLIENT_OPTS): Promise<void> {
     const a = ctx.analysis;
     if (!a) return;
-    const inputs = await fetchAllInputs(a.id, client);
-    if (inputs !== null) ctx.openDialog(() => <RemoveInputsDialog inputs={inputs} client={client} />);
+    const sources = await fetchAllSources(a.projectId, client);
+    if (sources !== null) ctx.openDialog(() => <DetachSourcesDialog projectId={a.projectId} sources={sources} client={client} />);
 }
 
-function RemoveInputsDialog(props: { inputs: InputView[]; client: ClientOpts }): JSX.Element {
+function DetachSourcesDialog(props: { projectId: string; sources: SourceView[]; client: ClientOpts }): JSX.Element {
     const ws = useWorkspace();
-    const a = ws.analysis;
     // oxlint-disable-next-line solid/reactivity -- seed-once: the dialog mounts one time with the list that its opener read, and a new read opens a new dialog
-    const items = props.inputs.map((input) => {
-        const shown = input.absolutePath ?? input.path;
-        return {
-            value: input,
-            // The trailing separator is the type marker the picker rows already use.
-            title: input.isDir ? `${shown}${sep}` : shown,
-            meta: inputMetaLine(input),
-        };
-    });
+    const items = props.sources.map((source) => ({
+        value: source,
+        // The trailing separator is the type marker the picker rows already use.
+        title: source.isDir ? `${displayPath(source.path)}${sep}` : displayPath(source.path),
+        meta: source.isDir ? "directory" : "file",
+    }));
     return (
         <SelectDialog
-            title="Remove inputs"
-            placeholder={`Search inputs${GLYPHS.ellipsis}`}
+            title="Detach sources"
+            placeholder={`Search sources${GLYPHS.ellipsis}`}
             items={items}
-            emptyText="No inputs to remove"
+            emptyText="No sources to detach"
             mode="multi"
             onCancel={() => ws.closeDialog()}
-            onConfirm={(chosen: InputView[]) => {
+            onConfirm={(chosen: SourceView[]) => {
                 ws.closeDialog();
-                if (!a || chosen.length === 0) return;
-                // An input whose folder cannot be located goes by its stored path, which the server
-                // matches too, thus it stays removable.
-                void removeInputs(
-                    a.id,
-                    chosen.map((input) => input.absolutePath ?? input.path),
-                    props.client,
-                ).match(
-                    (change) => {
-                        const removed = change.removed.length;
-                        notify({ kind: "info", text: `Removed ${removed} input${removed === 1 ? "" : "s"}` });
-                        void ws.refreshScope();
-                        void refreshSidebarData(a.id);
-                    },
-                    (e) => notify({ kind: "error", text: `Input removal failed (${clientErrorText(e)})` }),
-                );
+                if (chosen.length === 0) return;
+                void detachEach(props.projectId, chosen, props.client).then(({ detached, failure }) => {
+                    if (failure !== null) notify({ kind: "error", text: `Detach failed (${failure})` });
+                    else notify({ kind: "info", text: `Detached ${detached} source${detached === 1 ? "" : "s"}` });
+                    void ws.refreshScope();
+                    const current = ws.analysis;
+                    if (current !== null) void refreshSidebarData(current.id);
+                });
             }}
         />
     );
@@ -2039,21 +2019,10 @@ function RenameAnalysisDialog(): JSX.Element {
                 if (!a) return;
                 str256(raw).match(
                     (name) =>
-                        // The slug keys the on-disk workspace, so the server's rename also moves
-                        // `.inflexa/analyses/<old>/` → `<new>/` (one deliberate action), or refuses with
-                        // 409 `busy` while work holds the folder.
+                        // The rename changes only the name: the workspace folder stays at its slug.
                         void updateAnalysis(a.id, { name }).match(
                             (updated) => {
                                 notify({ kind: "info", text: `Renamed to "${updated.name}"` });
-                                // The row is authoritative, so the rename stands either way — but a tree
-                                // stranded at the old slug is invisible to every later `open`/read, and
-                                // the user is the only one who can reconcile it.
-                                if (updated.workspaceNotMoved !== undefined) {
-                                    notify({
-                                        kind: "warn",
-                                        text: `Workspace directory could not be moved to the new name — it remains at ${updated.workspaceNotMoved.subdir}/`,
-                                    });
-                                }
                                 // The workspace store (sidebar, status bar) takes the new name.
                                 if (ws.analysis?.id === a.id) ws.openSession(ws.sessionId, ws.workingDir, toAnalysis(updated));
                             },
@@ -2750,59 +2719,31 @@ export const commands: Command[] = [
         description: "Change the current analysis's name",
         category: "Analysis",
         enabled: (ctx) => ctx.analysis !== null,
-        run: async (ctx) => {
-            const a = ctx.analysis;
-            if (!a) return;
-            const busy = await workspaceBusyReason(a.id);
-            if (busy) {
-                notify({ kind: "warn", text: `Cannot rename while ${busy} — renaming moves the analysis's workspace folder.` });
-                return;
-            }
-            ctx.openDialog(() => <RenameAnalysisDialog />);
-        },
+        // A rename changes only the name and moves no folder, thus it waits for no work.
+        run: (ctx) => ctx.openDialog(() => <RenameAnalysisDialog />),
     },
     {
+        // The ids stay `add-input` and `remove-input` though the surfaces now act on the sources of the project: each
+        // is the key a user's `config.keybinds` entry can already be bound to, and a new id would silently orphan it.
         id: "analysis.add-input",
-        title: "Manage inputs",
-        description: "Add or remove this analysis's input files and folders",
+        title: "Manage sources",
+        description: "Attach or detach the folders and files that the analyses of this project read",
         category: "Analysis",
         enabled: (ctx) => ctx.analysis !== null,
         run: async (ctx) => {
             const a = ctx.analysis;
             if (!a) return;
-            const inputs = await fetchAllInputs(a.id);
-            if (inputs !== null) ctx.openDialog(() => <AddInputDialog inputs={inputs} />);
+            const sources = await fetchAllSources(a.projectId);
+            if (sources !== null) ctx.openDialog(() => <ManageSourcesDialog projectId={a.projectId} sources={sources} />);
         },
     },
     {
-        // The id stays `remove-input` though the surface now takes a batch: it is the key a user's
-        // `config.keybinds` entry can already be bound to, and renaming it would silently orphan that.
         id: "analysis.remove-input",
-        title: "Remove inputs",
-        description: "Remove one or more inputs from this analysis",
+        title: "Detach sources",
+        description: "Detach one or more sources from the project of this analysis",
         category: "Analysis",
         enabled: (ctx) => ctx.analysis !== null,
-        run: (ctx) => openRemoveInputs(ctx),
-    },
-    {
-        id: "analysis.reprofile",
-        title: "Re-profile data",
-        description: "Force a fresh data profile of this analysis's inputs",
-        category: "Analysis",
-        enabled: (ctx) => ctx.analysis !== null,
-        run: (ctx) => {
-            const a = ctx.analysis;
-            if (!a) return;
-            // A deliberate manual action, but the force drive needs the runtime of the server. When boot
-            // has not reached ready, refuse with a notice (matching the status bar's "booting…") rather
-            // than silently no-op'ing — the command is analysis-scoped via `enabled`, not boot-scoped,
-            // since the predicate only sees the workspace.
-            if (bootState().phase !== "ready") {
-                notify(refuseBeforeReady(bootState().phase));
-                return;
-            }
-            gatedForceReprofile(a, { currentAnalysisId: () => ctx.analysis?.id ?? null, threadId: ctx.sessionId ?? undefined });
-        },
+        run: (ctx) => openDetachSources(ctx),
     },
     {
         id: "analysis.set-project",
@@ -2932,12 +2873,12 @@ export const commands: Command[] = [
         run: async (ctx) => {
             const a = ctx.analysis;
             if (!a) return;
-            // The server makes the folder when it does not exist yet; this process opens it.
+            // The server makes the folder when it does not exist yet; this process reveals it.
             (await createOutputDir(a.id)).match(
                 ({ path }) => {
                     // A missing opener is not worth an error — the toast names the folder.
-                    openExternal(path).match(
-                        () => notify({ kind: "info", text: `Opened ${path}` }),
+                    revealExternal(path, pinnedFolder(path, true)).match(
+                        () => notify({ kind: "info", text: `Revealed ${path}` }),
                         (e) => notify({ kind: "info", text: openByHandHint(e, path) }),
                     );
                 },
