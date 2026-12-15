@@ -191,13 +191,13 @@ Each reader SHALL keep the profile of each source apart, with its source id and 
 
 ### Requirement: The deletion of a source stops and removes its profile
 
-`removeSourceProfile` SHALL cancel the workflow of a running profile of the source, the same as the stop of an analysis profile, and SHALL delete the row of the source. The embedder SHALL call it when it deletes the source, and SHALL NOT call it when the source only leaves one project.
+`removeSourceProfile` SHALL cancel the workflow of a running profile of the source, the same as the stop of an analysis profile, and SHALL delete the row of the source and the index rows of the source. The embedder SHALL call it when it deletes the source, and SHALL NOT call it when the source only leaves one project.
 
 #### Scenario: A deleted source loses its profile
 
 - **GIVEN** a profile of `src2` that runs, and no project that attaches `src2` after a person deletes it
 - **WHEN** the embedder calls `removeSourceProfile` for `src2`
-- **THEN** the workflow of the profile is cancelled, the row of `src2` is gone, and `inspect_data_profile` gives nothing of `src2`
+- **THEN** the workflow of the profile is cancelled, the row of `src2` and its index rows are gone, and `inspect_data_profile` gives nothing of `src2`
 
 #### Scenario: A source that leaves one project keeps its profile
 
