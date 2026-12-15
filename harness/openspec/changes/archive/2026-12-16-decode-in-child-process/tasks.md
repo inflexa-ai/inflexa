@@ -23,4 +23,4 @@
 - [x] 3.2 `read_table` past the cell budget gives the rows that fit with a `note`; test first, through the tool
 - [x] 3.3 The doc comments and `CLAUDE.md` that name a decode thread
 - [x] 3.4 The latency of a small decode before and after, under Node and Bun, in the report
-- [ ] 3.5 The Purpose of `host-memory-bounds` at sync
+- [x] 3.5 The Purpose of `host-memory-bounds` at sync

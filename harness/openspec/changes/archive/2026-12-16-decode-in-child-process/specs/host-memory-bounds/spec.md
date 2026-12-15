@@ -66,7 +66,7 @@ Before the reader parses a Parquet file in the host, the decode MUST count the e
 
 ### Requirement: The worker entry of a bundled host serves each heavy worker
 
-The decode workers and the script workers MUST start from one worker entry, `tools/script/codemode-worker.js`. The entry MUST select its task from how it starts: a child process of the harness decodes, and a worker thread runs the VM of a script. A host that gives `ScriptRuntime.workerUrl` to `assembleCoreRuntime` MUST get that entry for each heavy worker. A host that gives none MUST get the entry beside the module. When the entry is a file that only the Bun executable of the host holds, the harness MUST copy it one time into a directory that only the user of the process can write, and it MUST start the decode worker from the copy with the executable of the host.
+The decode workers and the script workers MUST start from one worker entry, `tools/script/codemode-worker.js`. The entry MUST select its role from how it starts: a child process with the argument `decode` decodes, a worker thread whose worker data names the role `memory-thread` is the memory thread of a decode worker, and each other worker thread runs the VM of a script. A decode worker MUST run no task before its memory thread samples, and it MUST end when its limit does not parse or its memory thread ends. A host that gives `ScriptRuntime.workerUrl` to `assembleCoreRuntime` MUST get that entry for each heavy worker. A host that gives none MUST get the entry beside the module. When the entry is a file that only the Bun executable of the host holds, the harness MUST start the decode worker from a copy of it with the executable of the host. Before each start, the harness MUST make sure that the directory of the copy is private to its user and that the copy is a regular file of that user, else it MUST make a new copy. At its exit, it MUST remove only its own copies, with no recursive delete.
 
 #### Scenario: A bundled host
 
@@ -188,7 +188,7 @@ A decode worker MUST send each reply serialized, and a table answer MUST carry i
 
 ### Requirement: The host reads each message of a decode worker as untrusted
 
-The host MUST measure a message of a decode worker before it reads it, and it MUST parse the message as a reply. A message of more than 32 MiB, a message that is no reply, a table answer with more cells than the budget of its task, and a message while no task runs MUST end the decode worker, and a task MUST fail as `crashed`.
+The host MUST measure a message of a decode worker before it reads it, and it MUST parse the message as a reply. A message of more than 32 MiB, a message that is no reply, a table answer that is not packed, a table answer with more cells than the budget of its task, and a message while no task runs MUST end the decode worker, and a task MUST fail as `crashed`. A row with no column MUST count as one cell. The bound holds for a decode worker that runs as written: the channel reads a whole message before the host measures it.
 
 #### Scenario: A table answer past the budget of its task
 

@@ -57,7 +57,7 @@ The conversation agent deps MUST accept an optional web-search engine. When the 
 
 ### Requirement: `web_fetch` bounds the body and extracts text
 
-The tool SHALL refuse a body larger than 5 MB for HTML and text, larger than 20 MB for a PDF, and larger than 5 MB for an unknown content type. A body of at most the limit succeeds; the byte that passes the limit stops the read and refuses the body. The limits SHALL apply to the decoded body: the tool asks for no compression, and it decodes gzip, deflate, and brotli when a server sends them anyway. The tool SHALL read at most the first 100 pages of a PDF, and the result of a cut PDF SHALL name the cut. HTML SHALL become Markdown through a readability extraction and a Markdown conversion over a DOM that needs no browser. A PDF SHALL be read with the PDF parser the harness already holds. A plain-text or JSON body SHALL pass through. A body type the tool cannot extract SHALL end as a normal result that names the content type.
+The tool SHALL refuse a body larger than 5 MB for HTML and text, larger than 20 MB for a PDF, and larger than 5 MB for an unknown content type. A body of at most the limit succeeds; the byte that passes the limit stops the read and refuses the body. The limits SHALL apply to the decoded body: the tool asks for no compression, and it decodes gzip, deflate, and brotli when a server sends them anyway. The tool SHALL read at most the first 100 pages of a PDF, and the result of a cut PDF SHALL name the cut. HTML SHALL become Markdown through a readability extraction and a Markdown conversion over a DOM that needs no browser. A PDF SHALL be read with the PDF parser the harness already holds, in a decode worker of the host (see the host-memory-bounds spec), and a PDF whose decode fails SHALL end as a normal result that names the failure. A plain-text or JSON body SHALL pass through. A body type the tool cannot extract SHALL end as a normal result that names the content type.
 
 The tool SHALL return at most 30,000 characters of the extracted text, with the final URL, the content type, the total length of the text, whether the text was cut, and, when the tool output store is present, a reference through which `read_tool_output` reads the kept remainder. The store keeps at most 1 MB of a text, its first half and its last half, the bound that `read_tool_output` already documents. When no store is present, the result SHALL say that the remainder is not kept.
 
@@ -90,6 +90,11 @@ The tool SHALL return at most 30,000 characters of the extracted text, with the 
 
 - **WHEN** a page answers with a PDF
 - **THEN** the tool returns text of at most the first 100 pages, and the result names the cut when the PDF holds more pages
+
+#### Scenario: A PDF past the memory of a decode worker
+
+- **WHEN** a page answers with a PDF whose decode passes the memory of a decode worker
+- **THEN** the tool ends with a normal result that names the memory limit, and the host process continues
 
 #### Scenario: The kept text is readable
 

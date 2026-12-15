@@ -183,7 +183,7 @@ Inside a workflow, a `run_script` call MUST be one durable step of the loop, the
 
 `read_table` MUST read one table through the guarded read of the workspace, thus a path outside the analysis and a symbolic link are refused. Where the host binds the reference stores, a `/mnt/refs` path MUST read a file of those stores through the guarded read of the reference stores (`ref-store`). It MUST read CSV, TSV, a JSON array of flat objects, and parquet, up to 16 MiB. A `.txt` or `.tab` file MUST read as TSV, because public data portals such as GEO publish their count tables under those names. It MUST give each row as an object keyed by column. A plain decimal number MUST read as a number, and a cell with a leading zero MUST stay text. A larger table and a format with no parser MUST be an error that names an analysis run.
 
-`read_table` MUST take `columns`, `offset`, and `limit`. It MUST give only the named columns and only the rows from `offset`, up to `limit` rows. `rowCount` MUST give the rows of the read, and `totalRows` the rows of the whole table. A parquet read MUST decode only the named columns and rows. A read whose cells pass 500,000 MUST be an error that names the cell count, the budget, the columns of the table, and the ways to read less. A parquet read MUST refuse before it decodes a page.
+`read_table` MUST take `columns`, `offset`, and `limit`. It MUST give only the named columns and only the rows from `offset`, up to `limit` rows. `rowCount` MUST give the rows of the read, and `totalRows` the rows of the whole table. A parquet read MUST decode only the named columns and rows. A read whose cells pass 500,000 MUST give the first rows of its range that fit the budget, and its `note` MUST name the cut, the offset of the next row, the columns of the read, and the ways to read less. The call of the read in the result of `run_script` MUST carry the note. A parquet read MUST decode only the rows that fit.
 
 #### Scenario: A table with a numeric column and an identifier
 
@@ -206,8 +206,9 @@ Inside a workflow, a `run_script` call MUST be one durable step of the loop, the
 
 - **GIVEN** a parquet file of 50,000 rows and 77 columns
 - **WHEN** a script reads it with no `columns`
-- **THEN** the call throws an Error that names 3,850,000 cells, the budget, the columns, `columns`, `offset` with `limit`, and `grep`
-- **AND** no page of the file is decoded
+- **THEN** the call gives the first 6,493 rows, `rowCount` 6,493, and `totalRows` 50,000
+- **AND** its `note` names the budget, the offset 6,493 of the next row, the columns, `columns`, `offset` with `limit`, and `grep`
+- **AND** no page past the rows that fit is decoded
 
 #### Scenario: The same table with columns
 
@@ -368,7 +369,7 @@ The view MUST NOT hold again what other parts carry: the nested calls are in the
 
 ### Requirement: The metrics of the scripts show when a script outgrows the VM
 
-`run_script` MUST count each script by its failure: none, a script error, an exhausted heap, a timeout, an abort, or a fault of the VM. `read_table` MUST count each refused read by its reason, and it MUST record the bytes of each read, in buckets from 1 KiB to 64 MiB. A read over the cell budget MUST count with the reason `over_budget`, and a decode that ran out of memory MUST count with the reason `out_of_memory`. A replay MUST count nothing, because it runs no body.
+`run_script` MUST count each script by its failure: none, a script error, an exhausted heap, a timeout, an abort, or a fault of the VM. `read_table` MUST count each refused read and each cut read by its reason, and it MUST record the bytes of each read, in buckets from 1 KiB to 64 MiB. A read cut at the cell budget MUST count with the reason `over_budget`, a decode that ran out of memory MUST count with the reason `out_of_memory`, and an answer past its size limit MUST count with the reason `answer_too_large`. A replay MUST count nothing, because it runs no body.
 
 #### Scenario: A table over the cap counts
 
@@ -383,7 +384,7 @@ The view MUST NOT hold again what other parts carry: the nested calls are in the
 #### Scenario: A read over the cell budget counts
 
 - **WHEN** a script reads a table whose cells pass the budget
-- **THEN** the counter of refused reads grows by one with the reason `over_budget`
+- **THEN** the read gives the rows that fit, and the counter grows by one with the reason `over_budget`
 
 ### Requirement: A script reads a file inside a compressed file
 
