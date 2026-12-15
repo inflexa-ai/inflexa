@@ -477,13 +477,14 @@ export function renderWorkspace(frame: WorkspaceFrame): string {
 }
 
 /**
- * The state of the lease at the start of a step. A step starts with no machine, and it sizes its own with
- * `acquire_sandbox`, thus the first look at the data runs on the host.
+ * The state of the lease at the start of a step, or of a profile that holds no sandbox. Each starts with no machine,
+ * thus the first look at the data runs on the host. A step sizes its own machine; a profile names its fixed size.
  */
-export function renderSandbox(): string {
+export function renderSandbox(holder: { readonly of: "step" | "profile"; readonly size?: ResourceSpec } = { of: "step" }): string {
+    const size = holder.size === undefined ? "the size that the data needs" : `${String(holder.size.cpu)} CPU and ${String(holder.size.memoryGb)} GB`;
     return section(
         "Sandbox",
-        "No sandbox is held for this step yet. `acquire_sandbox` grants one at the size that the data needs, and `execute_command` runs only on it. " +
+        `No sandbox is held for this ${holder.of} yet. \`acquire_sandbox\` grants one at ${size}, and \`execute_command\` runs only on it. ` +
             "A first look at the data needs no sandbox: `read_file`, and `read_table` in `run_script`, read it on the host.",
     );
 }

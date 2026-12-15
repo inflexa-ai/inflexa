@@ -55,7 +55,7 @@ import { unwrapOrThrow } from "../lib/result.js";
 import { defineTool, type Tool, type ToolError } from "../tools/define-tool.js";
 import type { ChatProvider, EmbeddingProvider } from "../providers/types.js";
 import type { ResourceSpec } from "../config/resource-limits.js";
-import { renderResources, renderTurnBudget, renderWorkspace } from "../prompts/briefing.js";
+import { renderResources, renderSandbox, renderTurnBudget, renderWorkspace } from "../prompts/briefing.js";
 import type { BoundLease, SandboxLeases } from "../sandbox/leases.js";
 import { buildPausing, workPause } from "../workflows/pause.js";
 import { clearPausesOfWork } from "../state/paused-work.js";
@@ -68,10 +68,10 @@ import { createVectorStore } from "../state/vector-store.js";
 import { z } from "zod";
 
 import { ProfileSubmissionSchema, type ProfileSubmission } from "../schemas/data-profile-schemas.js";
-import { readHeaders } from "../input-scan/enrich.js";
+import { decodedInSandboxFirst, decodesInSandbox, readHeaders, type ReadoutTargetSpec } from "../input-scan/enrich.js";
 import { detectSets } from "../input-scan/detect-sets.js";
 import { buildSetMenu, renderSetMenu, type SetMenu } from "../input-scan/menu.js";
-import { readoutTargets } from "../input-scan/readout-budget.js";
+import { readoutTargets, type ReadoutTarget } from "../input-scan/readout-budget.js";
 import type { DetectedSets } from "../input-scan/set-types.js";
 import { scanInputTree } from "../input-scan/scan.js";
 import type { HeaderReadout, InputScan } from "../input-scan/types.js";
@@ -138,7 +138,8 @@ export function composeProfilerSeed(args: {
     readonly analysisId: string;
     /** The in-sandbox working directory of the profiler. */
     readonly workingDir: string;
-    readonly resources: ResourceSpec;
+    /** The size of the sandbox that the body leased. Absent: the profile holds no sandbox. */
+    readonly resources: ResourceSpec | undefined;
     /** The request cap of the loop of the profiler. */
     readonly maxRequests: number;
     readonly menu: SetMenu;
@@ -149,7 +150,7 @@ export function composeProfilerSeed(args: {
         ``,
         renderWorkspace({ analysisId: args.analysisId, workingDir: args.workingDir }),
         ``,
-        renderResources(args.resources),
+        args.resources === undefined ? renderSandbox({ of: "profile", size: DATA_PROFILE_RESOURCES }) : renderResources(args.resources),
         ``,
         renderTurnBudget(args.maxRequests),
         ``,
@@ -345,12 +346,11 @@ export function buildDataProfileResult(
 }
 
 /**
- * Read one header per set, once a container exists.
+ * Read one header per set.
  *
  * The walk and the set detection run before any sandbox — a profile that absorbs a prior
- * recipe never provisions one. Every prefix-sufficient readout also runs in this process
- * over the workspace read seam; only a footer-indexed container reaches into the sandbox,
- * and only once per set. A readout that fails is logged and dropped: it is enrichment,
+ * recipe never provisions one. Each readout but the HDF5 family runs in this process; an
+ * HDF5-family container reaches into the sandbox of the lease, and only once per set. A readout that fails is logged and dropped: it is enrichment,
  * and a menu without it still carries every structural observation the agent's grouping
  * rests on, so failing the profile over it would trade the whole capability for a nicety.
  */
@@ -358,14 +358,18 @@ async function readSetHeaders(args: {
     readonly session: RunSession;
     readonly deps: DataProfileDeps;
     readonly analysisId: string;
-    readonly detected: DetectedSets;
+    readonly targets: readonly ReadoutTarget[];
+    readonly inSandbox: (target: ReadoutTargetSpec) => boolean;
+    readonly skipHostParquet: boolean;
     readonly lease: BoundLease;
     readonly logger: Logger;
 }): Promise<ReadonlyMap<string, HeaderReadout>> {
-    const { session, deps, analysisId, detected, lease, logger } = args;
+    const { session, deps, analysisId, targets, inSandbox, skipHostParquet, lease, logger } = args;
     try {
         return await readHeaders({
-            targets: readoutTargets(detected),
+            targets,
+            inSandbox,
+            skipHostParquet,
             session,
             fs: deps.workspaceFs,
             lease,
@@ -720,37 +724,62 @@ export async function runDataProfileBody(input: DataProfileWorkflowInput, deps: 
             return;
         }
 
-        // 4. Run the data-profiler sandbox agent.
-        logger.info("starting sandbox", { executionId });
-
-        // Reported BEFORE the container exists, deliberately: provisioning is the longest single
-        // operation in a profile and it precedes the agent entirely, so a body that reported only
-        // from the agent loop would leave the longest wait of all unreported — the same defect the
-        // run panel's activity readout was built to remove.
-        await activity.sandboxInit();
-
-        // The lease of the profile. A refused spawn with the suspend flag pauses the lease workflow under the
-        // profile, and the acquire waits through the pause.
+        // 4. Run the data-profiler agent. The lease of the profile: the body acquires it only when an
+        // HDF5-family readout needs the sandbox, and the agent acquires it for a command. Both use the
+        // key of this workflow, thus one lease. A refused spawn with the suspend flag pauses the lease
+        // workflow under the profile, and the acquire waits through the pause.
         const lease = deps.leases.bind({
             leaseKey: workflowId,
             session: forStep(runSession, DATA_PROFILE_STEP_LITERAL),
             work: { kind: "profile", id: workflowId },
             emit: (part) => DBOS.writeStream("events", part),
         });
-        const acquired = await lease.acquire(DATA_PROFILE_RESOURCES);
-        if (acquired.kind === "refused") throw new Error(acquired.reason);
-        if (acquired.kind === "failed") throw new Error(`the profiler sandbox did not start: ${acquired.detail}`);
-        const resources = acquired.size;
+        const targets = readoutTargets(detected);
+        // A workflow that started before the patch acquired before its readouts and decoded each container in the
+        // sandbox, and its replay does the same, thus each step of its first run comes again in its place.
+        const onDemand = DBOS.isInWorkflow() ? await DBOS.patch(PROFILE_LEASE_ON_DEMAND_PATCH) : true;
+        const inSandbox = onDemand ? decodesInSandbox : decodedInSandboxFirst;
+        let resources: ResourceSpec | undefined;
+        if (!onDemand || targets.some(inSandbox)) {
+            logger.info("starting sandbox", { executionId });
+            // Reported BEFORE the container exists, deliberately: provisioning is the longest single
+            // operation in a profile that needs it, so a body that reported only from the agent loop
+            // would leave the longest wait of all unreported.
+            await activity.sandboxInit();
+            const acquired = await lease.acquire(DATA_PROFILE_RESOURCES);
+            if (acquired.kind === "refused") throw new Error(acquired.reason);
+            if (acquired.kind === "failed") throw new Error(`the profiler sandbox did not start: ${acquired.detail}`);
+            resources = acquired.size;
+        }
+
+        // The readouts run in the body, not in a step, and a step records their result. A recovery that replays the
+        // step before them comes after a stop during or after them, thus it skips the host decode that can stop the
+        // process. A recovery after their end gets the recorded result, thus the seed of the agent stays the same.
+        const recorded = onDemand && DBOS.isInWorkflow();
+        let firstReadout = !recorded;
+        if (recorded) {
+            await DBOS.runStep(
+                () => {
+                    firstReadout = true;
+                    return Promise.resolve();
+                },
+                { name: PROFILE_HEADER_READOUT_STEP },
+            );
+        }
+        if (!firstReadout) logger.warn("profile recovered after it reached its readouts: the host Parquet readout does not run again");
 
         try {
-            const headers = await readSetHeaders({
+            const read = await readSetHeaders({
                 session: childSession,
                 deps,
                 analysisId,
-                detected,
+                targets,
+                inSandbox,
+                skipHostParquet: !firstReadout,
                 lease,
                 logger,
             });
+            const headers = recorded ? new Map(await DBOS.runStep(() => Promise.resolve([...read]), { name: PROFILE_HEADER_RESULT_STEP })) : read;
             const briefingMenu: SetMenu = { ...menu, headers };
 
             const sandboxAgentDeps: SandboxAgentDeps = profilerSandboxAgentDeps(deps, {
@@ -911,6 +940,15 @@ export async function runDataProfileBody(input: DataProfileWorkflowInput, deps: 
 
 /** The patch of the body that puts the end of the profile into the inbox of the thread that started it. */
 const PROFILE_ITEMS_PATCH = "profile-items";
+
+/** The patch of the body that acquires the lease only when a readout needs the sandbox. */
+const PROFILE_LEASE_ON_DEMAND_PATCH = "profile-lease-on-demand";
+
+/** The step that a run of the body records before its header readouts. */
+const PROFILE_HEADER_READOUT_STEP = "profile-header-readout";
+
+/** The step that records the result of the header readouts. */
+const PROFILE_HEADER_RESULT_STEP = "profile-header-result";
 
 /**
  * Put the `profile.ended` item into the inbox of the thread of the profile, as a step, and wake the thread after the
