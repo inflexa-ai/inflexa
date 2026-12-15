@@ -29,7 +29,7 @@ import type { SetupService } from "../setup.ts";
 import { createBrowserSessionStore, type BrowserSessionStore } from "../browser_session.ts";
 import { z } from "zod";
 
-import { buildApp } from "../app.ts";
+import { buildApp, DEFAULT_APP_OPTS } from "../app.ts";
 import type { ServerBoot } from "../boot.ts";
 import type { ServerLifecycle } from "../lifecycle.ts";
 import type { PoolRuntime } from "../http.ts";
@@ -434,7 +434,7 @@ describe("the web GUI", () => {
     const deps = idleAppDeps(TOKEN, { boot: heldBoot(STARTING).boot });
 
     test("an app with no licensed bundle serves the activation page at /gui/ with no credential", async () => {
-        const response = await buildApp(deps, { license: offlineGateOpts() }).request("/gui/");
+        const response = await buildApp(deps, { ...DEFAULT_APP_OPTS, license: offlineGateOpts() }).request("/gui/");
         expect(response.status).toBe(200);
         expect(response.headers.get("Content-Type")).toStartWith("text/html");
         expect(response.headers.get("Cache-Control")).toBe("no-store");
@@ -444,7 +444,7 @@ describe("the web GUI", () => {
     });
 
     test("/gui with no trailing slash moves to /gui/, where the page is", async () => {
-        const response = await buildApp(deps, { license: offlineGateOpts() }).request("/gui");
+        const response = await buildApp(deps, { ...DEFAULT_APP_OPTS, license: offlineGateOpts() }).request("/gui");
         expect(response.status).toBe(301);
         expect(response.headers.get("Location")).toBe("/gui/");
     });
@@ -549,7 +549,7 @@ describe("the setup step of the server state", () => {
 
 describe("the browser sessions after a restart", () => {
     function appOf(sessions: BrowserSessionStore): ReturnType<typeof buildApp> {
-        return buildApp(idleAppDeps(TOKEN, { boot: heldBoot(STARTING).boot, sessions }), { license: offlineGateOpts() });
+        return buildApp(idleAppDeps(TOKEN, { boot: heldBoot(STARTING).boot, sessions }), { ...DEFAULT_APP_OPTS, license: offlineGateOpts() });
     }
 
     test("a store that adopts the digests of the predecessor accepts its cookie, and a different secret gets 401", async () => {

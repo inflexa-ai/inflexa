@@ -6,7 +6,7 @@ import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
 import { offlineGateOpts } from "../../../test_support/license.ts";
 import { idleAppDeps } from "../../../test_support/server.ts";
 import { createBrowserSessionStore } from "../../browser_session.ts";
-import { buildApp } from "../../app.ts";
+import { buildApp, DEFAULT_APP_OPTS } from "../../app.ts";
 import { stringContaining } from "../../../test_support/matchers.ts";
 import { isLowerHex } from "../../../test_support/text_shapes.ts";
 
@@ -20,7 +20,7 @@ const START = Date.parse("2026-10-08T10:00:00.000Z");
 function appWithClock(): { app: ReturnType<typeof buildApp>; advance: (ms: number) => void } {
     let at = START;
     return {
-        app: buildApp(idleAppDeps(TOKEN, { sessions: createBrowserSessionStore(() => at) }), { license: offlineGateOpts() }),
+        app: buildApp(idleAppDeps(TOKEN, { sessions: createBrowserSessionStore(() => at) }), { ...DEFAULT_APP_OPTS, license: offlineGateOpts() }),
         advance: (ms) => void (at += ms),
     };
 }

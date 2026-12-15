@@ -8,6 +8,8 @@ import { getLogger } from "../lib/log.ts";
 import { isAsciiDigits } from "../lib/text.ts";
 import { createCustomizationService, defaultCustomizationOpts } from "../modules/customization/service.ts";
 import { createLicenseGate, type LicenseGateOpts } from "../modules/license/gate.ts";
+import { createUpdateService, DEFAULT_UPDATE_OPTS, type UpdateOpts } from "../modules/update/service.ts";
+import { describeCause } from "../lib/cause.ts";
 import type { ServerBoot } from "./boot.ts";
 import { SIGN_IN_AGAIN_MESSAGE, SIGN_IN_PATH, sessionCookieName, type BrowserSessionStore } from "./browser_session.ts";
 import { apiError, listenerPort, loggedPath, type ServerEnv } from "./http.ts";
@@ -34,6 +36,7 @@ import { DEFAULT_RUN_ROUTES_OPTS, runRoutes } from "./routes/runs.ts";
 import { serverRoutes } from "./routes/server.ts";
 import { setupRoutes } from "./routes/setup.ts";
 import { setupConnectionRoutes } from "./routes/setup_connection.ts";
+import { updateRoutes } from "./routes/updates.ts";
 import { farmLinkRoutes, storeRoutes } from "./routes/store.ts";
 import { usageRoutes } from "./routes/usage.ts";
 
@@ -51,13 +54,14 @@ export type AppDeps = {
     readonly sessions: BrowserSessionStore;
 };
 
-/** The license gate of the GUI in {@link buildApp}. A test replaces it. */
+/** The license gate of the GUI and the updates in {@link buildApp}. A test replaces them. */
 export type AppOpts = {
     readonly license: LicenseGateOpts;
+    readonly updates: UpdateOpts;
 };
 
 /** The production {@link AppOpts}. */
-export const DEFAULT_APP_OPTS: AppOpts = { license: DEFAULT_LICENSE_GATE_OPTS };
+export const DEFAULT_APP_OPTS: AppOpts = { license: DEFAULT_LICENSE_GATE_OPTS, updates: DEFAULT_UPDATE_OPTS };
 
 /**
  * The HTTP app of the local server: the Host and Origin check on each path, the credential check on each `/api/`
@@ -72,6 +76,19 @@ export function buildApp(deps: AppDeps, opts: AppOpts = DEFAULT_APP_OPTS): Hono<
     app.use("/api/*", credentialAuth(deps.token, sessions));
     app.route(SIGN_IN_PATH, browserSessionRoutes(sessions));
     app.route("/api/v1/license", licenseRoutes(license));
+    const updates = createUpdateService(
+        {
+            bundle: license,
+            hasSessions: () => sessions.count() > 0,
+            restart: () =>
+                deps.lifecycle
+                    .requestRestart("drain")
+                    .map(() => undefined)
+                    .mapErr((e) => describeCause(e.cause)),
+        },
+        opts.updates,
+    );
+    app.route("/api/v1/updates", updateRoutes(updates));
     app.route("/api/v1/server", serverRoutes(deps.boot, deps.setup, deps.lifecycle));
     app.route("/api/v1/setup", setupRoutes(deps.boot, deps.setup, license));
     app.route("/api/v1/setup/connection", setupConnectionRoutes(deps.boot, deps.setup, deps.lifecycle));
