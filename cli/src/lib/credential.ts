@@ -4,10 +4,8 @@ import type { ModelAuthConfig } from "./config.ts";
 import { readEnvCredentialVar } from "./env.ts";
 import { unknownRecordSchema } from "./json_record.ts";
 import { messageOf } from "./cause.ts";
-import { readPrefix, type StreamPrefix } from "./bytes.ts";
-import { killGroup } from "./process_group.ts";
+import { runBounded } from "./bounded_run.ts";
 import { isHeaderToken } from "./text.ts";
-import { withinDeadline } from "./timer.ts";
 
 // A `direct` connection's wire credential, generalized from "a static key read once at boot" to a cached,
 // refreshing SOURCE — so direct mode can consume a short-lived token from a credential helper (the pattern
@@ -105,66 +103,35 @@ const COMMAND_STDERR_MAX_BYTES = 1024 * 1024;
 /**
  * Run a credential command and capture its stdout, boundary-wrapped to a {@link Result}. Executed through
  * `sh -c` so a command string with arguments / flags / pipes runs exactly as a Claude Code `apiKeyHelper` would.
+ * An output past its bound ends the command: no token is that large. Stderr is only a message, thus its read keeps the
+ * start and drops the rest up to its own bound: a closed stderr would fail a helper that succeeds.
  */
 async function runCredentialCommand(command: string, timeoutMs: number | undefined): Promise<Result<string, CredentialError>> {
-    // The call owns the reads of the pipes: at its return it cancels each read that is still open. A cancel closes the
-    // pipe, thus a child that outlives the shell fails its next write, and no read outlives the call.
-    const reads = new AbortController();
-    try {
-        // Inferred from the piped options (not annotated) so `proc.stdout`/`.stderr` narrow to `ReadableStream`. A run
-        // with a limit gets its own process group, thus the kill of the limit also reaches each child of the command. A
-        // run with no limit keeps the group of the caller, thus a helper that asks on the terminal still reaches it.
-        const proc = Bun.spawn(["/bin/sh", "-c", command], { stdout: "pipe", stderr: "pipe", detached: timeoutMs !== undefined });
-        // The group id is the pid of the shell. Before Bun reports the exit, the shell is not reaped, thus the id names
-        // this group. After the reap, a child that stays in the group keeps the id, but a child that left the group (its
-        // own session) can hold the pipe of an empty group, whose id can then name a different process. Thus the end
-        // runs only before the exit. A run with no limit shares the group of the caller, thus only the shell gets it.
-        const end = (): void => {
-            if (proc.exitCode !== null || proc.signalCode !== null) return;
-            if (timeoutMs !== undefined) killGroup(proc.pid);
-            else proc.kill("SIGKILL");
-        };
-        // The reads start with the process, thus a full pipe cannot stop it. An output past its bound ends the command:
-        // no token is that large, and a child that outlives the shell can hold the other pipe open, thus the call ends at
-        // the overflow and waits for nothing else. Stderr is only a message, thus the read keeps its start and drops the
-        // rest up to its own bound: a closed stderr would fail a helper that succeeds.
-        const overflow = Promise.withResolvers<"stdout" | "stderr">();
-        // A read can end at its bound after the return, when its cancel was still open. The call ended the command before
-        // its return, thus such a read signals nothing.
-        const read = (stream: "stdout" | "stderr", maxBytes: number): Promise<StreamPrefix> =>
-            readPrefix(proc[stream], maxBytes, { keepBytes: COMMAND_OUTPUT_MAX_BYTES, signal: reads.signal }).then((out) => {
-                if (out.end === "bound" && !reads.signal.aborted) {
-                    end();
-                    overflow.resolve(stream);
-                }
-                return out;
+    const run = await runBounded(["/bin/sh", "-c", command], {
+        stdout: { maxBytes: COMMAND_OUTPUT_MAX_BYTES },
+        stderr: { maxBytes: COMMAND_STDERR_MAX_BYTES, keepBytes: COMMAND_OUTPUT_MAX_BYTES },
+        timeoutMs,
+    });
+    if (run.isErr()) return err({ type: "command_spawn_failed", command, cause: run.error.cause });
+    const ran = run.value;
+    switch (ran.kind) {
+        case "timeout":
+            return err({ type: "command_timed_out", command, timeoutMs: ran.limitMs });
+        case "overflow":
+            return err({
+                type: "command_output_too_large",
+                command,
+                stream: ran.stream,
+                maxBytes: ran.stream === "stdout" ? COMMAND_OUTPUT_MAX_BYTES : COMMAND_STDERR_MAX_BYTES,
             });
-        const run = Promise.race([
-            Promise.all([proc.exited, read("stdout", COMMAND_OUTPUT_MAX_BYTES), read("stderr", COMMAND_STDERR_MAX_BYTES)]),
-            overflow.promise,
-        ]);
-        let ended: [number, StreamPrefix, StreamPrefix] | "stdout" | "stderr";
-        if (timeoutMs === undefined) ended = await run;
-        else {
-            // The limit covers the reads too: a child that outlives the shell can hold a pipe open.
-            const limited = await withinDeadline(run, timeoutMs);
-            if (limited.kind === "timeout") {
-                end();
-                return err({ type: "command_timed_out", command, timeoutMs });
-            }
-            ended = limited.value;
+        case "exited":
+            if (ran.stdout.end === "fault") return err({ type: "command_spawn_failed", command, cause: ran.stdout.cause });
+            if (ran.code !== 0) return err({ type: "command_exit_nonzero", command, exitCode: ran.code, stderr: ran.stderr.text });
+            return ok(ran.stdout.text);
+        default: {
+            const exhaustive: never = ran;
+            throw new Error(`unhandled run: ${JSON.stringify(exhaustive)}`);
         }
-        if (ended === "stdout") return err({ type: "command_output_too_large", command, stream: ended, maxBytes: COMMAND_OUTPUT_MAX_BYTES });
-        if (ended === "stderr") return err({ type: "command_output_too_large", command, stream: ended, maxBytes: COMMAND_STDERR_MAX_BYTES });
-        const [exitCode, stdout, stderr] = ended;
-        if (stdout.end === "fault") return err({ type: "command_spawn_failed", command, cause: stdout.cause });
-        if (exitCode !== 0) return err({ type: "command_exit_nonzero", command, exitCode, stderr: stderr.text });
-        return ok(stdout.text);
-    } catch (cause) {
-        // A spawn throw (missing shell / bad exec) and a stream-read throw both mean "the command could not be run".
-        return err({ type: "command_spawn_failed", command, cause });
-    } finally {
-        reads.abort(new Error("the run of the credential command ended"));
     }
 }
 

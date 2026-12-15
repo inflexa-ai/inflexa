@@ -351,9 +351,12 @@ describe("createCredentialSource — the bound of the output of a command", () =
     ] as const;
 
     test.each(LIMITS)(
-        "scenario: a stdout past its bound fails the command — a helper command that prints on the stdout without end, %s, gives command_output_too_large for stdout, and the kill leaves no process of the command",
+        "scenario: a stdout past its bound fails the command — a helper command that prints on the stdout without end, %s, gives command_output_too_large for stdout, and the command exited at the return",
         async (_name, commandTimeoutMs) => {
-            const { loop: command, marker } = endlessLoop();
+            const dir = mkdtempSync(join(tmpdir(), "cred-overflow-"));
+            onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+            const { loop } = endlessLoop();
+            const command = `echo $$ > '${join(dir, "pid")}'; ${loop}`;
 
             const e = (
                 await createCredentialSource({ kind: "command", command, scheme: "bearer" }, { ...NO_STORE, commandTimeoutMs }).get()
@@ -361,8 +364,8 @@ describe("createCredentialSource — the bound of the output of a command", () =
 
             expect(e).toEqual({ type: "command_output_too_large", command, stream: "stdout", maxBytes: OUTPUT_BOUND });
             expect(credentialErrorMessage(e, "show")).toBe(`credential command printed more than 64 KiB to stdout (${command})`);
-            await until(() => processesOf(marker).length === 0);
-            expect(processesOf(marker)).toEqual([]);
+            // A process that ended and that its parent did not reap yet still answers the signal 0.
+            expect(() => process.kill(Number(readFileSync(join(dir, "pid"), "utf8")), 0)).toThrow("ESRCH");
         },
         10_000,
     );
