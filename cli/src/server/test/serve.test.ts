@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, onTestFinished, spyOn, test } from "bun:test";
 import type { Subprocess } from "bun";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,6 +12,7 @@ import { buildProgram } from "../../cli/index.ts";
 import { readServerDiscovery } from "../../client/api.ts";
 import { SERVE_AFTER_PID_FLAG, SERVE_AFTER_START_FLAG, SERVE_DETACHED_CHILD_FLAG } from "../../lib/child_flags.ts";
 import { fsPoolVar, serverChildEnv } from "../../lib/env.ts";
+import { __setCompiledBinaryForTest } from "../../lib/install_context.ts";
 import * as cliModule from "../../lib/cli.ts";
 import { ownProcessIdentity, processIdentity, processStartToken } from "../../lib/lock.ts";
 import { BROWSER_SESSION_LIMIT, createBrowserSessionStore, type BrowserSessionStore } from "../browser_session.ts";
@@ -35,6 +36,7 @@ import {
     type PredecessorWaitOpts,
 } from "../serve.ts";
 import { arrayContaining } from "../../test_support/matchers.ts";
+import { replaceProperty } from "../../test_support/replace_property.ts";
 import { present } from "../../lib/present.ts";
 import { parsedJson } from "../../test_support/json.ts";
 import { awaitOk } from "../../test_support/result.ts";
@@ -453,6 +455,14 @@ describe("spawnDetachedServer", () => {
             SERVE_AFTER_START_FLAG,
             "Mon Dec  7 08:00:00 2026",
         ]);
+    });
+
+    test("the successor of a Homebrew server runs the opt link of the formula, not the keg of its predecessor", () => {
+        __setCompiledBinaryForTest(true);
+        onTestFinished(() => __setCompiledBinaryForTest(null));
+        replaceProperty(process, "execPath", "/opt/homebrew/Cellar/inflexa/0.29.5/bin/inflexa");
+
+        expect(cmdFor({ pid: 4321, start: null })[0]).toBe("/opt/homebrew/opt/inflexa/bin/inflexa");
     });
 
     test("the successor of a predecessor with no start token gets `--after-pid` only", () => {

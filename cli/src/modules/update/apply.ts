@@ -1,10 +1,11 @@
-import { chmodSync, realpathSync, renameSync, rmSync } from "node:fs";
+import { chmodSync, linkSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { err, ok, Result, ResultAsync } from "neverthrow";
 
 import { downloadToFile, type DownloadError, type DownloadProgress, type FetchLike } from "../../lib/download.ts";
 import { splitWhitespace } from "../../lib/text.ts";
+import { resolvedPath } from "./channel.ts";
 import { RELEASE_REPO } from "./latest.ts";
 import { describeCause } from "../../lib/cause.ts";
 
@@ -23,8 +24,8 @@ const RELEASE_ASSETS: Readonly<Record<string, string>> = Object.freeze({
     "win32-x64": "inflexa-windows-x64.exe",
 });
 
-/** The suffix the old binary is moved to on Windows. See {@link swapBinary} for the reason it exists. */
-const RETIRED_SUFFIX = ".old";
+/** The suffix of the binary that ran before the last update. The macOS launcher puts it back when the new binary does not run. */
+const PREVIOUS_SUFFIX = ".prev";
 
 /** Why an update could not be installed. Each one names what a person must do next, so the command can say it. */
 export type ApplyError =
@@ -66,46 +67,74 @@ function parseSums(body: string): Map<string, string> {
     return sums;
 }
 
+/** The path of the binary that ran before the last update of `target`. */
+export function previousBinary(target: string): string {
+    return `${target}${PREVIOUS_SUFFIX}`;
+}
+
 /**
- * Put `staged` at `target`, and give back the path of a file that a later run must sweep.
+ * Put `staged` at `target`, and keep the old binary at {@link previousBinary}, which replaces the one of an earlier
+ * update.
  *
- * POSIX renames straight over the target. The running process keeps the old inode open, so the swap is
- * invisible to it and the next start gets the new binary.
+ * POSIX links the old binary to its new name, then renames straight over the target. Thus the target names a binary at
+ * each moment, and a binary of about 160 MB is never copied. The running process keeps the old inode open, so the swap
+ * is invisible to it and the next start gets the new binary.
  *
- * Windows refuses a write or a delete on a running executable, but it permits a RENAME of one. Thus the
- * old binary moves aside first, which frees the name for the new one. The moved file cannot be deleted
- * while this process runs, so its path rides back out for the sweep at the head of the next update. Go and
- * the Rust `self-replace` crate both do exactly this.
+ * Windows refuses a write or a delete on a running executable, but it permits a RENAME of one. Thus the old binary
+ * moves aside first, which frees the name for the new one. Go and the Rust `self-replace` crate both do exactly this.
  */
-function swapBinary(staged: string, target: string): Result<string | null, ApplyError> {
+function swapBinary(staged: string, target: string): Result<void, ApplyError> {
+    const previous = previousBinary(target);
     return Result.fromThrowable(
-        (): string | null => {
+        (): void => {
+            rmSync(previous, { force: true });
             if (process.platform !== "win32") {
+                linkSync(target, previous);
                 renameSync(staged, target);
-                return null;
+                return;
             }
-            const retired = `${target}${RETIRED_SUFFIX}`;
-            rmSync(retired, { force: true });
-            renameSync(target, retired);
-            renameSync(staged, target);
-            return retired;
+            renameSync(target, previous);
+            try {
+                renameSync(staged, target);
+            } catch (cause) {
+                // The name must not stay empty: the old binary goes back before the failure leaves.
+                renameSync(previous, target);
+                throw cause;
+            }
         },
         (cause): ApplyError => ({ type: "swap_failed", path: target, cause }),
     )();
 }
 
+/** Put the binary of {@link previousBinary} back at `target`: the new binary of the last swap did not run. */
+export function restorePrevious(target: string): Result<void, ApplyError> {
+    return Result.fromThrowable(
+        () => renameSync(previousBinary(target), target),
+        (cause): ApplyError => ({ type: "swap_failed", path: target, cause }),
+    )();
+}
+
+/** A release binary that was downloaded and verified beside the binary that it replaces, and is not in place yet. */
+export type StagedBinary = {
+    /** The verified download, executable. */
+    readonly staged: string;
+    /** The binary that it replaces, with its links resolved. */
+    readonly target: string;
+};
+
 /**
- * Download release `version` and put it in place of the running binary.
+ * Download release `version` beside the running binary and verify it, and change nothing else. {@link installStaged}
+ * puts it in place.
  *
  * ONLY for the `installer` channel — the caller owns that decision (see channel.ts), because
  * replacing a file that Homebrew or npm records would put their bookkeeping out of agreement with the
  * disk. Nothing here re-tests the channel, so nothing here can disagree with the caller about it.
  *
- * The bytes are compared against the release's own `SHA256SUMS` before the swap. https already covers the
- * transport, and the digest covers what the transport cannot: that this is the file the release workflow
- * built and attested. It is the same pair of guarantees `install.sh` gives.
+ * The bytes are compared against the release's own `SHA256SUMS`. https already covers the transport, and the digest
+ * covers what the transport cannot: that this is the file the release workflow built and attested. It is the same pair
+ * of guarantees `install.sh` gives.
  */
-export async function applyUpdate(version: string, options: ApplyOptions = {}): Promise<Result<void, ApplyError>> {
+export async function stageUpdate(version: string, options: ApplyOptions = {}): Promise<Result<StagedBinary, ApplyError>> {
     const doFetch = options.fetch ?? fetch;
     const platformKey = options.platformKey ?? `${process.platform}-${process.arch}`;
     const asset = releaseAsset(platformKey);
@@ -113,16 +142,7 @@ export async function applyUpdate(version: string, options: ApplyOptions = {}): 
 
     // Resolved through its links for the same reason the channel is (see channel.ts): a rename must land
     // on the real file, never on a link that points at it.
-    const target =
-        options.targetPath ??
-        Result.fromThrowable(
-            () => realpathSync(process.execPath),
-            () => undefined,
-        )().unwrapOr(process.execPath);
-
-    // Sweep what a previous Windows update left behind. Best effort by design: the file is only removable
-    // once the process that held it has exited, so a failure here means "not yet", never "broken".
-    rmSync(`${target}${RETIRED_SUFFIX}`, { force: true });
+    const target = options.targetPath ?? resolvedPath(process.execPath);
 
     const base = releaseBaseUrl(version);
     const manifest = await ResultAsync.fromPromise(
@@ -160,14 +180,20 @@ export async function applyUpdate(version: string, options: ApplyOptions = {}): 
         rmSync(staged, { force: true });
         return err(marked.error);
     }
+    return ok({ staged, target });
+}
 
-    return swapBinary(staged, target).match(
-        () => ok<undefined, ApplyError>(undefined),
-        (error) => {
-            rmSync(staged, { force: true });
-            return err<undefined, ApplyError>(error);
-        },
-    );
+/** Put a staged binary in place, and keep the old one at {@link previousBinary}. A failed swap drops the staged file. */
+export function installStaged(binary: StagedBinary): Result<void, ApplyError> {
+    return swapBinary(binary.staged, binary.target).orElse((error) => {
+        rmSync(binary.staged, { force: true });
+        return err(error);
+    });
+}
+
+/** Download release `version`, verify it, and put it in place of the running binary. See {@link stageUpdate}. */
+export async function applyUpdate(version: string, options: ApplyOptions = {}): Promise<Result<void, ApplyError>> {
+    return (await stageUpdate(version, options)).andThen(installStaged);
 }
 
 /** A one-line reason for `error`, for a person reading a terminal or a dialog. */
