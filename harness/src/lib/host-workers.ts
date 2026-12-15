@@ -29,6 +29,12 @@ import { errorMessageOf } from "./thrown.js";
 export const DECODE_WORKER_HEAP_MIB = 384;
 
 /**
+ * The wall-clock deadline of each decode task. The heap limit does not bound the CPU time of a decode, for example a
+ * zip entry whose index understates its size, and Bun does not enforce the heap limit.
+ */
+export const DECODE_DEADLINE_MS = 60_000;
+
+/**
  * The V8 old-generation limit of each script worker, and the memory of its VM. The worker holds the JSON of each
  * nested result and the printed output. The VM is wasm memory outside V8.
  */
@@ -61,7 +67,11 @@ export function hostWorkerBudget(memoryMib: number): HostWorkerBudget {
 }
 
 /** Why a heavy task gave no answer. */
-export type HostTaskFailure = { readonly kind: "out_of_memory" } | { readonly kind: "crashed"; readonly detail: string } | { readonly kind: "aborted" };
+export type HostTaskFailure =
+    | { readonly kind: "out_of_memory" }
+    | { readonly kind: "timed_out" }
+    | { readonly kind: "crashed"; readonly detail: string }
+    | { readonly kind: "aborted" };
 
 /** The worker data that marks a harness task, beside the worker data of the script VM. */
 export type HostTaskData = { readonly harnessTask: HostTask };
@@ -165,8 +175,13 @@ function isOutOfMemory(error: unknown): boolean {
     return WorkerOutOfMemorySchema.safeParse(error).success;
 }
 
-/** The options of one task: the buffers that move to the worker, the cancel, and the V8 old-generation limit. */
-export type HostTaskOptions = { readonly transfer?: readonly ArrayBuffer[]; readonly signal?: AbortSignal; readonly heapMib?: number };
+/** The options of one task: the buffers that move to the worker, the cancel, the V8 old-generation limit, and the deadline. */
+export type HostTaskOptions = {
+    readonly transfer?: readonly ArrayBuffer[];
+    readonly signal?: AbortSignal;
+    readonly heapMib?: number;
+    readonly deadlineMs?: number;
+};
 
 /** Run one task in a decode slot that the caller holds. */
 export type DecodeRun = <T extends HostTask>(task: T, options?: HostTaskOptions) => ResultAsync<HostTaskAnswer<T>, HostTaskFailure>;
@@ -176,8 +191,8 @@ type Outcome<T extends HostTask> = { ok: true; answer: HostTaskAnswer<T> } | { o
 /**
  * Run one task in a fresh decode worker with the V8 limit `heapMib`. `transfer` moves buffers to the worker with no
  * copy, thus the caller must not read them after the call. The answer is the value that the task gave. A task that
- * throws is `crashed`, a worker past its heap is `out_of_memory`, and `signal` ends the worker as `aborted`, also a
- * signal that aborted before the start.
+ * throws is `crashed`, a worker past its heap is `out_of_memory`, a worker past its deadline is `timed_out`, and
+ * `signal` ends the worker as `aborted`, also a signal that aborted before the start.
  */
 function runInWorker<T extends HostTask>(task: T, options: HostTaskOptions): Promise<Outcome<T>> {
     return new Promise((resolve) => {
@@ -198,15 +213,19 @@ function runInWorker<T extends HostTask>(task: T, options: HostTaskOptions): Pro
             return;
         }
         let settled = false;
+        const deadline = AbortSignal.timeout(options.deadlineMs ?? DECODE_DEADLINE_MS);
         const settle = (outcome: Outcome<T>): void => {
             if (settled) return;
             settled = true;
+            deadline.removeEventListener("abort", onDeadline);
             options.signal?.removeEventListener("abort", onAbort);
-            void worker.terminate();
-            resolve(outcome);
+            // The caller frees the slot when the task resolves, thus a worker past its deadline exits first.
+            void worker.terminate().finally(() => resolve(outcome));
         };
         const onAbort = (): void => settle({ ok: false, failure: { kind: "aborted" } });
+        const onDeadline = (): void => settle({ ok: false, failure: { kind: "timed_out" } });
         options.signal?.addEventListener("abort", onAbort, { once: true });
+        deadline.addEventListener("abort", onDeadline, { once: true });
         // The harness entry posts one reply, and `runDecodeTask` made its answer from this task, thus the reply
         // has the type of the answer of `T`.
         worker.on("message", (message: HostTaskReply<T>) => {
