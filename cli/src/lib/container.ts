@@ -13,10 +13,9 @@ import { z } from "zod";
 import type { ExecutorUser, SandboxExecutor } from "@inflexa-ai/harness";
 
 import { env } from "./env.ts";
-import { readPrefix } from "./bytes.ts";
+import { runBounded } from "./bounded_run.ts";
 import { messageOf } from "./cause.ts";
-import { killGroup } from "./process_group.ts";
-import { runAfter, withinDeadline } from "./timer.ts";
+import { withinDeadline } from "./timer.ts";
 
 /**
  * Ordered id list — single source of truth for the picker order, the
@@ -141,36 +140,29 @@ export async function capture(rt: ContainerRuntime, args: string[], opts: { read
  * `keepChildren`, the deadline ends only the command, because the command starts a process that must outlive it.
  */
 async function captureCommand(cmd: readonly string[], opts: { readonly timeoutMs?: number; readonly keepChildren?: boolean }): Promise<CaptureResult> {
-    const { timeoutMs } = opts;
-    // `podman compose` runs the compose provider as a child, which a kill of the client does not reach. Thus a client with
-    // a deadline, except with `keepChildren`, leads its own process group, and the deadline kills the group. Ctrl+C in the
-    // terminal does not reach that group: a CLI that exits leaves the client to its own end. Windows has no process group.
-    const grouped = timeoutMs !== undefined && opts.keepChildren !== true && process.platform !== "win32";
-    const proc = Bun.spawn({ cmd: [...cmd], stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: grouped });
-    const deadline = new AbortController();
-    const stop =
-        timeoutMs === undefined
-            ? () => {}
-            : runAfter(timeoutMs, () => {
-                  // After the exit of the client, the id of the group can name a different process. The abort then ends the reads.
-                  if (proc.exitCode === null && proc.signalCode === null) {
-                      if (grouped) killGroup(proc.pid);
-                      else proc.kill("SIGKILL");
-                  }
-                  deadline.abort();
-              });
-    const read = async (pipe: ReadableStream<Uint8Array>): Promise<string> => {
-        const out = await readPrefix(pipe, Infinity, { signal: deadline.signal });
-        // TODO(slop): neverthrow
-        if (out.end === "fault" && !deadline.signal.aborted) throw out.cause;
-        return out.text;
-    };
-    try {
-        const [stdout, stderr, code] = await Promise.all([read(proc.stdout), read(proc.stderr), proc.exited]);
-        if (!deadline.signal.aborted) return { code, stdout, stderr };
-        return { code: CAPTURE_TIMEOUT_CODE, stdout, stderr: `${stderr}${cmd.join(" ")} did not end within ${String(timeoutMs)} ms.\n` };
-    } finally {
-        stop();
+    const whole = { maxBytes: Infinity };
+    const run = await runBounded(cmd, { stdout: whole, stderr: whole, timeoutMs: opts.timeoutMs, keepChildren: opts.keepChildren });
+    // TODO(slop): neverthrow
+    if (run.isErr()) throw run.error.cause;
+    const ran = run.value;
+    switch (ran.kind) {
+        case "exited":
+            // TODO(slop): neverthrow
+            for (const out of [ran.stdout, ran.stderr]) if (out.end === "fault") throw out.cause;
+            return { code: ran.code, stdout: ran.stdout.text, stderr: ran.stderr.text };
+        case "timeout":
+            return {
+                code: CAPTURE_TIMEOUT_CODE,
+                stdout: ran.stdout.text,
+                stderr: `${ran.stderr.text}${cmd.join(" ")} did not end within ${String(ran.limitMs)} ms.\n`,
+            };
+        case "overflow":
+            // TODO(slop): neverthrow
+            throw new Error(`the ${ran.stream} of ${cmd.join(" ")} passed the bound of its read`);
+        default: {
+            const exhaustive: never = ran;
+            throw new Error(`unhandled run: ${JSON.stringify(exhaustive)}`);
+        }
     }
 }
 
