@@ -35,6 +35,8 @@ import { DATA_PROFILE_RUN_LITERAL } from "@inflexa-ai/harness/contracts/data-pro
 import { buildSetMenu } from "@inflexa-ai/harness/input-scan/menu.js";
 import { scanInputTree } from "@inflexa-ai/harness/input-scan/scan.js";
 import { detectSets } from "@inflexa-ai/harness/input-scan/detect-sets.js";
+import { readHeaders } from "@inflexa-ai/harness/input-scan/enrich.js";
+import { readoutTargets } from "@inflexa-ai/harness/input-scan/readout-budget.js";
 import { makeSession } from "@inflexa-ai/harness/providers/__fixtures__/session.js";
 import { composeProfilerSeed, createSubmitProfileTool } from "@inflexa-ai/harness/tasks/data-profile.js";
 import { createWorkspaceFilesystem } from "@inflexa-ai/harness/workspace/filesystem.js";
@@ -706,11 +708,12 @@ export async function openSandboxTrial(
         fileMetadata: profiler ? undefined : createFileMetadataCell(),
         toolOutputStore: options.toolOutputStore,
         step: {
-            // A step acquires its sandbox with `acquire_sandbox`, and the profiler gets its lease before its loop.
+            // Each agent acquires its sandbox with `acquire_sandbox`. A profile of the inputs of a case reads each header on
+            // the host, thus its body leases no sandbox either.
             lease: leaseOverClient(
                 { exec: real === undefined ? exec : (_ref, request) => real.exec(request) },
                 { sandboxId: "sb-eval", host: "127.0.0.1", port: 8765, backend: "docker" },
-                { held: profiler },
+                { held: false },
             ),
             workspaceRoot: root,
             analysisId: ANALYSIS_ID,
@@ -723,19 +726,23 @@ export async function openSandboxTrial(
     let agent = agentOrThrow(profiler ? await buildProfilerAgent(services, owned, deps) : await buildStepAgent(services, owned, deps, await evalStepSetup(owned, setup.agentId, deps.model)));
     let seed: string | undefined;
     if (profiler) {
-        // The profile body scans the inputs on the host before the agent starts, and it composes the seed from the
-        // menu of the scan. The header readout runs in the sandbox, thus a trial has no headers, as when it fails.
-        const scan = await scanInputTree({
-            session: makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS_ID } }),
-            fs: deps.workspaceFs,
-            root: "data/inputs",
-        });
+        // The profile body scans the inputs and reads their headers on the host before the agent starts, and it
+        // composes the seed from the menu of the scan. The body leases no sandbox, thus the seed names none.
+        const session = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS_ID } });
+        const scan = await scanInputTree({ session, fs: deps.workspaceFs, root: "data/inputs" });
         const detected = detectSets(scan.files);
-        const menu = buildSetMenu(detected, { truncated: scan.manifest.truncated });
+        const headers = await readHeaders({
+            targets: readoutTargets(detected),
+            session,
+            fs: deps.workspaceFs,
+            mountRoot: `/${ANALYSIS_ID}`,
+            emit: async () => {},
+        });
+        const menu = buildSetMenu(detected, { truncated: scan.manifest.truncated, headers });
         seed = composeProfilerSeed({
             analysisId: ANALYSIS_ID,
             workingDir: workingDirOf(setup),
-            resources: { cpu: 2, memoryGb: 8 },
+            resources: undefined,
             maxRequests: agent.maxIterations,
             menu,
             absorb: { kind: "none" },
