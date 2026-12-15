@@ -66,12 +66,14 @@ export function installedBundle(version: string, opts: Pick<BundleOpts, "guiDir"
  * Download the archive of `offer`, compare its SHA-256 with the offer, and extract it to `<guiDir>/<version>/`. The
  * archive and the extract go to staging paths in `guiDir` first, and a rename on one file system puts the folder in
  * place. Thus a failure at any step leaves no bundle at the final path. After the install, each other entry of
- * `guiDir` goes: the server serves one bundle, and the folder stays bounded. `onProgress` gets the events of the download.
+ * `guiDir` goes but the versions of `keep`: an update keeps the bundle that the server serves, because an open tab
+ * still reads its files. Thus the folder stays bounded. `onProgress` gets the events of the download.
  */
 export async function installBundle(
     offer: BundleOffer,
     opts: BundleOpts = DEFAULT_BUNDLE_OPTS,
     onProgress?: (event: DownloadProgress) => void,
+    keep: readonly string[] = [],
 ): Promise<Result<string, BundleError>> {
     // A presigned URL of the bundle bucket is always `https:`, and it carries its signature, which clear text would show on the wire.
     if (!isReleaseTag(offer.version) || offer.sha256.length !== 64 || !consistsOf(offer.sha256, HEX_LOWERCASE) || !isHttpsUrl(offer.url)) {
@@ -102,7 +104,7 @@ export async function installBundle(
         );
     await cleanup();
     if (installed.isErr()) return err(installed.error);
-    await removeOthers(opts.guiDir, offer.version);
+    await removeOthers(opts.guiDir, [offer.version, ...keep]);
     return ok(finalPath);
 }
 
@@ -197,10 +199,10 @@ function extract(archivePath: string, stagePath: string): ResultAsync<void, Bund
     ).andThen((result) => result);
 }
 
-/** Remove each entry of `guiDir` but `keep`. A failure stays in the folder, and the next install tries again. */
-async function removeOthers(guiDir: string, keep: string): Promise<void> {
+/** Remove each entry of `guiDir` but those of `keep`. A failure stays in the folder, and the next install tries again. */
+async function removeOthers(guiDir: string, keep: readonly string[]): Promise<void> {
     const entries = await readdir(guiDir).catch((): string[] => []);
     await Promise.all(
-        entries.filter((entry) => entry !== keep).map((entry) => rm(join(guiDir, entry), { recursive: true, force: true }).catch(() => undefined)),
+        entries.filter((entry) => !keep.includes(entry)).map((entry) => rm(join(guiDir, entry), { recursive: true, force: true }).catch(() => undefined)),
     );
 }

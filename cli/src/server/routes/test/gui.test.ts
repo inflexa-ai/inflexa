@@ -4,9 +4,10 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { Hono } from "hono";
 import { z } from "zod";
 
-import type { LicenseGateOpts } from "../../../modules/license/gate.ts";
+import type { LicenseGate, LicenseGateOpts } from "../../../modules/license/gate.ts";
 import { signIn as signInBrowser } from "../../../test_support/browser_session.ts";
 import {
     bundleNexus,
@@ -23,7 +24,8 @@ import {
 import { jsonBody } from "../../../test_support/response_body.ts";
 import { idleAppDeps } from "../../../test_support/server.ts";
 import { buildApp } from "../../app.ts";
-import { FAVICON_PNG } from "../gui.ts";
+import { FAVICON_PNG, guiRoutes } from "../gui.ts";
+import type { ServerEnv } from "../../http.ts";
 
 const TOKEN = "a".repeat(64);
 const AUTH = { Authorization: `Bearer ${TOKEN}` };
@@ -639,6 +641,50 @@ describe("the icon at /favicon.ico", () => {
         const ic12 = entries.get("ic12");
         expect(ic12).toBeDefined();
         expect(FAVICON_PNG.equals(ic12 ?? Buffer.alloc(0))).toBe(true);
+    });
+});
+
+describe("the hashed assets of the previous bundle", () => {
+    /** The gui routes over a gate that serves `v0.4.1` after an update in this process from `v0.4.0`. */
+    async function updatedApp(): Promise<Hono<ServerEnv>> {
+        const previousRoot = join(base, "gui", "v0.4.0");
+        const root = join(base, "gui", "v0.4.1");
+        await new Bun.Archive({ ...BUNDLE, "assets/route-old1.js": "old route", "manifest-old.json": "old manifest" }).extract(previousRoot);
+        await new Bun.Archive({ ...BUNDLE, "index.html": "<!doctype html><title>new</title>", "assets/route-new2.js": "new route" }).extract(root);
+        symlinkSync(join(outside, "secret.txt"), join(previousRoot, "assets", "leak-0000.js"));
+        const gate: Pick<LicenseGate, "state" | "activate"> = {
+            state: () => ({ state: "ready", version: "v0.4.1", root, previousRoot }),
+            activate: () => Promise.resolve(),
+        };
+        return new Hono<ServerEnv>().route("/gui/", guiRoutes(gate));
+    }
+
+    test("an open tab of the previous bundle gets its hashed asset with the immutable cache rule", async () => {
+        const app = await updatedApp();
+        const response = await app.request("/gui/assets/route-old1.js");
+        expect(response.status).toBe(200);
+        expect(await response.text()).toBe("old route");
+        expect(response.headers.get("Cache-Control")).toBe("public, max-age=31536000, immutable");
+    });
+
+    test("the served bundle wins, and its page is the page of the new bundle", async () => {
+        const app = await updatedApp();
+        expect(await (await app.request("/gui/assets/route-new2.js")).text()).toBe("new route");
+        expect(await (await app.request("/gui/")).text()).toBe("<!doctype html><title>new</title>");
+    });
+
+    test("a file of the previous bundle outside assets/ gives the page of the new bundle", async () => {
+        const app = await updatedApp();
+        const response = await app.request("/gui/manifest-old.json");
+        expect(response.status).toBe(200);
+        expect(await response.text()).toBe("<!doctype html><title>new</title>");
+    });
+
+    test("an asset of no bundle, and a link of the previous bundle that leaves it, answer 404", async () => {
+        const app = await updatedApp();
+        for (const path of ["/gui/assets/none-0000.js", "/gui/assets/leak-0000.js"]) {
+            expect({ path, status: (await app.request(path)).status }).toEqual({ path, status: 404 });
+        }
     });
 });
 

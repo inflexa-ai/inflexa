@@ -388,3 +388,21 @@ describe("the setup of a call", () => {
         expect(http.requests).toEqual([]);
     });
 });
+
+describe("the bundle version of a licensed answer", () => {
+    async function answerFor(body: unknown): Promise<unknown> {
+        return awaitOk(checkLicense(TOKEN, opts(fakeHttp(() => json(body)))));
+    }
+
+    test("a licensed answer gives the latest bundle that Nexus names", async () => {
+        expect(await answerFor({ licensed: true, bundleVersion: "v0.4.1" })).toEqual({ kind: "licensed", bundleVersion: "v0.4.1" });
+    });
+
+    test("an answer of an older Nexus stays licensed and names no bundle", async () => {
+        expect(await answerFor({ licensed: true })).toStrictEqual({ kind: "licensed", source: undefined });
+    });
+
+    test.each([[42], [""], [null]])("a bundle version %p that is not a version string is dropped, not the license", async (value) => {
+        expect(await answerFor({ licensed: true, bundleVersion: value })).toStrictEqual({ kind: "licensed", source: undefined });
+    });
+});
