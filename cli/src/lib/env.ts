@@ -66,7 +66,8 @@ const anthropicAuthTokenVar = "ANTHROPIC_AUTH_TOKEN";
 // The two variables that silence the new-release notice. `CI` is the ecosystem's own signal and every
 // major runner sets it; a build log is nobody's terminal, so a notice there is pure noise. Read here (the
 // sole `process.env` reader) — see {@link updateNoticeSuppressed}.
-const noUpdateNoticeVar = "INFLEXA_NO_UPDATE_NOTIFIER";
+/** The variable that silences the new-release notice. A child that the server runs for its own read sets it. */
+export const noUpdateNoticeVar = "INFLEXA_NO_UPDATE_NOTIFIER";
 const browserVar = "INFLEXA_BROWSER";
 const ciVar = "CI";
 // The discovery file of a local server that a different owner starts, for example a test server on a free

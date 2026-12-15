@@ -23,7 +23,7 @@ import {
 } from "../../../test_support/license.ts";
 import { jsonBody } from "../../../test_support/response_body.ts";
 import { idleAppDeps } from "../../../test_support/server.ts";
-import { buildApp } from "../../app.ts";
+import { buildApp, DEFAULT_APP_OPTS } from "../../app.ts";
 import { FAVICON_PNG, guiRoutes } from "../gui.ts";
 import type { ServerEnv } from "../../http.ts";
 
@@ -70,6 +70,7 @@ afterEach(() => {
 
 function appWith(license: Partial<LicenseGateOpts> & { http: FakeHttp }): ReturnType<typeof buildApp> {
     return buildApp(idleAppDeps(TOKEN), {
+        ...DEFAULT_APP_OPTS,
         license: { ...testGateOpts({ http: license.http, guiDir: join(base, "gui") }), ...license },
     });
 }

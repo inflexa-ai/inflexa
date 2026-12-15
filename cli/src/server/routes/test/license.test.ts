@@ -30,7 +30,7 @@ import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
 import { awaitOk } from "../../../test_support/result.ts";
 import { idleAppDeps } from "../../../test_support/server.ts";
 import { createBrowserSessionStore, SIGN_IN_AGAIN_MESSAGE } from "../../browser_session.ts";
-import { buildApp } from "../../app.ts";
+import { buildApp, DEFAULT_APP_OPTS } from "../../app.ts";
 import { fakeFetch } from "../../../test_support/fake_fetch.ts";
 import { replaceProperty } from "../../../test_support/replace_property.ts";
 import { DEFAULT_LICENSE_GATE_OPTS, licenseRoutes } from "../license.ts";
@@ -60,6 +60,7 @@ afterEach(() => {
 
 function appWith(license: Partial<LicenseGateOpts> & { http: FakeHttp }): ReturnType<typeof buildApp> {
     return buildApp(idleAppDeps(TOKEN, { sessions: createBrowserSessionStore(() => START) }), {
+        ...DEFAULT_APP_OPTS,
         license: { ...testGateOpts({ http: license.http, guiDir: join(base, "gui"), now: () => START }), ...license },
     });
 }
