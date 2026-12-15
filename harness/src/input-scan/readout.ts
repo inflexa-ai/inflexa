@@ -340,7 +340,7 @@ function parseJson(text: string): unknown {
     }
 }
 
-function joinKeys(keys: readonly string[]): string {
+export function joinKeys(keys: readonly string[]): string {
     return clip(
         keys
             .slice(0, MAX_COLUMNS_REPORTED)

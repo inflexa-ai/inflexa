@@ -230,7 +230,11 @@ export function createWorkspaceFilesystem(deps: WorkspaceFilesystemDeps): Worksp
                             "workspace.readBytes",
                             async () => {
                                 try {
-                                    const want = Math.max(0, Math.min(length, localStat.size));
+                                    // The path stat came before the open, thus the open file is checked again: a FIFO
+                                    // swapped in between would hold the read.
+                                    const opened = await fh.stat();
+                                    if (!opened.isFile()) return { kind: "not_found" };
+                                    const want = Math.max(0, Math.min(length, opened.size));
                                     const buf = Buffer.alloc(want);
                                     const { bytesRead } = want > 0 ? await fh.read(buf, 0, want, 0) : { bytesRead: 0 };
                                     return { kind: "ok", bytes: buf.subarray(0, bytesRead) };
@@ -358,7 +362,8 @@ function collectEntries(dir: string, dirents: readonly { name: string; isDirecto
  * exposes no `openat2`); the upstream realpath check still rejects the
  * persistent case of that.
  */
-const READ_NO_FOLLOW = fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW;
+// O_NONBLOCK: the open of a FIFO returns at once, and the check of the open file refuses it. A regular file reads the same.
+const READ_NO_FOLLOW = fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK;
 
 type OpenedFile = { readonly kind: "ok"; readonly fh: FileHandle } | { readonly kind: "out_of_scope" };
 

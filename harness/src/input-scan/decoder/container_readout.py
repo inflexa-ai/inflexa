@@ -1,10 +1,9 @@
-"""Header readouts a bounded file prefix cannot produce.
+"""Header readouts that only a parser of the whole container can produce.
 
-Parquet keeps its schema in a footer, the HDF5 families spread object structure
-across the file, and PDF and DOCX both index their contents from a trailer.
-Reading any of them means parsing the whole container, which is the exposure the
-sandbox exists to contain; every other readout the input scan needs is
-prefix-sufficient and runs in the harness process.
+The HDF5 families spread object structure across the file, and a PDF stream can
+decompress to far more memory than the file holds. Parsing either is the exposure
+the sandbox exists to contain. Every other readout the input scan needs reads a
+bounded prefix or document, and runs in the harness process.
 
 Reads one path per argument and writes one JSON object per line to stdout:
 ``{"path": ..., "fields": {...}}``, plus an ``"unavailable"`` key when the
@@ -15,14 +14,10 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import sys
-import zipfile
 
-PARQUET_MAGIC = b"PAR1"
 HDF5_MAGIC = b"\x89HDF\r\n\x1a\n"
 
-PARQUET_SUFFIXES = (".parquet", ".pq")
 HDF5_SUFFIXES = (".h5", ".hdf5", ".h5ad", ".loom")
 
 MAX_FIELD_CHARS = 200
@@ -31,7 +26,9 @@ MAX_NAMES_REPORTED = 12
 MAX_ROOT_KEYS = 20
 MAX_REASON_CHARS = 80
 
-# A trailer-indexed document is read whole; past this it is not read at all.
+PDF_MAGIC = b"%PDF-"
+
+# A PDF is read whole; past this it is not read at all.
 DOCUMENT_BYTE_CAP = 33_554_432
 
 HDF5_PROBES = ("X", "obs", "var", "matrix", "layers")
@@ -47,25 +44,6 @@ def reason(exc: BaseException) -> str:
 
 def join_names(names: list) -> str:
     return clip(", ".join(str(name)[:MAX_NAME_CHARS] for name in names[:MAX_NAMES_REPORTED]))
-
-
-def parquet_fields(path: str) -> dict:
-    try:
-        import pyarrow.parquet as pq
-    except ImportError:
-        return {"unavailable": "pyarrow is not installed in this sandbox"}
-    try:
-        handle = pq.ParquetFile(path)
-        schema = handle.schema_arrow
-        return {
-            "columnCount": len(schema.names),
-            "columns": join_names(list(schema.names)),
-            "columnTypes": join_names([field.type for field in schema]),
-            "rowCount": handle.metadata.num_rows,
-            "rowGroups": handle.metadata.num_row_groups,
-        }
-    except Exception as exc:
-        return {"unavailable": "parquet read failed: " + clip(str(exc), MAX_REASON_CHARS)}
 
 
 def hdf5_fields(path: str) -> dict:
@@ -101,35 +79,13 @@ def pdf_fields(path: str) -> dict:
         return {"unavailable": "pdf read failed: " + clip(str(exc), MAX_REASON_CHARS)}
 
 
-def docx_fields(path: str) -> dict:
-    if os.path.getsize(path) > DOCUMENT_BYTE_CAP:
-        return {"unavailable": "document larger than the readout's byte cap"}
-    try:
-        with zipfile.ZipFile(path) as archive:
-            names = archive.namelist()
-            fields = {"parts": len(names)}
-            if "docProps/app.xml" in names:
-                properties = archive.read("docProps/app.xml").decode("utf8", "replace")
-                for tag in ("Pages", "Words"):
-                    match = re.search(f"<{tag}>(\\d+)</{tag}>", properties)
-                    if match:
-                        fields[tag.lower()] = int(match.group(1))
-            return fields
-    except Exception as exc:
-        return {"unavailable": "docx read failed: " + clip(str(exc), MAX_REASON_CHARS)}
-
-
 def reader_for(path: str, magic: bytes):
     """The reader a path belongs to, by extension first and container magic second."""
     lowered = path.lower()
-    if lowered.endswith(PARQUET_SUFFIXES) or magic.startswith(PARQUET_MAGIC):
-        return parquet_fields
     if lowered.endswith(HDF5_SUFFIXES) or magic.startswith(HDF5_MAGIC):
         return hdf5_fields
-    if lowered.endswith(".pdf"):
+    if lowered.endswith(".pdf") or magic.startswith(PDF_MAGIC):
         return pdf_fields
-    if lowered.endswith(".docx"):
-        return docx_fields
     return None
 
 
