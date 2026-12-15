@@ -32,20 +32,25 @@ const choiceBody = z.object({ model: z.string().nullable(), effort: z.enum(AGENT
  * A server in `setup_required` with only `models` missing. It saves each choice of `PUT /api/v1/agents/:role`, and it is
  * `ready` when each agent has one.
  */
-function modelsStepServer() {
-    const saved: Record<AgentName, PutAgentRequest | null> = { conversation: null, sandbox: null };
+function modelsStepServer(mode: "cliproxy" | "direct" = "cliproxy") {
+    const auto = mode === "cliproxy";
+    const saved: Record<AgentName, PutAgentRequest | null> = {
+        conversation: null,
+        sandbox: auto ? null : { model: "claude-opus-5-5", effort: "medium" },
+        observer: null,
+    };
     const state = (): ServerState => {
         const identity = { version: "0.0.0-test", apiVersion: API_VERSION, startedAt: "2026-12-10T08:00:00.000Z", stopping: null };
         return saved.conversation !== null && saved.sandbox !== null
-            ? { ...identity, phase: "ready", connection: { provider: "anthropic", mode: "cliproxy", model: "claude-opus-5-5" } }
+            ? { ...identity, phase: "ready", connection: { provider: "anthropic", mode, model: "claude-opus-5-5" } }
             : { ...identity, phase: "setup_required", missing: ["models"], postgresJob: null, setupBusy: false };
     };
     const agents = (): AgentList => ({
         agents: [
-            { role: "conversation", saved: saved.conversation, effort: "high", current: null, pending: null },
-            { role: "sandbox", saved: saved.sandbox, effort: "medium", current: null, pending: null },
+            { role: "conversation", saved: saved.conversation, effort: "high", current: null, pending: null, auto },
+            { role: "sandbox", saved: saved.sandbox, effort: "medium", current: null, pending: null, auto },
         ],
-        auto: true,
+        auto,
     });
     const models: ModelList = {
         models: [
@@ -75,27 +80,43 @@ function modelsStepServer() {
     });
 }
 
+type ModelsStep = {
+    readonly setup: Awaited<ReturnType<typeof testRender>>;
+    readonly shows: (text: string) => Promise<void>;
+    readonly frame: () => string;
+};
+
+/** Render the app against `server` in the models step, run `body`, and restore the client. */
+async function withModelsStep(server: ReturnType<typeof modelsStepServer>, body: (step: ModelsStep) => Promise<void>): Promise<void> {
+    const discover = spyOn(DEFAULT_CLIENT_OPTS, "discover").mockImplementation(() => server.opts.discover());
+    const fetch = spyOn(DEFAULT_CLIENT_OPTS, "fetch").mockImplementation((url, init) => server.opts.fetch(url, init));
+    const setup = await testRender(() => <App workingDir={dir()} analysis={analysis} />, { width: 100, height: 30 });
+    let frame = "";
+    const shows = async (text: string): Promise<void> => {
+        for (let i = 0; i < 100 && !frame.includes(text); i++) {
+            await Promise.sleep(20);
+            await setup.renderOnce();
+            frame = setup.captureCharFrame();
+        }
+        expect(frame).toContain(text);
+    };
+    try {
+        __setBootStateForTest({ phase: "setup", missing: ["models"], job: null });
+        await body({ setup, shows, frame: () => frame });
+    } finally {
+        setup.renderer.destroy();
+        fetch.mockRestore();
+        discover.mockRestore();
+    }
+}
+
 describe("App offers the models step of the setup", () => {
     test("scenario: the models step asks for each agent — Auto for the chat agent, a listed model for the sandbox agent, then the boot", async () => {
         const server = modelsStepServer();
-        const discover = spyOn(DEFAULT_CLIENT_OPTS, "discover").mockImplementation(() => server.opts.discover());
-        const fetch = spyOn(DEFAULT_CLIENT_OPTS, "fetch").mockImplementation((url, init) => server.opts.fetch(url, init));
-        const setup = await testRender(() => <App workingDir={dir()} analysis={analysis} />, { width: 100, height: 30 });
-        let frame = "";
-        const shows = async (text: string): Promise<void> => {
-            for (let i = 0; i < 100 && !frame.includes(text); i++) {
-                await Promise.sleep(20);
-                await setup.renderOnce();
-                frame = setup.captureCharFrame();
-            }
-            expect(frame).toContain(text);
-        };
-        try {
-            __setBootStateForTest({ phase: "setup", missing: ["models"], job: null });
-
+        await withModelsStep(server, async ({ setup, shows, frame }) => {
             await shows("Select the chat model");
-            expect(frame).toContain("Auto");
-            expect(frame).toContain("claude-opus-5-5");
+            expect(frame()).toContain("Auto");
+            expect(frame()).toContain("claude-opus-5-5");
             setup.mockInput.pressEnter();
 
             await shows("Select the sandbox model");
@@ -111,10 +132,21 @@ describe("App offers the models step of the setup", () => {
             ]);
             // The server starts the boot after the last choice, thus the chat asks for none.
             expect(server.requests.filter((req) => req.path === "/api/v1/server/boot")).toEqual([]);
-        } finally {
-            setup.renderer.destroy();
-            fetch.mockRestore();
-            discover.mockRestore();
-        }
+        });
+    });
+
+    test("scenario: a direct connection — the step offers no Auto row, and a listed model saves", async () => {
+        const server = modelsStepServer("direct");
+        await withModelsStep(server, async ({ setup, shows, frame }) => {
+            await shows("Select the chat model");
+            await shows("claude-opus-5-5");
+            expect(frame()).not.toContain("Auto");
+            setup.mockInput.pressEnter();
+            for (let i = 0; i < 100 && bootState().phase !== "ready"; i++) await Promise.sleep(20);
+
+            expect(server.requests.filter((req) => req.method === "PUT")).toEqual([
+                { method: "PUT", path: "/api/v1/agents/conversation", body: { model: "claude-opus-5-5", effort: "high" } },
+            ]);
+        });
     });
 });

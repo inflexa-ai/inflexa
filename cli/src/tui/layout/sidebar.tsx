@@ -1138,6 +1138,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                         <ConnectionLine />
                         <AgentModelLine label="chat" agent="conversation" />
                         <AgentModelLine label="sandbox" agent="sandbox" />
+                        <AgentModelLine label="observer" agent="observer" />
                     </Show>
                 </Section>
             </ScrollPane>

@@ -3,7 +3,7 @@ import type { ContainerRuntimeId } from "../lib/container.ts";
 import type { SandboxImageReadiness, StoreContentState } from "./runs.ts";
 
 /** One agent role of the runtime. The same closed set as `models.agents` of the config. */
-export type AgentName = "conversation" | "sandbox";
+export type AgentName = "conversation" | "sandbox" | "observer";
 
 /** A reasoning effort an agent can run at: one rung of `AGENT_EFFORTS`. */
 export type AgentEffort = (typeof AGENT_EFFORTS)[number];
@@ -15,8 +15,9 @@ export type AgentSelection = {
 };
 
 /**
- * The saved model choice of one agent. `model: null` is Auto: the agent runs the model that the proxy elects. Only a
- * cliproxy connection has Auto ({@link AgentList.auto}).
+ * The saved model choice of one agent. `model: null` is Auto: a chat agent runs the model that the proxy elects, and the
+ * observer runs the small model of the provider, else the chat model. Only an agent whose {@link AgentView.auto} is true
+ * takes Auto.
  */
 export type SavedModel = { model: string | null };
 
@@ -31,6 +32,8 @@ export type AgentView = {
     current: AgentSelection | null;
     /** A saved selection that waits for the agent work in flight to settle, or `null`. */
     pending: AgentSelection | null;
+    /** True when the agent can take Auto: the connection is the proxy. */
+    auto: boolean;
 };
 
 /** The body of `GET /api/v1/agents`, in the order of the agent set. */

@@ -14,7 +14,7 @@ import type { ServerBoot } from "../../server/boot.ts";
 import { loadSetupAnswers, type SetupAnswerFlags, type SetupAnswers, type SetupAnswersContext } from "../../modules/infra/setup_answers.ts";
 import { present } from "../../lib/present.ts";
 
-// THE PIN: the registry hands `setup` a 23-field `flags` literal, one field per Batch-mode option. That
+// THE PIN: the registry hands `setup` a `flags` literal, one field per Batch-mode option. That
 // literal is pure re-spelling — commander's camelCased option name → the same name on `SetupAnswerFlags` —
 // which is exactly why it can rot without anyone noticing: an option added to the command declaration but
 // forgotten in the literal parses, shows up in `--help`, and is then dropped on the floor. Neither
@@ -106,6 +106,8 @@ const DIRECT_ARGV = [
     "openai-compatible",
     "--model",
     "d-1",
+    "--observer-model",
+    "d-small",
 ] as const;
 
 const COMMAND_AUTH_ARGV = ["--auth-command", "/opt/mint-token", "--auth-scheme", "bearer", "--auth-format", "exec-credential"] as const;
@@ -176,6 +178,7 @@ describe("setup registry — every declared batch option reaches the answers lay
                 baseURL: "https://gw.corp/v1",
                 protocol: "openai-compatible",
                 model: "d-1",
+                observerModel: "d-small",
                 auth: { kind: "command", command: "/opt/mint-token", scheme: "bearer", format: "exec-credential" },
             },
             postgres: { user: "alice", password: "s3cret", port: 6000, database: "atlas", host: "db.internal" },

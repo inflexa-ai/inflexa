@@ -327,7 +327,7 @@ export function describeBootError(e: HarnessBootError): string {
         case "model_required":
             return [
                 `A direct model connection needs an explicit model for the ${e.agents.join(" and ")} agent${e.agents.length > 1 ? "s" : ""} — there is no proxy \`/models\` to auto-resolve one from.`,
-                "Set `harness.model` in config.json (applies to all model roles), or `models.agents.<role>` per role, to the model id your endpoint serves.",
+                "Set `harness.model` in config.json (applies to the chat and sandbox roles, and to an observer that follows the chat model), or `models.agents.<role>` per role, to the model id your endpoint serves.",
             ].join("\n");
         case "sandbox_engine_unresolved":
             // The message was built at resolution time against the pinned runtime AND
@@ -961,9 +961,12 @@ async function bootHarnessRuntimeOnce(
     if (conversationResolved.isErr()) return err(conversationResolved.error);
     const sandboxResolved = await resolveAgentModel("sandbox");
     if (sandboxResolved.isErr()) return err(sandboxResolved.error);
+    const observerResolved = await resolveAgentModel("observer");
+    if (observerResolved.isErr()) return err(observerResolved.error);
     const conversationModel = conversationResolved.value;
     const sandboxModel = sandboxResolved.value;
-    // Only a chat thread compacts, thus only the window of the chat model caps a budget. A model switch probes in the
+    const observerModel = observerResolved.value;
+    // Only a chat thread compacts, thus only the window of the chat model caps the hard cap. A model switch probes in the
     // agents route, before the rebuild of the provider.
     await seams.probeContextWindow(conversationModel);
 
@@ -1111,14 +1114,17 @@ async function bootHarnessRuntimeOnce(
             effort: efforts.conversation,
         };
         const sandboxSelection: AgentSelection = { model: sandboxModel, effort: efforts.sandbox };
+        const observerSelection: AgentSelection = { model: observerModel, effort: efforts.observer };
         const conversationInner = innerFor(conversationSelection);
         const sandboxInner = innerFor(sandboxSelection);
+        const observerInner = innerFor(observerSelection);
         // Each agent gets its OWN swappable handle even when the inners coincide, so a later switch of one
         // agent re-points only that agent. The handle is the stable reference every
         // consumer captures — the run-engine deps bundles, the conversation agent's sub-agents, and the
         // chat-turn deps — so swapping its inner at the idle transition reaches them all at once.
         const conversationProvider = createSwappableProvider(conversationInner);
         const sandboxProvider = createSwappableProvider(sandboxInner);
+        const observerProvider = createSwappableProvider(observerInner);
         const conversationBackend: AgentBackend = {
             provider: conversationProvider,
             model: conversationModel,
@@ -1330,6 +1336,7 @@ async function bootHarnessRuntimeOnce(
             // that failed reports nothing at all.
             logger,
             provider: conversationProvider,
+            observer: { provider: observerProvider, model: observerModel },
             pool,
             embedding,
             workspaceFs,
@@ -1432,6 +1439,7 @@ async function bootHarnessRuntimeOnce(
                 swappable: {
                     conversation: conversationProvider,
                     sandbox: sandboxProvider,
+                    observer: observerProvider,
                 },
                 rebuildProvider: buildProvider,
                 swapSandboxEmitters,
@@ -1439,6 +1447,7 @@ async function bootHarnessRuntimeOnce(
                 initialSelections: {
                     conversation: conversationSelection,
                     sandbox: sandboxSelection,
+                    observer: observerSelection,
                 },
             });
             seams.registerNotificationSweep({ pool: composition.pool, logger });

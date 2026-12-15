@@ -521,7 +521,7 @@ export async function validateModelSelection(modelId: string, seams: ValidateSel
 }
 
 // Context-window probe for the chat model. The conversation agent sends a fixed prefix of about 35k tokens and
-// compacts only past 200k (harness `CONVERSATION_COMPACTION`), thus a smaller window overflows silently: the
+// compacts at a hard cap of 180k (harness `CONVERSATION_COMPACTION`), thus a smaller window overflows silently: the
 // endpoint truncates the prompt and the model answers without its tools. No route that every endpoint shares
 // reports a window, so the probe asks Ollama's own `/api/show`, the backend where small windows occur.
 

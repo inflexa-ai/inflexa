@@ -204,6 +204,10 @@ describe("model picker rows", () => {
         expect(modelPickerItems(listed(["m"]), "m").map((i) => i.value)).toEqual(["m", "__manual__"]);
     });
 
+    test("Auto of the observer says that it runs the small model of the provider, else the chat model", () => {
+        expect(present(modelPickerItems(listed(["m"]), "m", undefined, true, "observer")[0]).hint).toBe("the small model of the provider, else the chat model");
+    });
+
     test("the effort hint joins the current mark on the row it names", () => {
         const items = modelPickerItems(listed(["claude-opus-4-8", "claude-sonnet-4-5"]), "claude-sonnet-4-5", (m) =>
             m.id === "claude-sonnet-4-5" ? "high" : undefined,

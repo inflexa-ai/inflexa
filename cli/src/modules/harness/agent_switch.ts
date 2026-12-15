@@ -353,9 +353,9 @@ export function requestAgentModelChange(agent: AgentName, selection: AgentSelect
  * palette/status are boot-gated, so callers see real values).
  */
 export function currentAgentModels(): Record<AgentName, string> {
-    if (!active) return { conversation: "", sandbox: "" };
-    const { conversation, sandbox } = active.current;
-    return { conversation: conversation.model, sandbox: sandbox.model };
+    if (!active) return { conversation: "", sandbox: "", observer: "" };
+    const { conversation, sandbox, observer } = active.current;
+    return { conversation: conversation.model, sandbox: sandbox.model, observer: observer.model };
 }
 
 /** The connection that the live runtime booted on, or `null` before a runtime installs. The config can already name a different one. */
@@ -366,8 +366,8 @@ export function liveModelConnection(): ResolvedModelConnection | null {
 /** The effort each agent is CURRENTLY running, or `null` before a runtime installs. */
 export function currentAgentEfforts(): Record<AgentName, AgentEffort> | null {
     if (!active) return null;
-    const { conversation, sandbox } = active.current;
-    return { conversation: conversation.effort, sandbox: sandbox.effort };
+    const { conversation, sandbox, observer } = active.current;
+    return { conversation: conversation.effort, sandbox: sandbox.effort, observer: observer.effort };
 }
 
 /**

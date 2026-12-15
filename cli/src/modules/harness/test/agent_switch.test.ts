@@ -65,12 +65,13 @@ function sel(model: string, effort: AgentEffort = "medium"): AgentSelection {
 // that holder's stable emitter at call time — so an event emitted before a swap carries the old name and
 // one after carries the new, exactly as an in-flight run's steps vs. a post-swap run's steps would.
 function setup(
-    models: { conversation: string; sandbox: string } = {
+    models: { conversation: string; sandbox: string; observer: string } = {
         conversation: "claude-conv",
         sandbox: "claude-sand",
+        observer: "claude-small",
     },
 ): {
-    swappable: Record<"conversation" | "sandbox", SwappableChatProvider>;
+    swappable: Record<"conversation" | "sandbox" | "observer", SwappableChatProvider>;
     rebuildCount: () => number;
     emitterSwapNames: string[];
     emitRunStarted: (runId: string) => void;
@@ -80,6 +81,7 @@ function setup(
     const swappable = {
         conversation: createSwappableProvider(fakeProvider(sel(models.conversation))),
         sandbox: createSwappableProvider(fakeProvider(sel(models.sandbox))),
+        observer: createSwappableProvider(fakeProvider(sel(models.observer))),
     };
     const emitters = createSwappableSandboxEmitters(`anthropic/${models.sandbox}`);
     const emitterSwapNames: string[] = [];
@@ -103,6 +105,7 @@ function setup(
         initialSelections: {
             conversation: sel(models.conversation),
             sandbox: sel(models.sandbox),
+            observer: sel(models.observer),
         },
     });
 
@@ -252,6 +255,7 @@ describe("agent switch — idle applies immediately", () => {
         const h = setup({
             conversation: "same-model",
             sandbox: "same-model",
+            observer: "same-model",
         });
         const sandboxInnerBefore = agentProviderInner(h.swappable.sandbox);
 
@@ -285,6 +289,7 @@ describe("agent switch — idle applies immediately", () => {
         expect(currentAgentEfforts()).toEqual({
             conversation: "medium",
             sandbox: "high",
+            observer: "medium",
         });
         // The provenance name carries the model only, thus the emitters stay.
         expect(h.emitterSwapNames).toEqual([]);
@@ -473,7 +478,7 @@ describe("agent switch — state notifications + no active runtime", () => {
         expect(requestAgentModelChange("sandbox", sel("whatever"))).toEqual({
             status: "scheduled",
         });
-        expect(currentAgentModels()).toEqual({ conversation: "", sandbox: "" });
+        expect(currentAgentModels()).toEqual({ conversation: "", sandbox: "", observer: "" });
         expect(currentAgentEfforts()).toBeNull();
         expect(pendingAgentSelections().size).toBe(0);
     });

@@ -9,6 +9,7 @@ import { env, resolveKnowledgeApiKey } from "../../lib/env.ts";
 import { recordOrEmpty } from "../../lib/json_record.ts";
 import { trimTrailing } from "../../lib/text.ts";
 import { SANDBOX_IMAGE } from "../libs/images.ts";
+import { conventionalSmallModel } from "../proxy/models.ts";
 
 /**
  * Shape of the `harness` config key. Lives here (not in lib/config.ts) so the harness feature owns
@@ -233,8 +234,9 @@ export function endpointRoot(baseURL: string): string {
 }
 
 /**
- * The model roles: `conversation` (chat and its sub-agents) and `sandbox` (durable analysis workers).
- * Internal agents — run synthesis, post-step metadata/summary — follow `sandbox`.
+ * The model roles: `conversation` (chat and its sub-agents), `sandbox` (durable analysis workers), and `observer` (the
+ * small model that writes the observation log of a chat). Internal agents — run synthesis, post-step metadata/summary —
+ * follow `sandbox`.
  * Derived from the `models.agents` schema keys so the domain type can never drift from the config
  * surface it names.
  */
@@ -244,7 +246,10 @@ export type AgentName = keyof NonNullable<z.infer<typeof modelsConfigSchema>["ag
  * The closed agent set as a runtime list — the source boot iterates for its per-agent resolution. The
  * `satisfies` guard rejects any element that is not a {@link AgentName}, keeping the list honest.
  */
-export const AGENT_NAMES = ["conversation", "sandbox"] as const satisfies readonly AgentName[];
+export const AGENT_NAMES = ["conversation", "sandbox", "observer"] as const satisfies readonly AgentName[];
+
+/** The roles that a pin of setup gives one model. The observer keeps its small model, because a pin names a chat model. */
+export const PINNED_AGENT_NAMES = ["conversation", "sandbox"] as const satisfies readonly AgentName[];
 
 /**
  * The model role whose model an agent of a catalog role runs on. It follows the backends that the runtime wires: the
@@ -280,19 +285,32 @@ export type AgentModelOverrides = { readonly [Agent in AgentName]?: string | nul
  * The saved model choice of `agent`: a model id, `null` for Auto, or `undefined` when no choice exists. `harnessModel`
  * is `harness.model`, which stands for each agent with no choice of its own. Only a proxy elects a model, thus `null`
  * under a direct connection is no choice. The setup gate, the boot, and the agent view share this rule.
+ *
+ * With no model id of its own, the `observer` runs the conventional small model of the provider. A provider with none
+ * gives the observer the choice of `conversation`, thus the observer then runs the chat model.
  */
 export function savedModelChoice(
-    connection: Pick<ResolvedModelConnection, "mode" | "agents">,
+    connection: Pick<ResolvedModelConnection, "mode" | "agents" | "provider">,
     harnessModel: string | null,
     agent: AgentName,
 ): string | null | undefined {
     const own = connection.agents[agent];
+    if (agent === "observer") {
+        if (typeof own === "string") return own;
+        if (observerFollowsChat(connection)) return savedModelChoice(connection, harnessModel, "conversation");
+        return conventionalSmallModel(connection.provider) ?? undefined;
+    }
     if (own === undefined || (own === null && connection.mode === "direct")) return harnessModel ?? undefined;
     return own;
 }
 
+/** Whether the observer runs the chat model: it has no model of its own, and the provider has no small model. */
+export function observerFollowsChat(connection: Pick<ResolvedModelConnection, "agents" | "provider">): boolean {
+    return typeof connection.agents.observer !== "string" && conventionalSmallModel(connection.provider) === null;
+}
+
 /** The agents with no {@link savedModelChoice}. */
-export function agentsWithNoChoice(connection: Pick<ResolvedModelConnection, "mode" | "agents">, harnessModel: string | null): AgentName[] {
+export function agentsWithNoChoice(connection: Pick<ResolvedModelConnection, "mode" | "agents" | "provider">, harnessModel: string | null): AgentName[] {
     return AGENT_NAMES.filter((agent) => savedModelChoice(connection, harnessModel, agent) === undefined);
 }
 
@@ -331,11 +349,12 @@ export type AgentEffort = (typeof AGENT_EFFORTS)[number];
 /**
  * The effort of each role when `models.efforts` names none. The conversation agent talks to a person and
  * plans the analysis, thus it reasons deeper. The sandbox agents do many bounded calls, where
- * `medium` costs less for each call.
+ * `medium` costs less for each call. The observer condenses text, and it needs no deep reasoning.
  */
 export const DEFAULT_AGENT_EFFORTS: Readonly<Record<AgentName, AgentEffort>> = {
     conversation: "high",
     sandbox: "medium",
+    observer: "low",
 };
 
 /**

@@ -88,7 +88,7 @@ import * as compose from "../compose.ts";
 import * as embeddingSetup from "../../embedding/setup.ts";
 import * as transfersModule from "../../libs/transfers.ts";
 import * as storeDownloadModule from "../../libs/store_download.ts";
-import { detectedMachine, resolveModelConnection, writeAgentModel, type ResolvedModelConnection } from "../../harness/config.ts";
+import { agentsWithNoChoice, detectedMachine, resolveModelConnection, writeAgentModel, type ResolvedModelConnection } from "../../harness/config.ts";
 import * as harnessConfig from "../../harness/config.ts";
 import { __resetModelCacheForTest, type ModelAccess } from "../../proxy/models.ts";
 import * as configModule from "../../../lib/config.ts";
@@ -1175,7 +1175,7 @@ describe("connection config writes", () => {
         });
     });
 
-    test("the answered model of the terminal setup (keepPins false) pins each agent on the same endpoint, and the tuning fields stay", () => {
+    test("scenario: a pin keeps the observer on the small model — the answered model of the terminal setup (keepPins false) pins the chat and sandbox agents only, and the tuning fields stay", () => {
         seedConfig({ telemetry: false, models: { connection: SAVED_DIRECT, agents: { sandbox: "claude-opus-5" } } });
 
         writeDirectConnection({ ...SAME_ENDPOINT, auth: COMMAND_AUTH }, { model: "claude-sonnet-5", keepPins: false })._unsafeUnwrap();
@@ -1184,6 +1184,14 @@ describe("connection config writes", () => {
             connection: { ...SAVED_DIRECT, auth: COMMAND_AUTH },
             agents: { sandbox: "claude-sonnet-5", conversation: "claude-sonnet-5" },
         });
+    });
+
+    test("scenario: a pin keeps the observer on its own choice — the answered model of the terminal setup keeps a saved observer of the same endpoint", () => {
+        seedConfig({ telemetry: false, models: { connection: SAVED_DIRECT, agents: { sandbox: "claude-opus-5", observer: "claude-haiku-4-5" } } });
+
+        writeDirectConnection({ ...SAME_ENDPOINT, auth: COMMAND_AUTH }, { model: "claude-sonnet-5", keepPins: false })._unsafeUnwrap();
+
+        expect(readModels().agents).toEqual({ sandbox: "claude-sonnet-5", conversation: "claude-sonnet-5", observer: "claude-haiku-4-5" });
     });
 
     test("a write with no model on the same endpoint keeps the tuning fields and the pins, and its absent credential source drops the saved one", () => {
@@ -3988,6 +3996,15 @@ describe("selectDefaultModel", () => {
         return recordOrEmpty(readConfig().models).agents;
     }
 
+    test("scenario: a provider with no small model falls back to the chat model — Auto is saved for each agent, and none waits for a choice", () => {
+        seedConfig({ telemetry: false, models: { connection: { mode: "cliproxy", provider: "qwen" } } });
+
+        saveAutoChoices()._unsafeUnwrap();
+
+        expect(persistedAgents()).toEqual({ conversation: null, sandbox: null, observer: null });
+        expect(agentsWithNoChoice(resolveModelConnection(), null)).toEqual([]);
+    });
+
     test("scenario: accepting Auto keeps the default adaptive — Auto is saved for each agent with no choice", async () => {
         await selectDefaultModel(deps({ prompt: () => Promise.resolve({ auto: true }) }));
         expect(persistedAgents()).toEqual({ conversation: null, sandbox: null });
@@ -4698,7 +4715,7 @@ describe("setup() — batch orchestration", () => {
             .map(([written]) => recordOrEmpty(written.models))
             .find((written) => recordOrEmpty(written.connection).mode === "direct");
         expect(present(firstDirect).agents).toEqual({ conversation: "m-1", sandbox: "m-1" });
-        expect(output).toContain('Model "m-1" set for all model roles.');
+        expect(output).toContain('Model "m-1" set for the chat and sandbox agents.');
     });
 
     /** The text of the setup output with the clack box borders and the line wraps of a note removed. */
@@ -4834,6 +4851,26 @@ describe("setup() — batch orchestration", () => {
             expect(output).toContain("m-1");
         });
 
+        test("a definite not-found of the observer model writes nothing — neither a connection nor a pin", async () => {
+            // The credential and the chat model validate; only the ping of the observer model is rejected.
+            globalThis.fetch = fakeFetch((url, init) => {
+                if (fetchInputUrl(url).endsWith("/models")) return Promise.resolve(Response.json({ data: [{ id: "m-1" }] }));
+                const body = typeof init?.body === "string" ? init.body : "";
+                return Promise.resolve(
+                    body.includes('"small-x"')
+                        ? Response.json({ error: { type: "not_found_error", message: "model small-x not found" } }, { status: 404 })
+                        : Response.json({ type: "message" }),
+                );
+            });
+            const before = seedPinnedRuntime();
+
+            const output = await runSetup(batch({ ...directFlags, observerModel: "small-x" }));
+
+            expect(process.exitCode).toBe(1);
+            expect(readFileSync(env.configPath, "utf8")).toBe(before);
+            expect(output).toContain("small-x");
+        });
+
         test("an unclassifiable model validation is equally fatal, and equally write-free", async () => {
             // Batch has no save-anyway confirm, so an outcome nobody can classify fails exactly like a
             // rejection — and at the same point: before anything is persisted.
@@ -4849,6 +4886,30 @@ describe("setup() — batch orchestration", () => {
             expect(readFileSync(env.configPath, "utf8")).toBe(before);
             expect(output).toContain("--no-validate");
         });
+    });
+
+    test("scenario: setup shows the observer model — a direct provider with no small model gives the observer the chat model", async () => {
+        const output = await runSetup(batch({ ...directFlags, provider: "deepseek", model: "deepseek-chat" }, { validate: false }));
+
+        expect(process.exitCode).toBe(0);
+        expect(models()?.agents).toEqual({ conversation: "deepseek-chat", sandbox: "deepseek-chat" });
+        expect(output).toContain("The observer writes the observation log of a long chat with deepseek-chat.");
+    });
+
+    test("scenario: setup shows the observer model — a proxy connection runs the small model of the provider", async () => {
+        const output = await runSetup(batch({}));
+
+        expect(process.exitCode).toBe(0);
+        expect(output).toContain("The observer writes the observation log of a long chat with claude-haiku-5-5.");
+    });
+
+    test("scenario: setup shows the observer model — a proxy provider with no small model follows the Auto of the chat agent", async () => {
+        writeConfig({ ...readConfig(), models: { connection: { mode: "cliproxy", provider: "qwen" } } })._unsafeUnwrap();
+
+        const output = await runSetup(batch({}));
+
+        expect(process.exitCode).toBe(0);
+        expect(output).toContain("The observer writes the observation log of a long chat with the model that the proxy elects for the chat.");
     });
 
     test("`--no-validate` persists the same answers with no probe at all", async () => {
@@ -4953,6 +5014,18 @@ describe("setup() — batch orchestration", () => {
             expect(process.exitCode).toBe(1);
             expect(output).toContain("claude-nope");
             expect(models()?.agents).toBeUndefined();
+        });
+
+        test("a definite not-found of the observer model fails the run naming the model, and pins no observer", async () => {
+            routeFetch({
+                "/messages/count_tokens": () => Response.json({ error: { type: "not_found_error" } }, { status: 404 }),
+            });
+
+            const output = await runSetup(batch({ observerModel: "claude-nope" }));
+
+            expect(process.exitCode).toBe(1);
+            expect(output).toContain("claude-nope");
+            expect(models()?.agents).not.toHaveProperty("observer");
         });
 
         test("an inconclusive check proceeds and pins every model role", async () => {
@@ -5597,7 +5670,8 @@ describe("setup() — batch orchestration", () => {
                 },
             },
             "connection.provider": {
-                flags: { ...direct, provider: "deepseek" },
+                // A provider with no conventional small model needs the model of the observer in a batch run.
+                flags: { ...direct, provider: "deepseek", observerModel: "deepseek-chat" },
                 options: offline,
                 effect: (run) => {
                     expect(run.connection?.provider).toBe("deepseek");
@@ -5624,6 +5698,13 @@ describe("setup() — batch orchestration", () => {
                 options: offline,
                 effect: (run) => {
                     expect(run.agents).toEqual({ conversation: "pinned-1", sandbox: "pinned-1" });
+                },
+            },
+            "connection.observerModel": {
+                flags: { ...direct, observerModel: "small-1" },
+                options: offline,
+                effect: (run) => {
+                    expect(run.agents).toMatchObject({ observer: "small-1" });
                 },
             },
             "connection.auth": authCommandCase,

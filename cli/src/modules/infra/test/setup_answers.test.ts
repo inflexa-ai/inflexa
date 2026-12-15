@@ -561,6 +561,7 @@ describe("answer normalization — one schema, so both front-ends read a value i
             provider: "DeepSeek",
             baseUrl: "https://gw.corp/v1",
             model: "d1",
+            observerModel: "d1",
         })._unsafeUnwrap();
         expect(resolveSetupAnswers(direct, undefined, batch())._unsafeUnwrap().answers.connection?.provider).toBe("deepseek");
     });
@@ -811,11 +812,21 @@ describe("resolveSetupAnswers — the --provider vocabulary keys on the connecti
 
     test("direct mode takes an open vendor slug with no account-kind validation", () => {
         const resolved = resolveSetupAnswers(
-            { connection: { mode: "direct", provider: "deepseek", baseURL: "https://gw.corp/v1", model: "d1" } },
+            { connection: { mode: "direct", provider: "deepseek", baseURL: "https://gw.corp/v1", model: "d1", observerModel: "d1" } },
             undefined,
             batch(),
         )._unsafeUnwrap();
         expect(resolved.answers.connection?.provider).toBe("deepseek");
+    });
+
+    test("scenario: a provider with no small model falls back to the chat model — a direct batch run needs no observer model", () => {
+        const answers = resolveSetupAnswers(
+            { connection: { mode: "direct", provider: "deepseek", baseURL: "https://gw.corp/v1", model: "d1" } },
+            undefined,
+            batch(),
+        );
+
+        expect(answers._unsafeUnwrap().answers.connection?.observerModel).toBeUndefined();
     });
 
     test("a vendor slug starts with a lowercase letter or digit and holds only lowercase letters, digits, and `._-`", () => {
