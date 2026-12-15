@@ -474,6 +474,24 @@ describe("the graph commit", () => {
         expect(graph.by_name.python["beta"]).toEqual(["beta-0.4.1-000000000000bbbb"]);
     });
 
+    test("a commit keeps each shelf newest first, as the emitter writes it", async () => {
+        const root = tempStore();
+        // An unversioned link and a bare edge take the head of the shelf, thus
+        // the head must stay the newest version after each commit.
+        const newer: StagedNodes = {
+            "newpkg-2.0-000000000new0002": { track: "python", name: "newpkg", version: "2.0", order: "0b", edges: [] },
+        };
+        const older: StagedNodes = {
+            "newpkg-1.0-000000000new0001": { track: "python", name: "newpkg", version: "1.0", order: "0a", edges: [] },
+        };
+
+        (await commitStagedNodes(root, newer))._unsafeUnwrap();
+        (await commitStagedNodes(root, older))._unsafeUnwrap();
+
+        const graph = parsedJson(readFileSync(join(root, "deps.json"), "utf8"), graphSchema);
+        expect(graph.by_name.python["newpkg"]).toEqual(["newpkg-2.0-000000000new0002", "newpkg-1.0-000000000new0001"]);
+    });
+
     test("a bare R edge resolves against the exact key of the R shelf", async () => {
         const root = tempStore();
         // The fixture shelf keys `Rpkga`, the DESCRIPTION spelling. A staged
