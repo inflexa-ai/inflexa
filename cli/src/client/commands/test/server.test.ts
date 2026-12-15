@@ -38,8 +38,8 @@ const READY: ServerState = {
 /** The identity part of a state of the server of {@link DISCOVERY}. */
 const SERVER_IDENTITY = { version: pkg.version, apiVersion: API_VERSION, startedAt: DISCOVERY.startedAt } as const;
 
-const IDLE: ServerActivity = { stopping: null, turns: 0, profileDrives: 0, durable: { state: "counted", runs: 0, profiles: 0 } };
-const BUSY: ServerActivity = { stopping: null, turns: 2, profileDrives: 0, durable: { state: "counted", runs: 1, profiles: 0 } };
+const IDLE: ServerActivity = { stopping: null, turns: 0, durable: { state: "counted", runs: 0, profiles: 0 } };
+const BUSY: ServerActivity = { stopping: null, turns: 2, durable: { state: "counted", runs: 1, profiles: 0 } };
 
 /** A failure of a command: the fake `fail` throws it, as the real one ends the process. */
 class CommandFailed extends Error {}

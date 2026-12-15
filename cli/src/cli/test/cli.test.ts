@@ -7,9 +7,9 @@ import { API_VERSION } from "../../api/server.ts";
 import { env } from "../../lib/env.ts";
 import { buildProgram } from "../index.ts";
 import { runCli, runCliAsync } from "../../test_support/cli.ts";
-import { insertAnalysis, insertAnchor } from "../../db/primary_mutation.ts";
+import { insertAnchor } from "../../db/primary_mutation.ts";
 import { asStr256 } from "../../lib/types.ts";
-import { freshDb } from "../../test_support/db.ts";
+import { freshDb, insertTestAnalysis } from "../../test_support/db.ts";
 import { assertTestSandbox } from "../../test_support/sandbox.ts";
 import { startTestServer } from "../../test_support/server.ts";
 import { runStackChild, srcPath } from "../../test_support/stack_child.ts";
@@ -255,15 +255,15 @@ describe("inflexa help & usage (e2e)", () => {
     test("an unknown lineage --format fails listing the accepted values", async () => {
         freshDb();
         insertAnchor({ id: "anc-1", createdAt: 1, updatedAt: 1, cachedPath: "/nonexistent", markerWritten: false, lastSeen: 1 })._unsafeUnwrap();
-        insertAnalysis({
+        insertTestAnalysis({
             id: "ana-1",
             createdAt: 1,
             updatedAt: 1,
             name: asStr256("anything"),
             slug: "anything",
             anchorId: "anc-1",
-            projectId: null,
-        })._unsafeUnwrap();
+            projectId: "p1",
+        });
         const server = startTestServer();
         try {
             const result = await runCliAsync(["prov", "lineage", "anything", "anything", "--format", "svg"], { env: server.childEnv });
@@ -278,15 +278,15 @@ describe("inflexa help & usage (e2e)", () => {
     test("a bad lineage --depth fails naming the flag", async () => {
         freshDb();
         insertAnchor({ id: "anc-1", createdAt: 1, updatedAt: 1, cachedPath: "/nonexistent", markerWritten: false, lastSeen: 1 })._unsafeUnwrap();
-        insertAnalysis({
+        insertTestAnalysis({
             id: "ana-1",
             createdAt: 1,
             updatedAt: 1,
             name: asStr256("anything"),
             slug: "anything",
             anchorId: "anc-1",
-            projectId: null,
-        })._unsafeUnwrap();
+            projectId: "p1",
+        });
         const server = startTestServer();
         try {
             const result = await runCliAsync(["prov", "lineage", "anything", "anything", "--depth", "0"], { env: server.childEnv });

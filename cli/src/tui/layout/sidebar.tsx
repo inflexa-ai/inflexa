@@ -48,7 +48,7 @@ import type { ThreadAttention, ThreadSummary } from "../../api/conversation.ts";
 import { openThreadAttention } from "../hooks/conversation.ts";
 import { AGENT_STATE_WORD, agentInstances, railAgents } from "../hooks/agents.ts";
 import type { AgentInstance } from "../../api/conversation.ts";
-import type { RunAskView, RunSummary, StagingProgress } from "../../api/runs.ts";
+import type { RunAskView, RunSummary } from "../../api/runs.ts";
 import { formatIecBytes } from "../../lib/bytes.ts";
 
 /** Props for {@link Sidebar}. Only the live message count is passed; analysis/session/project come from the workspace store, which repaints the sidebar on an in-place swap. */
@@ -302,18 +302,6 @@ function packageLinesOf(pending: readonly PendingAddLine[], flights: readonly St
 }
 
 /**
- * The DATA PROFILE line while a drive stages the inputs: a large input set stages for minutes before the profile
- * row moves, and without this line the rail reads "not profiled" or the previous profile for that whole time.
- */
-function stagingLineOf(staging: StagingProgress): LiveLine {
-    return {
-        glyph: GLYPHS.warning,
-        role: "warning",
-        text: `staging ${staging.done}/${staging.total} files`,
-    };
-}
-
-/**
  * Map a {@link ProfileSnapshot} to its display line: muted placeholders, warn "profiling…", success count+age, error
  * one-liner. A running profile that waits in a pause reads `paused` or `retrying…` instead, because its row still
  * reads `running` and "profiling…" would claim work that does not go on. The details view gives the cause.
@@ -325,10 +313,8 @@ function profileLineOf(snap: ReturnType<typeof profileSnapshot>, paused: PausedW
         case "unavailable":
             return { glyph: null, role: "fgMuted", text: "unavailable" };
         case "absent":
-            if (snap.staging !== undefined) return stagingLineOf(snap.staging);
             return { glyph: null, role: "fgMuted", text: "not profiled" };
         case "loaded": {
-            if (snap.staging !== undefined) return stagingLineOf(snap.staging);
             const p = snap.profile;
             switch (p.status) {
                 case "pending":
@@ -763,13 +749,13 @@ export function Sidebar(props: SidebarProps): JSX.Element {
         const status = chatStatus();
         if (prevStatus === "busy" && status !== "busy") {
             setUsageVersion((v) => v + 1);
-            // The agent of the turn can change the inputs (`manage_inputs`), and the server pushes nothing.
+            // The agent of the turn can attach a source (`manage_sources`), and the server pushes nothing.
             void ws.refreshScope();
         }
         prevStatus = status;
     });
 
-    const inputCount = (): number => ws.inputCount ?? 0;
+    const sourceCount = (): number => ws.sourceCount ?? 0;
 
     // The open session's cumulative spend — the conversation's own calls AND every run it launched —
     // read from the usage ledger of the server (`GET {A}/usage?threadId=`), which needs no poll of its own.
@@ -969,10 +955,10 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                         )}
                     </Show>
                     {/* At/above the breakpoint the path line is dropped and the badge joins this meta line
-                    (badge first, then the inputs/project text). */}
+                    (badge first, then the sources/project text). */}
                     <text fg={theme().fgMuted}>
                         {isWide() && markerBadge() ? `${markerBadge()} ` : ""}
-                        {inputCount()} input{inputCount() === 1 ? "" : "s"}
+                        {sourceCount()} source{sourceCount() === 1 ? "" : "s"}
                         {ws.project ? ` ${GLYPHS.middot} proj: ${ws.project.name}` : ""}
                     </text>
                 </Section>

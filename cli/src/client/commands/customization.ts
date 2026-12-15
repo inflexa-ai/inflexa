@@ -22,7 +22,7 @@ import {
 import { fail, promptSecret } from "../../lib/cli.ts";
 import { terminalEnv } from "../../lib/env.ts";
 import { acceptPastedCallbacks, deliverCallback, pasteCallbackHint } from "../../lib/oauth_callback.ts";
-import { openExternal, signInOpenHint, sshForwardCommand, type OpenExternalError } from "../../lib/open_external.ts";
+import { openUrl, signInOpenHint, sshForwardCommand, type OpenExternalError } from "../../lib/open_external.ts";
 import { describeClientError, DEFAULT_CLIENT_OPTS, type ClientError, type ClientOpts } from "../api.ts";
 import {
     addMcpServer,
@@ -691,7 +691,7 @@ export type McpAuthOpts = ClientOpts & {
 export const DEFAULT_MCP_AUTH_OPTS: McpAuthOpts = {
     ...DEFAULT_CLIENT_OPTS,
     write: (line) => console.log(line),
-    open: (url) => openExternal(url),
+    open: (url) => openUrl(url),
     sshConnection: terminalEnv.sshConnection,
     input: process.stdin.isTTY ? process.stdin : null,
     deliver: (url) => deliverCallback(url),

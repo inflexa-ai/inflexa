@@ -2,7 +2,7 @@ import { ok, type Result } from "neverthrow";
 
 import { NONCE_LIFETIME_MS } from "../../api/browser_session.ts";
 import { fail } from "../../lib/cli.ts";
-import { openExternal, signInOpenHint, type OpenExternalError } from "../../lib/open_external.ts";
+import { openUrl, signInOpenHint, type OpenExternalError } from "../../lib/open_external.ts";
 import { DEFAULT_CLIENT_OPTS, describeClientError, type ClientOpts } from "../api.ts";
 import { requestSessionNonce } from "../browser_session.ts";
 
@@ -15,7 +15,7 @@ export type GuiOpts = ClientOpts & {
 /** The production {@link GuiOpts}. */
 export const DEFAULT_GUI_OPTS: GuiOpts = {
     ...DEFAULT_CLIENT_OPTS,
-    open: (target) => openExternal(target),
+    open: (target) => openUrl(target),
     write: (line) => console.log(line),
 };
 

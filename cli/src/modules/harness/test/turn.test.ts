@@ -110,21 +110,21 @@ function runWith(
 
 describe("buildChatSession", () => {
     test("scopes the session to the thread and leaves the provenance to the harness", () => {
-        const s = buildChatSession("an-9", "t-9");
+        const s = buildChatSession("an-9", "p-9", "t-9");
         expect("provenance" in s).toBe(false);
-        expect(s.scope).toEqual({ kind: "analysis", analysisId: "an-9", threadId: "t-9" });
+        expect(s.scope).toEqual({ kind: "analysis", analysisId: "an-9", projectId: "p-9", threadId: "t-9" });
         expect(s.identity).toEqual({ user: "local" });
     });
 
     test("the scope carries the thread key when a thread is named", () => {
-        expect(Object.hasOwn(buildChatSession("an-9", "t-9").scope, "threadId")).toBe(true);
+        expect(Object.hasOwn(buildChatSession("an-9", "p-9", "t-9").scope, "threadId")).toBe(true);
     });
 
     test("the scope carries no thread key when no thread is named", () => {
-        const scope = buildChatSession("an-9").scope;
+        const scope = buildChatSession("an-9", "p-9").scope;
 
         expect(Object.hasOwn(scope, "threadId")).toBe(false);
-        expect(scope).toEqual({ kind: "analysis", analysisId: "an-9" });
+        expect(scope).toEqual({ kind: "analysis", analysisId: "an-9", projectId: "p-9" });
     });
 });
 

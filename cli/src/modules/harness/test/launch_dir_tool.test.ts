@@ -9,13 +9,14 @@ import type { ToolContext } from "@inflexa-ai/harness";
 import { str256 } from "../../../lib/types.ts";
 import { buildAgentSession, buildToolContext } from "../../../test_support/builders.ts";
 import { freshDb } from "../../../test_support/db.ts";
-import { listAnalysisInputs } from "../../../db/primary_query.ts";
-import { addInputs, createAnalysis } from "../../analysis/analysis.ts";
+import { attachSources } from "../../../db/primary_mutation.ts";
+import { getAnalysis, listSourceRefsOfProject } from "../../../db/primary_query.ts";
+import { createAnalysis } from "../../analysis/analysis.ts";
 import { createLaunchDirTool } from "../launch_dir_tool.ts";
 import { awaitOk } from "../../../test_support/result.ts";
 
 function ctxFor(analysisId: string): ToolContext {
-    return buildToolContext(buildAgentSession({ scope: { kind: "analysis", analysisId } }));
+    return buildToolContext(buildAgentSession({ scope: { kind: "analysis", analysisId, projectId: "p-test" } }));
 }
 
 describe("list_launch_dir tool", () => {
@@ -26,14 +27,14 @@ describe("list_launch_dir tool", () => {
     beforeEach(async () => {
         freshDb();
         dir = realpathSync(mkdtempSync(join(tmpdir(), "inflexa-ld-")));
-        analysisId = (await createAnalysis({ cwd: dir, name: str256("ld")._unsafeUnwrap() }))._unsafeUnwrap().id;
+        analysisId = (await createAnalysis({ cwd: dir, name: str256("ld")._unsafeUnwrap() }))._unsafeUnwrap().analysis.id;
     });
 
     afterEach(() => {
         rmSync(dir, { recursive: true, force: true });
     });
 
-    test("lists anchor-folder files with sizes, excludes noise dirs, and marks registered inputs", async () => {
+    test("lists anchor-folder files with sizes, excludes noise dirs, and marks the sources of the project", async () => {
         writeFileSync(join(dir, "a.csv"), "12345"); // 5 bytes
         mkdirSync(join(dir, "sub"));
         writeFileSync(join(dir, "sub", "b.txt"), "hi");
@@ -43,26 +44,34 @@ describe("list_launch_dir tool", () => {
         mkdirSync(join(dir, "node_modules"));
         writeFileSync(join(dir, "node_modules", "pkg.js"), "x");
 
-        // Register a.csv so the tool marks it as already an input.
-        (await addInputs(analysisId, ["a.csv"], dir))._unsafeUnwrap();
+        // A file source and a folder source of the project: the tool marks the file, and each file in the folder.
+        mkdirSync(join(dir, "raw"));
+        writeFileSync(join(dir, "raw", "c.txt"), "abc");
+        const projectId = getAnalysis(analysisId)._unsafeUnwrap()?.projectId ?? "";
+        attachSources(projectId, [
+            { id: randomUUIDv7(), path: join(dir, "a.csv"), isDir: false },
+            { id: randomUUIDv7(), path: join(dir, "raw"), isDir: true },
+        ])._unsafeUnwrap();
 
         const result = (await tool.execute({}, ctxFor(analysisId)))._unsafeUnwrap();
         expect(result.status).toBe("listed");
         if (result.status !== "listed") return;
 
         const byPath = new Map(result.entries.map((e) => [e.path, e]));
-        expect([...byPath.keys()].sort()).toEqual(["a.csv", join("sub", "b.txt")]);
-        expect(byPath.get("a.csv")).toEqual({ path: "a.csv", size: 5, registered: true });
-        expect(byPath.get(join("sub", "b.txt"))?.registered).toBe(false);
+        expect([...byPath.keys()].sort()).toEqual(["a.csv", join("raw", "c.txt"), join("sub", "b.txt")]);
+        expect(byPath.get("a.csv")).toEqual({ path: "a.csv", size: 5, source: true });
+        expect(byPath.get(join("raw", "c.txt"))?.source).toBe(true);
+        expect(byPath.get(join("sub", "b.txt"))?.source).toBe(false);
         // No noise-dir file appears.
         expect(result.entries.some((e) => e.path.includes(".git") || e.path.includes("node_modules"))).toBe(false);
     });
 
-    test("is read-only — listing writes no inputs", async () => {
+    test("is read-only — listing attaches no source", async () => {
         writeFileSync(join(dir, "a.csv"), "x");
         await awaitOk(tool.execute({}, ctxFor(analysisId)));
         await awaitOk(tool.execute({}, ctxFor(analysisId)));
-        expect(listAnalysisInputs(analysisId)._unsafeUnwrap()).toHaveLength(0);
+        const projectId = getAnalysis(analysisId)._unsafeUnwrap()?.projectId ?? "";
+        expect(listSourceRefsOfProject(projectId, 10)._unsafeUnwrap()).toHaveLength(0);
     });
 
     test("reports no_analysis outside an analysis scope", async () => {

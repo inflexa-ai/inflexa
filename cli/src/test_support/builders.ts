@@ -14,7 +14,7 @@ export function buildAnalysis(overrides: Partial<Analysis> = {}): Analysis {
         name: asStr256("Alpha"),
         slug: "alpha",
         anchorId: "anchor-1",
-        projectId: null,
+        projectId: "project-1",
         ...overrides,
     };
 }
@@ -30,7 +30,7 @@ export function buildWorkspace(overrides: Partial<Workspace> = {}): Workspace {
         workingDir: "/work",
         project: null,
         anchor: null,
-        inputCount: null,
+        sourceCount: null,
         openDialog: () => undefined,
         closeDialog: () => undefined,
         openSession: () => undefined,
@@ -41,14 +41,14 @@ export function buildWorkspace(overrides: Partial<Workspace> = {}): Workspace {
 }
 
 /**
- * A complete {@link AgentSession} for the analysis `an-test`, under the local identity. The auth capability is
+ * A complete {@link AgentSession} for the analysis `an-test` of the project `p-test`, under the local identity. The auth capability is
  * opaque and has no readable member, thus an empty object is a valid value. `overrides` replaces the fields that
  * a test changes, for example `scope`.
  */
 export function buildAgentSession(overrides: Partial<AgentSession> = {}): AgentSession {
     return {
         identity: { user: "local" },
-        scope: { kind: "analysis", analysisId: "an-test" },
+        scope: { kind: "analysis", analysisId: "an-test", projectId: "p-test" },
         provenance: { agentId: "test", callPath: ["test"] },
         auth: {},
         ...overrides,
@@ -62,7 +62,7 @@ export function buildAgentSession(overrides: Partial<AgentSession> = {}): AgentS
 export function buildRunSession(overrides: Partial<RunSession> = {}): RunSession {
     return {
         identity: { user: "local" },
-        scope: { kind: "analysis", analysisId: "an-test" },
+        scope: { kind: "analysis", analysisId: "an-test", projectId: "p-test" },
         provenance: { agentId: "test", callPath: ["test"] },
         runFrame: { runId: "run-1" },
         auth: {},

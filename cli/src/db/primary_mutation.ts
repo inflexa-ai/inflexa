@@ -1,17 +1,21 @@
+import type { Database, SQLQueryBindings } from "bun:sqlite";
 import { randomUUIDv7 } from "bun";
-import { sep } from "node:path";
+import { posix } from "node:path";
 import { err, ok, type Result } from "neverthrow";
 import { tryMutation, withTransaction } from "./util.ts";
+import { PROJECT_COLS, projectFromRow, type ProjectRow, type SourceRef, underPathSql } from "./primary_query.ts";
 import type { TransferKind, TransferPhase } from "../types/store.ts";
 import type { DbError } from "./errors.ts";
-import type { Anchor } from "../types/anchor.ts";
-import type { Project } from "../types/project.ts";
+import type { Anchor, AnchorId } from "../types/anchor.ts";
+import type { Project, ProjectId } from "../types/project.ts";
 import type { PickerPin } from "../types/picker.ts";
-import type { Analysis, AnalysisInput } from "../types/analysis.ts";
-import type { Str256 } from "../lib/types.ts";
+import type { Analysis } from "../types/analysis.ts";
+import type { SourceChannel } from "../types/source.ts";
+import { asStr256, type Str256 } from "../lib/types.ts";
+import { projectNameFromFolder, uniqueProjectName } from "../lib/project_name.ts";
 
 /**
- * Mints and persists a new project. A duplicate `name` trips the `UNIQUE` constraint and
+ * Mints and persists a new project with no home folder. A duplicate `name` trips the `UNIQUE` constraint and
  * surfaces as `constraint_violation` (`unique`) for the caller to translate.
  */
 export function createProject(input: { name: Str256; description: string | null; tags: string[] }): Result<Project, DbError> {
@@ -23,19 +27,26 @@ export function createProject(input: { name: Str256; description: string | null;
         name: input.name,
         description: input.description,
         tags: input.tags,
+        anchorId: null,
     };
     return tryMutation("createProject", (conn) => {
-        conn.query("INSERT INTO projects (id, created_at, updated_at, name, description, tags) VALUES (?, ?, ?, ?, ?, ?)").run(
-            project.id,
-            project.createdAt,
-            project.updatedAt,
-            project.name,
-            project.description,
-            // tags hold no commas (comma-split on input), so a comma-join round-trips losslessly.
-            project.tags.join(","),
-        );
+        insertProjectRow(conn, project);
         return project;
     });
+}
+
+/** Inserts one project row in the house column order. */
+function insertProjectRow(conn: Database, project: Project): void {
+    conn.query("INSERT INTO projects (id, created_at, updated_at, name, description, tags, anchor_id) VALUES (?, ?, ?, ?, ?, ?, ?)").run(
+        project.id,
+        project.createdAt,
+        project.updatedAt,
+        project.name,
+        project.description,
+        // tags hold no commas (comma-split on input), so a comma-join round-trips losslessly.
+        project.tags.join(","),
+        project.anchorId,
+    );
 }
 
 /**
@@ -71,36 +82,165 @@ export function touchAnchor(id: string): Result<number, DbError> {
     });
 }
 
-/** Drops an anchor row by its id. Returns rows changed — `0` when no such row exists. */
+/**
+ * The count of the rows that `sql`, a `DELETE … RETURNING`, removed from its own table. A foreign-key action of the
+ * table (a cascade or a `SET NULL`) changes rows of other tables, and `.run().changes` of Bun 1.4.2 counts them,
+ * because it is the difference of `sqlite3_total_changes()`. SQLite defines `RETURNING` to give the rows of the
+ * statement only.
+ */
+function countDeleted(conn: Database, sql: string, ...params: SQLQueryBindings[]): number {
+    return conn.query<unknown, SQLQueryBindings[]>(sql).all(...params).length;
+}
+
+/** Drops an anchor row by its id. Returns rows deleted from anchors — `0` when no such row exists. */
 export function deleteAnchor(id: string): Result<number, DbError> {
     return tryMutation("deleteAnchor", (conn) => {
-        return conn.query("DELETE FROM anchors WHERE id = ?").run(id).changes;
+        return countDeleted(conn, "DELETE FROM anchors WHERE id = ? RETURNING id", id);
     });
 }
 
 // --- Data model: analyses ---
 
-/** Inserts a fully-formed analysis row. The caller mints the id (`randomUUIDv7()`) and resolves the slug before calling. */
-export function insertAnalysis(analysis: Analysis): Result<Analysis, DbError> {
-    return tryMutation("insertAnalysis", (conn) => {
-        conn.query(
-            "INSERT INTO analyses (id, created_at, updated_at, name, slug, anchor_id, project_id, last_activity_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        ).run(analysis.id, analysis.createdAt, analysis.updatedAt, analysis.name, analysis.slug, analysis.anchorId, analysis.projectId, analysis.createdAt);
-        return analysis;
-    });
+/** The count of sources that a sandbox mounts, and thus the most links that an attach leaves in a project. */
+const SOURCE_LIMIT = 64;
+
+/** The refusal of an attach that would pass the limit of sources of a project. It writes nothing. */
+export type TooManySources = {
+    type: "too_many_sources";
+    /** The count of the links of the project. */
+    current: number;
+    /** The count of the distinct paths of the request that the project does not hold. */
+    requested: number;
+};
+
+/** How {@link insertAnalysis} picks the project of a new analysis. */
+export type AnalysisProjectChoice =
+    /** The project that the person named, by its id. */
+    | { type: "named"; projectId: ProjectId }
+    /**
+     * The project of the folder of the analysis. When the folder has no project, a new project with that folder as
+     * its home, the id that the caller minted, and a name from the base name of the folder by the name rule.
+     */
+    | { type: "folder"; newProjectId: ProjectId };
+
+/** What {@link insertAnalysis} wrote: the analysis, its project, whether that project is new, and the attached sources. */
+export type InsertAnalysisOutcome = { type: "inserted"; analysis: Analysis; project: Project; projectCreated: boolean; sources: SourceRef[] } | TooManySources;
+
+/**
+ * Inserts a new analysis, with its project and its sources, in one `IMMEDIATE` transaction. The caller mints each
+ * id (`randomUUIDv7()`) and resolves the slug before calling. Thus a refused cap writes no project, no analysis,
+ * and no source.
+ *
+ * - A named project is read in the transaction, and its write lock makes the read a guard: no other connection
+ *   deletes the project before the commit. A project row that is gone gives `null` on the ok channel.
+ * - A folder choice joins the project of the anchor, else it inserts a new folder project.
+ * - The cap check of the sources runs before the first write, thus a refusal gives the ok value
+ *   `too_many_sources` and writes nothing.
+ *
+ * A foreign-key refusal that remains comes from the anchor (a prune between the anchor write and this
+ * transaction). It stays a `constraint_violation` of kind `foreign_key`, never `null`.
+ */
+export function insertAnalysis(
+    analysis: Omit<Analysis, "projectId">,
+    project: AnalysisProjectChoice,
+    sources: readonly SourceRef[] = [],
+): Result<InsertAnalysisOutcome | null, DbError> {
+    return withTransaction(
+        "insertAnalysis",
+        () =>
+            tryMutation("insertAnalysis", (conn): InsertAnalysisOutcome | null => {
+                const target = resolveAnalysisProject(conn, analysis, project);
+                if (target === null) return null;
+
+                const request = distinctByPath(sources);
+                const cap = readSourceCap(conn, target.project.id, request);
+                if (refusesSourceCap(cap)) return { type: "too_many_sources", ...cap };
+
+                if (target.created) insertProjectRow(conn, target.project);
+                const attached = writeSources(conn, target.project.id, request, analysis.createdAt);
+                conn.query(
+                    "INSERT INTO analyses (id, created_at, updated_at, name, slug, anchor_id, project_id, last_activity_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                ).run(
+                    analysis.id,
+                    analysis.createdAt,
+                    analysis.updatedAt,
+                    analysis.name,
+                    analysis.slug,
+                    analysis.anchorId,
+                    target.project.id,
+                    analysis.createdAt,
+                );
+                return {
+                    type: "inserted",
+                    analysis: { ...analysis, projectId: target.project.id },
+                    project: target.project,
+                    projectCreated: target.created,
+                    sources: attached,
+                };
+            }),
+        "immediate",
+    );
 }
 
 /**
- * Attaches/moves/clears an analysis's project grouping in one targeted write (bumps `updated_at`, and raises
- * `last_activity_at` to the same time). Returns rows changed — `0` when no such analysis exists.
+ * The project of a new analysis, read in the transaction of the insert: the named project, else the project of
+ * the folder, else a new folder project that the caller inserts after the cap check. `null` when the named project
+ * row is gone.
  */
-export function updateAnalysisProject(id: string, projectId: string | null): Result<number, DbError> {
-    return tryMutation("updateAnalysisProject", (conn) => {
-        const now = Date.now();
-        return conn
-            .query("UPDATE analyses SET project_id = ?, updated_at = ?, last_activity_at = MAX(last_activity_at, ?) WHERE id = ?")
-            .run(projectId, now, now, id).changes;
-    });
+function resolveAnalysisProject(
+    conn: Database,
+    analysis: Omit<Analysis, "projectId">,
+    choice: AnalysisProjectChoice,
+): { project: Project; created: boolean } | null {
+    if (choice.type === "named") {
+        const row = conn.query<ProjectRow, [string]>(`SELECT ${PROJECT_COLS} FROM projects WHERE id = ?`).get(choice.projectId);
+        return row ? { project: projectFromRow(row), created: false } : null;
+    }
+    // One statement gives the folder of the anchor and its project. An anchor row that is gone gives no row: the
+    // insert of the project then fails on its foreign key, the same as the insert of the analysis would.
+    const home = conn
+        .query<{ cached_path: string; project_id: string | null }, [string]>(
+            "SELECT n.cached_path, p.id AS project_id FROM anchors n LEFT JOIN projects p ON p.anchor_id = n.id WHERE n.id = ?",
+        )
+        .get(analysis.anchorId);
+    if (home?.project_id) {
+        const row = conn.query<ProjectRow, [string]>(`SELECT ${PROJECT_COLS} FROM projects WHERE id = ?`).get(home.project_id);
+        if (row) return { project: projectFromRow(row), created: false };
+    }
+    const folderName = home ? posix.basename(home.cached_path) : "";
+    return {
+        project: {
+            id: choice.newProjectId,
+            createdAt: analysis.createdAt,
+            updatedAt: analysis.createdAt,
+            // The name rule gives at most 248 code points and a suffix of at most 8, thus the name is a `Str256`.
+            name: asStr256(uniqueProjectName(conn, projectNameFromFolder(folderName))),
+            description: null,
+            tags: [],
+            anchorId: analysis.anchorId,
+        },
+        created: true,
+    };
+}
+
+/**
+ * Moves an analysis into another project in one `IMMEDIATE` transaction: it reads the project row, then one
+ * targeted write (bumps `updated_at`, and raises `last_activity_at` to the same time). `null` when the project row
+ * is gone, else the rows changed — `0` when no such analysis exists.
+ */
+export function updateAnalysisProject(id: string, projectId: ProjectId): Result<number | null, DbError> {
+    return withTransaction(
+        "updateAnalysisProject",
+        () =>
+            tryMutation("updateAnalysisProject", (conn) => {
+                if (conn.query("SELECT 1 FROM projects WHERE id = ?").get(projectId) === null) return null;
+                const now = Date.now();
+                return conn
+                    .query("UPDATE analyses SET updated_at = ?, project_id = ?, last_activity_at = MAX(last_activity_at, ?) WHERE id = ?")
+                    .run(now, projectId, now, id).changes;
+            }),
+        "immediate",
+    );
 }
 
 /**
@@ -114,70 +254,57 @@ export function recordAnalysisActivity(id: string, atMs: number): Result<number,
     });
 }
 
-/** Inserts a single input ref for an analysis. */
-export function insertAnalysisInput(input: AnalysisInput): Result<AnalysisInput, DbError> {
-    return tryMutation("insertAnalysisInput", (conn) => {
-        conn.query("INSERT INTO analysis_inputs (path, is_dir, analysis_id, anchor_id) VALUES (?, ?, ?, ?)").run(
-            input.path,
-            input.isDir ? 1 : 0,
-            input.analysisId,
-            input.anchorId,
-        );
-        return input;
-    });
-}
-
-/**
- * Removes a single input ref, matched by its identity (owning analysis + path + source anchor).
- * `anchor_id` is matched with `IS` so a `null` (raw path) ref compares equal. Returns rows
- * deleted — `0` when no such ref exists.
- */
-export function deleteAnalysisInput(input: AnalysisInput): Result<number, DbError> {
-    return tryMutation("deleteAnalysisInput", (conn) => {
-        return conn.query("DELETE FROM analysis_inputs WHERE analysis_id = ? AND path = ? AND anchor_id IS ?").run(input.analysisId, input.path, input.anchorId)
-            .changes;
-    });
-}
-
-/** Deletes every analysis homed at an anchor (their input refs cascade via the analysis FK). Used by `prune` before dropping a dead anchor, since the analyses→anchors FK has no ON DELETE CASCADE. Returns rows deleted. */
+/** Deletes every analysis homed at an anchor. Used by `prune` before dropping a dead anchor, since the analyses→anchors FK has no ON DELETE CASCADE. No source changes: a source has no anchor. Returns rows deleted from analyses. */
 export function deleteAnalysesForAnchor(anchorId: string): Result<number, DbError> {
     return tryMutation("deleteAnalysesForAnchor", (conn) => {
-        return conn.query("DELETE FROM analyses WHERE anchor_id = ?").run(anchorId).changes;
+        return countDeleted(conn, "DELETE FROM analyses WHERE anchor_id = ? RETURNING id", anchorId);
     });
 }
 
-/** Deletes a single analysis by id. Its `analysis_inputs` cascade via the FK. Returns rows deleted from analyses — `0` when no such row exists. */
+/** Deletes a single analysis by id. Its child rows (the run marks, the legacy mark, the recent files) cascade via their FKs. Returns rows deleted from analyses — `0` when no such row exists. */
 export function deleteAnalysis(id: string): Result<number, DbError> {
     return tryMutation("deleteAnalysis", (conn) => {
-        return conn.query("DELETE FROM analyses WHERE id = ?").run(id).changes;
+        return countDeleted(conn, "DELETE FROM analyses WHERE id = ? RETURNING id", id);
     });
 }
 
-/** Deletes a project by id. Analyses referencing it are NOT deleted — their `project_id` is NULLed so they become ungrouped. Returns rows deleted — `0` when no such row exists. */
-export function deleteProject(id: string): Result<number, DbError> {
+/** The refusal of {@link deleteProject} while the project holds an analysis. */
+export type ProjectNotEmpty = { type: "project_not_empty"; projectId: ProjectId };
+
+/**
+ * Deletes a project in one transaction: its links, the project row, then each source that lost its last link,
+ * whose states and reports go by the cascade. The foreign key of `analyses.project_id` is the guard: it has no
+ * `ON DELETE` action, thus SQLite refuses the delete of a project with an analysis in the statement itself, and the
+ * refusal maps to `project_not_empty`. No read comes first, because a read races a move into the project. Returns
+ * the rows deleted from `projects` — `0` when no such row exists — and the ids of the deleted sources, whose
+ * leftovers the caller cleans up after the commit.
+ */
+export function deleteProject(id: ProjectId): Result<{ deleted: number; deletedSourceIds: string[] }, DbError | ProjectNotEmpty> {
     return withTransaction("deleteProject", () =>
-        tryMutation("deleteProject.unlink", (conn) => {
-            const now = Date.now();
-            conn.query("UPDATE analyses SET project_id = NULL, updated_at = ?, last_activity_at = MAX(last_activity_at, ?) WHERE project_id = ?").run(
-                now,
-                now,
-                id,
-            );
-        }).andThen(() =>
-            tryMutation("deleteProject.delete", (conn) => {
-                return conn.query("DELETE FROM projects WHERE id = ?").run(id).changes;
-            }),
-        ),
+        tryMutation("deleteProject", (conn) => {
+            // The statement returns `source_id` by name, so the row shape below holds.
+            const unlinked = conn
+                .query<{ source_id: string }, [string]>("DELETE FROM project_sources WHERE project_id = ? RETURNING source_id")
+                .all(id)
+                .map((r) => r.source_id);
+            const deleted = conn.query("DELETE FROM projects WHERE id = ?").run(id).changes;
+            return { deleted, deletedSourceIds: deleteOrphanSources(conn, unlinked) };
+        }),
+    ).mapErr((e): DbError | ProjectNotEmpty =>
+        // The links of `project_sources` cascade and `anchors` is the parent, thus the one foreign key that can refuse is `analyses.project_id`.
+        e.type === "constraint_violation" && e.constraint === "foreign_key" ? { type: "project_not_empty", projectId: id } : e,
     );
 }
 
-/** Renames an analysis and regenerates its slug. The caller provides the new name + slug. Returns rows changed — `0` when no such analysis exists. */
-export function renameAnalysis(id: string, name: Str256, slug: string): Result<number, DbError> {
+/**
+ * Renames an analysis in one targeted write: the name only, thus the slug and the workspace folder stay. It bumps
+ * `updated_at`, and raises `last_activity_at` to the same time. Returns rows changed — `0` when no such analysis exists.
+ */
+export function renameAnalysis(id: string, name: Str256): Result<number, DbError> {
     return tryMutation("renameAnalysis", (conn) => {
         const now = Date.now();
-        return conn
-            .query("UPDATE analyses SET name = ?, slug = ?, updated_at = ?, last_activity_at = MAX(last_activity_at, ?) WHERE id = ?")
-            .run(name, slug, now, now, id).changes;
+        return conn.query("UPDATE analyses SET updated_at = ?, name = ?, last_activity_at = MAX(last_activity_at, ?) WHERE id = ?").run(now, name, now, id)
+            .changes;
     });
 }
 
@@ -190,32 +317,292 @@ export function updateProject(id: string, opts: { name: Str256; description: str
     });
 }
 
+// --- Data model: the sources of a project ---
+
+/** The paths of `sources` with no two entries of one path: the first entry of a path wins. */
+function distinctByPath(sources: readonly SourceRef[]): SourceRef[] {
+    const seen = new Set<string>();
+    return sources.filter((source) => {
+        if (seen.has(source.path)) return false;
+        seen.add(source.path);
+        return true;
+    });
+}
+
 /**
- * Rewrites the path prefix of every raw (anchor-less) input under a moved tree
- * (`fromPrefix` → `toPrefix`). Anchor-relative inputs already ride their anchor's reconciled
- * location, so only `anchor_id IS NULL` rows need this. Returns how many paths were rewritten.
+ * The cap read of an attach, in one statement, inside the `IMMEDIATE` transaction of the caller and before its
+ * writes: the links of the project, and the distinct paths of the request that the project does not hold. The
+ * write lock of the transaction makes the read a guard: no other attach adds a link before the commit.
  */
-export function relocateRawInputPrefix(fromPrefix: string, toPrefix: string): Result<number, DbError> {
-    return tryMutation("relocateRawInputPrefix", (conn) => {
-        const rows = conn
-            .query<
-                {
-                    rowid: number;
-                    path: string;
-                },
-                [string]
-            >("SELECT rowid, path FROM analysis_inputs WHERE anchor_id IS NULL AND path LIKE ?")
-            .all(`${fromPrefix}%`);
-        let rewritten = 0;
-        for (const r of rows) {
-            // `LIKE 'prefix%'` can match a sibling (`/a/bc` under `/a/b`); only rewrite a true
-            // path-boundary match — the prefix exactly, or followed by a separator.
-            if (r.path === fromPrefix || r.path.startsWith(fromPrefix + sep)) {
-                conn.query("UPDATE analysis_inputs SET path = ? WHERE rowid = ?").run(toPrefix + r.path.slice(fromPrefix.length), r.rowid);
-                rewritten++;
-            }
-        }
-        return rewritten;
+function readSourceCap(conn: Database, projectId: string, sources: readonly SourceRef[]): { current: number; requested: number } {
+    const row = conn
+        .query<{ current: number; requested: number }, [string, string]>(
+            `SELECT (SELECT COUNT(*) FROM project_sources WHERE project_id = ?1) AS current, COUNT(*) AS requested
+             FROM (SELECT DISTINCT value AS path FROM json_each(?2)) r
+             WHERE NOT EXISTS (SELECT 1 FROM sources s JOIN project_sources ps ON ps.project_id = ?1 AND ps.source_id = s.id
+                               WHERE s.path = r.path)`,
+        )
+        .get(projectId, JSON.stringify(sources.map((source) => source.path)));
+    // A bare aggregate with no GROUP BY always yields one row, thus the fallback cannot run.
+    return row ?? { current: 0, requested: 0 };
+}
+
+/**
+ * Whether an attach passes the limit. A request of paths that the project holds passes at each count, thus a
+ * project that migration 14 left above the limit accepts an attach of its own sources and refuses each new one.
+ */
+function refusesSourceCap(cap: { current: number; requested: number }): boolean {
+    return cap.requested > 0 && cap.current + cap.requested > SOURCE_LIMIT;
+}
+
+/**
+ * The writes of an attach, with a fixed count of statements whatever the count of paths: one upsert of the
+ * sources, then one insert of the links. An existing path keeps its id and takes the kind of this attach. An
+ * existing link keeps its `attached_at`, thus a repeated attach changes no order. It writes no `source_states` row.
+ */
+function writeSources(conn: Database, projectId: string, sources: readonly SourceRef[], now: number): SourceRef[] {
+    if (sources.length === 0) return [];
+    // The statement returns `id`, `path`, and `is_dir` by name, so the row shape below holds.
+    const rows = conn
+        .query<{ id: string; path: string; is_dir: number }, [number, string]>(
+            `INSERT INTO sources (id, created_at, updated_at, path, is_dir)
+             SELECT r.value ->> 'id', ?1, ?1, r.value ->> 'path', r.value ->> 'isDir' FROM json_each(?2) r WHERE true
+             ON CONFLICT (path) DO UPDATE SET updated_at = excluded.updated_at, is_dir = excluded.is_dir
+             RETURNING id, path, is_dir`,
+        )
+        .all(now, JSON.stringify(sources.map((source) => ({ id: source.id, path: source.path, isDir: source.isDir ? 1 : 0 }))));
+    conn.query(
+        `INSERT INTO project_sources (attached_at, project_id, source_id)
+         SELECT ?1, ?2, value FROM json_each(?3) WHERE true
+         ON CONFLICT (project_id, source_id) DO NOTHING`,
+    ).run(now, projectId, JSON.stringify(rows.map((r) => r.id)));
+    return rows.map((r) => ({ id: r.id, path: r.path, isDir: r.is_dir === 1 }));
+}
+
+/** What {@link attachSources} wrote: the counts of its cap read, and each attached source with its id. */
+export type AttachSourcesOutcome = { type: "attached"; current: number; requested: number; sources: SourceRef[] } | TooManySources;
+
+/**
+ * Attaches sources to a project in one `IMMEDIATE` transaction: the cap read, then the writes, a fixed count of
+ * statements whatever the count of paths. The caller mints an id for each path, and gives the canonical real path
+ * and its kind at this attach. A refusal of the cap gives the ok value `too_many_sources` and writes nothing. A
+ * project row that is gone fails the insert of the links: a `constraint_violation` of kind `foreign_key`, and the
+ * transaction writes no source.
+ */
+export function attachSources(projectId: ProjectId, sources: readonly SourceRef[]): Result<AttachSourcesOutcome, DbError> {
+    return withTransaction(
+        "attachSources",
+        () =>
+            tryMutation("attachSources", (conn): AttachSourcesOutcome => {
+                const request = distinctByPath(sources);
+                const cap = readSourceCap(conn, projectId, request);
+                if (refusesSourceCap(cap)) return { type: "too_many_sources", ...cap };
+                return { type: "attached", ...cap, sources: writeSources(conn, projectId, request, Date.now()) };
+            }),
+        "immediate",
+    );
+}
+
+/** Deletes each source of `ids` that no link holds, with the guard in the statement, and returns the ids of the deleted rows. Their states and reports go by the cascade. */
+function deleteOrphanSources(conn: Database, ids: readonly string[]): string[] {
+    if (ids.length === 0) return [];
+    // The statement returns `id` by name, so the row shape below holds.
+    return conn
+        .query<{ id: string }, [string]>(
+            `DELETE FROM sources WHERE id IN (SELECT value FROM json_each(?1))
+               AND NOT EXISTS (SELECT 1 FROM project_sources ps WHERE ps.source_id = sources.id)
+             RETURNING id`,
+        )
+        .all(JSON.stringify(ids))
+        .map((r) => r.id);
+}
+
+/**
+ * Detaches a source from a project in one transaction: the link, then the source when no link remains, with the
+ * guard in the statement. Thus a concurrent attach either keeps the row or makes a new source. `null` when the
+ * project held no such link. Else `deletedSourceId` is the id of the deleted source, or `null` when another
+ * project still holds it; the caller cleans up the leftovers of a deleted source after the commit.
+ */
+export function detachSource(projectId: ProjectId, sourceId: string): Result<{ deletedSourceId: string | null } | null, DbError> {
+    return withTransaction("detachSource", () =>
+        tryMutation("detachSource", (conn) => {
+            const unlinked = conn.query("DELETE FROM project_sources WHERE project_id = ? AND source_id = ?").run(projectId, sourceId).changes;
+            if (unlinked === 0) return null;
+            return { deletedSourceId: deleteOrphanSources(conn, [sourceId])[0] ?? null };
+        }),
+    );
+}
+
+/** The new path of one anchor of a relocate. */
+export type AnchorRelocation = { id: AnchorId; path: string };
+
+/** What {@link relocateAnchors} did, or why it refused before its transaction. */
+export type RelocateOutcome =
+    | {
+          type: "relocated";
+          /** The anchor rows written. */
+          anchors: number;
+          /** The sources that moved to a new path and kept their row. */
+          sources: number;
+          /** The sources that merged into an existing source at their new path: their rows are gone, and the start sweep removes their leftovers. */
+          mergedSourceIds: string[];
+      }
+    | RelocatePrefixRefusal;
+
+/**
+ * Why {@link relocateAnchors} refuses a pair of prefixes before its transaction:
+ *
+ * - `root_prefix` — `/` as the old or the new prefix: the statements do not hold for it.
+ * - `non_canonical_prefix` — a prefix that is not in the canonical form of `sources.path`.
+ */
+export type RelocatePrefixRefusal = { type: "root_prefix" } | { type: "non_canonical_prefix"; prefix: string };
+
+/** The refusal of a pair of prefixes by {@link relocateAnchors}, or `null` when it accepts them. A dry run asks it first. */
+export function relocatePrefixRefusal(fromPrefix: string, toPrefix: string): RelocatePrefixRefusal | null {
+    if (fromPrefix === "/" || toPrefix === "/") return { type: "root_prefix" };
+    for (const prefix of [fromPrefix, toPrefix]) {
+        if (posix.resolve(prefix) !== prefix) return { type: "non_canonical_prefix", prefix };
+    }
+    return null;
+}
+
+/**
+ * The relocate of `inflexa relocate`, an act of the person, in one `IMMEDIATE` transaction with a fixed count of
+ * statements: the anchor rows, then each source at or under `fromPrefix` on a true path boundary moves under
+ * `toPrefix`. A passive heal of an anchor uses {@link updateAnchorCachedPath} and moves no source, because a new
+ * folder at the old path can hold the sources of another project.
+ *
+ * The sources first move under a temporary prefix that no other row holds. Then each moved source whose target
+ * path is a source that did not move merges into it: its links go to that source, a project that held both keeps
+ * the earlier `attached_at`, and its row goes with its links, states, and reports by the cascade. Then the rest
+ * take the new prefix. Thus the rewrite is correct also when one prefix holds the other, and the last step meets
+ * no `UNIQUE` conflict in any row order. A merge queues nothing.
+ *
+ * {@link underPathSql} is a range on `sqlite_autoindex_sources_2` with the test of the path boundary. It does not
+ * hold for the prefix `/`, thus `/` is refused, and so is each prefix that is not canonical: `/data/` would match
+ * nothing, and `/archive/` would make `/archive//x`.
+ */
+export function relocateAnchors(relocations: readonly AnchorRelocation[], fromPrefix: string, toPrefix: string): Result<RelocateOutcome, DbError> {
+    const refusal = relocatePrefixRefusal(fromPrefix, toPrefix);
+    if (refusal !== null) return ok(refusal);
+    const tempPrefix = `/.inflexa-relocate-${randomUUIDv7()}`;
+
+    return withTransaction(
+        "relocateAnchors",
+        () =>
+            tryMutation("relocateAnchors", (conn): RelocateOutcome => {
+                const now = Date.now();
+                const anchors =
+                    relocations.length === 0
+                        ? 0
+                        : conn
+                              .query(
+                                  `UPDATE anchors SET updated_at = ?1, cached_path = r.value ->> 'path'
+                                   FROM json_each(?2) r WHERE anchors.id = r.value ->> 'id'`,
+                              )
+                              .run(now, JSON.stringify(relocations)).changes;
+                const moved = conn
+                    .query(`UPDATE sources SET updated_at = ?1, path = ?2 || substr(path, length(?3) + 1) WHERE ${underPathSql("path", "?3")}`)
+                    .run(now, tempPrefix, fromPrefix).changes;
+                conn.query(
+                    `INSERT INTO project_sources (attached_at, project_id, source_id)
+                     SELECT ps.attached_at, ps.project_id, e.id
+                     FROM sources m
+                     JOIN sources e ON e.path = ?1 || substr(m.path, length(?2) + 1)
+                     JOIN project_sources ps ON ps.source_id = m.id
+                     WHERE ${underPathSql("m.path", "?2")}
+                     ON CONFLICT (project_id, source_id) DO UPDATE SET attached_at = MIN(project_sources.attached_at, excluded.attached_at)`,
+                ).run(toPrefix, tempPrefix);
+                // The statement returns `id` by name, so the row shape below holds.
+                const mergedSourceIds = conn
+                    .query<{ id: string }, [string, string]>(
+                        `DELETE FROM sources
+                         WHERE ${underPathSql("path", "?2")}
+                           AND EXISTS (SELECT 1 FROM sources e WHERE e.path = ?1 || substr(sources.path, length(?2) + 1))
+                         RETURNING id`,
+                    )
+                    .all(toPrefix, tempPrefix)
+                    .map((r) => r.id);
+                conn.query(`UPDATE sources SET path = ?1 || substr(path, length(?2) + 1) WHERE ${underPathSql("path", "?2")}`).run(toPrefix, tempPrefix);
+                return { type: "relocated", anchors, sources: moved - mergedSourceIds.length, mergedSourceIds };
+            }),
+        "immediate",
+    );
+}
+
+/**
+ * Marks the profile of a source pending in one channel: one upsert that makes the row of the channel when it has
+ * none. It clears the rule, because the rules passed at the start of the pass. The pass calls it once, before its
+ * first change of a record or a staged file, thus a stop after a change keeps the mark. Returns rows changed: `0`
+ * when the source row is gone, and then the pass stops.
+ */
+export function markProfilePending(sourceId: string, channel: SourceChannel): Result<number, DbError> {
+    return tryMutation("markProfilePending", (conn) => {
+        return conn
+            .query(
+                `INSERT INTO source_states (channel, profile_pending, source_id) SELECT ?1, 1, id FROM sources WHERE id = ?2
+                 ON CONFLICT (source_id, channel) DO UPDATE SET profile_pending = 1, refused_rule = NULL`,
+            )
+            .run(channel, sourceId).changes;
+    });
+}
+
+/**
+ * The last write of a pass that the rules passed, in one transaction: an upsert of the state row with the staged
+ * bytes and no rule, then an upsert of the report row. It leaves the pending mark as it is: the mark comes before
+ * the first change, and only {@link clearProfilePending} clears it. `reportJson` is the report as JSON text, whose
+ * shape the pass owns. Returns the rows changed by the state upsert: `0` when the source row is gone, and then the
+ * report upsert writes no row either.
+ */
+export function writeSourceState(sourceId: string, channel: SourceChannel, state: { stagedBytes: number; reportJson: string }): Result<number, DbError> {
+    // Both statements bind this one object by name, thus no value depends on a position.
+    const params = { $channel: channel, $sourceId: sourceId, $stagedBytes: state.stagedBytes, $report: state.reportJson };
+    return withTransaction("writeSourceState", () =>
+        tryMutation("writeSourceState", (conn) => {
+            const changes = conn
+                .query(
+                    `INSERT INTO source_states (channel, staged_bytes, source_id) SELECT $channel, $stagedBytes, id FROM sources WHERE id = $sourceId
+                     ON CONFLICT (source_id, channel) DO UPDATE SET staged_bytes = excluded.staged_bytes, refused_rule = NULL`,
+                )
+                .run(params).changes;
+            conn.query(
+                `INSERT INTO source_reports (report, source_id, channel)
+                 SELECT $report, source_id, channel FROM source_states WHERE source_id = $sourceId AND channel = $channel
+                 ON CONFLICT (source_id, channel) DO UPDATE SET report = excluded.report`,
+            ).run(params);
+            return changes;
+        }),
+    );
+}
+
+/**
+ * The one write of a pass that the source rules refused: one upsert that writes the rule and clears the pending
+ * mark, which the table `CHECK` requires. It keeps the staged bytes and the report, because the staged files of an
+ * earlier pass stay. `rule` is a member of the union of the source rules. Returns rows changed: `0` when the source
+ * row is gone.
+ */
+export function writeSourceRefused(sourceId: string, channel: SourceChannel, rule: string): Result<number, DbError> {
+    return tryMutation("writeSourceRefused", (conn) => {
+        return conn
+            .query(
+                `INSERT INTO source_states (channel, profile_pending, refused_rule, source_id) SELECT ?1, 0, ?2, id FROM sources WHERE id = ?3
+                 ON CONFLICT (source_id, channel) DO UPDATE SET profile_pending = 0, refused_rule = excluded.refused_rule`,
+            )
+            .run(channel, rule, sourceId).changes;
+    });
+}
+
+/** Clears the pending profile of a source in one channel, after the harness started or completed it. Returns rows changed: `0` when the channel has no row of the source. */
+export function clearProfilePending(sourceId: string, channel: SourceChannel): Result<number, DbError> {
+    return tryMutation("clearProfilePending", (conn) => {
+        return conn.query("UPDATE source_states SET profile_pending = 0 WHERE source_id = ? AND channel = ?").run(sourceId, channel).changes;
+    });
+}
+
+/** Deletes the legacy mark of an analysis, after its old tree moved or after its marker showed no tree. Returns rows changed. */
+export function deleteLegacyInputMove(analysisId: string): Result<number, DbError> {
+    return tryMutation("deleteLegacyInputMove", (conn) => {
+        return conn.query("DELETE FROM legacy_input_moves WHERE analysis_id = ?").run(analysisId).changes;
     });
 }
 
@@ -554,7 +941,7 @@ export function recordStoreFlightProgress(params: { id: string; progress: string
  */
 export function deleteStoreFlight(id: string): Result<number, DbError> {
     return tryMutation("deleteStoreFlight", (conn) => {
-        return conn.query("DELETE FROM package_store_flights WHERE id = ?").run(id).changes;
+        return countDeleted(conn, "DELETE FROM package_store_flights WHERE id = ? RETURNING id", id);
     });
 }
 
@@ -567,7 +954,7 @@ export function deleteStoreFlight(id: string): Result<number, DbError> {
  */
 export function deleteDeadStoreFlight(params: { id: string; holderPid: number }): Result<number, DbError> {
     return tryMutation("deleteDeadStoreFlight", (conn) => {
-        return conn.query("DELETE FROM package_store_flights WHERE id = ? AND holder_pid = ?").run(params.id, params.holderPid).changes;
+        return countDeleted(conn, "DELETE FROM package_store_flights WHERE id = ? AND holder_pid = ? RETURNING id", params.id, params.holderPid);
     });
 }
 

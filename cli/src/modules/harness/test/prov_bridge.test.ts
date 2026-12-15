@@ -7,14 +7,14 @@ import { randomUUIDv7 } from "bun";
 import type { ArtifactManifestEntry, ArtifactRegistrationInput, RunProvenanceEvent } from "@inflexa-ai/harness";
 import { attestationSchema, verifyAttestation } from "@inflexa-ai/prov-kernel";
 
-import { insertAnalysis, insertAnchor } from "../../../db/primary_mutation.ts";
+import { insertAnchor } from "../../../db/primary_mutation.ts";
 import { getAnalysisProvenance } from "../../../db/primary_query.ts";
 import { Bus } from "../../../lib/bus.ts";
 import { env } from "../../../lib/env.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { captureBusEvents } from "../../../test_support/bus_spy.ts";
 import { buildAgentSession } from "../../../test_support/builders.ts";
-import { freshDb } from "../../../test_support/db.ts";
+import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { fakeCollector, type FakeProducer } from "../../../test_support/fake_collector.ts";
 import type { Analysis } from "../../../types/analysis.ts";
 import type { StampedEvent } from "../../../types/events.ts";
@@ -962,7 +962,7 @@ const analysis: Analysis = {
     name: asStr256("My Analysis"),
     slug: "my-analysis",
     anchorId: "anchor1",
-    projectId: null,
+    projectId: "p1",
 };
 
 describe("readProvenanceExport", () => {
@@ -979,7 +979,7 @@ describe("readProvenanceExport", () => {
         initProvenanceRecording(); // idempotent: subscribes once across the whole test run
 
         insertAnchor({ id: "anchor1", createdAt: 1, updatedAt: 1, cachedPath: "/tmp/x", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
-        insertAnalysis(analysis)._unsafeUnwrap();
+        insertTestAnalysis(analysis);
     });
 
     afterEach(() => {

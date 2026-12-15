@@ -6,11 +6,11 @@ import { join } from "node:path";
 import type { Hono } from "hono";
 
 import type { ApiError } from "../../../api/common.ts";
-import { insertAnalysis, insertAnalysisInput, insertAnchor } from "../../../db/primary_mutation.ts";
+import { insertAnchor } from "../../../db/primary_mutation.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { invalidateWorkspaceRoot, workspaceRootForAnalysisId } from "../../../modules/analysis/output.ts";
 import { writeMarker } from "../../../modules/anchor/marker.ts";
-import { freshDb } from "../../../test_support/db.ts";
+import { attachTestSource, freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { errorBody } from "../../../test_support/response_body.ts";
 import { idleBoot } from "../../../test_support/server.ts";
 import type { ServerEnv } from "../../http.ts";
@@ -50,7 +50,7 @@ beforeEach(async () => {
     outside = realpathSync(mkdtempSync(join(tmpdir(), "inflexa-files-outside-")));
     (await writeMarker(home, "A1"))._unsafeUnwrap();
     insertAnchor({ id: "A1", createdAt: 1, updatedAt: 1, cachedPath: home, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
-    insertAnalysis({ id: "ana-1", createdAt: 1, updatedAt: 1, name: asStr256("A"), slug: "a", anchorId: "A1", projectId: null })._unsafeUnwrap();
+    insertTestAnalysis({ id: "ana-1", createdAt: 1, updatedAt: 1, name: asStr256("A"), slug: "a", anchorId: "A1", projectId: "p1" });
     root = (await workspaceRootForAnalysisId("ana-1"))._unsafeUnwrap();
     mkdirSync(join(root, "runs", "R", "A", "figures"), { recursive: true });
 });
@@ -87,10 +87,6 @@ async function expectError(response: Response, status: number, code: ApiError["e
     return body;
 }
 
-function declareInput(path: string, isDir: boolean): void {
-    insertAnalysisInput({ path, isDir, analysisId: "ana-1", anchorId: null })._unsafeUnwrap();
-}
-
 describe("the path of a read", () => {
     test("a workspace file by its absolute path gives its bytes", async () => {
         const figure = workspaceFile("runs/R/A/figures/volcano.png", "png-bytes");
@@ -100,9 +96,9 @@ describe("the path of a read", () => {
         expect(await response.text()).toBe("png-bytes");
     });
 
-    test("a file of a declared input by its absolute path gives its bytes", async () => {
+    test("a file of a source of the project by its absolute path gives its bytes", async () => {
         writeFileSync(join(outside, "counts.csv"), "a,b\n1,2\n");
-        declareInput(outside, true);
+        attachTestSource("ana-1", outside, true);
         const response = await get(join(outside, "counts.csv"), undefined, "&analysisId=ana-1");
         expect(response.status).toBe(200);
         expect(await response.text()).toBe("a,b\n1,2\n");

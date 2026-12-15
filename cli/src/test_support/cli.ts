@@ -99,11 +99,18 @@ export function runCli(args: string[], opts?: { cwd?: string; env?: Record<strin
  * {@link runCli}, but the parent waits without a block of its event loop. Use it for an `instance` command
  * against a server of `startTestServer` (test_support/server.ts): that server runs in THIS process, and the
  * `Bun.spawnSync` of {@link runCli} blocks the event loop that must answer the requests of the child, thus a
- * sync run waits on itself until the child gives up. Pass `server.childEnv` as `env`.
+ * sync run waits on itself until the child gives up. Pass `server.childEnv` as `env`. `stdin` is the whole input of
+ * the child, for example the answer to a `confirm`. Without it the child reads an empty input.
  */
-export async function runCliAsync(args: string[], opts?: { cwd?: string; env?: Record<string, string> }): Promise<CliResult> {
+export async function runCliAsync(args: string[], opts?: { cwd?: string; env?: Record<string, string>; stdin?: string }): Promise<CliResult> {
     return runWithCapturedStreams(async (outFd, errFd) => {
-        const proc = Bun.spawn(["bun", "run", ENTRY, ...args], { env: { ...Bun.env, ...opts?.env }, cwd: opts?.cwd, stdout: outFd, stderr: errFd });
+        const proc = Bun.spawn(["bun", "run", ENTRY, ...args], {
+            env: { ...Bun.env, ...opts?.env },
+            cwd: opts?.cwd,
+            stdin: opts?.stdin === undefined ? "ignore" : new Blob([opts.stdin]),
+            stdout: outFd,
+            stderr: errFd,
+        });
         return await proc.exited;
     });
 }

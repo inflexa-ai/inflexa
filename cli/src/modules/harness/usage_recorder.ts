@@ -40,14 +40,23 @@ type ScopeColumns = Pick<LlmUsageEntry, "scopeKind" | "scopeId" | "threadId">;
  * Flatten a harness {@link Scope} to the ledger's `(scope_kind, scope_id)` pair plus the thread.
  *
  * Total by construction. Storing the discriminant, rather than collapsing the scope into a bare
- * `analysis_id`, is what keeps a per-analysis read (`scope_kind = 'analysis'`) honest. The function
- * reads the one member of `Scope` directly, thus a NEW `Scope` variant fails to compile at this read
- * rather than reaching the runtime.
+ * `analysis_id`, is what keeps a per-analysis read (`scope_kind = 'analysis'`) honest. The switch is
+ * exhaustive, thus a NEW `Scope` variant fails to compile here rather than reaching the runtime.
  */
 function scopeColumns(scope: Scope): ScopeColumns {
-    const columns: ScopeColumns = { scopeKind: scope.kind, scopeId: scope.analysisId };
-    if (scope.threadId !== undefined) columns.threadId = scope.threadId;
-    return columns;
+    switch (scope.kind) {
+        case "analysis": {
+            const columns: ScopeColumns = { scopeKind: scope.kind, scopeId: scope.analysisId };
+            if (scope.threadId !== undefined) columns.threadId = scope.threadId;
+            return columns;
+        }
+        case "source":
+            return { scopeKind: scope.kind, scopeId: scope.sourceId };
+        default: {
+            const exhaustive: never = scope;
+            throw new Error(`unhandled scope: ${JSON.stringify(exhaustive)}`);
+        }
+    }
 }
 
 /**

@@ -30,6 +30,7 @@ import { DEFAULT_LICENSE_GATE_OPTS, licenseRoutes } from "./routes/license.ts";
 import { machineRoutes } from "./routes/machine.ts";
 import { pausedWorkCollectionRoutes, pausedWorkRoutes, workRoutes } from "./routes/paused_work.ts";
 import { projectRoutes } from "./routes/projects.ts";
+import { DEFAULT_SOURCE_ROUTE_OPTS, sourceRoutes } from "./routes/sources.ts";
 import { provenanceRoutes } from "./routes/provenance.ts";
 import { reportPageRoutes, reportSessionAccessRoutes } from "./routes/report_pages.ts";
 import { DEFAULT_RUN_ROUTES_OPTS, runRoutes } from "./routes/runs.ts";
@@ -94,6 +95,7 @@ export function buildApp(deps: AppDeps, opts: AppOpts = DEFAULT_APP_OPTS): Hono<
     app.route("/api/v1/setup/connection", setupConnectionRoutes(deps.boot, deps.setup, deps.lifecycle));
     app.route("/api/v1/fs", fsRoutes(deps.boot));
     app.route("/api/v1/projects", projectRoutes());
+    app.route("/api/v1/projects/:projectId/sources", sourceRoutes(deps.boot, DEFAULT_SOURCE_ROUTE_OPTS));
     app.route("/api/v1", machineRoutes(deps.boot, deps.setup, deps.lifecycle));
     app.route("/api/v1", storeRoutes());
     // The MCP connections live in the runtime, thus a server that is still booting reports no start failure.

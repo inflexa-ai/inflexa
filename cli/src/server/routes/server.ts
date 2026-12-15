@@ -10,14 +10,12 @@ import type { ServerBoot } from "../boot.ts";
 import { countLiveDurableWork, type LiveDurableWork } from "../durable_work.ts";
 import { internalError, readBody, type PoolRuntime, type ServerEnv } from "../http.ts";
 import type { ServerLifecycle } from "../lifecycle.ts";
-import { profileWorkCount } from "../profile_queue.ts";
 import type { SetupService } from "../setup.ts";
 import { runningTurnCount } from "../turns.ts";
 
 /** The reads of `GET /api/v1/server/activity`. Tests replace each one, because no cli test reaches Postgres. */
 export type ServerRouteOpts = {
     readonly runningTurnCount: () => number;
-    readonly profileWorkCount: () => number;
     /** The runs and the data profiles with a live workflow. The error channel means the ledger is unreadable. */
     readonly durableWork: (pool: Querier) => ResultAsync<LiveDurableWork, unknown>;
 };
@@ -25,7 +23,6 @@ export type ServerRouteOpts = {
 /** The production {@link ServerRouteOpts}. */
 export const DEFAULT_SERVER_ROUTE_OPTS: ServerRouteOpts = {
     runningTurnCount,
-    profileWorkCount,
     durableWork: countLiveDurableWork,
 };
 
@@ -70,7 +67,7 @@ export function serverRoutes<R extends PoolRuntime = HarnessRuntime>(
                           return { state: "unreadable" };
                       },
                   );
-        return c.json<ServerActivity>({ stopping: lifecycle.stopping(), turns: opts.runningTurnCount(), profileDrives: opts.profileWorkCount(), durable });
+        return c.json<ServerActivity>({ stopping: lifecycle.stopping(), turns: opts.runningTurnCount(), durable });
     });
     // 202: the successor starts before the response, and the stop runs after it. The client reads `GET /api/v1/server`
     // until a server with a new `startedAt` answers.

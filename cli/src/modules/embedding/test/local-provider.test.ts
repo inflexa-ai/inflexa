@@ -29,7 +29,7 @@ import { materializedLlamaServer } from "../llama_runtime.ts";
 import { present } from "../../../lib/present.ts";
 
 // The harness client reads only `scope` (for a log label) and the noop billing resolver ignores the rest.
-const fakeSession = buildAgentSession({ scope: { kind: "analysis", analysisId: "test" } });
+const fakeSession = buildAgentSession({ scope: { kind: "analysis", analysisId: "test", projectId: "p-test" } });
 
 // The launcher handle type is intentionally not exported; a structural literal
 // (`baseURL` / `origin` / `key` / `stop`, plus the optional `exited` for the

@@ -205,13 +205,14 @@ export type SandboxDownloadBytes = {
 /**
  * The body of `POST /api/v1/open-directory`. The body names a target, never a path or URL that the
  * server opens outside a jail: the `workspace` path is jailed to the workspace of the analysis, and
- * the `input` reference is accepted only when the analysis registers that exact `(path, anchorId)` pair.
+ * the `source` reference is accepted only for a source of that project. A folder source reveals its path, and a
+ * file source the folder that holds it.
  */
 export type OpenFolderBody =
     | { target: "data_dir" }
     | { target: "output_dir"; analysisId: string }
     | { target: "workspace"; analysisId: string; path: string }
-    | { target: "input"; analysisId: string; path: string; anchorId: string | null }
+    | { target: "source"; projectId: string; sourceId: string }
     | { target: "logs_dir" }
     | { target: "reference_store" }
     | { target: "package_store" };

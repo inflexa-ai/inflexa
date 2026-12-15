@@ -57,12 +57,12 @@ import { describePausedWait } from "../../../lib/pause_words.ts";
 import { fail, dieOn, failViaShutdown, type Spinner } from "../../../lib/cli.ts";
 import { env } from "../../../lib/env.ts";
 import { shutdown } from "../../../lib/shutdown.ts";
-import { listAnalysisInputs } from "../../../db/primary_query.ts";
+import { listViewSources } from "../../../db/primary_query.ts";
 import { claimAnalysisOrFail, resolveSingleAnalysis, type ContextFlags } from "../../analysis/context.ts";
-import { workspaceDataDir } from "../../analysis/output.ts";
+import { resolveOutputDir } from "../../analysis/output.ts";
+import { SOURCE_CHANNEL } from "../../project/project.ts";
 import { linkPackagesIntoFarm } from "../../libs/composition.ts";
 import { ensureSandboxImage } from "../../libs/pull.ts";
-import { stageInputs } from "../../staging/staging.ts";
 import { resolveHarnessConfig } from "../config.ts";
 import { validatePlanFile, persistPlan, type PlanIntakeError } from "../plan_intake.ts";
 import { formatElapsed, readNewestWorkflowStep, runWorkflowFamily } from "./status.ts";
@@ -116,6 +116,7 @@ export type TriggerAnalysisRunParams = {
     /** Opaque local auth capability (`makeLocalAuth()`) — the authorizer turns it into a `RunSession`. */
     readonly auth: AuthContext;
     readonly analysisId: string;
+    readonly projectId: string;
     /** Deterministic plan id from intake — the dedup key on `cortex_runs`. */
     readonly planId: string;
     /** Display summary (title or narrative slice) already derived by intake. */
@@ -214,7 +215,7 @@ export async function triggerAnalysisRun(
     seams: RunTriggerSeams,
     params: TriggerAnalysisRunParams,
 ): Promise<Result<TriggerAnalysisRunResult, TriggerAnalysisRunError>> {
-    const { auth, analysisId, planId } = params;
+    const { auth, analysisId, projectId, planId } = params;
 
     // (1) Dedup pre-check — the common case is a re-run of the same plan file
     // while its run is still in flight. A hit skips both authorize and launch.
@@ -254,7 +255,7 @@ export async function triggerAnalysisRun(
     // retry can re-run — and surface it.
     const authorized = await seams.runAuthorizer.authorize({
         auth,
-        scope: { kind: "analysis", analysisId },
+        scope: { kind: "analysis", analysisId, projectId },
         provenance: RUN_LAUNCH_PROVENANCE,
         frame: { runId },
     });
@@ -377,28 +378,24 @@ export async function runAnalysis(flags: ContextFlags, planPath: string | undefi
 
     intro(`inflexa run — ${analysis.name}`);
 
-    // Surface an invalid `harness` config block before the image check — see the
-    // same guard in `inflexa profile` for why (a config error collapses every
-    // field to its default, so a later check would fail misleadingly).
+    // Surface an invalid `harness` config block before the image check: a config error collapses every
+    // field to its default, so a later check would fail misleadingly.
     if (cfg.configError) fail(describeBootError({ type: "harness_config_invalid", issues: cfg.configError.issues }));
 
-    // Short-circuit an analysis with no inputs BEFORE booting (spec:
-    // analysis-run-launch — "no resolvable inputs SHALL short-circuit before
-    // boot"). This is a read-only reference count, NOT staging, so the "no boot
-    // for an empty analysis" contract holds while the real staging + reconciliation
-    // still runs post-boot below. A references-but-all-unresolvable analysis is the
-    // rare case the post-boot empty check catches.
-    const inputRefs = listAnalysisInputs(analysis.id).match((refs) => refs, dieOn("Failed to read the analysis inputs"));
-    if (inputRefs.length === 0) {
-        fail(`"${analysis.name}" has no inputs — add input files in the chat first, then re-run \`inflexa run --plan <file>\`.`);
+    // The run reads the staged sources of the project as they are, and stages nothing (analysis-run-launch). A
+    // project with no staged source short-circuits before the boot: a read of SQLite, no write.
+    const staged = listViewSources(analysis.projectId, SOURCE_CHANNEL).match((sources) => sources, dieOn("Failed to read the sources of the project"));
+    if (staged.length === 0) {
+        fail(
+            `The project of "${analysis.name}" has no staged source. Add a source with \`inflexa source add\`, refresh it, then re-run \`inflexa run --plan <file>\`.`,
+        );
     }
 
     // Gate the workspace root BEFORE booting (spec: analysis-run-launch — an
     // unresolvable or non-writable workspace short-circuits like any other failed
-    // prerequisite; there is no fallback location). Resolution only — the tree is
-    // created by staging below, after boot.
-    const workspaceDataRoot = await workspaceDataDir(analysis).match(
-        (dir) => dir,
+    // prerequisite; there is no fallback location). Resolution only.
+    await resolveOutputDir(analysis).match(
+        () => undefined,
         (e) => fail(e.type === "workspace_unavailable" ? e.message : `Failed to resolve the analysis workspace (${e.type})`),
     );
 
@@ -483,37 +480,15 @@ export async function runAnalysis(flags: ContextFlags, planPath: string | undefi
         s.stop(`Linked ${planPackages.length} plan package(s)`);
     }
 
-    s.start("Staging inputs");
-    const staged = (await stageInputs(analysis.id, workspaceDataRoot)).match(
-        (outcome) => {
-            for (const warning of outcome.warnings) log.warn(warning);
-            return outcome.staged;
-        },
-        (e) => {
-            s.error("Staging failed");
-            return fail("Failed to stage inputs", e);
-        },
-    );
-    if (staged.length === 0) {
-        s.error("Nothing to stage");
-        fail(`"${analysis.name}" has no resolvable inputs — add input files in the chat first, then re-run \`inflexa run --plan <file>\`.`);
-    }
-    s.stop(`Staged ${staged.length} file(s)`);
-
     // Seed the harness ledger row the trigger's CAS transitions read. Context stays
     // null: the cli has no goal text at run time (the plan carries the intent).
-    (
-        await upsertAnalysis(
-            runtime.pool,
-            analysis.id,
-            null,
-            staged.length,
-        )
-    ).match(
+    (await upsertAnalysis(runtime.pool, analysis.id, null)).match(
         () => {},
         (e) => fail("Failed to seed the harness analysis state", e),
     );
 
+    // TODO(extend): read the profile of each source of the project (analysis-run-launch), when the source scope of
+    // the harness lands (task 4.3). Until then the warning reads the profile row of the analysis.
     // Agents orient on `dataprofile/profile-summary.md`, but nothing hard-fails
     // without it — warn and proceed (spec: warns but does not block). Keep a read
     // failure distinct from a legitimately absent/incomplete profile: collapsing a
@@ -524,9 +499,7 @@ export async function runAnalysis(flags: ContextFlags, planPath: string | undefi
     (await loadDataProfileStatus(runtime.pool, analysis.id)).match(
         (status) => {
             if (status?.status !== "completed") {
-                log.warn(
-                    "No completed data profile — agents orient on `dataprofile/profile-summary.md`, so steps get less context. Run `inflexa profile` first for best results.",
-                );
+                log.warn("No completed data profile — agents orient on `dataprofile/profile-summary.md`, so steps get less context.");
             }
         },
         (e) => {
@@ -547,6 +520,7 @@ export async function runAnalysis(flags: ContextFlags, planPath: string | undefi
         await triggerAnalysisRun(defaultRunTriggerSeams(runtime.runTriggerDeps), {
             auth: makeLocalAuth(),
             analysisId: analysis.id,
+            projectId: analysis.projectId,
             planId: intake.planId,
             planSummary: intake.planSummary,
             plan: intake.plan,
@@ -573,7 +547,7 @@ export async function runAnalysis(flags: ContextFlags, planPath: string | undefi
     // The workflow runs inside THIS process's DBOS runtime — exiting now would
     // orphan it until a future boot adopts it. Block until terminal; Ctrl+C is
     // safe (DBOS marks the run recoverable and the next boot resumes it).
-    log.info("Ctrl+C detaches; the run resumes on the next `inflexa run`/`inflexa profile` boot — check it with `inflexa run --status`");
+    log.info("Ctrl+C detaches; the run resumes on the next `inflexa run` boot — check it with `inflexa run --status`");
     s.start("Running");
     const runId = outcome.runId;
     const final = await waitForRunTerminal(runtime.pool, runId, s, () => readRunWaits(runtime.work, analysis.id, runId));

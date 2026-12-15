@@ -33,17 +33,17 @@ export async function anchorRelocate(
         const from = expandAndResolve(cwd, args.from);
         const to = expandAndResolve(cwd, args.to);
         const preview = (await relocateAnchor({ from, to, dryRun: true }, opts)).match((v) => v, failClient);
-        if (preview.relocated.length === 0) {
-            console.log(`No anchors under ${from}. Nothing to relocate.`);
+        if (preview.relocated.length === 0 && preview.sources === 0) {
+            console.log(`No anchors and no sources under ${from}. Nothing to relocate.`);
             return;
         }
-        console.log(`Will rewrite ${preview.relocated.length} anchor path(s):\n  ${from}  ->  ${to}`);
+        console.log(`Will rewrite ${preview.relocated.length} anchor path(s) and ${preview.sources} source path(s):\n  ${from}  ->  ${to}`);
         if (!(await confirm("Apply?"))) {
             console.log("Cancelled.");
             return;
         }
         const applied = (await relocateAnchor({ from, to }, opts)).match((v) => v, failClient);
-        console.log(`Rewrote ${applied.relocated.length} anchor path(s) and ${applied.rawInputs} raw input path(s).`);
+        console.log(`Rewrote ${applied.relocated.length} anchor path(s) and ${applied.sources} source path(s).`);
         return;
     }
     if (args.fromPath && args.toPath) {

@@ -26,14 +26,25 @@ function tableNames(db: Database): string[] {
 describe("runMigrations", () => {
     test("creates the full schema", () => {
         const tables = tableNames(migratedMemoryDb());
-        for (const table of ["anchors", "projects", "analyses", "analysis_inputs", "llm_usage", "_migrations"]) {
+        for (const table of [
+            "anchors",
+            "projects",
+            "analyses",
+            "sources",
+            "project_sources",
+            "source_states",
+            "source_reports",
+            "legacy_input_moves",
+            "llm_usage",
+            "_migrations",
+        ]) {
             expect(tables).toContain(table);
         }
     });
 
-    test("a fresh database ends without the chat tables", () => {
+    test("a fresh database ends without the chat tables and without analysis_inputs", () => {
         const tables = tableNames(migratedMemoryDb());
-        for (const table of ["sessions", "messages", "parts"]) {
+        for (const table of ["sessions", "messages", "parts", "analysis_inputs"]) {
             expect(tables).not.toContain(table);
         }
     });
@@ -87,7 +98,7 @@ describe("runMigrations", () => {
             .query<{ version: number }, []>("SELECT version FROM _migrations ORDER BY version")
             .all()
             .map((r) => r.version);
-        expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+        expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
     });
 
     test("is idempotent: re-running applies nothing new", () => {
@@ -95,16 +106,6 @@ describe("runMigrations", () => {
         runMigrations(db, migrations)._unsafeUnwrap(); // second run
         const count = db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM _migrations").get();
         expect(count?.n).toBe(migrations.length);
-    });
-
-    test("enforces uniqueness on analysis_inputs", () => {
-        const db = migratedMemoryDb();
-        const indexes = db
-            .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='analysis_inputs'")
-            .all()
-            .map((r) => r.name);
-        expect(indexes).toContain("uq_analysis_inputs_anchored");
-        expect(indexes).toContain("uq_analysis_inputs_unanchored");
     });
 
     test("leaves exactly the surviving lookup indexes", () => {
@@ -120,15 +121,15 @@ describe("runMigrations", () => {
         expect(indexes).toEqual([
             "idx_analyses_activity",
             "idx_analyses_anchor",
-            "idx_analyses_project",
-            "idx_analysis_inputs_analysis",
+            "idx_analyses_project_activity",
             "idx_llm_usage_scope",
+            "idx_project_sources_source",
             "idx_ps_flight_subs_flight",
             "idx_recent_files_scope",
             "idx_run_seen_marks_analysis",
-            "uq_analysis_inputs_anchored",
-            "uq_analysis_inputs_unanchored",
+            "idx_source_states_pending",
             "uq_picker_pins_path",
+            "uq_projects_anchor",
             "uq_ps_flight_subs_analysis",
             "uq_ps_flight_subs_host",
             "uq_recent_files_analysis",
@@ -187,7 +188,7 @@ describe("migration 2: dropping the chat tables", () => {
         const db = v1DbWithChatRows();
         runMigrations(db, migrations)._unsafeUnwrap();
         const tables = tableNames(db);
-        for (const table of ["anchors", "projects", "analyses", "analysis_inputs"]) {
+        for (const table of ["anchors", "projects", "analyses", "sources", "project_sources"]) {
             expect(tables).toContain(table);
             expect(db.query<{ n: number }, []>(`SELECT COUNT(*) AS n FROM ${table}`).get()?.n).toBe(1);
         }
@@ -208,13 +209,13 @@ describe("migration 2: dropping the chat tables", () => {
             .query<{ version: number }, []>("SELECT version FROM _migrations ORDER BY version")
             .all()
             .map((r) => r.version);
-        expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+        expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
 
         const tables = tableNames(db);
         for (const table of ["sessions", "messages", "parts"]) {
             expect(tables).not.toContain(table);
         }
-        for (const table of ["anchors", "projects", "analyses", "analysis_inputs"]) {
+        for (const table of ["anchors", "projects", "analyses", "sources", "project_sources"]) {
             expect(tables).toContain(table);
             expect(db.query<{ n: number }, []>(`SELECT COUNT(*) AS n FROM ${table}`).get()?.n).toBe(1);
         }
@@ -448,7 +449,8 @@ describe("migration 13 — the pins and the recent files of the picker", () => {
         db.run("PRAGMA foreign_keys = ON");
         runMigrations(db, migrations)._unsafeUnwrap();
         db.run("INSERT INTO anchors (id, created_at, updated_at, cached_path, marker_written, last_seen) VALUES ('anc', 1, 1, '/x', 1, 1)");
-        db.run("INSERT INTO analyses (id, created_at, updated_at, name, slug, anchor_id) VALUES ('a1', 1, 1, 'A1', 'a1', 'anc')");
+        db.run("INSERT INTO projects (id, created_at, updated_at, name, description, tags, anchor_id) VALUES ('prj', 1, 1, 'P', NULL, '', 'anc')");
+        db.run("INSERT INTO analyses (id, created_at, updated_at, name, slug, anchor_id, project_id) VALUES ('a1', 1, 1, 'A1', 'a1', 'anc', 'prj')");
         return db;
     }
 
@@ -486,5 +488,83 @@ describe("migration 13 — the pins and the recent files of the picker", () => {
         db.run("DELETE FROM analyses WHERE id = 'a1'");
 
         expect(db.query<{ id: string }, []>("SELECT id FROM recent_files").all()).toEqual([{ id: "r3" }]);
+    });
+});
+
+describe("migration 14 — the shape of the tables", () => {
+    function columnsOf(db: Database, table: string): string[] {
+        return db
+            .query<{ name: string }, []>(`PRAGMA table_info(${table})`)
+            .all()
+            .map((c) => c.name);
+    }
+
+    function isWithoutRowid(db: Database, table: string): boolean {
+        return db.query<{ sql: string }, [string]>("SELECT sql FROM sqlite_master WHERE name = ?").get(table)?.sql.includes("WITHOUT ROWID") ?? false;
+    }
+
+    test("each table holds its columns in the house order, and analyses is not rebuilt", () => {
+        const db = migratedMemoryDb();
+        expect(columnsOf(db, "projects")).toEqual(["id", "created_at", "updated_at", "name", "description", "tags", "anchor_id"]);
+        expect(columnsOf(db, "analyses")).toEqual([
+            "id",
+            "created_at",
+            "updated_at",
+            "name",
+            "slug",
+            "provenance",
+            "provenance_chain_hash",
+            "provenance_signature",
+            "provenance_prev_chain_hash",
+            "anchor_id",
+            "project_id",
+            "last_activity_at",
+        ]);
+        expect(columnsOf(db, "sources")).toEqual(["id", "created_at", "updated_at", "path", "is_dir"]);
+        expect(columnsOf(db, "source_states")).toEqual(["channel", "staged_bytes", "profile_pending", "refused_rule", "source_id"]);
+        expect(columnsOf(db, "source_reports")).toEqual(["report", "source_id", "channel"]);
+        expect(columnsOf(db, "project_sources")).toEqual(["attached_at", "project_id", "source_id"]);
+        expect(columnsOf(db, "legacy_input_moves")).toEqual(["analysis_id"]);
+    });
+
+    test("the state, the links, and the marks are WITHOUT ROWID, and the reports keep their rowid", () => {
+        const db = migratedMemoryDb();
+        for (const table of ["source_states", "project_sources", "legacy_input_moves"]) expect(isWithoutRowid(db, table)).toBe(true);
+        expect(isWithoutRowid(db, "source_reports")).toBe(false);
+    });
+
+    test("the foreign keys and their delete actions", () => {
+        const db = migratedMemoryDb();
+        const fks = (table: string): { table: string; from: string; on_delete: string }[] =>
+            db
+                .query<{ table: string; from: string; on_delete: string }, []>(`PRAGMA foreign_key_list(${table})`)
+                .all()
+                .map((f) => ({ table: f.table, from: f.from, on_delete: f.on_delete }));
+        expect(fks("projects")).toEqual([{ table: "anchors", from: "anchor_id", on_delete: "SET NULL" }]);
+        expect(fks("analyses")).toContainEqual({ table: "projects", from: "project_id", on_delete: "NO ACTION" });
+        expect(fks("source_states")).toEqual([{ table: "sources", from: "source_id", on_delete: "CASCADE" }]);
+        expect(fks("source_reports")).toEqual([
+            { table: "source_states", from: "source_id", on_delete: "CASCADE" },
+            { table: "source_states", from: "channel", on_delete: "CASCADE" },
+        ]);
+        expect(fks("project_sources").sort((a, b) => a.from.localeCompare(b.from))).toEqual([
+            { table: "projects", from: "project_id", on_delete: "CASCADE" },
+            { table: "sources", from: "source_id", on_delete: "CASCADE" },
+        ]);
+        expect(fks("legacy_input_moves")).toEqual([{ table: "analyses", from: "analysis_id", on_delete: "CASCADE" }]);
+    });
+
+    test("the column of the project of an analysis has no NOT NULL, and the two triggers refuse a NULL", () => {
+        const db = migratedMemoryDb();
+        const column = db
+            .query<{ name: string; notnull: number }, []>("PRAGMA table_info(analyses)")
+            .all()
+            .find((c) => c.name === "project_id");
+        expect(column?.notnull).toBe(0);
+        const triggers = db
+            .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'trigger' ORDER BY name")
+            .all()
+            .map((t) => t.name);
+        expect(triggers).toEqual(["trg_analyses_project_insert", "trg_analyses_project_update"]);
     });
 });

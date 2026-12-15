@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
-import { insertAnalysis, insertAnchor } from "../../../db/primary_mutation.ts";
+import { insertAnchor } from "../../../db/primary_mutation.ts";
 import { listAnalysisPage } from "../../../db/primary_query.ts";
 import { Bus } from "../../../lib/bus.ts";
 import { asStr256 } from "../../../lib/types.ts";
-import { freshDb } from "../../../test_support/db.ts";
+import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import type { BusEvent } from "../../../types/events.ts";
 import type { ProvActor, ProvInputRef } from "../../../types/prov.ts";
 import { noteAnalysisActivity, notifyProfileSettledActivity, watchAnalysisActivity } from "../activity.ts";
@@ -41,15 +41,15 @@ let stop: (() => void) | null = null;
 beforeEach(() => {
     freshDb();
     insertAnchor({ id: "anchor-1", createdAt: 1, updatedAt: 1, cachedPath: "/tmp/a", markerWritten: false, lastSeen: 1 })._unsafeUnwrap();
-    insertAnalysis({
+    insertTestAnalysis({
         id: ANALYSIS,
         createdAt: CREATED,
         updatedAt: CREATED,
         name: asStr256("a"),
         slug: "a",
         anchorId: "anchor-1",
-        projectId: null,
-    })._unsafeUnwrap();
+        projectId: "p1",
+    });
 });
 
 afterEach(() => {

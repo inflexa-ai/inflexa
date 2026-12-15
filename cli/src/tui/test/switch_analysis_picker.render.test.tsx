@@ -73,7 +73,7 @@ function analysisIn(dir: string, name: string, usage?: UsageTotals): AnalysisSum
         name,
         slug: name.toLowerCase(),
         anchorId: `anchor-${dir}`,
-        projectId: null,
+        projectId: "p1",
         anchorPath: dir,
         lastActivityAt: new Date(Date.UTC(2026, 8, next)).toISOString(),
         folderPresent: true,

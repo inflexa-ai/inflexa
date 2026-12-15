@@ -61,10 +61,10 @@ class DeniedError extends Error {}
 
 /** A minimal `ToolContext`; the tool reads `signal` and `session.scope` (to pick the child's working directory). */
 function makeCtx(analysisId: string | null = "an-test"): ToolContext {
-    const session = buildAgentSession({ scope: { kind: "analysis", analysisId: analysisId ?? "an-test" } });
-    // The harness `Scope` has the analysis kind only, but the tool branches on any other kind, thus the
-    // value is forced at runtime for the case that the test names.
-    if (analysisId === null) Object.assign(session, { scope: { kind: "target-assessment" } });
+    // `null` names the other kind of `Scope`: the profile of a source, which has no analysis.
+    const session = buildAgentSession({
+        scope: analysisId === null ? { kind: "source", sourceId: "s-test" } : { kind: "analysis", analysisId, projectId: "p-test" },
+    });
     return buildToolContext(session);
 }
 

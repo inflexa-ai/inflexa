@@ -4,7 +4,7 @@ import type { DataProfileGroup, DataProfilePartition, DataProfileResult } from "
 import { profileCaveats, profileDimensions, type ProfileDimensionView } from "@inflexa-ai/harness/app/data-profile-view";
 
 import type { PausedWork } from "../../api/paused_work.ts";
-import type { DataProfileState, DataProfileView, RunDetail, RunList, RunStatus, RunSummary, StagingProgress, StepExecutionStatus } from "../../api/runs.ts";
+import type { DataProfileState, DataProfileView, RunDetail, RunList, RunStatus, RunSummary, StepExecutionStatus } from "../../api/runs.ts";
 import type { UsageTotals } from "../../api/usage.ts";
 import type { ClientError } from "../../client/api.ts";
 import { fetchDataProfile, fetchRun, fetchRuns } from "../../client/runs.ts";
@@ -43,20 +43,10 @@ import { chatStatus, type ChatStatus } from "./status.ts";
 export type ProfileSnapshot =
     | { kind: "not_ready" }
     | { kind: "unavailable" }
-    | {
-          kind: "absent";
-          /** Profile work that the server holds and the row does not show yet. It keeps the poll armed, and no surface renders it. */
-          workPending?: true;
-          /** The staging pass that runs, which the DATA PROFILE line shows in place of the row. */
-          staging?: StagingProgress;
-      }
+    | { kind: "absent" }
     | {
           kind: "loaded";
           profile: DataProfileState;
-          /** Profile work that the server holds and the row does not show yet. It keeps the poll armed, and no surface renders it. */
-          workPending?: true;
-          /** The staging pass that runs, which the DATA PROFILE line shows in place of the row. */
-          staging?: StagingProgress;
           /**
            * What the profile's own calls consumed, from the local token ledger of the server.
            *
@@ -598,9 +588,7 @@ export const RUN_STATUS_TERMINAL: Record<RunStatus, boolean> = {
  */
 export function hasActiveWork(profileSnap: ProfileSnapshot, runsSnap: RunsSnapshot): boolean {
     const anyUnavailable = profileSnap.kind === "unavailable" || runsSnap.kind === "unavailable";
-    const profileActive =
-        (profileSnap.kind === "loaded" && (profileSnap.profile.status === "pending" || profileSnap.profile.status === "running")) ||
-        ((profileSnap.kind === "loaded" || profileSnap.kind === "absent") && profileSnap.workPending === true);
+    const profileActive = profileSnap.kind === "loaded" && (profileSnap.profile.status === "pending" || profileSnap.profile.status === "running");
     const runsActive = runsSnap.kind === "loaded" && runsSnap.runs.some((r) => !RUN_STATUS_TERMINAL[r.status]);
     return anyUnavailable || profileActive || runsActive;
 }
@@ -722,17 +710,14 @@ export async function refreshSidebarData(analysisId: string, opts: RefreshOpts =
 
     profileRes.match(
         (view) => {
-            const work: Pick<DataProfileView, "workPending" | "staging"> = {};
-            if (view.workPending === true) work.workPending = true;
-            if (view.staging !== undefined) work.staging = view.staging;
             if (view.status === null) {
-                setProfile({ kind: "absent", ...work });
+                setProfile({ kind: "absent" });
                 return;
             }
             // The figure rides beside the row, never inside it: the row is the ledger truth, the figure a
             // decoration that an absent read leaves off.
-            const { usage, workPending: _workPending, staging: _staging, ...profile } = view;
-            setProfile(usage === undefined ? { kind: "loaded", profile, ...work } : { kind: "loaded", profile, usage, ...work });
+            const { usage, ...profile } = view;
+            setProfile(usage === undefined ? { kind: "loaded", profile } : { kind: "loaded", profile, usage });
         },
         () => setProfile({ kind: "unavailable" }),
     );

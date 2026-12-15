@@ -32,7 +32,7 @@ const analysis: Analysis = {
     name: asStr256("chord-test"),
     slug: "chord-test",
     anchorId: "anchor-chords",
-    projectId: null,
+    projectId: "p1",
 };
 
 function key(name: string, mods: Partial<Pick<KeyLike, "ctrl" | "meta" | "option" | "shift">> = {}): KeyLike & { preventDefault: () => void } {

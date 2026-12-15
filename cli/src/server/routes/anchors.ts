@@ -18,6 +18,7 @@ import {
     reclaimDeadAnchors,
     relocateAnchor,
     relocateAnchorPrefix,
+    ROOT_PREFIX_MESSAGE,
     repairAnchorAt,
     type PurgeAnalysisFn,
 } from "../../modules/anchor/backstop.ts";
@@ -26,8 +27,7 @@ import { analysisPurgeFor } from "../../modules/harness/purge.ts";
 import type { HarnessRuntime } from "../../modules/harness/runtime.ts";
 import type { ServerBoot } from "../boot.ts";
 import { workspaceBusyReasons } from "../busy_gate.ts";
-import { apiError, internalError, readBody, unavailableDetails, type ServerEnv } from "../http.ts";
-import { absolutePath } from "./analyses.ts";
+import { absolutePath, apiError, internalError, readBody, unavailableDetails, type ServerEnv } from "../http.ts";
 
 /**
  * What the anchor routes read beyond SQLite and the disk. Tests replace each one. `R` is the runtime handle: the
@@ -42,7 +42,7 @@ export type AnchorRouteOpts<R = HarnessRuntime> = {
 
 /** The production {@link AnchorRouteOpts}. */
 export const DEFAULT_ANCHOR_ROUTE_OPTS: AnchorRouteOpts = {
-    busyReasons: (analysisId, runtime) => workspaceBusyReasons(analysisId, runtime),
+    busyReasons: (analysisId, runtime) => workspaceBusyReasons([analysisId], runtime),
     // Through the per-pool memo: the booted pool outlives each prune, and an adapter for each prune would
     // leave handlers on it that nothing takes back off (see `analysisPurgeFor`).
     purgeFor: (runtime) => (analysisId) => analysisPurgeFor(runtime.pool).purgeAnalysis(analysisId),
@@ -137,18 +137,28 @@ export function anchorRoutes<R>(boot: ServerBoot<R>, opts: AnchorRouteOpts<R>): 
         const body = await readBody(c, relocateBody);
         if (body.isErr()) return body.error;
         const dryRun = body.value.dryRun ?? false;
-        if ("fromPath" in body.value) {
-            return relocateAnchor(body.value.fromPath, body.value.toPath, { dryRun }).match(
-                (outcome) => c.json({ dryRun, ...outcome } satisfies RelocateAnchorResponse),
-                (e) =>
-                    e.type === "not_tracked"
-                        ? apiError(c, "not_found", `No anchor is tracked at ${e.path}.`)
-                        : internalError(c, e.cause, "relocate the anchor"),
-            );
-        }
-        return relocateAnchorPrefix(body.value.from, body.value.to, { dryRun }).match(
+        const relocated =
+            "fromPath" in body.value
+                ? await relocateAnchor(body.value.fromPath, body.value.toPath, { dryRun })
+                : relocateAnchorPrefix(body.value.from, body.value.to, { dryRun });
+        return relocated.match(
             (outcome) => c.json({ dryRun, ...outcome } satisfies RelocateAnchorResponse),
-            (e) => internalError(c, e, "relocate the anchors under a prefix"),
+            (e) => {
+                switch (e.type) {
+                    case "not_tracked":
+                        return apiError(c, "not_found", `No anchor is tracked at ${e.path}.`);
+                    case "root_prefix":
+                        return apiError(c, "validation_error", ROOT_PREFIX_MESSAGE);
+                    case "non_canonical_prefix":
+                        return apiError(c, "validation_error", `relocate needs an absolute path with no trailing "/" and no "." or ".." part: ${e.prefix}`);
+                    case "db_failed":
+                        return internalError(c, e.cause, "relocate the anchors");
+                    default: {
+                        const exhaustive: never = e;
+                        throw new Error(`unhandled relocate error: ${JSON.stringify(exhaustive)}`);
+                    }
+                }
+            },
         );
     });
 

@@ -28,21 +28,20 @@ import { DATA_PROFILE_RUN_LITERAL, type ChatPart } from "@inflexa-ai/harness/con
 
 import type { CancelRunResult, SandboxReadiness } from "../../../api/runs.ts";
 import type { ServerBootState } from "../../../api/server.ts";
-import { insertAnalysis, insertAnalysisInput, insertAnchor, upsertLlmUsage } from "../../../db/primary_mutation.ts";
+import { insertAnchor, upsertLlmUsage } from "../../../db/primary_mutation.ts";
 import { db } from "../../../db/primary.ts";
 import { listAnalysisPage, listSeenRunIds } from "../../../db/primary_query.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { invalidateWorkspaceRoot, workspaceRootForAnalysisId } from "../../../modules/analysis/output.ts";
 import { writeMarker } from "../../../modules/anchor/marker.ts";
-import type { StampedEvent } from "../../../types/events.ts";
-import { freshDb } from "../../../test_support/db.ts";
+import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { jsonBody } from "../../../test_support/response_body.ts";
 import type { ServerBoot } from "../../boot.ts";
 import type { ServerEnv } from "../../http.ts";
-import { __resetProfileQueueForTest, profileWorkInFlight, serializeProfileWork, watchInputDrift } from "../../profile_queue.ts";
+import { lockProjects } from "../../../modules/project/project.ts";
 import { __resetTurnsForTest, refuseNewTurns, startTurn } from "../../turns.ts";
 import { DEFAULT_RUN_ROUTES_OPTS, planStepNames, runAsksOf, planTitleOf, runRoutes, type RunRoutesOpts } from "../runs.ts";
-import { anything, objectContaining } from "../../../test_support/matchers.ts";
+import { anyOf, anything, objectContaining } from "../../../test_support/matchers.ts";
 import { present } from "../../../lib/present.ts";
 import { parsedJson } from "../../../test_support/json.ts";
 
@@ -136,11 +135,7 @@ const UNEXPECTED: RunRoutesOpts<Runtime> = {
     decisionsOf: failing("decisionsOf"),
     runAsks: () => Promise.resolve(new Map()),
     answerRunAsk: failing("answerRunAsk"),
-    ensureParity: failing("ensureParity"),
-    forceReprofile: failing("forceReprofile"),
-    threadAnalysisId: failing("threadAnalysisId"),
     readiness: failing("readiness"),
-    sandboxRefusal: failing("sandboxRefusal"),
     healFarm: failing("healFarm"),
     approvePlan: failing("approvePlan"),
 };
@@ -151,15 +146,12 @@ function appWith(opts: Partial<RunRoutesOpts<Runtime>>, boot: ServerBoot<Runtime
         "/api/v1/analyses/:analysisId",
         runRoutes(boot, {
             ...UNEXPECTED,
-            sandboxRefusal: () => Promise.resolve(null),
             countArtifacts: () => okAsync([]),
             countSteps: () => okAsync([]),
             ...opts,
         }),
     );
 }
-
-const IMAGE_REFUSAL = "The sandbox image is not installed. Run `inflexa sandbox pull` to download it.";
 
 /** A run of the ledger, with the fields that the routes read. */
 function runRow(overrides: Partial<CortexRunRow> & Pick<CortexRunRow, "runId" | "analysisId">): CortexRunRow {
@@ -243,7 +235,7 @@ function seedAnalysis(): string {
     const anchorId = randomUUIDv7();
     insertAnchor({ id: anchorId, createdAt: now, updatedAt: now, cachedPath: `/tmp/${anchorId}`, markerWritten: false, lastSeen: now })._unsafeUnwrap();
     const id = randomUUIDv7();
-    insertAnalysis({ id, createdAt: now, updatedAt: now, name: asStr256("liver"), slug: `liver-${id}`, anchorId, projectId: null })._unsafeUnwrap();
+    insertTestAnalysis({ id, createdAt: now, updatedAt: now, name: asStr256("liver"), slug: `liver-${id}`, anchorId, projectId: "p1" });
     return id;
 }
 
@@ -273,7 +265,6 @@ async function sseFrames(response: Response): Promise<unknown[]> {
 
 beforeEach(() => {
     freshDb();
-    __resetProfileQueueForTest();
 });
 
 describe("GET {A}/runs", () => {
@@ -1034,10 +1025,30 @@ describe("POST {A}/run/:runId/asks/:askId/answer", () => {
         expect(await jsonBody(first)).toEqual({ kind: "applied", text: "Human" });
         expect(second.status).toBe(409);
         expect(await jsonBody(second)).toMatchObject({ error: "conflict" });
+        // The session of the person carries the project of the analysis now, thus the harness checks the launcher.
+        const session = {
+            identity: { user: "local" },
+            scope: { kind: "analysis", analysisId, projectId: "p1" },
+            provenance: { agentId: "run-ask-answer", callPath: ["run-ask-answer"] },
+            auth: anyOf(Object),
+        };
         expect(replies).toEqual([
-            { runId: "r1", askId: "ask-1", reply: { kind: "option", id: "a" } },
-            { runId: "r1", askId: "ask-1", reply: { kind: "answer", text: "Mouse." } },
+            { session, runId: "r1", askId: "ask-1", reply: { kind: "option", id: "a" } },
+            { session, runId: "r1", askId: "ask-1", reply: { kind: "answer", text: "Mouse." } },
         ]);
+    });
+
+    test("403 `forbidden` when the person did not launch the run", async () => {
+        const analysisId = seedAnalysis();
+        const app = appWith({
+            getRun: () => okAsync(runRow({ runId: "r1", analysisId })),
+            answerRunAsk: () => Promise.resolve({ kind: "refused" as const }),
+        });
+
+        const response = await app.request(path(analysisId), post({ kind: "fallback" }));
+
+        expect(response.status).toBe(403);
+        expect(await jsonBody(response)).toEqual({ error: "forbidden", message: "Only the person who started the run answers its asks." });
     });
 
     test("400 for an option that the ask lacks, and for a body of no known kind", async () => {
@@ -1214,7 +1225,7 @@ describe("GET {A}/run/:runId/synthesis", () => {
             homes.push(home);
             (await writeMarker(home, "A1"))._unsafeUnwrap();
             insertAnchor({ id: "A1", createdAt: 1, updatedAt: 1, cachedPath: home, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
-            insertAnalysis({ id: analysisId, createdAt: 1, updatedAt: 1, name: asStr256("A"), slug: "a", anchorId: "A1", projectId: null })._unsafeUnwrap();
+            insertTestAnalysis({ id: analysisId, createdAt: 1, updatedAt: 1, name: asStr256("A"), slug: "a", anchorId: "A1", projectId: "p1" });
             // The memo is process state: a test file that ran before this one can hold a root of the same id for a deleted folder.
             invalidateWorkspaceRoot();
             const root = (await workspaceRootForAnalysisId(analysisId))._unsafeUnwrap();
@@ -1253,7 +1264,7 @@ describe("GET {A}/run/:runId/synthesis", () => {
             homes.push(home);
             (await writeMarker(home, "A2"))._unsafeUnwrap();
             insertAnchor({ id: "A2", createdAt: 1, updatedAt: 1, cachedPath: home, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
-            insertAnalysis({ id: "ana-3", createdAt: 1, updatedAt: 1, name: asStr256("B"), slug: "b", anchorId: "A2", projectId: null })._unsafeUnwrap();
+            insertTestAnalysis({ id: "ana-3", createdAt: 1, updatedAt: 1, name: asStr256("B"), slug: "b", anchorId: "A2", projectId: "p1" });
             expect(await DEFAULT_RUN_ROUTES_OPTS.readSynthesis("ana-3", "r1")).toBeNull();
         });
     });
@@ -1407,22 +1418,23 @@ describe("POST {A}/run/:runId/cancel", () => {
         converged: { steps: true, charge: true, mandate: true },
     };
 
-    test("cancels with the local session of the analysis, and gives the result", async () => {
+    test("cancels with the local session of the analysis and its project, and gives the result", async () => {
+        const mine = seedAnalysis();
         const sessions: unknown[] = [];
         const app = appWith({
-            getRun: () => okAsync(runRow({ runId: "r1", analysisId: "mine", status: "running" })),
+            getRun: () => okAsync(runRow({ runId: "r1", analysisId: mine, status: "running" })),
             cancelRun: (_runtime, _runId, session) => {
                 sessions.push(session);
                 return Promise.resolve(result);
             },
         });
-        const response = await app.request("/api/v1/analyses/mine/run/r1/cancel", { method: "POST" });
+        const response = await app.request(`/api/v1/analyses/${mine}/run/r1/cancel`, { method: "POST" });
         expect(response.status).toBe(200);
         expect(await jsonBody(response)).toEqual(result);
         expect(sessions).toEqual([
             {
                 identity: { user: "local" },
-                scope: { kind: "analysis", analysisId: "mine" },
+                scope: { kind: "analysis", analysisId: mine, projectId: "p1" },
                 provenance: { agentId: "run-cancel", callPath: ["run-cancel"] },
                 auth: anything(),
             },
@@ -1435,112 +1447,35 @@ describe("POST {A}/run/:runId/cancel", () => {
     });
 
     test("404 for a run that the canceler does not know, and 500 when the engine cancel fails", async () => {
-        const getRun = (): ReturnType<RunRoutesOpts<Runtime>["getRun"]> => okAsync(runRow({ runId: "r1", analysisId: "mine", status: "running" }));
+        const mine = seedAnalysis();
+        const getRun = (): ReturnType<RunRoutesOpts<Runtime>["getRun"]> => okAsync(runRow({ runId: "r1", analysisId: mine, status: "running" }));
         const unknown = appWith({ getRun, cancelRun: () => Promise.reject(new UnknownRunError("r1")) });
-        expect((await unknown.request("/api/v1/analyses/mine/run/r1/cancel", { method: "POST" })).status).toBe(404);
+        expect((await unknown.request(`/api/v1/analyses/${mine}/run/r1/cancel`, { method: "POST" })).status).toBe(404);
 
         const engine = appWith({ getRun, cancelRun: () => Promise.reject(new Error("engine down")) });
-        const response = await engine.request("/api/v1/analyses/mine/run/r1/cancel", { method: "POST" });
+        const response = await engine.request(`/api/v1/analyses/${mine}/run/r1/cancel`, { method: "POST" });
         expect(response.status).toBe(500);
         expect(await jsonBody(response)).toEqual({ error: "internal_error", message: "The server failed to handle the request." });
     });
 });
 
 describe("GET {A}/chat-context", () => {
-    test("runs the parity drive in the profile queue, then gives the profile state and the outcome", async () => {
+    test("gives the agent and the profile state, and drives nothing", async () => {
         const analysisId = seedAnalysis();
-        const inFlight: boolean[] = [];
-        const app = appWith({
-            ensureParity: (_runtime, analysis) => {
-                inFlight.push(profileWorkInFlight(analysis.id));
-                return Promise.resolve({ kind: "triggered", restarted: false, materialized: true });
-            },
-            loadProfile: () => okAsync(profileRow({ status: "running", startedAt: "2026-10-01T10:00:00.000Z", workflowId: "wf" })),
-        });
+        const app = appWith({ loadProfile: () => okAsync(profileRow({ status: "running", startedAt: "2026-10-01T10:00:00.000Z", workflowId: "wf" })) });
         const body = await jsonBody(app.request(`/api/v1/analyses/${analysisId}/chat-context`));
-        expect(inFlight).toEqual([true]);
-        expect(profileWorkInFlight(analysisId)).toBe(false);
         expect(body).toMatchObject({
             analysisId,
             agentId: "conversation-agent",
-            parity: { kind: "triggered", restarted: false },
             dataProfile: { status: "running", workflowId: "wf", startedAt: "2026-10-01T10:00:00.000Z" },
         });
+        expect(body).not.toHaveProperty("parity");
     });
 
-    test("404 `not_found` for an analysis that does not exist, with no drive", async () => {
+    test("404 `not_found` for an analysis that does not exist", async () => {
         const response = await appWith({}).request("/api/v1/analyses/gone/chat-context");
         expect(response.status).toBe(404);
         expect(await jsonBody(response)).toEqual({ error: "not_found", message: "No analysis gone." });
-    });
-
-    test("500 `internal_error` when the drive throws", async () => {
-        const analysisId = seedAnalysis();
-        const app = appWith({ ensureParity: () => Promise.reject(new Error("staging blew up")) });
-        expect((await app.request(`/api/v1/analyses/${analysisId}/chat-context`)).status).toBe(500);
-    });
-
-    test("a sandbox that cannot start gives the refusal as a failed parity, with no drive", async () => {
-        const analysisId = seedAnalysis();
-        const app = appWith({ sandboxRefusal: () => Promise.resolve(IMAGE_REFUSAL), loadProfile: () => okAsync(null) });
-        const response = await app.request(`/api/v1/analyses/${analysisId}/chat-context`);
-        expect(response.status).toBe(200);
-        expect(await jsonBody(response)).toHaveProperty("parity", { kind: "failed", reason: IMAGE_REFUSAL, materialized: false });
-    });
-});
-
-describe("the thread of a profile drive", () => {
-    /** The routes over a thread store that knows `thread-mine` in the analysis and `thread-other` in a different one. */
-    function threadApp(analysisId: string, threads: string[]): ReturnType<typeof appWith> {
-        return appWith({
-            ensureParity: (_runtime, _analysis, threadId) => {
-                threads.push(`parity:${threadId ?? "none"}`);
-                return Promise.resolve({ kind: "triggered", restarted: false, materialized: true });
-            },
-            forceReprofile: (_runtime, _analysis, threadId) => {
-                threads.push(`force:${threadId ?? "none"}`);
-                return Promise.resolve({ kind: "triggered", restarted: true, materialized: true });
-            },
-            threadAnalysisId: (_pool, threadId) => okAsync(threadId === "thread-mine" ? analysisId : threadId === "thread-other" ? "other" : null),
-            loadProfile: () => okAsync(null),
-        });
-    }
-
-    test("GET {A}/chat-context gives the thread of the query to the parity drive", async () => {
-        const analysisId = seedAnalysis();
-        const threads: string[] = [];
-        const app = threadApp(analysisId, threads);
-        expect((await app.request(`/api/v1/analyses/${analysisId}/chat-context?threadId=thread-mine`)).status).toBe(200);
-        expect((await app.request(`/api/v1/analyses/${analysisId}/chat-context?threadId=thread-new`)).status).toBe(200);
-        expect((await app.request(`/api/v1/analyses/${analysisId}/chat-context`)).status).toBe(200);
-        // A thread with no row is a new conversation: its profile reports to nobody.
-        expect(threads).toEqual(["parity:thread-mine", "parity:none", "parity:none"]);
-
-        const other = await app.request(`/api/v1/analyses/${analysisId}/chat-context?threadId=thread-other`);
-        expect(other.status).toBe(404);
-        expect(await jsonBody(other)).toEqual({ error: "not_found", message: "Thread not found." });
-        expect(threads).toHaveLength(3);
-    });
-
-    test("POST {A}/data-profile/rerun gives the thread of the body to the force drive, and an empty body names none", async () => {
-        const analysisId = seedAnalysis();
-        const threads: string[] = [];
-        const app = threadApp(analysisId, threads);
-        const post = (body?: string): Promise<Response> =>
-            Promise.resolve(
-                app.request(`/api/v1/analyses/${analysisId}/data-profile/rerun`, { method: "POST", headers: { "Content-Type": "application/json" }, body }),
-            );
-        expect((await post(JSON.stringify({ threadId: "thread-mine" }))).status).toBe(202);
-        expect((await post()).status).toBe(202);
-        expect((await post("{}")).status).toBe(202);
-        expect(threads).toEqual(["force:thread-mine", "force:none", "force:none"]);
-
-        expect((await post(JSON.stringify({ threadId: "thread-other" }))).status).toBe(404);
-        const bad = await post(JSON.stringify({ threadId: 7 }));
-        expect(bad.status).toBe(400);
-        expect(await jsonBody(bad)).toMatchObject({ error: "validation_error", details: { fieldErrors: { threadId: [expect.any(String)] } } });
-        expect(await jsonBody(await post("not json"))).toMatchObject({ error: "invalid_json" });
-        expect(threads).toHaveLength(3);
     });
 });
 
@@ -1566,100 +1501,12 @@ describe("GET {A}/data-profile", () => {
             usage: { calls: 1, inputTokens: 42 },
         });
     });
-
-    test("a profile drive that is queued or runs shows as work that the row does not show yet", async () => {
-        const app = appWith({ loadProfile: () => okAsync(null) });
-        let release: () => void = () => undefined;
-        const drive = serializeProfileWork("x", () => new Promise<void>((resolve) => (release = resolve)));
-        expect(await jsonBody(app.request("/api/v1/analyses/x/data-profile"))).toEqual({ status: null, workPending: true });
-
-        release();
-        await drive;
-        await Promise.sleep(0);
-        expect(await jsonBody(app.request("/api/v1/analyses/x/data-profile"))).toEqual({ status: null });
-    });
-
-    test("an input change that waits for its re-profile shows as work, until the watch stops", async () => {
-        const app = appWith({ loadProfile: () => okAsync(null) });
-        let handler: (event: StampedEvent) => void = () => undefined;
-        const stop = watchInputDrift({
-            runtime: () => null,
-            analysis: failing("analysis"),
-            reprofile: failing("reprofile"),
-            sandboxRefusal: failing("sandboxRefusal"),
-            schedule: () => () => undefined,
-            subscribe: (h) => {
-                handler = h;
-                return () => undefined;
-            },
-        });
-        handler({
-            __infId: "test",
-            type: "prov.input_added",
-            analysisId: "x",
-            actor: { kind: "anonymous" },
-            input: { path: "/data/a.csv", isDir: false, anchorId: null },
-            derivedFromAnalysisId: null,
-        });
-        expect(await jsonBody(app.request("/api/v1/analyses/x/data-profile"))).toEqual({ status: null, workPending: true });
-
-        stop();
-        expect(await jsonBody(app.request("/api/v1/analyses/x/data-profile"))).toEqual({ status: null });
-    });
-});
-
-describe("POST {A}/data-profile/rerun", () => {
-    test("202 with the outcome of the deliberate re-profile", async () => {
-        const analysisId = seedAnalysis();
-        const app = appWith({ forceReprofile: () => Promise.resolve({ kind: "already_running", materialized: false }) });
-        const response = await app.request(`/api/v1/analyses/${analysisId}/data-profile/rerun`, { method: "POST" });
-        expect(response.status).toBe(202);
-        expect(await jsonBody(response)).toEqual({ outcome: { kind: "already_running", materialized: false } });
-    });
-
-    test("409 `conflict` with the refusal when the sandbox cannot start, with no drive", async () => {
-        const analysisId = seedAnalysis();
-        const app = appWith({ sandboxRefusal: () => Promise.resolve(IMAGE_REFUSAL) });
-        const response = await app.request(`/api/v1/analyses/${analysisId}/data-profile/rerun`, { method: "POST" });
-        expect(response.status).toBe(409);
-        expect(await jsonBody(response)).toEqual({ error: "conflict", message: IMAGE_REFUSAL });
-    });
-
-    test("the drives of one analysis run one at a time, in arrival order", async () => {
-        const analysisId = seedAnalysis();
-        const order: string[] = [];
-        let releaseFirst: () => void = () => undefined;
-        const firstHeld = new Promise<void>((resolve) => {
-            releaseFirst = resolve;
-        });
-        const app = appWith({
-            ensureParity: async () => {
-                order.push("parity:start");
-                await firstHeld;
-                order.push("parity:end");
-                return { kind: "already_profiled", materialized: true };
-            },
-            forceReprofile: () => {
-                order.push("force");
-                return Promise.resolve({ kind: "triggered", restarted: true, materialized: true });
-            },
-            loadProfile: () => okAsync(null),
-        });
-        const parity = app.request(`/api/v1/analyses/${analysisId}/chat-context`);
-        const force = app.request(`/api/v1/analyses/${analysisId}/data-profile/rerun`, { method: "POST" });
-        await Promise.sleep(10);
-        expect(order).toEqual(["parity:start"]);
-        releaseFirst();
-        await Promise.all([parity, force]);
-        expect(order).toEqual(["parity:start", "parity:end", "force"]);
-    });
 });
 
 describe("GET {A}/sandbox-readiness", () => {
-    test("the machine verdict, with the input count of the analysis", async () => {
+    test("the machine verdict of the analysis", async () => {
         const analysisId = seedAnalysis();
-        insertAnalysisInput({ path: "/data/a.fastq", isDir: false, analysisId, anchorId: null })._unsafeUnwrap();
-        const verdict: Omit<SandboxReadiness, "inputCount"> = {
+        const verdict: SandboxReadiness = {
             image: { state: "absent", image: "ghcr.io/x/sandbox:1" },
             store: "installed",
             farm: { present: false, catalogPresent: true, failure: "the graph is unusable" },
@@ -1673,7 +1520,7 @@ describe("GET {A}/sandbox-readiness", () => {
         });
         const response = await app.request(`/api/v1/analyses/${analysisId}/sandbox-readiness`);
         expect(requested).toEqual([analysisId]);
-        expect(await jsonBody(response)).toEqual({ ...verdict, inputCount: 1 });
+        expect(await jsonBody(response)).toEqual(verdict);
     });
 
     test("needs no runtime", async () => {
@@ -1763,6 +1610,18 @@ describe("POST {A}/plans/:planId/approve", () => {
         expect(inputs).toHaveLength(1);
         expect(inputs[0]).toMatchObject({ analysisId, threadId: "t1", planId, newestRunId: null, identity: { user: "local" } });
         expect(present(inputs[0]).auth).toBeDefined();
+    });
+
+    test("the approval starts the run under the lock of the project of the analysis (project-view)", async () => {
+        const analysisId = seedAnalysis();
+        const { app, inputs } = approvalApp(() => okAsync(startedApproval));
+        const release = await lockProjects(["p1"]);
+        const response = Promise.resolve(approve(app, analysisId));
+        for (let turn = 0; turn < 20; turn += 1) await Bun.sleep(1);
+        expect(inputs).toEqual([]);
+        release();
+        expect((await response).status).toBe(201);
+        expect(inputs).toHaveLength(1);
     });
 
     test("an approval that started the run raises the activity of the analysis", async () => {
@@ -1977,6 +1836,7 @@ describe("POST {A}/plans/:planId/approve", () => {
 
         const result = await DEFAULT_RUN_ROUTES_OPTS.approvePlan(bound, {
             analysisId,
+            projectId: "p1",
             threadId: "t1",
             planId,
             newestRunId: null,

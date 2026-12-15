@@ -1,7 +1,14 @@
 import { Database } from "bun:sqlite";
+import { closeSync, fsyncSync, openSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { basename, dirname, join, posix } from "node:path";
+import { randomUUIDv7 } from "bun";
+import { MAX_MOUNTED_SOURCES } from "@inflexa-ai/harness/sandbox/mount-plan.js";
 import { Result, ok, err } from "neverthrow";
 import type { DbError } from "./errors.ts";
 import type { Migration } from "./util.ts";
+import { acquireInstanceLock, instanceLockHolder, releaseInstanceLock } from "../lib/lock.ts";
+import { getLogger } from "../lib/log.ts";
+import { projectNameFromFolder, uniqueProjectName } from "../lib/project_name.ts";
 
 export const migrations: Migration[] = [
     {
@@ -541,9 +548,274 @@ export const migrations: Migration[] = [
                 WHERE analysis_id IS NULL;
         `,
     },
+    {
+        // A mandatory project, and the sources of a project in place of the inputs of an analysis.
+        //
+        // A project gains an optional home folder. At most one project has a folder, and a prune of the anchor
+        // leaves the project with no folder. The `ADD COLUMN` has a NULL default, thus SQLite permits its
+        // `REFERENCES` under `foreign_keys = ON`, and it changes only the schema text.
+        //
+        // `analyses.project_id` becomes required through two triggers, not `NOT NULL`: a rebuild of `analyses`
+        // cascades a delete into each child of the table (see migration 10). The triggers can come before the
+        // backfill of the code step, because the backfill writes no NULL.
+        //
+        // A source is one folder or one file that a person named, keyed by its canonical real path, thus one
+        // location has one source whatever anchors exist above it. The `CHECK` of `path` refuses each other form
+        // of a path, because `UNIQUE` keeps one source for each location only when each writer stores that
+        // form. It reads no disk: `/` and a segment that starts with a dot pass, because a migrated input can
+        // hold them, and the first pass of the source refuses them.
+        //
+        // The state of a source is kept for each build channel, because the channels share this file but each
+        // has its own sources dir and its own Postgres. The report of a pass is a table apart, because the view,
+        // the source list, and the start sweep read `source_states`, and a report in its row makes each of them
+        // read the report too. `source_reports` keeps its rowid: a report of 7 KB is above a twentieth of a page.
+        //
+        // `legacy_input_moves` marks each analysis whose old `data/inputs` tree can still be in its workspace.
+        // The view leaves out a marked sibling until the legacy move deletes the mark.
+        //
+        // `idx_analyses_project_activity` replaces `idx_analyses_project`: it serves the foreign-key lookup of
+        // `project_id` and the sibling read of the view, which orders by the activity, with no sort.
+        //
+        // The code step moves each analysis with no project into the project of its folder, and each input
+        // into a source of the project of its analysis, then drops `analysis_inputs`. It runs in code,
+        // because each new row takes a UUIDv7 id and a project name takes the name rule.
+        version: 14,
+        up: `
+            ALTER TABLE projects ADD COLUMN anchor_id TEXT REFERENCES anchors(id) ON DELETE SET NULL;
+            CREATE UNIQUE INDEX uq_projects_anchor ON projects(anchor_id) WHERE anchor_id IS NOT NULL;
+            CREATE TABLE sources (
+                id TEXT PRIMARY KEY CHECK (id <> 'project'),
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                path TEXT NOT NULL UNIQUE CHECK (
+                    substr(path, 1, 1) = '/'
+                    AND (path = '/' OR (substr(path, -1) <> '/' AND instr(path, '//') = 0
+                        AND instr(path || '/', '/./') = 0 AND instr(path || '/', '/../') = 0))
+                ),
+                is_dir INTEGER NOT NULL CHECK (is_dir IN (0, 1))
+            );
+            CREATE TABLE source_states (
+                channel TEXT NOT NULL CHECK (channel IN ('production', 'development')),
+                staged_bytes INTEGER NOT NULL DEFAULT 0 CHECK (staged_bytes >= 0),
+                profile_pending INTEGER NOT NULL DEFAULT 0 CHECK (profile_pending IN (0, 1)),
+                refused_rule TEXT CHECK (refused_rule IS NULL OR refused_rule <> ''),
+                source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+                PRIMARY KEY (source_id, channel),
+                CHECK (refused_rule IS NULL OR profile_pending = 0)
+            ) WITHOUT ROWID;
+            CREATE INDEX idx_source_states_pending ON source_states(channel) WHERE profile_pending = 1;
+            CREATE TABLE source_reports (
+                report TEXT NOT NULL CHECK (json_valid(report)),
+                source_id TEXT NOT NULL,
+                channel TEXT NOT NULL,
+                PRIMARY KEY (source_id, channel),
+                FOREIGN KEY (source_id, channel) REFERENCES source_states(source_id, channel) ON DELETE CASCADE
+            );
+            CREATE TABLE project_sources (
+                attached_at INTEGER NOT NULL,
+                project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+                PRIMARY KEY (project_id, source_id)
+            ) WITHOUT ROWID;
+            CREATE INDEX idx_project_sources_source ON project_sources(source_id);
+            CREATE TABLE legacy_input_moves (
+                analysis_id TEXT PRIMARY KEY REFERENCES analyses(id) ON DELETE CASCADE
+            ) WITHOUT ROWID;
+            INSERT INTO legacy_input_moves (analysis_id) SELECT id FROM analyses;
+            DROP INDEX idx_analyses_project;
+            CREATE INDEX idx_analyses_project_activity ON analyses(project_id, last_activity_at, id);
+            CREATE TRIGGER trg_analyses_project_insert BEFORE INSERT ON analyses WHEN NEW.project_id IS NULL
+                BEGIN SELECT RAISE(ABORT, 'analyses.project_id must not be NULL'); END;
+            CREATE TRIGGER trg_analyses_project_update BEFORE UPDATE OF project_id ON analyses WHEN NEW.project_id IS NULL
+                BEGIN SELECT RAISE(ABORT, 'analyses.project_id must not be NULL'); END;
+        `,
+        run: moveInputsIntoSources,
+    },
 ];
 
-export function runMigrations(db: Database, migrations: Migration[]): Result<void, DbError> {
+/** The most skipped inputs that one log line of migration 14 names. The line also gives the count of each one. */
+const SKIPPED_INPUTS_LOGGED = 100;
+
+/** Why the code step of migration 14 made no source of an input: its absolute path is not known. */
+type SkippedInputReason = "anchor_row_gone" | "anchor_path_not_absolute" | "raw_path_not_absolute";
+
+/**
+ * The code step of migration 14. Each statement reads or writes through `db`, in the transaction of the
+ * migration. The order matters under the immediate foreign keys: a project row comes before the analyses that
+ * name it, the projects of the analyses come before the read of the inputs, each source row comes before its
+ * links, and `analysis_inputs` goes last. A row that a hand edit left (a dead anchor, a dead project, or a
+ * relative path) never fails the step: the file is the property of the person.
+ */
+function moveInputsIntoSources(db: Database): void {
+    const log = getLogger("db");
+    const now = Date.now();
+
+    // Steps 1 to 3: a folder project for each anchor of an analysis whose project is NULL or gone. The read is
+    // in the order of the anchor id, which is time-sortable, thus an older folder keeps the name with no suffix.
+    // An anchor whose row is gone gives a project with no home, because a value would fail the foreign key.
+    const homes = db
+        .query<{ anchor_id: string; cached_path: string | null }, []>(
+            `SELECT h.anchor_id, n.cached_path
+             FROM (SELECT DISTINCT a.anchor_id FROM analyses a
+                   WHERE a.project_id IS NULL OR NOT EXISTS (SELECT 1 FROM projects p WHERE p.id = a.project_id)) h
+             LEFT JOIN anchors n ON n.id = h.anchor_id
+             ORDER BY h.anchor_id`,
+        )
+        .all();
+    const insertProject = db.prepare("INSERT INTO projects (id, created_at, updated_at, name, description, tags, anchor_id) VALUES (?, ?, ?, ?, NULL, '', ?)");
+    const moveAnalyses = db.prepare(
+        `UPDATE analyses SET project_id = ?
+         WHERE anchor_id = ? AND (project_id IS NULL OR NOT EXISTS (SELECT 1 FROM projects p WHERE p.id = analyses.project_id))`,
+    );
+    for (const home of homes) {
+        const folderName = home.cached_path === null ? "" : posix.basename(home.cached_path);
+        const projectId = randomUUIDv7();
+        insertProject.run(projectId, now, now, uniqueProjectName(db, projectNameFromFolder(folderName)), home.cached_path === null ? null : home.anchor_id);
+        moveAnalyses.run(projectId, home.anchor_id);
+    }
+    insertProject.finalize();
+    moveAnalyses.finalize();
+
+    // Step 4: a home for each project with no home whose analyses are all in one anchor that has a row and no
+    // folder project, when that anchor holds no analysis of another project. Two projects cannot get one
+    // anchor, because each of them would hold each analysis of that anchor.
+    db.query(
+        `UPDATE projects SET updated_at = ?1, anchor_id = h.anchor_id
+         FROM (SELECT project_id, MIN(anchor_id) AS anchor_id FROM analyses
+               GROUP BY project_id HAVING COUNT(DISTINCT anchor_id) = 1) h
+         WHERE projects.id = h.project_id
+           AND projects.anchor_id IS NULL
+           AND EXISTS (SELECT 1 FROM anchors n WHERE n.id = h.anchor_id)
+           AND NOT EXISTS (SELECT 1 FROM projects p2 WHERE p2.anchor_id = h.anchor_id)
+           AND NOT EXISTS (SELECT 1 FROM analyses o WHERE o.anchor_id = h.anchor_id AND o.project_id <> h.project_id)`,
+    ).run(now);
+
+    // Step 5: a source for each distinct absolute path of an input, and a link from the project of its analysis.
+    // `path.posix.resolve` reads no disk and gives the canonical form of the `CHECK` of `sources.path`. The read
+    // streams, thus the memory holds the map of the distinct paths and not each input.
+    const inputs = db.prepare<
+        { path: string; is_dir: number; analysis_id: string; anchor_id: string | null; cached_path: string | null; project_id: string; created_at: number },
+        []
+    >(
+        `SELECT i.path, i.is_dir, i.analysis_id, i.anchor_id, n.cached_path, a.project_id, a.created_at
+         FROM analysis_inputs i JOIN analyses a ON a.id = i.analysis_id LEFT JOIN anchors n ON n.id = i.anchor_id
+         ORDER BY i.rowid`,
+    );
+    const insertSource = db.prepare("INSERT INTO sources (id, created_at, updated_at, path, is_dir) VALUES (?, ?, ?, ?, ?)");
+    const linkSource = db.prepare(
+        `INSERT INTO project_sources (attached_at, project_id, source_id) VALUES (?, ?, ?)
+         ON CONFLICT (project_id, source_id) DO UPDATE SET attached_at = MAX(project_sources.attached_at, excluded.attached_at)`,
+    );
+    const sourceIds = new Map<string, string>();
+    const skipped: { analysisId: string; anchorId: string | null; path: string; reason: SkippedInputReason }[] = [];
+    let skippedCount = 0;
+    for (const input of inputs.iterate()) {
+        const resolved = resolveInputPath(input.path, input.anchor_id, input.cached_path);
+        if (resolved.type === "skipped") {
+            skippedCount += 1;
+            if (skipped.length < SKIPPED_INPUTS_LOGGED) {
+                skipped.push({ analysisId: input.analysis_id, anchorId: input.anchor_id, path: input.path, reason: resolved.reason });
+            }
+            continue;
+        }
+        let sourceId = sourceIds.get(resolved.path);
+        if (sourceId === undefined) {
+            sourceId = randomUUIDv7();
+            insertSource.run(sourceId, now, now, resolved.path, input.is_dir === 1 ? 1 : 0);
+            sourceIds.set(resolved.path, sourceId);
+        }
+        linkSource.run(input.created_at, input.project_id, sourceId);
+    }
+    inputs.finalize();
+    insertSource.finalize();
+    linkSource.finalize();
+    if (skippedCount > 0) {
+        log.warn({ count: skippedCount, inputs: skipped }, "migration 14 made no source of these inputs, because their absolute path is not known");
+    }
+
+    const wide = db
+        .query<{ id: string; name: string; n: number }, []>(
+            `SELECT p.id, p.name, c.n
+             FROM (SELECT project_id, COUNT(*) AS n FROM project_sources GROUP BY project_id HAVING COUNT(*) > ${MAX_MOUNTED_SOURCES}) c
+             JOIN projects p ON p.id = c.project_id`,
+        )
+        .all();
+    for (const project of wide) {
+        log.warn(
+            { projectId: project.id, projectName: project.name, count: project.n, limit: MAX_MOUNTED_SOURCES },
+            "migration 14 kept each source of a project above the limit; only the newest mount",
+        );
+    }
+
+    // Step 6: no table refers to `analysis_inputs`, thus the drop deletes no other row.
+    db.run("DROP TABLE analysis_inputs");
+}
+
+/**
+ * The absolute path of an input with no read of the disk: an anchored path against the cached path of its anchor,
+ * and a raw path alone. An anchored `.` gives the folder of its anchor.
+ */
+function resolveInputPath(
+    path: string,
+    anchorId: string | null,
+    anchorPath: string | null,
+): { type: "resolved"; path: string } | { type: "skipped"; reason: SkippedInputReason } {
+    if (anchorId !== null) {
+        if (anchorPath === null) return { type: "skipped", reason: "anchor_row_gone" };
+        if (!anchorPath.startsWith("/")) return { type: "skipped", reason: "anchor_path_not_absolute" };
+        return { type: "resolved", path: posix.resolve(anchorPath, path) };
+    }
+    if (!path.startsWith("/")) return { type: "skipped", reason: "raw_path_not_absolute" };
+    return { type: "resolved", path: posix.resolve(path) };
+}
+
+/** The instance lock that the runner holds while it reads the version again, copies the database, and migrates. */
+const MIGRATE_LOCK_KEY = "db-migrate";
+
+/** The migration before which the runner copies the database. Migration 14 drops `analysis_inputs`, which an older CLI reads. */
+const COPY_BEFORE_VERSION = 14;
+
+/** The longest wait for the migration lock. It stays below the 30 s that a client waits for the start of a server. */
+const MIGRATE_LOCK_WAIT_MS = 20_000;
+
+/** The interval between two tries of the migration lock. */
+const MIGRATE_LOCK_RETRY_MS = 100;
+
+/** What {@link runMigrations} takes from outside the database: the copy, the clock, and the wait. A test substitutes them. */
+export type MigrateOpts = {
+    /** Writes a copy of the database to the new file `target`. A throw is a failed copy. */
+    copyDatabase: (db: Database, target: string) => void;
+    /** Blocks the thread for `ms`. The runner is synchronous, because `db()` is. */
+    sleepSync: (ms: number) => void;
+    /** The time in epoch milliseconds. */
+    now: () => number;
+};
+
+/** The production options of {@link runMigrations}. */
+export const DEFAULT_MIGRATE_OPTS: MigrateOpts = {
+    copyDatabase: (db, target) => {
+        // The path is bound, never interpolated, because a data root can hold a quote.
+        db.query("VACUUM INTO ?").run(target);
+    },
+    sleepSync: (ms) => {
+        Bun.sleepSync(ms);
+    },
+    now: () => Date.now(),
+};
+
+/**
+ * Applies each pending migration of `migrations`, in the order of its version, each in one `IMMEDIATE`
+ * transaction with its code step.
+ *
+ * A database with no pending migration takes no lock and writes no file: the version only grows, thus the read
+ * outside the lock never skips a pending migration. Else the runner holds the instance lock `db-migrate`, and
+ * reads the version again under it, thus two processes that start together apply a migration once. Inside each
+ * transaction it reads the version a third time, because the lock fails open on a lock folder that it cannot
+ * write. Before migration 14, a database at version 1 to 13 gets the copy `<file>.pre-14`, the rollback of the
+ * upgrade, and a failed copy applies no migration.
+ */
+export function runMigrations(db: Database, migrations: Migration[], opts: MigrateOpts = DEFAULT_MIGRATE_OPTS): Result<void, DbError> {
+    let version: number;
     try {
         db.run(`
             CREATE TABLE IF NOT EXISTS _migrations (
@@ -551,20 +823,183 @@ export function runMigrations(db: Database, migrations: Migration[]): Result<voi
                 applied_at INTEGER NOT NULL
             )
         `);
+        version = appliedVersion(db);
+    } catch (cause) {
+        return err({ type: "migration_failed", message: "the read of the schema version failed", cause });
+    }
+    if (!migrations.some((m) => m.version > version)) return ok(undefined);
 
-        const applied = db.query<{ v: number | null }, []>("SELECT MAX(version) as v FROM _migrations").get();
-        const currentVersion = applied?.v ?? 0;
-
-        for (const m of migrations) {
-            if (m.version <= currentVersion) continue;
-            db.transaction(() => {
-                db.run(m.up);
-                db.query("INSERT INTO _migrations (version, applied_at) VALUES (?, ?)").run(m.version, Date.now());
-            })();
+    return waitForMigrateLock(db, opts).andThen(() => {
+        try {
+            return migrateUnderLock(db, migrations, opts);
+        } finally {
+            releaseInstanceLock(MIGRATE_LOCK_KEY);
         }
+    });
+}
 
+/** The greatest version that `_migrations` holds, or 0. */
+function appliedVersion(db: Database): number {
+    return db.query<{ v: number | null }, []>("SELECT MAX(version) AS v FROM _migrations").get()?.v ?? 0;
+}
+
+/**
+ * Takes the migration lock, and tries again each 100 ms for at most 20 s. The lock function does not wait: it
+ * answers at once while a live process holds the key, and it reclaims the key of a holder that died.
+ */
+function waitForMigrateLock(db: Database, opts: MigrateOpts): Result<void, DbError> {
+    const deadline = opts.now() + MIGRATE_LOCK_WAIT_MS;
+    for (;;) {
+        const outcome = acquireInstanceLock(MIGRATE_LOCK_KEY);
+        if (outcome.acquired) return ok(undefined);
+        if (opts.now() >= deadline) {
+            const holder = outcome.holderHost === undefined ? `process ${outcome.holderPid}` : `process ${outcome.holderPid} on ${outcome.holderHost}`;
+            return err({
+                type: "migration_failed",
+                message: `${holder} migrates ${basename(db.filename)}; start inflexa again after it ends`,
+                cause: null,
+            });
+        }
+        opts.sleepSync(MIGRATE_LOCK_RETRY_MS);
+    }
+}
+
+/** The steps of the runner under the migration lock: the version again, the copy, then each pending migration. */
+function migrateUnderLock(db: Database, migrations: Migration[], opts: MigrateOpts): Result<void, DbError> {
+    let version: number;
+    try {
+        version = appliedVersion(db);
+    } catch (cause) {
+        return err({ type: "migration_failed", message: "the read of the schema version failed", cause });
+    }
+
+    const copies = version >= 1 && version < COPY_BEFORE_VERSION && migrations.some((m) => m.version === COPY_BEFORE_VERSION);
+    // An in-memory database has no file to copy, and holds nothing that outlives the process.
+    if (copies && db.filename !== "" && db.filename !== ":memory:") {
+        const copied = copyBeforeMigration(db, opts);
+        if (copied.isErr()) return err(copied.error);
+    }
+
+    for (const m of [...migrations].sort((a, b) => a.version - b.version)) {
+        if (m.version <= version) continue;
+        try {
+            db.transaction(() => {
+                if (appliedVersion(db) >= m.version) return;
+                db.run(m.up);
+                m.run?.(db);
+                db.query("INSERT INTO _migrations (version, applied_at) VALUES (?, ?)").run(m.version, opts.now());
+            }).immediate();
+        } catch (cause) {
+            return err({ type: "migration_failed", message: `migration ${m.version} failed, and the database stays at its last version`, cause });
+        }
+    }
+    return ok(undefined);
+}
+
+/**
+ * Writes the copy `<file>.pre-14` of the database: `VACUUM INTO` a partial file under a new name, a read of its
+ * version, then a rename and a sync of the folder. The partial name is new at each attempt, because `VACUUM INTO`
+ * refuses a target that exists, thus the partial file of a crash does not block the next attempt. A copy at version
+ * 14 is no rollback: only a lock that failed open lets another process commit migration 14 before the copy, and then
+ * the runner removes the partial file and keeps the earlier copy.
+ */
+function copyBeforeMigration(db: Database, opts: MigrateOpts): Result<void, DbError> {
+    const file = db.filename;
+    const dir = dirname(file);
+    const copyName = `${basename(file)}.pre-${COPY_BEFORE_VERSION}`;
+    const copyPath = join(dir, copyName);
+
+    // A partial file of a crash is as large as the database, and on a full disk it makes each later copy fail. A
+    // lock that failed open writes no lock file, and then another process can write its own partial file now.
+    if (instanceLockHolder(MIGRATE_LOCK_KEY) === process.pid) removeStalePartials(dir, copyName);
+
+    const partial = join(dir, `${copyName}.${randomUUIDv7()}.partial`);
+    try {
+        opts.copyDatabase(db, partial);
+        const copied = new Database(partial, { readonly: true });
+        let copiedVersion: number;
+        try {
+            copiedVersion = appliedVersion(copied);
+        } finally {
+            copied.close();
+        }
+        if (copiedVersion < COPY_BEFORE_VERSION) {
+            renameSync(partial, copyPath);
+            // `VACUUM INTO` syncs the content of the copy under `synchronous = NORMAL`, but not the entry of its new
+            // name. Without this sync, a power loss after the commit of migration 14 can leave no `.pre-14` copy.
+            try {
+                syncFolder(dir);
+            } catch (cause) {
+                return err({
+                    type: "migration_failed",
+                    message: `the copy of ${file} is written at ${copyPath}, but the folder ${dir} did not sync, and no migration ran`,
+                    cause,
+                });
+            }
+        } else rmSync(partial, { force: true });
         return ok(undefined);
     } catch (cause) {
-        return err({ type: "migration_failed", cause });
+        try {
+            rmSync(partial, { force: true });
+        } catch (removeCause) {
+            getLogger("db").warn({ err: removeCause, path: partial }, "the partial copy of a failed migration could not be removed");
+        }
+        return err({
+            type: "migration_failed",
+            message:
+                `the copy of ${file} to ${copyPath} failed, and no migration ran. ` +
+                `The copy needs up to ${copyBound(file)} bytes of free space in ${dir} (the size of ${basename(file)} and its WAL). ` +
+                "Free that space, then start inflexa again",
+            cause,
+        });
+    }
+}
+
+/** Writes the entries of the folder `dir` to the disk, thus a rename in it outlives a power loss. It throws when the folder does not open or does not sync. */
+function syncFolder(dir: string): void {
+    // Windows gives no sync of a folder handle: `fsyncSync` calls `FlushFileBuffers`, which needs write access, and the
+    // folder opens for read only, thus the sync fails with EPERM.
+    if (process.platform === "win32") return;
+    const fd = openSync(dir, "r");
+    try {
+        fsyncSync(fd);
+    } finally {
+        closeSync(fd);
+    }
+}
+
+/** The bytes that a copy of `file` can take at most: the file and its WAL, because `VACUUM INTO` writes only the pages in use. */
+function copyBound(file: string): number {
+    let bytes = 0;
+    for (const path of [file, `${file}-wal`]) {
+        try {
+            bytes += statSync(path).size;
+        } catch {
+            // An absent WAL holds no page.
+        }
+    }
+    return bytes;
+}
+
+/** Removes each `<copyName>.<id>.partial` of `dir`, and logs each one at `warn` with its path and size. A file that does not go stays, with a log line. */
+function removeStalePartials(dir: string, copyName: string): void {
+    const log = getLogger("db");
+    let names: string[];
+    try {
+        names = readdirSync(dir);
+    } catch (cause) {
+        log.warn({ err: cause, dir }, "the folder of the database could not be read for partial copies");
+        return;
+    }
+    for (const name of names) {
+        if (!name.startsWith(`${copyName}.`) || !name.endsWith(".partial")) continue;
+        const path = join(dir, name);
+        try {
+            const bytes = statSync(path).size;
+            rmSync(path, { force: true });
+            log.warn({ path, bytes }, "removed the partial copy of an earlier migration that did not end");
+        } catch (cause) {
+            log.warn({ err: cause, path }, "the partial copy of an earlier migration could not be removed");
+        }
     }
 }

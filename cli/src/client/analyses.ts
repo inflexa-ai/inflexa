@@ -8,10 +8,6 @@ import type {
     CreateAnalysisResponse,
     DeleteAnalysisResponse,
     DeleteExportFormat,
-    InputList,
-    InputsChange,
-    LinkProbeRequest,
-    LinkProbeResult,
     OutputDirView,
     ResolveAnalysisRequest,
     ResolvedContextView,
@@ -70,11 +66,6 @@ export function createAnalysis(body: CreateAnalysisRequest, opts: ClientOpts = D
     return request<CreateAnalysisResponse>("POST", "/api/v1/analyses", { body }, opts);
 }
 
-/** `POST /api/v1/analyses/link-probe`: will staging copy these inputs of a new analysis in `folder`? */
-export function probeNewAnalysisInputs(body: LinkProbeRequest, opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<LinkProbeResult, ClientError> {
-    return request<LinkProbeResult>("POST", "/api/v1/analyses/link-probe", { body }, opts);
-}
-
 /**
  * `GET {A}`: one analysis with its scope. The first request for an analysis takes its instance lock (409
  * `locked`). `cwd` is the absolute folder of this client: the search for a moved anchor folder starts there.
@@ -89,7 +80,7 @@ export function fetchAnalysis(
     return request<AnalysisDetail>("GET", `${analysisPath(analysisId)}?cwd=${encodeURIComponent(query.cwd)}${touch}`, {}, opts);
 }
 
-/** `PATCH {A}`: rename the analysis, or set or clear its project. A rename gives 409 `busy` while work holds the folder. */
+/** `PATCH {A}`: rename the analysis, or move it into another project. A move gives 409 `busy` while the analysis has work. */
 export function updateAnalysis(
     analysisId: string,
     body: UpdateAnalysisRequest,
@@ -110,29 +101,4 @@ export function deleteAnalysis(
 /** `POST {A}/output-dir`: make sure that the workspace folder exists, and give its path. The client opens it. */
 export function createOutputDir(analysisId: string, opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<OutputDirView, ClientError> {
     return request<OutputDirView>("POST", `${analysisPath(analysisId)}/output-dir`, {}, opts);
-}
-
-/** `GET {A}/inputs`: one page of the inputs of the analysis. */
-export function fetchInputs(analysisId: string, page: PageQuery, opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<InputList, ClientError> {
-    return request<InputList>("GET", `${analysisPath(analysisId)}/inputs?page=${page.page}&perPage=${page.perPage}`, {}, opts);
-}
-
-/** `PUT {A}/inputs`: replace the input set with `paths`, each one absolute. */
-export function replaceInputs(analysisId: string, paths: string[], opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<InputsChange, ClientError> {
-    return request<InputsChange>("PUT", `${analysisPath(analysisId)}/inputs`, { body: { paths } }, opts);
-}
-
-/** `POST {A}/inputs/link-probe`: will staging copy these inputs, each one absolute, of the analysis? */
-export function probeInputs(analysisId: string, paths: string[], opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<LinkProbeResult, ClientError> {
-    return request<LinkProbeResult>("POST", `${analysisPath(analysisId)}/inputs/link-probe`, { body: { paths } }, opts);
-}
-
-/** `POST {A}/inputs`: add `paths`, each one absolute. 400 `validation_error` names each path that does not exist. */
-export function addInputs(analysisId: string, paths: string[], opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<InputsChange, ClientError> {
-    return request<InputsChange>("POST", `${analysisPath(analysisId)}/inputs`, { body: { paths } }, opts);
-}
-
-/** `POST {A}/inputs/remove`: remove the inputs at `paths`, each one absolute or the stored path of an input. */
-export function removeInputs(analysisId: string, paths: string[], opts: ClientOpts = DEFAULT_CLIENT_OPTS): ResultAsync<InputsChange, ClientError> {
-    return request<InputsChange>("POST", `${analysisPath(analysisId)}/inputs/remove`, { body: { paths } }, opts);
 }

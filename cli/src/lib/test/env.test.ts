@@ -423,6 +423,7 @@ describe("stackPaths", () => {
             cliproxyConfigPath: join(root, "cliproxy", "config.yaml"),
             cliproxyAuthDir: join(root, "cliproxy", "auth"),
             postgresDataDir: join(root, "postgres"),
+            sourcesDir: join(root, "sources"),
             searxngSettingsPath: join(root, "searxng", "settings.yml"),
             composeFilePath: join(root, "docker-compose.yml"),
             setupStatePath: join(root, "setup-state.json"),
@@ -434,11 +435,12 @@ describe("stackPaths", () => {
         });
     });
 
-    test("dev paths are the sibling variants (cliproxy-dev/, postgres-dev/, searxng-dev/, docker-compose.dev.yml, license.dev.json, gui-dev/)", () => {
+    test("dev paths are the sibling variants (cliproxy-dev/, postgres-dev/, sources-dev/, searxng-dev/, docker-compose.dev.yml, license.dev.json, gui-dev/)", () => {
         expect(stackPaths(root, fixed, undefined)).toEqual({
             cliproxyConfigPath: join(root, "cliproxy-dev", "config.yaml"),
             cliproxyAuthDir: join(root, "cliproxy-dev", "auth"),
             postgresDataDir: join(root, "postgres-dev"),
+            sourcesDir: join(root, "sources-dev"),
             searxngSettingsPath: join(root, "searxng-dev", "settings.yml"),
             composeFilePath: join(root, "docker-compose.dev.yml"),
             setupStatePath: join(root, "setup-state.dev.json"),

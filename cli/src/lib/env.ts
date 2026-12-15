@@ -558,6 +558,8 @@ export type StackPaths = {
     readonly cliproxyAuthDir: string;
     /** Postgres data dir, bind-mounted into the Postgres container. */
     readonly postgresDataDir: string;
+    /** The root of the staged copy of each source of a project, one folder for each source. */
+    readonly sourcesDir: string;
     /** SearXNG settings file, bind-mounted read-only into the SearXNG container. */
     readonly searxngSettingsPath: string;
     /** Generated Docker Compose file orchestrating the stack. */
@@ -603,6 +605,7 @@ export function stackPaths(root: string, fixedRoot: string, channel: string | un
     const dev = isDevelopmentBuild(channel);
     const proxyDir = dev ? "cliproxy-dev" : "cliproxy";
     const postgresDir = dev ? "postgres-dev" : "postgres";
+    const sourcesDirName = dev ? "sources-dev" : "sources";
     const searxngDir = dev ? "searxng-dev" : "searxng";
     const composeFile = dev ? "docker-compose.dev.yml" : "docker-compose.yml";
     const setupStateFile = dev ? "setup-state.dev.json" : "setup-state.json";
@@ -615,6 +618,7 @@ export function stackPaths(root: string, fixedRoot: string, channel: string | un
         cliproxyConfigPath: join(root, proxyDir, "config.yaml"),
         cliproxyAuthDir: join(root, proxyDir, "auth"),
         postgresDataDir: join(root, postgresDir),
+        sourcesDir: join(root, sourcesDirName),
         searxngSettingsPath: join(root, searxngDir, "settings.yml"),
         composeFilePath: join(root, composeFile),
         setupStatePath: join(root, setupStateFile),
@@ -741,6 +745,8 @@ export const env = Object.freeze({
      * src/modules/infra/postgres.ts.
      */
     postgresDataDir: stackDirs.postgresDataDir,
+    /** The staged copies of the sources of the projects (mode `0700`): each channel has its own, because each keeps its own state of a source. */
+    sourcesDir: stackDirs.sourcesDir,
     /**
      * SearXNG settings file — bind-mounted read-only into the searxng container at
      * `/etc/searxng/settings.yml`. Provisioned with a one-time random secret key by
@@ -1011,7 +1017,7 @@ export const envDoc: Readonly<
         EnvDocEntry
     >
 > = Object.freeze({
-    dbPath: { kind: "path", label: "database", description: "anchors, analyses, projects, and their input refs (SQLite)", baseVar: dataRootVar },
+    dbPath: { kind: "path", label: "database", description: "anchors, analyses, projects, and their sources (SQLite)", baseVar: dataRootVar },
     logDir: { kind: "path", label: "logs", description: "one file per local day, 7-day retention", baseVar: dataRootVar },
     mcpTokensPath: {
         kind: "path",
@@ -1093,6 +1099,7 @@ export const envDoc: Readonly<
                 : "Postgres data dir, bind-mounted into the inflexa-postgres container",
         baseVar: dataRootVar,
     },
+    sourcesDir: { kind: "path", label: "sources", description: "the staged copy of each source of a project (mode 0700)", baseVar: dataRootVar },
     searxngSettingsPath: {
         kind: "path",
         label: "searxng settings",

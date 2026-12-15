@@ -126,9 +126,12 @@ const realTurnSeams: ChatTurnSeams = { readAuthor: currentUserEmail };
  * sub-agent depth filter. `threadId` rides IN scope: `execute_analysis` reads
  * `session.scope.threadId` to stamp `cortex_runs.thread_id`, giving a chat-launched run its thread
  * lineage. The resume of paused work names no thread, because the work can be a run or a profile.
+ * `projectId` is the project of the analysis that the caller read: the view of the session rejects a
+ * session whose project is not the project of its analysis now.
  */
-export function buildChatSession(analysisId: string, threadId?: string): ChatTurnSession {
-    const scope: ChatTurnSession["scope"] = threadId === undefined ? { kind: "analysis", analysisId } : { kind: "analysis", analysisId, threadId };
+export function buildChatSession(analysisId: string, projectId: string, threadId?: string): ChatTurnSession {
+    const scope: ChatTurnSession["scope"] =
+        threadId === undefined ? { kind: "analysis", analysisId, projectId } : { kind: "analysis", analysisId, projectId, threadId };
     return { identity: { user: "local" }, scope, auth: makeLocalAuth() };
 }
 
@@ -173,6 +176,10 @@ export async function runChatTurn(args: RunChatTurnArgs, seams: ChatTurnSeams = 
                 return { kind: "agent_unresolved", threadType: started.threadType };
             case "message_id_in_use":
                 return { kind: "message_id_in_use" };
+            case "scope_refused":
+                // The ids of a local scope are UUIDs, thus a refusal is a defect of the server, and the turn fails its open.
+                getLogger("harness").error({ reason: started.reason }, "chat turn scope refused");
+                return { kind: "prepare_failed", cause: new Error(`the harness refused the scope of the turn: ${started.reason}`) };
             case "queued":
                 return { kind: "queued", turnId: started.turnId, itemId: started.itemId };
             case "started":

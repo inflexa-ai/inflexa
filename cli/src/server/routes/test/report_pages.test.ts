@@ -10,7 +10,7 @@ import { z } from "zod";
 import type { ApiError } from "../../../api/common.ts";
 import type { ReportSessionAccess } from "../../../api/conversation.ts";
 import { mintReportSessionAccess } from "../../../client/conversation.ts";
-import { insertAnalysis, insertAnchor } from "../../../db/primary_mutation.ts";
+import { insertAnchor } from "../../../db/primary_mutation.ts";
 import { releaseInstanceLock } from "../../../lib/lock.ts";
 import { addLogStream, flushLogs } from "../../../lib/log.ts";
 import { asStr256 } from "../../../lib/types.ts";
@@ -18,7 +18,7 @@ import { invalidateWorkspaceRoot, workspaceRootForAnalysisId } from "../../../mo
 import { writeMarker } from "../../../modules/anchor/marker.ts";
 import { signIn } from "../../../test_support/browser_session.ts";
 import { fakeClient } from "../../../test_support/fake_client.ts";
-import { freshDb } from "../../../test_support/db.ts";
+import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
 import { idleAppDeps } from "../../../test_support/server.ts";
 import { buildApp } from "../../app.ts";
@@ -53,7 +53,7 @@ beforeEach(async () => {
     outside = realpathSync(mkdtempSync(join(tmpdir(), "inflexa-report-pages-outside-")));
     (await writeMarker(home, "A1"))._unsafeUnwrap();
     insertAnchor({ id: "A1", createdAt: 1, updatedAt: 1, cachedPath: home, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
-    insertAnalysis({ id: "a1", createdAt: 1, updatedAt: 1, name: asStr256("A"), slug: "a", anchorId: "A1", projectId: null })._unsafeUnwrap();
+    insertTestAnalysis({ id: "a1", createdAt: 1, updatedAt: 1, name: asStr256("A"), slug: "a", anchorId: "A1", projectId: "p1" });
     root = (await workspaceRootForAnalysisId("a1"))._unsafeUnwrap();
     sessionFile("t1", "index.html", "<html>page t1</html>");
     sessionFile("t1", "assets/fig.png", "png-bytes");

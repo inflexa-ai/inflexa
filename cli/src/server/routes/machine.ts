@@ -1,4 +1,4 @@
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { validatePath } from "@inflexa-ai/harness/tools/lib/path-validation";
 import { Hono, type Context } from "hono";
 import { err, ok, type Result } from "neverthrow";
@@ -32,16 +32,19 @@ import {
     type ConfigError,
 } from "../../lib/config.ts";
 import { runtimeIds } from "../../lib/container.ts";
-import { listAnalysisInputs } from "../../db/primary_query.ts";
+import { getProjectSource } from "../../db/primary_query.ts";
 import { env, isReservedPostgresPort, reservedPostgresPorts } from "../../lib/env.ts";
 import { errnoCode, mkdirResultAsync, pathExistsAsync, statResult, statResultAsync } from "../../lib/fs.ts";
 import { getLogger } from "../../lib/log.ts";
-import { openExternal, type OpenExternalError } from "../../lib/open_external.ts";
+import { revealExternal, type OpenExternalError } from "../../lib/open_external.ts";
+import { pinnedFolder } from "../../lib/paths.ts";
 import { isMember } from "../../lib/types.ts";
 import { findAnalysis } from "../../modules/analysis/analysis.ts";
 import { classifyRealPath, workspaceReadRoot } from "../../modules/analysis/boundary.ts";
-import { resolveInputPath } from "../../modules/analysis/input.ts";
 import { locateOrEnsureOutputDir } from "../../modules/analysis/output.ts";
+import { SOURCE_CHANNEL } from "../../modules/project/project.ts";
+import { checkSourcePath, readProtectedFolders } from "../../modules/staging/rules.ts";
+import { describeSourceRule } from "../../api/sources.ts";
 import { describeAuthError, loadAuth } from "../../modules/auth/auth.ts";
 import { decodeIdTokenClaims } from "../../modules/auth/whoami.ts";
 import { checkEndpointHost, type HostRefusal } from "../../lib/model_endpoint.ts";
@@ -106,7 +109,8 @@ export type MachineRouteOpts = {
     /** Why the host of a base URL of the client is refused, or ok. Real: {@link checkEndpointHost}. */
     readonly checkHost: (baseURL: string) => Promise<Result<void, HostRefusal>>;
     readonly sandboxReadiness: () => Promise<MachineSandboxReadiness>;
-    readonly openExternal: (target: string) => Result<void, OpenExternalError>;
+    /** Show a folder in the file manager, and run nothing. Real: {@link revealExternal}. */
+    readonly reveal: (item: string, pinned: string) => Result<void, OpenExternalError>;
 };
 
 /** The production {@link MachineRouteOpts}. */
@@ -119,7 +123,7 @@ export const DEFAULT_MACHINE_ROUTE_OPTS: MachineRouteOpts = {
     listEmbeddingModels,
     checkHost: (baseURL) => checkEndpointHost(baseURL),
     sandboxReadiness: () => readMachineSandboxReadiness(),
-    openExternal,
+    reveal: revealExternal,
 };
 
 const putAgentBody = z.object({
@@ -168,7 +172,7 @@ const openFolderBody = z.discriminatedUnion("target", [
     z.object({ target: z.literal("data_dir") }),
     z.object({ target: z.literal("output_dir"), analysisId: z.string().min(1) }),
     z.object({ target: z.literal("workspace"), analysisId: z.string().min(1), path: z.string() }),
-    z.object({ target: z.literal("input"), analysisId: z.string().min(1), path: z.string(), anchorId: z.string().min(1).nullable() }),
+    z.object({ target: z.literal("source"), projectId: z.string().min(1), sourceId: z.string().min(1) }),
     z.object({ target: z.literal("logs_dir") }),
     z.object({ target: z.literal("reference_store") }),
     z.object({ target: z.literal("package_store") }),
@@ -396,16 +400,35 @@ export function machineRoutes(
             if (!ABSENT_STAT_CODES.has(errnoCode(onDisk.error.cause) ?? "")) return internalError(c, onDisk.error, "stat the folder");
             return apiError(c, "not_found", `The folder ${folder.value} is not on disk.`);
         }
-        if (!onDisk.value.isDirectory()) return apiError(c, "conflict", `${folder.value} is a file, and the endpoint opens directories only.`);
-        const opened = opts.openExternal(folder.value);
+        if (!onDisk.value.isDirectory()) return apiError(c, "conflict", `${folder.value} is a file, and the endpoint reveals directories only.`);
+        // A reveal, never an open: the opener of macOS launches a package folder, and an agent can swap a folder
+        // of its workspace for a link after the check, thus Linux opens the pinned folder above it.
+        const opened = opts.reveal(folder.value, pinnedFolder(folder.value, true));
         if (opened.isErr()) {
-            const failure = opened.error.type === "open_failed" ? opened.error.code : opened.error.reason;
-            getLogger("server").warn({ failure, path: folder.value }, "could not open a folder in the file manager");
+            const failure = revealFailure(opened.error);
+            getLogger("server").warn({ failure, path: folder.value }, "could not reveal a folder in the file manager");
         }
         return c.json({ opened: opened.isOk() } satisfies OpenFolderResult);
     });
 
     return routes;
+}
+
+/** The word that the log names for a failed reveal. */
+function revealFailure(e: OpenExternalError): string | null {
+    switch (e.type) {
+        case "open_failed":
+            return e.code;
+        case "no_display":
+        case "refused":
+            return e.reason;
+        case "no_reveal":
+            return e.type;
+        default: {
+            const exhaustive: never = e;
+            throw new Error(`unhandled reveal error: ${JSON.stringify(exhaustive)}`);
+        }
+    }
 }
 
 /** The folder one target of `POST /open-directory` names, or the error response to send instead. */
@@ -429,9 +452,10 @@ async function folderForTarget(c: Context<ServerEnv>, requested: OpenFolderBody)
         }
         case "package_store":
             return ensureStoreFolder(c, env.packageStoreDir);
+        case "source":
+            return sourceFolder(c, requested.projectId, requested.sourceId);
         case "output_dir":
         case "workspace":
-        case "input":
             return analysisFolder(c, requested);
         default: {
             const _exhaustive: never = requested;
@@ -443,7 +467,7 @@ async function folderForTarget(c: Context<ServerEnv>, requested: OpenFolderBody)
 /** The folder of a target that carries an `analysisId`: the analysis row must exist and match the id exactly. */
 async function analysisFolder(
     c: Context<ServerEnv>,
-    requested: Extract<OpenFolderBody, { target: "output_dir" | "workspace" | "input" }>,
+    requested: Extract<OpenFolderBody, { target: "output_dir" | "workspace" }>,
 ): Promise<Result<string, Response>> {
     const analysis = findAnalysis(requested.analysisId);
     if (analysis.isErr()) return err(internalError(c, analysis.error, "read the analysis"));
@@ -460,8 +484,6 @@ async function analysisFolder(
             );
         case "workspace":
             return workspaceFolder(c, requested.analysisId, requested.path);
-        case "input":
-            return inputFolder(c, requested.analysisId, requested);
         default: {
             const _exhaustive: never = requested;
             return _exhaustive;
@@ -497,21 +519,21 @@ async function workspaceFolder(c: Context<ServerEnv>, analysisId: string, path: 
 }
 
 /**
- * The folder of one registered input, or the error for each refusal. The match is exact pair equality,
- * not `matchInputRefs`: a wrong anchor or a resolved-absolute match must never open. A file reference
- * is refused from the record alone, before any disk probe; a stale record that names a folder falls
- * through to the disk guard.
+ * The folder of a source of a project: the stored path of a folder source, or the parent folder of a file source.
+ * A source of another project is 404, and a source that the source rules refuse now is 409. The disk guard answers
+ * for a path that names nothing.
  */
-async function inputFolder(c: Context<ServerEnv>, analysisId: string, reference: { path: string; anchorId: string | null }): Promise<Result<string, Response>> {
-    const inputs = listAnalysisInputs(analysisId);
-    if (inputs.isErr()) return err(internalError(c, inputs.error, "read the inputs of the analysis"));
-    const match = inputs.value.find((input) => input.path === reference.path && input.anchorId === reference.anchorId);
-    if (match === undefined) return err(apiError(c, "not_found", "No registered input of the analysis matches the reference."));
-    if (!match.isDir) return err(apiError(c, "conflict", `The registered input ${reference.path} is a file, and the endpoint opens directories only.`));
-    const resolved = await resolveInputPath(match);
-    if (resolved.isErr()) return err(internalError(c, resolved.error, "resolve the input path"));
-    if (resolved.value === null) return err(apiError(c, "conflict", `The anchor of the registered input ${reference.path} cannot be found.`));
-    return ok(resolved.value);
+async function sourceFolder(c: Context<ServerEnv>, projectId: string, sourceId: string): Promise<Result<string, Response>> {
+    const found = getProjectSource(projectId, sourceId, SOURCE_CHANNEL);
+    if (found.isErr()) return err(internalError(c, found.error, "read the source"));
+    if (found.value === null) return err(apiError(c, "not_found", `The project ${projectId} has no source ${sourceId}.`));
+    const source = found.value.source;
+    const checked = await checkSourcePath({ given: source.path, agentBase: null }, await readProtectedFolders());
+    // A source on a disk that is not connected does not resolve: the disk guard gives the 404 of a path that names nothing.
+    if (checked.isErr() && checked.error !== "unresolved") {
+        return err(apiError(c, "conflict", `The source ${source.path} is refused: ${describeSourceRule(checked.error)}`));
+    }
+    return ok(source.isDir ? source.path : dirname(source.path));
 }
 
 /** A store folder as it is, else made first. A file where the folder belongs reaches the disk guard. */

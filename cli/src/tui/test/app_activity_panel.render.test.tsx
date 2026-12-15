@@ -42,7 +42,7 @@ const analysis: Analysis = {
     name: asStr256("panel-test"),
     slug: "panel-test",
     anchorId: "anchor-panel",
-    projectId: null,
+    projectId: "p1",
 };
 
 function runRow(over: Partial<RunSummary> & { runId: string }): RunSummary {

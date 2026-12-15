@@ -8,10 +8,12 @@ import {
     createPool,
     createSandboxClient,
     createWorkspaceFilesystem,
+    EMPTY_PROJECT_VIEW,
     type ArtifactRegistrationInput,
     type ChatProvider,
     type ExecuteAnalysisDeps,
     type KnowledgeClient,
+    type ProjectView,
     type SandboxStepInput,
 } from "@inflexa-ai/harness";
 
@@ -37,6 +39,7 @@ function testComposition(overrides: { sandbox?: string; modelProvider?: string }
     // A `<base>/<analysisId>` resolver keeps the byte layout the old fixed base
     // produced, so every expected path below stays literal and readable.
     const resolveWorkspaceRoot = (analysisId: string): Promise<string> => Promise.resolve(join("/tmp/sessions", analysisId));
+    const resolveProjectView = (): Promise<ProjectView> => Promise.resolve(EMPTY_PROJECT_VIEW);
     const makeProvider = (model: string): ChatProvider =>
         createConfiguredAiSdkProvider({ config: { kind: "anthropic", baseURL: "http://proxy.test", apiKey: "t", model } });
     const sandboxModel = overrides.sandbox ?? "claude-test";
@@ -50,10 +53,10 @@ function testComposition(overrides: { sandbox?: string; modelProvider?: string }
             image: "img",
             farmSource: { kind: "fixed", location: { farmPath: "/tmp/farm" } },
             resourceLimits: { maxCpu: 1, maxMemoryGb: 1, maxGpuCount: 0 },
-            resolveWorkspaceRoot,
         }),
-        workspaceFs: createWorkspaceFilesystem({ resolveWorkspaceRoot }),
+        workspaceFs: createWorkspaceFilesystem({ resolveWorkspaceRoot, resolveProjectView }),
         resolveWorkspaceRoot,
+        resolveProjectView,
         conversation: { provider: makeProvider("claude-test"), model: "claude-test" },
         sandbox: { provider: makeProvider(sandboxModel), model: sandboxModel },
         // The connection's configured provider slug (boot feeds it verbatim), shared across agents.
@@ -62,7 +65,7 @@ function testComposition(overrides: { sandbox?: string; modelProvider?: string }
         // `comp.sandboxEmitters.swap(...)` drives the exact live-switch path the snapshot-safety tests need.
         sandboxEmitters: createSwappableSandboxEmitters(`${modelProvider}/${sandboxModel}`),
         refStorePath: "/tmp/refs",
-        farmLockFile: (analysisId) => `/tmp/store/farms/${analysisId}/inflexa.lock`,
+        farmLockFile: (resource) => `/tmp/store/farms/${resource.resourceId}/inflexa.lock`,
         imagePackagesFile: "/tmp/store/image-packages.json",
         extendAnalysisFarm: () => okAsync([]),
     };

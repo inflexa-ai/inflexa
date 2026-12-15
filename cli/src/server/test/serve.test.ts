@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, onTestFinished, spyOn, test } from "bun:test";
 import type { Subprocess } from "bun";
+import { Database } from "bun:sqlite";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -35,6 +37,7 @@ import {
     type Predecessor,
     type PredecessorWaitOpts,
 } from "../serve.ts";
+import { migrations, runMigrations } from "../../db/primary_migrations.ts";
 import { arrayContaining } from "../../test_support/matchers.ts";
 import { replaceProperty } from "../../test_support/replace_property.ts";
 import { present } from "../../lib/present.ts";
@@ -137,30 +140,40 @@ describe("the discovery file", () => {
 // exits before the boot reaches the container engine. Each child imports the full graph of `serve.ts`, thus a child
 // proves only what reads `env.serverPort` inside `runServe`. The cases of the predicate are in `discoveryConflict` below.
 describe("a second server of one data root", () => {
-    /** The pid of the child and the text of the discovery file after its write, from the line that the child prints. */
-    const afterWriteSchema = z.object({ pid: z.number(), text: z.string() });
+    /**
+     * The pid of the child, the text of the discovery file after its write, and the schema version of the database at
+     * that time, from the line that the child prints.
+     */
+    const afterWriteSchema = z.object({ pid: z.number(), text: z.string(), version: z.number().nullable() });
     const writtenSchema = z.object({ pid: z.number(), port: z.number(), install: z.object({ path: z.string(), channel: z.string() }).nullable() });
 
     /**
-     * Start a server in a child over the data home `dataHome`, on `port` or a free port. Gives the result of the child,
-     * the discovery path that it used, its port, and what it read after the write, or `null` when it exited before.
+     * Start a server in a child over the data home `dataHome`, on `port` or a free port, with the other variables
+     * `vars`. Gives the result of the child, the discovery path that it used, its port, and what it read after the
+     * write, or `null` when it exited before.
      */
     async function serveInChild(
         dataHome: string,
         port?: number,
+        vars: Record<string, string> = {},
     ): Promise<StackChildResult & { serverFile: string; port: number; afterWrite: z.infer<typeof afterWriteSchema> | null }> {
         const childPort = port ?? freeLocalPort();
         const script = `
             await import(${JSON.stringify(srcPath("extensions/index.ts"))});
             const { readFileSync } = await import("node:fs");
+            const { Database } = await import("bun:sqlite");
             const { env } = await import(${JSON.stringify(srcPath("lib/env.ts"))});
             const { runServe } = await import(${JSON.stringify(srcPath("server/serve.ts"))});
             console.log("SERVER_FILE=" + env.serverFilePath);
             void runServe();
-            console.log("AFTER_WRITE=" + JSON.stringify({ pid: process.pid, text: readFileSync(env.serverFilePath, "utf8") }));
+            const text = readFileSync(env.serverFilePath, "utf8");
+            const conn = new Database(env.dbPath, { readonly: true });
+            const version = conn.query("SELECT MAX(version) AS v FROM _migrations").get()?.v ?? null;
+            conn.close();
+            console.log("AFTER_WRITE=" + JSON.stringify({ pid: process.pid, text, version }));
             process.exit(0);
         `;
-        const child = await runStackChild(script, { vars: { XDG_DATA_HOME: dataHome, INFLEXA_SERVER_PORT: String(childPort) } });
+        const child = await runStackChild(script, { vars: { XDG_DATA_HOME: dataHome, INFLEXA_SERVER_PORT: String(childPort), ...vars } });
         const line = (prefix: string): string | undefined =>
             child.stdout
                 .split("\n")
@@ -294,16 +307,17 @@ describe("a second server of one data root", () => {
         expect(readdirSync(dirname(serverFile)).filter((name) => name.startsWith("server.dev.json"))).toEqual(["server.dev.json"]);
     });
 
-    // A mode of 0500 does not stop a write by root, thus a CI runner as root would pass.
+    // A mode of 0500 does not stop a write by root, thus a CI runner as root would pass. The discovery file is in a
+    // folder of its own, because the database opens before the bind and a read-only data root would stop it first.
     test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
         "a discovery file that cannot be written stops the server with the path and the cause, each escaped",
         async () => {
-            const dataHome = join(tempDir(), "tab\there");
-            const serverFolder = join(dataHome, "inflexa");
+            const root = tempDir();
+            const serverFolder = join(root, "tab\there");
             mkdirSync(serverFolder, { recursive: true });
             chmodSync(serverFolder, 0o500);
             try {
-                const out = await serveInChild(dataHome);
+                const out = await serveInChild(join(root, "data"), undefined, { INFLEXA_SERVER_FILE: join(serverFolder, "server.dev.json") });
 
                 expect(out.serverFile).toBe(join(serverFolder, "server.dev.json"));
                 const [message = ""] = out.stderr.split("\n");
@@ -319,6 +333,81 @@ describe("a second server of one data root", () => {
             }
         },
     );
+
+    describe("the server migrates before it binds", () => {
+        test("no port answers while migration 14 waits, and the port answers after it commits (scenario: No request during the migration)", async () => {
+            const dataHome = tempDir();
+            const dataRoot = join(dataHome, "inflexa");
+            mkdirSync(dataRoot, { recursive: true });
+            const seeded = new Database(join(dataRoot, "agent.db"));
+            runMigrations(
+                seeded,
+                migrations.filter((m) => m.version <= 13),
+            )._unsafeUnwrap();
+            seeded.close();
+            // This process holds the lock of the migration, thus the child waits in the migration until the lock goes.
+            const lockPath = join(dataRoot, "locks", "db-migrate.lock");
+            mkdirSync(dirname(lockPath), { recursive: true });
+            writeFileSync(lockPath, JSON.stringify(ownProcessIdentity()));
+            const marker = join(dataHome, "before-serve");
+            const port = freeLocalPort();
+            const script = `
+                await import(${JSON.stringify(srcPath("extensions/index.ts"))});
+                const { readFileSync, writeFileSync } = await import("node:fs");
+                const { env } = await import(${JSON.stringify(srcPath("lib/env.ts"))});
+                const { runServe } = await import(${JSON.stringify(srcPath("server/serve.ts"))});
+                writeFileSync(${JSON.stringify(marker)}, "");
+                void runServe();
+                console.log("AFTER_WRITE=" + readFileSync(env.serverFilePath, "utf8").length);
+                process.exit(0);
+            `;
+            const child = runStackChild(script, { vars: { XDG_DATA_HOME: dataHome, INFLEXA_SERVER_PORT: String(port) } });
+
+            for (let waited = 0; !existsSync(marker) && waited < 10_000; waited += 20) await Promise.sleep(20);
+            // `runServe` reaches the migration with no wait after the marker, thus the child waits for the lock now.
+            await Promise.sleep(500);
+            // A TCP connect, not a request: a bound port accepts a connection also while its process waits.
+            const answered = await new Promise<boolean>((resolve) => {
+                const socket = connect({ host: "127.0.0.1", port }, () => {
+                    socket.destroy();
+                    resolve(true);
+                });
+                // On the loopback a port with no listener refuses at once, thus the probe needs no timeout.
+                socket.on("error", () => resolve(false));
+            });
+            const discoveryBeforeCommit = existsSync(join(dataRoot, "server.dev.json"));
+            rmSync(lockPath);
+            const out = await child;
+
+            expect(existsSync(marker)).toBe(true);
+            expect(answered).toBe(false);
+            expect(discoveryBeforeCommit).toBe(false);
+            expect(out.exitCode).toBe(0);
+            expect(out.stdout).toContain("AFTER_WRITE=");
+            const conn = new Database(join(dataRoot, "agent.db"), { readonly: true });
+            expect(conn.query<{ v: number }, []>("SELECT MAX(version) AS v FROM _migrations").get()?.v).toBe(migrations.at(-1)?.version ?? 0);
+            conn.close();
+        }, 30_000);
+
+        test("a database that does not open binds no port and writes no discovery file (scenario: A failed migration starts no server)", async () => {
+            const dataHome = tempDir();
+            const dbPath = join(dataHome, "inflexa", "agent.db");
+            mkdirSync(dirname(dbPath), { recursive: true });
+            writeFileSync(dbPath, "not a database ".repeat(512));
+            const port = freeLocalPort();
+
+            const out = await serveInChild(dataHome, port);
+
+            expect(out.stderr).toStartWith(`Could not open the database ${JSON.stringify(dbPath)} (`);
+            expect(out.stderr).toContain("file is not a database");
+            expect(out.exitCode).toBe(1);
+            expect(out.afterWrite).toBeNull();
+            expect(existsSync(out.serverFile)).toBe(false);
+            // The port of the child is free: a bind on it succeeds.
+            const probe = Bun.serve({ hostname: "127.0.0.1", port, fetch: () => new Response() });
+            await probe.stop(true);
+        });
+    });
 });
 
 describe("discoveryConflict", () => {

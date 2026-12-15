@@ -36,6 +36,10 @@ export type ResolvedArtifact = {
     degraded: boolean;
     /** With `materialize`: why the entry is not ready to open. Absent when `path` is ready. */
     error?: ArtifactError;
+    /** With a ready `path`: `open` for a document, else `reveal`, which runs nothing (artifact-open). */
+    action?: "open" | "reveal";
+    /** With a ready `path`: the pinned folder that a reveal of Linux opens, which no sandbox can replace. */
+    folder?: string;
 };
 
 /** The body of a `POST {A}/artifacts/resolve` response. */

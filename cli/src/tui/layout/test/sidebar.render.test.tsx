@@ -50,7 +50,7 @@ import type { ThreadAttention, ThreadStreamEvent, ThreadSummary } from "../../..
 import { present } from "../../../lib/present.ts";
 import { hasNumberBefore } from "../../../test_support/text_shapes.ts";
 
-// The sidebar reads the anchor and the input count of the workspace store, which reads `GET {A}` of the
+// The sidebar reads the anchor and the source count of the workspace store, which reads `GET {A}` of the
 // server. Each case seeds the store directly: a plain analysis row and the scope that the read would give.
 
 let dirA = "";
@@ -68,7 +68,7 @@ function analysisRow(name: string): Analysis {
         name: asStr256(name),
         slug: name,
         anchorId: `anchor-${name}`,
-        projectId: null,
+        projectId: "p1",
     };
 }
 
@@ -115,7 +115,7 @@ afterEach(() => {
 function wsFor(
     analysis: Analysis | null,
     workingDir: string,
-    scope: { anchor?: AnchorView; inputCount?: number; refreshScope?: () => Promise<void> } = {},
+    scope: { anchor?: AnchorView; sourceCount?: number; refreshScope?: () => Promise<void> } = {},
 ): Workspace {
     return {
         analysis,
@@ -123,7 +123,7 @@ function wsFor(
         workingDir,
         project: null,
         anchor: scope.anchor ?? null,
-        inputCount: scope.inputCount ?? null,
+        sourceCount: scope.sourceCount ?? null,
         openDialog: () => {},
         closeDialog: () => {},
         openSession: () => {},
@@ -148,13 +148,13 @@ function lineContaining(frame: string, needle: string): string {
     return frame.split("\n").find((l) => l.includes(needle)) ?? "";
 }
 
-describe("Sidebar input count follows the workspace store", () => {
+describe("Sidebar source count follows the workspace store", () => {
     test("renders the count of the store, and reads the scope again when a turn ends", async () => {
         let refreshes = 0;
         const [ws, setWs] = createStore<Workspace>(
             wsFor(analysisRow("alpha"), dirA, {
                 anchor: anchorAt(dirA),
-                inputCount: 1,
+                sourceCount: 1,
                 refreshScope: () => {
                     refreshes += 1;
                     return Promise.resolve();
@@ -165,13 +165,13 @@ describe("Sidebar input count follows the workspace store", () => {
         const setup = await testRender(sidebarNode(ws), { width: 44, height: 24 });
         try {
             await setup.renderOnce();
-            expect(setup.captureCharFrame()).toContain("1 input");
+            expect(setup.captureCharFrame()).toContain("1 source");
 
-            setWs("inputCount", 2);
+            setWs("sourceCount", 2);
             await setup.renderOnce();
-            expect(setup.captureCharFrame()).toContain("2 inputs");
+            expect(setup.captureCharFrame()).toContain("2 sources");
 
-            // The agent of a turn can change the inputs, and the server pushes nothing: the end of the turn
+            // The agent of a turn can attach a source, and the server pushes nothing: the end of the turn
             // is the read edge.
             setChatStatus("busy");
             await setup.renderOnce();
@@ -188,7 +188,7 @@ describe("Sidebar input count follows the workspace store", () => {
 // The DATA PROFILE / RUNS sections render the `sidebar_live` store's snapshots. These
 // drive the store through `refreshSidebarData`'s injectable reads (no server) and assert the rendered
 // rail text — the truthfulness the change exists for. A null-analysis workspace keeps the fixture
-// minimal (no thread snapshot, no anchor/input reads), so only the two live sections vary between
+// minimal (no thread snapshot, no anchor/source reads), so only the two live sections vary between
 // cases. The figures ride the wire data: a profile, a run, or a step with no `usage` carries no figure.
 
 /** The run detail of `run`, as `GET {A}/run/:runId` gives it: the row, its steps, and no step-less calls. */
@@ -278,16 +278,6 @@ describe("Sidebar DATA PROFILE / RUNS live sections", () => {
         // compact relative age. Assert the same absolute token the row computes.
         expect(frame).toContain(absTime("2026-07-08T00:00:05.000Z"));
         expect(frame).toContain("no runs");
-    });
-
-    test("a staging pass shows its progress in place of the profile line", async () => {
-        await refreshSidebarData("A", refreshOpts({ status: null, workPending: true, staging: { done: 120, total: 600 } }, []));
-        const frame = await renderFrame(liveNode(), { width: 44, height: 24 });
-        expect(frame).toContain("staging 120/600 files");
-        expect(frame).not.toContain("not profiled");
-
-        await refreshSidebarData("A", refreshOpts({ ...completedProfile(3), workPending: true, staging: { done: 1, total: 2 } }, []));
-        expect(await renderFrame(liveNode(), { width: 44, height: 24 })).toContain("staging 1/2 files");
     });
 
     test("a running profile shows 'profiling…'", async () => {
@@ -409,7 +399,7 @@ describe("Sidebar SESSION section", () => {
             workingDir: "/x",
             project: null,
             anchor: null,
-            inputCount: null,
+            sourceCount: null,
             openDialog: () => {},
             closeDialog: () => {},
             openSession: () => {},
@@ -542,7 +532,7 @@ describe("Sidebar SESSION section", () => {
     test("the live message count rides the loaded row only — every degraded kind suppresses it", async () => {
         // The count is a chat-store fact, not a thread-row one, so it would happily render beside a
         // placeholder that says the conversation is unreadable. A distinctive count (no other rail
-        // number can produce `93 msgs`) keeps the assertion from matching an age or an input tally.
+        // number can produce `93 msgs`) keeps the assertion from matching an age or a source tally.
         const COUNT = 93;
         const token = `${COUNT} msgs`;
 
@@ -1117,21 +1107,21 @@ describe("Sidebar responsive ANALYSIS badge + path", () => {
         // The head of the resolved path is short enough to land on the first wrapped rail line.
         const pathHead = dirA.slice(0, 20);
 
-        const frame = await renderFrame(sidebarNode(wsFor(a, dirA, { anchor: anchorAt(dirA), inputCount: 1 })), { width: 119, height: 24 });
+        const frame = await renderFrame(sidebarNode(wsFor(a, dirA, { anchor: anchorAt(dirA), sourceCount: 1 })), { width: 119, height: 24 });
         expect(frame).toContain(pathHead); // the path renders below the breakpoint
         expect(lineContaining(frame, pathHead)).toContain(GLYPHS.check); // badge leads the path line
-        expect(lineContaining(frame, "input")).not.toContain(GLYPHS.check); // meta line has no badge
+        expect(lineContaining(frame, "source")).not.toContain(GLYPHS.check); // meta line has no badge
     });
 
     test("wide: the path line disappears and the badge joins the meta line", async () => {
         const a = analysisRow("alpha");
         const pathHead = dirA.slice(0, 20);
 
-        const frame = await renderFrame(sidebarNode(wsFor(a, dirA, { anchor: anchorAt(dirA), inputCount: 1 })), { width: 121, height: 24 });
+        const frame = await renderFrame(sidebarNode(wsFor(a, dirA, { anchor: anchorAt(dirA), sourceCount: 1 })), { width: 121, height: 24 });
         expect(frame).not.toContain(pathHead); // no path line at/above the breakpoint
-        const meta = lineContaining(frame, "input");
+        const meta = lineContaining(frame, "source");
         expect(meta).toContain(`${GLYPHS.check} `); // the badge now prefixes the meta line
-        expect(meta).toContain("1 input");
+        expect(meta).toContain("1 source");
     });
 });
 
@@ -1140,7 +1130,7 @@ describe("Sidebar responsive ANALYSIS badge + path", () => {
 describe("Sidebar Section header merge vs stacked fallback", () => {
     test("a short ASCII value shares its section's label row; a middot-bearing handle merges too", async () => {
         const a = analysisRow("alpha");
-        const frame = await renderFrame(sidebarNode(wsFor(a, dirA, { anchor: anchorAt(dirA), inputCount: 1 })), { width: 44, height: 24 });
+        const frame = await renderFrame(sidebarNode(wsFor(a, dirA, { anchor: anchorAt(dirA), sourceCount: 1 })), { width: 44, height: 24 });
         expect(lineContaining(frame, "ANALYSIS")).toContain("alpha"); // pure-ASCII name is cell-accurate → merges up
         // The SESSION handle is `S·nosu` — its `·` is GLYPHS.middot, a single-cell registry glyph the fit
         // check trusts as width 1, so the whole handle (well within the rail) merges onto the label row.
@@ -1150,7 +1140,7 @@ describe("Sidebar Section header merge vs stacked fallback", () => {
     test("a value too long to fit stacks below the label, rendered in full (never truncated)", async () => {
         const longName = "long-analysis-name-that-will-not-fit";
         const a = analysisRow(longName);
-        const frame = await renderFrame(sidebarNode(wsFor(a, dirA, { anchor: anchorAt(dirA), inputCount: 1 })), { width: 44, height: 24 });
+        const frame = await renderFrame(sidebarNode(wsFor(a, dirA, { anchor: anchorAt(dirA), sourceCount: 1 })), { width: 44, height: 24 });
         expect(lineContaining(frame, "ANALYSIS")).not.toContain(longName); // label row holds only the label
         expect(frame).toContain(longName); // the name renders in full on its own line
     });
@@ -1161,7 +1151,7 @@ describe("Sidebar Section header merge vs stacked fallback", () => {
         // any non-ASCII value instead. The ASCII `proj` tail is the reliable capture probe (wide-glyph
         // capture is not); the workspace has no linked project, so `proj` appears only in the name.
         const a = analysisRow("分析proj");
-        const frame = await renderFrame(sidebarNode(wsFor(a, dirA, { anchor: anchorAt(dirA), inputCount: 1 })), { width: 44, height: 24 });
+        const frame = await renderFrame(sidebarNode(wsFor(a, dirA, { anchor: anchorAt(dirA), sourceCount: 1 })), { width: 44, height: 24 });
         expect(lineContaining(frame, "ANALYSIS")).not.toContain("proj"); // did not merge onto the label row
         expect(frame).toContain("proj"); // stacked on its own full line below the label
     });
@@ -1727,7 +1717,7 @@ describe("Sidebar USAGE section", () => {
             expect(frame).toContain(label);
         }
         // The rail still carries the sections' own content, not just their labels.
-        expect(hasNumberBefore(frame, " input")).toBe(true);
+        expect(hasNumberBefore(frame, " source")).toBe(true);
     });
 
     test("a completed turn advances the figures with no timer elapsing", async () => {

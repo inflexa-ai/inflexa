@@ -19,7 +19,14 @@ import type {
 import { getLogger } from "../../lib/log.ts";
 import { locateWorkspaceReadRoot } from "../../modules/analysis/boundary.ts";
 import { fileKindOf, languageOf } from "../../modules/fs/file_kind.ts";
-import { entryDegraded, materializeTarget, resolveEntryPath, workspaceFileResolvable, type OpenArtifactError } from "../../modules/harness/artifact_open.ts";
+import {
+    entryDegraded,
+    materializeTarget,
+    openActionOf,
+    resolveEntryPath,
+    workspaceFileResolvable,
+    type OpenArtifactError,
+} from "../../modules/harness/artifact_open.ts";
 import type { OpenTarget } from "../../types/session.ts";
 import type { ServerBoot } from "../boot.ts";
 import { apiError, filterValue, internalError, listEnvelope, parsePage, readBody, requireRuntime, type PoolRuntime, type ServerEnv } from "../http.ts";
@@ -170,10 +177,9 @@ async function resolveArtifact(analysisId: string, target: OpenTarget, materiali
     const path = await resolveEntryPath(analysisId, target);
     const degraded = await entryDegraded(analysisId, target);
     if (!materialize) return { kind: target.kind, path, degraded };
-    return (await materializeTarget(analysisId, target)).match(
-        (ready): ResolvedArtifact => ({ kind: target.kind, path: ready, degraded }),
-        (e): ResolvedArtifact => ({ kind: target.kind, path, degraded, error: toArtifactError(e) }),
-    );
+    const materialized = await materializeTarget(analysisId, target);
+    if (materialized.isErr()) return { kind: target.kind, path, degraded, error: toArtifactError(materialized.error) };
+    return { kind: target.kind, path: materialized.value, degraded, ...(await openActionOf(materialized.value)) };
 }
 
 function toArtifactError(e: OpenArtifactError): ArtifactError {

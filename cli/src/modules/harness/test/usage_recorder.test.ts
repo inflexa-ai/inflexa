@@ -31,7 +31,7 @@ function record(overrides: Partial<LlmUsageRecord> = {}): LlmUsageRecord {
         recordKey: "rec-1",
         agentId: "planner",
         callPath: ["tui-chat", "planner"],
-        scope: { kind: "analysis", analysisId: "ana-1", threadId: "thr-1" },
+        scope: { kind: "analysis", analysisId: "ana-1", projectId: "p-test", threadId: "thr-1" },
         requestedModelId: "asked-for",
         servedModelId: "answered-with",
         usage: { inputTokens: 100, outputTokens: 20 },
@@ -82,9 +82,13 @@ describe("createUsageRecorder — scope maps totally", () => {
     test("the analysis variant contributes its id and its thread", async () => {
         const { upsert, entries } = capturingUpsert();
 
-        expect((await createUsageRecorder({ upsert }).record(record({ scope: { kind: "analysis", analysisId: "ana-7", threadId: "thr-9" } }))).isOk()).toBe(
-            true,
-        );
+        expect(
+            (
+                await createUsageRecorder({ upsert }).record(
+                    record({ scope: { kind: "analysis", analysisId: "ana-7", projectId: "p-test", threadId: "thr-9" } }),
+                )
+            ).isOk(),
+        ).toBe(true);
 
         expect(entries[0]).toMatchObject({ scopeKind: "analysis", scopeId: "ana-7", threadId: "thr-9" });
     });
@@ -92,7 +96,9 @@ describe("createUsageRecorder — scope maps totally", () => {
     test("an analysis scope with no thread omits the column rather than defaulting it", async () => {
         const { upsert, entries } = capturingUpsert();
 
-        expect((await createUsageRecorder({ upsert }).record(record({ scope: { kind: "analysis", analysisId: "ana-7" } }))).isOk()).toBe(true);
+        expect((await createUsageRecorder({ upsert }).record(record({ scope: { kind: "analysis", analysisId: "ana-7", projectId: "p-test" } }))).isOk()).toBe(
+            true,
+        );
 
         expect(entries[0]).toMatchObject({ scopeKind: "analysis", scopeId: "ana-7" });
         expect(Object.hasOwn(entries[0] ?? {}, "threadId")).toBe(false);
@@ -123,7 +129,7 @@ describe("createUsageRecorder — the row it builds", () => {
         const { upsert, entries } = capturingUpsert();
 
         const written = await createUsageRecorder({ upsert }).record(
-            record({ requestedModelId: undefined, servedModelId: undefined, scope: { kind: "analysis", analysisId: "ana-1" } }),
+            record({ requestedModelId: undefined, servedModelId: undefined, scope: { kind: "analysis", analysisId: "ana-1", projectId: "p-test" } }),
         );
 
         expect(written.isOk()).toBe(true);

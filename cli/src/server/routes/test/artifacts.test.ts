@@ -9,11 +9,11 @@ import { errAsync, okAsync } from "neverthrow";
 import { z } from "zod";
 
 import type { ServerBootState } from "../../../api/server.ts";
-import { insertAnalysis, insertAnchor } from "../../../db/primary_mutation.ts";
+import { insertAnchor } from "../../../db/primary_mutation.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { invalidateWorkspaceRoot, workspaceRootForAnalysisId } from "../../../modules/analysis/output.ts";
 import { writeMarker } from "../../../modules/anchor/marker.ts";
-import { freshDb } from "../../../test_support/db.ts";
+import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { SPEC_FILE_TYPES } from "../../../test_support/file_types.ts";
 import { jsonBody } from "../../../test_support/response_body.ts";
 import type { ServerBoot } from "../../boot.ts";
@@ -70,7 +70,7 @@ async function seedAnalysis(analysisId: string): Promise<string> {
     created.push(home);
     (await writeMarker(home, "A1"))._unsafeUnwrap();
     insertAnchor({ id: "A1", createdAt: 1, updatedAt: 1, cachedPath: home, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
-    insertAnalysis({ id: analysisId, createdAt: 1, updatedAt: 1, name: asStr256("A"), slug: "a", anchorId: "A1", projectId: null })._unsafeUnwrap();
+    insertTestAnalysis({ id: analysisId, createdAt: 1, updatedAt: 1, name: asStr256("A"), slug: "a", anchorId: "A1", projectId: "p1" });
     const root = (await workspaceRootForAnalysisId(analysisId))._unsafeUnwrap();
     mkdirSync(root, { recursive: true });
     return root;
@@ -136,7 +136,14 @@ describe("POST {A}/artifacts/resolve", () => {
         );
 
         const { entries } = resolvedBody.parse(await jsonBody(response));
-        expect(entries[0]).toEqual({ kind: "echart", path: join(root, "presentations", "pres-0123abcd.html"), degraded: false });
+        // A chart card is an HTML shell, and a browser runs the script of an `html` file, thus the card is revealed.
+        expect(entries[0]).toEqual({
+            kind: "echart",
+            path: join(root, "presentations", "pres-0123abcd.html"),
+            degraded: false,
+            action: "reveal",
+            folder: root,
+        });
         expect(existsSync(join(root, "presentations", "pres-0123abcd.html"))).toBe(true);
         expect(entries[1]?.error).toEqual({ type: "missing", path: join(root, "runs", "gone.csv") });
         expect(entries[2]?.error).toEqual({ type: "unavailable", reason: "preview failed" });
@@ -196,14 +203,44 @@ describe("POST {A}/artifacts/resolve", () => {
 
         const { entries } = resolvedBody.parse(await jsonBody(response));
         // The response keeps the joined path, not the real path.
-        expect(entries[0]).toEqual({ kind: "workspace-file", path: join(root, "runs", "R", "A", "alias.csv"), degraded: false });
-        expect(entries[1]).toEqual({ kind: "workspace-file", path: join(root, "runs", "R", "A", "figures"), degraded: false });
+        // A table and a folder are revealed, each with the step folder as its pinned folder.
+        expect(entries[0]).toEqual({
+            kind: "workspace-file",
+            path: join(root, "runs", "R", "A", "alias.csv"),
+            degraded: false,
+            action: "reveal",
+            folder: join(root, "runs", "R", "A"),
+        });
+        expect(entries[1]).toEqual({
+            kind: "workspace-file",
+            path: join(root, "runs", "R", "A", "figures"),
+            degraded: false,
+            action: "reveal",
+            folder: join(root, "runs", "R", "A"),
+        });
         expect(entries[2]).toEqual({
             kind: "workspace-file",
             path: join(root, "runs", "R", "A", "gone.csv"),
             degraded: true,
             error: { type: "missing", path: join(root, "runs", "R", "A", "gone.csv") },
         });
+    });
+
+    test("only a document of the list opens, also with an extension in upper case; each other file is revealed", async () => {
+        const root = await seedAnalysis("ana-1");
+        mkdirSync(join(root, "runs", "R", "A", "work"), { recursive: true });
+        const names = ["volcano.PNG", "report.pdf", "notes.md", "page.html", "plot.svg", "de.csv", "sheet.xlsx", "x.command"];
+        for (const name of names) writeFileSync(join(root, "runs", "R", "A", "work", name), "x");
+
+        const response = await resolve(
+            "ana-1",
+            names.map((name) => ({ kind: "workspace-file", path: `runs/R/A/work/${name}` })),
+            true,
+        );
+
+        const { entries } = resolvedBody.parse(await jsonBody(response));
+        expect(entries.map((entry) => entry["action"])).toEqual(["open", "open", "open", "reveal", "reveal", "reveal", "reveal", "reveal"]);
+        expect(new Set(entries.map((entry) => entry["folder"]))).toEqual(new Set([join(root, "runs", "R", "A")]));
     });
 
     test("an analysis whose folder cannot be located resolves each entry to `unresolved`", async () => {
@@ -339,7 +376,7 @@ describe("GET {A}/artifacts", () => {
         mkdirSync(join(real, ".inflexa", "analyses", "a"), { recursive: true });
         (await writeMarker(real, "A1"))._unsafeUnwrap();
         insertAnchor({ id: "A1", createdAt: 1, updatedAt: 1, cachedPath: link, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
-        insertAnalysis({ id: "ana-1", createdAt: 1, updatedAt: 1, name: asStr256("A"), slug: "a", anchorId: "A1", projectId: null })._unsafeUnwrap();
+        insertTestAnalysis({ id: "ana-1", createdAt: 1, updatedAt: 1, name: asStr256("A"), slug: "a", anchorId: "A1", projectId: "p1" });
         const { app: routes } = listing();
 
         const list = listBody.parse(await jsonBody(routes.request("/api/v1/analyses/ana-1/artifacts")));

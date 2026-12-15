@@ -4,16 +4,33 @@ import {
     isWslVersion,
     noDisplayReason,
     openByHandHint,
+    openDocument,
     openerArgv,
-    openExternal,
+    openUrl,
+    revealExternal,
     signInOpenHint,
     sshForwardCommand,
-    type OpenSeams,
+    type OpenerOpts,
 } from "../open_external.ts";
 
 /** An ENOENT-shaped spawn error, as `Bun.spawn` throws when the opener binary is missing. */
 function enoent(): Error {
-    return Object.assign(new Error("spawn wslview ENOENT"), { code: "ENOENT" });
+    return Object.assign(new Error("spawn xdg-open ENOENT"), { code: "ENOENT" });
+}
+
+/** The edges of a Linux session with a display, with a spawn that records each argv. Each test overrides a fact. */
+function linuxOpts(cmds: string[][], over: Partial<OpenerOpts> = {}): OpenerOpts {
+    return {
+        spawn: (cmd) => cmds.push(cmd),
+        isFolder: () => Promise.resolve(false),
+        toWindowsPath: () => null,
+        platform: "linux",
+        wsl: false,
+        sshConnection: null,
+        display: true,
+        browser: () => "auto",
+        ...over,
+    };
 }
 
 describe("openerArgv", () => {
@@ -30,8 +47,8 @@ describe("openerArgv", () => {
         expect(openerArgv("/d", "linux", false)).toEqual(["xdg-open", "/d"]);
     });
 
-    test("prefers `wslview` under WSL (xdg-open is absent/wrong there)", () => {
-        expect(openerArgv("/d", "linux", true)).toEqual(["wslview", "/d"]);
+    test("uses `explorer.exe` under WSL, never `wslview`, which gives its argument to PowerShell", () => {
+        expect(openerArgv("C:\\d", "linux", true)).toEqual(["explorer.exe", "C:\\d"]);
     });
 });
 
@@ -44,98 +61,122 @@ describe("isWslVersion", () => {
     });
 });
 
-describe("openExternal", () => {
-    test("spawns the platform argv and returns ok", () => {
+describe("openUrl", () => {
+    test("spawns the platform argv for an https URL and returns ok", () => {
         const cmds: string[][] = [];
-        const seams: OpenSeams = {
-            spawn: (cmd) => cmds.push(cmd),
-            toWindowsPath: () => null,
-            platform: "linux",
-            wsl: false,
-            sshConnection: null,
-            display: true,
-            browser: () => "auto",
-        };
-        expect(openExternal("/x", seams).isOk()).toBe(true);
-        expect(cmds).toEqual([["xdg-open", "/x"]]);
+        expect(openUrl("https://auth.example/activate?user_code=AB&x=1", linuxOpts(cmds)).isOk()).toBe(true);
+        expect(cmds).toEqual([["xdg-open", "https://auth.example/activate?user_code=AB&x=1"]]);
+    });
+
+    test("A URL of another scheme is refused: no handler starts", () => {
+        const cmds: string[][] = [];
+        for (const url of ["search-ms:query=x&crumb=location:\\\\host\\share", "file:///etc/passwd", "ms-msdt:/id x", "/etc/passwd"]) {
+            expect(openUrl(url, linuxOpts(cmds))._unsafeUnwrapErr()).toEqual({ type: "refused", reason: "not_path_or_web_url" });
+        }
+        expect(cmds).toEqual([]);
+    });
+
+    test("a URL with a NUL is refused, because a NUL cuts the wide string of Windows", () => {
+        const cmds: string[][] = [];
+        expect(openUrl("https://a.example/\0.exe", linuxOpts(cmds))._unsafeUnwrapErr()).toEqual({ type: "refused", reason: "nul" });
+        expect(cmds).toEqual([]);
     });
 
     test("degrades to err (never throws) when the opener binary is missing (ENOENT)", () => {
-        const seams: OpenSeams = {
-            spawn: () => {
-                throw enoent();
-            },
-            toWindowsPath: () => null,
-            platform: "linux",
-            sshConnection: null,
-            display: true,
-            browser: () => "auto",
-            wsl: false,
-        };
-        openExternal("/x", seams).match(
-            () => {
-                throw new Error("expected an ENOENT error, got ok");
-            },
-            (e) => expect(e).toMatchObject({ type: "open_failed", code: "ENOENT" }),
+        const result = openUrl(
+            "https://a.example",
+            linuxOpts([], {
+                spawn: () => {
+                    throw enoent();
+                },
+            }),
         );
+        expect(result._unsafeUnwrapErr()).toMatchObject({ type: "open_failed", code: "ENOENT" });
     });
 
-    test("under WSL a missing wslview falls back to explorer.exe with a wslpath-translated path", () => {
+    test("under WSL a URL goes to explorer.exe as it is", () => {
         const cmds: string[][] = [];
-        let call = 0;
-        const seams: OpenSeams = {
-            spawn: (cmd) => {
-                cmds.push(cmd);
-                if (call++ === 0) throw enoent(); // wslview missing
-            },
-            toWindowsPath: () => "C:\\Users\\me\\x",
-            platform: "linux",
-            sshConnection: null,
-            display: true,
-            browser: () => "auto",
-            wsl: true,
-        };
-        const result = openExternal("/mnt/c/Users/me/x", seams);
-        expect(result.isOk()).toBe(true);
-        expect(cmds[0]).toEqual(["wslview", "/mnt/c/Users/me/x"]);
-        expect(cmds[1]).toEqual(["explorer.exe", "C:\\Users\\me\\x"]);
+        expect(openUrl("https://a.example", linuxOpts(cmds, { wsl: true })).isOk()).toBe(true);
+        expect(cmds).toEqual([["explorer.exe", "https://a.example"]]);
+    });
+});
+
+describe("openDocument", () => {
+    test("opens an absolute path of a file", async () => {
+        const cmds: string[][] = [];
+        expect((await openDocument("/out/fig.png", linuxOpts(cmds))).isOk()).toBe(true);
+        expect(cmds).toEqual([["xdg-open", "/out/fig.png"]]);
     });
 
-    test("under WSL with an untranslatable path the original failure is returned", () => {
-        const seams: OpenSeams = {
-            spawn: () => {
-                throw enoent();
-            },
-            toWindowsPath: () => null, // wslpath failed
-            platform: "linux",
-            sshConnection: null,
-            display: true,
-            browser: () => "auto",
-            wsl: true,
-        };
-        expect(openExternal("/x", seams).isErr()).toBe(true);
+    test("refuses a folder, which goes to the reveal, because the opener of macOS launches a package folder", async () => {
+        const cmds: string[][] = [];
+        const result = await openDocument("/Users/me/Downloads/Tool.app", linuxOpts(cmds, { platform: "darwin", isFolder: () => Promise.resolve(true) }));
+        expect(result._unsafeUnwrapErr()).toEqual({ type: "refused", reason: "folder" });
+        expect(cmds).toEqual([]);
+    });
+
+    test("refuses a relative path and a path with a NUL", async () => {
+        const cmds: string[][] = [];
+        expect((await openDocument("out/fig.png", linuxOpts(cmds)))._unsafeUnwrapErr()).toEqual({ type: "refused", reason: "not_path_or_web_url" });
+        expect((await openDocument("/out/fig.png\0.exe", linuxOpts(cmds)))._unsafeUnwrapErr()).toEqual({ type: "refused", reason: "nul" });
+        expect(cmds).toEqual([]);
+    });
+
+    test("WSL opens via Windows: explorer.exe with a path that wslpath -w translates, not wslview and not xdg-open", async () => {
+        const cmds: string[][] = [];
+        const result = await openDocument("/mnt/c/Users/me/x.pdf", linuxOpts(cmds, { wsl: true, toWindowsPath: () => "C:\\Users\\me\\x.pdf" }));
+        expect(result.isOk()).toBe(true);
+        expect(cmds).toEqual([["explorer.exe", "C:\\Users\\me\\x.pdf"]]);
+    });
+
+    test("under WSL a path that wslpath cannot translate gives open_failed, and nothing starts", async () => {
+        const cmds: string[][] = [];
+        expect((await openDocument("/x.pdf", linuxOpts(cmds, { wsl: true })))._unsafeUnwrapErr()).toMatchObject({ type: "open_failed" });
+        expect(cmds).toEqual([]);
+    });
+});
+
+describe("revealExternal", () => {
+    test("The picker reveals a package folder: macOS runs `open -R`, and no program of the folder starts", () => {
+        const cmds: string[][] = [];
+        const result = revealExternal("/Users/me/Downloads/Tool.app", "/Users/me/Downloads/Tool.app", linuxOpts(cmds, { platform: "darwin" }));
+        expect(result.isOk()).toBe(true);
+        expect(cmds).toEqual([["open", "-R", "/Users/me/Downloads/Tool.app"]]);
+    });
+
+    test("A Linux reveal is not moved by a swapped folder: it opens the pinned folder, not the item", () => {
+        const cmds: string[][] = [];
+        const item = "/data/t/.inflexa/analyses/qc/runs/r1/s1/work/out/x.command";
+        expect(revealExternal(item, "/data/t/.inflexa/analyses/qc/runs/r1/s1", linuxOpts(cmds)).isOk()).toBe(true);
+        expect(cmds).toEqual([["xdg-open", "/data/t/.inflexa/analyses/qc/runs/r1/s1"]]);
+    });
+
+    test("A Windows reveal opens no Explorer view, also under WSL, and gives no_reveal", () => {
+        for (const over of [{ platform: "win32" as const }, { wsl: true }]) {
+            const cmds: string[][] = [];
+            expect(revealExternal("C:\\w\\x.url", "C:\\w", linuxOpts(cmds, over))._unsafeUnwrapErr()).toEqual({ type: "no_reveal" });
+            expect(cmds).toEqual([]);
+        }
+    });
+
+    test("the hint of no_reveal names the path, for an open by hand", () => {
+        expect(openByHandHint({ type: "no_reveal" }, "C:\\w")).toContain("C:\\w");
     });
 });
 
 describe("a session with no display", () => {
-    function seams(facts: Pick<OpenSeams, "sshConnection" | "display" | "platform" | "wsl">, cmds: string[][]): OpenSeams {
-        return { ...facts, spawn: (cmd) => cmds.push(cmd), toWindowsPath: () => null, browser: () => "auto" };
-    }
-
     test("over SSH, no opener runs, because xdg-open can exit 0 with no browser on the screen of the person", () => {
         const cmds: string[][] = [];
-        const result = openExternal(
-            "http://127.0.0.1:8431/gui/",
-            seams({ sshConnection: "10.0.0.5 51000 10.0.0.9 22", display: true, platform: "linux", wsl: false }, cmds),
-        );
+        const result = openUrl("http://127.0.0.1:8431/gui/", linuxOpts(cmds, { sshConnection: "10.0.0.5 51000 10.0.0.9 22" }));
         expect(result._unsafeUnwrapErr()).toEqual({ type: "no_display", reason: "ssh" });
         expect(cmds).toEqual([]);
     });
 
-    test("Linux with no X11 and no Wayland display runs no opener", () => {
+    test("Linux with no X11 and no Wayland display runs no opener and no reveal", async () => {
         const cmds: string[][] = [];
-        const result = openExternal("/x", seams({ sshConnection: null, display: false, platform: "linux", wsl: false }, cmds));
-        expect(result._unsafeUnwrapErr()).toEqual({ type: "no_display", reason: "headless" });
+        const opts = linuxOpts(cmds, { display: false });
+        expect((await openDocument("/x.pdf", opts))._unsafeUnwrapErr()).toEqual({ type: "no_display", reason: "headless" });
+        expect(revealExternal("/x", "/x", opts)._unsafeUnwrapErr()).toEqual({ type: "no_display", reason: "headless" });
         expect(cmds).toEqual([]);
     });
 
@@ -151,19 +192,13 @@ describe("a session with no display", () => {
 });
 
 describe("the browser setting", () => {
-    test("`never` runs no opener, on each platform, also with a display", () => {
+    test("`never` runs no opener and no reveal, on each platform, also with a display", async () => {
         for (const platform of ["darwin", "linux", "win32"] as const) {
             const cmds: string[][] = [];
-            const seams: OpenSeams = {
-                spawn: (cmd) => cmds.push(cmd),
-                toWindowsPath: () => null,
-                platform,
-                wsl: false,
-                sshConnection: null,
-                display: true,
-                browser: () => "never",
-            };
-            expect(openExternal("/x", seams)._unsafeUnwrapErr()).toEqual({ type: "no_display", reason: "disabled" });
+            const opts = linuxOpts(cmds, { platform, browser: () => "never" });
+            expect(openUrl("https://a.example", opts)._unsafeUnwrapErr()).toEqual({ type: "no_display", reason: "disabled" });
+            expect((await openDocument("/x.pdf", opts))._unsafeUnwrapErr()).toEqual({ type: "no_display", reason: "disabled" });
+            expect(revealExternal("/x", "/x", opts)._unsafeUnwrapErr()).toEqual({ type: "no_display", reason: "disabled" });
             expect(cmds).toEqual([]);
         }
     });

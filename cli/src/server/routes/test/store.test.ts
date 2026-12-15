@@ -7,11 +7,11 @@ import { Hono } from "hono";
 import { ok } from "neverthrow";
 import { z } from "zod";
 
-import { claimStoreFlight, insertAnalysis, insertAnchor, settleStoreFlightFailure } from "../../../db/primary_mutation.ts";
+import { claimStoreFlight, insertAnchor, settleStoreFlightFailure } from "../../../db/primary_mutation.ts";
 import { listPendingStoreAdds } from "../../../db/primary_query.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { enqueueStoreAdd } from "../../../modules/libs/store_flight.ts";
-import { freshDb } from "../../../test_support/db.ts";
+import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { FARM_PARITY_FIXTURE } from "../../../test_support/fixtures.ts";
 import { jsonBody } from "../../../test_support/response_body.ts";
 import type { ServerEnv } from "../../http.ts";
@@ -83,7 +83,7 @@ function seedAnalysis(name: string): string {
     const anchorId = randomUUIDv7();
     const id = randomUUIDv7();
     insertAnchor({ id: anchorId, createdAt: now, updatedAt: now, cachedPath: `/tmp/${name}`, markerWritten: false, lastSeen: now })._unsafeUnwrap();
-    insertAnalysis({ id, createdAt: now, updatedAt: now, name: asStr256(name), slug: name, anchorId, projectId: null })._unsafeUnwrap();
+    insertTestAnalysis({ id, createdAt: now, updatedAt: now, name: asStr256(name), slug: name, anchorId, projectId: "p1" });
     return id;
 }
 

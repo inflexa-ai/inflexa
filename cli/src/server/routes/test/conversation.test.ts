@@ -29,10 +29,11 @@ import { z } from "zod";
 import type { ServerBootState } from "../../../api/server.ts";
 import type { AgentInstance, ThreadAttention, TurnSummary } from "../../../api/conversation.ts";
 import { readSseFrames } from "../../../client/api.ts";
-import { insertAnalysis, insertAnchor } from "../../../db/primary_mutation.ts";
+import { insertAnchor } from "../../../db/primary_mutation.ts";
 import { listAnalysisPage } from "../../../db/primary_query.ts";
 import { asStr256 } from "../../../lib/types.ts";
-import { freshDb } from "../../../test_support/db.ts";
+import { lockProjects } from "../../../modules/project/project.ts";
+import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { jsonBody } from "../../../test_support/response_body.ts";
 import { streamOf } from "../../../test_support/stream.ts";
 import type { RunChatTurnArgs, TurnOutcome } from "../../../modules/harness/turn.ts";
@@ -914,6 +915,13 @@ describe("the thread routes", () => {
     });
 });
 
+/** The row of the analysis `A` in project `p1`, which a send reads to take the lock of the project of the analysis. */
+function seedAnalysisRow(): void {
+    freshDb();
+    insertAnchor({ id: "anchor-1", createdAt: 1, updatedAt: 1, cachedPath: "/tmp/a", markerWritten: false, lastSeen: 1 })._unsafeUnwrap();
+    insertTestAnalysis({ id: A, createdAt: 1, updatedAt: 1, name: asStr256("a"), slug: "a", anchorId: "anchor-1", projectId: "p1" });
+}
+
 /** Send `message` to the thread `T` with the id `messageId`. */
 function sendTo(routes: ReturnType<typeof routesWith>, message = "hi", messageId = "m-1"): Promise<Response> {
     return Promise.resolve(routes.request(`/${A}/threads/${T}/chat`, json("POST", { messageId, message })));
@@ -933,6 +941,55 @@ function failsOnCredential(args: Parameters<ConversationRouteOpts<Querier>["runT
 }
 
 describe("POST {T}/chat", () => {
+    beforeEach(seedAnalysisRow);
+
+    test("the lock of the project of the analysis holds until the turn opens, thus a move waits for the open", async () => {
+        const called = gate();
+        const open = gate();
+        const events: string[] = [];
+        const routes = routesWith({
+            runTurn: async (args) => {
+                called.open();
+                await open.wait;
+                events.push("opened");
+                args.onOpened?.("turn-1");
+                return { kind: "ok", opened: true, finishReason: "stop", fallbackText: "" };
+            },
+        });
+
+        const response = sendTo(routes);
+        await called.wait;
+        const moving = lockProjects(["p1"]).then((release) => {
+            events.push("locked");
+            return release;
+        });
+        // A free lock resolves in microtasks, thus a turn of the event loop shows that the send still holds it.
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(events).toEqual([]);
+
+        open.open();
+        expect((await response).status).toBe(202);
+        (await moving)();
+        expect(events).toEqual(["opened", "locked"]);
+    });
+
+    test("404 `not_found` for an analysis with no row, and no turn starts", async () => {
+        freshDb();
+        let turns = 0;
+        const routes = routesWith({
+            runTurn: () => {
+                turns += 1;
+                return Promise.resolve({ kind: "ok", opened: true, finishReason: "stop", fallbackText: "" });
+            },
+        });
+
+        const response = await sendTo(routes);
+
+        expect(response.status).toBe(404);
+        expect(await response.json()).toEqual({ error: "not_found", message: "Analysis not found." });
+        expect(turns).toBe(0);
+        expect(hasRunningTurn(A)).toBe(false);
+    });
     test("a server that stops refuses a new turn with 503 `draining`, and starts no turn", async () => {
         let turns = 0;
         const routes = routesWith({
@@ -1091,7 +1148,7 @@ describe("POST {T}/chat", () => {
         // conversation agent never reach the ledger, and its asks never reach the surface.
         const args = seen[0];
         expect(args?.chatTurns).toBe(present(boot.runtime()).chatTurns);
-        expect(args?.session.scope).toEqual({ kind: "analysis", analysisId: A, threadId: T });
+        expect(args?.session.scope).toEqual({ kind: "analysis", analysisId: A, projectId: "p1", threadId: T });
         expect(args).toMatchObject({
             analysisId: A,
             threadId: T,
@@ -1260,6 +1317,8 @@ describe("POST {T}/chat to an agent instance", () => {
 });
 
 describe("POST {T}/chat with a message id in use", () => {
+    beforeEach(seedAnalysisRow);
+
     test("409 `conflict` when the id names a different message", async () => {
         const response = await sendTo(routesWith({ runTurn: () => Promise.resolve({ kind: "message_id_in_use" }) }));
         expect(response.status).toBe(409);
@@ -1489,6 +1548,8 @@ describe("GET {T}/background", () => {
 });
 
 describe("the turn registry routes", () => {
+    beforeEach(seedAnalysisRow);
+
     test("POST {T}/turns/:turnId/abort stops the turn through its signal, and the turn ends `aborted`", async () => {
         let sawAbort = false;
         const finished = gate();
@@ -1735,15 +1796,15 @@ describe("the activity time of the analysis", () => {
             markerWritten: false,
             lastSeen: 1,
         })._unsafeUnwrap();
-        insertAnalysis({
+        insertTestAnalysis({
             id: A,
             createdAt: SEEDED,
             updatedAt: SEEDED,
             name: asStr256("a"),
             slug: "a",
             anchorId: "anchor-1",
-            projectId: null,
-        })._unsafeUnwrap();
+            projectId: "p1",
+        });
     });
 
     function activityAt(): number {

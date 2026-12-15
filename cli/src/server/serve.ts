@@ -11,6 +11,7 @@ import pkg from "../../package.json";
 import { API_VERSION, type ServerBootState, type ServerDiscovery, type ShutdownMode } from "../api/server.ts";
 import { readServerDiscovery, serverBaseUrl } from "../client/api.ts";
 import { DEFAULT_ENSURE_SERVER_OPTS, describeServerError, discoveryProcess, lookupServer, SERVER_STOP_WAIT_MS, waitForServer } from "../client/server.ts";
+import { db } from "../db/primary.ts";
 import { describeCause } from "../lib/cause.ts";
 import { fail } from "../lib/cli.ts";
 import { selfInvocation } from "../lib/self_invocation.ts";
@@ -30,7 +31,6 @@ import { BROWSER_SESSION_LIMIT, createBrowserSessionStore, type BrowserSessionSt
 import type { ServerEnv } from "./http.ts";
 import { createServerLifecycle, DEFAULT_SERVER_LIFECYCLE_OPTS, type Successor } from "./lifecycle.ts";
 import { createSetupService, watchSetupRun } from "./setup.ts";
-import { defaultInputDriftOpts, watchInputDrift } from "./profile_queue.ts";
 import { createPageGrantStore, createSessionPagePublisherFactory } from "./report_page_grants.ts";
 
 /**
@@ -117,6 +117,17 @@ export async function runServe(predecessor?: Predecessor): Promise<void> {
     });
     setSignalStop((code) => lifecycle.stopForSignal(code));
 
+    // The database opens, and each pending migration commits, before the bind: no client reads a schema that a
+    // migration changes, and a failed migration binds no port and writes no discovery file.
+    db().match(
+        () => undefined,
+        (e) =>
+            fail(
+                e.type === "migration_failed"
+                    ? e.message
+                    : `Could not open the database ${printable(env.dbPath)} (${printable(describeCause(e.cause))}). Make the file readable, or move it away.`,
+            ),
+    );
     // Bind before the discovery file is written: a second server fails here, and it must not replace the file of
     // the server that holds the port.
     listen(buildApp({ token, boot, lifecycle, pageGrants, setup, sessions }), env.serverPort).match(
@@ -166,13 +177,6 @@ export async function runServe(predecessor?: Predecessor): Promise<void> {
         return Promise.resolve();
     });
 
-    // The re-profile after an input change, from each writer in this process: a route, and the
-    // `manage_inputs` tool inside a turn.
-    const stopInputDrift = watchInputDrift(defaultInputDriftOpts(() => boot.runtime()));
-    onShutdown(() => {
-        stopInputDrift();
-        return Promise.resolve();
-    });
     // The activity time of an analysis, which the list shows and sorts by: a run start, a run end, and an
     // input change raise it.
     const stopAnalysisActivity = watchAnalysisActivity();
