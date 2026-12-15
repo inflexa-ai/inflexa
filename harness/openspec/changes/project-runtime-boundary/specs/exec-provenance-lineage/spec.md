@@ -91,6 +91,22 @@ At the start of each step, the host SHALL read the clock of the file system of t
 - **WHEN** an agent of the analysis writes each file that it can write
 - **THEN** the recorded start of the step stays the same
 
+### Requirement: The reconcile decides each read beyond the own tree by the view of the start of the step
+
+Each step SHALL resolve its read view once at its start and record it. The reconcile SHALL decide each read beyond the own tree by that view, with no call of the view port. A project read of a source outside the view, and a read of an analysis that the view does not list or does not hold, SHALL lose their edge.
+
+#### Scenario: The reconcile asks the port for no view
+
+- **GIVEN** a step of `A` that read three files of `B` and one file of a source `s1`, under a view that holds `B` and `s1` at the start of the step
+- **WHEN** the step reconciles its provenance
+- **THEN** each read keeps its edge, and the reconcile makes no call of the view port
+
+#### Scenario: A read of an unlisted analysis loses its edge
+
+- **GIVEN** a step of `A` whose start view has the readable set `all` and lists only `B`, and a recorded read of `/D/runs/r1/qc/work/output/qc.csv`
+- **WHEN** the step reconciles its provenance
+- **THEN** the step records no input edge for that path, and a warning names the path
+
 ### Requirement: A sibling read is hashed from the sibling root
 
 The reconcile of a step SHALL open a file under a sibling root by the confinement of the read surface, without a block, drop the edge unless the file is a regular file, hash it from the descriptor, and then read the change time of the same descriptor. When that change time is at or after the recorded start, or the file is gone, the reconcile SHALL drop that input edge and log it, because no hash then names the bytes that the step read. The step SHALL NOT fail.

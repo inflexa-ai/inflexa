@@ -88,6 +88,16 @@ The embedder SHALL clear the hash of a record in a committed write before it rep
 - **WHEN** the embedder stops after the rename of a file and before it writes the new hash
 - **THEN** the record of that file has no hash, and a reader of the record treats the file as unknown
 
+### Requirement: A linked file can change between two passes
+
+An embedder that stages a file as a hard link, because it never copies a file when a link is possible, SHALL obey the requirement above for each change that it makes. An edit in place of the linked file changes the bytes with no write of the embedder, thus the record keeps the old hash until the next pass of the source. This limit is accepted: a lineage edge of a read in that interval names the hash of the last pass.
+
+#### Scenario: An edit in place of a linked file between two passes
+
+- **GIVEN** an embedder that staged the file `raw/a.csv` of source `S` as a hard link, and a record with its hash
+- **WHEN** the person edits `raw/a.csv` in place, and a step reads it before the next pass of `S`
+- **THEN** the lineage edge of that read names the hash of the record, and the next pass of `S` writes the new hash
+
 ### Requirement: Analysis outputs are never staged
 
 The embedder SHALL exclude each output location of an analysis from the staged files, of each project that uses that storage. A sibling output SHALL be readable only at the canonical path of its analysis.
@@ -106,7 +116,7 @@ The embedder SHALL exclude each output location of an analysis from the staged f
 
 ### Requirement: A file that leaves the storage leaves the staged files
 
-The embedder SHALL delete a staged file and its record when its object no longer exists. A source that leaves one project SHALL keep its staged files, its records, and its profile. When the embedder deletes a source, it SHALL call `removeSourceProfile` for it first, and then SHALL delete the root of the source and each record of the source.
+The embedder SHALL delete a staged file and its record when its object no longer exists. A source that leaves one project SHALL keep its staged files, its records, and its profile. When the embedder deletes a source, it SHALL call `removeSourceProfiles` for it first, and then SHALL delete the root of the source and each record of the source.
 
 #### Scenario: A deleted object is removed
 
@@ -123,7 +133,7 @@ The embedder SHALL delete a staged file and its record when its object no longer
 #### Scenario: A deleted source leaves no staged file
 
 - **WHEN** the embedder deletes the source `src2`
-- **THEN** it calls `removeSourceProfile` for `src2`, and then it deletes the root of `src2` and each record of `src2`
+- **THEN** it calls `removeSourceProfiles` for `src2`, and then it deletes the root of `src2` and each record of `src2`
 
 ### Requirement: Staging never blocks a turn or a run
 
