@@ -139,10 +139,10 @@ export type EvalCase = {
      */
     readonly summary?: boolean | "only";
     /**
-     * A conversation case: the turn does not run. The conversation of `history` and the turn input gets the compaction
-     * request of a chat turn, and the trial is that exchange.
+     * A conversation case: the turn does not run. A pass of the observation log runs over `history` on the model of
+     * the run, as a chat turn runs it before its input joins. The reply of the trial is the new log.
      */
-    readonly compact?: boolean;
+    readonly observe?: boolean;
     /** The answer of the user to each approval that a call asks for. Absent: the user approves. */
     readonly approve?: "approve" | "deny";
     readonly grade: Grader;

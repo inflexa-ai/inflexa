@@ -16,19 +16,17 @@ import { runAgentHandleOf } from "@inflexa-ai/harness/agents/run-agent.js";
 import { renderRoster } from "@inflexa-ai/harness/agents/instances.js";
 import { allWithConcurrency } from "@inflexa-ai/harness/lib/async-utils.js";
 import { makeSession } from "@inflexa-ai/harness/providers/__fixtures__/session.js";
-import { scriptedInbox } from "@inflexa-ai/harness/testing.js";
+import { reply, scriptedInbox, scriptedModel, text as scriptedText } from "@inflexa-ai/harness/testing.js";
 import type { AgentRunUsage } from "@inflexa-ai/harness/loop/metrics.js";
 import { maskExcept } from "@inflexa-ai/harness/loop/call-policy.js";
 import {
-    continueLoop,
     runLoop,
     withRunScript,
     type LoopInbox,
     type LoopStep,
 } from "@inflexa-ai/harness/loop/run-loop.js";
 import type { Tool } from "@inflexa-ai/harness/tools/define-tool.js";
-import { COMPACTION_MAX_REQUESTS } from "@inflexa-ai/harness/loop/compaction.js";
-import { MEMORY_COMPACTION_REQUEST } from "@inflexa-ai/harness/prompts/compaction.js";
+import { markerLogOf, withRequestInputTokens } from "@inflexa-ai/harness/memory/ai-sdk-message-storage.js";
 import type { EmitFn } from "@inflexa-ai/harness/loop/types.js";
 import { RUN_SCRIPT_TOOL_ID } from "@inflexa-ai/harness/tools/script/run-script.js";
 import type { KeptToolOutput, ToolOutputStore } from "@inflexa-ai/harness/loop/tool-output.js";
@@ -57,6 +55,7 @@ import { generateFileMetadata } from "@inflexa-ai/harness/execution/artifact-met
 import { STEP_WORK_DIR } from "@inflexa-ai/harness/workspace/paths.js";
 import { openSandboxTrial, type ExecMode, type SandboxTrial } from "./sandbox.js";
 import {
+    assistantText,
     trialOf,
     type EvalCase,
     type Grade,
@@ -127,6 +126,45 @@ export function promptDigest(
 function runOf(evalCase: EvalCase): EvalRun {
     if (evalCase.run === undefined) throw new Error(`the run agent case ${evalCase.id} has no run`);
     return evalCase.run;
+}
+
+/**
+ * One pass of the observation log over `history`, through the loop of a chat turn. The provider of the run is the
+ * observer, and a scripted reply answers the turn after the pass, thus the chat model runs no request. A figure of
+ * 1 token on the last reply and a hard cap of 0 make the turn start with a pass. The reply of the trial is the new log.
+ */
+async function observeHistory(
+    agent: AgentDefinition,
+    history: readonly LoopMessage[],
+    turnInput: readonly LoopMessage[],
+    observer: ChatProvider,
+    signal: AbortSignal,
+): Promise<{ messages: LoopMessage[]; steps: LoopStep[]; finish: { reason: string; usage: AgentRunUsage | undefined } }> {
+    const last = history.findLastIndex((message) => message.role === "assistant");
+    const lastReply = history[last];
+    if (lastReply?.role !== "assistant") throw new Error("an observation case needs a reply in its history");
+    const measured = [...history.slice(0, last), withRequestInputTokens(lastReply, 1), ...history.slice(last + 1)];
+    const run = await runLoop(agent, measured, makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS_ID } }), {
+        provider: scriptedModel([reply([scriptedText("ok")])]).provider,
+        signal,
+        emit: () => undefined,
+        promptCache: "off",
+        turnInput,
+        compaction: {
+            hardCap: 0,
+            cold: false,
+            observer: { provider: observer, model: "eval-observer" },
+            date: new Date().toISOString().slice(0, 10),
+            keepFirstTurn: false,
+            recordsAfter: () => Promise.resolve([]),
+        },
+    });
+    const log = run.messages.map(markerLogOf).findLast((found) => found !== undefined);
+    return {
+        messages: [...history, ...(log === undefined ? [] : [assistantText(log)])],
+        steps: [],
+        finish: { reason: run.finish.reason, usage: run.finish.turnUsage },
+    };
 }
 
 function replyText(messages: readonly LoopMessage[]): string {
@@ -391,31 +429,20 @@ export async function runTrial(
                 ? await turnInputOf(evalCase, history)
                 : [{ role: "user" as const, content: sandbox.seed }];
         // A summary-only case gives the transcript of the task as its history, thus the loop of the task does not run.
-        // A compaction case runs the exchange that the loop of a chat turn runs at its budget, after the turn input.
-        const compacted =
-            evalCase.compact === true
-                ? await continueLoop(
+        // An observation case runs the pass of the observation log that a chat turn runs before its input joins.
+        const observed =
+            evalCase.observe === true
+                ? await observeHistory(
                       agent,
-                      [...history, ...turnInput],
-                      {
-                          text: MEMORY_COMPACTION_REQUEST,
-                          mask: { allow: ["update_working_memory"] },
-                          maxRequests: COMPACTION_MAX_REQUESTS,
-                          endOnRequestRefusal: true,
-                      },
-                      makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS_ID } }),
-                      {
-                          provider: options.provider,
-                          signal: AbortSignal.timeout(
-                              Math.max(evalCase.timeoutMs ?? 0, options.trialTimeoutMs),
-                          ),
-                          emit,
-                      },
+                      history,
+                      turnInput,
+                      options.provider,
+                      AbortSignal.timeout(Math.max(evalCase.timeoutMs ?? 0, options.trialTimeoutMs)),
                   )
                 : undefined;
         const result =
-            compacted !== undefined
-                ? { ...compacted, messages: [...history, ...compacted.messages] }
+            observed !== undefined
+                ? observed
                 : evalCase.summary === "only"
                   ? {
                         messages: [...turnInput, ...history],
