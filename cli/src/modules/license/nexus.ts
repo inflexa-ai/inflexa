@@ -12,12 +12,16 @@ import { installId } from "./store.ts";
 export type LicenseCredential = { readonly kind: "token"; readonly token: string } | { readonly kind: "key"; readonly key: string };
 
 /**
- * The answer of a license call. `licensed` carries the source when Nexus names it. `refused` is a 401: a revoked or
- * unknown key, or a token that Nexus does not accept. A 403 for a token on the license route is `refused` too.
- * `no_answer` is each other failure, with its detail for the person.
+ * The answer of a license call. `licensed` carries the source when Nexus names it, and the release tag of the latest
+ * bundle when Nexus could read it. `refused` is a 401: a revoked or unknown key, or a token that Nexus does not accept.
+ * A 403 for a token on the license route is `refused` too. `no_answer` is each other failure, with its detail for the
+ * person.
  */
 export type LicenseAnswer =
-    { readonly kind: "licensed"; readonly source?: LicenseSource } | { readonly kind: "unlicensed" } | { readonly kind: "refused" } | NoAnswer;
+    | { readonly kind: "licensed"; readonly source?: LicenseSource; readonly bundleVersion?: string }
+    | { readonly kind: "unlicensed" }
+    | { readonly kind: "refused" }
+    | NoAnswer;
 
 /** What the bundle route gives: the release tag, the SHA-256 of the archive, and a URL that works for a short time. */
 export type BundleOffer = {
@@ -84,8 +88,9 @@ async function boundedText(response: Response): Promise<string | null> {
 
 const organizationSchema = z.object({ id: z.string().min(1), name: z.string().min(1) });
 /**
- * The display fields are optional: an older Nexus sends none. A display field that does not parse is dropped, not the
- * answer, because a fault in a name must not end the license.
+ * The display fields and `bundleVersion` are optional: an older Nexus sends none, and Nexus omits `bundleVersion` when
+ * it cannot read the manifest of the bundle. Such a field that does not parse is dropped, not the answer, because a fault
+ * in a name or a version must not end the license.
  */
 const licenseSchema = z.object({
     licensed: z.boolean(),
@@ -95,6 +100,7 @@ const licenseSchema = z.object({
         .optional()
         .catch(undefined),
     organization: organizationSchema.optional().catch(undefined),
+    bundleVersion: z.string().min(1).optional().catch(undefined),
 });
 const bundleSchema = z.object({ version: z.string(), sha256: z.string(), url: z.string() });
 /** The error body of Nexus: `{code, error, message}` with a reason code, or `{code, message}` with none. */
@@ -111,7 +117,8 @@ export async function checkLicense(credential: LicenseCredential, opts: NexusOpt
         const body = JSON.parseWith(reply.text, licenseSchema);
         if (body === null) return { kind: "no_answer", detail: "Nexus gave a license answer that does not parse." };
         if (!body.licensed) return { kind: "unlicensed" };
-        return { kind: "licensed", source: licenseSource(credential, body) };
+        const source = licenseSource(credential, body);
+        return body.bundleVersion === undefined ? { kind: "licensed", source } : { kind: "licensed", source, bundleVersion: body.bundleVersion };
     });
 }
 

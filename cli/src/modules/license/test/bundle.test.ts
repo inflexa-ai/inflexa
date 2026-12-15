@@ -146,6 +146,17 @@ describe("installBundle", () => {
         expect(readdirSync(guiDir)).toEqual(["v1.3.0"]);
     });
 
+    test("an update keeps the served folder: after the install of v1.3.0 beside the served v1.2.3, the folder holds both", async () => {
+        mkdirSync(join(guiDir, "v1.1.0"), { recursive: true });
+        writeFileSync(join(guiDir, "v1.1.0", "index.html"), "older");
+        mkdirSync(join(guiDir, "v1.2.3"), { recursive: true });
+        writeFileSync(join(guiDir, "v1.2.3", "index.html"), "served");
+        const archive = await fixtureArchive(FILES);
+        await awaitOk(installBundle(offerOf("v1.3.0", archive.sha256), opts(bucket(archive.bytes)), undefined, ["v1.2.3"]));
+        expect(readdirSync(guiDir).toSorted()).toEqual(["v1.2.3", "v1.3.0"]);
+        expect(readFileSync(join(guiDir, "v1.2.3", "index.html"), "utf8")).toBe("served");
+    });
+
     test("the download refuses a redirect: the check of the offer URL holds for the bytes", async () => {
         const archive = await fixtureArchive(FILES);
         const http = bucket(archive.bytes);

@@ -1,3 +1,5 @@
+import { rm } from "node:fs/promises";
+
 import { err, ok, type Result } from "neverthrow";
 
 import type { LicenseSource, LicenseState } from "../../api/license.ts";
@@ -7,7 +9,7 @@ import type { FsError } from "../../lib/fs.ts";
 import { getLogger } from "../../lib/log.ts";
 import { withoutSuffix } from "../../lib/text.ts";
 import { installBundle, installedBundle, type BundleError, type BundleOpts } from "./bundle.ts";
-import { checkLicense, requestBundle, type LicenseCredential, type NexusOpts } from "./nexus.ts";
+import { checkLicense, requestBundle, type BundleOffer, type LicenseCredential, type NexusOpts } from "./nexus.ts";
 import { deleteLicenseKey, readLicenseKey, readLicenseRecord, saveLicenseKey, writeLicenseRecord, type LicenseRecord } from "./store.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -24,7 +26,14 @@ const TOKEN_REFUSED_NOTICE = "Nexus refused the sign-in. Sign in again.";
 /** The state of the GUI on the server: the wire states, the bundle folder of `ready`, and `idle` before the first activation. */
 export type GateState =
     | Exclude<LicenseState, { state: "ready" }>
-    | { readonly state: "ready"; readonly version: string; readonly root: string; readonly source?: LicenseSource }
+    | {
+          readonly state: "ready";
+          readonly version: string;
+          readonly root: string;
+          readonly source?: LicenseSource;
+          /** The folder of the bundle that this process served before the last update. An open tab of it still reads its hashed assets. */
+          readonly previousRoot?: string;
+      }
     | { readonly state: "idle" };
 
 /** The browser sessions, which the daily question ends when the license goes. */
@@ -87,6 +96,17 @@ export type LicenseGate = {
     /** The daily license question. The timer of the gate calls it each hour, and it asks only when a session exists and a day passed. */
     dailyCheck(): Promise<void>;
     /**
+     * The license question of the update check: the daily question at once, with no session and no day condition. It
+     * asks only while the GUI is served and no activation runs. Gives the release tag of the latest bundle of a licensed
+     * answer, or `null`.
+     */
+    recheck(): Promise<string | null>;
+    /**
+     * Ask the bundle route, and install its offer beside the served bundle when it is a different version. Gives `null`
+     * when the offer is the served version. The served bundle does not change until `serve()`.
+     */
+    stageLatestBundle(): Promise<Result<StagedBundle | null, string>>;
+    /**
      * Delete the sign-in and the license key, go back to `signed_out` with no notice, and end each browser session. A
      * device flow that started before it ends with no effect, and a sign-in that the person starts during it waits for
      * its end. A delete that fails changes no state and no session, except a flow that the person confirmed during the
@@ -101,16 +121,29 @@ export type LicenseGate = {
     switchAccount(): Promise<Result<void, SwitchAccountError>>;
 };
 
+/** A bundle that an update installed beside the served bundle, and that the server does not serve yet. */
+export type StagedBundle = {
+    /** The release tag of the bundle. */
+    readonly version: string;
+    /** Record the bundle, and serve it in place of the served one, which stays for the hashed assets of an open tab. */
+    serve(): void;
+    /** Remove the folder of the bundle, when this stage made it. */
+    discard(): Promise<void>;
+};
+
 /** Why the account did not change. `message` of `delete_failed` names each file that stayed. */
 export type SwitchAccountError = { readonly type: "not_unlicensed" } | { readonly type: "delete_failed"; readonly message: string };
 
 /** The outcome of one license question. */
 type Asked =
-    | { readonly kind: "licensed"; readonly credential: LicenseCredential; readonly source?: LicenseSource }
+    | { readonly kind: "licensed"; readonly credential: LicenseCredential; readonly source?: LicenseSource; readonly bundleVersion: string | null }
     | { readonly kind: "unlicensed"; readonly credential: LicenseCredential; readonly email: string | null }
     | { readonly kind: "signed_out"; readonly notice: string | null; readonly keyRefused?: true }
     | { readonly kind: "no_answer"; readonly detail: string }
     | { readonly kind: "failed"; readonly message: string };
+
+/** A license question that found no credential to ask with. */
+type NoCredential = Extract<Asked, { kind: "signed_out" | "no_answer" | "failed" }>;
 
 function unlicensed(credential: LicenseCredential, email: string | null): GateState {
     if (credential.kind === "key") return { state: "unlicensed", byKey: true };
@@ -122,9 +155,9 @@ function signedOut(notice: string | null, keyRefused: true | undefined): GateSta
 }
 
 /**
- * The state machine of the GUI. The server calls Nexus only through it, and only for the activation page, `/gui/`, and
- * the daily question with a browser session. Thus the TUI and the boot never reach Nexus. The hourly timer starts at
- * the first activation.
+ * The state machine of the GUI. The server calls Nexus only through it, and only for the activation page, `/gui/`, the
+ * daily question with a browser session, and the update check and apply of the update routes. Thus the TUI and the boot
+ * never reach Nexus. The hourly timer starts at the first activation.
  */
 export function createLicenseGate(sessions: SessionControl, opts: LicenseGateOpts): LicenseGate {
     const log = getLogger("license");
@@ -171,7 +204,7 @@ export function createLicenseGate(sessions: SessionControl, opts: LicenseGateOpt
         return { kind: "signed_out", notice: KEY_REFUSED_NOTICE, keyRefused: true };
     }
 
-    async function credential(): Promise<{ readonly kind: "credential"; readonly value: LicenseCredential } | Asked> {
+    async function credential(): Promise<{ readonly kind: "credential"; readonly value: LicenseCredential } | NoCredential> {
         const key = readLicenseKey();
         if (key.isErr()) return { kind: "failed", message: `The server cannot read the license key: ${describeCause(key.error.cause)}` };
         if (key.value !== null) return { kind: "credential", value: { kind: "key", key: key.value } };
@@ -215,7 +248,7 @@ export function createLicenseGate(sessions: SessionControl, opts: LicenseGateOpt
             case "licensed": {
                 const confirmedAt = new Date(opts.now()).toISOString();
                 updateRecord((record) => ({ ...record, confirmedAt }));
-                return { kind: "licensed", credential: found.value, source: answer.value.source };
+                return { kind: "licensed", credential: found.value, source: answer.value.source, bundleVersion: answer.value.bundleVersion ?? null };
             }
             case "unlicensed":
                 // A lost seat must not ride the offline limit of an older licensed answer.
@@ -295,26 +328,40 @@ export function createLicenseGate(sessions: SessionControl, opts: LicenseGateOpt
                 return fallback(`Inflexa cannot get Inflexa Pro: ${answer.value.detail}`);
             case "offer": {
                 const offer = answer.value.offer;
-                const present = installedBundle(offer.version, opts.bundle);
-                const root: Result<string, BundleError> = present === null ? await installBundle(offer, opts.bundle, showProgress) : ok(present);
-                if (root.isErr()) {
-                    log.warn({ reason: root.error.type }, root.error.message);
-                    const next = fallback(root.error.message);
+                const folder = await bundleFolder(offer, showProgress);
+                if (folder.isErr()) {
+                    const next = fallback(folder.error.message);
                     // A download that stopped after its first byte keeps its bytes for the page. The next activation starts from byte 0.
                     // A bundle over the limit is `too_large`, not a stop: a new try cannot help.
-                    const stopped = root.error.type === "download_failed" && state.state === "checking" ? state : null;
+                    const stopped = folder.error.type === "download_failed" && state.state === "checking" ? state : null;
                     return next.state === "failed" && stopped?.download !== undefined && stopped.download.bytes > 0
                         ? { ...next, license: stopped.license, download: stopped.download }
                         : next;
                 }
                 updateRecord((current) => ({ ...current, bundle: { version: offer.version, cliVersion: opts.nexus.cliVersion } }));
-                return { state: "ready", version: offer.version, root: root.value };
+                return { state: "ready", version: offer.version, root: folder.value.root };
             }
             default: {
                 const exhaustive: never = answer.value;
                 throw new Error(`unhandled bundle answer: ${JSON.stringify(exhaustive)}`);
             }
         }
+    }
+
+    /**
+     * The folder of the bundle of `offer`: the installed one, or a new install, which deletes each other folder but those
+     * of `keep`. `installed` is true for a new install.
+     */
+    async function bundleFolder(
+        offer: BundleOffer,
+        onProgress?: (event: DownloadProgress) => void,
+        keep: readonly string[] = [],
+    ): Promise<Result<{ readonly root: string; readonly installed: boolean }, BundleError>> {
+        const present = installedBundle(offer.version, opts.bundle);
+        if (present !== null) return ok({ root: present, installed: false });
+        const installed = await installBundle(offer, opts.bundle, onProgress, keep);
+        if (installed.isErr()) log.warn({ reason: installed.error.type }, installed.error.message);
+        return installed.map((root) => ({ root, installed: true }));
     }
 
     async function resolve(): Promise<GateState> {
@@ -468,13 +515,18 @@ export function createLicenseGate(sessions: SessionControl, opts: LicenseGateOpt
     }
 
     async function dailyCheck(): Promise<void> {
-        // Only a served GUI has a license to lose. A browser on the activation page keeps its session.
-        if (state.state !== "ready" || !sessions.hasSessions() || run !== null) return;
+        if (!sessions.hasSessions()) return;
         if (askedAt !== null && opts.now() - askedAt < DAY_MS) return;
+        await recheck();
+    }
+
+    async function recheck(): Promise<string | null> {
+        // Only a served GUI has a license to lose. A browser on the activation page keeps its session.
+        if (state.state !== "ready" || run !== null) return null;
         const served = state;
         // A throw is a fault that nobody expects. It counts as no answer, thus the offline limit still ends the GUI.
         const asked = await ask().catch((cause: unknown): Asked => {
-            log.error({ err: cause }, "the daily license question failed");
+            log.error({ err: cause }, "a license question failed");
             return { kind: "no_answer", detail: describeCause(cause) };
         });
         const lost = ((): GateState | null => {
@@ -499,10 +551,72 @@ export function createLicenseGate(sessions: SessionControl, opts: LicenseGateOpt
                 }
             }
         })();
-        if (lost === null) return;
-        sessions.endSessions();
-        // An activation that waited behind this question sets the state itself, from its own question.
-        if (!activationRuns()) state = lost;
+        if (lost !== null) {
+            sessions.endSessions();
+            // An activation that waited behind this question sets the state itself, from its own question.
+            if (!activationRuns()) state = lost;
+        }
+        return asked.kind === "licensed" ? asked.bundleVersion : null;
+    }
+
+    /** The message for the person of a credential that the bundle route cannot get. */
+    function noCredential(found: NoCredential): string {
+        switch (found.kind) {
+            case "signed_out":
+                return "Inflexa Pro has no sign-in and no license key. Sign in again, then update.";
+            case "no_answer":
+                return `Inflexa got no license answer: ${found.detail}`;
+            case "failed":
+                return found.message;
+            default: {
+                const exhaustive: never = found;
+                throw new Error(`unhandled credential outcome: ${JSON.stringify(exhaustive)}`);
+            }
+        }
+    }
+
+    async function stageLatestBundle(): Promise<Result<StagedBundle | null, string>> {
+        if (state.state !== "ready" || run !== null) return err("Inflexa Pro is not active, thus Inflexa cannot update its bundle.");
+        const served = state;
+        // The apply applies no license outcome: the license question of `recheck` is the one owner of the license state.
+        // Thus an answer that is not an offer only fails the apply, and changes no state, key, or record.
+        const found = await credential();
+        if (found.kind !== "credential") return err(noCredential(found));
+        const answer = await requestBundle(found.value, opts.nexus);
+        if (answer.isErr()) return err(answer.error.message);
+        switch (answer.value.kind) {
+            case "unlicensed":
+                return err("Nexus says that this account has no license of Inflexa Pro.");
+            case "refused":
+                return err("Nexus refused the sign-in or the license key of Inflexa Pro.");
+            case "no_answer":
+                return err(`Inflexa cannot get Inflexa Pro: ${answer.value.detail}`);
+            case "offer":
+                break;
+            default: {
+                const exhaustive: never = answer.value;
+                throw new Error(`unhandled bundle answer: ${JSON.stringify(exhaustive)}`);
+            }
+        }
+        const offer = answer.value.offer;
+        if (offer.version === served.version) return ok(null);
+        const folder = await bundleFolder(offer, undefined, [served.version]);
+        if (folder.isErr()) return err(folder.error.message);
+        const { root, installed } = folder.value;
+        return ok({
+            version: offer.version,
+            serve: () => {
+                updateRecord((record) => ({ ...record, bundle: { version: offer.version, cliVersion: opts.nexus.cliVersion } }));
+                // A sign-out or a lost license during the update replaced `ready`, and that state stays. The record serves
+                // the bundle at the next activation.
+                if (state.state === "ready") state = { ...state, version: offer.version, root, previousRoot: state.root };
+            },
+            discard: async () => {
+                // A folder that was there before the stage can be the bundle of the next activation. A failed delete stays,
+                // and the next install deletes it.
+                if (installed) await rm(root, { recursive: true, force: true }).catch(() => undefined);
+            },
+        });
     }
 
     return {
@@ -515,6 +629,8 @@ export function createLicenseGate(sessions: SessionControl, opts: LicenseGateOpt
             });
         },
         dailyCheck,
+        recheck,
+        stageLatestBundle,
         signOut: () => queueSignOut(true),
         async switchAccount() {
             if (state.state !== "unlicensed") return err({ type: "not_unlicensed" });

@@ -517,10 +517,11 @@ function noFile(c: Context<ServerEnv>): Response {
  * The page at `/gui/`. Until the gate is `ready`, each path gives the activation page, and a request to an idle gate
  * starts the first activation. A retry needs a credential: the page posts `/api/v1/license/check` at each load. With a
  * bundle, a file of the bundle gets its type, `nosniff`, and its cache rule, and each other path gets `index.html`
- * for the client routes of the app. A path that leaves the bundle, and an absent hashed asset, get 404: an old tab
- * must not cache `index.html` as an immutable script.
+ * for the client routes of the app. A hashed asset that the bundle lacks comes from the bundle that this process served
+ * before its last update. A path that leaves the bundle, and a hashed asset of neither bundle, get 404: an old tab must
+ * not cache `index.html` as an immutable script.
  */
-export function guiRoutes(gate: LicenseGate, opts: FileRouteOpts = DEFAULT_FILE_ROUTE_OPTS): Hono<ServerEnv> {
+export function guiRoutes(gate: Pick<LicenseGate, "state" | "activate">, opts: FileRouteOpts = DEFAULT_FILE_ROUTE_OPTS): Hono<ServerEnv> {
     const routes = new Hono<ServerEnv>();
     let page: { readonly root: string; readonly readRoot: ReadRoot; readonly csp: string } | null = null;
 
@@ -551,31 +552,45 @@ export function guiRoutes(gate: LicenseGate, opts: FileRouteOpts = DEFAULT_FILE_
         const hashed = segments[0] === HASHED_DIR;
         if (segments.length === 0 || (segments.length === 1 && segments[0] === "index.html")) return serveIndex();
 
-        const target = join(state.root, ...segments);
-        const verdict = await classifyRealPath([readRoot], target);
-        if (verdict.isErr()) return unreadable(c, verdict.error.cause);
-        switch (verdict.value.type) {
-            case "outside":
-                return noFile(c);
-            case "absent":
-                return hashed ? noFile(c) : serveIndex();
-            case "in": {
-                const isDir = await stat(verdict.value.realPath).then(
-                    (facts) => facts.isDirectory(),
-                    () => false,
-                );
-                if (isDir) return hashed ? noFile(c) : serveIndex();
-                return serveFile(c, opts, [readRoot], target, segments[segments.length - 1] ?? "", {
-                    download: false,
-                    headers: hashed ? IMMUTABLE_HEADERS : {},
-                    notAFile: noFile,
-                });
-            }
-            default: {
-                const exhaustive: never = verdict.value;
-                throw new Error(`unhandled real-path verdict: ${JSON.stringify(exhaustive)}`);
+        const path: readonly string[] = segments;
+        /** The file of `path` in the bundle of `bundleRoot`, or `absent()` when the bundle has none. */
+        async function serveFrom(bundleRoot: ReadRoot, absent: () => Promise<Response> | Response): Promise<Response> {
+            const target = join(bundleRoot.text, ...path);
+            const verdict = await classifyRealPath([bundleRoot], target);
+            if (verdict.isErr()) return unreadable(c, verdict.error.cause);
+            switch (verdict.value.type) {
+                case "outside":
+                    return noFile(c);
+                case "absent":
+                    return absent();
+                case "in": {
+                    const isDir = await stat(verdict.value.realPath).then(
+                        (facts) => facts.isDirectory(),
+                        () => false,
+                    );
+                    if (isDir) return hashed ? noFile(c) : serveIndex();
+                    return serveFile(c, opts, [bundleRoot], target, path[path.length - 1] ?? "", {
+                        download: false,
+                        headers: hashed ? IMMUTABLE_HEADERS : {},
+                        notAFile: noFile,
+                    });
+                }
+                default: {
+                    const exhaustive: never = verdict.value;
+                    throw new Error(`unhandled real-path verdict: ${JSON.stringify(exhaustive)}`);
+                }
             }
         }
+
+        const previousRoot = state.previousRoot;
+        return serveFrom(readRoot, async () => {
+            if (!hashed) return serveIndex();
+            // A tab that loaded the bundle before the last update asks for the hashed files of that bundle. The name of
+            // such a file holds the hash of its content, thus a file of the previous bundle is still the file that the
+            // tab wants. Only the hashed files: each other path gives the page of the served bundle.
+            if (previousRoot === undefined) return noFile(c);
+            return serveFrom({ text: previousRoot, canonical: await canonicalPathAsync(previousRoot) }, () => noFile(c));
+        });
     });
 
     return routes;

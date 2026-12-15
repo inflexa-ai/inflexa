@@ -758,6 +758,219 @@ describe("the daily question", () => {
     });
 });
 
+describe("the update check", () => {
+    async function readyWorld(): Promise<World> {
+        const world = makeWorld({ signIn: signedInAs("at") });
+        await world.gate.activate();
+        expect(world.gate.state().state).toBe("ready");
+        return world;
+    }
+
+    test("a licensed answer gives the latest bundle that Nexus names, within a day of the last question and with no session", async () => {
+        const world = await readyWorld();
+        world.script.license = () => json({ licensed: true, bundleVersion: "v1.3.0" });
+        expect(await world.gate.recheck()).toBe("v1.3.0");
+        expect(world.http.count(LICENSE_TOKEN)).toBe(2);
+        expect(world.gate.state().state).toBe("ready");
+    });
+
+    test("an answer of an older Nexus gives no latest bundle", async () => {
+        const world = await readyWorld();
+        expect(await world.gate.recheck()).toBeNull();
+        expect(world.http.count(LICENSE_TOKEN)).toBe(2);
+    });
+
+    test("a seat that an admin released: the answer applies as the daily one", async () => {
+        const world = await readyWorld();
+        world.sessions = true;
+        world.script.license = () => json({ licensed: false });
+        expect(await world.gate.recheck()).toBeNull();
+        expect(world.ended()).toBe(1);
+        expect(world.gate.state()).toEqual({ state: "unlicensed" });
+    });
+
+    test("the activation page: the check asks Nexus nothing", async () => {
+        const world = makeWorld();
+        expect(await world.gate.recheck()).toBeNull();
+        await world.gate.activate();
+        expect(world.gate.state().state).toBe("signed_out");
+        expect(await world.gate.recheck()).toBeNull();
+        expect(world.http.requests).toEqual([]);
+    });
+});
+
+describe("the bundle of an update", () => {
+    async function readyWorld(): Promise<World> {
+        const world = makeWorld({ signIn: signedInAs("at") });
+        await world.gate.activate();
+        expect(world.gate.state()).toMatchObject({ state: "ready", version: "v1.2.3" });
+        return world;
+    }
+
+    function bucketCount(world: World): number {
+        return world.http.requests.filter((r) => r.url.origin === TEST_BUCKET_URL).length;
+    }
+
+    test("a newer offer installs beside the served bundle, and the server serves it only at serve()", async () => {
+        const world = await readyWorld();
+        world.script.bundle = () => offer("v1.3.0");
+        const staged = present(await awaitOk(world.gate.stageLatestBundle()));
+        expect(staged.version).toBe("v1.3.0");
+        expect(world.gate.state()).toMatchObject({ state: "ready", version: "v1.2.3", root: join(guiDir, "v1.2.3") });
+        expect(readdirSync(guiDir).toSorted()).toEqual(["v1.2.3", "v1.3.0"]);
+
+        staged.serve();
+        expect(world.gate.state()).toMatchObject({
+            state: "ready",
+            version: "v1.3.0",
+            root: join(guiDir, "v1.3.0"),
+            previousRoot: join(guiDir, "v1.2.3"),
+        });
+        expect((await awaitOk(readLicenseRecord())).bundle).toEqual({ version: "v1.3.0", cliVersion: "1.4.0" });
+        expect(readdirSync(guiDir).toSorted()).toEqual(["v1.2.3", "v1.3.0"]);
+    });
+
+    test("an offer of the served version stages nothing and downloads nothing", async () => {
+        const world = await readyWorld();
+        const before = bucketCount(world);
+        expect(await awaitOk(world.gate.stageLatestBundle())).toBeNull();
+        expect(bucketCount(world)).toBe(before);
+    });
+
+    test("discard removes the folder that the stage made, and the served bundle stays", async () => {
+        const world = await readyWorld();
+        world.script.bundle = () => offer("v1.3.0");
+        const staged = present(await awaitOk(world.gate.stageLatestBundle()));
+        await staged.discard();
+        expect(readdirSync(guiDir)).toEqual(["v1.2.3"]);
+        expect(world.gate.state()).toMatchObject({ state: "ready", version: "v1.2.3" });
+        expect((await awaitOk(readLicenseRecord())).bundle?.version).toBe("v1.2.3");
+    });
+
+    test("discard keeps a folder that was there before the stage", async () => {
+        const world = await readyWorld();
+        mkdirSync(join(guiDir, "v1.3.0"), { recursive: true });
+        writeFileSync(join(guiDir, "v1.3.0", "index.html"), "<html></html>");
+        world.script.bundle = () => offer("v1.3.0");
+        const before = bucketCount(world);
+        const staged = present(await awaitOk(world.gate.stageLatestBundle()));
+        expect(bucketCount(world)).toBe(before);
+        await staged.discard();
+        expect(existsSync(join(guiDir, "v1.3.0", "index.html"))).toBe(true);
+    });
+
+    test("a bundle that fails its integrity check changes nothing", async () => {
+        const world = await readyWorld();
+        world.script.bundle = () => json({ version: "v1.3.0", sha256: "0".repeat(64), url: `${TEST_BUCKET_URL}/v1.3.0.tar.gz` });
+        const staged = await world.gate.stageLatestBundle();
+        expect(staged._unsafeUnwrapErr()).toContain("integrity check");
+        expect(readdirSync(guiDir)).toEqual(["v1.2.3"]);
+        expect(world.gate.state()).toMatchObject({ state: "ready", version: "v1.2.3" });
+    });
+
+    test("a gate that serves no bundle stages nothing and asks Nexus nothing", async () => {
+        const world = makeWorld();
+        expect((await world.gate.stageLatestBundle())._unsafeUnwrapErr()).toContain("not active");
+        expect(world.http.requests).toEqual([]);
+    });
+
+    /** The record, the key file, the state, and the ended sessions: what a license outcome changes. */
+    async function licenseFacts(world: World): Promise<unknown> {
+        return { record: await awaitOk(readLicenseRecord()), key: existsSync(env.licenseKeyPath), state: world.gate.state(), ended: world.ended() };
+    }
+
+    test("scenario: an apply whose key the bundle route refuses — the apply fails, and the key, the record, the GUI, and the sessions stay", async () => {
+        await awaitOk(saveLicenseKey("lk"));
+        const world = makeWorld();
+        await world.gate.activate();
+        world.sessions = true;
+        const before = await licenseFacts(world);
+        world.script.bundle = () => json({ code: 401, message: "unknown key" }, 401);
+
+        expect((await world.gate.stageLatestBundle())._unsafeUnwrapErr()).toBe("Nexus refused the sign-in or the license key of Inflexa Pro.");
+
+        expect(await licenseFacts(world)).toEqual(before);
+        expect(readdirSync(guiDir)).toEqual(["v1.2.3"]);
+    });
+
+    test("an apply whose seat the bundle route no longer licenses fails, and changes no license fact", async () => {
+        const world = await readyWorld();
+        world.sessions = true;
+        const before = await licenseFacts(world);
+        world.script.bundle = () => json({ code: 403, error: "license_required", message: "No seat." }, 403);
+
+        expect((await world.gate.stageLatestBundle())._unsafeUnwrapErr()).toBe("Nexus says that this account has no license of Inflexa Pro.");
+
+        expect(await licenseFacts(world)).toEqual(before);
+    });
+
+    test("an apply whose bundle route gives no answer fails with the detail, and changes no license fact", async () => {
+        const world = await readyWorld();
+        const before = await licenseFacts(world);
+        world.script.bundle = () => json({ message: "down" }, 503);
+
+        expect((await world.gate.stageLatestBundle())._unsafeUnwrapErr()).toStartWith("Inflexa cannot get Inflexa Pro: ");
+
+        expect(await licenseFacts(world)).toEqual(before);
+    });
+
+    test.each([
+        ["no sign-in and no key", { kind: "none", notice: null }, "Inflexa Pro has no sign-in and no license key. Sign in again, then update."],
+        ["a sign-in with no answer", { kind: "no_answer", detail: "the token route is down" }, "Inflexa got no license answer: the token route is down"],
+        ["a sign-in that failed", { kind: "failed", message: "The sign-in store is broken." }, "The sign-in store is broken."],
+    ] satisfies [string, TokenOutcome, string][])(
+        "an apply with %s fails with its text, asks Nexus nothing, and changes no license fact",
+        async (_name, outcome, message) => {
+            let token: TokenOutcome = { kind: "token", token: "at" };
+            const world = makeWorld({ signIn: fakeSignIn(() => token) });
+            await world.gate.activate();
+            const before = await licenseFacts(world);
+            const requests = world.http.requests.length;
+            token = outcome;
+
+            expect((await world.gate.stageLatestBundle())._unsafeUnwrapErr()).toBe(message);
+
+            expect(world.http.requests.length).toBe(requests);
+            expect(await licenseFacts(world)).toEqual(before);
+        },
+    );
+
+    test("an apply whose install ID the server cannot keep fails with the reason, asks Nexus nothing, and changes no license fact", async () => {
+        const world = await readyWorld();
+        const before = await licenseFacts(world);
+        const requests = world.http.requests.length;
+        rmSync(env.installIdPath, { force: true });
+        mkdirSync(env.installIdPath);
+
+        // The folder goes before `afterEach`, whose delete of the license files takes no folder.
+        const staged = await world.gate.stageLatestBundle().finally(() => rmSync(env.installIdPath, { recursive: true, force: true }));
+
+        expect(staged._unsafeUnwrapErr()).toStartWith("The server cannot keep the install ID: ");
+        expect(world.http.requests.length).toBe(requests);
+        expect(await licenseFacts(world)).toEqual(before);
+    });
+
+    test("the apply asks no license question: only the bundle route", async () => {
+        const world = await readyWorld();
+        world.script.bundle = () => offer("v1.3.0");
+        const licenses = world.http.count(LICENSE_TOKEN);
+
+        await awaitOk(world.gate.stageLatestBundle());
+
+        expect(world.http.count(LICENSE_TOKEN)).toBe(licenses);
+    });
+
+    test("a sign-out before serve(): the record names the new bundle, and the state stays signed_out", async () => {
+        const world = await readyWorld();
+        world.script.bundle = () => offer("v1.3.0");
+        const staged = present(await awaitOk(world.gate.stageLatestBundle()));
+        await awaitOk(world.gate.signOut());
+        staged.serve();
+        expect(world.gate.state()).toEqual({ state: "signed_out", notice: null });
+        expect((await awaitOk(readLicenseRecord())).bundle?.version).toBe("v1.3.0");
+    });
+});
+
 describe("the source of the license", () => {
     const ACME = { id: "0193b1c2-7c00-7000-8000-000000000001", name: "Acme" };
     const ACME_LABS = { id: ACME.id, name: "Acme Labs" };
