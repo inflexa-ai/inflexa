@@ -6,7 +6,8 @@ marker, a profile for each source, the readable set (#1046), and the file index
 of the project (#1048).
 The change is breaking: groups 1 to 3 and the realization of each embedder are
 one release. The harness part is one pull request with the part of #1035 that
-realizes the boundary in the CLI. The realization of each
+realizes the boundary in the CLI: the CLI lane builds that part on the branch
+of this change, and it folds into the pull request before the review. The realization of each
 embedder (design.md, decision 11) is the work of that embedder.
 
 ## 1. prov-kernel: the project read
@@ -46,7 +47,7 @@ embedder (design.md, decision 11) is the work of that embedder.
 - [ ] 4.2 Write the rows of the post-step pipeline (the columns, the step title, the deterministic tier, the column names from a bounded header read, no stand-in text), of the run agent, of the analysis profile, of the source profile, and of the session ledger; send no metadata request for a raw file; verify with tests of the embedded text of a table, of a file with no description, and of a raw file, a test that the metadata request names no raw file, and a test that a derived table of a script is searchable by a column name.
 - [ ] 4.3 Change `workspace_search` to the search over the view: the hit shape, the exact match, `includeRaw`, the ask of the port for the analyses of the hits that the list does not name, the drop of each hit whose analysis the view does not name, and the marker; verify with tests of each scenario of the `project-file-index` delta, a test that the hit holds no embedded text, and a test that a row of a moved analysis gives no hit in its old project.
 - [ ] 4.4 Move the rows of an analysis to the project of the scope at the open of a chat turn and the launch of a run; verify with a test of a moved analysis.
-- [ ] 4.5 Add the durable workflow that moves an old `search_<analysisId>` table into `cortex_file_index` (start at the open of a turn and the launch of a run, keyed by the analysis), and add its name to the constant of 3.2; verify with a test that an old output stays findable, that a second start does nothing, and that the old table is gone. This task waits for the decision of the user on the storage form of the index.
+- [ ] 4.5 Add the durable workflow that moves an old `search_<analysisId>` table into `cortex_file_index` (start at the open of a turn and the launch of a run, keyed by the analysis), and add its name to the constant of 3.2; verify with a test that an old output and an old profile annotation stay findable with their stored text as the description, that a second start does nothing, and that the old table is gone. This task waits for the decision of the user on the storage form of the index.
 - [ ] 4.6 Delete the index rows in the purge of an analysis (and drop its old table) and in `removeSourceProfile`; verify with the purge tests and a removal test.
 
 ## Workflow follow-up
