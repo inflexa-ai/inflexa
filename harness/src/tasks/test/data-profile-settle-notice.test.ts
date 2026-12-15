@@ -70,7 +70,8 @@ describe("the settle notice of the data profile", () => {
         else await pool.query("UPDATE cortex_analysis_state SET data_profile_status = 'failed' WHERE analysis_id = $1", [analysisId]);
         const inputDir = join(root, analysisId, "data", "inputs", "f1");
         await mkdir(inputDir, { recursive: true });
-        await writeFile(join(inputDir, "counts.csv"), "gene,count\nTP53,7\nBRCA1,3\n");
+        // An HDF5 input makes the body acquire before its agent, thus a refused grant fails the profile.
+        await writeFile(join(inputDir, "cells.h5ad"), Buffer.from([0x89, 0x48, 0x44, 0x46, 0x0d, 0x0a, 0x1a, 0x0a]));
         return analysisId;
     }
 

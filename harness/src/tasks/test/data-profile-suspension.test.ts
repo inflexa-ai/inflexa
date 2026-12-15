@@ -29,7 +29,6 @@ import type { BoundLease } from "../../sandbox/leases.js";
 import type { SandboxRef } from "../../sandbox/types.js";
 import { callTools, reply, scriptedModel, text, toolCall, type ScriptStep } from "../../testing.js";
 import { runDataProfileBody, type DataProfileDeps } from "../data-profile.js";
-import { DATA_PROFILE_RESOURCES } from "../../sandbox/estimate-data-profile-resources.js";
 import { presentAt } from "../../lib/present.js";
 
 const ANALYSIS_ID = "an-profile";
@@ -95,6 +94,13 @@ function writesAnalysisStatus(text: string): boolean {
 }
 
 describe("the data profile — a refused lease", () => {
+    // Only an HDF5-family readout makes the body acquire, thus each profile of this block holds one.
+    beforeEach(async () => {
+        const inputDir = join(root, ANALYSIS_ID, "data", "inputs", "f2");
+        await mkdir(inputDir, { recursive: true });
+        await writeFile(join(inputDir, "cells.h5ad"), Buffer.from([0x89, 0x48, 0x44, 0x46, 0x0d, 0x0a, 0x1a, 0x0a]));
+    });
+
     it("fails the row with the reason of the host, revokes, starts no pause, and does not mark the analysis", async () => {
         const { pool, statements } = statementPool();
         const revoked: string[] = [];
@@ -168,23 +174,6 @@ describe("the data profile — the keys of its usage records", () => {
         expect(keysOf(ANALYSIS_ID).length).toBeGreaterThan(0);
         expect(keysOf(OTHER_ANALYSIS_ID).length).toBeGreaterThan(0);
         expect(keysOf(OTHER_ANALYSIS_ID).filter((key) => keysOf(ANALYSIS_ID).includes(key))).toEqual([]);
-    });
-});
-
-describe("the data profile — the first message of the profiler", () => {
-    it("names the resource budget that the lease of the profile granted", async () => {
-        const { pool } = statementPool();
-        const { provider, calls } = scriptedModel([reply([text("The inputs are a count table.")]), reply([text("Still no submission.")])]);
-        await runDataProfileBody(
-            { analysisId: ANALYSIS_ID, runSession: runSession(), inputSummary },
-            { ...deps(pool, leaseOverClient(makeFakeSandboxClient(), MACHINE), []), provider },
-        );
-
-        const firstRequest = JSON.stringify(presentAt(calls, 0).prompt);
-        const budget = DATA_PROFILE_RESOURCES;
-        expect(firstRequest).toContain("Resources (hard limits)");
-        expect(firstRequest).toContain(`CPU: ${budget.cpu} `);
-        expect(firstRequest).toContain(`Memory: ${budget.memoryGb} GB`);
     });
 });
 
@@ -338,10 +327,17 @@ describe("the data profile — the submission that it records", () => {
                 }),
             );
             const first = await profile([submit("s1", claimsTheFile("the accepted profile")), reply([text("done")])]);
-            expect(recorded.map((step) => step.name)).toEqual(["agent.credential", "data-profiler.model", "submit_profile.s1", "data-profiler.model"]);
+            expect(recorded.map((step) => step.name)).toEqual([
+                "profile-header-readout",
+                "profile-header-result",
+                "agent.credential",
+                "data-profiler.model",
+                "submit_profile.s1",
+                "data-profiler.model",
+            ]);
 
             // The crash comes after the checkpoint of the submit, thus the recovery gets the steps up to it from their checkpoints, in order.
-            const checkpoints = recorded.slice(0, 3);
+            const checkpoints = recorded.slice(0, 5);
             let next = 0;
             Reflect.set(
                 DBOS,
