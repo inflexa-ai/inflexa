@@ -3,7 +3,8 @@
  *
  * One URL in, extracted text out: HTML becomes Markdown (Readability over a
  * `linkedom` DOM, then Turndown, with the body text as the fallback), a PDF
- * becomes the text of its first 100 pages through `unpdf`, and a text or
+ * becomes the text of its first 100 pages through `unpdf` in a decode worker
+ * (`lib/host-workers.ts`), and a text or
  * JSON body passes through. A bad scheme, an internal address, an HTTP error, an
  * oversized body, a redirect chain past the limit, and a body the tool cannot
  * extract are all normal results on the ok channel — never a failure of the
@@ -19,8 +20,7 @@
  * refusal that names the origin. The tool asks nothing.
  */
 
-import { errorMessageOf } from "../../lib/thrown.js";
-import { textOf } from "../../lib/unknown-text.js";
+import { DECODE_ANSWER_LIMIT_BYTES, DECODE_DEADLINE_MS, DECODE_SLOT_MIB, ownBuffer, runHostTask, type HostTaskFailure } from "../../lib/host-workers.js";
 import { lookup as dnsLookup, type LookupAddress, type LookupAllOptions } from "node:dns";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
@@ -526,29 +526,51 @@ function htmlExtractionOf(body: Buffer): Extracted {
 
 type Extracted = { kind: "text"; text: string; pdfCut?: WebFetchPdfCut } | { kind: "unextractable"; detail?: string };
 
-let pdfTextModule: typeof import("../../lib/pdf-text.js") | undefined;
+/** The detail of a PDF decode that gave no text. */
+function pdfFailure(failure: HostTaskFailure): string {
+    switch (failure.kind) {
+        case "out_of_memory":
+            return `the PDF decode passed the memory limit of ${String(DECODE_SLOT_MIB)} MiB`;
+        case "timed_out":
+            return `the PDF decode passed its time limit of ${String(DECODE_DEADLINE_MS / 1000)} s`;
+        case "aborted":
+            throw new Error("a cancelled PDF decode reaches no detail: its caller throws the abort");
+        case "crashed":
+            return `the PDF parser failed: ${failure.detail}`;
+        case "answer_too_large":
+            return `the text of the PDF is more than the ${String(DECODE_ANSWER_LIMIT_BYTES / (1024 * 1024))} MiB that a decode gives`;
+        default: {
+            const unhandled: never = failure;
+            throw new Error(`unhandled decode failure: ${JSON.stringify(unhandled)}`);
+        }
+    }
+}
 
-async function extractBody(contentType: string, body: Buffer): Promise<Extracted> {
+async function extractBody(contentType: string, body: Buffer, signal: AbortSignal): Promise<Extracted> {
     if (contentType === "text/html" || contentType === "application/xhtml+xml") {
         return htmlExtractionOf(body);
     }
     if (contentType === "application/pdf") {
-        // PDF.js is a large module, thus the first PDF loads it, and a host that fetches no PDF never pays for it.
-        pdfTextModule ??= await import("../../lib/pdf-text.js");
-        try {
-            const result = await pdfTextModule.readPdfText(body, { first: 1, last: PDF_PAGE_CAP });
-            const pdfCut = result.totalPages > result.pages.length ? { totalPages: result.totalPages, pagesRead: result.pages.length } : undefined;
-            return {
-                kind: "text",
-                text: result.pages
-                    .map((page) => page.text)
-                    .join("\n\n")
-                    .trim(),
-                pdfCut,
-            };
-        } catch (error) {
-            return { kind: "unextractable", detail: `the PDF parser failed: ${errorMessageOf(error) ?? textOf(error)}` };
+        const decoded = await runHostTask({ kind: "pdf-text", bytes: ownBuffer(body), path: "the fetched PDF", first: 1, last: PDF_PAGE_CAP }, { signal });
+        if (decoded.isErr()) {
+            if (decoded.error.kind === "aborted") throw abortError();
+            return { kind: "unextractable", detail: pdfFailure(decoded.error) };
         }
+        if (decoded.value.kind !== "text")
+            return {
+                kind: "unextractable",
+                detail: `the PDF parser failed: ${decoded.value.kind === "unreadable" ? decoded.value.detail : "the file holds no PDF"}`,
+            };
+        const result = decoded.value.text;
+        const pdfCut = result.totalPages > result.pages.length ? { totalPages: result.totalPages, pagesRead: result.pages.length } : undefined;
+        return {
+            kind: "text",
+            text: result.pages
+                .map((page) => page.text)
+                .join("\n\n")
+                .trim(),
+            pdfCut,
+        };
     }
     if (contentType.startsWith("text/") || contentType === "application/json" || contentType.endsWith("+json")) {
         return { kind: "text", text: body.toString("utf8") };
@@ -664,7 +686,7 @@ async function fetchOneUrl(rawUrl: string, deps: WebFetchToolDeps, ctx: ToolCont
                 return { status: "request_failed", text: `web_fetch could not read the body of ${current.toString()}.`, detail: body.error.message };
             }
 
-            const extracted = await extractBody(contentType, body.body);
+            const extracted = await extractBody(contentType, body.body, ctx.signal);
             if (extracted.kind === "unextractable") {
                 const named = contentType === "" ? "(no content type)" : contentType;
                 return {

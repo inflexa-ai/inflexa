@@ -6,10 +6,12 @@
  *   - cortex.harness.script.runs — counter, one for each script, with `agent_id`, `outcome` (`ok` or `failed`), and
  *     `failure` (`none`, `script`, `memory`, `timeout`, `aborted`, or `sandbox`). A rise of `memory` and `timeout`
  *     says that scripts outgrow the VM.
- *   - cortex.harness.script.read_refusals — counter, one for each table read that a script tool refused, with
- *     `reason` (`too_large`, `unsupported_format`, `unparsable`, `over_budget`, `out_of_memory`, or `timed_out`). A rise of
+ *   - cortex.harness.script.read_refusals — counter, one for each table read that a script tool refused or cut, with
+ *     `reason` (`too_large`, `unsupported_format`, `unparsable`, `over_budget`, `out_of_memory`, `timed_out`, or
+ *     `answer_too_large`). A rise of
  *     `too_large` and `unsupported_format` says that the work wants the tables that only a sandbox reads. A rise of
- *     `over_budget` says that scripts read whole wide tables instead of the columns and rows that they need.
+ *     `over_budget`, a read cut at the cell budget, says that scripts read whole wide tables instead of the columns and
+ *     rows that they need.
  *   - cortex.harness.script.read_bytes — histogram of the bytes of each table or PDF that a script read, in buckets
  *     from 1 KiB up to the PDF read cap.
  *
@@ -21,7 +23,7 @@ import { type Counter, type Histogram, metrics } from "@opentelemetry/api";
 
 export type ScriptFailure = "none" | "script" | "memory" | "timeout" | "aborted" | "sandbox";
 
-export type ReadRefusal = "too_large" | "unsupported_format" | "unparsable" | "over_budget" | "out_of_memory" | "timed_out";
+export type ReadRefusal = "too_large" | "unsupported_format" | "unparsable" | "over_budget" | "out_of_memory" | "timed_out" | "answer_too_large";
 
 type Instruments = {
     readonly runs: Counter;
@@ -43,7 +45,9 @@ function getInstruments(): Instruments {
         const meter = metrics.getMeter("cortex.harness.script");
         instruments = {
             runs: meter.createCounter("cortex.harness.script.runs", { description: "Scripts that run_script ran" }),
-            readRefusals: meter.createCounter("cortex.harness.script.read_refusals", { description: "Table reads of a script that a script tool refused" }),
+            readRefusals: meter.createCounter("cortex.harness.script.read_refusals", {
+                description: "Table reads of a script that a script tool refused, or cut at the cell budget",
+            }),
             readBytes: meter.createHistogram("cortex.harness.script.read_bytes", {
                 description: "Bytes of each table or PDF that a script read",
                 unit: "By",

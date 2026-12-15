@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { zipSync } from "fflate";
 
-import { runHostTask, transferable } from "../../lib/host-workers.js";
+import { ownBuffer, runHostTask } from "../../lib/host-workers.js";
 import { readContainer, ZIP_PART_READOUT_BYTES } from "../container-readout.js";
 
 const APP_XML = "<Properties><Pages>4</Pages><Words>1200</Words></Properties>";
@@ -10,12 +10,12 @@ const WORKBOOK_XML = '<workbook><sheets><sheet name="counts" sheetId="1"/><sheet
 function zipOf(entries: Record<string, string | Uint8Array>): ArrayBuffer {
     const files: Record<string, Uint8Array> = {};
     for (const [name, content] of Object.entries(entries)) files[name] = typeof content === "string" ? new TextEncoder().encode(content) : content;
-    return transferable(zipSync(files));
+    return ownBuffer(zipSync(files));
 }
 
 /** The bytes of a file as the readout gets them: a buffer of its own. */
 function bytesOf(buffer: Buffer): ArrayBuffer {
-    return transferable(Buffer.from(buffer));
+    return ownBuffer(Buffer.from(buffer));
 }
 
 describe("a DOCX readout", () => {
@@ -34,7 +34,7 @@ describe("a DOCX readout", () => {
     test("runs in a decode worker", async () => {
         const bytes = zipOf({ "docProps/app.xml": APP_XML });
 
-        const answer = await runHostTask({ kind: "container-readout", bytes, path: "methods.docx", format: "docx" }, { transfer: [bytes] });
+        const answer = await runHostTask({ kind: "container-readout", bytes, path: "methods.docx", format: "docx" });
 
         expect(answer._unsafeUnwrap()).toEqual({ kind: "readout", readout: { fields: { parts: 1, pages: 4, words: 1200 } } });
     });

@@ -1,4 +1,4 @@
-import { buildPdf } from "../../../lib/test/pdf-fixture.js";
+import { buildInflatingPdf, buildPdf } from "../../../lib/test/pdf-fixture.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,7 +19,7 @@ import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import { readToolCallRecord, type Tool, type ToolContext } from "../../define-tool.js";
 import { ProvenanceCollector } from "../../../provenance/collector.js";
 import { createWorkspaceReadLineage } from "../../../provenance/workspace-reads.js";
-import { createReadPdfTool, createScriptFileTools } from "../file-tools.js";
+import { createReadPdfTool, createScriptFileTools, ReadTableOutputSchema } from "../file-tools.js";
 import type { RefStoreDeps } from "../../sandbox/ref-mounts.js";
 import { createRunScriptTool } from "../run-script.js";
 import { createScriptScratch, type ScriptScratch } from "../scratch.js";
@@ -82,6 +82,20 @@ describe("read_pdf", () => {
         });
         expect(readToolCallRecord(result)).toEqual({ reads: [{ path: "data/inputs/f1/paper.pdf", hash: computeSha256(bytes), size: bytes.length }] });
     });
+
+    test("a read past the memory limit fails the call with the limit, and the next read runs", async () => {
+        mkdirSync(join(root, "data/inputs/f1"), { recursive: true });
+        writeFileSync(join(root, "data/inputs/f1/bomb.pdf"), await buildInflatingPdf(1024 * 1024 * 1024));
+        writeFileSync(join(root, "data/inputs/f1/paper.pdf"), buildPdf(1));
+
+        const failed = await tool("read_pdf").execute({ path: "data/inputs/f1/bomb.pdf" }, ctx());
+        const next = await tool("read_pdf").execute({ path: "data/inputs/f1/paper.pdf" }, ctx());
+
+        expect(failed._unsafeUnwrapErr().error).toBe(
+            "the decode of data/inputs/f1/bomb.pdf passed the memory limit of a script read (512 MiB); read less of the file: fewer columns or rows of a table, or fewer pages of a PDF",
+        );
+        expect(next._unsafeUnwrap()).toMatchObject({ totalPages: 1 });
+    }, 60_000);
 
     test("refuses a file that is not a PDF, and a file that does not open as one", async () => {
         writeFileSync(join(root, "runs/r1/s1/output/fake.pdf"), "not a pdf");
@@ -179,20 +193,35 @@ describe("read_table", () => {
         });
     });
 
-    test("refuses a read over the cell budget, and names the cells, the budget, the columns, and the ways to read less", async () => {
+    test("a read over the cell budget gives the first rows that fit, and its note names the cut and the ways to read less", async () => {
         const row = "a,b,c,d,e";
         writeFileSync(join(root, "runs/r1/s1/output/wide.csv"), `c1,c2,c3,c4,c5\n${`${row}\n`.repeat(100_001)}`);
 
-        const refused = await tool("read_table").execute({ path: "runs/r1/s1/output/wide.csv" }, ctx());
+        const cut = ReadTableOutputSchema.parse((await tool("read_table").execute({ path: "runs/r1/s1/output/wide.csv" }, ctx()))._unsafeUnwrap());
         const narrowed = await tool("read_table").execute({ path: "runs/r1/s1/output/wide.csv", columns: ["c1", "c2"] }, ctx());
 
-        expect(refused._unsafeUnwrapErr().error).toBe(
-            "runs/r1/s1/output/wide.csv holds 100001 rows and the read asks for 500005 cells, over the budget of 500000 cells of one read. " +
-                "Read less: name the columns that you need with `columns`, read a page of rows with `offset` and `limit`, or find a few rows with `grep`. " +
-                "The columns are c1, c2, c3, c4, c5",
+        expect(cut).toMatchObject({ rowCount: 100_000, totalRows: 100_001 });
+        expect(cut.rows[0]).toEqual({ c1: "a", c2: "b", c3: "c", c4: "d", c5: "e" });
+        expect(cut.note).toBe(
+            "runs/r1/s1/output/wide.csv holds 100001 rows, and this read gives 100000 rows from `offset: 0`: one read gives at most 500000 cells. " +
+                "Read on from `offset: 100000`, name the columns that you need with `columns`, read a page of rows with `offset` and `limit`, or find a few rows with `grep`. " +
+                "The columns of the read are c1, c2, c3, c4, c5",
         );
         expect(narrowed._unsafeUnwrap()).toMatchObject({ columns: ["c1", "c2"], rowCount: 100_001, totalRows: 100_001 });
+        expect(narrowed._unsafeUnwrap()).not.toHaveProperty("note");
     });
+
+    test("a cut read names its note in the calls of the run_script result, thus the model sees the cut", async () => {
+        writeFileSync(join(root, "runs/r1/s1/output/wide.csv"), `c1,c2,c3,c4,c5\n${"a,b,c,d,e\n".repeat(100_001)}`);
+        const script = createRunScriptTool([tool("read_table")]);
+
+        const code = 'const t = await tools.read_table({ path: "runs/r1/s1/output/wide.csv" }); return t.rowCount;';
+        const result = (await script.execute({ code }, ctx()))._unsafeUnwrap();
+
+        expect(result).toMatchObject({ ok: true, value: 100_000 });
+        expect(result.calls.map((call) => ({ tool: call.tool, ok: call.ok }))).toEqual([{ tool: "read_table", ok: true }]);
+        expect(result.calls[0]?.note).toContain("Read on from `offset: 100000`");
+    }, 60_000);
 
     test("reads the named columns and rows of a parquet table", async () => {
         writeFileSync(join(root, "runs/r1/s1/output/de.parquet"), readFileSync(PARQUET_FIXTURE));

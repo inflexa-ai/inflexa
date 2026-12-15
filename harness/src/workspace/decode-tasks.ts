@@ -1,7 +1,8 @@
 /**
  * The decodes of untrusted file content that run in a decode worker (`lib/host-workers.ts`): a table, the files of a
- * compressed file, the text of a PDF, the start of a gzip file, and the header readout of a container. The main thread reads the bytes through the workspace seam, which confines
- * the path, and transfers them. The worker opens a named entry of a compressed file, decodes it, and posts the answer.
+ * compressed file, the text of a PDF, the start of a gzip file, and the header readout of a container. The host reads
+ * the bytes through the read of the workspace, which confines the path, and sends a copy. The decode worker opens a named
+ * entry of a compressed file, decodes it, and sends the answer.
  *
  * An expected outcome (a missing entry, a table over the budget, a damaged file) is a variant of the answer. Only a
  * fault of the worker itself fails the task.
@@ -12,6 +13,7 @@ import { Gunzip } from "fflate";
 import { readContainer, type HostContainerFormat } from "../input-scan/container-readout.js";
 import type { PrefixReadout } from "../input-scan/readout.js";
 import { readPdfText, type PdfText } from "../lib/pdf-text.js";
+import { errorMessageOf } from "../lib/thrown.js";
 import { decodeTable, type TableDecode, type TableDecodeOptions, type TabularFormat } from "../report-model/production-resolver.js";
 import { listArchive, readArchiveEntry, type ArchiveEntry, type ArchiveKind, type EntryRefusal } from "../tools/script/archive.js";
 
@@ -56,7 +58,8 @@ export type EntryAnswer = { readonly kind: "entry"; readonly refusal: EntryRefus
 
 export type TableAnswer = TableDecode | EntryAnswer;
 export type ArchiveListAnswer = { readonly kind: "entries"; readonly entries: ArchiveEntry[] } | EntryAnswer;
-export type PdfTextAnswer = { readonly kind: "text"; readonly text: PdfText } | { readonly kind: "unreadable" } | EntryAnswer;
+/** `detail` of an unreadable PDF is the message of the parser. */
+export type PdfTextAnswer = { readonly kind: "text"; readonly text: PdfText } | { readonly kind: "unreadable"; readonly detail: string } | EntryAnswer;
 
 /** The decompressed start of each gzip start, in the order of the task. A start that gives no byte is `undefined`. */
 export type GzipStartsAnswer = { readonly kind: "starts"; readonly starts: readonly (Uint8Array | undefined)[] };
@@ -106,7 +109,7 @@ function gzipStart(start: Uint8Array, cap: number): Uint8Array | undefined {
     return size === 0 ? undefined : Buffer.concat(chunks).subarray(0, cap);
 }
 
-/** Run one decode task. The worker entry calls it, and a test can call it on the main thread. */
+/** Run one decode task. The worker entry calls it, and a test can call it in its own process. */
 export async function runDecodeTask(task: HostTask): Promise<HostTaskAnswer<HostTask>> {
     switch (task.kind) {
         case "table": {
@@ -123,8 +126,8 @@ export async function runDecodeTask(task: HostTask): Promise<HostTaskAnswer<Host
             if ("kind" in named) return named;
             try {
                 return { kind: "text", text: await readPdfText(named, { first: task.first, last: task.last }) };
-            } catch {
-                return { kind: "unreadable" };
+            } catch (cause) {
+                return { kind: "unreadable", detail: errorMessageOf(cause) ?? "an unknown fault" };
             }
         }
         case "gzip-starts":

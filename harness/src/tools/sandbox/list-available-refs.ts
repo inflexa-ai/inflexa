@@ -35,7 +35,7 @@ import { z } from "zod";
 
 import { allWithConcurrency } from "../../lib/async-utils.js";
 import { errnoOf } from "../../lib/fs-result.js";
-import { runHostTask, transferable } from "../../lib/host-workers.js";
+import { ownBuffer, runHostTask } from "../../lib/host-workers.js";
 import { safeParseJsonAs } from "../../lib/parse-json.js";
 import { capCodePoints, DETAIL_MAX_LENGTH, DETAIL_NEEDLE_MAX_LENGTH } from "../../loop/tool-detail.js";
 import { REFS_CONTAINER_PATH } from "../../sandbox/mount-plan.js";
@@ -608,8 +608,7 @@ function lookOf(name: string, start: Uint8Array, inflated: Uint8Array | undefine
 /** The decompressed starts of the gzip starts, in one decode worker. A failed worker gives `undefined`. */
 async function inflateStarts(starts: readonly Uint8Array[], signal: AbortSignal | undefined): Promise<readonly (Uint8Array | undefined)[] | undefined> {
     if (starts.length === 0) return [];
-    const buffers = starts.map((start) => transferable(start));
-    const answer = await runHostTask({ kind: "gzip-starts", starts: buffers, cap: PEEK_BYTES }, { transfer: buffers, signal });
+    const answer = await runHostTask({ kind: "gzip-starts", starts: starts.map(ownBuffer), cap: PEEK_BYTES }, { signal });
     return answer.isOk() ? answer.value.starts : undefined;
 }
 
@@ -657,9 +656,8 @@ async function lookAtFiles(
             LOOK_READ_WIDTH,
         );
         const gzipIndexes = starts.flatMap((read, index) => (read !== undefined && isGzip(read.start) ? [index] : []));
-        // A copy goes to the worker, because the transfer detaches the bytes that the look reads below.
         const inflated = await inflateStarts(
-            gzipIndexes.map((index) => Buffer.from(starts[index]?.start ?? [])),
+            gzipIndexes.map((index) => starts[index]?.start ?? new Uint8Array()),
             signal,
         );
         const inflatedAt = new Map(gzipIndexes.map((index, position) => [index, inflated?.[position]]));

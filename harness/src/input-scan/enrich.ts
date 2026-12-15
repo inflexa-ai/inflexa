@@ -6,12 +6,10 @@
  * reachable from a bounded read, so it runs in this process over the workspace read
  * seam (see `readout.ts`) and costs no sandbox round trip.
  *
- * A DOCX or XLSX document under a byte cap runs in a decode worker of this process
- * (`container-readout.ts`), because its parser takes user-supplied bytes. A Parquet file
- * reads in a decode worker too, on the table decode of `read_table` under its cap, with no
- * row. The HDF5 family and a PDF stream each make a parser allocate memory that no
- * worker limit bounds. A parser of them in a long-lived multi-tenant process is the
- * exposure the ephemeral sandbox exists to contain. Those readouts run from
+ * A Parquet table and a DOCX or XLSX document under a byte cap run in a decode worker
+ * (`lib/host-workers.ts`), because each parser takes user-supplied bytes. The Parquet
+ * readout reads on the table decode of `read_table` under its cap, with no row. The HDF5
+ * family and a PDF read in the sandbox, from
  * `decoder/container_readout.py`, a package asset delivered on the command line
  * through the existing `runSandboxExec` path.
  *
@@ -28,7 +26,7 @@ import type { BoundLease } from "../sandbox/leases.js";
 import { runSandboxExec } from "../tools/workspace/run-exec.js";
 import type { ExecResult } from "../sandbox/types.js";
 import type { ReadBytesResult, StatResult, WorkspaceFilesystem } from "../workspace/filesystem.js";
-import { transferable, withDecodeSlot, type HostTaskFailure } from "../lib/host-workers.js";
+import { ownBuffer, withDecodeSlot, type HostTaskFailure } from "../lib/host-workers.js";
 import { DOCUMENT_READOUT_BYTES, isHostContainerFormat, type HostContainerFormat } from "./container-readout.js";
 import { joinKeys } from "./readout.js";
 import { TABLE_READ_CAP_BYTES } from "../tools/script/file-tools.js";
@@ -56,7 +54,7 @@ export const READOUT_CONCURRENCY = 8;
 /** Characters of decoder stderr carried into a per-file reason. */
 const MAX_STDERR_CHARS = 160;
 
-/** The formats whose parser allocates memory that the heap limit of a worker does not bound. They decode in the sandbox. */
+/** The formats whose readout runs in the sandbox. */
 export const SANDBOX_CONTAINER_FORMATS: ReadonlySet<string> = new Set(["hdf5", "h5ad", "loom", "pdf"]);
 
 /** A container that reads in the host: a Parquet file on the path of `read_table`, or a zip document. */
@@ -124,7 +122,8 @@ export type ReadHeadersArgs = {
     readonly inSandbox?: (target: ReadoutTargetSpec) => boolean;
     /**
      * Do not read a Parquet file in the host. A workflow that runs again after a stop during or after its readouts sets
-     * it: a decode that stops the process would stop each recovery at the same file.
+     * it. A decode past its memory limit ends only its decode worker, but a kernel OOM of the container after an
+     * overshoot of the limit stops the whole process, and it would stop each recovery at the same file.
      */
     readonly skipHostParquet?: boolean;
 };
@@ -243,8 +242,8 @@ async function readFromContainer(args: ReadHeadersArgs, path: string, format: Ho
     const held = await withDecodeSlot(signal, async (run): Promise<HeaderReadout> => {
         const bytes = await containerBytes(args, path, HOST_READ_CAP_BYTES[format]);
         if (typeof bytes === "string") return { path, fields: {}, unavailable: bytes };
-        const buffer = transferable(bytes);
-        const options = { transfer: [buffer], deadlineMs: CONTAINER_READOUT_DEADLINE_MS };
+        const buffer = ownBuffer(bytes);
+        const options = { deadlineMs: CONTAINER_READOUT_DEADLINE_MS };
         if (format === "parquet") {
             const table = await run({ kind: "table", bytes: buffer, path, format, options: { limit: 0, cellBudget: 1, numericText: false } }, options);
             return table.isErr() ? { path, fields: {}, unavailable: decodeFailure(table.error) } : parquetReadout(path, table.value);
@@ -286,6 +285,8 @@ function decodeFailure(failure: HostTaskFailure): string {
             return "container decode passed its time limit";
         case "aborted":
             return CANCELLED;
+        case "answer_too_large":
+            return "container decode gave an answer past its size limit";
         case "crashed":
             return `container decode failed: ${failure.detail}`;
         default: {

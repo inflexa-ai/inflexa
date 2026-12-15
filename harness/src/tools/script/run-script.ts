@@ -102,7 +102,14 @@ export type RunScriptOptions = {
     readonly logger?: Logger;
 };
 
-export type ScriptCall = { readonly tool: string; readonly ok: boolean };
+/** One tool call of a script. `note` is the note of a result that names a limit, for example a table read cut at its budget. */
+export type ScriptCall = { readonly tool: string; readonly ok: boolean; readonly note?: string };
+
+/** A result that carries a note for the model. */
+const NotedResultSchema = z.looseObject({ note: z.string() });
+
+/** The most characters of a note that a call keeps. A note names its limit first, and a script holds the whole note. */
+const CALL_NOTE_CHARS = 300;
 
 /** The call record of one nested call, kept for a tool that folds its records. */
 type NestedRecord = { readonly tool: string; readonly record: unknown };
@@ -256,8 +263,8 @@ async function runNestedCall(tool: Tool, ctx: ToolContext, state: ScriptState, l
     const startFrame = { type: "tool-started", source: state.source, toolUseId: invocationId, name: tool.id, detail } as const;
     state.observe(startFrame);
     await ctx.emit(startFrame);
-    const finish = async (outcome: "ok" | "error", finishedDetail: string | undefined): Promise<void> => {
-        state.calls.push({ tool: tool.id, ok: outcome === "ok" });
+    const finish = async (outcome: "ok" | "error", finishedDetail: string | undefined, note?: string): Promise<void> => {
+        state.calls.push(note === undefined ? { tool: tool.id, ok: outcome === "ok" } : { tool: tool.id, ok: outcome === "ok", note });
         const endFrame = {
             type: "tool-finished",
             source: state.source,
@@ -310,7 +317,12 @@ async function runNestedCall(tool: Tool, ctx: ToolContext, state: ScriptState, l
                 : `${tool.id}: the result has no JSON form: ${size.detail}`,
         );
     }
-    await finish("ok", computeResultDetail(tool, parsed.data, result.value, log) ?? detail);
+    const noted = NotedResultSchema.safeParse(result.value);
+    await finish(
+        "ok",
+        computeResultDetail(tool, parsed.data, result.value, log) ?? detail,
+        noted.success ? noted.data.note.slice(0, CALL_NOTE_CHARS) : undefined,
+    );
     return result.value;
 }
 
