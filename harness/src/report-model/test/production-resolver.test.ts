@@ -238,7 +238,97 @@ describe("production resolver, the cell budget", () => {
         const page = await decodeTable("parquet", bytes, { columns: ["gene", "rank"], offset: 2, cellBudget: 8, numericText: false });
 
         expect(over).toEqual({ kind: "over_budget", cells: 9, budget: 8, columns: ["gene", "score", "rank"], totalRows: 3 });
-        expect(page).toEqual({ kind: "rows", columns: ["gene", "rank"], rows: [{ gene: "EGFR", rank: 3 }], totalRows: 3 });
+        expect(page).toEqual({ kind: "rows", columns: ["gene", "rank"], rows: [{ gene: "EGFR", rank: 3 }], totalRows: 3, cut: false });
+    });
+
+    test("a decode that cuts at the budget keeps the first rows of its range that fit, in each format", async () => {
+        const options = { offset: 1, cellBudget: 5, numericText: true, cutAtBudget: true };
+        const parquet = new Uint8Array(await readFile(PARQUET_FIXTURE));
+        const csv = new TextEncoder().encode("a,b\n1,2\n3,4\n5,6\n7,8\n");
+        const json = new TextEncoder().encode(
+            JSON.stringify([
+                { a: 1, b: 2 },
+                { a: 3, b: 4 },
+                { a: 5, b: 6 },
+                { a: 7, b: 8 },
+            ]),
+        );
+
+        expect(await decodeTable("parquet", parquet, { ...options, columns: ["gene", "rank"], cellBudget: 3 })).toEqual({
+            kind: "rows",
+            columns: ["gene", "rank"],
+            rows: [{ gene: "TP53", rank: 2 }],
+            totalRows: 3,
+            cut: true,
+        });
+        expect(await decodeTable("csv", csv, options)).toEqual({
+            kind: "rows",
+            columns: ["a", "b"],
+            rows: [
+                { a: 3, b: 4 },
+                { a: 5, b: 6 },
+            ],
+            totalRows: 4,
+            cut: true,
+        });
+        expect(await decodeTable("json", json, options)).toEqual({
+            kind: "rows",
+            columns: ["a", "b"],
+            rows: [
+                { a: 3, b: 4 },
+                { a: 5, b: 6 },
+            ],
+            totalRows: 4,
+            cut: true,
+        });
+        expect(await decodeTable("csv", csv, { ...options, cellBudget: 6 })).toEqual({
+            kind: "rows",
+            columns: ["a", "b"],
+            rows: [
+                { a: 3, b: 4 },
+                { a: 5, b: 6 },
+                { a: 7, b: 8 },
+            ],
+            totalRows: 4,
+            cut: false,
+        });
+    });
+
+    test("a parquet decode that cuts at the budget decodes no page past the rows that fit", async () => {
+        const bytes = new Uint8Array(await readFile(new URL("../../lib/test/__fixtures__/twenty-million-rows.parquet", import.meta.url)));
+
+        const cut = await decodeTable("parquet", bytes, { cellBudget: 500_000, numericText: false, cutAtBudget: true });
+
+        // The whole table decodes to gigabytes, thus a decode past the rows that fit would not end in the test.
+        expect(cut.kind === "rows" && { rows: cut.rows.length, totalRows: cut.totalRows, cut: cut.cut }).toEqual({
+            rows: 500_000,
+            totalRows: 20_000_000,
+            cut: true,
+        });
+    });
+
+    test("a JSON column named `__proto__` is a cell of its row", async () => {
+        const decoded = await decodeTable("json", new TextEncoder().encode('[{"__proto__":1,"a":2},{"a":3,"constructor":"x"}]'), {
+            cellBudget: 100,
+            numericText: true,
+        });
+
+        expect(decoded.kind === "rows" && decoded.rows.map((row) => Object.entries(row))).toEqual([
+            [
+                ["__proto__", 1],
+                ["a", 2],
+            ],
+            [
+                ["a", 3],
+                ["constructor", "x"],
+            ],
+        ]);
+    });
+
+    test("a decode counts a row with no column as one cell", async () => {
+        const decoded = await decodeTable("json", new TextEncoder().encode("[{},{},{}]"), { cellBudget: 2, numericText: true });
+
+        expect(decoded).toEqual({ kind: "over_budget", cells: 3, budget: 2, columns: [], totalRows: 3 });
     });
 
     test("a delimited decode over the budget counts each row, and holds no row", async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { okAsync } from "neverthrow";
+import { okAsync, ResultAsync } from "neverthrow";
 
 import type { SandboxClient } from "../../sandbox/client.js";
 import { makeFakeSandboxClient } from "../../agents/sandbox/__fixtures__/deps.js";
@@ -55,8 +55,7 @@ function readSeam(contents: Record<string, Buffer>): { fs: WorkspaceFilesystem; 
             reads.push({ path, length });
             const bytes = contents[path];
             const window = bytes?.subarray(0, length);
-            // A real read gives fresh bytes, and a container readout transfers them to its worker.
-            return okAsync<ReadBytesResult>(window ? { kind: "ok", bytes: Buffer.from(window) } : { kind: "not_found" });
+            return okAsync<ReadBytesResult>(window ? { kind: "ok", bytes: window } : { kind: "not_found" });
         },
         stat: ({ path }: { path: string }) => {
             const bytes = contents[path];
@@ -282,8 +281,11 @@ describe("enrichShapes", () => {
         const docx = Buffer.from(zipSync({ "docProps/app.xml": new TextEncoder().encode("<Pages>1</Pages>") }));
         const contents: Record<string, Buffer> = { "data/a.docx": docx, "data/b.docx": docx, "data/c.docx": docx };
 
+        const { fs } = readSeam(contents);
+        // The first read outlasts the budget, thus no readout ends before the budget is spent.
+        const slowFs: WorkspaceFilesystem = { ...fs, readBytes: (args) => ResultAsync.fromSafePromise(Bun.sleep(20)).andThen(() => fs.readBytes(args)) };
         const readouts = await readHeaders({
-            ...enrichArgs({ shapes: [], fs: readSeam(contents).fs }),
+            ...enrichArgs({ shapes: [], fs: slowFs }),
             targets: Object.keys(contents).map((path) => ({ path, format: "docx" })),
             budgetMs: 1,
         });

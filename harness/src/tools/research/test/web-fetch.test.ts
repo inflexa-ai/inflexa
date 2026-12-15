@@ -11,7 +11,7 @@
  * network.
  */
 
-import { buildPdf } from "../../../lib/test/pdf-fixture.js";
+import { buildInflatingPdf, buildPdf } from "../../../lib/test/pdf-fixture.js";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { createServer, type Server } from "node:http";
@@ -660,6 +660,47 @@ describe("web_fetch — the extractors", () => {
         expect(output.text).toContain("Page 2 body text");
         expect(output.pdfCut).toBeUndefined();
     });
+
+    it("reads a PDF in a decode worker, thus a PDF past its memory ends as unextractable and the host reads the next", async () => {
+        const bomb = await buildInflatingPdf(1024 * 1024 * 1024);
+        const deps = extractorDeps({
+            "http://example.test/bomb.pdf": { status: 200, headers: { "content-type": "application/pdf" }, body: bomb },
+            "http://example.test/doc.pdf": { status: 200, headers: { "content-type": "application/pdf" }, body: buildPdf(1) },
+        });
+
+        const failed = await fetchUrl("http://example.test/bomb.pdf", deps);
+        const next = await fetchUrl("http://example.test/doc.pdf", deps);
+
+        expect(failed).toMatchObject({ status: "unextractable", contentType: "application/pdf", detail: "the PDF decode passed the memory limit of 512 MiB" });
+        expect(next).toMatchObject({ status: "ok" });
+    }, 60_000);
+
+    it("names the fault of the PDF parser for a damaged PDF", async () => {
+        const output = await fetchUrl(
+            "http://example.test/broken.pdf",
+            extractorDeps({
+                "http://example.test/broken.pdf": { status: 200, headers: { "content-type": "application/pdf" }, body: "%PDF-1.4 not a document" },
+            }),
+        );
+
+        expect(output).toMatchObject({ status: "unextractable", contentType: "application/pdf" });
+        expect(output.status === "unextractable" && output.detail).toStartWith("the PDF parser failed: ");
+        expect(output.status === "unextractable" && output.detail).not.toBe("the PDF parser failed: ");
+    });
+
+    it("ends the PDF decode on an abort of the turn, and propagates the abort", async () => {
+        const controller = new AbortController();
+        const bomb = await buildInflatingPdf(1024 * 1024 * 1024);
+        const promise = fetchUrl(
+            "http://example.test/bomb.pdf",
+            extractorDeps({ "http://example.test/bomb.pdf": { status: 200, headers: { "content-type": "application/pdf" }, body: bomb } }),
+            makeCtx(controller.signal),
+        );
+        await sleep(30);
+        controller.abort();
+
+        await expect(promise).rejects.toMatchObject({ name: "AbortError" });
+    }, 60_000);
 
     it("reads at most the first 100 pages of a PDF and names the cut", async () => {
         const output = await fetchUrl(

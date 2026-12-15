@@ -3,9 +3,8 @@
  * in a decode worker (`workspace/decode-tasks.ts`), never on the main thread, because each one parses untrusted bytes.
  * The caller reads the bytes; each function here is pure over them.
  *
- * The heap limit of a worker does not bound a typed array. Thus only a parser whose typed arrays the read bounds is
- * here: the zip output of an entry is allocated at its declared size, under a cap. A PDF stream is not, and it decodes
- * in the sandbox. A Parquet file reads on the table decode of `read_table` (`enrich.ts`).
+ * The memory limit of the decode worker bounds each parser here, its typed arrays too. A Parquet file reads on the
+ * table decode of `read_table` (`enrich.ts`).
  */
 
 import { listArchive, readArchiveEntry, type EntryRefusal } from "../tools/script/archive.js";

@@ -26,7 +26,7 @@ import { z } from "zod";
 
 import type { ArtifactFileReference, ArtifactTableReference, ArtifactValueReference, Reference, UnresolvedReference } from "../contracts/report-reference.js";
 import { allWithConcurrency } from "../lib/async-utils.js";
-import { transferable, withDecodeSlot } from "../lib/host-workers.js";
+import { ownBuffer, withDecodeSlot } from "../lib/host-workers.js";
 import { computeSha256File } from "../lib/fs-helpers.js";
 import { parseJsonAs } from "../lib/parse-json.js";
 import { resolveWorkspacePath } from "../workspace/paths.js";
@@ -335,7 +335,8 @@ export function numericCell(text: string): string | number {
 /**
  * What a decode keeps: the named columns, or each column; the rows from `offset`, up to `limit` rows; and at most
  * `cellBudget` cells, a cell being one value of one kept row and one kept column. `numericText` reads a plain decimal
- * text cell as a number ({@link numericCell}).
+ * text cell as a number ({@link numericCell}). `cutAtBudget` keeps the first rows of the range that fit the budget,
+ * and no option refuses a read over the budget.
  */
 export type TableDecodeOptions = {
     readonly columns?: readonly string[];
@@ -343,14 +344,16 @@ export type TableDecodeOptions = {
     readonly limit?: number;
     readonly cellBudget: number;
     readonly numericText: boolean;
+    readonly cutAtBudget?: boolean;
 };
 
 /**
  * The outcome of one decode. `totalRows` counts the rows of the whole table. A read over the budget keeps no row,
- * and it gives the cells that it would have given.
+ * and it gives the cells that it would have given. `cut` says that the rows stop at the budget, before the end of
+ * the range.
  */
 export type TableDecode =
-    | { readonly kind: "rows"; readonly columns: string[]; readonly rows: Row[]; readonly totalRows: number }
+    | { readonly kind: "rows"; readonly columns: string[]; readonly rows: Row[]; readonly totalRows: number; readonly cut: boolean }
     | { readonly kind: "unparsable" }
     | { readonly kind: "missing_columns"; readonly missing: string[]; readonly columns: string[] }
     | { readonly kind: "over_budget"; readonly cells: number; readonly budget: number; readonly columns: string[]; readonly totalRows: number };
@@ -375,21 +378,27 @@ function rowRange(total: number, options: TableDecodeOptions): { start: number; 
 function keepCells(row: Record<string, unknown>, kept: readonly string[], numericText: boolean): Row {
     const out: Row = {};
     for (const column of kept) {
-        const coerced = coerceCell(row[column]);
-        if (coerced !== undefined) out[column] = numericText && typeof coerced === "string" ? numericCell(coerced) : coerced;
+        const coerced = coerceCell(Object.hasOwn(row, column) ? row[column] : undefined);
+        if (coerced !== undefined) setCell(out, column, numericText && typeof coerced === "string" ? numericCell(coerced) : coerced);
     }
     return out;
 }
 
+/** Set one cell of a row. A column named `__proto__` takes a definition, because an assignment sets the prototype. */
+function setCell(row: Row, column: string, value: string | number): void {
+    if (column === "__proto__") Object.defineProperty(row, column, { value, enumerable: true, writable: true, configurable: true });
+    else row[column] = value;
+}
+
 /**
  * Decode a delimited file. The format has no index, thus the walk counts each record. It keeps the records of the
- * range until the cells pass the budget, and then it keeps nothing and counts on, thus a refusal gives the exact
- * cells and the walk holds no more than the budget.
+ * range until the cells pass the budget, and then it keeps no more record and counts on: a cut keeps the records
+ * before, and a refusal drops them and gives the exact cells. The walk holds no more than the budget.
  */
 function decodeDelimited(text: string, delimiter: string, options: TableDecodeOptions): TableDecode {
     const records = delimitedRecords(text, delimiter);
     const first = records.next();
-    if (first.done === true) return { kind: "rows", columns: [], rows: [], totalRows: 0 };
+    if (first.done === true) return { kind: "rows", columns: [], rows: [], totalRows: 0, cut: false };
     const header = first.value;
     if (header === undefined || new Set(header).size !== header.length) return { kind: "unparsable" };
     const columns = keptColumns(header, options);
@@ -401,6 +410,7 @@ function decodeDelimited(text: string, delimiter: string, options: TableDecodeOp
     const rows: Row[] = [];
     let total = 0;
     let overBudget = false;
+    let cut = false;
     for (const fields of records) {
         if (fields === undefined) return { kind: "unparsable" };
         // A blank line parses as one empty field, thus the walk drops it and reads no dialect into it. A
@@ -409,8 +419,13 @@ function decodeDelimited(text: string, delimiter: string, options: TableDecodeOp
         if (fields.length === 1 && fields[0] === "") continue;
         if (fields.length !== header.length) return { kind: "unparsable" };
         const index = total++;
-        if (overBudget || index < start || index >= end) continue;
-        if ((rows.length + 1) * kept.length > options.cellBudget) {
+        if (overBudget || cut || index < start || index >= end) continue;
+        // A row with no column still makes one object, thus it counts as one cell.
+        if ((rows.length + 1) * Math.max(kept.length, 1) > options.cellBudget) {
+            if (options.cutAtBudget === true) {
+                cut = true;
+                continue;
+            }
             overBudget = true;
             rows.length = 0;
             continue;
@@ -418,15 +433,21 @@ function decodeDelimited(text: string, delimiter: string, options: TableDecodeOp
         const row: Row = {};
         for (const [k, column] of kept.entries()) {
             const value = fields[indexes[k] ?? -1];
-            if (value !== undefined) row[column] = options.numericText ? numericCell(value) : value;
+            if (value !== undefined) setCell(row, column, options.numericText ? numericCell(value) : value);
         }
         rows.push(row);
     }
     if (overBudget) {
         const range = rowRange(total, options);
-        return { kind: "over_budget", cells: (range.end - range.start) * kept.length, budget: options.cellBudget, columns: header, totalRows: total };
+        return {
+            kind: "over_budget",
+            cells: (range.end - range.start) * Math.max(kept.length, 1),
+            budget: options.cellBudget,
+            columns: header,
+            totalRows: total,
+        };
     }
-    return { kind: "rows", columns: kept, rows, totalRows: total };
+    return { kind: "rows", columns: kept, rows, totalRows: total, cut };
 }
 
 /**
@@ -438,11 +459,27 @@ export function parseDelimited(text: string, delimiter: string): Row[] | undefin
     return decoded.kind === "rows" ? decoded.rows : undefined;
 }
 
+/** A row of a JSON table: a flat object of the cells that {@link isJsonTableCell} admits. */
+type JsonTableRow = Record<string, string | number | boolean | null>;
+
 /** A cell of a JSON table: the scalars JSON carries. A non-finite number stays a cell — `JSON.parse`
  * reads an over-large literal as Infinity, and the coercion drops it. A nested value is structural doubt. */
-const JsonTableCell = z.custom<string | number | boolean | null>(
-    (cell) => cell === null || typeof cell === "number" || typeof cell === "string" || typeof cell === "boolean",
-);
+function isJsonTableCell(cell: unknown): boolean {
+    return cell === null || typeof cell === "number" || typeof cell === "string" || typeof cell === "boolean";
+}
+
+/** Whether `row` is a flat object of JSON cells. The check reads the row in place and makes no copy and no list. */
+function isJsonTableRow(row: unknown): boolean {
+    if (row === null || row === undefined || Array.isArray(row) || Object.prototype.toString.call(row) !== "[object Object]") return false;
+    for (const key in row) if (Object.hasOwn(row, key) && !isJsonTableCell(Reflect.get(row, key))) return false;
+    return true;
+}
+
+/**
+ * A JSON table, kept as it parsed. A schema of each row would copy each row, and a table of many small rows would then
+ * need twice its memory, thus one check walks the rows in place.
+ */
+const JsonTableSchema = z.custom<JsonTableRow[]>((rows) => Array.isArray(rows) && rows.every(isJsonTableRow));
 
 /**
  * Decode a JSON file. The strict shape is an array of flat objects with scalar cells. A parse fault, a top-level
@@ -450,20 +487,25 @@ const JsonTableCell = z.custom<string | number | boolean | null>(
  * first row.
  */
 function decodeJsonTable(text: string, options: TableDecodeOptions): TableDecode {
-    let table: readonly Record<string, string | number | boolean | null>[];
+    let table: JsonTableRow[];
     try {
-        table = parseJsonAs(text, z.array(z.record(z.string(), JsonTableCell)));
+        table = parseJsonAs(text, JsonTableSchema);
     } catch {
         return { kind: "unparsable" };
     }
-    const header = [...new Set(table.flatMap((row) => Object.keys(row)))];
+    const keys = new Set<string>();
+    for (const row of table) for (const key in row) if (Object.hasOwn(row, key)) keys.add(key);
+    const header = [...keys];
     const columns = keptColumns(header, options);
     if ("missing" in columns) return { kind: "missing_columns", missing: columns.missing, columns: header };
     const range = rowRange(table.length, options);
-    const cells = (range.end - range.start) * columns.kept.length;
-    if (cells > options.cellBudget) return { kind: "over_budget", cells, budget: options.cellBudget, columns: header, totalRows: table.length };
-    const rows = table.slice(range.start, range.end).map((row) => keepCells(row, columns.kept, options.numericText));
-    return { kind: "rows", columns: columns.kept, rows, totalRows: table.length };
+    // A row with no column still makes one object, thus it counts as one cell.
+    const cells = (range.end - range.start) * Math.max(columns.kept.length, 1);
+    const cut = cells > options.cellBudget && options.cutAtBudget === true;
+    if (cells > options.cellBudget && !cut) return { kind: "over_budget", cells, budget: options.cellBudget, columns: header, totalRows: table.length };
+    const end = cut ? range.start + Math.floor(options.cellBudget / Math.max(columns.kept.length, 1)) : range.end;
+    const rows = table.slice(range.start, end).map((row) => keepCells(row, columns.kept, options.numericText));
+    return { kind: "rows", columns: columns.kept, rows, totalRows: table.length, cut };
 }
 
 /**
@@ -492,19 +534,21 @@ async function decodeParquet(bytes: Uint8Array, options: TableDecodeOptions): Pr
         if ("missing" in columns) return { kind: "missing_columns", missing: columns.missing, columns: header };
         const range = rowRange(totalRows, options);
         const cells = (range.end - range.start) * columns.kept.length;
-        if (cells > options.cellBudget) return { kind: "over_budget", cells, budget: options.cellBudget, columns: header, totalRows };
-        if (range.end === range.start || columns.kept.length === 0) return { kind: "rows", columns: columns.kept, rows: [], totalRows };
+        const cut = cells > options.cellBudget && options.cutAtBudget === true;
+        if (cells > options.cellBudget && !cut) return { kind: "over_budget", cells, budget: options.cellBudget, columns: header, totalRows };
+        const end = cut ? range.start + Math.floor(options.cellBudget / columns.kept.length) : range.end;
+        if (end === range.start || columns.kept.length === 0) return { kind: "rows", columns: columns.kept, rows: [], totalRows, cut };
         const records: Array<Record<string, unknown>> = await parquetReadObjects({
             file,
             metadata,
             columns: columns.kept,
             rowStart: range.start,
-            rowEnd: range.end,
+            rowEnd: end,
             rowFormat: "object",
             utf8: true,
         });
         const rows = records.map((record) => keepCells(record, columns.kept, options.numericText));
-        return { kind: "rows", columns: columns.kept, rows, totalRows };
+        return { kind: "rows", columns: columns.kept, rows, totalRows, cut };
     } catch {
         return { kind: "unparsable" };
     }
@@ -542,8 +586,7 @@ async function hostReadCells(cap: number, path: string, identity: ReadyIdentity)
         } catch {
             return undefined;
         }
-        const buffer = transferable(bytes);
-        return run({ kind: "table", bytes: buffer, path, format, options: { cellBudget: HOST_CELL_BUDGET, numericText: false } }, { transfer: [buffer] });
+        return run({ kind: "table", bytes: ownBuffer(bytes), path, format, options: { cellBudget: HOST_CELL_BUDGET, numericText: false } });
     });
     // With no signal, the wait for the slot ends only with the slot.
     const decoded = held.isOk() ? held.value : undefined;
@@ -557,7 +600,9 @@ async function hostReadCells(cap: number, path: string, identity: ReadyIdentity)
                 ? "the decode passed the memory of its worker"
                 : failure === "timed_out"
                   ? "the decode passed the time limit of its worker"
-                  : PARSE_FAULT_DETAIL[format];
+                  : failure === "answer_too_large"
+                    ? "the answer of the decode passed its size limit"
+                    : PARSE_FAULT_DETAIL[format];
         return { kind: "fall-through", detail };
     }
     const table = decoded.value;

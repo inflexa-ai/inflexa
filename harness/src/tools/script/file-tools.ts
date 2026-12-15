@@ -23,7 +23,7 @@ import { z } from "zod";
 import type { AgentSession } from "../../auth/types.js";
 import { computeSha256 } from "../../lib/fs-helpers.js";
 import { markdownImageSources, markdownToPdf, type PdfImage } from "../../lib/markdown-pdf.js";
-import { DECODE_DEADLINE_MS, transferable, withDecodeSlot, type HostTaskFailure } from "../../lib/host-workers.js";
+import { DECODE_ANSWER_LIMIT_BYTES, DECODE_DEADLINE_MS, DECODE_SLOT_MIB, ownBuffer, withDecodeSlot, type HostTaskFailure } from "../../lib/host-workers.js";
 import { detectFormat, type Row, type TabularFormat } from "../../report-model/production-resolver.js";
 import { CHART_EXPORT_SIZES, SCATTER_CROWD_ROWS } from "../../report-render/design.js";
 import { loadChartRuntime, plottedPoints, renderChartSvg } from "../../report-render/chart-export.js";
@@ -135,8 +135,8 @@ async function readScriptFile(args: ScriptFileRead): Promise<Result<ReadBytes, s
 
 /**
  * Read one file and decode it in a decode worker, with the decode slot held from before the read to the end of the
- * decode. A read that waits for a slot thus holds no bytes. The bytes move to the worker, thus the answer carries the
- * size and the hash of the read, and not its bytes.
+ * decode. A read that waits for a slot thus holds no bytes. A copy of the bytes goes to the decode worker, and the
+ * answer carries the size and the hash of the read, and not its bytes.
  */
 async function readAndDecode<T extends HostTask>(
     read: ScriptFileRead,
@@ -146,8 +146,7 @@ async function readAndDecode<T extends HostTask>(
     const held = await withDecodeSlot(signal, async (run) => {
         const file = await readScriptFile(read);
         if (file.isErr()) return err(file.error);
-        const buffer = transferable(file.value.bytes);
-        const decoded = await run(taskOf(buffer, file.value), { transfer: [buffer] });
+        const decoded = await run(taskOf(ownBuffer(file.value.bytes), file.value));
         return decoded.isErr() ? err(workerFailure(read.path, decoded.error)) : ok({ file: file.value, answer: decoded.value });
     });
     return held.isErr() ? err(`the read of ${read.path} was cancelled`) : held.value;
@@ -176,12 +175,15 @@ function workerFailure(path: string, failure: HostTaskFailure): string {
     switch (failure.kind) {
         case "out_of_memory":
             recordReadRefusal("out_of_memory");
-            return `${path} needs more memory to decode than a script read holds; read fewer columns with \`columns\`, or fewer rows with \`offset\` and \`limit\``;
+            return `the decode of ${path} passed the memory limit of a script read (${String(DECODE_SLOT_MIB)} MiB); read less of the file: fewer columns or rows of a table, or fewer pages of a PDF`;
         case "timed_out":
             recordReadRefusal("timed_out");
             return `the decode of ${path} passed its time limit of ${String(DECODE_DEADLINE_MS / 1000)} s`;
         case "aborted":
             return `the read of ${path} was cancelled`;
+        case "answer_too_large":
+            recordReadRefusal("answer_too_large");
+            return `the answer of the read of ${path} is more than the ${String(DECODE_ANSWER_LIMIT_BYTES / (1024 * 1024))} MiB that a script read carries; read fewer columns or rows of a table, or fewer pages of a PDF`;
         case "crashed":
             return `the decode of ${path} failed: ${failure.detail}`;
         default: {
@@ -207,22 +209,30 @@ export const TABLE_CELL_BUDGET = 500_000;
 
 /**
  * The rows of one table, the columns that they keep, the rows of the whole table, and the hash of the file on disk
- * that held them. A read of an entry names the compressed file, thus its hash is the hash of that file.
+ * that held them. A read of an entry names the compressed file, thus its hash is the hash of that file. `note` names
+ * the cut of a read that stopped at the cell budget.
  */
-export type TableRows = { readonly hash: string; readonly size: number; readonly columns: string[]; readonly rows: Row[]; readonly totalRows: number };
+export type TableRows = {
+    readonly hash: string;
+    readonly size: number;
+    readonly columns: string[];
+    readonly rows: Row[];
+    readonly totalRows: number;
+    readonly note: string | undefined;
+};
 
-/** The line that a script reads for a table over the cell budget, with the ways to read less. */
-function overBudget(path: string, cells: number, budget: number, columns: readonly string[], totalRows: number): string {
+/** The note of a read that stopped at the cell budget, with the ways to read on and to read less. */
+function cutNote(path: string, offset: number, rows: number, columns: readonly string[], totalRows: number): string {
     return (
-        `${path} holds ${String(totalRows)} rows and the read asks for ${String(cells)} cells, over the budget of ${String(budget)} cells of one read. ` +
-        `Read less: name the columns that you need with \`columns\`, read a page of rows with \`offset\` and \`limit\`, or find a few rows with \`grep\`. ` +
-        `The columns are ${columns.join(", ")}`
+        `${path} holds ${String(totalRows)} rows, and this read gives ${String(rows)} rows from \`offset: ${String(offset)}\`: one read gives at most ${String(TABLE_CELL_BUDGET)} cells. ` +
+        `Read on from \`offset: ${String(offset + rows)}\`, name the columns that you need with \`columns\`, read a page of rows with \`offset\` and \`limit\`, or find a few rows with \`grep\`. ` +
+        `The columns of the read are ${columns.join(", ")}`
     );
 }
 
 /**
  * Read one table through the read seam, and decode it in a decode worker with the named columns, the range of rows,
- * and the cell budget. The bytes move to the worker, and only the kept rows come back. A refusal is the line that the
+ * and the cell budget. A copy of the bytes goes to the decode worker, and only the kept rows come back. A refusal is the line that the
  * script reads. `tooLarge` names where a table over the file cap goes instead.
  */
 export async function readTableRows(args: {
@@ -264,7 +274,7 @@ export async function readTableRows(args: {
             path,
             archive: file.archive,
             format,
-            options: { columns, offset: args.offset, limit: args.limit, cellBudget: TABLE_CELL_BUDGET, numericText: true },
+            options: { columns, offset: args.offset, limit: args.limit, cellBudget: TABLE_CELL_BUDGET, numericText: true, cutAtBudget: true },
         }),
     );
     if (decoded.isErr()) return err(decoded.error);
@@ -279,11 +289,13 @@ export async function readTableRows(args: {
         case "missing_columns":
             return err(`${path} has no column ${table.missing.join(", ")}; its columns are ${table.columns.join(", ")}`);
         case "over_budget":
-            recordReadRefusal("over_budget");
-            return err(overBudget(path, table.cells, table.budget, table.columns, table.totalRows));
-        case "rows":
+            throw new Error(`a read of ${path} that cuts at the budget gave over_budget`);
+        case "rows": {
             recordReadBytes(file.size);
-            return ok({ hash, size: file.size, columns: table.columns, rows: table.rows, totalRows: table.totalRows });
+            if (table.cut) recordReadRefusal("over_budget");
+            const note = table.cut ? cutNote(path, args.offset ?? 0, table.rows.length, table.columns, table.totalRows) : undefined;
+            return ok({ hash, size: file.size, columns: table.columns, rows: table.rows, totalRows: table.totalRows, note });
+        }
         default: {
             const unhandled: never = table;
             throw new Error(`unhandled table decode: ${JSON.stringify(unhandled)}`);
@@ -324,6 +336,7 @@ export const ReadTableOutputSchema = z.object({
     rowCount: z.number().describe("The rows that this read gives."),
     totalRows: z.number().describe("The rows of the whole table."),
     rows: z.array(z.record(z.string(), z.union([z.string(), z.number()]))).readonly(),
+    note: z.string().optional().describe("Present when the read stops at the cell budget: the rows that it gives, and the offset to read on from."),
 });
 
 const WrittenOutputSchema = z.object({ path: z.string().describe("The analysis-rooted path of the written file."), bytes: z.number() });
@@ -335,6 +348,7 @@ type ReadTableOutput = WithToolCallRecord<
         readonly rowCount: number;
         readonly totalRows: number;
         readonly rows: readonly Record<string, string | number>[];
+        readonly note?: string;
     },
     ScriptFileEffect
 >;
@@ -348,6 +362,7 @@ function createReadTableTool(deps: ReadScriptToolsDeps): Tool<z.infer<typeof rea
             "Read one table of the workspace as rows: CSV, TSV (also .txt and .tab), JSON (an array of flat objects), or parquet, up to 16 MiB. " +
             "Each row is an object keyed by column, and a cell that holds a plain number reads as a number. " +
             `One read gives at most ${TABLE_CELL_BUDGET.toLocaleString("en-US")} cells (rows times columns): name the columns that you need, and read a large table in pages with \`offset\` and \`limit\`. ` +
+            "A read past the budget gives the first rows that fit, and its `note` names the offset to read on from. " +
             "A gzip-compressed table reads as it is, and `entry` reads one table inside a zip or a tar. " +
             "A larger table, or another format such as h5ad, is work for an analysis run." +
             refReadsSentence(deps),
@@ -371,10 +386,11 @@ function createReadTableTool(deps: ReadScriptToolsDeps): Tool<z.infer<typeof rea
                 signal: ctx.signal,
             });
             if (table.isErr()) return refused(table.error);
-            const { hash, size, rows, totalRows } = table.value;
+            const { hash, size, rows, totalRows, note } = table.value;
             const relative = await recordedPath(deps, ctx.session, path);
             const effect: ScriptFileEffect = { reads: [{ path: relative, hash, size }] };
-            return ok(withToolCallRecord({ path: relative, columns: table.value.columns, rowCount: rows.length, totalRows, rows }, effect));
+            const output = { path: relative, columns: table.value.columns, rowCount: rows.length, totalRows, rows };
+            return ok(withToolCallRecord(note === undefined ? output : { ...output, note }, effect));
         },
     });
 }

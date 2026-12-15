@@ -2,22 +2,30 @@
  * The heavy workers of the host process: a decode of untrusted file content, and the VM of a script.
  *
  * A decode of a file can need much more memory than the file holds, for example a parquet table of 16 MiB that
- * decodes to gigabytes of rows. On the main thread such a decode stops the whole process: V8 throws past its heap
- * cap, or the kernel kills the container. Each heavy task thus runs in a worker thread with its own V8 heap limit.
- * A task past its limit ends only its worker, and its caller gets `out_of_memory`.
+ * decodes to gigabytes of rows. In the host such a decode stops the whole process: V8 throws past its heap cap, or
+ * the kernel kills the container. Each decode thus runs in a decode worker, a child process whose memory thread ends
+ * it past {@link DECODE_SLOT_MIB} of resident memory. The limit covers the V8 heap and the typed arrays, under
+ * Node and Bun. A decode past it ends only its decode worker, and its caller gets `out_of_memory`. A decode worker that
+ * gave an answer serves the next decode of its slot, thus a small read starts no process.
+ *
+ * The VM of a script runs in a worker thread with a V8 heap limit. Its VM memory is wasm memory with its own limit.
  *
  * The memory of a container belongs to the process, thus the slots are module state for the whole process, the
  * same as the per-host budgets of `host-concurrency.ts`. A task that finds each slot held waits for one. The host gives
  * the memory of its workers at boot ({@link configureHostWorkers}), and the slots fit in it. A host sizes its own heap
  * cap beside that memory.
  *
- * Each worker starts from the one harness worker entry, `tools/script/codemode-worker.js`, which selects its task
- * from its worker data. A host that bundles the harness already embeds that entry for `run_script`, and
- * `assembleCoreRuntime` gives its path here. Bun accepts `resourceLimits` and does not enforce it, thus under Bun
- * a worker isolates the task and only the budgets of the callers limit it.
+ * Each worker starts from the one harness worker entry, `tools/script/codemode-worker.js`, which selects its role from
+ * how it starts. A host that bundles the harness already embeds that entry for `run_script`, and `assembleCoreRuntime`
+ * gives its path here.
  */
 
-import { Worker } from "node:worker_threads";
+import { fork, type ChildProcess } from "node:child_process";
+import { lstatSync, mkdtempSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync, type Stats } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { deserialize } from "node:v8";
 
 import { err, ok, ResultAsync, type Result } from "neverthrow";
 import { z } from "zod";
@@ -25,12 +33,9 @@ import { z } from "zod";
 import type { HostTask, HostTaskAnswer } from "../workspace/decode-tasks.js";
 import { errorMessageOf } from "./thrown.js";
 
-/** The V8 old-generation limit of each decode worker. */
-export const DECODE_WORKER_HEAP_MIB = 384;
-
 /**
- * The wall-clock deadline of each decode task. The heap limit does not bound the CPU time of a decode, for example a
- * zip entry whose index understates its size, and Bun does not enforce the heap limit.
+ * The wall-clock deadline of each decode task. The memory limit does not bound the CPU time of a decode, for example a
+ * zip entry whose index understates its size.
  */
 export const DECODE_DEADLINE_MS = 60_000;
 
@@ -44,9 +49,15 @@ export const SCRIPT_VM_MEMORY_MIB = 256;
 /** The young generation of each heavy worker. Without a value V8 sizes it from the memory of the machine. */
 const WORKER_YOUNG_GENERATION_MIB = 16;
 
-/** The most memory that one slot holds: a decode worker, or a script worker with its VM. */
-export const DECODE_SLOT_MIB = DECODE_WORKER_HEAP_MIB + WORKER_YOUNG_GENERATION_MIB;
+/**
+ * The most memory that one slot holds: a decode worker, or a script worker with its VM. The memory thread of a decode
+ * worker ends it past {@link DECODE_SLOT_MIB} of resident memory.
+ */
+export const DECODE_SLOT_MIB = 512;
 export const SCRIPT_SLOT_MIB = SCRIPT_WORKER_HEAP_MIB + WORKER_YOUNG_GENERATION_MIB + SCRIPT_VM_MEMORY_MIB;
+
+/** The most worker memory that a host can give, 1 TiB. A larger value is a mistake, for example bytes in place of MiB. */
+const MAX_HOST_WORKER_MEMORY_MIB = 1024 * 1024;
 
 /** The worker memory of a host that gives none: two decode slots and three script slots. */
 export const DEFAULT_HOST_WORKER_MEMORY_MIB = 2 * DECODE_SLOT_MIB + 3 * SCRIPT_SLOT_MIB;
@@ -60,10 +71,15 @@ export type HostWorkerBudget = { readonly decodeSlots: number; readonly scriptSl
  * still runs one decode and one script, and `memoryMib` of the budget is then more than the host gave.
  */
 export function hostWorkerBudget(memoryMib: number): HostWorkerBudget {
-    const total = Math.max(2, Math.floor(memoryMib / Math.max(DECODE_SLOT_MIB, SCRIPT_SLOT_MIB)));
-    const decodeSlots = Math.max(1, Math.min(total - 1, Math.round(total * 0.4)));
-    const scriptSlots = total - decodeSlots;
-    return { decodeSlots, scriptSlots, memoryMib: decodeSlots * DECODE_SLOT_MIB + scriptSlots * SCRIPT_SLOT_MIB };
+    if (!Number.isFinite(memoryMib) || memoryMib < 1 || memoryMib > MAX_HOST_WORKER_MEMORY_MIB)
+        throw new Error(`hostWorkerMemoryMib must be a number of MiB from 1 to ${String(MAX_HOST_WORKER_MEMORY_MIB)}, not ${String(memoryMib)}`);
+    // The slots differ in size, thus the count starts at the most slots that could fit, and it falls until they fit.
+    for (let total = Math.max(2, Math.floor(memoryMib / Math.min(DECODE_SLOT_MIB, SCRIPT_SLOT_MIB))); ; total -= 1) {
+        const decodeSlots = Math.max(1, Math.min(total - 1, Math.round(total * 0.4)));
+        const scriptSlots = total - decodeSlots;
+        const budget = { decodeSlots, scriptSlots, memoryMib: decodeSlots * DECODE_SLOT_MIB + scriptSlots * SCRIPT_SLOT_MIB };
+        if (total === 2 || budget.memoryMib <= memoryMib) return budget;
+    }
 }
 
 /** Why a heavy task gave no answer. */
@@ -71,15 +87,110 @@ export type HostTaskFailure =
     | { readonly kind: "out_of_memory" }
     | { readonly kind: "timed_out" }
     | { readonly kind: "crashed"; readonly detail: string }
-    | { readonly kind: "aborted" };
+    | { readonly kind: "aborted" }
+    | { readonly kind: "answer_too_large" };
 
-/** The worker data that marks a harness task, beside the worker data of the script VM. */
-export type HostTaskData = { readonly harnessTask: HostTask };
+/** The argument that starts the worker entry as a decode worker, before the memory limit in MiB. */
+export const DECODE_WORKER_ROLE = "decode";
 
-/** The message of a worker that ran a harness task of the kind `T`. */
+/**
+ * The most bytes of the reply to one task, as the channel carries it. A decode worker refuses a larger answer as
+ * `answer_too_large`, and the host refuses a larger message, thus the host holds at most this much of each slot from a
+ * worker that runs as written. The channel reads a whole message before the host measures it, thus a worker that a
+ * file takes over through a parser can send more. The cell budget of a table does not bound the bytes of its cells.
+ */
+export const DECODE_ANSWER_LIMIT_BYTES = 32 * 1024 * 1024;
+
+/**
+ * The reply of a decode worker to one task: the answer and the growth of its resident memory since its start, an
+ * answer past {@link DECODE_ANSWER_LIMIT_BYTES}, or the fault of a task that threw. The worker sends the reply
+ * serialized, with the answer packed (`packAnswer`), thus the host measures it before it reads it.
+ */
 export type HostTaskReply<T extends HostTask = HostTask> =
-    | { readonly ok: true; readonly answer: HostTaskAnswer<T> }
+    | { readonly ok: true; readonly answer: HostTaskAnswer<T>; readonly grownMib: number }
+    | { readonly ok: false; readonly answerTooLarge: true }
     | { readonly ok: false; readonly detail: string };
+
+/**
+ * The reply to a task of the kind `T`. The decode worker parses untrusted bytes, thus the host parses each message
+ * of it. The entry made the answer with `runDecodeTask` from the task, thus the schema takes its shape as the answer
+ * of `T`, and a caller reads only the kinds of the answer.
+ */
+function replySchemaOf<T extends HostTask>(): z.ZodType<HostTaskReply<T>> {
+    return z.union([
+        z.object({ ok: z.literal(true), answer: z.custom<HostTaskAnswer<T>>((answer) => answer !== undefined), grownMib: z.number() }),
+        z.object({ ok: z.literal(false), answerTooLarge: z.literal(true) }),
+        z.object({ ok: z.literal(false), detail: z.string() }),
+    ]);
+}
+
+/** An answer of rows, packed or not. Only a packed one is a reply. */
+const RowsAnswerSchema = z.looseObject({ kind: z.literal("rows") });
+
+/** A table answer as the channel carries it: the cells of each row under `columns`. */
+const PackedRowsSchema = z.looseObject({ kind: z.literal("rows"), columns: z.array(z.string()), cells: z.custom<unknown[]>(Array.isArray) });
+
+/**
+ * The answer as the channel of a decode worker carries it. The serializer of Node writes each key of each object, thus
+ * a table answer sends its rows as cells under `columns`, and each column name goes one time only.
+ */
+export function packAnswer(answer: HostTaskAnswer<HostTask>): unknown {
+    if (answer.kind !== "rows") return answer;
+    const { rows, ...rest } = answer;
+    // A cell that the row leaves out reads as no cell, not as a member that each object inherits.
+    return { ...rest, cells: rows.map((row) => answer.columns.map((column) => (Object.hasOwn(row, column) ? row[column] : undefined))) };
+}
+
+/**
+ * The answer of `task` from the channel. A table answer with more cells than the budget of its task, or with a row
+ * that is not a list of cells, is no answer, thus the host iterates no more than the budget.
+ */
+export function unpackAnswer(task: HostTask, wire: unknown): unknown {
+    const packed = PackedRowsSchema.safeParse(wire);
+    if (!packed.success) return RowsAnswerSchema.safeParse(wire).success ? undefined : wire;
+    const { columns, cells, ...rest } = packed.data;
+    // A row with no column still makes one object, thus it counts as one cell.
+    if (task.kind !== "table" || cells.length * Math.max(columns.length, 1) > task.options.cellBudget) return undefined;
+    const rows: Record<string, unknown>[] = [];
+    for (const row of cells) {
+        if (!Array.isArray(row)) return undefined;
+        const kept: Record<string, unknown> = {};
+        // A definition, not an assignment, thus a column named `__proto__` is a cell and not the prototype of the row.
+        for (const [index, column] of columns.entries())
+            if (row[index] !== undefined) Object.defineProperty(kept, column, { value: row[index], enumerable: true, writable: true, configurable: true });
+        rows.push(kept);
+    }
+    return { ...rest, columns, rows };
+}
+
+/** A reply that carries an answer, before the answer unpacks. */
+const PackedReplySchema = z.looseObject({ ok: z.literal(true), answer: z.looseObject({ kind: z.string() }) });
+
+/**
+ * The reply in `message` with its answer unpacked, or `undefined` for a message that is no serialized reply of its
+ * size. The host measures the bytes before it deserializes them.
+ */
+function replyOf(task: HostTask, message: unknown): unknown {
+    if (!(message instanceof Uint8Array) || message.byteLength > DECODE_ANSWER_LIMIT_BYTES) return undefined;
+    let reply: unknown;
+    try {
+        reply = deserialize(message);
+    } catch {
+        return undefined;
+    }
+    const packed = PackedReplySchema.safeParse(reply);
+    return packed.success ? { ...packed.data, answer: unpackAnswer(task, packed.data.answer) } : reply;
+}
+
+/** The most characters of the fault of a task that the host keeps. */
+const FAULT_DETAIL_CHARS = 500;
+
+/**
+ * The growth of the resident memory of a decode worker past which it ends after its answer. A worker keeps the memory
+ * of a large decode, and its memory thread counts that memory against the next task, thus only a worker near its start
+ * serves again.
+ */
+const REUSE_GROWTH_MIB = 64;
 
 let entryOverride: string | URL | undefined;
 
@@ -89,14 +200,15 @@ let entryOverride: string | URL | undefined;
  * boot, before any work, and it gives the budget that it set.
  */
 export function configureHostWorkers(config: { readonly memoryMib?: number; readonly entry?: string | URL }): HostWorkerBudget {
-    entryOverride = config.entry;
     const budget = hostWorkerBudget(config.memoryMib ?? DEFAULT_HOST_WORKER_MEMORY_MIB);
+    entryOverride = config.entry;
+    for (const worker of idleDecodeWorkers.splice(0)) worker.kill("SIGKILL");
     decodeSlots.width = budget.decodeSlots;
     scriptSlots.width = budget.scriptSlots;
     return budget;
 }
 
-/** The entry of each heavy worker. A source run (tests, tsx) names the `.ts` file, and the published package the `.js` file. */
+/** The entry of each heavy worker. A source run under Bun (the tests) names the `.ts` file, and the published package the `.js` file. */
 export function hostWorkerEntry(): string | URL {
     if (entryOverride !== undefined) return entryOverride;
     return new URL(import.meta.url.endsWith(".ts") ? "../tools/script/codemode-worker.ts" : "../tools/script/codemode-worker.js", import.meta.url);
@@ -112,6 +224,9 @@ type Slots = { width: number; inUse: number; readonly waiting: Array<() => void>
 const defaultBudget = hostWorkerBudget(DEFAULT_HOST_WORKER_MEMORY_MIB);
 const decodeSlots: Slots = { width: defaultBudget.decodeSlots, inUse: 0, waiting: [] };
 const scriptSlots: Slots = { width: defaultBudget.scriptSlots, inUse: 0, waiting: [] };
+
+/** The decode workers that wait for a task. There is at most one for each decode slot, because each one served a slot. */
+const idleDecodeWorkers: ChildProcess[] = [];
 
 /**
  * Wait for a slot, and give the function that frees it, or `undefined` when `signal` aborts first. An aborted wait
@@ -156,6 +271,11 @@ export async function acquireScriptSlot(): Promise<() => void> {
     return free;
 }
 
+/** The process ids of the decode workers that wait for a task, for a test. */
+export function idleDecodeWorkersForTest(): number[] {
+    return idleDecodeWorkers.map((worker) => worker.pid ?? -1);
+}
+
 /** The slots that are held and the tasks that wait, for a test. */
 export function hostWorkerSlotsForTest(): {
     decode: { width: number; inUse: number; waiting: number };
@@ -167,19 +287,9 @@ export function hostWorkerSlotsForTest(): {
     };
 }
 
-/** The error of a worker that passed its heap limit. Node names it with this code. */
-const WorkerOutOfMemorySchema = z.looseObject({ code: z.literal("ERR_WORKER_OUT_OF_MEMORY") });
-
-/** Whether a worker error is the end of its heap. */
-function isOutOfMemory(error: unknown): boolean {
-    return WorkerOutOfMemorySchema.safeParse(error).success;
-}
-
-/** The options of one task: the buffers that move to the worker, the cancel, the V8 old-generation limit, and the deadline. */
+/** The options of one task: the cancel, and the deadline. */
 export type HostTaskOptions = {
-    readonly transfer?: readonly ArrayBuffer[];
     readonly signal?: AbortSignal;
-    readonly heapMib?: number;
     readonly deadlineMs?: number;
 };
 
@@ -188,54 +298,217 @@ export type DecodeRun = <T extends HostTask>(task: T, options?: HostTaskOptions)
 
 type Outcome<T extends HostTask> = { ok: true; answer: HostTaskAnswer<T> } | { ok: false; failure: HostTaskFailure };
 
+/** The roots of the files that a Bun executable embeds. A child process sees none of them. */
+const BUN_EMBEDDED_ROOTS = ["/$bunfs/", "B:/~BUN/", "B:\\~BUN\\"];
+
+/** The name of the copy of an embedded entry in its directory. */
+const ENTRY_COPY = "decode-worker.js";
+
+/** The copy of an embedded entry: its private directory, and the embedded entry that it copies. */
+let entryCopy: { readonly directory: string; readonly embedded: string } | undefined;
+
+/** Each directory of a copy that this process made, for the cleanup at its exit. */
+const copyDirectories: string[] = [];
+
 /**
- * Run one task in a fresh decode worker with the V8 limit `heapMib`. `transfer` moves buffers to the worker with no
- * copy, thus the caller must not read them after the call. The answer is the value that the task gave. A task that
- * throws is `crashed`, a worker past its heap is `out_of_memory`, a worker past its deadline is `timed_out`, and
- * `signal` ends the worker as `aborted`, also a signal that aborted before the start.
+ * Whether `path` is a directory that only this user owns and reaches. A cleaner of the temporary directory can remove
+ * the directory of a long-lived host, and another user can then make a directory with the same name. A platform with
+ * no user id (Windows) reports no mode bits of use, thus there the check is that the path is a directory.
  */
-function runInWorker<T extends HostTask>(task: T, options: HostTaskOptions): Promise<Outcome<T>> {
+function isPrivateDirectory(path: string): boolean {
+    let stat: Stats;
+    try {
+        stat = lstatSync(path);
+    } catch {
+        return false;
+    }
+    const uid = process.getuid?.();
+    return stat.isDirectory() && (uid === undefined || (stat.uid === uid && (stat.mode & 0o077) === 0));
+}
+
+/** Whether `path` is a regular file of this user. A cleaner of the temporary directory can remove the copy alone. */
+function isOwnFile(path: string): boolean {
+    let stat: Stats;
+    try {
+        stat = lstatSync(path);
+    } catch {
+        return false;
+    }
+    const uid = process.getuid?.();
+    return stat.isFile() && (uid === undefined || stat.uid === uid);
+}
+
+/** Remove each directory of a copy that is still private to this user: its one file, then the empty directory. */
+function removeEntryCopies(): void {
+    for (const directory of copyDirectories) {
+        if (!isPrivateDirectory(directory)) continue;
+        try {
+            rmSync(join(directory, ENTRY_COPY), { force: true });
+            rmdirSync(directory);
+        } catch {
+            // A directory that another file holds stays; the process ends anyway.
+        }
+    }
+}
+
+/**
+ * The copy of `embedded`, the entry inside a Bun executable, made again when it is gone, not private, or of another
+ * entry. A child process sees no embedded file. The entry is one bundled file, thus the copy needs no other file. The
+ * copy goes to a temporary name first, thus a partial write never stands as the copy. Only this user writes into its
+ * directory, thus a copy that is there is the copy that the host wrote.
+ */
+function copyOfEmbeddedEntry(embedded: string): string {
+    if (
+        entryCopy === undefined ||
+        entryCopy.embedded !== embedded ||
+        !isPrivateDirectory(entryCopy.directory) ||
+        !isOwnFile(join(entryCopy.directory, ENTRY_COPY))
+    ) {
+        const directory = mkdtempSync(join(tmpdir(), "harness-decode-"));
+        if (copyDirectories.length === 0) process.once("exit", removeEntryCopies);
+        copyDirectories.push(directory);
+        const part = join(directory, `${ENTRY_COPY}.part`);
+        writeFileSync(part, readFileSync(embedded), { mode: 0o600, flag: "wx" });
+        renameSync(part, join(directory, ENTRY_COPY));
+        entryCopy = { directory, embedded };
+    }
+    return join(entryCopy.directory, ENTRY_COPY);
+}
+
+/**
+ * Start a decode worker with no environment variable of the host, in the directory of its entry, which holds no
+ * `bunfig.toml` and no `.env` of the host. The empty environment prevents an accidental leak only: a decode worker runs
+ * as the user of the host, thus it is a bound of memory, not of access. Under Node, the V8 heap limit sits past the
+ * memory limit, thus the memory thread ends the decode worker first, and a small container does not give V8 a default
+ * heap under the limit. Bun has no V8 heap, and it loads no `.env` file with `--no-env-file`.
+ */
+function startDecodeWorker(): ChildProcess {
+    const entry = hostWorkerEntry();
+    const path = entry instanceof URL ? fileURLToPath(entry) : entry;
+    const embedded = BUN_EMBEDDED_ROOTS.some((root) => path.startsWith(root));
+    const file = embedded ? copyOfEmbeddedEntry(path) : path;
+    const underBun = Object.hasOwn(process.versions, "bun");
+    const worker = fork(file, [DECODE_WORKER_ROLE, String(DECODE_SLOT_MIB)], {
+        cwd: dirname(file),
+        env: embedded ? { BUN_BE_BUN: "1" } : {},
+        execArgv: underBun ? ["--no-env-file"] : [`--max-old-space-size=${String(2 * DECODE_SLOT_MIB)}`],
+        serialization: "advanced",
+        stdio: ["ignore", "ignore", "ignore", "ipc"],
+    });
+    worker.once("exit", () => {
+        const at = idleDecodeWorkers.indexOf(worker);
+        if (at !== -1) idleDecodeWorkers.splice(at, 1);
+    });
+    // A decode worker sends only the reply to its task, thus a message while it waits is a fault.
+    worker.on("message", () => {
+        if (idleDecodeWorkers.includes(worker)) worker.kill("SIGKILL");
+    });
+    return worker;
+}
+
+/** Let the host process end while `worker` waits for a task, or keep it alive while `worker` runs one. */
+function holdOpen(worker: ChildProcess, open: boolean): void {
+    // Node holds the IPC channel apart from the process. Bun gives a channel with no `ref`, and the process holds it.
+    const channel: { readonly ref?: () => void; readonly unref?: () => void } | null | undefined = worker.channel;
+    if (open) {
+        worker.ref();
+        channel?.ref?.();
+    } else {
+        worker.unref();
+        channel?.unref?.();
+    }
+}
+
+/**
+ * Run one task in an idle decode worker, or in a new one. The answer is the value that the task gave, and the decode
+ * worker then waits for the next task. Each other outcome ends the decode worker, and the outcome resolves after it
+ * exited, thus the caller frees the slot of a process that holds no memory. A task that throws is `crashed`. An exit by
+ * `SIGKILL` that the host did not send is `out_of_memory`: the memory thread sends it, and so does the OOM killer of the
+ * kernel. A decode worker past its deadline is `timed_out`, and `signal` ends it as `aborted`, also a signal that
+ * aborted before the start.
+ */
+function runInDecodeWorker<T extends HostTask>(task: T, options: HostTaskOptions): Promise<Outcome<T>> {
     return new Promise((resolve) => {
         if (options.signal?.aborted === true) {
             resolve({ ok: false, failure: { kind: "aborted" } });
             return;
         }
-        const data: HostTaskData = { harnessTask: task };
-        let worker: Worker;
+        let worker: ChildProcess;
         try {
-            worker = new Worker(hostWorkerEntry(), {
-                workerData: data,
-                transferList: [...(options.transfer ?? [])],
-                resourceLimits: workerLimits(options.heapMib ?? DECODE_WORKER_HEAP_MIB),
-            });
+            worker = idleDecodeWorkers.pop() ?? startDecodeWorker();
         } catch (cause) {
-            resolve({ ok: false, failure: { kind: "crashed", detail: `the worker did not start: ${errorMessageOf(cause) ?? "an unknown fault"}` } });
+            resolve({ ok: false, failure: { kind: "crashed", detail: `the decode worker did not start: ${errorMessageOf(cause) ?? "an unknown fault"}` } });
             return;
         }
-        let settled = false;
+        holdOpen(worker, true);
+        let ended: HostTaskFailure | undefined;
         const deadline = AbortSignal.timeout(options.deadlineMs ?? DECODE_DEADLINE_MS);
-        const settle = (outcome: Outcome<T>): void => {
-            if (settled) return;
-            settled = true;
+        const detach = (): void => {
             deadline.removeEventListener("abort", onDeadline);
             options.signal?.removeEventListener("abort", onAbort);
-            // The caller frees the slot when the task resolves, thus a worker past its deadline exits first.
-            void worker.terminate().finally(() => resolve(outcome));
+            worker.off("message", onMessage);
+            worker.off("exit", onExit);
+            worker.off("error", onError);
         };
-        const onAbort = (): void => settle({ ok: false, failure: { kind: "aborted" } });
-        const onDeadline = (): void => settle({ ok: false, failure: { kind: "timed_out" } });
+        const end = (failure: HostTaskFailure): void => {
+            if (ended !== undefined) return;
+            ended = failure;
+            // A process that exited, or one that never started, sends no more `exit`, and a kill has no process to reach.
+            if (worker.pid === undefined || worker.exitCode !== null || worker.signalCode !== null || !worker.kill("SIGKILL"))
+                onExit(worker.exitCode, worker.signalCode);
+        };
+        const onExit = (code: number | null, signal: NodeJS.Signals | null): void => {
+            detach();
+            const failure: HostTaskFailure =
+                ended ??
+                (signal === "SIGKILL"
+                    ? { kind: "out_of_memory" }
+                    : {
+                          kind: "crashed",
+                          detail: `the decode worker exited with ${signal === null ? `code ${String(code)}` : `signal ${signal}`} and no answer`,
+                      });
+            resolve({ ok: false, failure });
+        };
+        const onMessage = (message: unknown): void => {
+            const reply = replySchemaOf<T>().safeParse(replyOf(task, message));
+            if (!reply.success) {
+                end({ kind: "crashed", detail: "the decode worker sent a message that is not a reply" });
+                return;
+            }
+            if (!reply.data.ok) {
+                end(
+                    "answerTooLarge" in reply.data ? { kind: "answer_too_large" } : { kind: "crashed", detail: reply.data.detail.slice(0, FAULT_DETAIL_CHARS) },
+                );
+                return;
+            }
+            if (ended !== undefined) return;
+            detach();
+            const done: Outcome<T> = { ok: true, answer: reply.data.answer };
+            if (reply.data.grownMib <= REUSE_GROWTH_MIB) {
+                holdOpen(worker, false);
+                idleDecodeWorkers.push(worker);
+                resolve(done);
+                return;
+            }
+            // The answer resolves after the exit, thus the caller frees the slot of a process that holds no memory.
+            worker.once("exit", () => resolve(done));
+            if (!worker.kill("SIGKILL")) resolve(done);
+        };
+        const onError = (error: Error): void => end({ kind: "crashed", detail: `the decode worker failed: ${errorMessageOf(error) ?? "an unknown fault"}` });
+        const onAbort = (): void => end({ kind: "aborted" });
+        const onDeadline = (): void => end({ kind: "timed_out" });
+        worker.on("message", onMessage);
+        worker.on("exit", onExit);
+        worker.on("error", onError);
         options.signal?.addEventListener("abort", onAbort, { once: true });
         deadline.addEventListener("abort", onDeadline, { once: true });
-        // The harness entry posts one reply, and `runDecodeTask` made its answer from this task, thus the reply
-        // has the type of the answer of `T`.
-        worker.on("message", (message: HostTaskReply<T>) => {
-            if (message.ok) settle({ ok: true, answer: message.answer });
-            else settle({ ok: false, failure: { kind: "crashed", detail: message.detail } });
-        });
-        worker.on("error", (error) => {
-            settle({ ok: false, failure: isOutOfMemory(error) ? { kind: "out_of_memory" } : { kind: "crashed", detail: String(error) } });
-        });
-        worker.on("exit", (code) => settle({ ok: false, failure: { kind: "crashed", detail: `the worker exited with code ${String(code)} and no answer` } }));
+        try {
+            worker.send(task, (error) => {
+                if (error !== null) onError(error);
+            });
+        } catch (cause) {
+            end({ kind: "crashed", detail: `the decode worker took no task: ${errorMessageOf(cause) ?? "an unknown fault"}` });
+        }
     });
 }
 
@@ -252,7 +525,9 @@ export async function withDecodeSlot<R>(
     if (free === undefined) return err({ kind: "aborted" });
     const run: DecodeRun = (task, options = {}) =>
         new ResultAsync(
-            runInWorker(task, { ...options, signal: options.signal ?? signal }).then((outcome) => (outcome.ok ? ok(outcome.answer) : err(outcome.failure))),
+            runInDecodeWorker(task, { ...options, signal: options.signal ?? signal }).then((outcome) =>
+                outcome.ok ? ok(outcome.answer) : err(outcome.failure),
+            ),
         );
     try {
         return ok(await body(run));
@@ -267,11 +542,10 @@ export function runHostTask<T extends HostTask>(task: T, options: HostTaskOption
 }
 
 /**
- * The buffer of `bytes` to transfer to a worker, and a view of it. A view that covers its whole buffer transfers
- * that buffer. A view of part of a buffer (a pooled `Buffer`) copies its bytes into a new one, because a transfer
- * would detach the bytes of other views.
+ * The exact buffer of `bytes`: the buffer of a view that covers it whole, or a copy of a view of part of a buffer (a
+ * pooled `Buffer`). A task carries the buffer to its decode worker, thus it carries no other bytes of the pool.
  */
-export function transferable(bytes: Uint8Array): ArrayBuffer {
+export function ownBuffer(bytes: Uint8Array): ArrayBuffer {
     if (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength && bytes.buffer instanceof ArrayBuffer) return bytes.buffer;
     const copy = new ArrayBuffer(bytes.byteLength);
     new Uint8Array(copy).set(bytes);
