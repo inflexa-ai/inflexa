@@ -7,7 +7,7 @@ import { gzipSync } from "node:zlib";
 
 import { zipSync } from "fflate";
 
-import { archiveKindOf, extractTarStream, extractZipStream, listArchive, readArchiveEntry } from "../archive.js";
+import { archiveKindOf, extractTarStream, extractZipStream, listArchive, MAX_ZIP_ENTRIES, readArchiveEntry } from "../archive.js";
 
 /** One tar header block for a regular file, with the checksum that a reader does not check. */
 function tarHeader(name: string, size: number, type = "0"): Buffer {
@@ -82,6 +82,80 @@ describe("a zip", () => {
     test("refuses an entry whose size passes the cap before it decompresses, and a damaged zip", () => {
         expect(readArchiveEntry("zip", "x.zip", zip, "GSE1/counts.csv", 4)._unsafeUnwrapErr()).toEqual({ kind: "too_large", bytes: 14 });
         expect(listArchive("zip", "x.zip", Buffer.from("not a zip"))._unsafeUnwrapErr().kind).toBe("unparsable");
+    });
+});
+
+/** The end records of a zip64 whose index declares `count` entries, and holds none, after `padding` zero bytes. */
+function zip64Claiming(count: number, padding = 0): Buffer {
+    const record = Buffer.alloc(56);
+    record.writeUInt32LE(0x06064b50, 0);
+    record.writeUInt32LE(count, 32);
+    const locator = Buffer.alloc(20);
+    locator.writeUInt32LE(0x07064b50, 0);
+    locator.writeUInt32LE(padding, 8);
+    const end = Buffer.alloc(22);
+    end.writeUInt32LE(0x06054b50, 0);
+    end.writeUInt16LE(0xffff, 8);
+    end.writeUInt16LE(0xffff, 10);
+    return Buffer.concat([Buffer.alloc(padding), record, locator, end]);
+}
+
+/** A zip of one entry whose local header and index understate its decompressed size as `claimed` bytes. */
+function zipUnderstating(name: string, content: Uint8Array, claimed: number): Buffer {
+    const zip = Buffer.from(zipSync({ [name]: content }));
+    zip.writeUInt32LE(claimed, zip.indexOf(Buffer.from([0x50, 0x4b, 0x03, 0x04])) + 22);
+    zip.writeUInt32LE(claimed, zip.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02])) + 24);
+    return zip;
+}
+
+describe("a zip bomb", () => {
+    test("an index that declares more entries than its bytes hold gives a refusal and no entries", () => {
+        expect(listArchive("zip", "x.zip", zip64Claiming(0xffffffff))._unsafeUnwrapErr()).toEqual({
+            kind: "unparsable",
+            detail: `the zip index names more than ${String(MAX_ZIP_ENTRIES)} entries, or more entries than the zip holds`,
+        });
+    });
+
+    test("an index with more entries than the absolute cap gives a refusal, also when its bytes could hold them", () => {
+        const padded = zip64Claiming(MAX_ZIP_ENTRIES + 1, (MAX_ZIP_ENTRIES + 2) * 46);
+
+        expect(listArchive("zip", "x.zip", padded)._unsafeUnwrapErr().kind).toBe("unparsable");
+    });
+
+    test("lists each entry of a zip of many small files", () => {
+        const files: Record<string, Uint8Array> = {};
+        for (let i = 0; i < 2000; i++) files[`set/f${String(i)}.txt`] = new Uint8Array([i % 256]);
+
+        expect(listArchive("zip", "x.zip", Buffer.from(zipSync(files)))._unsafeUnwrap()).toHaveLength(2000);
+    });
+
+    test("refuses an entry whose index understates its size, before it inflates", () => {
+        const zip = zipUnderstating(
+            "docProps/app.xml",
+            new Uint8Array(4 * 1024 * 1024).map((_, i) => (i * 7919) % 251),
+            100,
+        );
+
+        expect(readArchiveEntry("zip", "x.zip", zip, "docProps/app.xml", 1024)._unsafeUnwrapErr()).toEqual({
+            kind: "unparsable",
+            detail: "the entry docProps/app.xml declares a size smaller than its data",
+        });
+    });
+});
+
+/** A zip whose index names `name` twice: first with `first`, then with `second`. */
+function zipNamingTwice(name: string, first: Uint8Array, second: Uint8Array): Buffer {
+    const twin = `${name.slice(0, -1)}\u0000`;
+    const zip = Buffer.from(zipSync({ [name]: first, [twin]: second }));
+    for (let at = zip.indexOf(twin); at !== -1; at = zip.indexOf(twin, at + 1)) zip.write(name, at);
+    return zip;
+}
+
+describe("a zip that names one entry twice", () => {
+    test("reads only the first entry of the name, and never decompresses the second", () => {
+        const zip = zipNamingTwice("docProps/app.xml", new TextEncoder().encode("<Pages>4</Pages>"), new Uint8Array(2048));
+
+        expect(readArchiveEntry("zip", "x.zip", zip, "docProps/app.xml", 1024)._unsafeUnwrap().toString()).toBe("<Pages>4</Pages>");
     });
 });
 

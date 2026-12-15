@@ -21,6 +21,16 @@ export type ArchiveKind = "zip" | "tar" | "tar-gzip" | "gzip";
 /** The cap of the decompressed stream of a gzip-compressed tar or file that a list or a read decompresses. */
 export const ARCHIVE_SCAN_CAP_BYTES = 64 * 1024 * 1024;
 
+/**
+ * The smallest record of one entry in a zip index. An index that declares more entries than its bytes hold lies: a
+ * zip64 index declares up to 2^32 entries, and the index reader runs once for each declared entry, also over bytes
+ * that hold no entry.
+ */
+const ZIP_INDEX_RECORD_BYTES = 46;
+
+/** The most entries that a list gives. Each entry of a list goes to the main thread and into the result of a tool. */
+export const MAX_ZIP_ENTRIES = 100_000;
+
 export type ArchiveEntry = { readonly name: string; readonly bytes: number };
 
 /** Why an entry did not read. `too_large` carries the size of the entry, when the archive names it. */
@@ -107,27 +117,46 @@ function tarOf(kind: "tar" | "tar-gzip", content: Buffer): Result<Buffer, EntryR
     return kind === "tar" ? ok(content) : gunzip(content, ARCHIVE_SCAN_CAP_BYTES);
 }
 
+/** The throw that stops the index reader past {@link MAX_ZIP_ENTRIES}, or at an entry that the bytes of the zip cannot hold. */
+class TooManyEntries extends Error {}
+
+/** One file of a zip index, with the bytes of its compressed data. */
+type ZipEntry = ArchiveEntry & { readonly compressed: number };
+
 /** The files of a zip, as its index names them. A directory entry is no file. */
-function zipIndex(content: Buffer): Result<ArchiveEntry[], EntryRefusal> {
-    const entries: ArchiveEntry[] = [];
+function zipIndex(content: Buffer): Result<ZipEntry[], EntryRefusal> {
+    const entries: ZipEntry[] = [];
+    let seen = 0;
     try {
         unzipSync(content, {
             filter: (file) => {
-                if (!file.name.endsWith("/")) entries.push({ name: file.name, bytes: file.originalSize });
+                seen += 1;
+                if (seen > MAX_ZIP_ENTRIES || seen * ZIP_INDEX_RECORD_BYTES > content.length) throw new TooManyEntries();
+                if (!file.name.endsWith("/")) entries.push({ name: file.name, bytes: file.originalSize, compressed: file.size });
                 return false;
             },
         });
-    } catch {
+    } catch (cause) {
+        if (cause instanceof TooManyEntries)
+            return err({ kind: "unparsable", detail: `the zip index names more than ${String(MAX_ZIP_ENTRIES)} entries, or more entries than the zip holds` });
         return err({ kind: "unparsable", detail: "the zip is damaged" });
     }
     return ok(entries);
+}
+
+/**
+ * The most compressed bytes that an entry of `size` bytes can hold. An encoder can pass the bound of zlib a little on
+ * incompressible data, thus the bound is loose: it stops a lie of orders of magnitude, and an inflate past it.
+ */
+function compressedBound(size: number): number {
+    return size * 2 + 1024;
 }
 
 /** Each file of a compressed file, with its decompressed size. */
 export function listArchive(kind: ArchiveKind, path: string, content: Buffer): Result<ArchiveEntry[], EntryRefusal> {
     switch (kind) {
         case "zip":
-            return zipIndex(content);
+            return zipIndex(content).map((entries) => entries.map(({ name, bytes }) => ({ name, bytes })));
         case "gzip": {
             // The last 4 bytes of a gzip stream hold the decompressed size, modulo 2^32.
             const bytes = content.length >= 4 ? content.readUInt32LE(content.length - 4) : 0;
@@ -154,8 +183,18 @@ export function readArchiveEntry(kind: ArchiveKind, path: string, content: Buffe
             const found = index.value.find((file) => file.name === entry);
             if (found === undefined) return err({ kind: "not_found" });
             if (found.bytes > cap) return err({ kind: "too_large", bytes: found.bytes });
+            if (found.compressed > compressedBound(found.bytes))
+                return err({ kind: "unparsable", detail: `the entry ${entry} declares a size smaller than its data` });
+            // An index can name an entry twice, and each copy declares its own size. Thus only the first copy, the one
+            // that the cap checked, decompresses.
+            let taken = false;
+            const first = (file: { readonly name: string; readonly originalSize: number }): boolean => {
+                if (taken || file.name !== entry) return false;
+                taken = true;
+                return file.originalSize <= cap;
+            };
             try {
-                const data = unzipSync(content, { filter: (file) => file.name === entry })[entry];
+                const data = unzipSync(content, { filter: first })[entry];
                 if (data === undefined) return err({ kind: "not_found" });
                 // The index can lie about the size, thus the cap holds on the bytes too.
                 if (data.length > cap) return err({ kind: "too_large", bytes: data.length });

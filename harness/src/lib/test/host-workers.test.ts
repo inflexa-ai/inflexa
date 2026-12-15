@@ -73,6 +73,13 @@ describe("the heavy workers", () => {
         }
     });
 
+    test("a decode past its deadline ends its worker as timed_out, and its slot is free", async () => {
+        const result = await runHostTask(tableTask(csvBuffer(`a,b\n${"1,2\n".repeat(50_000)}`)), { deadlineMs: 1 });
+
+        expect(result._unsafeUnwrapErr()).toEqual({ kind: "timed_out" });
+        expect(hostWorkerSlotsForTest().decode).toEqual({ width: DECODE_WORKER_SLOTS, inUse: 0, waiting: 0 });
+    });
+
     test("an abort ends the task", async () => {
         const controller = new AbortController();
         controller.abort();

@@ -549,10 +549,14 @@ async function hostReadCells(cap: number, path: string, identity: ReadyIdentity)
         return { kind: "fall-through", detail: "the file could not be read" };
     }
     if (decoded.isErr()) {
-        return {
-            kind: "fall-through",
-            detail: decoded.error.kind === "out_of_memory" ? "the decode passed the memory of its worker" : PARSE_FAULT_DETAIL[format],
-        };
+        const failure = decoded.error.kind;
+        const detail =
+            failure === "out_of_memory"
+                ? "the decode passed the memory of its worker"
+                : failure === "timed_out"
+                  ? "the decode passed the time limit of its worker"
+                  : PARSE_FAULT_DETAIL[format];
+        return { kind: "fall-through", detail };
     }
     const table = decoded.value;
     switch (table.kind) {

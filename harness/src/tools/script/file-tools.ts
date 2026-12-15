@@ -23,7 +23,7 @@ import { z } from "zod";
 import type { AgentSession } from "../../auth/types.js";
 import { computeSha256 } from "../../lib/fs-helpers.js";
 import { markdownImageSources, markdownToPdf, type PdfImage } from "../../lib/markdown-pdf.js";
-import { transferable, withDecodeSlot, type HostTaskFailure } from "../../lib/host-workers.js";
+import { DECODE_DEADLINE_MS, transferable, withDecodeSlot, type HostTaskFailure } from "../../lib/host-workers.js";
 import { detectFormat, type Row, type TabularFormat } from "../../report-model/production-resolver.js";
 import { CHART_EXPORT_SIZES, SCATTER_CROWD_ROWS } from "../../report-render/design.js";
 import { loadChartRuntime, plottedPoints, renderChartSvg } from "../../report-render/chart-export.js";
@@ -177,6 +177,9 @@ function workerFailure(path: string, failure: HostTaskFailure): string {
         case "out_of_memory":
             recordReadRefusal("out_of_memory");
             return `${path} needs more memory to decode than a script read holds; read fewer columns with \`columns\`, or fewer rows with \`offset\` and \`limit\``;
+        case "timed_out":
+            recordReadRefusal("timed_out");
+            return `the decode of ${path} passed its time limit of ${String(DECODE_DEADLINE_MS / 1000)} s`;
         case "aborted":
             return `the read of ${path} was cancelled`;
         case "crashed":
